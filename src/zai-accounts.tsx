@@ -13,9 +13,9 @@ type List={active:string;accounts:ZaiAccountView[]};
 const units=(n:number)=>n>=1e9?(n/1e9).toFixed(1).replace(/\.0$/,'')+'B':n>=1e6?(n/1e6).toFixed(1).replace(/\.0$/,'')+'M':n>=1e3?(n/1e3).toFixed(1).replace(/\.0$/,'')+'K':String(Math.round(n));
 const when=(ms:number)=>{const d=new Date(ms);return d.toDateString()===new Date().toDateString()?d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):d.toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});};
 export const accountLabel=(a:ZaiAccountView)=>a.name||a.email||a.id.slice(0,8);
-const MODELS=['GLM-5.3','GLM-5.3-Flash'];
+const MODELS=['GLM-5.4','GLM-5.3-Flash'];
 const SHOWN=6;
-// "GLM-5.3" → "5.3", "GLM-5.3-Flash" → "Flash": enough to tell them apart in a row.
+// "GLM-5.4" → "5.4", "GLM-5.3-Flash" → "Flash": enough to tell them apart in a row.
 const shortModel=(m:string)=>m.replace(/^GLM-[\d.]+-/,'').replace(/^GLM-/,'');
 const shortPlan=(name:string)=>name.replace(/^ZCode\s+/i,'');
 const activePlan=(a:ZaiAccountView)=>a.plans.find(p=>p.status==='active');

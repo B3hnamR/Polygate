@@ -107,7 +107,7 @@ function MessageView({ turn, notice }: { turn: Turn; notice: (m: string, kind?: 
       {s.model && <Stat>{s.chain ? `${s.chain} → ${s.model}` : s.model}</Stat>}<Stat>{`first token ${ms(s.firstMs)}`}</Stat><Stat>{`total ${ms(s.totalMs)}`}</Stat><Stat>{`${approx}${s.input.toLocaleString()} in · ${approx}${s.output.toLocaleString()} out`}</Stat>
       {speed > 0 && <Stat>{`${approx}${speed} tok/s`}</Stat>}{s.route && <Stat>{s.route}</Stat>}{s.skipped && <Stat tone="warn">{`skipped ${s.skipped}`}</Stat>}
     </div>}
-    {(turn.content || turn.raw) && <div className="pg-actions"><button className="text-button" onClick={() => void copyText(turn.content, notice)}><Copy size={13} />Copy</button>{turn.raw && <button className={'text-button' + (raw ? ' selected' : '')} onClick={() => setRaw(!raw)}><Code2 size={13} />{raw ? 'Show text' : 'Raw response'}</button>}</div>}
+    {(turn.content || turn.raw) && <div className="pg-actions"><button className="text-button" onClick={() => void copyText(raw ? turn.raw || '' : turn.content || turn.raw || '', notice)}><Copy size={13} />Copy</button>{turn.raw && <button className={'text-button' + (raw ? ' selected' : '')} onClick={() => setRaw(!raw)}><Code2 size={13} />{raw ? 'Show text' : 'Raw response'}</button>}</div>}
   </div>;
 }
 function PaneView({ turns, running, label, picker, notice }: { turns: Turn[]; running: boolean; label: string; picker?: ReactNode; notice: (m: string, kind?: 'ok' | 'error') => void }) {
@@ -122,24 +122,30 @@ function PaneView({ turns, running, label, picker, notice }: { turns: Turn[]; ru
     <div className="pg-thread" aria-live="polite" ref={thread} onScroll={e => { const el = e.currentTarget; following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48; }}>{turns.length ? turns.map((t, i) => <MessageView key={i} turn={t} notice={notice} />) : <Empty icon={Terminal} title="A response starts here">Pick a model and send a message through the actual gateway. No sample responses are generated.</Empty>}</div>
   </section>;
 }
-export function Playground({ data, apiKey, model, setModel, refresh, notice }: { data: Snapshot; apiKey: string; model: string; setModel: (x: string) => void; refresh: () => void; notice: (m: string, kind?: 'ok' | 'error') => void }) {
+export function Playground({ data, apiKey, model, setModel, refresh, notice, active=true }: { data: Snapshot; apiKey: string; model: string; setModel: (x: string) => void; refresh: () => void; notice: (m: string, kind?: 'ok' | 'error') => void; active?:boolean }) {
   const saved = useRef(load(STORE, { protocol: 'chat' as Protocol, system: '', stream: true, compare: false, model2: 'auto:smart', params: DEFAULTS })).current;
   const [protocol, setProtocol] = useState<Protocol>(saved.protocol); const [system, setSystem] = useState(saved.system); const [stream, setStream] = useState(saved.stream);
   const [compare, setCompare] = useState(saved.compare); const [model2, setModel2] = useState(saved.model2); const [params, setParams] = useState<Params>({ ...DEFAULTS, ...saved.params });
   const [draft, setDraft] = useState(''); const [turns, setTurns] = useState<Turn[][]>([[], []]); const [running, setRunning] = useState([false, false]); const [previewing, setPreviewing] = useState(false); const [exporting, setExporting] = useState(false);
   const [prompts, setPrompts] = useState<{ name: string; system: string; prompt: string }[]>(() => load(PROMPTS, { list: [] as { name: string; system: string; prompt: string }[] }).list); const [picked, setPicked] = useState('');
   const controller = useRef<AbortController | null>(null); const busy = running.some(Boolean); const slots = compare ? 2 : 1;
+  const inFlight=useRef(false);
+  const [promptName,setPromptName]=useState<string|null>(null);
+  useEffect(()=>{if(!active){setPreviewing(false);setExporting(false);setPromptName(null);}},[active]);
   useEffect(() => keep(STORE, { protocol, system, stream, compare, model2, params }), [protocol, system, stream, compare, model2, params]);
   useEffect(() => () => controller.current?.abort(), []);
   const setParam = (patch: Partial<Params>) => setParams(p => ({ ...p, ...patch }));
   // `all` already ends with the user's message for every pane; each pane answers with its own model and its own history.
   async function start(all: Turn[][]) {
+    if(inFlight.current||!apiKey)return;inFlight.current=true;
     const models = [model, model2]; const ctl = new AbortController(); controller.current = ctl;
     setTurns(all); setRunning([true, compare]);
     await Promise.all(Array.from({ length: slots }, async (_, k) => {
-      const history = all[k].filter(t => !t.error && t.content).map(t => ({ role: t.role, content: t.content })); const req = buildRequest(protocol, models[k], system, history, params, stream);
+      const history = all[k].filter(t => !t.error && t.content).map(t => ({ role: t.role, content: t.content }));
+      if(!history.some(t=>t.role==='user')){setRunning(r=>r.map((x,j)=>j===k?false:x));return;}
+      const req = buildRequest(protocol, models[k], system, history, params, stream);
       const index = all[k].length; let last: Turn = { role: 'assistant', content: '' };
-      const put = (t: Turn) => { last = t; setTurns(cur => cur.map((list, j) => j === k ? [...list.slice(0, index), t] : list)); };
+      const put = (t: Turn) => { if(controller.current!==ctl)return;last = t; setTurns(cur => controller.current!==ctl?cur:cur.map((list, j) => j === k ? [...list.slice(0, index), t] : list)); };
       put(last);
       try { await execute(req.path, req.body, apiKey, ctl.signal, put); }
       catch (e: any) {
@@ -147,15 +153,15 @@ export function Playground({ data, apiKey, model, setModel, refresh, notice }: {
         if (e.name === 'AbortError' && controller.current !== ctl) return;
         put({ ...last, stats: undefined, error: e.name === 'AbortError' ? 'Cancelled' : e.message });
       }
-      finally { setRunning(r => r.map((x, j) => j === k ? false : x)); }
+      finally { if(controller.current===ctl)setRunning(r => controller.current===ctl?r.map((x, j) => j === k ? false : x):r); }
     }));
-    refresh();
+    if(controller.current===ctl){inFlight.current=false;refresh();}
   }
   // Only the panes in use get the message: a prompt sent with one pane must not reach the second model later, when Compare is turned on.
-  function send() { const prompt = draft.trim(); if (!prompt || busy) return; setDraft(''); void start(turns.map((list, k) => k < slots ? [...list, { role: 'user' as const, content: prompt }] : list)); }
+  function send() { const prompt = draft.trim(); if (!prompt || busy || inFlight.current || !apiKey) return; setDraft(''); void start(turns.map((list, k) => k < slots ? [...list, { role: 'user' as const, content: prompt }] : list)); }
   function regenerate() { const next = turns.map((list, k) => { if (k >= slots) return list; const l = [...list]; while (l.length && l[l.length - 1].role === 'assistant') l.pop(); return l; }); if (next[0].length && !busy) void start(next); }
-  function clear() { const ctl = controller.current; controller.current = null; ctl?.abort(); setTurns([[], []]); setRunning([false, false]); }
-  function savePrompt() { const name = prompt('Name this prompt', draft.trim().slice(0, 40)); if (!name?.trim() || (!draft.trim() && !system.trim())) return; const list = [...prompts.filter(p => p.name !== name.trim()), { name: name.trim(), system, prompt: draft }]; setPrompts(list); keep(PROMPTS, { list }); setPicked(name.trim()); notice('Prompt saved'); }
+  function clear() { const ctl = controller.current; controller.current = null;inFlight.current=false; ctl?.abort(); setTurns([[], []]); setRunning([false, false]); }
+  function savePrompt() { const name = promptName; if (!name?.trim() || (!draft.trim() && !system.trim())) return; const list = [...prompts.filter(p => p.name !== name.trim()), { name: name.trim(), system, prompt: draft }]; setPrompts(list); keep(PROMPTS, { list }); setPicked(name.trim());setPromptName(null); notice('Prompt saved'); }
   function removePrompt() { const list = prompts.filter(p => p.name !== picked); setPrompts(list); keep(PROMPTS, { list }); setPicked(''); }
   const history = turns[0].filter(t => !t.error && t.content).map(t => ({ role: t.role, content: t.content })); if (draft.trim()) history.push({ role: 'user', content: draft.trim() });
   const request = buildRequest(protocol, model, system, history.length ? history : [{ role: 'user', content: 'Say hello in five words.' }], params, stream);
@@ -168,7 +174,7 @@ export function Playground({ data, apiKey, model, setModel, refresh, notice }: {
       <Field label={turns[0].length ? 'Next message' : 'Message'}><textarea className="prompt-input" rows={6} value={draft} onChange={e => setDraft(e.target.value)} placeholder="Ask your model something…" onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); send(); } }} /></Field>
       <div className="form-actions"><span className="subtle">{apiKey ? 'Ctrl + Enter to send' : 'No usable client key. Add one in Settings.'}</span>{busy ? <Button onClick={() => controller.current?.abort()}><Square size={14} />Cancel</Button> : <Button variant="primary" disabled={!draft.trim() || !apiKey} onClick={send}><Send size={15} />Send</Button>}</div>
       <div className="pg-saved"><Select aria-label="Saved prompts" value={picked} onChange={v => { const p = prompts.find(x => x.name === v); if (p) { setPicked(v); setSystem(p.system); setDraft(p.prompt); } }}><option value="" disabled>{prompts.length ? 'Saved prompts' : 'No saved prompts yet'}</option>{prompts.map(p => <option key={p.name} value={p.name}>{p.name}</option>)}</Select>
-        <button className="icon-button" aria-label="Save this prompt" title="Save the system instruction and message" onClick={savePrompt}><BookmarkPlus size={15} /></button><button className="icon-button" aria-label="Delete the chosen saved prompt" title="Delete the chosen saved prompt" disabled={!picked} onClick={removePrompt}><Trash2 size={15} /></button></div>
+        <button className="icon-button" aria-label="Save this prompt" title="Save the system instruction and message" disabled={!draft.trim()&&!system.trim()} onClick={()=>setPromptName(draft.trim().slice(0,40))}><BookmarkPlus size={15} /></button><button className="icon-button" aria-label="Delete the chosen saved prompt" title="Delete the chosen saved prompt" disabled={!picked} onClick={removePrompt}><Trash2 size={15} /></button></div>
       <details className="pg-settings pg-advanced" open={compare || undefined}><summary>Advanced: compare, protocol, system instruction, parameters</summary>
         <Toggle checked={compare} onChange={setCompare} label="Compare two models" detail="Send each message to a second model too, side by side." />
         {compare && <Field label="Second model"><Select value={model2} onChange={setModel2}>{modelOptions(data)}</Select></Field>}
@@ -191,5 +197,6 @@ export function Playground({ data, apiKey, model, setModel, refresh, notice }: {
     </div>
     {previewing && <RoutePreview data={data} model={model} request={{ protocol, body: request.body }} keyId={data.settings.keys.find(x => x.value === apiKey)?.id} onClose={() => setPreviewing(false)} />}
     {exporting && <ExportDialog request={request} onClose={() => setExporting(false)} notice={notice} />}
+    {promptName!==null&&<Dialog title="Save prompt" icon={<BookmarkPlus size={18}/>} onClose={()=>setPromptName(null)}><form onSubmit={e=>{e.preventDefault();savePrompt();}}><Field label="Prompt name"><input autoFocus value={promptName} onChange={e=>setPromptName(e.target.value)}/></Field><div className="dialog-actions"><Button onClick={()=>setPromptName(null)}>Cancel</Button><Button type="submit" variant="primary" disabled={!promptName.trim()}>Save prompt</Button></div></form></Dialog>}
   </div>;
 }

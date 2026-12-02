@@ -17,7 +17,7 @@ let savedFiles: (Buffer | undefined)[], originalHttps: typeof state.settings.htt
 let spies: { mockRestore(): void }[], servers: { port: number; stopped: boolean; stop(): void; fetch(req: Request): Response | Promise<Response> }[];
 let timers: Map<object, { callback: () => void; ms: number; interval: boolean }>, timerHistory: (() => void)[];
 let requests: { url: string; signal: AbortSignal }[], timeoutLimits: number[], bindCalls: any[], releases: (() => void)[];
-let failPort: number | undefined, fetchImpl: (url: string) => Promise<Response>;
+let failPort: number | undefined, fetchImpl: (url: string, init?: RequestInit) => Promise<Response>;
 let cert: string, certDir: string;
 let persistSpy: ReturnType<typeof spyOn>, notifySpy: ReturnType<typeof spyOn>;
 
@@ -51,7 +51,7 @@ beforeEach(() => {
   }) as any));
   spies.push(spyOn(dns, 'resolve4').mockResolvedValue(['198.51.100.20']));
   fetchImpl = async () => { throw new Error('fixture issuance failed'); };
-  spies.push(spyOn(globalThis, 'fetch').mockImplementation((async (input: any, init: RequestInit) => { const url = String(input); requests.push({ url, signal: init.signal! }); return fetchImpl(url); }) as any));
+  spies.push(spyOn(globalThis, 'fetch').mockImplementation((async (input: any, init: RequestInit) => { const url = String(input); requests.push({ url, signal: init.signal! }); return fetchImpl(url, init); }) as any));
   persistSpy = spyOn(state, 'persist').mockImplementation(() => {}); spies.push(persistSpy);
   notifySpy = spyOn(notifications, 'notify').mockImplementation(() => {}); spies.push(notifySpy);
 });
@@ -69,14 +69,22 @@ const settled = () => until(async () => !(await https.httpsStatus()).job.running
 const rebind = async (options: any) => { bindCalls.push(options); return options.port; };
 const snapshot = () => ({ settings: JSON.stringify(state.settings.https), files: files.map(file => existsSync(path.join(tlsDir, file)) ? readFileSync(path.join(tlsDir, file), 'utf8') : null), persists: persistSpy.mock.calls.length, notices: notifySpy.mock.calls.length, binds: bindCalls.length });
 function issuance() {
-  fetchImpl = async url => {
+  let issued = cert;
+  fetchImpl = async (url, init) => {
     const headers = { 'replay-nonce': 'fixture-nonce', location: 'https://acme.invalid/order' };
     if (url.endsWith('/directory')) return Response.json({ newNonce: 'https://acme.invalid/nonce', newAccount: 'https://acme.invalid/account', newOrder: 'https://acme.invalid/order' });
     if (url.endsWith('/nonce')) return new Response(null, { headers });
     if (url.endsWith('/account')) return Response.json({}, { headers });
     if (url.endsWith('/order')) return Response.json({ status: 'valid', authorizations: [], finalize: 'https://acme.invalid/finalize', certificate: 'https://acme.invalid/certificate' }, { headers });
-    if (url.endsWith('/finalize')) return Response.json({}, { headers });
-    if (url.endsWith('/certificate')) return new Response(cert, { headers });
+    if (url.endsWith('/finalize')) {
+      const payload = JSON.parse(Buffer.from(JSON.parse(String(init?.body)).payload, 'base64url').toString());
+      writeFileSync(path.join(certDir, 'request.der'), Buffer.from(payload.csr, 'base64url'));
+      const result = Bun.spawnSync(['openssl', 'x509', '-req', '-inform', 'DER', '-in', path.join(certDir, 'request.der'), '-CA', path.join(certDir, 'cert.pem'), '-CAkey', path.join(certDir, 'key.pem'), '-set_serial', '2', '-days', '30', '-copy_extensions', 'copy', '-out', path.join(certDir, 'issued.pem')], { stderr: 'pipe' });
+      if (result.exitCode !== 0) throw new Error('Could not sign the fixture CSR');
+      issued = readFileSync(path.join(certDir, 'issued.pem'), 'utf8');
+      return Response.json({}, { headers });
+    }
+    if (url.endsWith('/certificate')) return new Response(issued, { headers });
     throw new Error('Unexpected fixture ACME URL: ' + url);
   };
 }
@@ -96,6 +104,7 @@ test('a failed direct apply does not start a previously absent listener', async 
   await https.httpsApply(managed(8082)); await settled();
   expect(servers).toHaveLength(1); expect(servers[0].stopped).toBe(true);
   expect((await https.httpsStatus()).challengeServer).toBe(false);
+  expect(notifySpy.mock.calls.some((args: unknown[]) => args[0] === 'HTTPS certificate request failed')).toBe(true);
 });
 test('same-port failure reuses the old listener without closing it', async () => {
   await https.startHttps(rebind, plain); await https.httpsApply(managed()); await settled();
@@ -150,7 +159,7 @@ test('a replaced configuration is not overwritten by failed issuance', async () 
 });
 test.skipIf(!Bun.which('openssl'))('stop during certificate download prevents certificate installation', async () => {
   issuance(); const original = fetchImpl, gate = deferred<Response>(); releases.push(() => gate.resolve(new Response(cert)));
-  fetchImpl = url => url.endsWith('/certificate') ? gate.promise : original(url);
+  fetchImpl = (url, init) => url.endsWith('/certificate') ? gate.promise : original(url, init);
   await https.startHttps(rebind, plain); await https.httpsApply(managed(8082)); await until(() => requests.some(r => r.url.endsWith('/certificate')));
   https.stopHttps(); const before = snapshot(); gate.resolve(new Response(cert)); await settled();
   expect(snapshot()).toEqual(before); expect(bindCalls).toHaveLength(0); expect(timers.size).toBe(0);

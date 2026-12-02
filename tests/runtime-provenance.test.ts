@@ -7,7 +7,7 @@ import path from 'node:path';
 
 const root = new URL('../', import.meta.url);
 const bytes = (path: string) => readFileSync(new URL(path, root));
-const text = (path: string) => bytes(path).toString('utf8');
+const text = (path: string) => bytes(path).toString('utf8').replaceAll('\r\n', '\n');
 const sha256 = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
 const gitBlob = (data: Uint8Array) => createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex');
 
@@ -73,7 +73,10 @@ describe('retained runtime provenance (offline source contracts)', () => {
     expect(text('scripts/build-linux.sh')).toContain('cp -R vendor/licenses "$pkg/vendor/licenses"');
     expect(text('scripts/build-linux.sh')).toContain('resources/warp/sha256.txt "$pkg/warp/"');
     expect(text('Dockerfile')).toContain('COPY vendor/licenses /app/vendor/licenses');
-    expect(text('Dockerfile')).toContain('COPY resources/warp /app/warp');
+    const docker = text('Dockerfile');
+    expect(docker).toContain('cp resources/warp/usque-linux-${TARGETARCH} /out/warp/');
+    expect(docker).toContain('resources/warp/LICENSE resources/warp/README.md resources/warp/usque.patch resources/warp/sha256.txt /out/warp/');
+    expect(docker).toContain('COPY --from=wireproxy /out/warp /app/warp');
     expect(text('scripts/build-linux.sh')).toContain('[ "$BUN_VERSION" = 1.4.4 ]');
   });
 

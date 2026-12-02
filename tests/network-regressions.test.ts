@@ -11,7 +11,7 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 // Evaluate the current source with isolated dependencies: no real sockets, processes, state or timers.
 function isolated(file: string, deps: Record<string, any>, exports: string[], js = false) {
   const source = readFileSync(new URL(file, import.meta.url), 'utf8')
-    .replace(/^import .*;\r?$/gm, '').replace(/^export \{[^\n]*\};\r?$/gm, '')
+    .replace(/^import .*;\r?$/gm, '').replace(/^export (?:type )?\{[^\n]*\};\r?$/gm, '')
     .replace(/\bexport default\b/g, 'const relay =').replace(/\bexport /g, '');
   const code = js ? source : new Bun.Transpiler({ loader: 'ts' }).transformSync(source);
   return new Function('deps', `const { ${Object.keys(deps).join(', ')} } = deps;\n${code}\nreturn { ${exports.join(', ')} };`)(deps);
@@ -35,6 +35,7 @@ const base = (settings: any = {}) => ({
   requestSignal: () => undefined, detached: (fn: () => any) => fn(), cancellable: (ms: number) => AbortSignal.timeout(ms), isCancelled: () => false, stopIfCancelled() {}, cancelledError: () => new GatewayError('Cancelled.', 499, 'cancelled'), takeExhaustion() {},
   psiphonReady: () => 0, setPsiphonChecker() {}, psiphonKiloLimited() {}, psiphonClean() {}, psiphonRegionsReady: () => [], scopeOfUrl: () => 'other', scopeOfKind: () => 'other',
 });
+const psiphonBase = (settings: any = {}) => Object.fromEntries(Object.entries(base(settings)).filter(([key]) => !/psiphon/i.test(key)));
 
 test('malformed percent credentials are rejected before any proxy socket is opened', async () => {
   let opened = 0;
@@ -185,7 +186,7 @@ function warpHarness(register?: (signal: AbortSignal) => Promise<any>) {
     spawn() { spawned++; return proc; }, socksBridge: async () => 'http://fake-bridge', socksConnect() {},
     fetch: async () => probeOk ? new Response('ip=8.8.8.8\nwarp=on\n') : new Response('', { status: 502 }),
     delay: async (_: number, __: any, opts: any) => { opts.signal.throwIfAborted(); }, Bun: { which: () => '', sleep: async () => {} },
-  }, ['__tunnels', '__tunnelExited', 'refreshStatus', 'warpSuccess', 'warpConnect', 'setWarpSettings', 'stopWarp', 'warpStatus', 'restartTunnel', 'status']);
+  }, ['__tunnels', '__tunnelExited', 'refreshStatus', 'warpSuccess', 'warpConnect', 'warpRotate', 'setWarpSettings', 'stopWarp', 'warpStatus', 'restartTunnel', 'status']);
   return { warp, settings, proc, timers, counts: () => ({ killed, spawned }), probe: (ok: boolean) => { probeOk = ok; } };
 }
 
@@ -259,6 +260,87 @@ test('disable aborts registration and rejects a late registration completion bef
   pending.resolve({}); expect(await connecting).toBe('cancelled');
   expect(h.counts().spawned).toBe(0); expect(h.warp.__tunnels.size).toBe(0);
   await h.warp.stopWarp();
+});
+
+test('stop during rotation registration cannot spawn or restart a late helper', async () => {
+  const pending = deferred<any>(); let signal: AbortSignal | undefined;
+  const h = warpHarness(s => { signal = s; return pending.promise; });
+  const rotating = h.warp.warpRotate().then(() => 'connected', () => 'cancelled');
+  for (let i = 0; i < 30 && !signal; i++) await tick();
+  expect(signal).toBeDefined();
+  await h.warp.stopWarp(); expect(signal!.aborted).toBe(true);
+  pending.resolve({}); expect(await rotating).toBe('cancelled');
+  await h.warp.restartTunnel(40000, 0, 1);
+  expect(h.counts().spawned).toBe(0); expect(h.warp.__tunnels.size).toBe(0);
+});
+
+test('concurrent pool checks share one scan and cancellation prevents a later stage', async () => {
+  const pending = deferred<Map<string, any>>(); let scans = 0;
+  const p = isolated('../backend/pool.ts', { ...base({ enabled: true }), storedProxies: () => [] }, ['testPool', 'stopPoolTest', 'poolJob', '__setPoolEntries', '__setApiRunner']);
+  const entry = { url: 'http://8.8.8.8:8080', proxy: 'http://8.8.8.8:8080', host: '8.8.8.8', port: 8080, proto: 'http' };
+  p.__setPoolEntries([entry]); p.__setApiRunner(async () => { scans++; return pending.promise; });
+  await Promise.all([p.testPool({ deep: true, api: true }), p.testPool({ deep: true, api: true })]);
+  expect(scans).toBe(1); expect(p.poolJob().running).toBe(true);
+  p.stopPoolTest(); pending.resolve(new Map([[entry.url, { latency: 10, status: 200 }]]));
+  for (let i = 0; i < 20; i++) await tick();
+  expect(p.poolJob().running).toBe(false); expect(p.poolJob().phase).toBe('stopped');
+});
+
+test('IPv4-mapped IPv6 SOCKS destinations encode all sixteen bytes', () => {
+  const { ipv6Bytes } = isolated('../backend/socks-bridge.ts', { net }, ['ipv6Bytes']);
+  expect(ipv6Bytes('::ffff:192.0.2.1').toString('hex')).toBe('00000000000000000000ffffc0000201');
+  expect(ipv6Bytes('2001:db8::192.0.2.1').toString('hex')).toBe('20010db80000000000000000c0000201');
+});
+
+test('SOCKS bridge cache hits refresh idle age and a failed listener is removed', async () => {
+  let now = 0;let fail = false;let closed = 0;
+  const s = isolated('../backend/socks-bridge.ts', {
+    Date: { now: () => now },setInterval: timer,clearInterval() {},
+    net: { createServer() { const server: any = new EventEmitter();server.close = () => { closed++; };server.address = () => ({port:1234});server.listen = (_port: number,_host: string,cb: () => void) => queueMicrotask(() => fail ? server.emit('error',new Error('listen failed')) : cb());return server; } },
+  }, ['socksBridge','sweep','bridgeCount','closeSocksBridges']);
+  const up = {host:'127.0.0.1',port:1080};await s.socksBridge(up);now=100;await s.socksBridge(up);now=150;s.sweep(100);expect(s.bridgeCount()).toBe(1);
+  now=201;s.sweep(100);expect(s.bridgeCount()).toBe(0);expect(closed).toBe(1);
+  fail=true;await expect(s.socksBridge(up)).rejects.toThrow('listen failed');await tick();expect(s.bridgeCount()).toBe(0);
+  fail=false;expect(await s.socksBridge(up)).toBe('http://127.0.0.1:1234');s.closeSocksBridges();
+});
+
+test('Psiphon stdout and stderr fragments never share a notice buffer', async () => {
+  const proc: any = new EventEmitter(); proc.stdout = new EventEmitter(); proc.stderr = new EventEmitter();
+  const p = isolated('../backend/psiphon.ts', {
+    ...psiphonBase(), __exitTest: {}, registerExitGroup() {}, logEvent() {},
+    statSync: () => ({ isFile: () => true }), accessSync() {}, existsSync: () => true, readFileSync: () => '{}',
+    spawn: () => { queueMicrotask(() => proc.emit('spawn')); return proc; },
+  }, ['launch']);
+  const notices: any[] = [];await p.launch('DE', '/fixture', 47100, (n: any) => notices.push(n));
+  proc.stdout.emit('data', Buffer.from('{"noticeType":"Tunnels",'));
+  proc.stderr.emit('data', Buffer.from('{"noticeType":"Alert","data":{"message":"stderr"}}\n'));
+  proc.stdout.emit('data', Buffer.from('"data":{"count":1}}\n'));
+  expect(notices.map(n => n.noticeType)).toEqual(['Alert', 'Tunnels']);
+});
+
+test('Psiphon launch failure removes its unspawned instance and permits a retry', async () => {
+  let launches = 0;
+  const p = isolated('../backend/psiphon.ts', {
+    ...psiphonBase({ psiphon: { regions: ['DE'] } }), __exitTest: {}, registerExitGroup() {}, logEvent() {},
+    statSync: () => ({ isFile: () => true }), accessSync() {}, existsSync: () => true, readFileSync: () => '{}',
+    freePort: async () => 47100, cpSync() {}, rmSync() {},
+    spawn: () => { launches++;const proc: any = new EventEmitter();proc.stdout = new EventEmitter();proc.stderr = new EventEmitter();queueMicrotask(() => proc.emit('error', new Error('fixture launch failure')));return proc; },
+  }, ['startInstance', '__instances']);
+  for (let i = 0; i < 2; i++) { await expect(p.startInstance('DE')).rejects.toThrow('fixture launch failure');expect(p.__instances.size).toBe(0); }
+  expect(launches).toBe(2);
+});
+
+test('overlapping Psiphon exit lookups share one in-flight lookup and ignore a removed instance', async () => {
+  const pending = deferred<any>();let lookups = 0;
+  const p = isolated('../backend/psiphon.ts', {
+    ...psiphonBase({ psiphon: { regions: ['DE'] } }), __exitTest: {}, registerExitGroup() {}, logEvent() {},
+    traceVia: () => { lookups++;return pending.promise; },
+  }, ['learnExit', '__instances']);
+  const inst = { region: 'DE', port: 47100, exitIp: '', location: '' };
+  p.__instances.set('DE',inst);
+  const first = p.learnExit(inst,true);await p.learnExit(inst,false);expect(lookups).toBe(1);
+  p.__instances.delete('DE');pending.resolve({ip:'198.51.100.20',loc:'DE'});await first;
+  expect(inst.exitIp).toBe('');
 });
 
 const text = 'data: {"message":"compressed response"}\n\n';

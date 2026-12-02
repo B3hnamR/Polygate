@@ -5,9 +5,11 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { settings, models, logs } from '../backend/state';
 import { __captureKeyTestState, authenticate, checkTokenRate, modelAllowed, recordUsage } from '../backend/keys';
 import { inference, queue } from '../backend/gateway';
+import { toChat } from '../backend/protocols';
 import type { ApiKey, Model } from '../backend/types';
 
 const enc = new TextEncoder();
+const estimate = (body: any) => Math.ceil(JSON.stringify(toChat(body, 'chat')).length / 4);
 const sse = (data: unknown) => `data: ${typeof data === 'string' ? data : JSON.stringify(data)}\n\n`;
 const chunk = (delta: any, finish_reason: string | null = null) => ({ choices: [{ index: 0, delta, finish_reason }] });
 const reply = (...events: unknown[]) => new Response(events.map(sse).join(''), { headers: { 'content-type': 'text/event-stream' } });
@@ -70,7 +72,7 @@ test('request count includes unsuccessful attempts and failed dispatches retain 
     const req = { headers: { authorization: `Bearer ${key.value}` } } as IncomingMessage;
     authenticate(req, false); expect(key.requests).toBe(0);
     fetch(() => { throw new Error('synthetic upstream failure'); });
-    const result = await send(); expect(result.statusCode).toBe(502); expect(key.requests).toBe(1); expect(key.used).toBe(Math.ceil(JSON.stringify(body).length / 4)); expect(key.lastUsed).toBeGreaterThan(0);
+    const result = await send(); expect(result.statusCode).toBe(502); expect(key.requests).toBe(1); expect(key.used).toBe(estimate(body)); expect(key.lastUsed).toBeGreaterThan(0);
     authenticate(req, false); checkTokenRate(key); recordUsage(key.id, 0); expect(key.requests).toBe(1);
   });
 });
@@ -81,7 +83,7 @@ test('complete usage-less replies debit estimated input and content, not SSE ove
     fetch(() => reply({ id: 'metadata'.repeat(200), ...chunk({ content: text, reasoning_content: reasoning, tool_calls: [{ index: 0, function: { arguments: args } }] }) }, chunk({}, 'tool_calls'), '[DONE]'));
     await send(); await send();
     const output = Math.ceil([text, reasoning, args].reduce((n, s) => n + JSON.stringify(s).length - 2, 0) / 4);
-    expect(key.used).toBe(2 * (Math.ceil(JSON.stringify(body).length / 4) + output)); expect(key.requests).toBe(2);
+    expect(key.used).toBe(2 * (estimate(body) + output)); expect(key.requests).toBe(2);
   });
 });
 
@@ -90,10 +92,10 @@ test('collected usage-less replies are charged and valid terminal zero usage sti
     const collected = { ...body, stream: false };
     fetch(() => reply(chunk({ content: 'answer' }), chunk({}, 'stop'), '[DONE]'));
     const result = await send(collected); expect(result.statusCode).toBe(200);
-    const estimate = Math.ceil(JSON.stringify(collected).length / 4) + Math.ceil('answer'.length / 4);
-    expect(key.used).toBe(estimate);
+    const total = estimate(collected) + Math.ceil('answer'.length / 4);
+    expect(key.used).toBe(total);
     fetch(() => reply({ ...chunk({}, 'stop'), usage: { prompt_tokens: 0, completion_tokens: 0 } }, '[DONE]'));
-    await send(); expect(key.used).toBe(estimate); expect(key.requests).toBe(2);
+    await send(); expect(key.used).toBe(total); expect(key.requests).toBe(2);
   });
 });
 
@@ -105,7 +107,7 @@ test('repeated cancellation after content but before usage advances both budget 
       init.signal.addEventListener('abort', () => controller.error(init.signal.reason), { once: true });
     } }), { headers: { 'content-type': 'text/event-stream' } }));
     for (let i = 0; i < 3; i++) { const sink = new Sink(); sink.onWrite = s => { if (s.includes(text)) sink.emit('close'); }; await send(body, sink); }
-    const perRequest = Math.ceil(JSON.stringify(body).length / 4) + Math.ceil(text.length / 4);
+    const perRequest = estimate(body) + Math.ceil(text.length / 4);
     expect(key.used).toBe(3 * perRequest); expect(key.requests).toBe(3);
     const row = logs(20).find(row => row.keyId === key.id); expect(row?.status).toBe(499); expect(row?.output).toBeGreaterThan(0);
     key.tpm = key.used; expect(() => checkTokenRate(key)).toThrow(/Token rate limit/);
@@ -115,15 +117,15 @@ test('repeated cancellation after content but before usage advances both budget 
 
 test('complete terminal usage is authoritative, while early, partial and interrupted usage use conservative maxima', async () => {
   await fixture(async ({ key, body, send, fetch }) => {
-    const long = 'x'.repeat(800); const estimate = Math.ceil(JSON.stringify(body).length / 4);
+    const long = 'x'.repeat(800); const input = estimate(body);
     fetch(() => reply(chunk({ content: long }), { ...chunk({}, 'stop'), usage: { prompt_tokens: 2, completion_tokens: 3 } }, '[DONE]'));
     await send(); expect(key.used).toBe(5);
     fetch(() => reply({ ...chunk({ content: long }), usage: { prompt_tokens: 1, completion_tokens: 1 } }, chunk({}, 'stop'), '[DONE]'));
-    await send(); expect(key.used).toBe(5 + estimate + 200);
+    await send(); expect(key.used).toBe(5 + input + 200);
     fetch(() => reply(chunk({ content: long }), { ...chunk({}, 'stop'), usage: { prompt_tokens: 1 } }, '[DONE]'));
-    await send(); expect(key.used).toBe(5 + 2 * (estimate + 200));
+    await send(); expect(key.used).toBe(5 + 2 * (input + 200));
     fetch(() => reply({ ...chunk({ content: 'short' }), usage: { prompt_tokens: 500, completion_tokens: 300 } }));
-    await send(); expect(key.used).toBe(805 + 2 * (estimate + 200));
+    await send(); expect(key.used).toBe(805 + 2 * (input + 200));
   });
 });
 
@@ -170,7 +172,7 @@ test('cancellation makes even full usage conservative when the stream has not co
       init.signal.addEventListener('abort', () => controller.error(init.signal.reason), { once: true });
     } }), { headers: { 'content-type': 'text/event-stream' } }));
     const sink = new Sink(); sink.onWrite = s => { if (s.includes(text)) sink.emit('close'); };
-    await send(body, sink); expect(key.used).toBe(Math.ceil(JSON.stringify(body).length / 4) + 100);
+    await send(body, sink); expect(key.used).toBe(estimate(body) + 100);
   });
 });
 
@@ -178,7 +180,7 @@ test('one finished choice cannot make multi-choice partial usage authoritative',
   await fixture(async ({ key, body, send, fetch }) => {
     const request = { ...body, n: 2 }; const text = 'x'.repeat(400);
     fetch(() => reply(chunk({ content: text }), { ...chunk({}, 'stop'), usage: { prompt_tokens: 1, completion_tokens: 1 } }));
-    await send(request); expect(key.used).toBe(Math.ceil(JSON.stringify(request).length / 4) + 100);
+    await send(request); expect(key.used).toBe(estimate(request) + 100);
   });
 });
 
@@ -189,13 +191,13 @@ test('a body error after finish does not make reported usage authoritative', asy
       source = controller; controller.enqueue(enc.encode(sse(chunk({ content: text })) + sse({ ...chunk({}, 'stop'), usage: { prompt_tokens: 1, completion_tokens: 1 } })));
     } }), { headers: { 'content-type': 'text/event-stream' } }));
     const sink = new Sink(); sink.onWrite = s => { if (s.includes('finish_reason') && s.includes('stop')) source.error(new Error('synthetic body failure')); };
-    await send(body, sink); expect(key.used).toBe(Math.ceil(JSON.stringify(body).length / 4) + 100);
+    await send(body, sink); expect(key.used).toBe(estimate(body) + 100);
   });
 });
 
 test('completed usage is charged before releasing the next queued request', async () => {
   await fixture(async ({ key, body, send, fetch }) => {
-    const input = Math.ceil(JSON.stringify(body).length / 4);
+    const input = estimate(body);
     key.budget = input + body.max_tokens; key.limit = 1; queue.max = 1;
     const started = deferred(), finish = deferred(), queued = deferred(); let calls = 0;
     fetch(async () => { calls++; started.resolve(); await finish.promise; return reply(chunk({ content: 'answer' }), { ...chunk({}, 'stop'), usage: { prompt_tokens: input, completion_tokens: body.max_tokens } }, '[DONE]'); });

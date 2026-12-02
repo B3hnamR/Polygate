@@ -12,6 +12,7 @@ const save = () => { try { writeFileAtomic(file, JSON.stringify(items.slice(0, 1
 const recent = new Map<string, number>();
 // Repeats of the same event inside the quiet period are dropped so a flapping route cannot flood the list or the webhook.
 export function notify(title: string, message: string, type: Notice['type'] = 'info', key = title + '|' + message, quietMs = 10 * 60000) {
+  title = redactError(title); message = redactError(message);
   const last = recent.get(key); if (last && Date.now() - last < quietMs) return;
   recent.set(key, Date.now()); if (recent.size > 500) recent.clear();
   const item: Notice = { id: randomUUID(), title, message, type, time: Date.now(), read: false };
@@ -65,5 +66,5 @@ export function startNotifier() {
     if (modelsUp !== undefined && (ready > 0) !== modelsUp) ready > 0 ? notify('Models recovered', `${ready} model(s) are ready.`, 'success', 'models-up') : notify('No model is ready', 'Every model is cooling down or unavailable.', 'error', 'models-down');
     modelsUp = ready > 0;
   };
-  const timer = setInterval(tick, 30000); timer.unref(); setTimeout(tick, 2000).unref(); return () => clearInterval(timer);
+  const timer = setInterval(tick, 30000); timer.unref(); const initial = setTimeout(tick, 2000); initial.unref(); return () => { clearTimeout(initial); clearInterval(timer); };
 }

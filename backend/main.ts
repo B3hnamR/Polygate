@@ -24,7 +24,7 @@ import { version } from './version';
 import { closeSocksBridges } from './socks-bridge';
 import { logEvent, captureConsole, adminAction } from './logbook';
 import { handleMcp, syncMcp, stopMcp } from './mcp';
-import { setEngineGateway, stopEngine, pruneOldEngines } from './agent-engine';
+import { setEngineGateway, stopEngine, pruneOldEngines, enginePaths } from './agent-engine';
 import { pruneAgentBackups, stopAgent } from './agent';
 const mimeTypes:Record<string,string>={'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.json':'application/json','.png':'image/png','.ico':'image/x-icon','.woff':'font/woff','.woff2':'font/woff2','.map':'application/json','.txt':'text/plain'};
 export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),host=serverConfig().host){
@@ -40,7 +40,7 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
     res.setHeader('x-content-type-options','nosniff');res.setHeader('referrer-policy','no-referrer');
     try{
       const hostHeader=String(req.headers.host||'');if(!hostAllowed(hostHeader))throw new GatewayError('Unrecognized Host header. Set POLYGATE_ALLOWED_HOSTS to this hostname.',403);
-      const url=new URL(req.url||'/','http://'+hostHeader);let p=url.pathname;
+      let url:URL;try{if(!hostHeader||/[\s/@\\?#]/.test(hostHeader))throw new Error();url=new URL(req.url||'/','http://'+hostHeader);}catch{throw new GatewayError('Invalid Host header or request URL',400,'invalid_request_error');}let p=url.pathname;
       // With a dashboard path (POLYGATE_DASHBOARD_PATH=/polygate) everything under it is the same app, so "/polygate/admin/..." and "/polygate/v1/..."
       // behave like "/admin/..." and "/v1/...". The bare root only forwards to it; the pages and assets are not served there. The API, the health
       // checks and the local management commands keep answering at the root as well, so existing clients and monitoring do not break.
@@ -55,8 +55,8 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
       if(p==='/mcp'||p.startsWith('/mcp/'))return await handleMcp(req,res,p);
       // The OpenAI/Anthropic surface is protected by API keys and must be callable from browser clients; everything else is same-origin only.
       if(p.startsWith('/v1/')){res.setHeader('access-control-allow-origin','*');res.setHeader('access-control-allow-headers','authorization, content-type, x-api-key, anthropic-version, anthropic-beta, x-session-id');res.setHeader('access-control-allow-methods','GET, POST, OPTIONS');res.setHeader('access-control-expose-headers','x-polygate-model, x-polygate-route, x-polygate-chain, x-polygate-skipped, retry-after');res.setHeader('access-control-max-age','600');if(req.method==='OPTIONS'){res.writeHead(204);res.end();return;}}
-      else if(req.headers.origin){let originHost='';try{originHost=new URL(String(req.headers.origin)).host;}catch{/* malformed origin is refused below */}
-        if(originHost!==hostHeader&&!(process.env.POLYGATE_DEV==='1'&&req.headers.origin==='http://127.0.0.1:5173'))throw new GatewayError('Cross-origin request refused',403);}
+      else if(req.headers.origin){let sameOrigin=false;try{const scheme=isHttps(req)?'https:':'http:';sameOrigin=new URL(String(req.headers.origin)).origin===new URL(scheme+'//'+hostHeader).origin;}catch{/* malformed origin is refused below */}
+        if(!sameOrigin&&!(process.env.POLYGATE_DEV==='1'&&req.headers.origin==='http://127.0.0.1:5173'))throw new GatewayError('Cross-origin request refused',403);}
       if(isHttps(req))res.setHeader('strict-transport-security','max-age=31536000');
       if(p==='/health'||p==='/healthz')return json(res,200,{ok:true,app:'Polygate',version,enabled:settings.enabled,uptime:Math.round(process.uptime())});
       if(p==='/readyz'){const r=readiness();return json(res,r.ready?200:503,{status:r.ready?'ready':'not_ready',...r});}
@@ -81,7 +81,7 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
           if(p==='/admin/password'&&req.method==='POST'){const b=await readJson(req,4096);changePassword(String(b.current||''),String(b.next||''),token,clientIp(req));res.setHeader('set-cookie',sessionCookie(createSession(),isHttps(req)));json(res,200,{ok:true});}
           else if(p==='/admin/reset-password'&&req.method==='POST'){if(!(req as any).polygateManager)throw new GatewayError('Only the local manager can reset the password',403);const b=await readJson(req);resetPassword(String(b.password||''));json(res,200,{ok:true});}
           else if(p==='/admin/signout-all'&&req.method==='POST'){signOutEverywhere();res.setHeader('set-cookie',sessionCookie('',isHttps(req),0));json(res,200,{ok:true});}
-          else if(p==='/admin/shutdown'&&req.method==='POST'){json(res,200,{ok:true});setTimeout(()=>close().then(()=>process.exit(0)),100);}
+          else if(p==='/admin/shutdown'&&req.method==='POST'){json(res,200,{ok:true});setTimeout(()=>{void close().then(()=>process.exit(0),e=>{console.error('[gateway] Shutdown failed:',redactError(String(e)));process.exit(1);});},100);}
           else await withRequestCancel(res,req,()=>admin(req,res,p));
           if(action)logEvent('info',action[0],action[1]);return;
         }catch(e:any){if(action)logEvent('warn',action[0],`${action[2]} failed: ${redactError(e?.message||String(e))}`);throw e;}
@@ -116,7 +116,7 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
   // The agent engine sends its model requests to this gateway, on loopback, whatever address the listener has.
   setEngineGateway(`http://127.0.0.1:${actual}`);
   // Agent backup copies nothing needs any more (folder backups are off by default) are cleaned up a minute after the start.
-  if(serverConfig().desktop)setTimeout(()=>pruneAgentBackups(true),60000).unref?.();
+  const backupPrune=desktop?setTimeout(()=>pruneAgentBackups(true),60000):undefined;backupPrune?.unref?.();
   let current:{port:number;host:string;tls?:{cert:string;key:string}}={port:actual,host:firstHost,tls:secure.tls};
   // Swaps the listener (new certificate, new port, HTTPS on or off). The new socket is up before the old one stops accepting, so requests are not refused.
   // Where the port cannot be shared (same port, no reusePort), the old socket closes first; if the new bind then fails too, the previous
@@ -132,16 +132,18 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
         catch(restore){console.error('[https] Could not restore the previous listener:',redactError(String(restore)));}
         throw e;
       }
-      server=next;actual=next.port as number;current={...o,port:actual};return actual;
+      server=next;actual=next.port as number;current={...o,port:actual};setEngineGateway(`http://127.0.0.1:${actual}`);return actual;
     }
     const old=server;server=next;actual=next.port as number;current={...o,port:actual};setEngineGateway(`http://127.0.0.1:${actual}`);old.stop();return actual;
   };
-  const close=async()=>{logEvent('info','gateway','Polygate is stopping');stopMcp();flushKeys();server.stop(true);stopHttps();stopBridge();closeSocksBridges();stopAgent();await Promise.all([stopWarp(),stopPsiphon(),stopSurfshark(),stopEngine()]);};
+  let closing:Promise<void>|undefined;
+  const close=()=>closing??=(async()=>{clearInterval(timer);clearTimeout(backupPrune);clearTimeout(enginePrune);stopAutoChecks();stopNotifier();stopRecheck();stopPool();logEvent('info','gateway','Polygate is stopping');stopMcp();flushKeys();server.stop(true);stopHttps();stopBridge();closeSocksBridges();stopAgent();await Promise.all([stopWarp(),stopPsiphon(),stopSurfshark(),stopEngine()]);})();
   if(process.env.POLYGATE_NO_DISCOVERY!=='1')discover().catch(e=>console.error('[catalog]',redactError(String(e))));
   startWarp().catch(e=>console.error('[warp]',redactError(String(e))));
   startPsiphon().catch(e=>console.error('[psiphon]',redactError(String(e))));
   startSurfshark().catch(e=>console.error('[surfshark]',redactError(String(e))));
-  setTimeout(()=>{try{pruneOldEngines();}catch(e){console.error('[agent]',redactError(String(e)));}},5000).unref?.();
+  const prunePaths=desktop?enginePaths():undefined;
+  const enginePrune=prunePaths?setTimeout(()=>{try{pruneOldEngines(prunePaths);}catch(e){console.error('[agent]',redactError(String(e)));}},5000):undefined;enginePrune?.unref?.();
   syncMcp();
   const stopPool=startPoolMaintenance();
   if(!desktop)startHttps(rebind,{port:secure.tls?port:actual,host}).catch(e=>console.error('[https]',redactError(String(e))));
@@ -153,11 +155,11 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
   if(password.generated)console.log(JSON.stringify({polygateDashboardPassword:{file:password.file}}));
   logEvent('info','gateway',`Polygate ${version} started on ${secure.tls?'https':'http'}://${firstHost.includes(':')?`[${firstHost}]`:firstHost}:${actual}`,{version,runtime:Bun.version,platform:process.platform,mode:desktop?'desktop':'server',state:stateDir});
   console.log(JSON.stringify({polygateReady:true,port:actual,host,https:!!secure.tls}));
-  return {get server(){return server;},get port(){return actual;},token,close:async()=>{clearInterval(timer);stopAutoChecks();stopNotifier();stopRecheck();stopPool();await close();}};
+  return {get server(){return server;},get port(){return actual;},token,close};
 }
 if(import.meta.main){
   // A forgotten promise (a cancelled body, a background check) must not end a gateway that is serving other requests: log it instead.
   process.on('unhandledRejection',e=>console.error('[gateway] Unhandled rejection:',redactError(String((e as any)?.stack||e))));
   captureConsole();
-  const app=await startGateway();for(const signal of ['SIGINT','SIGTERM'] as const)process.on(signal,()=>app.close().then(()=>process.exit(0)));
+  const app=await startGateway();for(const signal of ['SIGINT','SIGTERM'] as const)process.once(signal,()=>{void app.close().then(()=>process.exit(0),e=>{console.error('[gateway] Shutdown failed:',redactError(String(e)));process.exit(1);});});
 }

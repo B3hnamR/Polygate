@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {AlertCircle,Info,Loader2,Power,RefreshCw,Route as RouteIcon,ShieldHalf,X} from 'lucide-react';
 import {api,isCancelled} from './api';
 import {Badge,Button,Select,Toggle,usePoll,useCancel} from './ui';
@@ -21,8 +21,9 @@ export function PsiphonPanel({notice,onChanged}:{notice:Notice;onChanged:()=>voi
   useEffect(()=>{if(s&&!dirty)setPicked(s.config.regions);},[s,dirty]);
   // Updating servers can take a minute and a half: it can be cancelled (the gateway stops the client and keeps the old list).
   const {start,cancel}=useCancel(false);
-  async function run(name:string,path:string,body:unknown={},done=''){setBusy(name);try{await api(path,body,name==='update'?start():undefined); // only the server update holds the cancel; a setting saved meanwhile must not stop it
-if(done)notice(done);await reload();onChanged();return true;}catch(e){if(isCancelled(e))notice(name==='update'?'Server update cancelled; the current list is kept':'Cancelled');else notice(String((e as Error)?.message||e),'error');await reload();return false;}finally{setBusy('');}}
+  const acting=useRef(false);
+  async function run(name:string,path:string,body:unknown={},done=''){if(acting.current||s?.busy)return false;acting.current=true;setBusy(name);try{await api(path,body,name==='update'?start():undefined);
+if(done)notice(done);await reload();onChanged();return true;}catch(e){if(isCancelled(e))notice(name==='update'?'Server update cancelled; the current list is kept':'Cancelled');else notice(String((e as Error)?.message||e),'error');await reload();return false;}finally{acting.current=false;setBusy('');}}
   const save=(patch:Partial<PsiphonInfo['config']>,done='Psiphon settings saved')=>run('save','/admin/psiphon/settings',patch,done);
   if(!s)return <section className="section-block form-section psiphon-panel"><div className="section-top"><div className="section-title"><ShieldHalf size={19}/><h2>Psiphon</h2></div></div>
     {error?<div className="error-banner" role="alert"><AlertCircle size={16}/><span>{error}</span><Button onClick={()=>void reload()}>Try again</Button></div>:<div className="loading"><Loader2 className="spin"/> Checking Psiphon…</div>}</section>;
@@ -61,7 +62,7 @@ if(done)notice(done);await reload();onChanged();return true;}catch(e){if(isCance
         </div>
       </div>;})}</div>}
 
-      <div className="psi-mode" role="radiogroup" aria-label="How Psiphon picks a region">
+      <fieldset className="plain-fieldset" disabled={working}><div className="psi-mode" role="radiogroup" aria-label="How Psiphon picks a region">
         <label className={c.mode==='spread'?'on':''}><input type="radio" name="psi-mode" checked={c.mode==='spread'} onChange={()=>void save({mode:'spread'},'Psiphon takes turns over its regions')}/><span><strong>Take turns</strong><small>Each request uses the next connected region (round robin).</small></span></label>
         <label className={c.mode==='single'?'on':''}><input type="radio" name="psi-mode" checked={c.mode==='single'} onChange={()=>void save({mode:'single',pinned:c.pinned||c.regions[0]||''},'Psiphon stays on one region')}/><span><strong>Stay on one region</strong><small>Every request uses the same connection until you choose another.</small></span></label>
       </div>
@@ -71,7 +72,7 @@ if(done)notice(done);await reload();onChanged();return true;}catch(e){if(isCance
       <Toggle checked={c.renew} onChange={renew=>void save({renew},renew?'Used-up regions get a new address and are checked first':'Used-up regions keep their address')} label="Get a new address when one is used up, and check it" detail="When OpenCode Free or Kilo says a region's exit is used up, the region reconnects for a new address. Polygate sends one small request to that same provider through it, and puts the region back in turn for that provider only once it answers. Other providers keep using the region meanwhile. At most three new addresses an hour per region."/>
       <Toggle checked={c.autoStart} onChange={autoStart=>void save({autoStart},autoStart?'Psiphon connects when Polygate starts':'Psiphon waits for Connect')} label="Connect when Polygate starts" detail="Brings the chosen regions up after a restart or reboot. While Psiphon is the route in use it always reconnects, so requests are not left without their route."/>
       <Toggle checked={c.enabled} onChange={enabled=>void save({enabled},enabled?'Psiphon is on':'Psiphon is off')} label="Psiphon enabled" detail="Turn it off to stop every region and take the Psiphon route out of use."/>
-      <p className="muted fine-print"><Info size={14}/> Psiphon's exit addresses are shared with its other users, so OpenCode can already count one as used up.{s.spent?` ${s.spent} exit${s.spent>1?'s are':' is'} marked used up today.`:''} Psiphon's client is GPL-3.0 software from Psiphon Inc. ({s.platform}).</p>
+      </fieldset><p className="muted fine-print"><Info size={14}/> Psiphon's exit addresses are shared with its other users, so OpenCode can already count one as used up.{s.spent?` ${s.spent} exit${s.spent>1?'s are':' is'} marked used up today.`:''} Psiphon's client is GPL-3.0 software from Psiphon Inc. ({s.platform}).</p>
     </>}
   </section>;
 }

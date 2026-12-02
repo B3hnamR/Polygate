@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 // State folder and POLYGATE_NO_DISCOVERY come from tests/setup.ts.
 const { settings } = await import('../backend/state');
-const { mcpConfig, saveServers, callTool, settle, stopMcp, serverStatus, cleanServer } = await import('../backend/mcp');
+const { mcpConfig, saveServers, callTool, settle, stopMcp, serverStatus, cleanServer, reconnect } = await import('../backend/mcp');
 const dir = mkdtempSync(path.join(os.tmpdir(), 'pg-mcp-'));
 const saved = { mcp: settings.mcp };
 afterAll(() => { stopMcp(); settings.mcp = saved.mcp; rmSync(dir, { recursive: true, force: true }); fixture.stop(true); });
@@ -64,6 +64,12 @@ test('a connection that is already ready is not reused after its address changed
   saveServers([http('/first')]); await settle('srv', 10000); expect(await text('srv')).toBe('reached /first');
   mcpConfig().servers = [http('/second')]; // settings changed without the usual re-sync
   expect(await text('srv')).toBe('reached /second');
+});
+
+test('reconnect creates a missing live entry for a saved enabled server', async () => {
+  stopMcp(); mcpConfig().enabled = true; mcpConfig().servers = [http('/reconnect')];
+  const result = await reconnect('srv'); expect(result.status.state).toBe('ready');
+  expect(await text('srv')).toBe('reached /reconnect');
 });
 
 // A local program whose answer is written in two pieces, cut inside a three-byte character.

@@ -36,7 +36,7 @@ export function MiniView({ data, base, apiKey, busy, copy, notice, onToggle, onR
       <div className="mini-line"><Badge state={gs.badge}>{gs.label}</Badge><span className="toolbar-spacer" />
         <button className="mini-button" disabled={busy} onClick={onToggle}>{online ? <Pause size={13} /> : <Play size={13} />}{online ? 'Pause' : 'Resume'}</button></div>
       <div className="mini-field"><span className="subtle">Route</span>
-        <Select aria-label="Route for requests" value={data.settings.routeId} onChange={id => { if (id === 'warp' && !connected && hasWarp) notice('WARP is not connected yet: press Connect first.', 'error'); onRoute(id); }}>
+        <Select disabled={busy} aria-label="Route for requests" value={data.settings.routeId} onChange={id => { if (id === 'warp' && !connected && hasWarp) { notice('WARP is not connected yet: press Connect first.', 'error'); return; } onRoute(id); }}>
           {routes.map(r => <option key={r.id} value={r.id}>{routeOptionLabel(r.name, data.routeInfo?.[r.id])}</option>)}
         </Select></div>
       {warp && warp.state !== 'disabled' && <div className="mini-warp">

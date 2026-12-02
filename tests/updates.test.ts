@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -132,7 +132,11 @@ describe('Windows portable downloads', () => {
       try {
         const updater = createPortableUpdater({ version: '0.2.0', target, tempDir: directory, resultPath: path.join(directory, 'result.json'), fetcher: fixtureFetch({ badHash: !failHelper }), onReady: () => { quit = true; }, launchHelper: async () => { throw new Error('helper unavailable'); } });
         const result = await updater.install(); expect(result.status).toBe('error'); expect(quit).toBe(false); expect(readFileSync(target, 'utf8')).toBe('old');
-        expect(readdirSync(directory)).toEqual(['Old.exe']);
+        const remaining = readdirSync(directory);
+        if (failHelper) {
+          const stage = remaining.find(name => name.startsWith('polygate-update-'))!;
+          expect(readFileSync(path.join(directory, stage, 'cancelled'), 'utf8')).toBe('cancelled');
+        } else expect(remaining).toEqual(['Old.exe']);
       } finally { cleanup(directory); }
     }
   });
@@ -148,6 +152,26 @@ describe('Windows portable downloads', () => {
 
 const windowsTest = process.platform === 'win32' ? test : test.skip;
 const rollbackName = /^\.polygate-backup-\d{13}-[0-9a-f]{32}\.exe$/;
+for (const failure of ['result', 'ack', 'launch', 'pre-ready'] as const) windowsTest(`helper ${failure} failure preserves replacement boundaries without duplicate launches`, () => {
+  const directory = temporary('polygate-update-helper-error-'), staging = temporary('polygate-update-');
+  const target = path.join(directory, 'Portable.exe'), staged = path.join(staging, 'update.exe');
+  const resultPath = failure === 'result' ? path.join(directory, 'missing', 'result.json') : path.join(directory, 'result.json');
+  const configPath = path.join(staging, 'update.json'), launches = path.join(directory, 'launches');
+  writeFileSync(target, 'old executable'); writeFileSync(staged, bytes);
+  if (failure === 'ack') mkdirSync(path.join(directory, 'update-started.json'));
+  writeFileSync(configPath, JSON.stringify({ target, staged, expectedHash: failure === 'pre-ready' ? '0'.repeat(64) : sha, parentPid: 0, resultPath, version: '0.3.0' }));
+  const script = path.join(staging, 'apply-update.ps1'); writeFileSync(script, readFileSync(path.resolve('desktop/apply-update.ps1')));
+  const quote = (s: string) => "'" + s.replaceAll("'", "''") + "'";
+  const code = `function Start-Process { param($FilePath, $WorkingDirectory); [IO.File]::AppendAllText(${quote(launches)}, 'launch'); throw 'fixture launch failure' }; & ${quote(script)} -ConfigPath ${quote(configPath)} ${failure === 'result' ? '-NoLaunch' : ''}`;
+  try {
+    const run = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', code], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+    expect(run.error).toBeUndefined(); expect(run.status, run.stderr).toBe(failure === 'pre-ready' ? 1 : 0);
+    expect(readFileSync(target)).toEqual(failure === 'pre-ready' ? Buffer.from('old executable') : bytes);
+    expect(existsSync(launches)).toBe(failure === 'ack' || failure === 'launch');
+    if (failure === 'ack' || failure === 'launch') expect(readFileSync(launches, 'utf8')).toBe('launch');
+    expect(readdirSync(directory).filter(f => rollbackName.test(f))).toHaveLength(failure === 'pre-ready' ? 0 : 1);
+  } finally { cleanup(directory); if (existsSync(staging)) cleanup(staging); }
+}, 20000);
 describe('real Windows replacement helper', () => {
   for (const badHash of [false, true]) windowsTest(badHash ? 'rejects tampered bytes while preserving the original' : 'atomically replaces an executable with spaces and apostrophes in its path', () => {
     const directory = temporary('polygate-update-target-'), staging = temporary('polygate-update-');

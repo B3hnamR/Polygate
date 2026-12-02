@@ -64,7 +64,9 @@ test('desktop, Linux and Docker provision verified helpers before packaging', ()
   expect(stage).toContain('RUN python scripts/fetch-wireproxy.py linux-amd64 && python scripts/fetch-wireproxy.py linux-arm64');
   expect(stage).not.toContain('windows-amd64');
   expect(stage).not.toContain('fetch-wireproxy.py all');
-  expect(docker.slice(runtimeStart)).toContain('COPY --from=wireproxy /src/resources/surfshark /app/surfshark');
+  expect(stage).toContain('cp resources/surfshark/wireproxy-linux-${TARGETARCH} /out/surfshark/');
+  expect(stage).toContain('resources/surfshark/LICENSE resources/surfshark/README.md resources/surfshark/sha256.txt /out/surfshark/');
+  expect(docker.slice(runtimeStart)).toContain('COPY --from=wireproxy /out/surfshark /app/surfshark');
   expect(docker).not.toMatch(/^COPY resources\/surfshark\s/m);
   expect(text('.dockerignore').split(/\r?\n/)).toContain('resources/surfshark/wireproxy-*');
 });

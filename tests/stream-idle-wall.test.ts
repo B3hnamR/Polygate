@@ -18,7 +18,7 @@ const upstream = (parts: number, gap: number, hang: boolean) => new Response(new
 const before = adapters.config.timeoutMs; adapters.config.timeoutMs = 300;
 const server = http.createServer((req, res) => {
   const q = new URL(req.url || '/', 'http://x').searchParams;
-  stream(req, res, upstream(Number(q.get('parts')), Number(q.get('gap')), q.get('hang') === '1'), q.get('protocol') as any, 'm').catch(() => res.end());
+  stream(req, res, upstream(Number(q.get('parts')), Number(q.get('gap')), q.get('hang') === '1'), q.get('protocol') as any, 'm', 1, { timeoutMs: 300 }).catch(() => res.end());
 });
 await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${(server.address() as any).port}`;

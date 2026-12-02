@@ -2,6 +2,8 @@ import { afterAll, expect, test } from 'bun:test';
 import { preserveTestState } from './setup';
 import { db, models, saveModel, settings } from '../backend/state';
 import { discover } from '../backend/providers';
+import { syncIdentity } from '../backend/providers';
+import { routeContext } from '../backend/transport';
 import type { Model, Provider } from '../backend/types';
 const restore=preserveTestState();
 const bridge=require('../vendor/bridge/server.js');
@@ -47,4 +49,20 @@ test('a model reference held across multiple catalog generations cannot resurrec
  list=[];await discover();old.state='available';saveModel(old);
  expect(models.has(old.id)).toBe(false);expect(db.query('SELECT 1 FROM models WHERE id=?').get(old.id)).toBeNull();
  list=[{id:'current',isFree:true}];await discover();expect(models.get(old.id)?.state).toBe('unchecked');
+}));
+
+test('Free catalog and identity refresh use the provider route context and never bypass a paused list',async()=>scoped('free',async p=>{
+  const refresh=bridge.identity.refresh;const seen:string[]=[];
+  p.routes={ids:['catalog-proxy']};
+  settings.routes.push({id:'catalog-proxy',name:'Catalog proxy',kind:'proxy',url:'http://127.0.0.1:9',enabled:true,models:[]});
+  bridge.discoverModels=async()=>{seen.push(routeContext.getStore()?.routeId||'');bridge.__setActiveModels([{id:'current'}]);};
+  bridge.identity.refresh=async()=>{seen.push(routeContext.getStore()?.routeId||'');return {};};
+  try{
+    await discover();await syncIdentity();expect(seen).toEqual(['catalog-proxy','catalog-proxy']);
+    p.routes.paused=['catalog-proxy'];
+    await expect(discover()).rejects.toThrow('Every route');await expect(syncIdentity()).rejects.toThrow('Every route');
+    expect(seen).toHaveLength(2);
+    p.routes.paused=[];settings.routes.find(r=>r.id==='catalog-proxy')!.enabled=false;
+    await expect(syncIdentity()).rejects.toThrow('switched off');expect(seen).toHaveLength(2);
+  }finally{bridge.identity.refresh=refresh;}
 }));

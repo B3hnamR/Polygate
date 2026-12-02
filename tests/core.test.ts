@@ -172,6 +172,33 @@ const until=async<T>(find:()=>T|undefined,ms=3000):Promise<T>=>{const t=Date.now
 const faultOf=(id:string)=>(db.query('SELECT fault FROM requests WHERE id=?').get(id) as {fault:number}).fault;
 const chat=(model:string,extra:any={})=>call('/v1/chat/completions',{model,stream:true,messages:[{role:'user',content:'x'}],...extra});
 
+test('an exhausted-exit availability probe does not pause or otherwise reclassify the model',async()=>{await scoped([remoteProvider()],async()=>{
+  const providers=await import('../backend/providers');const {noteExhaustion}=await import('../backend/exhaustion');
+  freshModel('remote','probe-exhausted');const m=models.get('remote/probe-exhausted')!;m.state='available';const before=structuredClone(m);
+  const dispatch=spyOn(providers,'providerChat').mockImplementation(async(_p,_m,_b,_s,_r,_session,rid)=>{noteExhaustion(rid,{until:Date.now()+3600000,seconds:3600});return new Response('Free usage limit reached',{status:429});});
+  try{await probeModel(m.id);expect(m).toEqual(before);}finally{dispatch.mockRestore();}
+});});
+
+test('each provider can try its own exits after the previous provider exhausts the same route IDs',async()=>{
+  const routes=['exits-a','exits-b'].map(id=>({id,name:id,kind:'proxy' as const,url:'http://127.0.0.1:9',enabled:true,models:[]}));
+  const providers=['exits-first','exits-next'].map(id=>({...remoteProvider(),id,routes:{ids:routes.map(r=>r.id),spread:true}}));
+  await scoped(providers,async()=>{
+    settings.routes=routes;settings.retries=0;settings.chains=[{id:'exits-chain',name:'exits-chain',enabled:true,models:providers.map(p=>p.id+'/test')}];
+    for(const p of providers)freshModel(p.id,'test');
+    const api=await import('../backend/providers');const {noteExhaustion}=await import('../backend/exhaustion');const seen:string[]=[];
+    const dispatch=spyOn(api,'providerChat').mockImplementation(async(p,_m,_b,_s,route,_session,rid)=>{
+      seen.push(p.id+':'+route);
+      if(p.id==='exits-next'&&seen.filter(x=>x.startsWith(p.id+':')).length===2)return new Response(sse('\n\n'),{headers:{'content-type':'text/event-stream'}});
+      noteExhaustion(rid,{until:Date.now()+3600000,seconds:3600});return new Response('Free usage limit reached',{status:429});
+    });
+    try{
+      const r=await chat('exits-chain',{stream:false});expect(r.status).toBe(200);await r.text();
+      expect(seen).toHaveLength(4);
+      for(const p of providers)expect(new Set(seen.filter(x=>x.startsWith(p.id+':')).map(x=>x.split(':')[1]))).toEqual(new Set(routes.map(r=>r.id)));
+    }finally{dispatch.mockRestore();}
+  });
+});
+
 test('SSE observer handles CRLF framing split across chunks and an unterminated final event',async()=>{
   const run=async(chunks:string[])=>{const seen:string[]=[];const body=new ReadableStream({start(c){for(const x of chunks)c.enqueue(new TextEncoder().encode(x));c.close();}}).pipeThrough(observeSse(x=>seen.push(x)));await new Response(body).arrayBuffer();return seen;};
   expect(await run(['data: {"a":1}\r','\n\r\ndata: [DONE]'])).toEqual(['{"a":1}','[DONE]']);
@@ -855,7 +882,7 @@ test('Scoped keys enforce rate, budget, expiry, model list and enabled state', a
   const use = (key: string, model = 'mock/working') => fetch(base + '/v1/chat/completions', { method: 'POST', headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' }, body: JSON.stringify(requestBody(model)) });
   const rpm = await create({ name: 'rpm', rpm: 2 }); expect((await use(rpm.value)).status).toBe(200); expect((await use(rpm.value)).status).toBe(200);
   const blocked = await use(rpm.value); expect(blocked.status).toBe(429); expect(Number(blocked.headers.get('retry-after'))).toBeGreaterThan(0);
-  const allowance = Math.ceil(JSON.stringify(requestBody('mock/working')).length / 4) + 10;
+  const allowance = Math.ceil(JSON.stringify(toChat(requestBody('mock/working'),'chat')).length / 4) + 10;
   const budget = await create({ name: 'budget', budget: allowance }); expect((await use(budget.value)).status).toBe(200);
   const exhausted = await use(budget.value); expect(exhausted.status).toBe(429); expect(((await exhausted.json()) as any).error.type).toBe('insufficient_quota'); expect(settings.keys.find((k: any) => k.id === budget.id)!.used).toBeGreaterThan(0);
   const only = await create({ name: 'only-working', models: ['mock/working'] }); expect((await use(only.value, 'mock/limited')).status).toBe(403); expect((await use(only.value)).status).toBe(200);

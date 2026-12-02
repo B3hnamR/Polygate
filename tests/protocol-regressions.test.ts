@@ -11,6 +11,47 @@ const chatChunk = (finish: string | null, delta: any = {}) => data({
 });
 const sse = (text: string) => new Response(text, { headers: { 'content-type': 'text/event-stream' } });
 
+test('protocol requests preserve forced choices, structured output and file input or fail explicitly', () => {
+  const anthropic = adapters.anthropicToChatBody({ messages: [{ role: 'user', content: 'hi' }], tool_choice: { type: 'none', disable_parallel_tool_use: true } }, 'fixture');
+  expect(anthropic.tool_choice).toBe('none'); expect(anthropic.parallel_tool_calls).toBe(false);
+  const body = adapters.responsesInputToChatBody({ model: 'fixture', input: [{ role: 'user', content: [{ type: 'input_file', file_data: 'data:text/plain;base64,QQ==', filename: 'a.txt' }] }], text: { format: { type: 'json_schema', name: 'answer', schema: { type: 'object' }, strict: true } } });
+  expect(body.messages[0].content).toEqual([{ type: 'file', file: { file_data: 'data:text/plain;base64,QQ==', filename: 'a.txt' } }]);
+  expect(body.response_format).toEqual({ type: 'json_schema', json_schema: { name: 'answer', schema: { type: 'object' }, strict: true } });
+  for (const part of [{ type: 'input_image', file_id: 'file-1' }, { type: 'input_file', file_url: 'https://fixture.invalid/a' }, { type: 'unknown' }]) {
+    let error: any; try { adapters.responsesInputToChatBody({ input: [{ role: 'user', content: [part] }] }); } catch (e) { error = e; }
+    expect(error).toMatchObject({ status: 400, type: 'invalid_request_error' });
+  }
+});
+
+test('outer protocol relays retain a deferred real tool call ID and multiline reasoning payload', async () => {
+  const before = adapters.config.agentTools; adapters.config.agentTools = false;
+  try {
+    const wire = chatChunk(null, { tool_calls: [{ index: 0, function: { name: 'read', arguments: '{"a":' } }] }) + chatChunk(null, { tool_calls: [{ index: 0, id: 'real_call_42', function: { arguments: '1}' } }] }) + chatChunk('tool_calls');
+    const anthropic = responseSink();
+    await adapters.relayAnthropicStream({}, anthropic, adapters.sseChunks(sse(wire)), 'fixture', 'fixture');
+    expect(anthropic.output).toContain('"id":"real_call_42"'); expect(anthropic.output).not.toContain('toolu_');
+    const responses = responseSink();
+    await adapters.relayChatAsResponsesStream({}, responses, sse(wire), 'fixture');
+    expect(responses.output).toContain('"call_id":"real_call_42"'); expect(responses.output).not.toContain('"call_id":"call_0"');
+    const parallel = responseSink();
+    const delayed = chatChunk(null, { tool_calls: [{ index: 0, function: { name: 'read', arguments: '{}' } }] }) + chatChunk(null, { tool_calls: [{ index: 1, id: 'second', function: { name: 'write', arguments: '{}' } }] }) + chatChunk(null, { tool_calls: [{ index: 0, id: 'first' }] }) + chatChunk('tool_calls');
+    await adapters.relayChatAsResponsesStream({}, parallel, sse(delayed), 'fixture');
+    const events = parallel.output.split('\n').filter((line: string) => line.startsWith('data:')).map((line: string) => JSON.parse(line.slice(5)));
+    expect(events.filter((e: any) => e.type === 'response.output_item.added').map((e: any) => e.output_index)).toEqual([0, 1]);
+    const completion = await adapters.collectChatCompletion(sse('data:{"choices":[{"index":0,"delta":{"reasoning":"thought"},\ndata:"finish_reason":null}]}\n\n' + chatChunk('stop')));
+    expect(completion.choices[0].message.reasoning_content).toBe('thought');
+  } finally { adapters.config.agentTools = before; }
+});
+
+test('tool trimming keeps explicitly required custom tools', async () => {
+  const { coreOnly } = await import('../backend/tooltrim');
+  const tools = ['read', 'custom', 'other'].map(name => ({ type: 'function', function: { name } }));
+  const choice = { type: 'function', function: { name: 'custom' } };
+  const trimmed = coreOnly({ tools, tool_choice: choice });
+  expect(trimmed?.chat.tools.map((t: any) => t.function.name)).toEqual(['read', 'custom']);
+  expect(trimmed?.chat.tool_choice).toEqual(choice); expect(trimmed?.dropped).toEqual(['other']);
+});
+
 // In-memory HTTP doubles: these tests never bind a socket or contact a provider.
 function responseSink() {
   const res: any = new EventEmitter();

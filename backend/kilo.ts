@@ -45,10 +45,10 @@ export async function kiloChat(p: Provider, m: Model, body: any, signal: AbortSi
   let r = await send(body);
   if (r.status === 400) {
     // A request asking for more output than the model allows is refused with 400; the same request with a smaller ceiling usually passes.
-    const key = ['max_tokens', 'max_completion_tokens', 'max_output_tokens'].find(k => typeof body[k] === 'number' && body[k] > CLAMPED_TOKENS);
-    if (key) {
+    const keys = ['max_tokens', 'max_completion_tokens', 'max_output_tokens'].filter(k => typeof body[k] === 'number' && body[k] > CLAMPED_TOKENS);
+    if (keys.length) {
       if (accounting) { const text = await r.text().catch(() => ''); let usage; try { usage = JSON.parse(text)?.usage; } catch {} accounting.failed(usage); }
-      const retry = await send({ ...body, [key]: CLAMPED_TOKENS });
+      const retry = await send({ ...body, ...Object.fromEntries(keys.map(k => [k, CLAMPED_TOKENS])) });
       if (retry.ok || accounting) { r.body?.cancel().catch(() => {}); r = retry; } else retry.body?.cancel().catch(() => {});
     }
   }

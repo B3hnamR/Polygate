@@ -1,4 +1,4 @@
-import {useEffect,useMemo,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
 import {AlertCircle,Check,Info,KeyRound,Loader2,Power,RefreshCw,Route as RouteIcon,Search,ShieldCheck,X} from 'lucide-react';
 import {api,isCancelled} from './api';
 import {Badge,Button,Field,Select,Toggle,usePoll,useCancel} from './ui';
@@ -17,11 +17,12 @@ const ago=(t:number)=>{const m=Math.round((Date.now()-t)/60000);return m<1?'just
 const place=(s:{country:string;location:string})=>s.location&&s.location!==s.country?`${s.country} · ${s.location}`:s.country;
 
 // The key pair: pasted once, saved in the encrypted settings. Afterwards the page only shows that one is saved, and its public key.
-function Keys({s,notice,reload}:{s:SurfsharkInfo;notice:Notice;reload:()=>void}){
+function Keys({s,notice,reload,onBusy}:{s:SurfsharkInfo;notice:Notice;reload:()=>void;onBusy:(busy:boolean)=>void}){
   const [editing,setEditing]=useState(false);const [pub,setPub]=useState('');const [priv,setPriv]=useState('');const [busy,setBusy]=useState(false);
   const open=!s.keys.saved||editing;
-  async function save(){setBusy(true);try{await api('/admin/surfshark/keys',{publicKey:pub.trim(),privateKey:priv.trim()});setPub('');setPriv('');setEditing(false);notice('Surfshark key pair saved');reload();}catch(e){notice(String((e as Error)?.message||e),'error');}finally{setBusy(false);}}
-  async function remove(){setBusy(true);try{await api('/admin/surfshark/keys/remove',{});notice('Surfshark key pair removed');reload();}catch(e){notice(String((e as Error)?.message||e),'error');}finally{setBusy(false);}}
+  const acting=useRef(false);
+  async function save(){if(acting.current)return;acting.current=true;setBusy(true);onBusy(true);try{await api('/admin/surfshark/keys',{publicKey:pub.trim(),privateKey:priv.trim()});setPub('');setPriv('');setEditing(false);notice('Surfshark key pair saved');reload();}catch(e){notice(String((e as Error)?.message||e),'error');}finally{acting.current=false;setBusy(false);onBusy(false);}}
+  async function remove(){if(acting.current)return;acting.current=true;setBusy(true);onBusy(true);try{await api('/admin/surfshark/keys/remove',{});notice('Surfshark key pair removed');reload();}catch(e){notice(String((e as Error)?.message||e),'error');}finally{acting.current=false;setBusy(false);onBusy(false);}}
   return <div className="ss-keys">
     <div className="psi-head"><div><strong><KeyRound size={15}/> Your WireGuard key pair</strong><small>{s.keys.saved?'Saved, encrypted with your other settings. The private key is never shown again.':'Needed once. Polygate makes every location\'s connection from it.'}</small></div>
       {s.keys.saved&&!editing&&<div className="token-row"><Button disabled={busy} onClick={()=>setEditing(true)}>Replace</Button><Button disabled={busy} onClick={()=>void remove()}>Remove</Button></div>}</div>
@@ -41,14 +42,15 @@ export function SurfsharkPanel({notice,onChanged}:{notice:Notice;onChanged:()=>v
   useEffect(()=>{if(s&&!dirty)setPicked(s.config.regions);},[s,dirty]);
   // Updating servers can be cancelled; only that action holds the cancel, so a setting saved meanwhile never stops it.
   const {start,cancel}=useCancel(false);
-  async function run(name:string,path:string,body:unknown={},done=''){setBusy(name);try{await api(path,body,name==='update'?start():undefined);if(done)notice(done);await reload();onChanged();return true;}catch(e){if(isCancelled(e))notice(name==='update'?'Server update cancelled; the current list is kept':'Cancelled');else notice(String((e as Error)?.message||e),'error');await reload();return false;}finally{setBusy('');}}
+  const acting=useRef(false);const [keyBusy,setKeyBusy]=useState(false);
+  async function run(name:string,path:string,body:unknown={},done=''){if(acting.current||s?.busy)return false;acting.current=true;setBusy(name);try{await api(path,body,name==='update'?start():undefined);if(done)notice(done);await reload();onChanged();return true;}catch(e){if(isCancelled(e))notice(name==='update'?'Server update cancelled; the current list is kept':'Cancelled');else notice(String((e as Error)?.message||e),'error');await reload();return false;}finally{acting.current=false;setBusy('');}}
   const save=(patch:Partial<SurfsharkInfo['config']>,done='Surfshark settings saved')=>run('save','/admin/surfshark/settings',patch,done);
   // Every location, filtered by the search; and how many each country has, so a country with several shows the city on its card.
   const shown=useMemo(()=>{const q=query.trim().toLowerCase();return (s?.servers||[]).filter(v=>!q||`${v.country} ${v.location} ${v.id} ${v.countryCode}`.toLowerCase().includes(q));},[s?.servers,query]);
   const perCountry=useMemo(()=>{const m=new Map<string,number>();for(const v of s?.servers||[])m.set(v.country,(m.get(v.country)||0)+1);return m;},[s?.servers]);
   if(!s)return <section className="section-block form-section psiphon-panel"><div className="section-top"><div className="section-title"><ShieldCheck size={19}/><h2>Surfshark</h2></div></div>
     {error?<div className="error-banner" role="alert"><AlertCircle size={16}/><span>{error}</span><Button onClick={()=>void reload()}>Try again</Button></div>:<div className="loading"><Loader2 className="spin"/> Checking Surfshark…</div>}</section>;
-  const c=s.config;const working=!!busy||!!s.busy;const regionsChanged=dirty&&JSON.stringify([...picked].sort())!==JSON.stringify([...c.regions].sort());
+  const c=s.config;const working=!!busy||!!s.busy||keyBusy;const regionsChanged=dirty&&JSON.stringify([...picked].sort())!==JSON.stringify([...c.regions].sort());
   const [tone,label]=!s.installed?['neutral','Not available']:!s.keys.saved?['neutral','Key pair needed']:!c.enabled?['neutral','Off']:s.live?['healthy',`${s.live} of ${c.regions.length} connected`]:s.running?['cooldown','Connecting']:['neutral','Not running'];
   const down=s.regions.filter(r=>r.state==='stopped'||r.state==='failed').length;const connectLabel=!s.running?'Connect':down?`Restart ${down} stopped location${down>1?'s':''}`:'Connected';
   const toggle=(id:string)=>{setDirty(true);setPicked(p=>p.includes(id)?p.filter(x=>x!==id):[...p,id]);};
@@ -59,7 +61,7 @@ export function SurfsharkPanel({notice,onChanged}:{notice:Notice;onChanged:()=>v
     <div className="section-top"><div className="section-title"><ShieldCheck size={19}/><h2>Surfshark</h2></div><Badge state={tone}>{label}</Badge></div>
     <p className="muted">Send model traffic through your Surfshark account. Polygate runs a WireGuard client once for each location you choose, and they work together as one route named <b>Surfshark</b>. The client keeps the tunnel to itself: no network adapter, route or DNS changes on this computer, and only the gateway's own requests use it. It also works over another VPN or proxy already running here.</p>
     {!s.installed?<div className="error-banner" role="alert"><AlertCircle size={16}/><span>{s.problem}</span></div>:<>
-      <Keys s={s} notice={notice} reload={()=>void reload()}/>
+      <fieldset className="plain-fieldset" disabled={!!busy||!!s.busy}><Keys s={s} notice={notice} onBusy={v=>{acting.current=v;setKeyBusy(v);}} reload={()=>{void reload();onChanged();}}/></fieldset>
       {s.keys.saved&&<>
       <div className="psi-head">
         <div><strong>Locations</strong><small>{s.servers.length?`${s.servers.length} locations in ${new Set(s.servers.map(v=>v.countryCode)).size} countries · list updated ${ago(s.updatedAt)}`:'Load Surfshark\'s locations first.'}</small></div>
@@ -72,7 +74,7 @@ export function SurfsharkPanel({notice,onChanged}:{notice:Notice;onChanged:()=>v
             location used to take a whole row of its own, which made a long single column). */}
         <div className="psi-regions ss-locations" role="group" aria-label="Surfshark locations">{shown.map(v=>{const many=(perCountry.get(v.country)||0)>1;return <label key={v.id} className={picked.includes(v.id)?'on':''} title={`${place(v)} (${v.id})`}><input type="checkbox" checked={picked.includes(v.id)} onChange={()=>toggle(v.id)}/><span>{v.country}</span><small>{many?v.location||v.id:v.location&&v.location!==v.country?v.location:v.countryCode}{typeof v.load==='number'?` · ${v.load}%`:''}</small></label>;})}</div>
         {!shown.length&&<p className="subtle">No location matches “{query}”.</p>}
-        {regionsChanged&&<div className="psi-apply"><span>{picked.length?`${picked.length} location${picked.length>1?'s':''} chosen.`:'Choose at least one location.'}{s.running?' Running locations follow at once.':''}</span><Button variant="primary" disabled={working||!picked.length} onClick={()=>void applyRegions()}>Save locations</Button><Button disabled={working} onClick={()=>{setDirty(false);setPicked(c.regions);}}>Undo</Button></div>}
+        {regionsChanged&&<div className="psi-apply"><span>{picked.length?`${picked.length} location${picked.length>1?'s':''} chosen.`:'Choose at least one location.'}{s.running?' Running locations follow at once.':''}</span><Button variant="primary" disabled={working||!picked.length||retired.length>0} onClick={()=>void applyRegions()}>Save locations</Button><Button disabled={working} onClick={()=>{setDirty(false);setPicked(c.regions);}}>Undo</Button></div>}
       </>}
 
       <div className="button-row">
@@ -93,7 +95,7 @@ export function SurfsharkPanel({notice,onChanged}:{notice:Notice;onChanged:()=>v
         </div>
       </div>;})}</div>}
 
-      <div className="psi-mode" role="radiogroup" aria-label="How Surfshark picks a location">
+      <fieldset className="plain-fieldset" disabled={working}><div className="psi-mode" role="radiogroup" aria-label="How Surfshark picks a location">
         <label className={c.mode==='spread'?'on':''}><input type="radio" name="ss-mode" checked={c.mode==='spread'} onChange={()=>void save({mode:'spread'},'Surfshark takes turns over its locations')}/><span><strong>Take turns</strong><small>Each request uses the next connected location (round robin).</small></span></label>
         <label className={c.mode==='single'?'on':''}><input type="radio" name="ss-mode" checked={c.mode==='single'} onChange={()=>void save({mode:'single',pinned:c.pinned||c.regions[0]||''},'Surfshark stays on one location')}/><span><strong>Stay on one location</strong><small>Every request uses the same connection until you choose another.</small></span></label>
       </div>
@@ -103,7 +105,7 @@ export function SurfsharkPanel({notice,onChanged}:{notice:Notice;onChanged:()=>v
       <Toggle checked={c.renew} onChange={renew=>void save({renew},renew?'Used-up locations reconnect and are checked first':'Used-up locations keep their connection')} label="Get a new address when one is used up, and check it" detail="When OpenCode Free or Kilo says a location's exit is used up, the location reconnects, which can land on another Surfshark server with another address. Polygate sends one small request to that same provider through it, and puts the location back in turn for that provider only once it answers. At most three reconnects an hour per location."/>
       <Toggle checked={c.autoStart} onChange={autoStart=>void save({autoStart},autoStart?'Surfshark connects when Polygate starts':'Surfshark waits for Connect')} label="Connect when Polygate starts" detail="Brings the chosen locations up after a restart or reboot. While Surfshark is the route in use it always reconnects, so requests are not left without their route."/>
       <Toggle checked={c.enabled} onChange={enabled=>void save({enabled},enabled?'Surfshark is on':'Surfshark is off')} label="Surfshark enabled" detail="Turn it off to stop every location and take the Surfshark route out of use."/>
-      </>}
+      </fieldset></>}
       <p className="muted fine-print"><Info size={14}/> Uses your own Surfshark subscription through the WireGuard manual setup Surfshark offers its customers. Surfshark's addresses are shared with its other users, so OpenCode can already count one as used up.{s.spent?` ${s.spent} exit${s.spent>1?'s are':' is'} marked used up today.`:''} The WireGuard client is wireproxy (ISC licence) ({s.platform}). Polygate is not affiliated with Surfshark.</p>
     </>}
   </section>;

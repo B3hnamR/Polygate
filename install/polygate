@@ -145,9 +145,12 @@ cmd_uninstall() {
   local purge=0 yes=0 a
   for a in "$@"; do case "$a" in --yes) yes=1 ;; --purge) purge=1 ;; esac; done
   [ "$yes" = 1 ] || { echo 'Use: polygate uninstall --yes [--purge]. Your data is kept unless --purge is given. (Or run "polygate" for the menu.)'; return 2; }
-  systemctl disable --now polygate 2>/dev/null
+  systemctl disable --now polygate 2>/dev/null || { echo 'Could not disable and stop Polygate; nothing was removed.' >&2; return 1; }
   # Nothing is removed while the service still runs: its files would go from under it.
-  if systemctl is-active --quiet polygate 2>/dev/null; then echo 'Polygate did not stop, so nothing was removed. Stop it (systemctl stop polygate) and try again.' >&2; return 1; fi
+  local state
+  state=$(systemctl show -p ActiveState --value polygate 2>/dev/null) || { echo 'Could not verify that Polygate stopped; nothing was removed.' >&2; return 1; }
+  case "$state" in inactive|failed) ;; *) echo 'Polygate did not stop, so nothing was removed. Stop it (systemctl stop polygate) and try again.' >&2; return 1 ;; esac
+  [ ! -L /opt/polygate ] && [ ! -L /opt/polygate/releases ] && { [ ! -d /opt/polygate ] || [ "$(readlink -e /opt/polygate)" = /opt/polygate ]; } || { echo 'The program directory is redirected; nothing was removed.' >&2; return 1; }
   rm -f /etc/systemd/system/polygate.service; systemctl daemon-reload
   # Only what the installer created is removed: its release folders (named <timestamp>-<pid>), the current link and its staging links. Anything else
   # someone put in /opt/polygate stays, and so does the folder then. User data stays by default. Firewall rules are never touched.
@@ -156,7 +159,7 @@ cmd_uninstall() {
   local d
   for d in /opt/polygate/releases/*; do
     [ ! -L "$d" ] && [ -d "$d" ] || continue
-    [[ "${d##*/}" =~ ^[0-9]{14}-[0-9]+$ ]] && [ -f "$d/release.json" ] || continue
+    [[ "${d##*/}" =~ ^[0-9]{14}-[0-9]+$ ]] && [ ! -L "$d/release.json" ] && [ -f "$d/release.json" ] || continue
     rm -rf -- "$d"
   done
   rmdir /opt/polygate/releases 2>/dev/null; rmdir /opt/polygate 2>/dev/null
@@ -210,19 +213,26 @@ uninstall_menu() {
   ask 'Type  delete  to confirm:' ''; word=$REPLY
   [ "$word" = delete ] || { echo '  Cancelled.'; return 0; }
   printf '\n'; if [ "$c" = 2 ]; then cmd_uninstall --yes --purge; else cmd_uninstall --yes; fi
-  exit 0
+  local rc=$?
+  [ "$rc" -ne 0 ] || exit 0
+  return "$rc"
 }
 manager() {
   local c state url ver
   trap ':' INT
   while :; do
     printf '\033[2J\033[H'
-    ver=$(release_version); if is_running; then state="${GRN}${S_ON} running${R}"; else state="${RED}${S_OFF} stopped${R}"; fi
+    ver=$(release_version); state=$(systemctl show -p ActiveState --value polygate 2>/dev/null) || state=unknown
+    case "$state" in
+      active) state="${GRN}${S_ON} running${R}" ;;
+      inactive) state="${RED}${S_OFF} stopped${R}" ;;
+      *) state="${YEL}${S_WARN} ${state:-unknown}${R}" ;;
+    esac
     banner "$ver" "$(hostname)"
     url=$(panel_url)
     printf '  %s   %s%s%s\n\n' "$state" "$D" "$url" "$R"
     printf '    %s1%s  Dashboard address and password\n    %s2%s  Health check\n    %s3%s  Live logs  %s(Ctrl-C to come back)%s\n' "$B" "$R" "$B" "$R" "$B" "$R" "$D" "$R"
-    if is_running; then printf '    %s4%s  Restart\n    %s5%s  Stop\n' "$B" "$R" "$B" "$R"; else printf '    %s4%s  Start\n    %s5%s  %sStop (already stopped)%s\n' "$B" "$R" "$D" "$R" "$D" "$R"; fi
+    if is_running; then printf '    %s4%s  Restart\n    %s5%s  Stop\n' "$B" "$R" "$B" "$R"; else printf '    %s4%s  Start\n    %s5%s  Stop\n' "$B" "$R" "$B" "$R"; fi
     printf '    %s6%s  HTTPS and certificate\n    %s7%s  Change the dashboard password\n    %s8%s  Update Polygate\n    %s9%s  Uninstall\n    %s0%s  Exit\n\n' "$B" "$R" "$B" "$R" "$B" "$R" "$B" "$R" "$B" "$R"
     ask 'Choose:' ''; c=$REPLY
     case "$c" in
@@ -230,10 +240,9 @@ manager() {
       2) printf '\n'; cmd_doctor; pause ;;
       3) printf '\n'; journalctl -u polygate -n 60 -f || true ;;
       4) printf '\n'; if is_running; then cmd_restart; else cmd_start; fi; pause ;;
-      5) if is_running; then
-           if yes_no 'Stop Polygate now? Clients lose access until it is started again.' n; then cmd_stop
+      5) if yes_no 'Stop Polygate now? Clients lose access until it is started again.' n; then cmd_stop
              if yes_no 'Also keep it from starting at boot?' n; then systemctl disable polygate >/dev/null 2>&1 && printf '  %s%s%s It will not start at boot (re-enable: sudo systemctl enable polygate)\n' "$GRN" "$S_OK" "$R"; fi; pause; fi
-         fi ;;
+         ;;
       6) https_menu ;;
       7) printf '\n'; if yes_no 'Create a new random dashboard password?' y; then printf '\n'; cmd_password; else IFS= read -rs -p '  New password (12 or more characters, not shown): ' REPLY </dev/tty; printf '
 '; if [ "${#REPLY}" -ge 12 ]; then printf '%s' "$REPLY" | cmd_password --stdin; else echo '  Not changed: it needs at least 12 characters.'; fi; fi; pause ;;

@@ -9,6 +9,7 @@ const { settings, publicSettings, redactError } = await import('../backend/state
 const S = await import('../backend/surfshark');
 const { exitGroups, __exitTest } = await import('../backend/exit-group');
 const { networkFetch, findRoute, testRoute, takeExitRegion, routeContext, __setExitVerifier, __setPsiphonRegionTester } = await import('../backend/transport');
+const { takeExhaustion } = await import('../backend/exhaustion');
 
 // A real WireGuard (X25519) key pair, made here: the test never uses anyone's key.
 function keyPair() {
@@ -117,6 +118,15 @@ test('the location a request answered through is kept for its log line', async (
   const r = await routeContext.run({ routeId: 'surfshark', requestId: 'ss-region-1' }, post); await r.text();
   expect(IDS).toContain(takeExitRegion('ss-region-1') as any);
 });
+test('a good group answer clears exhaustion left by a previously tried location', async () => {
+  const rid = 'surfshark-clears-exhaustion';
+  for(let i=0;i<3;i++){
+    const r = await routeContext.run({ routeId: 'surfshark', requestId: rid }, post);
+    expect(r.status).toBe(200); await r.text();
+    expect(takeExhaustion(rid)).toBeUndefined();
+  }
+  expect(hits['de-fra']).toBe(1);expect(S.spentUntil(exits['de-fra'])).toBeGreaterThan(Date.now());
+});
 test("Kilo's per-address limit sets a location aside for Kilo only", async () => {
   __exitTest.scope = 'kilo'; answers['de-fra'] = 'kilo-limit';
   for (let i = 0; i < 3; i++) { const r = await post(); expect(r.status).toBe(200); await r.text(); }
@@ -172,7 +182,10 @@ test('settings: locations are checked and kept in lower case, and there is no li
   S.__instances.clear();
   await expect(S.setSurfsharkSettings({ regions: ['DE-FRA', 'bad location!'] })).rejects.toThrow('not a Surfshark location');
   const many = Array.from({ length: 140 }, (_, i) => `xx-${String(i).padStart(3, '0')}`);
+  settings.surfshark!.servers = [...serverList, ...many.map(id => ({ ...serverList[0], id, host: `${id}.prod.surfshark.com` }))];
   await S.setSurfsharkSettings({ regions: many }); expect(settings.surfshark!.regions.length).toBe(140);
+  await expect(S.setSurfsharkSettings({ regions: ['xx-retired'] })).rejects.toThrow('no longer in');
+  expect(settings.surfshark!.regions).toEqual(many);
   await S.setSurfsharkSettings({ regions: ['DE-FRA', 'nl-ams'], mode: 'single', pinned: 'ZA-JNB' }); expect(settings.surfshark!.regions).toEqual(['de-fra', 'nl-ams']); expect(settings.surfshark!.pinned).toBe('de-fra');
 });
 test('Connect says what is missing: the key pair, the server list, a location', async () => {

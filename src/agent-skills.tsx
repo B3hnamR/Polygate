@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useMemo,useState} from 'react';
 import {BookOpen,FileText,Loader2,Settings2,X} from 'lucide-react';
 import {api} from './api';
 import {menuEntries,type MenuChoice,type MenuEntry,type SkillOffer,type SkillPick} from './agent-logic';
@@ -7,9 +7,9 @@ import {menuEntries,type MenuChoice,type MenuEntry,type SkillOffer,type SkillPic
 // from its Project tab (inserted as text). Keyboard handling stays with the message box, which passes the highlighted row.
 export function SkillMenu({folder,query,picked,active,onActive,onEntries,onPick,onClose}:{folder:string;query:string;picked:SkillPick[];active:number;onActive:(n:number)=>void;onEntries:(e:MenuEntry[])=>void;onPick:(c:MenuChoice)=>void;onClose:()=>void}){
   const [offer,setOffer]=useState<SkillOffer|null>(null),[error,setError]=useState('');
-  useEffect(()=>{let live=true;api('/admin/agent/skills?folder='+encodeURIComponent(folder)).then(o=>{if(live)setOffer(o);}).catch(e=>{if(live)setError(e.message);});return()=>{live=false;};},[folder]);
-  const entries=offer?menuEntries(offer,query,picked):[];
-  useEffect(()=>{onEntries(entries);},[offer,query,picked.length]);
+  useEffect(()=>{let live=true;setOffer(null);setError('');onEntries([]);api('/admin/agent/skills?folder='+encodeURIComponent(folder)).then(o=>{if(live)setOffer(o);}).catch(e=>{if(live)setError(e.message);});return()=>{live=false;};},[folder]);
+  const entries=useMemo(()=>offer?menuEntries(offer,query,picked):[],[offer,query,picked]);
+  useEffect(()=>{onEntries(entries);if(active>=entries.length)onActive(0);},[entries,onEntries,active]);
   return <div className="ag-skill-menu" role="listbox" aria-label="Skills and templates">
     <div className="ag-skill-menu-head"><BookOpen size={14}/><span>Skills and templates</span><button type="button" className="icon-button" aria-label="Close skill list" onClick={onClose}><X size={13}/></button></div>
     {!offer&&!error&&<p className="subtle"><Loader2 size={13} className="spin"/> Loading…</p>}

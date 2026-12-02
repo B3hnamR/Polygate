@@ -182,7 +182,12 @@ export function routeFor(model='', explicit='', kind?: string, peek=false): Rout
       if(alt)return alt;
       throw new GatewayError(whyNot(current.id,kind),503,'route_unavailable');
     }
-    if(spentFor(current,kind)){const alt=exhaustedAlternative(current,[],kind);if(alt&&carries(alt,kind))return alt;}
+    if(!groupCan(current,kind)){
+      const alt=!explicit && settings.failover!==false ? failoverRoutes(current,kind)[0] : undefined;
+      if(alt)return alt;
+      throw new GatewayError(whyNot(current.id,kind),503,'route_unavailable');
+    }
+    if(!explicit&&spentFor(current,kind)){const alt=exhaustedAlternative(current,[],kind);if(alt&&carries(alt,kind))return alt;}
     return current;
   }
   // Direct is left out of the spread unless the user includes it.
@@ -257,7 +262,7 @@ export function routeAfter(p: Provider, current: Route, tried: readonly string[]
   if (p.kind === 'zai') return;
   const set = providerRoutes(p);
   const next = set ? set.ids.map(id => findRoute(id)).filter((r): r is Route => routeUsable(r, p.kind) && r.id !== current.id) : failoverRoutes(current, p.kind);
-  return next.find(r => !tried.includes(r.id)) || next[0];
+  return next.find(r => !tried.includes(r.id)) || (tried.length ? undefined : next[0]);
 }
 // The route to move to when the one in use has used up the allowance of its address (OpenCode Free's, or Kilo's). `tried` are the exits this
 // request already went through, so an exit whose mark did not stick is not tried twice.
@@ -366,7 +371,7 @@ export function plainRouteError(raw:string,kind?:string):string{
   if(/certificate|CERT_|self.signed|SSL|TLS handshake|unable to verify/i.test(t))return 'Secure connection failed: the certificate or handshake was rejected';
   return t.replace(/^(Type|Syntax)?Error:\s*/i,'').slice(0,160);
 }
-const canStandIn=(route:Route)=>settings.failover!==false&&settings.routes.some(r=>r.id!==route.id&&r.enabled&&!coolingDown(r)&&(r.kind!=='direct'||settings.allowDirect===true||settings.spreadDirect===true)&&(r.kind!=='warp'||!!warpTarget()));
+const canStandIn=(route:Route)=>settings.failover!==false&&settings.routes.some(r=>r.id!==route.id&&r.enabled&&!coolingDown(r)&&(r.kind!=='direct'||settings.allowDirect===true||settings.spreadDirect===true)&&(r.kind!=='warp'||!!warpTarget())&&groupCan(r)&&(r.id!=='proxy-pool'||hasCleanStandby()));
 export function routeFailed(route:Route,reason:string,immediate=false){
   const raw=redactError(reason);route.status=plainRouteError(raw,route.kind);route.failures=(route.failures||0)+1;
   if(route.kind==='relay')tallyRoute(route.id,/redirected \(HTTP \d+\)/i.test(raw)?'redirected':'failed');
@@ -403,7 +408,7 @@ const callerCancelled=(init:any)=>{const s=init?.signal as AbortSignal|undefined
 const LOOPBACK=['127.0.0.1','localhost','[::1]'];
 // What a relay can reach: public HTTPS hosts. A provider on a local address or plain http is reached directly, whichever route is in use.
 export const relayReaches=(u:URL)=>{const h=u.hostname.toLowerCase();return u.protocol==='https:'&&!(/^[\d.]+$/.test(h)||h.includes(':')||h==='localhost'||/\.(localhost|local|internal|lan)$/.test(h));};
-const directOff=()=>settings.routes.find(r=>r.id==='direct')?.enabled===false;
+const directOff=()=>!directOn();
 // A host on this machine or the local network: loopback, private and link-local addresses, single-label names and local-only suffixes.
 export function privateHost(raw:string){
   const h=raw.toLowerCase().replace(/^\[|\]$/g,'').replace(/\.$/,'');
@@ -423,7 +428,7 @@ export async function usableProxy(proxy:string):Promise<string>{
   const socks=parseSocksUrl(proxy);if(socks)return socksBridge(socks);
   return proxy;
 }
-async function viaPool(route:Route,url:string,init:any):Promise<Response>{
+async function viaPool(route:Route,url:string,init:any,quiet=false):Promise<Response>{
   const attempts=Math.max(1,settings.pool?.retries??3);let last:unknown;let exhausted:Response|undefined;const rid=routeContext.getStore()?.requestId;const failedProxies=new Set<string>();
   for(let i=0;i<attempts;i++){
     const pick=await pickPoolProxy(route,failedProxies);
@@ -432,10 +437,12 @@ async function viaPool(route:Route,url:string,init:any):Promise<Response>{
     try{
       const response=await fetch(url,{...init,proxy:await usableProxy(pick.proxy)});
       // A used-up daily allowance belongs to this proxy's exit address: retire it until the reset and try the next clean one.
-      if(response.status===429){const seen=await detectExhaustion(response);if(seen){const ex=await judgeExhaustion('pool:'+pick.url,false,response,seen,rid);if(ex){poolExhausted(pick.url,ex);noteExhaustion(rid,ex);exhausted?.body?.cancel().catch(()=>{});exhausted=response;continue;}if(ex===undefined)noteRefused(rid);else noteInconclusive(rid);}}
+      if(!quiet&&response.status===429&&!isCanary(rid)){const seen=await suspectExhaustion(response);if(seen){const ex=await judgeExhaustion('pool:'+pick.url,false,response,seen,rid);if(ex){poolExhausted(pick.url,ex);noteExhaustion(rid,ex);exhausted?.body?.cancel().catch(()=>{});exhausted=response;continue;}if(ex===undefined){takeExhaustion(rid);noteRefused(rid);}else{takeExhaustion(rid);noteInconclusive(rid);}}}
+      // Clear any exhaustion recorded on an earlier proxy so this proxy's answer is judged on its own merits.
+      if(exhausted){exhausted.body?.cancel().catch(()=>{});exhausted=undefined;takeExhaustion(rid);}
       // 403 is how the free tier answers an IP it dislikes; the proxy is rotated out instead of blamed on the model.
-      poolReport(pick.url,response.status===403?'blocked':response.status<500?'ok':'bad',now()-started,false);return response;
-    }catch(e){if(callerCancelled(init))throw e;poolReport(pick.url,'unreachable',0);failedProxies.add(pick.url);last=e;}
+      if(!quiet)poolReport(pick.url,response.status===403?'blocked':response.status<500?'ok':'bad',now()-started,false);return response;
+    }catch(e){if(callerCancelled(init)){exhausted?.body?.cancel().catch(()=>{});takeExhaustion(rid);throw e;}if(!quiet)poolReport(pick.url,'unreachable',0);failedProxies.add(pick.url);last=e;}
   }
   if(exhausted)return exhausted;
   throw last;
@@ -448,12 +455,12 @@ async function viaPool(route:Route,url:string,init:any):Promise<Response>{
 const exitRegions=new Map<string,string>();
 export const takeExitRegion=(rid:string|undefined)=>{if(!rid)return;const r=exitRegions.get(rid);exitRegions.delete(rid);return r;};
 export const takePsiphonRegion=takeExitRegion;
-async function viaGroup(g:ExitGroup,url:string,init:any):Promise<Response>{
+async function viaGroup(g:ExitGroup,url:string,init:any,quiet=false):Promise<Response>{
   const rid=routeContext.getStore()?.requestId;const scope=requestScope(url);const tried=new Set<string>();let last:unknown;let exhausted:Response|undefined;let exhaustedAt='';
   // A request refused through a region whose small check passed: OpenCode's limits are not all per address and per day (one model can be
   // limited on an exit where another still answers), so it goes on to another region, at most twice, before the refusal is returned.
   let refused:Response|undefined;let refusedAt='';let refusals=0;
-  const via=(r:Response,region:string)=>{if(rid&&!isCanary(rid)){exitRegions.set(rid,region);if(exitRegions.size>300)exitRegions.delete(exitRegions.keys().next().value!);}return r;};
+  const via=(r:Response,region:string)=>{if(!quiet&&rid&&!isCanary(rid)){exitRegions.set(rid,region);if(exitRegions.size>300)exitRegions.delete(exitRegions.keys().next().value!);}return r;};
   // A refusal goes back as a refusal: a used-up note from an earlier region is dropped, or the gateway would read the next exit's failure as used up.
   const giveUp=()=>{if(refused){exhausted?.body?.cancel().catch(()=>{});takeExhaustion(rid);noteRefused(rid);return via(refused,refusedAt);}return exhausted&&via(exhausted,exhaustedAt);};
   // Why the request left the region it was on, said in the log line when it reaches the next one.
@@ -463,18 +470,20 @@ async function viaGroup(g:ExitGroup,url:string,init:any):Promise<Response>{
     const pick=g.pick(tried,scope);
     if(!pick){const r=giveUp();if(r)return r;if(last)throw last;throw new GatewayError(g.unavailable(scope),503,'route_unavailable');}
     tried.add(pick.region);
-    if(moved&&!isCanary(rid))logEvent('info',g.source,`A request moved from ${g.label} ${moved.from} (${moved.why}) to ${pick.region}`,{from:moved.from,to:pick.region,request:rid});
+    if(!quiet&&moved&&!isCanary(rid))logEvent('info',g.source,`A request moved from ${g.label} ${moved.from} (${moved.why}) to ${pick.region}`,{from:moved.from,to:pick.region,request:rid});
     moved=undefined;
     try{
       const response=await fetch(url,{...init,proxy:await socksBridge({host:'127.0.0.1',port:pick.port})});
-      if(response.status===429&&!isCanary(rid)&&scope==='opencode'){const seen=await detectExhaustion(response);if(seen){const ex=await judgeExhaustion(g.id+':'+pick.region,false,response,seen,rid);
-        if(ex){if(!ex.refused)g.spent(pick.region,ex.until);noteExhaustion(rid,ex);if(!g.skips())return via(response,pick.region);exhausted?.body?.cancel().catch(()=>{});exhausted=response;exhaustedAt=pick.region;moved={from:pick.region,why:ex.refused?'refused by OpenCode Free':'its exit is used up for OpenCode Free'};continue;}
-        if(ex===undefined){refused?.body?.cancel().catch(()=>{});refused=response;refusedAt=pick.region;if(++refusals<=2&&g.skips()){moved={from:pick.region,why:'OpenCode Free refused the request though a small check passed'};continue;}return giveUp()!;}noteInconclusive(rid);}}
+      if(!quiet&&response.status===429&&!isCanary(rid)&&scope==='opencode'){const seen=await suspectExhaustion(response);if(seen){const ex=await judgeExhaustion(g.id+':'+pick.region,false,response,seen,rid);
+        if(ex){if(!ex.refused)g.spent(pick.region,ex.until);noteExhaustion(rid,ex);if(!g.skips()){refused?.body?.cancel().catch(()=>{});exhausted?.body?.cancel().catch(()=>{});return via(response,pick.region);}exhausted?.body?.cancel().catch(()=>{});exhausted=response;exhaustedAt=pick.region;moved={from:pick.region,why:ex.refused?'refused by OpenCode Free':'its exit is used up for OpenCode Free'};continue;}
+        if(ex===undefined){refused?.body?.cancel().catch(()=>{});refused=response;refusedAt=pick.region;if(++refusals<=2&&g.skips()){moved={from:pick.region,why:'OpenCode Free refused the request though a small check passed'};continue;}return giveUp()!;}takeExhaustion(rid);noteInconclusive(rid);}}
       // Kilo's anonymous limit belongs to the exit's address (backend/kilo.ts): set this region aside for Kilo and try the next one. When every
       // region is limited the last answer goes back, and the gateway rests the whole route for Kilo as it does for any exit.
-      if(response.status===429&&scope==='kilo'){const text=await response.clone().text().catch(()=>'');if(/PROMOTION_MODEL_LIMIT_REACHED/.test(text)){g.kiloLimited(pick.region,now()+30*60000);if(!g.skips())return via(response,pick.region);exhausted?.body?.cancel().catch(()=>{});exhausted=response;exhaustedAt=pick.region;moved={from:pick.region,why:"Kilo's free limit for its address"};continue;}}
-      g.ok(pick.region);return via(response,pick.region);
-    }catch(e){if(callerCancelled(init))throw e;g.failed(pick.region);last=e;moved={from:pick.region,why:'it could not connect'};}
+      if(!quiet&&response.status===429&&scope==='kilo'){const text=await response.clone().text().catch(()=>'');if(/PROMOTION_MODEL_LIMIT_REACHED/.test(text)){g.kiloLimited(pick.region,now()+30*60000);if(!g.skips()){refused?.body?.cancel().catch(()=>{});return via(response,pick.region);}exhausted?.body?.cancel().catch(()=>{});exhausted=response;exhaustedAt=pick.region;moved={from:pick.region,why:"Kilo's free limit for its address"};continue;}}
+      if(exhausted){exhausted.body?.cancel().catch(()=>{});exhausted=undefined;takeExhaustion(rid);}
+      if(refused){refused.body?.cancel().catch(()=>{});refused=undefined;}
+      if(!quiet)g.ok(pick.region);return via(response,pick.region);
+    }catch(e){if(callerCancelled(init)){exhausted?.body?.cancel().catch(()=>{});refused?.body?.cancel().catch(()=>{});takeExhaustion(rid);throw e;}if(!quiet)g.failed(pick.region);last=e;moved={from:pick.region,why:'it could not connect'};}
   }
   const r=giveUp();if(r)return r;
   throw last;
@@ -564,9 +573,13 @@ export async function networkFetch(raw: string|URL|Request, init: any = {}, expl
       // Only a chat request spends Free allowance; catalog, version and other reads are not limited, so they skip the slow shared proxies.
       // Only while Direct is on: switched off, nothing leaves from this computer's own address, not even a model list.
       if(route.id==='proxy-pool'&&settings.catalogDirect!==false&&directOn()&&isReadOnly(init))response=await fetch(url,init);
-      else if(route.id==='proxy-pool')response=await viaPool(route,url,init);
-      else if(exitGroupOf(route.id))response=await viaGroup(exitGroupOf(route.id)!,url,init);
-      else response=await fetch(url,{...init,proxy:await usableProxy(route.url||'')});
+      else if(route.id==='proxy-pool')response=await viaPool(route,url,init,quiet);
+      else if(exitGroupOf(route.id))response=await viaGroup(exitGroupOf(route.id)!,url,init,quiet);
+      else {
+        const proxyUrl=(route.url||'').trim();
+        if(!proxyUrl)throw new GatewayError(`Proxy route "${route.name}" has no proxy URL configured.`,503,'route_unavailable');
+        response=await fetch(url,{...init,proxy:await usableProxy(proxyUrl)});
+      }
     }
     else response=await fetch(url,init);
     if(route.kind==='relay'&&response.status===403&&await relayRefusedHost(response)){await response.body?.cancel().catch(()=>{});response=new Response(JSON.stringify({error:{message:`This relay (${route.name}) is an older version that only forwards to OpenCode and Kilo. Press Update on the Relays page so it can reach any host.`,type:'relay_host_not_allowed'}}),{status:400,headers:{'content-type':'application/json'}});}

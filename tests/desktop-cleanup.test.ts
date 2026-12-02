@@ -3,12 +3,53 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { runInNewContext } from 'node:vm';
+import { createRequire } from 'node:module';
 
 const mainSource = readFileSync(path.join(import.meta.dir, '..', 'desktop', 'main.cjs'), 'utf8');
 const helperSource = readFileSync(path.join(import.meta.dir, '..', 'desktop', 'apply-update.ps1'), 'utf8');
 const win = path.win32;
 const base = 'C:\\Local\\Polygate\\app', version = '0.6.6';
 const temporaryExe = 'C:\\Temp\\incoming\\Polygate.exe';
+
+test('a helper handshake timeout revokes the detached worker without deleting its staging files', async () => {
+  const writes: string[] = [], module = { exports: {} as any }, realRequire = createRequire(import.meta.url);
+  let killed = false;
+  const ofs = { openSync: () => 1, closeSync() {}, existsSync: () => false, writeFileSync: (file: string) => writes.push(file) };
+  const helper = { once() {}, exitCode: 0, kill: () => { killed = true; }, unref() {} };
+  runInNewContext(readFileSync(path.join(import.meta.dir, '..', 'desktop/updater.cjs'), 'utf8'), {
+    module, __dirname: import.meta.dir, process, AbortSignal, fetch, setTimeout: (fn: () => void) => fn(),
+    require: (name: string) => name === 'node:fs' ? ofs : name === 'node:path' ? path.posix : name === 'node:child_process' ? { spawn: () => helper } : name === './releases.cjs' ? {} : realRequire(name),
+  });
+  await expect(module.exports.startHelper('/tmp/stage/apply-update.ps1', '/tmp/stage/update.json', '/tmp/stage')).rejects.toThrow('did not start');
+  expect(writes).toEqual(['/tmp/stage/cancelled']); expect(killed).toBe(true);
+});
+
+test('startup staging cleanup removes only old real directories containing real known files', () => {
+  const now = Date.now(), removed: string[] = [];
+  const dirs: Record<string, Record<string, string>> = {
+    'polygate-update-AAAAAA': { 'update.exe': 'file' },
+    'polygate-update-BBBBBB': { 'update.exe': 'link' },
+    'polygate-update-CCCCCC': { ready: 'dir' },
+    'polygate-update-DDDDDD': { 'foreign.txt': 'file' },
+    'polygate-update-EEEEEE': { ready: 'file' },
+  };
+  const ofs = {
+    readdirSync: (file: string) => file === '/tmp' ? Object.keys(dirs) : Object.keys(dirs[path.posix.basename(file)]),
+    lstatSync: (file: string) => {
+      const name = path.posix.basename(file), parent = path.posix.basename(path.posix.dirname(file));
+      const kind = dirs[name] ? 'dir' : dirs[parent][name];
+      return { isDirectory: () => kind === 'dir', isFile: () => kind === 'file', isSymbolicLink: () => kind === 'link', mtimeMs: now - (name === 'polygate-update-EEEEEE' ? 1 : 2 * 86400000) };
+    },
+    rmSync: (file: string) => removed.push(file),
+  };
+  const module = { exports: {} as any }, realRequire = createRequire(import.meta.url);
+  runInNewContext(readFileSync(path.join(import.meta.dir, '..', 'desktop/updater.cjs'), 'utf8'), {
+    module, __dirname: import.meta.dir, process, AbortSignal, fetch,
+    require: (name: string) => name === 'node:fs' ? ofs : name === 'node:path' ? path.posix : name === './releases.cjs' ? { createReleaseChecker: () => ({ getState: () => ({}) }) } : realRequire(name),
+  });
+  module.exports.createPortableUpdater({ version, target: '/app.exe', tempDir: '/tmp', resultPath: '/result' });
+  expect(removed).toEqual(['/tmp/polygate-update-AAAAAA']);
+});
 type Entry = { kind: 'file' | 'dir' | 'link'; data?: string; real?: string; mtimeMs?: number };
 
 // No Electron, gateway, native executable or real filesystem mutation: every startup operation is intercepted.
@@ -119,13 +160,20 @@ describe('portable cache ownership', () => {
     expect(f.launches[0][0]).toBe(win.join(base, version, 'Polygate.exe'));
   });
 
-  for (const asset of ['resources\\bin\\bun.exe', 'resources\\ui\\index.html']) test(`a cache missing ${asset} is rebuilt before startup`, () => {
+  for (const asset of ['Polygate.exe', 'resources\\app.asar', 'resources\\gateway.js', 'resources\\bin\\bun.exe', 'resources\\ui\\index.html']) test(`a cache missing ${asset} is rebuilt before startup`, () => {
     const f = fixture(), folder = f.copy(version), file = win.join(folder, asset);
     f.entries.delete(f.key(file));
     f.start();
     expect(f.removed).toEqual([folder]);
     expect(f.ofs.existsSync(file)).toBe(true);
     expect(f.launches[0][0]).toBe(win.join(folder, 'Polygate.exe'));
+  });
+
+  test('owned incomplete old copies can be pruned while substituted essential files remain protected', () => {
+    const f = fixture({ exe: win.join(base, version, 'Polygate.exe') }); f.copy(version);
+    const old = f.copy('0.6.5'); f.entries.delete(f.key(win.join(old, 'resources', 'app.asar')));
+    const linked = f.copy('0.6.4'); f.entries.set(f.key(win.join(linked, 'resources', 'gateway.js')), { kind: 'link', data: 'gateway' });
+    f.start(); f.prune(); expect(f.removed).toEqual([old]);
   });
 
   test('a new copy lists every file it holds, and a copy that lost one listed file is made again', () => {
@@ -261,7 +309,7 @@ windowsTest('success and rollback helper launches clear only the inherited reloc
     const code = `
       $ErrorActionPreference = 'Stop'
       $NoLaunch = $false; $final = 'fixture.exe'; $targetDir = 'C:\\fixture'
-      $config = @{ target = 'C:\\fixture\\old.exe' }
+      $config = @{ target = 'C:\\fixture\\old.exe' }; $oldClosed = $true
       function Test-Path { return $true }
       function Start-Process {
         param($FilePath, $WorkingDirectory)

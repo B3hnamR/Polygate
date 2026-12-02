@@ -243,7 +243,9 @@ test('a failed body read returns no partial list and cancels the download', asyn
 });
 
 test('pool deep tests never select custom providers, even when explicitly routed through the pool', async () => {
-  for (const free of ['absent', 'disabled', 'no-model', 'enabled']) {
+  const { finishedAnswer } = await import('../backend/gateway');
+  const { collect } = await import('../backend/protocols');
+  for (const free of ['absent', 'disabled', 'no-model', 'enabled', 'incomplete']) {
     let calls = 0; const custom = { id: 'paid', kind: 'openai', enabled: true, apiKey: 'dummy-secret', routes: { ids: ['proxy-pool'] } };
     const provider = { id: 'free', kind: 'free', enabled: free !== 'disabled' };
     const settings = { providers: [custom, ...(free === 'absent' ? [] : [provider])] };
@@ -252,15 +254,23 @@ test('pool deep tests never select custom providers, even when explicitly routed
       ...base(settings), takeExhaustion() {},
       loadModule: async (name: string) => {
         if (name === './transport') return { networkFetch: async () => new Response('catalog') };
-        if (name === './protocols') return { collect: async (r: Response) => r.text() };
-        if (name === './providers') return { rankedModels: () => models, sessionFor: () => 'fixture', providerChat: async (chosen: any) => { calls++; expect(chosen.id).toBe('free'); return new Response('ok'); } };
+        if (name === './protocols') return { collect };
+        if (name === './gateway') return { finishedAnswer };
+        if (name === './providers') return { rankedModels: () => models, sessionFor: () => 'fixture', providerChat: async (chosen: any) => {
+          calls++; expect(chosen.id).toBe('free');
+          const frames: { choices: { index: number; delta: { content: string }; finish_reason: string | null }[] }[] = [{ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: null }] }];
+          if (free === 'enabled') frames.push({ choices: [{ index: 0, delta: { content: '' }, finish_reason: 'stop' }] });
+          return new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('') + (free === 'enabled' ? 'data: [DONE]\n\n' : ''), { headers: { 'content-type': 'text/event-stream' } });
+        } };
         throw new Error('Unexpected module: ' + name);
       },
     }, ['testOne', '__poolHealth']);
     await p.testOne({ url: 'http://8.8.8.8:80' }, true);
     const h = p.__poolHealth.get('http://8.8.8.8:80');
-    expect(calls).toBe(free === 'enabled' ? 1 : 0);
-    expect(h.status).toBe(free === 'enabled' ? 'ready' : 'reachable'); expect(h.deep).toBe(free === 'enabled');
-    if (free !== 'enabled') expect(h.error).toContain('other providers are not used');
+    const dispatched = free === 'enabled' || free === 'incomplete';
+    expect(calls).toBe(dispatched ? 1 : 0);
+    expect(h.status).toBe(free === 'enabled' ? 'ready' : free === 'incomplete' ? 'bad' : 'reachable'); expect(h.deep).toBe(dispatched);
+    if (!dispatched) expect(h.error).toContain('other providers are not used');
+    if (free === 'incomplete') expect(h.error).toContain('ended before it finished');
   }
 });

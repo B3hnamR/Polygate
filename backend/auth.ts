@@ -5,7 +5,7 @@ import type { IncomingMessage } from 'node:http';
 import { settings, persist, stateDir, deriveKey, equal } from './state';
 import { GatewayError } from './queue';
 const day = 86400000;
-const loopbackHost = /^(127\.0\.0\.1|localhost|\[::1\])$/i;
+const loopbackHost = /^(127\.0\.0\.1|localhost|\[?::1\]?)$/i;
 // Deployment settings come from the environment so the same build runs as a desktop app and as a headless VPS service.
 export function serverConfig() {
   const host = process.env.POLYGATE_HOST || '127.0.0.1';
@@ -26,8 +26,8 @@ export function serverConfig() {
 }
 const bare = (h: string) => h.replace(/^\[|\]$/g, '').toLowerCase();
 export const hostAllowed = (hostHeader: string) => {
-  const cfg = serverConfig(); const name = hostHeader.replace(/:\d+$/, '').toLowerCase();
-  if (cfg.allowAnyHost || loopbackHost.test(name) || cfg.allowedHosts.includes(name)) return true;
+   const cfg = serverConfig(); const name = hostHeader.startsWith('[') ? hostHeader.slice(0, hostHeader.indexOf(']') + 1).toLowerCase() : hostHeader.replace(/:\d+$/, '').toLowerCase();
+   if (cfg.allowAnyHost || loopbackHost.test(name) || cfg.allowedHosts.some(h => bare(h) === bare(name))) return true;
   // The name the HTTPS certificate was issued for is this server's own name, even when POLYGATE_HOST was left at loopback.
   const https = settings.https; if (!https || https.mode === 'off') return false;
   return [https.domain, https.ip].some(h => !!h && bare(h) === bare(name));
@@ -122,7 +122,7 @@ export function sessionValid(value: string) {
   return equal(sig, want) && Number(exp) > Date.now() && Number(epoch) === (settings.admin?.epoch || 0);
 }
 const sessionName = 'polygate_session';
-export const sessionCookie = (value: string, secure: boolean, maxAgeSeconds = 7 * 86400) => `${sessionName}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`;
+export const sessionCookie = (value: string, secure: boolean, maxAgeSeconds = 7 * 86400) => `${sessionName}=${value}; HttpOnly; SameSite=Strict; Path=${serverConfig().dashboardPath || '/'}; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`;
 export function readSession(req: IncomingMessage) { return String(req.headers.cookie || '').split(';').map(x => x.trim()).find(x => x.startsWith(sessionName + '='))?.slice(sessionName.length + 1) || ''; }
 // Actions that hand every stored secret out, or replace all settings, ask for the dashboard password again in server mode: a stolen session cookie is not enough.
 // The desktop app (loopback, no password) and the local manager (it holds the admin token) are not asked.
@@ -131,6 +131,7 @@ export const rememberAdminToken = (value: string) => { knownAdminToken = value; 
 export function requirePassword(req: IncomingMessage, password: unknown) {
   if (serverConfig().desktop || (req as any).polygateManager === true) return;
   const ip = clientIp(req); const wait = loginGate.retryAfter(ip);
-  if (wait) throw new GatewayError(`Too many attempts. Try again in ${Math.ceil(wait / 60)} minute(s).`, 429, 'rate_limit_error');
+  if (wait) throw new GatewayError(`Too many attempts. Try again in ${Math.ceil(wait / 60)} minute(s).`, 429, 'rate_limit_error', wait);
   if (!verifyPassword(String(password || ''), knownAdminToken)) { loginGate.fail(ip); throw new GatewayError('Enter the dashboard password to confirm this.', 403, 'authentication_error'); }
+  loginGate.clear(ip);
 }

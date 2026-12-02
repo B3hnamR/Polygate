@@ -56,3 +56,25 @@ test.skipIf(!A)('the manager reaches the gateway over HTTPS only when the gatewa
     settings.https = { ...(settings.https as any), mode: 'off' }; writeFileSync(cert, A!.cert); expect(https.localTarget(4317).secure).toBe(false);
   } finally { settings.https = before; rmSync(cert, { force: true }); rmSync(key, { force: true }); }
 });
+
+test.skipIf(!A || !B)('an interrupted PEM pair replacement loads the complete journaled pair across an import', async () => {
+  const { mkdirSync, writeFileSync } = require('node:fs');
+  const tls = path.join(stateDir, 'tls'); mkdirSync(tls, { recursive: true });
+  const journal = path.join(tls, 'custom-pair-before.json');
+  const before = settings.https;
+  settings.https = { mode: 'custom', port: 8443, httpPort: 80, redirect: true };
+  try {
+    writeFileSync(path.join(tls, 'custom-fullchain.pem'), B!.cert);
+    writeFileSync(path.join(tls, 'custom-privkey.pem'), A!.key);
+    writeFileSync(journal, JSON.stringify(A));
+    expect(https.httpsRuntime().tls).toEqual(A!);
+    const module = path.resolve(import.meta.dir, '../backend/https.ts');
+    const state = path.resolve(import.meta.dir, '../backend/state.ts');
+    const child = Bun.spawn([process.execPath, '-e', `const {settings,db}=await import(${JSON.stringify(state)});settings.https={mode:'custom',port:8443};const h=await import(${JSON.stringify(module)});console.log(JSON.stringify(h.httpsRuntime().tls));db.close();`], { env: { ...process.env, POLYGATE_READ_ONLY_STATE: '1' }, stdout: 'pipe', stderr: 'pipe' });
+    const output = await new Response(child.stdout).text(); const error = await new Response(child.stderr).text();
+    expect(await child.exited, error).toBe(0); expect(JSON.parse(output)).toEqual(A!);
+    // A first installation interrupted before its pair commits must remain on recovery HTTP.
+    writeFileSync(journal, JSON.stringify({ cert: null, key: null }));
+    expect(https.httpsRuntime().tls).toBeUndefined();
+  } finally { settings.https = before; for (const f of ['custom-fullchain.pem', 'custom-privkey.pem', 'custom-pair-before.json']) rmSync(path.join(tls, f), { force: true }); }
+});

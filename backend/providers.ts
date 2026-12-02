@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { stateDir, settings, models, saveModel, removeModel, usagePenalties, redactError } from './state';
 import { cancellable } from './cancel';
-import { networkFetch, routeContext, routeForProvider, providerRoutes } from './transport';
+import { networkFetch, routeContext, routeForProvider } from './transport';
 import { GatewayError } from './queue';
 import { serve } from './serve';
 import { kiloCatalog, kiloChat } from './kilo';
@@ -21,7 +21,11 @@ export const identityState=()=>bridge.identity.getState();
 let presentedOverride:string|undefined;
 export const presentedOpenCodeVersion=()=>presentedOverride??String(bridge.identity.getRecipe()?.version||'');
 export const __setPresentedVersion=(v?:string)=>{presentedOverride=v;};
-export async function syncIdentity(){return await bridge.identity.refresh({force:true});}
+export async function syncIdentity(){
+  const free=settings.providers.find(p=>p.kind==='free'&&p.enabled);
+  if(free)return await routeContext.run({routeId:catalogRoute(free),providerKind:'free'},()=>bridge.identity.refresh({force:true}));
+  return await bridge.identity.refresh({force:true});
+}
 export async function initBridge(){
   if(bridgeUrl)return;
   const secret=randomBytes(32).toString('hex');
@@ -48,7 +52,7 @@ export async function discover(){
     for(const p of settings.providers.filter(p=>p.enabled)){
       try{
         let found:any[]=[];let authoritative=true;
-        if(p.kind==='free'){await bridge.discoverModels({strict:true});found=bridge.__getDiscoveryState().activeModels.map((x:any)=>typeof x==='string'?{id:x}:x);}
+        if(p.kind==='free'){await routeContext.run({routeId:catalogRoute(p),providerKind:'free'},()=>bridge.discoverModels({strict:true}));found=bridge.__getDiscoveryState().activeModels.map((x:any)=>typeof x==='string'?{id:x}:x);}
         else if(p.kind==='openai'){
           try{const r=await networkFetch(p.baseUrl.replace(/\/$/,'')+'/models',{headers:p.apiKey?{authorization:`Bearer ${p.apiKey}`}:{},signal:cancellable(15000)},catalogRoute(p));if(!r.ok)throw new Error(`Catalog HTTP ${r.status}`);const data:any=await r.json();const list=data.data||data.models;if(!Array.isArray(list))throw new Error('Catalog response has no model list');found=list;}
           catch(e){if(!p.models.length)throw e;authoritative=false;}
@@ -87,9 +91,9 @@ export async function discover(){
     if(errors.length)throw new GatewayError(errors.join('; '),502,'catalog_error');
   })().finally(()=>{discovery=undefined;});return discovery;
 }
-// The route a provider's model list is read through: the one its chat would use, or the first in its list when none can be used right now.
+// Catalog and identity reads obey the same enabled/paused route policy as chat.
 // Every route of the provider paused is the user's choice: then nothing is sent at all, not even a model list through the global route.
-const catalogRoute=(p:Provider)=>{try{return routeForProvider(p,'',true).id;}catch(e){const set=providerRoutes(p);if(set&&!set.ids.length)throw e;return set?.ids[0]||settings.routeId;}};
+const catalogRoute=(p:Provider)=>routeForProvider(p,'',true).id;
 // Optional inference-only accounting. before() is synchronous and may reject dispatch; failed()
 // preserves usage from a consumed refusal before the adapter changes/retries its payload.
 // Adapters that translate the prompt can supply its input estimate and the route selected for this dispatch.

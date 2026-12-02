@@ -41,7 +41,7 @@ const engineTone=(s:string)=>s==='running'?'good':s==='failed'?'bad':['installin
 export function AgentApp({onBack}:{onBack:()=>void}){
   const {data:engine,error:engineError,reload:reloadEngine}=usePoll<Engine>('/admin/agent/engine',2000);
   const running=engine?.state==='running';
-  const {data:list,error:listError,reload:reloadList}=usePoll<{sessions:SessionInfo[]}>('/admin/agent/sessions',10000,running);
+  const {data:list,error:listError,reload:reloadList}=usePoll<{sessions:SessionInfo[];failed?:number}>('/admin/agent/sessions',10000,running);
   const {data:models,reload:reloadModels}=usePoll<Models>('/admin/agent/models',60000);
   // Resync in the model picker: the engine is given the models added since it started.
   const resync=async()=>{const r=await api('/admin/agent/models/sync',{});reloadModels();return Number(r.models)||0;};
@@ -100,7 +100,8 @@ export function AgentApp({onBack}:{onBack:()=>void}){
             <button className="icon-button danger ag-session-delete" aria-label={`Delete session ${s.title}`} title="Delete session" onClick={()=>remove(s)}><Trash2 size={14}/></button>
           </li>)}</ul>}
         </section>;})}
-        {running&&list&&!sessions.length&&<p className="ag-side-empty">No sessions yet. Start one with a working folder, a model and a message.</p>}
+        {running&&list&&!list.failed&&!sessions.length&&<p className="ag-side-empty">No sessions yet. Start one with a working folder, a model and a message.</p>}
+        {running&&!!list?.failed&&<p className="pg-error">Some working folders could not be listed. Their sessions may be missing from this list.</p>}
         {running&&listError&&<p className="pg-error">{listError}</p>}
       </nav>
       <div className="ag-side-foot">
@@ -358,11 +359,12 @@ function Composer({value,onChange,files,onFiles,skills,onSkills,folder,onSend,on
   const [browsing,setBrowsing]=useState(false),[closed,setClosed]=useState<string|null>(null),[active,setActive]=useState(0),[entries,setEntries]=useState<{choice:MenuChoice}[]>([]);
   const typed=slashQuery(value),query=typed??'',menu=(typed!==null&&closed!==value)||browsing;
   useEffect(()=>{setActive(0);},[query]);
+  useEffect(()=>{setActive(a=>entries.length?Math.min(a,entries.length-1):0);},[entries.length]);
   const closeMenu=()=>{setBrowsing(false);setClosed(value);};
   const pick=(c:MenuChoice)=>{
     if(c.kind==='skill'){if(!skills.some(s=>s.id===c.skill.id)&&skills.length<10)onSkills([...skills,c.skill]);if(typed!==null)onChange('');}
     else onChange(typed!==null?c.text:value+(value?'\n\n':'')+c.text);
-    setBrowsing(false);setClosed(null);box.current?.focus();
+        setBrowsing(false);setClosed(null);box.current?.focus();
   };
   const ready=canSend&&!sending&&!loading&&(!!value.trim()&&typed===null||files.length>0||skills.length>0);
   const attach=async(selected:File[])=>{
@@ -480,6 +482,7 @@ function SessionView({start,opening,scratch,models:modelData,onResync,onChanged,
   const [paused,setPaused]=useState('');const [busy,setBusy]=useState(false);const [usage,setUsage]=useState<SessionInfo['tokens']>(start.tokens);
   const [error,setError]=useState(opening?.error||'');const [notice,setNotice]=useState(opening?.notice||'');const [live,setLive]=useState<'connecting'|'syncing'|'recovering'|'live'|'lost'>('connecting');const [requests,setRequests]=useState<RouteUsage|null>(null);
   const [changesWarning,setChangesWarning]=useState('');
+  const [recordings,setRecordings]=useState<{id:string;at:number;files:string[]}[]>([]);
   const [text,setText]=useState(opening?.draft||'');const [files,setFiles]=useState<AgentFile[]>(opening?.files||[]);const [skills,setSkills]=useState<SkillPick[]>(opening?.skills||[]);const [sending,setSending]=useState(false);
   const draftRevision=useRef({text:0,files:0,skills:0});
   const editText=(value:string|((current:string)=>string))=>{draftRevision.current.text++;setText(value);};
@@ -496,7 +499,7 @@ function SessionView({start,opening,scratch,models:modelData,onResync,onChanged,
   const resync=useRef(()=>{});
   // Subscribe before loading history; buffer live traffic until the snapshot is installed.
   useEffect(()=>{
-    let source:EventSource|undefined;let closed=false;let syncing=false;let again=false;let connected=false;let engineConnected=true;
+    let source:EventSource|undefined;let closed=false;let syncing=false;let again=false;let connected=false;let engineConnected=true;let syncError='';
     const consistency=reconnectConsistency();
     const repair=snapshotRepair(()=>{void sync();});
     const handle=(e:any)=>{
@@ -527,12 +530,14 @@ function SessionView({start,opening,scratch,models:modelData,onResync,onChanged,
         const snapshot=[...withChanges(fromHistory(s.messages),changes.turns),...fromInbox(s.inbox||[])];
         const replay=consistency.install(request,snapshot,s.reconnect);if(!replay){again=connected;return;}
         setChangesWarning(changes.warning);
+        setRecordings(s.recording||[]);
+        if(syncError){const previous=syncError;setError(current=>current===previous?'':current);syncError='';}
         setInfo(s.session);setItems(snapshot);setRequests(s.usage||null);setPending(s.pending||[]);setPaused(s.paused||'');setBusy(!!s.busy);setUsage(s.session.tokens);
-        engineConnected=!!s.reconnect.connected;setLive(!connected||!engineConnected?'lost':replay.refresh||s.busy?'recovering':'live');
+        engineConnected=!!s.reconnect.connected;setLive(!connected||!engineConnected?'lost':replay.refresh?'recovering':'live');
         for(const e of replay.events)handle(e);
         // A disconnected engine stream cannot be repaired by polling history. Its reconnect event resumes reconciliation.
         repair.complete(replay.refresh&&s.reconnect.connected);
-      }catch(e:any){if(!closed&&e?.status===404){deleted.current();return;}if(!closed){setError(e.message);setLive(connected&&engineConnected?'recovering':'lost');if(connected&&engineConnected)repair.failed();else repair.complete(false);}}
+      }catch(e:any){if(!closed&&e?.status===404){deleted.current();return;}if(!closed){syncError=e.message;setError(e.message);setLive(connected&&engineConnected?'recovering':'lost');if(connected&&engineConnected)repair.failed();else repair.complete(false);}}
       finally{syncing=false;if(again&&!closed){again=false;void sync();}}
     };
     resync.current=()=>repair.request(true);
@@ -559,9 +564,14 @@ function SessionView({start,opening,scratch,models:modelData,onResync,onChanged,
     return()=>{el.removeEventListener('scroll',scroll);resize.disconnect();};
   },[]);
   const latest=()=>{const el=thread.current;if(!el)return;follow.current=true;el.scrollTop=el.scrollHeight;setAway(false);};
-  const send=async(delivery:'steer'|'queue'='steer')=>{const t=text.trim();if(!t&&!files.length&&!skills.length)return;const revision={...draftRevision.current};setSending(true);setError('');setNotice('');try{const r=await api('/admin/agent/session/prompt',{id,text:t,delivery,files,skills:skills.map(k=>k.id)});setText(current=>clearSubmitted(current,text,'',draftRevision.current.text,revision.text));setFiles(current=>clearSubmitted(current,files,[],draftRevision.current.files,revision.files));setSkills(current=>clearSubmitted(current,skills,[],draftRevision.current.skills,revision.skills));if(r.limited)setNotice(LIMITED);}catch(e:any){setError(e.message);}finally{setSending(false);}};
+  const submitting=useRef(false);
+  const send=async(delivery:'steer'|'queue'='steer')=>{const t=text.trim();if(submitting.current||!t&&!files.length&&!skills.length)return;submitting.current=true;const revision={...draftRevision.current};setSending(true);setError('');setNotice('');try{const r=await api('/admin/agent/session/prompt',{id,text:t,delivery,files,skills:skills.map(k=>k.id)});setText(current=>clearSubmitted(current,text,'',draftRevision.current.text,revision.text));setFiles(current=>clearSubmitted(current,files,[],draftRevision.current.files,revision.files));setSkills(current=>clearSubmitted(current,skills,[],draftRevision.current.skills,revision.skills));if(r.limited)setNotice(LIMITED);}catch(e:any){setError(e.message);}finally{submitting.current=false;setSending(false);}};
   const stop=async()=>{try{await api('/admin/agent/session/cancel',{id});}catch(e:any){setError(e.message);}};
   const {confirm,dialog}=useConfirm();
+  const resolveRecording=async(completion:string,message:string)=>{
+    if(!message||!await confirm('Associate these saved file changes with the selected message? The captured bytes are preserved. Undo remains unavailable because the original execution boundary could not be confirmed.',{title:'Reconcile captured changes',confirm:'Keep changes with this message'}))return;
+    try{await api('/admin/agent/session/recording/resolve',{id,completion,message,confirm:true});resync.current();}catch(e:any){setError(e.message);}
+  };
   const changeMode=async(mode:Mode)=>{
     if(mode==='full'&&!await confirm(FULL_WARNING,{title:'Enable Full access',confirm:'Enable Full access',icon:<ShieldAlert size={18}/>}))return;
     setError('');try{await api('/admin/agent/session/mode',{id,mode,confirmFull:mode==='full'});setInfo(i=>({...i,mode}));}catch(e:any){setError(e.message);}
@@ -620,7 +630,10 @@ function SessionView({start,opening,scratch,models:modelData,onResync,onChanged,
       <AgentForms id={id}/>
       {paused&&<div className="agent-paused" role="status"><TriangleAlert size={17}/><div><strong>Paused.</strong> {plainError(paused)} Send a message to try again, or pick another model below.</div></div>}
       {notice&&!error&&<div className="agent-notice" role="status">{notice}</div>}
-      {changesWarning&&<p className="agent-warn" role="status"><TriangleAlert size={15}/>{changesWarning}</p>}
+       {changesWarning&&<p className="agent-warn" role="status"><TriangleAlert size={15}/>{changesWarning}</p>}
+       {recordings.map(c=><label key={c.id} className="agent-warn">Captured changes from {new Date(c.at).toLocaleString()} ({c.files.length} files) have no confirmed message. Keep them with:
+         <select aria-label="Message for captured changes" value="" disabled={busy||sending} onChange={e=>{void resolveRecording(c.id,e.target.value);}}><option value="">Choose a message</option>{items.filter(i=>i.kind==='user').map(i=><option key={i.key} value={i.key}>{i.kind==='user'?i.text.slice(0,100)||i.key:i.key}</option>)}</select>
+       </label>)}
       {error&&<div className="pg-error agent-error">{error}</div>}
       {queued.length>0&&<QueuedMessages queued={queued} busy={busy} onSteer={k=>unqueue(k,'steer')} onRemove={k=>unqueue(k,'cancel')}/>}
       <Composer value={text} onChange={editText} files={files} onFiles={editFiles} skills={skills} onSkills={editSkills} folder={folder} onSend={()=>send('steer')} onQueue={()=>send('queue')} canSend={!untrusted} sending={sending} busy={busy} onStop={stop}

@@ -183,21 +183,22 @@ pick_port() { # a random free port in 20000-49999
   done
   return 1
 }
-ours_unit() { [ -f /etc/systemd/system/polygate.service ] && grep -q '^Description=Polygate model gateway' /etc/systemd/system/polygate.service; }
-ours_cli() { [ -f /usr/local/bin/polygate ] && grep -q 'polygate-cli' /usr/local/bin/polygate; }
+ours_unit() { [ ! -L /etc/systemd/system/polygate.service ] && [ -f /etc/systemd/system/polygate.service ] && grep -q '^Description=Polygate model gateway' /etc/systemd/system/polygate.service; }
+ours_cli() { [ ! -L /usr/local/bin/polygate ] && [ -f /usr/local/bin/polygate ] && grep -q 'polygate-cli' /usr/local/bin/polygate; }
 dir_busy() { [ -d "$1" ] && [ -n "$(ls -A "$1" 2>/dev/null)" ]; }
 # /opt/polygate holds only what this installer makes: releases/ with <timestamp>-<pid> release folders, and the current link. A folder that merely
 # contains a releases/ directory is not enough.
 opt_ours() {
   local e
-  for e in /opt/polygate/* /opt/polygate/.[!.]*; do
+  [ ! -L /opt/polygate ] && [ "$(readlink -e /opt/polygate)" = /opt/polygate ] || return 1
+  for e in /opt/polygate/* /opt/polygate/.[!.]* /opt/polygate/..?*; do
     [ -e "$e" ] || [ -L "$e" ] || continue
     case "${e##*/}" in releases|current|.current-new|.current-old) ;; *) return 1 ;; esac
   done
   [ -d /opt/polygate/releases ] && [ ! -L /opt/polygate/releases ] || return 1
-  for e in /opt/polygate/releases/* /opt/polygate/releases/.[!.]*; do
+  for e in /opt/polygate/releases/* /opt/polygate/releases/.[!.]* /opt/polygate/releases/..?*; do
     [ -e "$e" ] || [ -L "$e" ] || continue
-    [ ! -L "$e" ] && [ -d "$e" ] && [[ "${e##*/}" =~ ^[0-9]{14}-[0-9]+$ ]] && [ -f "$e/release.json" ] || return 1
+    [ ! -L "$e" ] && [ -d "$e" ] && [[ "${e##*/}" =~ ^[0-9]{14}-[0-9]+$ ]] && [ ! -L "$e/release.json" ] && [ -f "$e/release.json" ] || return 1
   done
 }
 
@@ -306,14 +307,20 @@ preflight() {
     [ -z "$OWNER443" ] || heads_up "Port 443 is used by $(owner_words "$OWNER443")"
     note 'Automatic HTTPS needs both ports. Polygate will not touch what is already there; other choices are offered below.'
   fi
+  for path in /opt/polygate /etc/polygate /var/lib/polygate; do
+    if [ -L "$path" ] || { [ -e "$path" ] && { [ ! -d "$path" ] || [ "$(readlink -e "$path")" != "$path" ]; }; }; then bad "$path is redirected or is not a directory. Nothing was changed."; fi
+  done
+  if { [ -e /etc/systemd/system/polygate.service ] || [ -L /etc/systemd/system/polygate.service ]; } && ! ours_unit; then bad 'A different service named polygate.service already exists. Nothing was changed.'; fi
+  if { [ -e /usr/local/bin/polygate ] || [ -L /usr/local/bin/polygate ]; } && ! ours_cli; then bad "/usr/local/bin/polygate already exists and is not Polygate's command. Nothing was changed."; fi
+  if dir_busy /opt/polygate && ! opt_ours; then bad '/opt/polygate already exists and is not a Polygate installation.'; fi
+  for path in /etc/polygate/polygate.env /var/lib/polygate/settings.vault; do
+    if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then bad "$path is redirected or is not a regular file. Nothing was changed."; fi
+  done
   if ours_unit && [ -L /opt/polygate/current ]; then
     INSTALLED=1; INSTALLED_VERSION=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' /opt/polygate/current/release.json 2>/dev/null | head -n 1 || true)
     ok "Polygate ${INSTALLED_VERSION:+$INSTALLED_VERSION }is already installed here"
   else
     # Names this installer will create must not belong to something else.
-    if [ -e /etc/systemd/system/polygate.service ] && ! ours_unit; then bad 'A different service named polygate.service already exists. Nothing was changed.'; fi
-    if [ -e /usr/local/bin/polygate ] && ! ours_cli; then bad "/usr/local/bin/polygate already exists and is not Polygate's command. Nothing was changed."; fi
-    if dir_busy /opt/polygate && ! opt_ours; then bad '/opt/polygate already exists and is not a Polygate installation.'; fi
     if dir_busy /etc/polygate && [ ! -f /etc/polygate/polygate.env ]; then bad '/etc/polygate already exists and is not a Polygate installation.'; fi
     if dir_busy /var/lib/polygate && [ ! -f /var/lib/polygate/settings.vault ]; then bad "/var/lib/polygate already holds data that is not Polygate's."; fi
     if id polygate >/dev/null 2>&1; then
@@ -555,13 +562,13 @@ fetch_release() {
   ok 'Downloaded and verified the release'
   # An update is finished by the new release's own installer, with its own release pruning and rollback, not by the one installed before
   # it (that is the script "polygate update" starts). It gets the archive already verified here, and is told it took over.
-  if [ "$UPDATE" = 1 ] && [ -z "${POLYGATE_HANDED_OVER:-}" ] && [ -f "$work/polygate/install.sh" ] && ! cmp -s "$work/polygate/install.sh" "${BASH_SOURCE[0]}"; then
+  if [ "$UPDATE" = 1 ] && [ -z "${POLYGATE_HANDED_OVER:-}" ] && [ -f "$work/polygate/install.sh" ] && ! cmp -s "$work/polygate/install.sh" "${BASH_SOURCE[0]:-}"; then
     local hand
     hand=$(mktemp -d /tmp/polygate-handover.XXXXXXXX); chmod 0700 "$hand"
     cp -- "$work/$asset" "$hand/$asset" && cp -- "$work/$asset.sha256" "$hand/$asset.sha256" && cp -- "$work/polygate/install.sh" "$hand/install.sh" || die 'Could not prepare the new installer. Nothing was installed.'
     log_line 'handing the update to the new release installer'
     cleanup
-    exec env POLYGATE_HANDED_OVER="$hand" POLYGATE_ARCHIVE="$hand/$asset" POLYGATE_CHECKSUM="$hand/$asset.sha256" bash "$hand/install.sh" "${ORIG_ARGS[@]}"
+    exec env POLYGATE_HANDED_OVER="$hand" POLYGATE_ARCHIVE="$hand/$asset" POLYGATE_CHECKSUM="$hand/$asset.sha256" bash "$hand/install.sh" "${ORIG_ARGS[@]}" --update
   fi
 }
 
@@ -578,7 +585,10 @@ install_release() {
   # The service user must be able to read the program files; only its data is private.
   chmod -R a+rX "$release"; chmod 0755 "$release/bin/bun" "$release/install/polygate"
   # A package unpacked on a filesystem without execute bits (or built on Windows) would leave the WARP helper unrunnable.
-  chmod 0755 "$release"/warp/usque-* 2>/dev/null || true
+  local helper
+  for helper in "$release"/warp/usque-linux-* "$release"/psiphon/psiphon-tunnel-core-linux-* "$release"/surfshark/wireproxy-linux-*; do
+    [ ! -f "$helper" ] || chmod 0755 "$helper"
+  done
   if [ "$UPDATE" = 0 ]; then old=$(readlink /opt/polygate/current || true); fi
   ln -sfnT "$release" /opt/polygate/.current-new; mv -Tf /opt/polygate/.current-new /opt/polygate/current
   BUNX="$release/bin/bun"
@@ -680,7 +690,14 @@ rollback_update() {
   drop_snapshot
 }
 
-wait_healthy() { local i; for i in $(seq 1 45); do if "$CLI" health >/dev/null 2>&1; then return 0; fi; sleep 1; done; return 1; }
+wait_healthy() {
+  local i
+  for i in $(seq 1 45); do
+    if (set -a; . /etc/polygate/polygate.env; set +a; runuser -u polygate --preserve-environment -- /opt/polygate/current/bin/bun /opt/polygate/current/build/manage.js request /healthz </dev/null) >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
 
 start_polygate() { systemctl daemon-reload && systemctl enable polygate && systemctl restart polygate && wait_healthy; }
 start_service() {
@@ -918,10 +935,11 @@ main() {
   fi
   if [ "$UPDATE" = 1 ]; then
     [ "$INSTALLED" = 1 ] || die 'There is no Polygate installation here to update. Run without --update.'
-    PORT=$(sed -n 's/^POLYGATE_PORT=//p' /etc/polygate/polygate.env | tail -n 1); PORT=${PORT:-$(pick_port)}
+    [ -f /etc/polygate/polygate.env ] && [ ! -L /etc/polygate/polygate.env ] || die 'The installed environment file is missing or redirected. Nothing was changed.'
+    PORT=$(unset POLYGATE_PORT; . /etc/polygate/polygate.env; printf '%s' "${POLYGATE_PORT:-}"); PORT=${PORT:-$(pick_port)}
     # The service can write only /var/lib/polygate (ReadWritePaths in its unit), and the installer rewrites the data path to it. A data folder
     # set elsewhere by hand would be switched silently, and the service would then run on other keys and settings, so the update stops first.
-    STATE_SET=$(sed -n 's/^[[:space:]]*POLYGATE_STATE[[:space:]]*=[[:space:]]*//p' /etc/polygate/polygate.env | tail -n 1 | tr -d "\"'")
+    STATE_SET=$(unset POLYGATE_STATE; . /etc/polygate/polygate.env; printf '%s' "${POLYGATE_STATE:-}")
     if [ -n "$STATE_SET" ] && [ "${STATE_SET%/}" != /var/lib/polygate ]; then
       die "This installation keeps its data in $STATE_SET, but the installer manages only /var/lib/polygate. Move the data there and remove the POLYGATE_STATE line from /etc/polygate/polygate.env, then update again. Nothing was changed."
     fi

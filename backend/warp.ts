@@ -406,13 +406,32 @@ export async function warpDisconnect() {
   try { await stopTunnels(); clearExhausted(); } catch (e: any) { throw new GatewayError(redactError(String(e.message || e)), 502, 'warp_error'); } finally { stopping = false; }
   status.checkedAt = 0; status.egress = undefined; progress(0, 'idle', 'WARP is disconnected'); await refreshStatus(true); return warpStatus();
 }
+let shuttingDown = false;
 export async function warpRotate() {
   if (status.busy) throw new GatewayError('WARP setup is running', 409);
   if (engineMode() === 'disabled') throw new GatewayError('WARP is turned off', 400);
   if (!findWarpHelper()) throw new GatewayError(helperMissing(), 503, 'warp_not_installed');
   status.busy = true; stopping = true; const scheduled = epoch + 1;
-  try { await stopTunnels(); stopping = false; const signal = lifecycle.signal; checkLifecycle(scheduled, signal); progress(10, 'rotating', 'Creating new WARP identities…'); await embeddedConnect(true); checkLifecycle(scheduled, signal); status.egress = [...tunnels.values()].find(t => t.egress)?.egress; status.state = 'connected'; status.checkedAt = Date.now(); progress(100, 'connected', 'WARP identity rotated'); clearExhausted(); notify('WARP identity rotated', 'New WARP tunnels are running.', 'info', 'warp-rotate', 0); }
-  catch (e: any) { fail(String(e.message || e)); throw new GatewayError(status.lastError, 502, 'warp_error'); } finally { stopping = false; status.busy = false; }
+  const cancel = requestSignal(); const onCancel = () => { void stopTunnels().catch(() => {}); };
+  cancel?.addEventListener('abort', onCancel, { once: true });
+  try {
+    await stopTunnels();
+    if (!shuttingDown) stopping = false;
+    const signal = lifecycle.signal;
+    checkLifecycle(scheduled, signal);
+    if (cancel?.aborted) throw cancel.reason;
+    progress(10, 'rotating', 'Creating new WARP identities…');
+    await embeddedConnect(true);
+    checkLifecycle(scheduled, signal);
+    if (cancel?.aborted) throw cancel.reason;
+    status.egress = [...tunnels.values()].find(t => t.egress)?.egress; status.state = 'connected'; status.checkedAt = Date.now();
+    progress(100, 'connected', 'WARP identity rotated'); clearExhausted();
+    notify('WARP identity rotated', 'New WARP tunnels are running.', 'info', 'warp-rotate', 0);
+  }
+  catch (e: any) {
+    if (cancel?.aborted) { progress(0, 'idle', 'Cancelled'); throw cancel.reason; }
+    fail(String(e.message || e)); throw new GatewayError(status.lastError, 502, 'warp_error');
+  } finally { cancel?.removeEventListener('abort', onCancel); if (!shuttingDown) stopping = false; status.busy = false; }
   return warpStatus();
 }
 // The helper is shipped with the app. This endpoint is kept so a build that lacks it can say so clearly instead of failing at connect time.
@@ -456,12 +475,13 @@ function startTimers() {
   if (minutes > 0) { rotateTimer = setInterval(() => { if (tunnels.size) void warpRotate().catch(() => {}); }, minutes * 60000); rotateTimer.unref?.(); }
 }
 export async function startWarp() {
+  shuttingDown = false; stopping = false;
   startTimers(); const engine = engineMode(); if (engine === 'disabled') return;
   await refreshStatus(true).catch(() => {});
   if (warpConfig().autoStart && status.state !== 'connected') await warpConnect().catch(e => console.warn('[warp] auto-start:', redactError(String(e.message || e))));
   else if (status.state === 'connected') ensureRoute();
 }
-export async function stopWarp() { stopping = true; if (monitor) clearInterval(monitor); if (rotateTimer) clearInterval(rotateTimer); monitor = rotateTimer = undefined; await stopTunnels(); }
+export async function stopWarp() { shuttingDown = true; stopping = true; if (monitor) clearInterval(monitor); if (rotateTimer) clearInterval(rotateTimer); monitor = rotateTimer = undefined; await stopTunnels(); }
 export function listWarpFiles() { try { return readdirSync(warpDir); } catch { return []; } }
 export { socksConnect };
 export const __tunnels = tunnels;

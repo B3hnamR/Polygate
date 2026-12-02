@@ -8,7 +8,12 @@ export const MAX_CHAINS = 30;
 export const MAX_STEPS = 8;
 const NAME = /^[a-z0-9][a-z0-9._-]{0,39}$/;
 export const chainFor = (name: string) => settings.chains?.find(c => c.name === name);
-export const modelFor = (id: string) => models.get(id) || [...models.values()].find(m => m.upstreamId === id);
+export const modelFor = (id: string) => {
+  const direct = models.get(id); if (direct) return direct;
+  const enabled = new Set(settings.providers.filter(p => p.enabled).map(p => p.id));
+  const list = [...models.values()].filter(m => m.upstreamId === id);
+  return list.find(m => enabled.has(m.providerId) && m.state !== 'unavailable') || list.find(m => enabled.has(m.providerId)) || list[0];
+};
 
 // Checks a chain from the dashboard or the API before anything is saved. `existing` is the saved version being edited: steps it
 // already holds stay valid even when their model has since left the provider's catalog, so an old chain can still be reordered.

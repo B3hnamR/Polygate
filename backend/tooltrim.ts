@@ -13,17 +13,23 @@ export const __resetToolTrim = () => learned.clear();
 const nameOf = (t: any): string => String(t?.function?.name ?? t?.name ?? '');
 const keyOf = (providerId: string, tools: any[]) => providerId + ':' + createHash('sha1').update(tools.map(nameOf).sort().join('|')).digest('hex');
 
-// The chat request with only the standard tools, and the names that were left out; undefined when there is nothing to trim
-// (no tools, nothing but standard ones, or no standard tool to keep).
+// The chat request with only the standard tools (plus any tool explicitly forced or allowlisted by tool_choice/function_call),
+// and the names that were left out; undefined when there is nothing to trim.
 export function coreOnly(chat: any): { chat: any; dropped: string[] } | undefined {
   const tools: any[] = Array.isArray(chat?.tools) ? chat.tools : [];
-  const keep = tools.filter(t => CORE_TOOLS.has(nameOf(t)));
+  const required = new Set<string>();
+  const forced = chat?.tool_choice?.function?.name ?? chat?.tool_choice?.name ?? chat?.function_call?.name;
+  if (typeof forced === 'string' && forced) required.add(forced);
+  if (chat?.tool_choice?.type === 'allowed_tools') {
+    const allowed = chat.tool_choice.allowed_tools?.tools ?? chat.tool_choice.tools;
+    if (Array.isArray(allowed)) for (const t of allowed) { const n = nameOf(t); if (n) required.add(n); }
+  }
+  const keep = tools.filter(t => { const n = nameOf(t); return CORE_TOOLS.has(n) || required.has(n); });
   if (!keep.length || keep.length === tools.length) return;
   const kept = new Set(keep.map(nameOf));
+  // Never silently downgrade a forced tool or allowed_tools constraint when a required tool could not be kept.
+  for (const name of required) if (!kept.has(name)) return;
   const next: any = { ...chat, tools: keep };
-  // A forced choice of a tool that is no longer offered would be refused for a different reason.
-  const forced = chat.tool_choice?.function?.name ?? chat.tool_choice?.name;
-  if (forced && !kept.has(forced)) next.tool_choice = 'auto';
   return { chat: next, dropped: tools.map(nameOf).filter(n => !kept.has(n)) };
 }
 

@@ -359,3 +359,37 @@ test('revoking via a real folder interrupts a session opened through a directory
   expect(calls.some(c => c.method === 'POST' && c.route === `/api/session/${sid}/interrupt`)).toBe(true);
   expect(inspectTrust(alias).trusted).toBe(false);
 });
+
+test('unrecoverable Undo leaves read and emergency stop routes available without destroying evidence', async () => {
+  seedRecovery();
+  writeFileSync(path.join(folder, 'a.txt'), 'new user edit');
+  const journal = readFileSync(journalPath(), 'utf8');
+  expect((await api('/admin/agent/session?id=' + sid)).status).toBe(200);
+  expect((await api('/admin/agent/session/cancel', { id: sid })).status).toBe(200);
+  expect((await api('/admin/agent/session/terminal/stop', { id: sid })).status).toBe(200);
+  expect((await api('/admin/agent/session/inbox/cancel', { id: sid, inbox: 'queued' })).status).toBe(200);
+  await expect(api('/admin/agent/session/delete', { id: sid })).rejects.toMatchObject({ type: 'agent_undo_recovery' });
+  expect(readFileSync(journalPath(), 'utf8')).toBe(journal);
+  expect(readFileSync(path.join(folder, 'a.txt'), 'utf8')).toBe('new user edit');
+});
+
+test('folder consent rejects an alias into the private Agent data tree', async () => {
+  const alias = path.join(root, 'private-alias');
+  symlinkSync(agentDir, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  await expect(api('/admin/agent/trust?folder=' + encodeURIComponent(alias))).rejects.toMatchObject({ type: 'agent_folder' });
+});
+
+test('history stage failure preserves an independently changed file and removes only a verified cancelled journal', async () => {
+  seedTurn(['a.txt']);
+  fetchSpy.mockRestore();
+  fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async (input: any, init?: RequestInit) => {
+    if (new URL(String(input)).pathname.endsWith('/revert/stage')) {
+      writeFileSync(path.join(folder, 'a.txt'), 'user edit during stage');
+      return new Response('stage failed', { status: 500 });
+    }
+    return transport(input, init);
+  }) as typeof fetch);
+  await expect(undo()).rejects.toMatchObject({ type: 'agent_engine_error' });
+  expect(readFileSync(path.join(folder, 'a.txt'), 'utf8')).toBe('user edit during stage');
+  expect(existsSync(journalPath())).toBe(false);
+});

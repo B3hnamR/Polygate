@@ -13,7 +13,7 @@ export function BackupPanel({notice,refresh,needsPassword=false}:{notice:(s:stri
   const [loading,setLoading]=useState(false);const generation=useRef(0),acting=useRef(false),mounted=useRef(true);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;generation.current++;};},[]);
   async function selectFile(f?:File){
-    const request=++generation.current;setFile(null);setSure(false);setRestorePass('');setError('');setLoading(false);
+    const request=++generation.current;setFile(null);setSure(false);setRestorePass('');setError('');setRestoreError('');setDone('');setLoading(false);
     if(!f)return;
     if(f.size>16*1024*1024){setError('That file is too large to be a Polygate backup');return;}
     setLoading(true);

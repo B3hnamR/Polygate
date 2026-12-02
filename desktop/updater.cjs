@@ -55,7 +55,7 @@ function portableTarget(file, packaged, platform = process.platform) {
   return packaged && platform === 'win32' && typeof file === 'string' && path.win32.isAbsolute(file) && file.toLowerCase().endsWith('.exe') ? path.resolve(file) : '';
 }
 // Staging folders (a downloaded installer each) left by an update that was interrupted are removed after a day; the one in use is always newer.
-const STAGED_FILES = new Set(['update.exe', 'apply-update.ps1', 'update.json', 'launcher-error.log', 'ready']);
+const STAGED_FILES = new Set(['update.exe', 'apply-update.ps1', 'update.json', 'launcher-error.log', 'ready', 'accepted', 'cancelled']);
 function removeStaleStaging(tempDir) {
   try {
     for (const name of fs.readdirSync(tempDir)) {
@@ -65,7 +65,7 @@ function removeStaleStaging(tempDir) {
       try {
         const stat = fs.lstatSync(folder);
         if (!stat.isDirectory() || stat.isSymbolicLink() || Date.now() - stat.mtimeMs <= 86400000) continue;
-        if (!fs.readdirSync(folder).every(file => STAGED_FILES.has(file))) continue;
+        if (!fs.readdirSync(folder).every(file => { const st = fs.lstatSync(path.join(folder, file)); return STAGED_FILES.has(file) && st.isFile() && !st.isSymbolicLink(); })) continue;
         fs.rmSync(folder, { recursive: true, force: true });
       } catch { /* in use or locked: leave it */ }
     }
@@ -74,6 +74,7 @@ function removeStaleStaging(tempDir) {
 function createPortableUpdater({ version, target, tempDir, resultPath, fetcher = fetch, onState = () => {}, onReady = () => {}, launchHelper = startHelper }) {
   let state, busy = false, cancelling;
   const canInstall = !!target;
+  if (canInstall) removeStaleStaging(tempDir);
   const emit = patch => { state = { ...state, ...patch, kind: 'windows', canInstall }; onState({ ...state }); return { ...state }; };
   const checker = createReleaseChecker({ version, kind: 'windows', fetcher, onState: next => { if (!busy) emit(next); } });
   state = { ...checker.getState(), canInstall };
@@ -85,7 +86,7 @@ function createPortableUpdater({ version, target, tempDir, resultPath, fetcher =
     async install() {
       if (busy) return { ...state };
       if (!canInstall) return emit({ status: 'error', error: 'One-click updates are available in the packaged Windows portable app. Download the release to update this copy.' });
-      busy = true; let directory;
+      busy = true; let directory, helperStarted = false;
       try {
         const checked = await checker.check(true);
         if (checked.status === 'error') throw new Error(checked.error);
@@ -102,14 +103,19 @@ function createPortableUpdater({ version, target, tempDir, resultPath, fetcher =
         cancelling = undefined;
         const script = path.join(directory, 'apply-update.ps1'), configPath = path.join(directory, 'update.json');
         fs.writeFileSync(script, fs.readFileSync(path.join(__dirname, 'apply-update.ps1')));
-        fs.writeFileSync(configPath, JSON.stringify({ ...downloaded, target, parentPid: process.pid, resultPath, version: checked.latestVersion }));
+        fs.writeFileSync(configPath, JSON.stringify({ ...downloaded, target, parentPid: process.pid, resultPath, version: checked.latestVersion, handshake: true }));
+        helperStarted = true;
         await launchHelper(script, configPath, directory);
         emit({ status: 'installing', progress: 100 });
         onReady();
         return { ...state };
       } catch (error) {
         // Only remove the unique staging folder created in our own temp directory.
-        try { if (directory && path.dirname(path.resolve(directory)) === path.resolve(tempDir) && path.basename(directory).startsWith('polygate-update-')) fs.rmSync(directory, { recursive: true, force: true }); } catch { /* A locked temporary file must not suppress the update error or keep the app busy. */ }
+        try { if (directory && path.dirname(path.resolve(directory)) === path.resolve(tempDir) && path.basename(directory).startsWith('polygate-update-')) {
+          // A detached worker may still be loading. Revoke acceptance and leave its files until stale cleanup.
+          if (helperStarted) fs.writeFileSync(path.join(directory, 'cancelled'), 'cancelled');
+          else fs.rmSync(directory, { recursive: true, force: true });
+        } } catch { /* A locked temporary file must not suppress the update error or keep the app busy. */ }
         busy = false;
         // Cancelled: back to "an update is available", with nothing downloaded kept and no error shown.
         if (cancelling?.signal.aborted) { cancelling = undefined; return emit({ status: 'available', error: '', progress: undefined }); }
@@ -133,9 +139,10 @@ async function startHelper(script, configPath, directory) {
   for (let i = 0; i < 100; i++) {
     if (failure) throw failure;
     if (helper.exitCode !== null && helper.exitCode !== 0) { const detail = fs.readFileSync(errorPath, 'utf8').trim().slice(0, 400); throw new Error(`The Windows update helper could not start (exit ${helper.exitCode}). Your app is still running.` + (detail ? ' ' + detail : '')); }
-    if (fs.existsSync(ready)) { helper.unref(); return; }
+    if (fs.existsSync(ready)) { fs.writeFileSync(path.join(directory, 'accepted'), 'accepted'); helper.unref(); return; }
     await new Promise(resolve => setTimeout(resolve, 100));
   }
+  fs.writeFileSync(path.join(directory, 'cancelled'), 'cancelled');
   try { helper.kill(); } catch { /* already gone */ }
   throw new Error('The Windows update helper did not start. Your app is still running.');
 }

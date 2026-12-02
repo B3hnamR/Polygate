@@ -87,14 +87,16 @@ async function launch(region: string, dir: string, port: number, onNotice: (n: a
     EnableUpgradeDownload: false, EnableFeedbackUpload: false, EstablishTunnelTimeoutSeconds: 0, ...(region ? { EgressRegion: region } : {}) };
   const file = path.join(dir, 'polygate.config'); writeFileSync(file, JSON.stringify(config));
   const proc = spawn(found.core, ['-config', file, '-serverList', path.join(found.folder, 'server-list.dat')], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  let buf = '';
-  const data = (d: Buffer) => { buf += d; if (buf.length > 1e6) buf = buf.slice(-2e5); let n; while ((n = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, n); buf = buf.slice(n + 1); try { onNotice(JSON.parse(line)); } catch { /* not a notice */ } } };
-  proc.stdout!.on('data', data); proc.stderr!.on('data', data);
+  const makeReader = () => {
+    let buf = '';
+    return (d: Buffer) => { buf += d; if (buf.length > 1e6) buf = buf.slice(-2e5); let n; while ((n = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, n); buf = buf.slice(n + 1); try { onNotice(JSON.parse(line)); } catch { /* not a notice */ } } };
+  };
+  proc.stdout!.on('data', makeReader()); proc.stderr!.on('data', makeReader());
   await new Promise<void>((resolve, reject) => { proc.once('spawn', () => resolve()); proc.once('error', e => reject(new GatewayError(`The Psiphon client could not start: ${e.message}`, 502, 'psiphon_error'))); });
   return proc;
 }
 function stopProcess(proc?: ChildProcess) { try { proc?.kill(); } catch { /* already gone */ } }
-const exitOf = (proc: ChildProcess) => new Promise<void>(r => { if (proc.exitCode !== null || proc.signalCode) return r(); proc.once('exit', () => r()); setTimeout(r, 5000); });
+const exitOf = (proc: ChildProcess) => new Promise<void>(r => { if (proc.exitCode !== null || proc.signalCode) return r(); const done = () => { clearTimeout(t); r(); }; const t = setTimeout(done, 5000); t.unref?.(); proc.once('exit', done); });
 
 // One start per region at a time (a manual and an automatic new address can coincide), and none survives a stop: `epoch` moves on every
 // stopAll, and a start that began before it gives up instead of bringing a region back after Disconnect.
@@ -123,10 +125,11 @@ async function startOnce(region: string, fresh: boolean, at: number): Promise<In
   try {
     inst.proc = await launch(region, dir, port, n => onNotice(inst, n));
     inst.proc.once('exit', code => onExit(inst, code));
-    if (at !== epoch || instances.get(region) !== inst) { inst.stopping = true; stopProcess(inst.proc); if (instances.get(region) === inst) instances.delete(region); throw stopped(); }
-  } catch (e: any) { inst.state = 'failed'; inst.error = redactError(String(e.message || e)); throw e; }
+    if (at !== epoch || instances.get(region) !== inst || !psiphonConfig().regions.includes(region)) { inst.stopping = true; stopProcess(inst.proc); if (instances.get(region) === inst) instances.delete(region); throw stopped(); }
+  } catch (e: any) { inst.state = 'failed'; inst.error = redactError(String(e.message || e)); if (!inst.proc && instances.get(region) === inst) instances.delete(region); throw e; }
   return inst;
 }
+const learning = new WeakSet<Instance>();
 function onNotice(inst: Instance, n: any) {
   if (instances.get(inst.region) !== inst) return;
   const t = n?.noticeType, d = n?.data || {};
@@ -140,6 +143,9 @@ function onNotice(inst: Instance, n: any) {
 }
 // The exit address is what OpenCode sees, and what its allowance belongs to. A reconnect can change it.
 async function learnExit(inst: Instance, first: boolean) {
+  if (learning.has(inst)) return;
+  learning.add(inst);
+  try {
   const egress = await traceVia('127.0.0.1', inst.port, 20000);
   if (instances.get(inst.region) !== inst || !egress?.ip) return;
   const changed = egress.ip !== inst.exitIp; inst.exitIp = egress.ip; inst.location = egress.loc || '';
@@ -153,6 +159,7 @@ async function learnExit(inst: Instance, first: boolean) {
     if (scope === 'opencode' ? spent : kiloUntil(egress.ip)) { if (!tryRenew(inst, scope)) recheck.delete(inst.region); return; }
     void checkExit(inst, scope);
   }
+  } finally { learning.delete(inst); }
 }
 // region → the provider the region's next address is checked with. While it is set, that provider's requests skip the region.
 const recheck = new Map<string, PsiphonScope>();
@@ -330,14 +337,16 @@ export function psiphonUpdateNodes() {
     try {
       rmSync(storeOf(nodesDir), { recursive: true, force: true });
       const port = await freePort(BASE_PORT + 90, used());
+      let finished = false;
       const done = new Promise<void>(resolve => {
-        const t = setTimeout(resolve, 90000); t.unref?.();
+        const finish = () => { finished = true; clearTimeout(t); resolve(); };
+        const t = setTimeout(finish, 90000); t.unref?.();
         // Cancel in the dashboard ends the wait at once; the client is stopped below and nothing is saved.
-        requestSignal()?.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+        requestSignal()?.addEventListener('abort', finish, { once: true });
         void launch('', nodesDir, port, n => {
           if (n?.noticeType === 'AvailableEgressRegions' && Array.isArray(n.data?.regions)) regions = n.data.regions;
-          if (n?.noticeType === 'Tunnels' && n.data?.count > 0 && !connected) { connected = true; const w = setTimeout(() => { clearTimeout(t); resolve(); }, 15000); w.unref?.(); }
-        }).then(p => { proc = p; p.once('exit', () => { clearTimeout(t); resolve(); }); }).catch(() => { clearTimeout(t); resolve(); });
+          if (n?.noticeType === 'Tunnels' && n.data?.count > 0 && !connected) { connected = true; const w = setTimeout(finish, 15000); w.unref?.(); }
+        }).then(p => { if (finished) { stopProcess(p); return; } proc = p; p.once('exit', finish); }).catch(finish);
       });
       await done;
     } finally { stopProcess(proc); if (proc) await exitOf(proc); updating = false; }
@@ -369,7 +378,7 @@ export async function setPsiphonSettings(patch: Partial<PsiphonSettings>) {
   settings.psiphon = next; persist();
   if (!next.enabled) await stopAll();
   // Running clients follow the chosen regions at once: removed ones stop, added ones start.
-  else if (instances.size) { for (const [region, inst] of [...instances]) if (!next.regions.includes(region)) { inst.stopping = true; stopProcess(inst.proc); instances.delete(region); } for (const r of next.regions) if (!instances.has(r)) await startInstance(r).catch(() => {}); }
+  else if (instances.size) { for (const [region, inst] of [...instances]) if (!next.regions.includes(region)) { inst.stopping = true; stopProcess(inst.proc); instances.delete(region); recheck.delete(region); } for (const r of next.regions) if (!instances.has(r)) await startInstance(r).catch(() => {}); }
   // With no region left running (all removed), the route goes off with them.
   ensureRoute(instances.size > 0 && psiphonConfig().enabled, patch.enabled === false || patch.regions?.length === 0);
   return psiphonStatus();

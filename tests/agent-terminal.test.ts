@@ -1,4 +1,5 @@
-import {afterAll,expect,test} from 'bun:test';
+import {afterAll,expect,spyOn,test} from 'bun:test';
+import * as childProcess from 'node:child_process';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
@@ -34,4 +35,13 @@ test('terminal output is bounded and commands are validated',async()=>{
   expect(()=>startTerminal('bad',folder,'')).toThrow(/Enter/);
   startTerminal('large',folder,command('console.log("x".repeat(250000))'));
   const t=await wait('large');expect(t.truncated).toBe(true);expect(t.output.length).toBeLessThanOrEqual(200000);
+});
+test('a synchronous spawn failure releases the folder terminal slot',()=>{
+  const spawn=spyOn(childProcess,'spawn').mockImplementation(()=>{throw new Error('synthetic spawn failure');});
+  try{
+    expect(()=>startTerminal('throwing',folder,'inert')).toThrow('synthetic spawn failure');
+    expect(terminalState('throwing')?.running).toBe(false);
+    expect(terminalInFolder(folder)).toBe(false);
+    clearTerminal('throwing');
+  }finally{spawn.mockRestore();}
 });

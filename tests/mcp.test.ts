@@ -138,6 +138,12 @@ test('the hub can be turned off', async () => {
   await call('/admin/mcp/settings', { builtin: false });
   try { expect((await rpc('tools/list')).body.result.tools.map((t: any) => t.name)).not.toContain('polygate__gateway_status'); } finally { await call('/admin/mcp/settings', { builtin: true }); }
 });
+test('empty and oversized MCP batches are refused before dispatch', async () => {
+  for (const body of [[], Array.from({ length: 101 }, (_, id) => ({ jsonrpc: '2.0', id, method: 'initialize' }))]) {
+    const r = await fetch(base + '/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + settings.keys[0].value, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    expect(r.status).toBe(400); expect((await r.json() as any).error.code).toBe(-32600); expect(r.headers.has('mcp-session-id')).toBe(false);
+  }
+});
 
 test('Agent MCP defaults to none; only exact selected tools list and execute, in hub and scoped endpoints', async () => {
   const key = ensureAgentKey(); const cfg = mcpConfig(); const saved = cfg.agentTools; cfg.agentTools = [];

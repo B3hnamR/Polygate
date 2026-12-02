@@ -119,7 +119,6 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
   const cancel=()=>{if(!res.writableEnded)controller.abort(new GatewayError('Client disconnected',499,'client_closed_request'));};res.on('close',cancel);
   let release:(()=>void)|undefined;let used=candidates[0];let route='';const start=Date.now();let status=500;let message='';let input=0,output=0;
   let complete=false,streamFailed=false,pipeFinished=false;let pipeController:AbortController|undefined;let outputChars=0;let reportedInput=0,reportedOutput=0;let finalUsage:{input:number;output:number}|undefined;
-  const estimatedInput=Math.ceil(JSON.stringify(body).length/4);
   let reservation:(ReturnType<typeof reserveTokens>&{input:number;model:string;route:string})|undefined;let settledInput=0,settledOutput=0;const usedBy:{model:string;route:string;input:number;output:number}[]=[];
   const startAttempt=(m:Model,route:string,input:number,amount:number)=>{
     reservation={...reserveTokens(k,amount),input,model:m.id,route};
@@ -136,10 +135,10 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
   };
   // keepRoute: the next attempt goes through the exit just switched to, not a fresh pick (which could be the refusing one again).
   // region: the Psiphon region the last answer came through, shown in the log line.
-  let keepRoute=false;let region='';
-  let retryAfter='';let fault=false;let tried=false;let t0=start;let exhausted:Exhaustion|undefined;let confirmedClean=false;let switches=0;const exitsTried=new Set<string>();let upstreamMessage='';let trimmed:string[]=[];let trimmedFor='';let trimRetried=false;let imagesDropped=false;
+  let keepRoute=false;let routeId='';let region='';
+  let retryAfter='';let fault=false;let tried=false;let t0=start;let exhausted:Exhaustion|undefined;let confirmedClean=false;let totalSwitches=0;const providerExits=new Map<string,{tried:Set<string>;switches:number}>();let upstreamMessage='';let trimmed:string[]=[];let trimmedFor='';let trimRetried=false;let imagesDropped=false;
   // The first provider whose exit was used up: kept while later providers (not on that allowance) are tried, and reported if none of them answers.
-  let spent:{ex:Exhaustion;message:string;status:number;used:typeof used;route:string}|undefined;
+  let spent:{ex:Exhaustion;message:string;status:number;used:typeof used;route:string;routeId:string}|undefined;
   try{
     release=await queue.acquire(k.id,k.limit,controller.signal,settings.queueWaitMs||0);
     k=authenticate(req,false);checkTokenRate(k);
@@ -149,8 +148,11 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     let upstream:Response|undefined;
     const limited=new Set<string>();
     for(const m of candidates){if(limited.has(m.providerId))continue;
-      // A trimmed tool list was chosen for the provider that refused the full one; the next candidate starts from what the client sent.
-      if(trimmed.length||imagesDropped){chat=askedChat;trimmed=[];imagesDropped=false;}
+      let exits=providerExits.get(m.providerId);if(!exits){exits={tried:new Set<string>(),switches:0};providerExits.set(m.providerId,exits);}
+      const exitsTried=exits.tried;let switches=exits.switches;
+      keepRoute=false;confirmedClean=false;
+      // A trimmed tool list was chosen for the provider that refused the full one; if that candidate failed, forget the trim so it does not poison future requests.
+      if(trimmed.length||imagesDropped){if(trimmed.length&&trimmedFor)forgetTrim(trimmedFor,askedChat);chat=askedChat;trimmed=[];trimmedFor='';trimRetried=false;imagesDropped=false;}
       // A model listed (or found) to take no images gets the conversation with each image replaced by a short note.
       if(needs.images&&m.images===false){const w=withoutImages(chat);if(w.count){chat=w.chat;imagesDropped=true;}}
       used=m;const p=settings.providers.find(p=>p.id===m.providerId&&p.enabled);if(!p)continue;
@@ -159,27 +161,28 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
       if((k.budget||k.tpm)&&m!==candidates[candidates.length-1]){try{outputAllowance(p,m,chat);}catch(e){if(e instanceof GatewayError&&e.status===400){status=e.status;message=e.message;fault=false;hops.push(m.id);continue;}throw e;}}
       // A provider whose chosen routes cannot take the request right now is skipped like one that failed, so the next provider is still tried.
       let r:ReturnType<typeof routeForProvider>;
-      try{r=routeForProvider(p,m.id);route=r.name;}catch(e){if(e instanceof GatewayError&&e.type==='route_unavailable'&&!controller.signal.aborted&&m!==candidates[candidates.length-1]){status=e.status;message=e.message;fault=false;continue;}throw e;}
+      try{r=routeForProvider(p,m.id);route=r.name;routeId=r.id;}catch(e){if(e instanceof GatewayError&&e.type==='route_unavailable'&&!controller.signal.aborted&&m!==candidates[candidates.length-1]){status=e.status;message=e.message;fault=false;continue;}throw e;}
       // Rotating through a proxy pool needs more tries than a single-route retry budget.
        let attempts=settings.retries;if(r.id==='proxy-pool')attempts=Math.max(attempts,settings.pool?.retries??3);
        const partialKiloGroups=new Set<string>();
       for(let attempt=0;attempt<=attempts;attempt++){
-        if(attempt>0&&providerPicksAgain(p)&&!keepRoute){r=routeForProvider(p,m.id);route=r.name;}keepRoute=false;
-        tried=true;exitsTried.add(r.id);t0=Date.now();retryAfter=''; // a wait asked for by an earlier failed attempt does not belong to this one
-        // A tool list OpenCode refused earlier goes out already trimmed; never for the agent, whose model must see every tool it may call.
-        if(!trimmed.length&&settings.trimTools!==false&&!k.agent&&knownTrim(p.id,chat)){const t=coreOnly(chat);if(t){trimmedFor=p.id;trimmed=t.dropped;chat=t.chat;}}
         let retained=false;
         try{
+          if(attempt>0&&providerPicksAgain(p)&&!keepRoute){r=routeForProvider(p,m.id);route=r.name;routeId=r.id;}keepRoute=false;
+          tried=true;exitsTried.add(r.id);t0=Date.now();retryAfter=''; // a wait asked for by an earlier failed attempt does not belong to this one
+          // A tool list OpenCode refused earlier goes out already trimmed; never for the agent, whose model must see every tool it may call.
+          if(!trimmed.length&&settings.trimTools!==false&&!k.agent&&knownTrim(p.id,chat)){const t=coreOnly(chat);if(t){trimmedFor=p.id;trimmed=t.dropped;chat=t.chat;}}
           if(controller.signal.aborted)throw controller.signal.reason;
           // Revalidation and reservation are synchronous, immediately before each upstream dispatch.
           // Every failed dispatch is settled before a retry, so fallback cannot reset its allowance.
           k=authenticate(req,false);if(!modelAllowed(k,m.id))throw new GatewayError('This API key is not allowed to use that model',403,'permission_error');
           const tracked=p.kind==='zai'||(!!(k.budget||k.tpm)&&['openai','kilo'].includes(p.kind));
+          const attemptInput=Math.ceil(JSON.stringify(chat).length/4);
           // Validate output before adapter preflight. Z.ai can only estimate input after translation.
           const allowance=k.budget||k.tpm?outputAllowance(p,m,chat):0;
-          startAttempt(m,route,tracked?0:estimatedInput,allowance?allowance+(p.kind==='zai'?0:estimatedInput):0);
+          startAttempt(m,route,tracked?0:attemptInput,allowance?allowance+(p.kind==='zai'?0:attemptInput):0);
           upstream=await providerChat(p,m,chat,controller.signal,r.id,sessionFor(k.id,chat.messages,req.headers),requestId,tracked?{
-            before(payload,input=estimatedInput,routeName=r.name){
+            before(payload,input=Math.ceil(JSON.stringify(payload).length/4),routeName=r.name){
               settleAttempt();
               if(controller.signal.aborted)throw controller.signal.reason;
               k=authenticate(req,false);if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
@@ -207,7 +210,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
             const hasLocations=!!(group?.skips()&&group.ready('kilo')>0);
             if(hasLocations)partialKiloGroups.add(r.id);else kiloLimitRoute(r,Date.now()+KILO_LIMIT_PAUSE_MS);
             const alt=switches<maxSwitches()?exhaustedRouteAfter(p,r,[...exitsTried]):undefined;
-            if(alt){switches++;notify('Switched network exit',`Kilo's free limit was reached through ${r.name}; Kilo requests moved to ${alt.name}.`,'info','kilo-switched|'+alt.id,600000);r=alt;route=r.name;keepRoute=true;attempts++;continue;}
+            if(alt){switches++;totalSwitches++;notify('Switched network exit',`Kilo's free limit was reached through ${r.name}; Kilo requests moved to ${alt.name}.`,'info','kilo-switched|'+alt.id,600000);r=alt;route=r.name;routeId=r.id;keepRoute=true;attempts++;continue;}
             // A backup may have refused too, while a previously tried group still has locations left.
             if([...partialKiloGroups].some(id=>(exitGroupOf(id)?.ready('kilo')||0)>0)){limited.add(p.id);break;}
             const until=pauseKilo(p.id,message);limited.add(p.id);retryAfter=String(Math.ceil(KILO_LIMIT_PAUSE_MS/1000));
@@ -219,14 +222,14 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           if(refused&&settings.trimTools!==false&&!k.agent&&!trimmed.length){const t=coreOnly(chat);if(t){learnTrim(p.id,chat);trimmedFor=p.id;trimmed=t.dropped;trimRetried=true;chat=t.chat;confirmedClean=false;attempts++;continue;}}
           // Still refused: OpenCode can limit one model on an exit where a small check with another still answers, so the request tries
           // another exit before the refusal goes back. Nothing is marked: the exit stays in turn for every other request.
-          if(refused&&switches<maxSwitches()){const alt=exhaustedRouteAfter(p,r,[...exitsTried]);if(alt){switches++;logEvent('info','routes',`${r.name} refused this request though a small check passed; trying it through ${alt.name}`,{route:r.id,to:alt.id,model:m.id});r=alt;route=r.name;keepRoute=true;attempts++;continue;}}
+          if(refused&&switches<maxSwitches()){const alt=exhaustedRouteAfter(p,r,[...exitsTried]);if(alt){switches++;totalSwitches++;logEvent('info','routes',`${r.name} refused this request though a small check passed; trying it through ${alt.name}`,{route:r.id,to:alt.id,model:m.id});r=alt;route=r.name;routeId=r.id;keepRoute=true;attempts++;continue;}}
           const retryMs=!refused&&!inconclusive&&Number.isFinite(parsed)?Math.max(0,Math.min(parsed,86400000)):0;
           // The daily Free allowance follows the exit address, not the model: move to a clean exit, and never pause the model for it.
           const ex=takeExhaustion(requestId)||(refused||inconclusive?undefined:exhaustionOf(status,after,message));
           if(ex){
             exhausted=ex;notify(ex.refused?'Network exit refused':'Network exit used up',ex.refused?`${r.name} was refused by the Free tier; it is skipped until ${resetTime(ex.until)}.`:`${r.name} has used its daily Free allowance (resets ${resetTime(ex.until)}).`,'warning','exhausted|'+r.id,3600000);
             const alt=switches<maxSwitches()?exhaustedRouteAfter(p,r,[...exitsTried]):undefined;
-            if(alt){switches++;notify('Switched network exit',`Requests moved from ${r.name} to ${alt.name}.`,'info','switched|'+alt.id,600000);r=alt;route=r.name;attempts++;exhausted=undefined;continue;}
+            if(alt){switches++;totalSwitches++;notify('Switched network exit',`Requests moved from ${r.name} to ${alt.name}.`,'info','switched|'+alt.id,600000);r=alt;route=r.name;routeId=r.id;keepRoute=true;attempts++;exhausted=undefined;continue;}
             break;
           }
           const blocked=status===403||status===401||/abuse|unusual activity|ip.block/i.test(message);const final=status<500||attempt===attempts;
@@ -236,14 +239,14 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           // A chain moves past a model that refuses it (blocked, or no longer offered) to the next step; the last step's refusal is the answer.
           if(blocked){if(chain&&m!==candidates[candidates.length-1]&&!controller.signal.aborted)break;throw new GatewayError(message,status,'upstream_error');}
           if(final)break;
-          if(settings.failover!==false&&providerSwitches(p)){const alt=routeAfter(p,r,[...exitsTried]);if(alt){r=alt;route=r.name;}}
+          if(settings.failover!==false&&providerSwitches(p)){const alt=routeAfter(p,r,[...exitsTried]);if(alt){r=alt;route=r.name;routeId=r.id;}}
         }catch(e){
           // A route that is switched off or not connected is skipped like a failed connection when failover is on.
-          if(e instanceof GatewayError&&e.type==='route_unavailable'&&settings.failover!==false&&providerSwitches(p)&&attempt<attempts&&!controller.signal.aborted){const alt=routeAfter(p,r,[...exitsTried]);if(alt){r=alt;route=r.name;continue;}}
+          if(e instanceof GatewayError&&e.type==='route_unavailable'&&settings.failover!==false&&providerSwitches(p)&&attempt<attempts&&!controller.signal.aborted){const alt=routeAfter(p,r,[...exitsTried]);if(alt){r=alt;route=r.name;routeId=r.id;continue;}}
           if(e instanceof GatewayError&&e.type==='route_unavailable'&&!controller.signal.aborted&&m!==candidates[candidates.length-1]){status=e.status;message=e.message;upstream=undefined;break;}
           if(e instanceof GatewayError||controller.signal.aborted)throw e;if(attempt===attempts){status=502;message=redactError(String(e));upstream=undefined;break;}
-          if(settings.failover!==false&&providerSwitches(p)){const alt=routeAfter(p,r,[...exitsTried]);if(alt){r=alt;route=r.name;}}}
-        finally{if(!retained)settleAttempt();}
+          if(settings.failover!==false&&providerSwitches(p)){const alt=routeAfter(p,r,[...exitsTried]);if(alt){r=alt;route=r.name;routeId=r.id;}}}
+        finally{exits.switches=switches;if(!retained)settleAttempt();}
       }
       if(!upstream?.ok&&chain)hops.push(`${m.id} (${status})`);
       if(upstream?.ok)break;
@@ -251,7 +254,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
         // The daily allowance follows the exit, so every model of this provider is skipped. A provider that is not on it (Kilo, your own) can still answer.
         limited.add(p.id);const later=candidates.slice(candidates.indexOf(m)+1).some(c=>!limited.has(c.providerId)&&settings.providers.some(q=>q.id===c.providerId&&q.enabled&&q.kind!=='free'));
         if(!later)break;
-        spent??={ex:exhausted,message,status,used,route};exhausted=undefined;upstream=undefined;continue;
+        spent??={ex:exhausted,message,status,used,route,routeId};exhausted=undefined;upstream=undefined;continue;
       }
       if(status!==429&&status<500&&!(chain&&[401,403,404,410].includes(status))&&!(candidates.length>1&&[404,410].includes(status)))break; // "auto" also moves on from a model the provider says is gone
     }
@@ -259,7 +262,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     // A later attempt or candidate answered, so the failures before it are not recorded against this request or its model.
     if(upstream?.ok){fault=false;message='';}
     // Nothing answered after an exit was found used up: the used-up message, with its reset time, is the one the client reads.
-    else if(spent){exhausted=spent.ex;message=spent.message;status=spent.status;used=spent.used;route=spent.route;}
+    else if(spent){exhausted=spent.ex;message=spent.message;status=spent.status;used=spent.used;route=spent.route;routeId=spent.routeId;}
     // A trimmed list that is refused too was not the cause: forget it, so the next request starts from the full list again.
     if(trimmed.length&&!upstream?.ok)forgetTrim(trimmedFor,askedChat);
     if(!upstream?.ok&&exhausted){fault=false;throw new GatewayError(message,429,'egress_exhausted');}
@@ -270,18 +273,21 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     // `asked` is the number of answers requested (n): with fewer finished, a stream that ends without [DONE] is cut short.
     const asked=Math.max(1,Math.floor(Number(askedChat.n))||1);
     const answerType=upstream.headers.get('content-type')||'';
-    if(!/text\/event-stream/i.test(answerType)&&/json/i.test(answerType))upstream=await jsonAsStream(upstream);
-    let ended=false;let done=false;let firstAt=0;const writing=new Set<number>();const finished=new Set<number>();
+    if(!/text\/event-stream/i.test(answerType)&&/json/i.test(answerType)){
+      try{upstream=await jsonAsStream(upstream,asked);}
+      catch(e:any){fault=true;classifyModel(used,e?.status||502,e?.message||String(e),Date.now()-t0);throw e;}
+    }
+    let ended=false;let done=false;let streamError='';let firstAt=0;const writing=new Set<number>();const finished=new Set<number>();
     const observer=observeSse(raw=>{
       if(raw==='[DONE]'){done=true;ended=true;return;}
-      try{const d=JSON.parse(raw);for(const c of d.choices||[]){const i=Number.isInteger(c?.index)?c.index:0;if(c?.finish_reason){writing.delete(i);finished.add(i);}else writing.add(i);
+      try{const d=JSON.parse(raw);for(const c of d.choices||[]){const i=Number.isInteger(c?.index)?c.index:0;if(c?.finish_reason){writing.delete(i);finished.add(i);}else if(!finished.has(i))writing.add(i);
         const delta=c?.delta||{};const texts=[delta.content,delta.reasoning_content,delta.reasoning,delta.function_call?.arguments,...(Array.isArray(delta.tool_calls)?delta.tool_calls.map((t:any)=>t?.function?.arguments):[])];
         for(const text of texts)if(typeof text==='string')outputChars+=JSON.stringify(text).length-2;
       }ended=done||(finished.size>=asked&&writing.size===0);if(!ended)finalUsage=undefined;
         if(d.usage){const a=d.usage.prompt_tokens,b=d.usage.completion_tokens;const validA=typeof a==='number'&&Number.isSafeInteger(Math.ceil(a))&&a>=0,validB=typeof b==='number'&&Number.isSafeInteger(Math.ceil(b))&&b>=0;
           if(validA)reportedInput=Math.max(reportedInput,Math.ceil(a));if(validB)reportedOutput=Math.max(reportedOutput,Math.ceil(b));
           finalUsage=ended&&validA&&validB?{input:Math.ceil(a),output:Math.ceil(b)}:undefined;
-        }if(d.error){status=502;fault=true;message=d.error.message||'Upstream stream error';}}catch{}
+        }if(d.error){status=502;fault=true;streamError=message=typeof d.error==='string'?d.error:d.error.message||'Upstream stream error';}}catch{}
       // This ceiling uses the dispatch's input estimate, not an exact cross-provider
       // tokenizer. Provider-reported usage can arrive after consumption; retain it even on abort.
       if((k.budget||k.tpm)&&reservation&&Math.max(reservation.input,reportedInput)+Math.max(Math.ceil(outputChars/4),reportedOutput)>reservation.amount){const error=new GatewayError('Upstream exceeded the reserved token allowance; the request was stopped. Increase the explicit output allowance or the key limit.',429,'insufficient_quota');controller.abort(error);throw error;}
@@ -296,11 +302,19 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     const wrapped=new Response(repair?observed.pipeThrough(repair):observed,{headers:upstream.headers,status:upstream.status});
     if(body.stream){
       status=200;await stream(req,res,wrapped,protocol,used.id,asked,{onBackpressure(waiting:boolean){backpressured=waiting;if(waiting)clearTimeout(idle);else if(firstAt)armIdle();}});
-      if(!controller.signal.aborted&&!ended){status=502;fault=true;message='Upstream stream ended before a terminal event';}
+      if(streamError){status=502;fault=true;message=streamError;}
+      if(!controller.signal.aborted&&!ended){status=502;fault=true;if(!message)message='Upstream stream ended before a terminal event';}
     }else{
-      const data=await collect(wrapped);
-      // The upstream stream ended without a finish or [DONE]: the answer is cut short, so the client gets an error instead of a partial 200.
-      if(!controller.signal.aborted&&!ended)throw new GatewayError('Upstream stream ended before a terminal event',502,'upstream_error');
+      let data:any;
+      try{
+        data=await collect(wrapped);
+        if(streamError)throw new GatewayError(streamError,502,'upstream_error');
+        // The upstream stream ended without a finish or [DONE]: the answer is cut short, so the client gets an error instead of a partial 200.
+        if(!controller.signal.aborted&&!ended)throw new GatewayError(message||'Upstream stream ended before a terminal event',502,'upstream_error');
+      }catch(e:any){
+        if(!controller.signal.aborted){fault=true;classifyModel(used,e?.status||502,e?.message||String(e),firstAt?firstAt-t0:Date.now()-t0);}
+        throw e;
+      }
       status=200;json(res,200,fromChat(data,protocol,used.id));
     }
     // A relay may stop reading before the source closes. Never hold admission waiting for that abandoned source.
@@ -312,7 +326,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     const aborted=controller.signal.aborted;const reason:any=controller.signal.reason;const gateway=aborted&&reason instanceof GatewayError?reason:undefined;
     status=aborted?(gateway?.status??499):(e.status||502);message=redactError(aborted?(reason?.message||e.message||'Request cancelled'):(e.message||String(e)));
     // What the client reads is a plain sentence with the reset time and next steps; the provider's own answer stays in the request record.
-    upstreamMessage=message;let nice=aborted?undefined:explainError({status,type:gateway?.type||e.type,message,model:used.id,route,switches,exhausted,confirmedClean,cooldownsEnabled:settings.cooldowns===true,requestBytes:Number(clientShape.body?.bytes)||undefined,messages:Number(clientShape.body?.messages)||undefined});
+    upstreamMessage=message;let nice=aborted?undefined:explainError({status,type:gateway?.type||e.type,message,model:used.id,route,switches:totalSwitches,exhausted,confirmedClean,cooldownsEnabled:settings.cooldowns===true,requestBytes:Number(clientShape.body?.bytes)||undefined,messages:Number(clientShape.body?.messages)||undefined});
     if(nice)message=nice.message;
     if(!res.headersSent){const wait=nice?.retryAfter||e.retryAfter;if(retryAfter&&!nice?.retryAfter)res.setHeader('Retry-After',retryAfter);else if(wait)res.setHeader('Retry-After',String(wait));const type=gateway?.type||e.type;const body={type:nice?.code||type||(protocol==='anthropic'?'api_error':'gateway_error'),message,...(nice?{code:nice.code,...nice.extra}:{})};json(res,status,protocol==='anthropic'?{type:'error',error:body}:{error:body});}else if(!res.writableEnded)res.end();
   }
@@ -321,8 +335,9 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     try{settleAttempt();input=settledInput;output=settledOutput;}finally{release?.();}
     let detail:string|undefined;
     if(tried){try{
-      const ro=settings.routes.find(x=>x.name===route);const failed=(fault||!!exhausted)&&status>=400;
-      detail=JSON.stringify({v:1,model:used.id,protocol,status,route:{name:route,id:ro?.id||'',kind:ro?.kind||'',...(region?{region}:{})},cooldownsEnabled:settings.cooldowns===true,client:clientShape,upstreamMessage:upstreamMessage||undefined,attempts:takeAttempts(requestId),egress:failed&&ro&&ro.kind!=='warp'?await egressInfo(ro.id,networkFetch):undefined,exhausted:exhausted?{until:exhausted.until,seconds:exhausted.seconds}:undefined});
+      const ro=settings.routes.find(x=>x.id===routeId)||settings.routes.find(x=>x.name===route);const failed=(fault||!!exhausted)&&status>=400;
+      const singleExit=!!ro&&ro.kind!=='warp'&&ro.id!=='proxy-pool'&&!exitGroupOf(ro.id);
+      detail=JSON.stringify({v:1,model:used.id,protocol,status,route:{name:route,id:ro?.id||'',kind:ro?.kind||'',...(region?{region}:{})},cooldownsEnabled:settings.cooldowns===true,client:clientShape,upstreamMessage:upstreamMessage||undefined,attempts:takeAttempts(requestId),egress:failed&&singleExit?await egressInfo(ro.id,networkFetch):undefined,exhausted:exhausted?{until:exhausted.until,seconds:exhausted.seconds}:undefined});
     }catch{/* diagnostics never affect the request */}}
     const ms=Date.now()-start;record({id:requestId,time:Date.now(),model:used.id,provider:used.providerId,protocol,route,status,ms,input,output,error:message,keyId:k.id,fault:fault&&tried,detail,spent:usedBy,
       // The agent engine names its session in each request; kept for the agent's key only (per-session usage on the Agent page).
@@ -354,8 +369,9 @@ export const probeModel=(id:string)=>probeResult(id).then(r=>r.model);
 export const finishedAnswer=(data:any)=>!!data&&Array.isArray(data.choices)&&data.choices.length>0&&data.choices.every((c:any)=>!!c?.finish_reason);
 // A provider may answer a streamed request with one plain JSON completion. It is checked as JSON (complete when every choice finished) and
 // passed on as the equivalent stream, so the SSE path that follows sees the same answer and its finish.
-export async function jsonAsStream(r:Response):Promise<Response>{
+export async function jsonAsStream(r:Response,asked=1):Promise<Response>{
   const data:any=await r.json().catch(()=>null);
+  if(data?.error){const errMsg=typeof data.error==='string'?data.error:data.error?.message||'Upstream error';throw new GatewayError(errMsg,502,'upstream_error');}
   if(!data||!Array.isArray(data.choices)||!data.choices.length)throw new GatewayError('Upstream answered with JSON that is not a chat completion',502,'upstream_error');
   const head={id:data.id||'chatcmpl-'+crypto.randomUUID(),object:'chat.completion.chunk',created:data.created||Math.floor(Date.now()/1000),model:data.model};
   const frames:any[]=[];
@@ -363,12 +379,12 @@ export async function jsonAsStream(r:Response):Promise<Response>{
     const index=Number.isInteger(c?.index)?c.index:0,m=c?.message||{},delta:any={role:'assistant'};
     if(typeof m.content==='string')delta.content=m.content;
     for(const k of ['reasoning_content','reasoning'])if(typeof m[k]==='string')delta[k]=m[k];
-    if(Array.isArray(m.tool_calls))delta.tool_calls=m.tool_calls.map((t:any,i:number)=>({index:i,id:t?.id,type:t?.type||'function',function:{name:t?.function?.name,arguments:t?.function?.arguments??''}}));
+    if(Array.isArray(m.tool_calls))delta.tool_calls=m.tool_calls.map((t:any,i:number)=>{const rawArgs=t?.function?.arguments;return {index:i,id:t?.id,type:t?.type||'function',function:{name:t?.function?.name,arguments:typeof rawArgs==='string'?rawArgs:rawArgs==null?'':JSON.stringify(rawArgs)}};});
     frames.push({...head,choices:[{index,delta,finish_reason:null}]});
     if(c?.finish_reason)frames.push({...head,choices:[{index,delta:{},finish_reason:c.finish_reason}]});
   }
   if(data.usage)frames.push({...head,choices:[],usage:data.usage});
-  const text=frames.map(f=>`data: ${JSON.stringify(f)}\n\n`).join('')+(finishedAnswer(data)?'data: [DONE]\n\n':'');
+  const text=frames.map(f=>`data: ${JSON.stringify(f)}\n\n`).join('')+(finishedAnswer(data)&&data.choices.length>=asked?'data: [DONE]\n\n':'');
   return new Response(text,{status:r.status,headers:{'content-type':'text/event-stream'}});
 }
 // One sentence for the person who pressed Check: what the model answered and what Polygate made of it.
@@ -384,15 +400,19 @@ export async function probeResult(id:string,slots=1):Promise<{model:Model;status
   const route=routeForProvider(p,id);const start=Date.now();const c=new AbortController();let timedOut=false;const timer=setTimeout(()=>{timedOut=true;c.abort();},30000);let release:(()=>void)|undefined;
   // Cancel in the dashboard ends the check; a cancelled check says nothing about the model.
   const cancel=requestSignal();const onCancel=()=>c.abort();cancel?.addEventListener('abort',onCancel,{once:true});
+  const probeId='probe-'+crypto.randomUUID();
   try{
     release=await queue.acquire('availability-probe',slots,c.signal);
-    const r=await providerChat(p,m,{messages:[{role:'user',content:'Reply with OK.'}],max_tokens:16,stream:true},c.signal,route.id,'probe-'+crypto.randomUUID());
+    const r=await providerChat(p,m,{messages:[{role:'user',content:'Reply with OK.'}],max_tokens:16,stream:true},c.signal,route.id,probeId,probeId);
     // The same test inference applies: a 200 whose answer ended before every choice finished is not a working model.
     let error='',status=r.status;if(r.ok){if(!finishedAnswer(await collect(r))){status=502;error='The answer ended before it finished';}}else error=await r.text();
+    const ex=takeExhaustion(probeId);takeRefused(probeId);takeInconclusive(probeId);
     const after=r.headers.get('retry-after');const wait=after?(Number(after)*1000||Date.parse(after)-Date.now()):0;
-    classifyModel(m,status,error,Date.now()-start,r.ok||!Number.isFinite(wait)?0:Math.max(0,Math.min(wait,86400000)));
+    // An exhausted exit says nothing about the model itself, so never put the model into cooldown for it.
+    if(!ex)classifyModel(m,status,error,Date.now()-start,r.ok||!Number.isFinite(wait)?0:Math.max(0,Math.min(wait,86400000)));
     return {model:m,status,...(!r.ok&&r.headers.get(LIMIT_SCOPE)==='model'?{scope:'model' as const}:{})};
   }catch(e){
+    takeExhaustion(probeId);takeRefused(probeId);takeInconclusive(probeId);
     // A full queue or cancelled wait says nothing about the model; only failures after admission are its verdict.
     if(cancel?.aborted)throw cancel.reason;
     if(release&&!(e instanceof GatewayError))classifyModel(m,timedOut?504:502,String(e),Date.now()-start);

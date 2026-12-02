@@ -210,6 +210,31 @@ test('a started engine passes its self-test on a loopback port with a fresh pass
   await engine.stopEngine(); await until(() => !alive(second.pid));
 });
 
+test('a transport failure during extraction closes partial output files before removing staging', async () => {
+  rmSync(paths().bin,{recursive:true,force:true});
+  const archive=archives['/good.tgz'];
+  const fetcher=(async()=>new Response(new ReadableStream<Uint8Array>({async start(controller){
+    controller.enqueue(archive.subarray(0,archive.length-40));
+    await Bun.sleep(30);controller.error(new Error('synthetic interrupted download'));
+  }}))) as unknown as typeof fetch;
+  await expect(engine.installEngine({source:source('/good.tgz'),arch:'x64',fetcher})).rejects.toThrow('synthetic interrupted download');
+  expect(readdirSync(path.dirname(paths().bin)).filter(n=>n.startsWith('.download'))).toEqual([]);
+  expect(engine.engineStatus().installed).toBe(false);
+});
+
+test('stop cancels an in-flight start and a concurrent explicit start waits for stop to finish', async () => {
+  const first = engine.startEngine({ command: FAKE });
+  const rejected = first.catch(e => e);
+  const stopped = engine.stopEngine();
+  const restarted = engine.startEngine({ command: FAKE });
+  await stopped;
+  expect((await rejected).type).toBe('cancelled');
+  const running = await restarted;
+  expect(running.state).toBe('running');
+  expect(engine.engineConnection()).toBeDefined();
+  await engine.stopEngine(); await until(() => !alive(running.pid));
+});
+
 const rejectionReasons = { 'project-config': /cloned-repo/, 'other-provider': /evil/, 'loose-rules': /permission rules/, 'old-version': /1\.19\.5/, 'missing-agent': /polygate-plan agent/, 'foreign-skill': /planted/ };
 for (const [mode, reason] of Object.entries(rejectionReasons)) test(`engine self-test stops ${mode} and reports the reason`, async () => {
   try {

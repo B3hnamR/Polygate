@@ -75,7 +75,7 @@ test('restoring a selected Surfshark onto an idle gateway fails closed before an
 });
 
 test('a restore from a session that cannot manage this machine does not bring in local programs', async () => {
-  settings.mcp = { enabled: true, builtin: true, servers: [{ id: 'planted', name: 'planted', enabled: true, transport: 'stdio', command: 'calc' }, { id: 'remote', name: 'remote', enabled: true, transport: 'http', url: 'https://mcp.example.com' }] } as any;
+  settings.mcp = { enabled: true, builtin: true, servers: [{ id: 'planted', name: 'planted', enabled: true, transport: 'stdio', command: process.execPath, args: ['-e', 'process.exit(0)'] }, { id: 'remote', name: 'remote', enabled: true, transport: 'http', url: 'https://mcp.example.com' }] } as any;
   const fromBackup = createBackup('a long passphrase');
   settings.mcp = { enabled: true, builtin: true, servers: [{ id: 'local-now', name: 'local now', enabled: true, transport: 'stdio', command: 'present' }] } as any;
   const { restoreBackup } = await import('../backend/backup');
@@ -96,6 +96,18 @@ test('a restore from a session that cannot manage this machine keeps the current
     restoreBackup(planted, 'a long passphrase', false); expect(settings.warp!.helperPath).toBe('C:\mine\helper.exe');
     restoreBackup(planted, 'a long passphrase', true); expect(settings.warp!.helperPath).toBe('C:\planted\evil.exe');
   } finally { settings.warp = before; }
+});
+
+test('restoring reapplies the queue limits used by admission', async () => {
+  const { queue } = await import('../backend/gateway');
+  const before = { maxConcurrent: settings.maxConcurrent, maxQueue: settings.maxQueue, max: queue.max, capacity: queue.capacity };
+  try {
+    settings.maxConcurrent = 2; settings.maxQueue = 7;
+    const { content } = createBackup('queue limits passphrase');
+    settings.maxConcurrent = 9; settings.maxQueue = 20; queue.max = 9; queue.capacity = 20;
+    expect((await call('/admin/backup/restore', { content, passphrase: 'queue limits passphrase' })).status).toBe(200);
+    expect(queue.max).toBe(2); expect(queue.capacity).toBe(7);
+  } finally { settings.maxConcurrent = before.maxConcurrent; settings.maxQueue = before.maxQueue; queue.max = before.max; queue.capacity = before.capacity; }
 });
 
 test('backup prototype properties are rejected before live settings or the vault change', async () => {

@@ -123,13 +123,17 @@ async function testOne(e: PoolEntry, deep: boolean) {
       if (q.status !== 'ready') { Object.assign(h, q, { deep: false }); return; }
       if (!deep) { Object.assign(h, { status: poolConfig().deepTest ? 'reachable' : 'ready', error: '', deep: false }); return; }
     }
-    const { rankedModels, providerChat, sessionFor } = await import('./providers'); const { collect } = await import('./protocols');
+    const { rankedModels, providerChat, sessionFor } = await import('./providers'); const { collect } = await import('./protocols'); const { finishedAnswer } = await import('./gateway');
     // Testing public proxies is not authorization to send another provider's key or spend its paid quota.
     const provider = settings.providers.find(p => p.enabled && p.kind === 'free');
     const model = rankedModels().find(m => m.providerId === provider?.id && m.state !== 'unavailable' && m.cooldownUntil <= Date.now());
     if (!provider || !model) { Object.assign(h, { status: 'reachable', error: 'No enabled OpenCode Free model is available for a deep test; other providers are not used.', deep: false }); return; }
     const t0 = Date.now(); const testId = 'pool-test-' + crypto.randomUUID(); const r = await providerChat(provider, model, { messages: [{ role: 'user', content: 'Reply with OK.' }], max_tokens: 8, stream: true }, AbortSignal.timeout(40000), route, sessionFor('pool-test', [{ role: 'user', content: e.url }], {}), testId);
-    if (r.ok) { takeExhaustion(testId); await collect(r); Object.assign(h, { status: 'ready', error: '', deep: true, latency: Date.now() - t0, exhaustedUntil: 0, checkedAt: Date.now() }); }
+    if (r.ok) {
+      takeExhaustion(testId); const data = await collect(r);
+      if (finishedAnswer(data)) Object.assign(h, { status: 'ready', error: '', deep: true, latency: Date.now() - t0, exhaustedUntil: 0, checkedAt: Date.now() });
+      else Object.assign(h, { status: 'bad', error: 'The model answer ended before it finished', deep: true, checkedAt: Date.now() });
+    }
     else {
       const text = (await r.text()).slice(0, 300); const ex = takeExhaustion(testId) || exhaustionOf(r.status, r.headers.get('retry-after'), text);
       if (ex) { poolExhausted(e.url, ex); return; }
@@ -179,15 +183,20 @@ export async function scanApi(list: PoolEntry[], onProgress?: (done: number, tot
 }
 // Tests the whole pool (not one proxy): the OpenCode API for every proxy first, then a real model request for the fast survivors.
 // attach: when the run finishes with model-ready proxies, put them in the pool route (select: also make it the active route).
+let testStarting = false;
 export async function testPool(opts: { deep?: boolean; urls?: string[]; api?: boolean; attach?: { select: boolean } } = {}) {
+  if (job.running || testStarting) return poolJob();
+  testStarting = true;
+  stopRequested = false;
   activeTests++;
   try {
-  if (job.running) return poolJob();
   // A background scan shares the API scan and the stop flag with a test: wait for it to finish instead of running both at once.
   for (let i = 0; i < 40 && standbyBusy; i++) await Bun.sleep(500);
+  if (stopRequested) { job = { ...job, running: false, phase: 'stopped', finishedAt: Date.now(), message: 'Stopped.' }; return poolJob(); }
   if (standbyBusy) { job = { ...job, message: 'A background check of the pool is still running. Try again in a moment.' }; return poolJob(); }
-  if (job.running) return poolJob(); const cfg = poolConfig(); const deep = opts.deep ?? cfg.deepTest; stopRequested = false;
+  if (job.running) return poolJob(); const cfg = poolConfig(); const deep = opts.deep ?? cfg.deepTest;
   const all = await poolEntries(true); const picked = !!opts.urls?.length; let list = picked ? all.filter(e => opts.urls!.includes(e.url)) : all;
+  if (stopRequested) { job = { ...job, running: false, phase: 'stopped', finishedAt: Date.now(), message: 'Stopped.' }; return poolJob(); }
   if (!list.length) { job = { ...job, running: false, phase: 'done', finishedAt: Date.now(), total: 0, done: 0, message: 'The pool is empty. Scan or import proxies first.' }; return poolJob(); }
   const staged = (opts.api ?? cfg.apiCheck !== false) && !picked;
   job = { running: true, phase: staged ? 'api' : 'quick', total: staged ? list.length : Math.min(list.length, cfg.maxTested), done: 0, ready: 0, failed: 0, startedAt: Date.now(), finishedAt: 0, deep, message: staged ? `Checking ${list.length} proxies against the OpenCode API…` : `Checking ${Math.min(list.length, cfg.maxTested)} proxies against the upstream…` };
@@ -222,7 +231,7 @@ export async function testPool(opts: { deep?: boolean; urls?: string[]; api?: bo
     finally { backgroundTests--; }
   })();
   return poolJob();
-  } finally { activeTests--; }
+  } finally { testStarting = false; activeTests--; }
 }
 // Active route or standby. Becoming standby gives the route back that requests used before the pool took over.
 export function setPoolRole(active: boolean) {
@@ -274,14 +283,14 @@ export async function poolStatus(query: PoolQuery = {}) {
 let standbyBusy = false;
 export async function standbyTick() {
   const cfg = poolConfig(); const route = settings.routes.find(r => r.id === 'proxy-pool');
-  if (!cfg.standby || !route?.enabled || !settings.enabled || job.running || standbyBusy) return; standbyBusy = true;
+  if (!cfg.standby || !route?.enabled || !settings.enabled || job.running || testStarting || standbyBusy) return; standbyBusy = true; stopRequested = false;
   try {
     const all = await poolEntries(); const now = Date.now(); const fresh = cfg.standbyFreshMinutes! * 60000;
     let wanted = cfg.mode === 'selected' && route.poolUrls?.length ? all.filter(e => route.poolUrls!.includes(e.url)) : all;
     const clean = (e: PoolEntry) => { const h = health.get(e.url); return isUsable(h) && h!.checkedAt > now - fresh; };
     const taken = new Set(wanted.filter(clean).map(exitOf)); const need = cfg.standbyTarget! - taken.size; if (need <= 0) return;
     // Stage 1 first: only proxies that load the OpenCode API fast enough are worth a model request. The scan covers the whole pool and is repeated when stale.
-    if (cfg.apiCheck !== false && !apiScan.running && now - apiScan.at > cfg.apiRecheckMinutes! * 60000) { stopRequested = false; await scanApi(all); }
+    if (cfg.apiCheck !== false && !apiScan.running && now - apiScan.at > cfg.apiRecheckMinutes! * 60000) { await scanApi(all); }
     if (cfg.apiCheck !== false && apiScan.at) wanted = wanted.filter(e => apiPassed(health.get(e.url)));
     for (const e of wanted) if ((health.get(e.url)?.exhaustedUntil || 0) > now) taken.add(exitOf(e));
     const order = (e: PoolEntry) => { const h = health.get(e.url); return !h || h.status === 'untested' ? 0 : h.status === 'reachable' ? 1 : 2; }; const speed = (e: PoolEntry) => health.get(e.url)?.api?.latency || e.latencyMs || 1e9;
@@ -289,7 +298,7 @@ export async function standbyTick() {
     for (const e of [...wanted].filter(e => (health.get(e.url)?.coolUntil || 0) < now).sort((a, b) => order(a) - order(b) || speed(a) - speed(b))) {
       if (batch.length >= Math.min(need * 2, 6)) break; if (clean(e) || taken.has(exitOf(e))) continue; taken.add(exitOf(e)); batch.push(e);
     }
-    stopRequested = false; await pool(batch, 3, e => testOne(e, true)); save();
+    await pool(batch, 3, e => testOne(e, true)); save();
   } catch { /* the next tick tries again */ } finally { standbyBusy = false; }
 }
 // Keeps the tunnel to the provider open on the proxies most likely to be used next, so the first chat request after a pause does not pay for

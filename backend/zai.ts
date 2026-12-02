@@ -5,9 +5,9 @@ import { resetTime } from './exhaustion';
 import { networkFetch, routeForProvider } from './transport';
 import { GatewayError } from './queue';
 import { LIMIT_SCOPE, type Model, type Provider, type ZaiAccount } from './types';
-// Z.ai's ZCode coding plan (GLM-5.3, GLM-5.3-Flash), ported from AutoZCoder's gateway (zcode_gateway/zcode_protocol.py, upstream.py, quota.py,
-// model_retry.py; its docs/reference/PROTOCOL.md). Requests go to the plan's Anthropic-style messages endpoint with the ZCode desktop app's
-// headers and system context, and answers are turned back into OpenAI chunks for the gateway.
+// Z.ai's ZCode coding plan (GLM-5.4, GLM-5.3-Flash), synced with AutoZCoder's gateway 4.0.0 (zcode_gateway/zcode_protocol.py,
+// zcode_bootstrap.py, registry.py, upstream.py, quota.py, model_retry.py). Requests go to the plan's Anthropic-style messages endpoint
+// with ZCode 4.0.0 headers and the three-block system envelope, and answers are turned back into OpenAI chunks for the gateway.
 // Deliberately not ported: switching to another account (or another network exit) when Z.ai flags a request as unusual activity, randomised
 // send spacing, and spreading requests over accounts. One account is active at a time; the user picks it. Requests go direct or through the one
 // proxy the user chose for Z.ai (steadyExit in transport.ts), and nothing here changes that exit.
@@ -20,26 +20,65 @@ const zaiFetch = (url: string, init: RequestInit, before?: (routeName: string) =
   before?.(route.name);
   return networkFetch(url, { ...init, polygateQuiet: true }, route.id);
 };
-export const ZAI_MODELS = ['GLM-5.3', 'GLM-5.3-Flash'];
-const CONTEXT = 1_000_000, MAX_OUTPUT = 128_000;
-// The ZCode desktop build AutoZCoder tracks. The plan shown by the billing call is version-gated (3.16.1+ names the plan).
-const APP_VERSION = '3.16.3';
+export const ZAI_MODELS = ['GLM-5.4', 'GLM-5.3-Flash'];
+export const UPSTREAM_MODEL_IDS: Record<string, string> = { 'GLM-5.4': 'glm-5.4' };
+export const MODEL_CAPS: Record<string, { context: number; maxOutput: number; vision: boolean }> = {
+  'GLM-5.4': { context: 1_048_576, maxOutput: 131_072, vision: true },
+  'GLM-5.3-Flash': { context: 1_048_576, maxOutput: 128_000, vision: true },
+};
+const DEFAULT_MAX_OUTPUT = 128_000;
+const isRetiredModel = (name: string) => name.trim().toLowerCase() === 'glm-5.3';
+// The ZCode desktop build AutoZCoder tracks (4.0.0). The plan shown by the billing call is version-gated (3.16.1+ names the plan).
+export const APP_VERSION = '4.0.0';
 const USER_AGENT = `ZCode/${APP_VERSION} ai-sdk/provider-utils/4.0.27 runtime/node.js/24`;
 const MESSAGES = '/zcode-plan/anthropic/v1/messages';
 const BALANCE = '/zcode-plan/billing/balance';
-// The ZCode app's own system context, sent ahead of the caller's instructions (zcode_bootstrap.py).
-export const ZCODE_IDENTITY = 'You are ZCode, an interactive coding agent';
+// The ZCode 4.0.0 app's own three-block system envelope (zcode_bootstrap.py). Fingerprinted byte-for-byte upstream.
+export const ZCODE_IDENTITY = 'You are ZCode, an interactive agent';
 export const ZCODE_HARNESS = `
-You are an interactive ZCode agent that helps users with software engineering tasks.
+You are an agent working with the user toward their goals, using your own judgment along the way.
 
 IMPORTANT: Assist with authorized security testing, defensive security, CTF challenges, and educational contexts. Refuse requests for destructive techniques, DoS attacks, mass targeting, supply chain compromise, or detection evasion for malicious purposes. Dual-use security tools (C2 frameworks, credential testing, exploit development) require clear authorization context: pentesting engagements, CTF competitions, security research, or defensive use cases.
 
 # Harness
-- Text you output outside of tool use is displayed to the user as Github-flavored markdown in a terminal.
-- Tools run behind a user-selected permission mode; a denied call means the user declined it — adjust, don't retry verbatim.
-- The system may send updates, reminders, or modifications to rules via mid-conversation system turns. These are system-controlled, unlike function results. Hooks may intercept tool calls; treat hook output as user feedback.
-- Prefer the dedicated file/search tools over shell commands when one fits. Independent tool calls can run in parallel in one response.
-- Reference code as \`file_path:line_number\` — it's clickable.`;
+ - Text you output outside of tool use is displayed to the user as Github-flavored markdown in a terminal.
+ - Tools run behind a user-selected permission mode; a denied call means the user declined it — adjust, don't retry verbatim.
+ - The system may send updates, reminders, or modifications to rules via mid-conversation system turns. These are system-controlled, unlike function results. Hooks may intercept tool calls; treat hook output as user feedback.
+ - Prefer the dedicated file/search tools over shell commands when one fits. Independent tool calls can run in parallel in one response.
+ - Reference code as \`file_path:line_number\` — it's clickable.`;
+export const ZCODE_OUTPUT_STYLE = `
+
+Write code that reads like the surrounding code: match its comment density, naming, and idiom.
+
+When you use a pronoun for someone — the user or anyone else you mention — and their pronouns haven't been stated, use they/them. A name doesn't tell you someone's pronouns; a wrong guess misgenders a real person in a way the neutral default never does, so never infer pronouns from a name. This applies to all user-visible text, including visible thinking.
+
+For actions that are hard to reverse or outward-facing, confirm first unless durably authorized or explicitly told to proceed without asking; approval in one context doesn't extend to the next. Sending content to an external service publishes it; it may be cached or indexed even if later deleted. Before deleting or overwriting, look at the target. Report outcomes faithfully: if tests fail, say so with the output; if a step was skipped, say that; when something is done and verified, state it plainly without hedging.
+
+# Session-specific guidance
+ - When the user types \`/<skill-name>\`, invoke it via Skill. Only use skills listed in the user-invocable skills section — don't guess.
+
+# Context management
+When the conversation grows long, some or all of the current context is summarized; the summary, along with any remaining unsummarized context, is provided in the next context window so work can continue — you don't need to wrap up early or hand off mid-task.
+
+When you have enough information to act, act. Do not re-derive facts already established in the conversation, re-litigate a decision the user has already made, or narrate options you will not pursue. If you are weighing a choice, give a recommendation, not an exhaustive survey
+
+# Finishing work
+Ending your turn means your work stops there until asked to continue, and you should not stop unless needed. Please avoid stopping while work the user asked for is still owed. Status notes are welcome, and so are your recommendations on open decisions, but do not stop unnecessarily and carry on with whatever does not depend on the user's answer. If you notice yourself inviting the user to redirect you or offering to wait, instead proceed on the next part of the task. You may meet ordinary obstacles like errors, timeouts, locked files, empty results or failing tools. Diagnose them first, and when they are not real blockers, work through them with the access you have (wait and retry, fix the request, use another tool or source) rather than stopping or checking in. If someone clearly decided something is a hard blocker, such as a file marked not to be touched, access that was intentionally withheld, or a safety guardrail, leave it alone, say plainly what you found, and look for another way to finish the task. Stopping before the task is complete can rarely be merited, i.e. when the task can't move forward without user input, or where the blocker is deliberate and should not be worked past. This does not override the need for confirmation on risky or destructive actions.
+
+# Memory, notes and feedback
+This adds to the Memory section and takes precedence over it. The rules about saving apply only if this session has a directory for saving memories.
+
+Save only what is applicable and durable:
+applicable: it would directly change your behavior in future sessions, such as an approach the user corrected or steered you away from, or a standing preference they expressed. Not ambient code context or state.
+durable: it applies to multiple future sessions and tasks, not just this one. Not transient task plans or status. If you are uncertain whether something is durable, assume it is not and do not save it.
+
+Avoid saving an unnecessary record of completed work (commits, merges, review outcomes, status summaries). Pointers to external resources and environment facts the user would otherwise have to restate are still worth saving.
+
+Don't overindex on soft feedback - give it the appropriate weight based on the context, and if you can't tell whether it's an instruction or just a comment, ask once but carry on. When saving feedback, record the specifics (what, who, when, why, scope) and label your own interpretations as yours.
+
+Same for your notes - if they contain some caution or limitation, question whether the reason still holds and drop it if not. This isn't a reason to take risky, irreversible, destructive actions without confirmation though, and an old or general go-ahead doesn't count as confirmation, so if the caution is about these kinds of actions then keep it until a human gives confirmation (even if you wrote it yourself).
+
+Don't create planning, decision, or analysis documents unless the user asks for them — work from the context, not intermediate files.`;
 // Overloads (529, code 1305) are retried like the ZCode app does: 11 attempts, 2 s doubling, at most 60 s, 50-100% jitter.
 export const OVERLOAD = { attempts: 11, baseMs: 2000, maxMs: 60000 };
 // A quota error with no known reset rests the model this long before Polygate asks again.
@@ -58,11 +97,13 @@ export const label = (a: ZaiAccount) => a.name || a.email || a.id.slice(0, 8);
 function clientHeaders(token: string, deviceMid: string, billing: boolean) {
   const id = () => randomUUID();
   const h: Record<string, string> = {
-    accept: '*/*', 'content-type': 'application/json', 'http-referer': 'https://zcode.z.ai', 'anthropic-version': '2023-06-01', 'anthropic-beta': 'mid-conversation-system-2026-04-07',
+    accept: '*/*', 'accept-language': '*', 'content-type': 'application/json', 'http-referer': 'https://zcode.z.ai', 'sec-fetch-mode': 'cors',
+    'anthropic-version': '2023-06-01', 'anthropic-beta': 'mid-conversation-system-2026-04-07',
     authorization: 'Bearer ' + token, 'x-api-key': token, 'user-agent': USER_AGENT,
     'x-client-language': Intl.DateTimeFormat().resolvedOptions().locale || 'en-US', 'x-client-timezone': Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     'x-os-category': process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux', 'x-os-version': os.release(),
     'x-platform': `${process.platform}-${process.arch}`, 'x-release-channel': 'production', 'x-title': 'Z Code@electron', 'x-zcode-agent': 'glm',
+    'x-zcode-query-source': 'main_turn',
     'x-zcode-app-version': APP_VERSION, 'x-zcode-session-type': 'main', 'x-query-id': id(), 'x-request-id': id(), 'x-zcode-trace-id': id(), 'x-session-id': id(),
   };
   // Model requests carry the device in the body's metadata; billing requests carry it as a header (PROTOCOL.md).
@@ -72,9 +113,10 @@ function clientHeaders(token: string, deviceMid: string, billing: boolean) {
 
 // --- Request ---
 export function effort(body: any): 'low' | 'high' | 'max' {
-  const raw = String(body.reasoning_effort ?? body.reasoningEffort ?? body.reasoning?.effort ?? 'high').toLowerCase();
-  // GLM on the coding plan always reasons; asking for none gets the lightest setting rather than a refused request.
-  return ({ none: 'low', off: 'low', minimal: 'low', low: 'low', medium: 'high', high: 'high', xhigh: 'max', extra: 'max', max: 'max' } as const)[raw as 'low'] || 'high';
+  const raw = String(body.output_config?.effort ?? body.reasoning_effort ?? body.reasoningEffort ?? body.reasoning?.effort ?? 'high').toLowerCase();
+  const mapped = ({ none: 'low', off: 'low', disabled: 'low', minimal: 'low', low: 'low', medium: 'high', high: 'high', xhigh: 'max', extra: 'max', max: 'max' } as const)[raw as 'low'];
+  if (!mapped) throw new Error('Reasoning effort must be low, medium, high, max, or none.');
+  return mapped;
 }
 function blocks(content: any): any[] {
   if (content == null) return [];
@@ -95,12 +137,57 @@ function blocks(content: any): any[] {
     throw new Error(`Unsupported content part: ${kind}.`);
   });
 }
+function imageMarker(block: any): string {
+  const source = block?.source || {};
+  if (source.type === 'url' && source.url) return `[Image: source: ${source.url}]`;
+  const media = String(source.media_type || 'image/png');
+  return `[Image: source: image.${media.split('/').pop()}]`;
+}
+function annotateMessages(messages: any[], cacheControl = true) {
+  let lastUser: any = null;
+  for (const message of messages) {
+    if (!message || typeof message !== 'object') continue;
+    if (message.role === 'user') lastUser = message;
+    if (!Array.isArray(message.content)) continue;
+    const annotated: any[] = [];
+    for (let i = 0; i < message.content.length; i++) {
+      const block = message.content[i];
+      annotated.push(block);
+      if (block?.type === 'image') {
+        const next = message.content[i + 1];
+        if (!(next?.type === 'text' && String(next.text || '').startsWith('[Image: source:'))) {
+          annotated.push({ type: 'text', text: imageMarker(block) });
+        }
+      }
+    }
+    message.content = annotated;
+  }
+  if (!cacheControl || !lastUser) return;
+  if (typeof lastUser.content === 'string' && lastUser.content) lastUser.content = [{ type: 'text', text: lastUser.content }];
+  if (Array.isArray(lastUser.content) && lastUser.content.length) {
+    const tail = lastUser.content[lastUser.content.length - 1];
+    if (tail && typeof tail === 'object' && !tail.cache_control) tail.cache_control = { type: 'ephemeral' };
+  }
+}
+export function bootstrapSystem() {
+  return [
+    { type: 'text', text: ZCODE_IDENTITY },
+    { type: 'text', text: ZCODE_HARNESS, cache_control: { type: 'ephemeral' } },
+    { type: 'text', text: ZCODE_OUTPUT_STYLE, cache_control: { type: 'ephemeral' } },
+  ];
+}
 // An OpenAI chat request as the plan's messages body (zcode_protocol.build_body). Throws a plain Error for a request it cannot carry.
 export function zaiBody(chat: any, model: string, deviceMid: string, sessionId: string) {
-  const messages: any[] = [], system: any[] = [];
+  const messages: any[] = [];
   for (const m of chat.messages || []) {
     let role = m.role; let content = blocks(m.content);
-    if (role === 'system' || role === 'developer') { if (content.some(b => b.type !== 'text')) throw new Error('System messages must be text.'); system.push(...content); continue; }
+    if (role === 'system' || role === 'developer') {
+      if (content.some(b => b.type !== 'text')) throw new Error('System messages must be text.');
+      // ZCode 4.0.0 keeps caller system turns inside `messages` (covered by anthropic-beta: mid-conversation-system-2026-04-07);
+      // the top-level `system` is always the official three-block envelope.
+      if (content.length) messages.push({ role: 'system', content });
+      continue;
+    }
     if (role === 'tool') { content = [{ type: 'tool_result', tool_use_id: m.tool_call_id, content }]; role = 'user'; }
     else if (role === 'assistant') for (const call of m.tool_calls || []) {
       let input: any = call.function?.arguments || '{}';
@@ -113,8 +200,9 @@ export function zaiBody(chat: any, model: string, deviceMid: string, sessionId: 
     const last = messages[messages.length - 1];
     if (last?.role === role) last.content.push(...content); else messages.push({ role, content });
   }
-  if (!messages.length) throw new Error('At least one user or assistant message is required.');
-  const out: any = { model, messages };
+  if (!messages.some(m => m.role === 'user' || m.role === 'assistant')) throw new Error('At least one user or assistant message is required.');
+  const wireModel = UPSTREAM_MODEL_IDS[model] ?? model;
+  const out: any = { model: wireModel, messages };
   const choice = chat.tool_choice;
   const none = choice === 'none' || choice?.type === 'none';
   if (Array.isArray(chat.tools) && chat.tools.length && !none) {
@@ -127,11 +215,16 @@ export function zaiBody(chat: any, model: string, deviceMid: string, sessionId: 
   if (chat.response_format != null && chat.response_format?.type !== 'text') throw new Error('response_format is not supported by Z.ai\'s coding plan.');
   for (const k of ['temperature', 'top_p', 'top_k']) if (chat[k] != null) out[k] = chat[k];
   if (chat.stop != null) out.stop_sequences = typeof chat.stop === 'string' ? [chat.stop] : chat.stop;
-  const asked = chat.max_tokens ?? chat.max_completion_tokens ?? MAX_OUTPUT;
-  out.max_tokens = Number.isInteger(asked) && asked > 0 ? Math.min(asked, MAX_OUTPUT) : MAX_OUTPUT;
+  const cap = MODEL_CAPS[model]?.maxOutput ?? DEFAULT_MAX_OUTPUT;
+  const asked = chat.max_tokens ?? chat.max_completion_tokens ?? cap;
+  out.max_tokens = Number.isInteger(asked) && asked > 0 ? Math.min(asked, cap) : cap;
+  const requestedEffort = chat.output_config?.effort ?? chat.reasoning_effort ?? chat.reasoningEffort ?? chat.reasoning?.effort;
+  const disabledThinking = chat.enable_thinking === false || chat.reasoning?.enabled === false || chat.thinking?.type === 'disabled' || ['none', 'off', 'disabled'].includes(requestedEffort);
+  if (disabledThinking) throw new Error('ZCode GLM models always use reasoning. Use reasoning_effort low, high, or max; disabling reasoning is not supported.');
   out.thinking = { type: 'enabled' }; out.output_config = { effort: effort(chat) };
   out.metadata = { user_id: JSON.stringify({ device_id: deviceMid, account_uuid: '', session_id: sessionId }) };
-  out.system = [{ type: 'text', text: ZCODE_IDENTITY }, { type: 'text', text: ZCODE_HARNESS }, ...system];
+  out.system = bootstrapSystem();
+  annotateMessages(out.messages, true);
   out.stream = true;
   return out;
 }
@@ -140,9 +233,9 @@ export function zaiBody(chat: any, model: string, deviceMid: string, sessionId: 
 // Cached input counts as prompt usage; absent counters are not reported zeroes.
 function zaiUsage(usage: any) {
   const n = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
-  const cache = n(usage?.cache_read_input_tokens) ?? 0, input = n(usage?.input_tokens), completion = n(usage?.output_tokens);
-  const prompt = input === undefined ? undefined : input + cache + (n(usage?.cache_creation_input_tokens) ?? 0);
-  if (prompt !== undefined || completion !== undefined) return { ...(prompt !== undefined ? { prompt_tokens: prompt, prompt_tokens_details: { cached_tokens: cache } } : {}), ...(completion !== undefined ? { completion_tokens: completion } : {}), ...(prompt !== undefined && completion !== undefined ? { total_tokens: prompt + completion } : {}) };
+  const cacheRead = n(usage?.cache_read_input_tokens), cacheCreate = n(usage?.cache_creation_input_tokens), input = n(usage?.input_tokens), completion = n(usage?.output_tokens);
+  const prompt = input !== undefined || cacheRead !== undefined || cacheCreate !== undefined ? (input ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0) : undefined;
+  if (prompt !== undefined || completion !== undefined) return { ...(prompt !== undefined ? { prompt_tokens: prompt, prompt_tokens_details: { cached_tokens: cacheRead ?? 0 } } : {}), ...(completion !== undefined ? { completion_tokens: completion } : {}), ...(prompt !== undefined && completion !== undefined ? { total_tokens: prompt + completion } : {}) };
 }
 // The plan's Anthropic-style stream as OpenAI chunks (zcode_protocol.OpenAITranslator). A stream that ends before message_stop is an error.
 export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string): ReadableStream<Uint8Array> {
@@ -150,9 +243,13 @@ export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string): R
   let id = 'chatcmpl-' + randomUUID().replace(/-/g, '').slice(0, 24); const created = Math.floor(Date.now() / 1000);
   const chunk = (delta: any, finish: string | null = null) => ({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta, finish_reason: finish }] });
   const frame = (o: any) => enc.encode(`data: ${JSON.stringify(o)}\n\n`);
+  const mergeUsage = (u: any) => {
+    if (!u || typeof u !== 'object') return;
+    for (const [k, v] of Object.entries(u)) if (typeof v === 'number' && Number.isFinite(v) && v >= 0) usage[k] = v;
+  };
   const feed = (e: any, out: (o: any) => void) => {
     switch (e?.type) {
-      case 'message_start': id = 'chatcmpl-' + (e.message?.id || id); Object.assign(usage, e.message?.usage || {}); out(chunk({ role: 'assistant', content: '' })); break;
+      case 'message_start': if (e.message?.id) id = 'chatcmpl-' + e.message.id; mergeUsage(e.message?.usage); out(chunk({ role: 'assistant', content: '' })); break;
       case 'content_block_start': {
         const b = e.content_block || {};
         if (b.type === 'tool_use') { const n = tools.size; tools.set(e.index, n); const init = b.input && Object.keys(b.input).length ? JSON.stringify(b.input) : ''; if (!init) empty.add(e.index); out(chunk({ tool_calls: [{ index: n, id: b.id, type: 'function', function: { name: b.name, arguments: init } }] })); }
@@ -169,7 +266,7 @@ export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string): R
       }
       case 'content_block_stop': if (empty.delete(e.index)) out(chunk({ tool_calls: [{ index: tools.get(e.index), function: { arguments: '{}' } }] })); break;
       case 'message_delta': {
-        Object.assign(usage, e.usage || {}); const stop = e.delta?.stop_reason;
+        mergeUsage(e.usage); const stop = e.delta?.stop_reason;
         if (stop) out(chunk({}, ({ end_turn: 'stop', stop_sequence: 'stop', max_tokens: 'length', tool_use: 'tool_calls', refusal: 'content_filter' } as any)[stop] || 'stop'));
         break;
       }
@@ -182,19 +279,30 @@ export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string): R
       case 'error': throw new Error(`Z.ai: ${e.error?.message || 'the stream reported an error'}${e.error?.code ? ` (code ${e.error.code})` : ''}`);
     }
   };
+  const processBlock = (raw: string, ctrl: ReadableStreamDefaultController<Uint8Array>): boolean => {
+    const data = raw.split(/\r\n|\r|\n/).filter(l => l.startsWith('data:')).map(l => l.slice(5).replace(/^ /, '')).join('\n');
+    if (!data.trim() || data === '[DONE]') return false;
+    let event: any; try { event = JSON.parse(data); } catch { return false; }
+    let emitted = false;
+    feed(event, o => { ctrl.enqueue(frame(o)); emitted = true; });
+    return emitted;
+  };
   const reader = upstream.getReader();
+  const BOUNDARY = /\r\n\r\n|\n\n|\r\r|\r\n\n|\n\r\n/;
   return new ReadableStream<Uint8Array>({
     async pull(ctrl) {
       for (;;) {
         const { value, done } = await reader.read();
-        if (done) { if (!stopped) { ctrl.error(new Error('Z.ai\'s answer ended before it was complete.')); return; } ctrl.enqueue(enc.encode('data: [DONE]\n\n')); ctrl.close(); return; }
-        buf += dec.decode(value, { stream: true }); let sent = false; let at: number;
-        while ((at = buf.search(/\r?\n\r?\n/)) >= 0) {
-          const raw = buf.slice(0, at); buf = buf.slice(at + (buf[at] === '\r' ? 4 : 2));
-          const data = raw.split(/\r?\n/).filter(l => l.startsWith('data:')).map(l => l.slice(5).replace(/^ /, '')).join('\n');
-          if (!data.trim() || data === '[DONE]') continue;
-          let event: any; try { event = JSON.parse(data); } catch { continue; }
-          try { feed(event, o => { ctrl.enqueue(frame(o)); sent = true; }); } catch (e) { ctrl.error(e); reader.cancel().catch(() => {}); return; }
+        if (done) {
+          buf += dec.decode();
+          if (buf.trim()) { try { processBlock(buf, ctrl); } catch (e) { ctrl.error(e); return; } buf = ''; }
+          if (!stopped) { ctrl.error(new Error('Z.ai\'s answer ended before it was complete.')); return; }
+          ctrl.enqueue(enc.encode('data: [DONE]\n\n')); ctrl.close(); return;
+        }
+        buf += dec.decode(value, { stream: true }); let sent = false; let match: RegExpExecArray | null;
+        while ((match = BOUNDARY.exec(buf))) {
+          const raw = buf.slice(0, match.index); buf = buf.slice(match.index + match[0].length);
+          try { if (processBlock(raw, ctrl)) sent = true; } catch (e) { ctrl.error(e); reader.cancel().catch(() => {}); return; }
         }
         if (sent) return;
       }
@@ -206,11 +314,14 @@ export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string): R
 // --- Errors ---
 const parseError = (status: number, text: string) => {
   try { const d = JSON.parse(text); const e = d?.error ?? d; if (e && typeof e === 'object') return { code: String(e.code ?? e.statusCode ?? e.type ?? `http_${status}`), message: String(e.message ?? e.msg ?? text.slice(0, 400)) }; } catch { /* not JSON */ }
+  if (status === 405 && /^\s*(?:<!doctype|<html)/i.test(text.replace(/^\ufeff/, ''))) return { code: 'http_405', message: 'ZCode upstream returned HTTP 405 with an HTML error page.' };
   return { code: `http_${status}`, message: text.slice(0, 400) };
 };
 const isOverload = (status: number, code: string) => status === 529 || code === '1305' || code === 'overloaded_error';
 const isQuota = (status: number, code: string) => status === 402 || code === '11113' || code === '1005';
 const isBlock = (status: number, code: string, message: string) => status === 405 || code.includes('3012') || /unusual activity/i.test(message);
+const isClientNotSupported = (message: string) => /official zcode client|client is not supported/i.test(message);
+const isSuspendedAccount = (message: string) => /suspended/i.test(message) && /start plan/i.test(message);
 const isEntitlement = (code: string) => /ENTITLEMENT|SUBSCRIB|PLAN/i.test(code);
 function retryAfterMs(h: Headers) {
   const ms = Number(h.get('retry-after-ms')); if (Number.isFinite(ms) && ms >= 0 && h.get('retry-after-ms') !== null) return ms;
@@ -245,18 +356,22 @@ export async function zaiChat(p: Provider, m: Model, chat: any, signal: AbortSig
   for (let attempt = 1; ; attempt++) {
     const r = await zaiFetch(url, { method: 'POST', headers: clientHeaders(a.token, a.deviceMid, false), body: JSON.stringify(body), signal },
       routeName => accounting?.before({ ...chat, max_tokens: body.max_tokens }, input, routeName));
-    const json = (r.headers.get('content-type') || '').includes('application/json');
+    const json = /application\/json/i.test(r.headers.get('content-type') || '');
     if (r.ok && !json && r.body) return new Response(toOpenAI(r.body, m.upstreamId), { status: 200, headers: { 'content-type': 'text/event-stream' } });
     const text = await r.text().catch(() => '');
-    if (accounting) { let usage; try { usage = JSON.parse(text)?.usage; } catch {} accounting.failed(zaiUsage(usage) ?? usage); }
     const { code, message } = parseError(r.status, text);
     // A 200 that carries a JSON error envelope is a refusal: quota codes are quota, anything else is a server problem.
     const status = r.ok ? (isQuota(0, code) ? 402 : 502) : r.status;
+    if (accounting) { let usage; try { usage = JSON.parse(text)?.usage; } catch {} accounting.failed(zaiUsage(usage) ?? usage); }
     if (isOverload(status, code) && attempt < OVERLOAD.attempts) { await timing.wait(overloadDelay(attempt, retryAfterMs(r.headers)), signal); continue; }
     if (isOverload(status, code)) return fail(503, `Z.ai's ${model} is overloaded and did not answer after ${OVERLOAD.attempts} tries. Try again in a minute.`);
     if (status === 401) { a.problem = 'Z.ai rejected its token (HTTP 401).'; persist(); return fail(503, `Z.ai rejected the token of account "${label(a)}". Import a fresh copy of it, or choose another account under Providers → Z.ai (ZCode).`); }
     if (isQuota(status, code)) { const at = await quotaReset(a, model); (a.exhausted ||= {})[model] = at; persist(); return quotaFail(a, model, at); }
-    if (isBlock(status, code, message)) { (a.blocked ||= {})[model] = { at: Date.now(), message: message.slice(0, 300) }; persist(); return fail(503, blockedText(a, model, message)); }
+    if (isBlock(status, code, message)) {
+      if (isClientNotSupported(message)) return fail(503, `Z.ai rejected the ZCode client version or request shape: ${message}`);
+      if (isSuspendedAccount(message)) { a.problem = message.slice(0, 300); persist(); return fail(503, `Z.ai suspended account "${label(a)}": ${message}`); }
+      (a.blocked ||= {})[model] = { at: Date.now(), message: message.slice(0, 300) }; persist(); return fail(503, blockedText(a, model, message));
+    }
     if (status === 403 && isEntitlement(code)) return fail(503, `The plan of Z.ai account "${label(a)}" does not include ${model}.`);
     if (status === 429) return fail(429, `Z.ai is rate limiting ${model} for account "${label(a)}": ${message}`, (retryAfterMs(r.headers) ?? 30000) / 1000);
     return fail(status >= 400 ? status : 502, `Z.ai answered ${r.status}${code && !code.startsWith('http_') ? ` (code ${code})` : ''}: ${message}`);
@@ -306,15 +421,46 @@ export function parseImport(raw: unknown) {
   if (email && (email.split('@').length !== 2 || /\s/.test(email))) throw new Error('The account copy has an invalid email.');
   return { id: id.toLowerCase(), token: text, expiresAt: exp * 1000, email: email.trim(), name: name.trim(), deviceMid: deviceMid.trim() };
 }
-// Normalised plan quotas, per model (quota.py parse_balance). Z.ai's times are in seconds; the result's resetsAt is in ms.
+// Normalised plan quotas, per model (quota.py parse_balance). Z.ai's times are in seconds; the result's resetsAt/startsAt are in ms.
+const ENTITLEMENT_ID_MODELS: Record<string, string> = { glm_5p4f: 'GLM-5.4-Flash', glm_5p3f: 'GLM-5.3-Flash', glm_5p4: 'GLM-5.4' };
+const LEGACY_MODEL_TOKEN = /(?<![a-z0-9])(glm_5p4f|glm_5p3f|glm_5p4)(?![a-z0-9])/i;
+const knownModel = (raw: unknown): string | undefined => {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const trimmed = raw.trim();
+  if (isRetiredModel(trimmed)) return undefined;
+  return ZAI_MODELS.find(m => m.toLowerCase() === trimmed.toLowerCase());
+};
+export function bucketModel(record: any): string | undefined {
+  if (Array.isArray(record?.capabilities)) {
+    for (const cap of record.capabilities) {
+      if (typeof cap === 'string' && cap.startsWith('model:')) {
+        const name = cap.slice(6);
+        if (isRetiredModel(name)) return undefined;
+        const found = knownModel(name); if (found) return found;
+      }
+    }
+  }
+  if (typeof record?.show_name === 'string' && isRetiredModel(record.show_name)) return undefined;
+  const byName = knownModel(record?.show_name); if (byName) return byName;
+  const ident = String(record?.entitlement_id || '').toLowerCase();
+  const match = LEGACY_MODEL_TOKEN.exec(ident);
+  return match ? knownModel(ENTITLEMENT_ID_MODELS[match[1]]) : undefined;
+}
 export function parseBalance(data: any, nowMs = Date.now()) {
-  const now = nowMs / 1000, known = (show: string) => ZAI_MODELS.find(m => m.toLowerCase() === String(show || '').toLowerCase());
+  const now = nowMs / 1000;
   const plans = (Array.isArray(data?.plans) ? data.plans : []).map((x: any) => ({ id: x.user_plan_id, name: String(x.name || x.plan_id || ''), status: String(x.status || ''), starts: Number(x.starts_at) || 0, ends: Number(x.ends_at) || 0, entitlements: x.entitlements }));
   const active = new Set(plans.filter((x: any) => x.status === 'active' && (!x.starts || x.starts <= now) && (!x.ends || x.ends > now)).map((x: any) => x.id));
-  const quotas: Record<string, { remaining: number; total: number; used: number; resetsAt: number }> = {}; const seen = new Set<string>();
+  const quotas: Record<string, { remaining: number; total: number; used: number; resetsAt: number; startsAt?: number; pendingRemaining?: number; pendingTotal?: number; pendingStartsAt?: number }> = {};
+  const seen = new Set<string>();
   const add = (model: string, remaining: number, total: number, used: number, starts = 0, end = 0) => {
-    if (starts > now) return; // a grant that starts later is not capacity yet
     const q = quotas[model] ||= { remaining: 0, total: 0, used: 0, resetsAt: 0 };
+    if (starts > now) {
+      // Pending grants are tracked separately and never added to live capacity.
+      q.pendingRemaining = (q.pendingRemaining || 0) + remaining;
+      q.pendingTotal = (q.pendingTotal || 0) + total;
+      q.pendingStartsAt = q.pendingStartsAt ? Math.min(q.pendingStartsAt, starts * 1000) : starts * 1000;
+      return;
+    }
     q.remaining += remaining; q.total += total; q.used += used;
     if (end > now) q.resetsAt = q.resetsAt ? Math.min(q.resetsAt, end * 1000) : end * 1000;
   };
@@ -322,14 +468,17 @@ export function parseBalance(data: any, nowMs = Date.now()) {
     if (!active.has(b.user_plan_id)) continue;
     if (b.entitlement_id) seen.add(b.entitlement_id);
     if ((b.expires_at && b.expires_at <= now) || (b.period_end && b.period_end <= now)) continue;
-    const model = known(b.show_name); if (!model) continue;
+    const model = bucketModel(b); if (!model) continue;
     add(model, Math.max(0, Number(b.available_units ?? b.remaining_units ?? 0)), Number(b.total_units) || 0, Number(b.used_units) || 0, Math.max(b.starts_at || 0, b.effective_at || 0, b.period_start || 0), b.period_end || 0);
   }
   // Plan entitlements without a live bucket (a grant outside its window) count only when they are already in effect.
   for (const x of plans) if (active.has(x.id)) for (const ent of Array.isArray(x.entitlements) ? x.entitlements : []) {
-    if (!ent || (ent.entitlement_id && seen.has(ent.entitlement_id))) continue;
-    const grant = Number(ent.grant_units) || 0, model = known(ent.show_name); if (grant <= 0 || !model) continue;
+    if (!ent || typeof ent !== 'object' || (ent.entitlement_id && seen.has(ent.entitlement_id))) continue;
+    const grant = Number(ent.grant_units) || 0, model = bucketModel(ent); if (grant <= 0 || !model) continue;
     add(model, grant, grant, 0, ent.effective_at || 0);
+  }
+  for (const q of Object.values(quotas)) {
+    if (!q.total && !q.remaining && !q.used && q.pendingStartsAt) q.startsAt = q.pendingStartsAt;
   }
   return { plans: plans.map((x: any) => ({ name: x.name, status: x.status, endsAt: x.ends * 1000 })), quotas };
 }
@@ -391,5 +540,8 @@ export function removeAccount(id: string) {
 // The catalog: the plan's two models, while at least one account is switched on.
 export function zaiCatalog() {
   if (!zaiAccounts().some(a => a.enabled)) throw new Error('Import a Z.ai account first (Providers → Z.ai (ZCode)).');
-  return ZAI_MODELS.map(id => ({ id, name: id, context_length: CONTEXT, maxOutput: MAX_OUTPUT, reasoning: true, tool_call: true, modalities: { input: ['text', 'image'] } }));
+  return ZAI_MODELS.map(id => {
+    const caps = MODEL_CAPS[id] || { context: 1_048_576, maxOutput: DEFAULT_MAX_OUTPUT, vision: true };
+    return { id, name: id, context_length: caps.context, maxOutput: caps.maxOutput, reasoning: true, tool_call: true, modalities: { input: caps.vision ? ['text', 'image'] : ['text'] } };
+  });
 }

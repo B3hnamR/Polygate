@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import path from 'node:path';
-import { settings, persist, stateDir, redactError } from './state';
+import { settings, persist, stateDir, redactError, writeFileAtomic } from './state';
 import { GatewayError } from './queue';
 import { notify } from './notifications';
 import type { HttpsSettings } from './types';
@@ -25,21 +25,41 @@ const log = (msg: string, level: 'info' | 'ok' | 'warn' | 'error' = 'info') => {
 const b64u = (v: Buffer | string) => Buffer.from(v).toString('base64url');
 // --- certificate files ---
 const certPath = (id: string) => path.join(tlsDir, `${id}-fullchain.pem`); const keyPath = (id: string) => path.join(tlsDir, `${id}-privkey.pem`);
-function writeCert(id: string, cert: string, key: string) { mkdirSync(tlsDir, { recursive: true, mode: 0o700 }); writeFileSync(certPath(id), cert); writeFileSync(keyPath(id), key, { mode: 0o600 }); try { chmodSync(keyPath(id), 0o600); } catch { /* windows */ } }
+const pairJournal = (id: string) => path.join(tlsDir, `${id}-pair-before.json`);
+function writeCert(id: string, cert: string, key: string) {
+  const c = new X509Certificate(cert);
+  if (!c.checkPrivateKey(createPrivateKey(key))) throw new Error('The private key does not match the certificate.');
+  if (expiryOf(c) <= Date.now() || Date.parse(c.validFrom) > Date.now()) throw new Error('The certificate is not currently valid.');
+  mkdirSync(tlsDir, { recursive: true, mode: 0o700 });
+  // A reader uses the complete previous pair until both replacement files are durable.
+  // If the process dies between renames, this journal remains the authoritative pair.
+  writeFileAtomic(pairJournal(id), JSON.stringify(readPemPair(id)));
+  writeFileAtomic(certPath(id), cert, 0o644); writeFileAtomic(keyPath(id), key);
+  try { chmodSync(keyPath(id), 0o600); } catch { /* windows */ }
+  rmSync(pairJournal(id));
+}
 // The certificate and key a mode had before a change, so a change that fails can put them back (null: there were none).
-const readPemPair = (id: string) => { const get = (f: string) => { try { return readFileSync(f, 'utf8'); } catch { return null; } }; return { cert: get(certPath(id)), key: get(keyPath(id)) }; };
-function restorePemPair(id: string, before: { cert: string | null; key: string | null }) {
-  for (const [file, text, mode] of [[certPath(id), before.cert, 0o644], [keyPath(id), before.key, 0o600]] as const) {
-    try { if (text === null) rmSync(file, { force: true }); else { writeFileSync(file, text, { mode }); try { chmodSync(file, mode); } catch { /* windows */ } } } catch { /* the original error is the one to report */ }
+const readPemPair = (id: string): { cert: string | null; key: string | null } => {
+  if (existsSync(pairJournal(id))) {
+    try { const pair = JSON.parse(readFileSync(pairJournal(id), 'utf8')); return { cert: typeof pair.cert === 'string' ? pair.cert : null, key: typeof pair.key === 'string' ? pair.key : null }; }
+    catch { return { cert: null, key: null }; }
   }
+  const get = (f: string) => { try { return readFileSync(f, 'utf8'); } catch { return null; } }; return { cert: get(certPath(id)), key: get(keyPath(id)) };
+};
+function restorePemPair(id: string, before: { cert: string | null; key: string | null }) {
+  let restored = true;
+  for (const [file, text, mode] of [[certPath(id), before.cert, 0o644], [keyPath(id), before.key, 0o600]] as const) {
+    try { if (text === null) rmSync(file, { force: true }); else { writeFileAtomic(file, text, mode); try { chmodSync(file, mode); } catch { /* windows */ } } } catch { restored = false; /* the journal keeps the previous pair usable */ }
+  }
+  if (restored) try { rmSync(pairJournal(id), { force: true }); } catch { /* a retained journal still reads the previous pair */ }
 }
 function readTls(cfg: HttpsSettings): (Tls & { cert509: X509Certificate }) | undefined {
   const id = cfg.mode === 'custom' ? 'custom' : cfg.mode; if (cfg.mode === 'off') return undefined;
-  const cf = certPath(id), kf = keyPath(id); if (!existsSync(cf) || !existsSync(kf)) return undefined;
   // The certificate and key must parse and belong together: a damaged or mismatched key would select TLS and then fail to bind, instead of
   // falling back to loopback-only recovery.
   try {
-    const cert = readFileSync(cf, 'utf8'), key = readFileSync(kf, 'utf8'), cert509 = new X509Certificate(cert);
+    const { cert, key } = readPemPair(id); if (!cert || !key) return undefined;
+    const cert509 = new X509Certificate(cert);
     if (!cert509.checkPrivateKey(createPrivateKey(key))) return undefined;
     return { cert, key, cert509 };
   } catch { return undefined; }
@@ -210,7 +230,8 @@ async function applyHttps(b: any, signal: AbortSignal) {
   }
   signal.throwIfAborted();
   if (settings.https !== previousSettings) throw new GatewayError('HTTPS settings changed during the certificate request.', 409);
-  job = { running: true, startedAt: Date.now(), finishedAt: 0, steps: [], error: '', url: '' };
+  const currentJob: typeof job = { running: true, startedAt: Date.now(), finishedAt: 0, steps: [], error: '', url: '' };
+  job = currentJob;
   const previousServer = challengeServer;
   let candidate: typeof challengeServer; let ownsConfig = false;
   let pemBefore: { id: string; files: ReturnType<typeof readPemPair> } | undefined;
@@ -227,24 +248,27 @@ async function applyHttps(b: any, signal: AbortSignal) {
       }
       signal.throwIfAborted();
       if (settings.https !== previousSettings) throw new Error('HTTPS settings changed during the certificate request.');
+      if (identifier) { const c = new X509Certificate(result!.cert); if (!(identifier.type === 'ip' ? c.checkIP(identifier.value) : c.checkHost(identifier.value))) throw new Error('The certificate does not match the requested address.'); }
       const id = mode === 'custom' ? 'custom' : mode; pemBefore = { id, files: readPemPair(id) }; writeCert(id, result!.cert, result!.key);
-      const c = new X509Certificate(result!.cert); next.issuedAt = Date.parse(c.validFrom); next.expiresAt = expiryOf(c); settings.https = next; ownsConfig = true; persist();
+      const c = new X509Certificate(result!.cert); next.issuedAt = Date.parse(c.validFrom); next.expiresAt = expiryOf(c);
       log('Certificate installed. Switching the listener to HTTPS…', 'ok'); await applyListener(next);
       signal.throwIfAborted();
-      if (settings.https !== next) throw new Error('HTTPS settings changed during the listener change.');
+      if (settings.https !== previousSettings) throw new Error('HTTPS settings changed during the listener change.');
+      settings.https = next; ownsConfig = true; persist();
       if (mode === 'custom') { stopChallengeServer(); stopRenewal(); } else { if (candidate) { previousServer?.stop(true); challengeServer = candidate; pendingChallengeServer = undefined; } startRenewal(); }
       job.url = `https://${next.domain || next.ip}${next.port === 443 ? '' : ':' + next.port}${serverConfig().dashboardPath}/`; log(`HTTPS is active at ${job.url}`, 'ok');
       notify('HTTPS enabled', `The dashboard is now served at ${job.url}`, 'success', 'https-on', 0);
     } catch (e: any) {
+      if (candidate && pendingChallengeServer === candidate) { candidate.stop(true); pendingChallengeServer = undefined; }
       if (signal.aborted) return;
       job.error = redactError(String(e.message || e)); log(job.error, 'error');
-      if (candidate && pendingChallengeServer === candidate) { candidate.stop(true); pendingChallengeServer = undefined; }
+      if (identifier) notify('HTTPS certificate request failed', job.error, 'error', 'https-renew-fail', 3600000);
       if (settings.https === (ownsConfig ? next : previousSettings)) {
         if (pemBefore) restorePemPair(pemBefore.id, pemBefore.files);
         settings.https = { ...previous, lastError: job.error }; persist();
       }
     }
-    finally { challenges.clear(); job.running = false; job.finishedAt = Date.now(); }
+    finally { if (job === currentJob) { challenges.clear(); currentJob.running = false; currentJob.finishedAt = Date.now(); } }
   })();
   return httpsStatus();
 }

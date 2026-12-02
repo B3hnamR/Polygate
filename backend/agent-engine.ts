@@ -113,7 +113,8 @@ class TarPicker {
       this.paxParts = undefined;
     }
   }
-  finish() { if (this.out) { closeSync(this.out.fd); this.out = undefined; } if (this.left) throw new Error('The engine download ended in the middle of a file.'); }
+  dispose() { if (this.out) { const out = this.out; this.out = undefined; closeSync(out.fd); } }
+  finish() { this.dispose(); if (this.left) throw new Error('The engine download ended in the middle of a file.'); }
 }
 
 export type InstallOptions = { arch?: string; fetcher?: typeof fetch; source?: { url: string; integrity: string } };
@@ -137,6 +138,7 @@ async function doInstall(o: InstallOptions) {
   if (algorithm !== 'sha512' || !expected) throw new GatewayError('The pinned engine checksum is not a sha512 integrity value.', 500);
   setStatus({ state: 'installing', progress: 0, message: `Downloading OpenCode ${ENGINE_VERSION}`, problems: [] });
   const staging = path.join(path.dirname(p.bin), `.download-${randomBytes(4).toString('hex')}`); mkdirSync(staging, { recursive: true });
+  let picker: TarPicker | undefined, gunzip: ReturnType<typeof createGunzip> | undefined;
   try {
     installAbort = new AbortController();
     const r = await (o.fetcher || fetch)(src.url, { redirect: 'error', signal: AbortSignal.any([installAbort.signal, AbortSignal.timeout(15 * 60000)]) });
@@ -144,11 +146,13 @@ async function doInstall(o: InstallOptions) {
     if (!r.ok || !r.body) throw new Error(`The engine download failed (${r.status}). Try again.`);
     const total = Number(r.headers.get('content-length')) || 0;
     if (total > MAX_DOWNLOAD) throw new Error('The engine download is larger than any engine package.');
-    const hash = createHash('sha512'); const gunzip = createGunzip();
-    const picker = new TarPicker({ 'package/bin/opencode.exe': 'opencode.exe', 'package/package.json': 'package.json' }, staging);
+    const hash = createHash('sha512'); const unzip = gunzip = createGunzip();
+    const archive = picker = new TarPicker({ 'package/bin/opencode.exe': 'opencode.exe', 'package/package.json': 'package.json' }, staging);
     let failure: unknown;
-    gunzip.on('data', (c: Buffer) => { if (failure) return; try { picker.write(c); } catch (e) { failure = e; } });
-    const ended = new Promise<void>((resolve, reject) => { gunzip.once('end', resolve); gunzip.once('error', reject); });
+    unzip.on('data', (c: Buffer) => { if (failure) return; try { archive.write(c); } catch (e) { failure = e; } });
+    const ended = new Promise<void>((resolve, reject) => { unzip.once('end', resolve); unzip.once('error', reject); });
+    void ended.catch(() => {});
+    installAbort.signal.addEventListener('abort',()=>unzip.destroy(new Error('cancelled')),{once:true});
     let bytes = 0, shown = 0;
     for await (const chunk of r.body as unknown as AsyncIterable<Uint8Array>) {
       if (installAbort.signal.aborted) throw new Error('cancelled');
@@ -158,6 +162,7 @@ async function doInstall(o: InstallOptions) {
       if (total && Date.now() - shown > 250) { shown = Date.now(); setStatus({ progress: Math.min(99, Math.round(bytes / total * 100)) }); }
     }
     gunzip.end(); await ended; if (failure) throw failure; picker.finish();
+    if (installAbort.signal.aborted) throw new Error('cancelled');
     if (hash.digest('base64') !== expected) throw new Error('The engine download did not match the checksum npm published. Nothing was installed.');
     const exe = picker.found.get('opencode.exe'); const meta = picker.found.get('package.json');
     if (!exe || !meta) throw new Error('The engine package has no program in it. Nothing was installed.');
@@ -170,6 +175,7 @@ async function doInstall(o: InstallOptions) {
     setStatus({ state: 'idle', progress: undefined, message: '' });
     logEvent('info', 'agent', `Agent engine OpenCode ${ENGINE_VERSION} installed (${pkg.name}, checksum verified)`);
   } catch (e: any) {
+    gunzip?.destroy(); picker?.dispose();
     rmSync(staging, { recursive: true, force: true });
     // A cancel says so and is not logged as a failure.
     if (installAbort?.signal.aborted) { setStatus({ state: 'idle', progress: undefined, message: 'The engine download was cancelled. Nothing was installed.' }); logEvent('info', 'agent', 'Agent engine download cancelled'); throw new GatewayError('Cancelled.', 499, 'cancelled'); }
@@ -177,7 +183,7 @@ async function doInstall(o: InstallOptions) {
     setStatus({ state: 'idle', progress: undefined, message });
     logEvent('warn', 'agent', `Agent engine install failed: ${message}`);
     throw e instanceof GatewayError ? e : new GatewayError(message, 502, 'agent_engine_install');
-  }
+  } finally { gunzip?.destroy(); picker?.dispose(); installAbort = undefined; }
 }
 // Each Polygate update pins a new OpenCode, and every engine is about 250 MB. Only the pinned one is ever run, so older version folders,
 // and a download an interrupted install left behind, are removed: after an install and when Polygate starts. Anything else is left alone.
@@ -378,6 +384,7 @@ export async function selfTest(url: string, auth: string, p: Paths, cfg: any, di
 // --- Run ---
 let child: ChildProcess | undefined; let connection: { url: string; auth: string } | undefined;
 let gatewayUrl = ''; let wanted = false; let lastStart: StartOptions = {};
+let stopping: Promise<void> | undefined;
 let crashes: number[] = []; let restartTimer: ReturnType<typeof setTimeout> | undefined; let starting: Promise<ReturnType<typeof engineStatus>> | undefined;
 // Set by main.ts once the gateway listens (and again after it moves): the engine sends its model requests there.
 export const setEngineGateway = (url: string) => { gatewayUrl = url; };
@@ -401,7 +408,8 @@ function tampered(changes: string[]) {
 }
 // `command` replaces the engine program in tests (a stand-in that answers the same endpoints).
 export type StartOptions = { command?: string[] };
-export function startEngine(o: StartOptions = {}, restart = false) {
+export function startEngine(o: StartOptions = {}, restart = false): Promise<ReturnType<typeof engineStatus>> {
+  if (stopping) return stopping.then(() => startEngine(o, restart));
   if (starting) return starting;
   if (child && status.state === 'running') return Promise.resolve(engineStatus());
   // A start the user asks for begins a fresh count; a restart after a crash keeps counting.
@@ -433,6 +441,7 @@ async function launch(o: StartOptions) {
     const snapshots = snapshotCheck(p);
     if (!snapshots.ok) logEvent('warn', 'agent', `Agent undo is unavailable: ${snapshots.reason}`);
     const port = await freePort(); const password = randomBytes(24).toString('base64url');
+    if (!wanted) throw new GatewayError('Agent engine start was cancelled.', 409, 'cancelled');
     const auth = 'Basic ' + Buffer.from('opencode:' + password).toString('base64'); const url = `http://127.0.0.1:${port}`;
     setStatus({ state: status.state === 'restarting' ? 'restarting' : 'starting', message: 'Starting the agent engine', problems: [], port: undefined, pid: undefined });
     const log = openLog(p); let proc: ChildProcess;
@@ -442,12 +451,14 @@ async function launch(o: StartOptions) {
     try {
       const end = Date.now() + HEALTH_TIMEOUT_MS; let ready = false;
       while (!ready) {
+        if (!wanted) throw new GatewayError('Agent engine start was cancelled.', 409, 'cancelled');
         if (exited) throw new GatewayError(`The agent engine did not start: ${exited}. See ${p.log}.`, 502, 'agent_engine_start');
         if (Date.now() > end) throw new GatewayError(`The agent engine did not answer within ${HEALTH_TIMEOUT_MS / 1000} s. See ${p.log}.`, 504, 'agent_engine_start');
         ready = await fetch(url + '/api/info', { headers: { authorization: auth }, signal: AbortSignal.timeout(2000) }).then(r => r.ok, () => false);
         if (!ready) await Bun.sleep(150);
       }
       const problems = [...await selfTest(url, auth, p, cfg), ...configChanges(p, written)];
+      if (!wanted) throw new GatewayError('Agent engine start was cancelled.', 409, 'cancelled');
       if (problems.length) { setStatus({ problems }); throw new GatewayError(`The agent engine was stopped: ${problems.join('; ')}.`, 502, 'agent_engine_self_test'); }
       watchConfig(p, written);
     // Forgotten before it is killed, so its exit is not taken for a crash (it can arrive while the next start is already under way).
@@ -480,7 +491,12 @@ function onExit(proc: ChildProcess, code: number | null, signal: NodeJS.Signals 
   restartTimer = setTimeout(() => { restartTimer = undefined; if (wanted) startEngine(lastStart, true).catch(() => { /* launch() logged it and set the status */ }); }, delay);
   restartTimer.unref?.();
 }
-export async function stopEngine() {
+export function stopEngine(): Promise<void> {
+  if(stopping)return stopping;
+  stopping=doStopEngine().finally(()=>{stopping=undefined;});
+  return stopping;
+}
+async function doStopEngine() {
   wanted = false; stopWatching(); if (restartTimer) { clearTimeout(restartTimer); restartTimer = undefined; }
   if (starting) await starting.catch(() => {});
   stopWatching();

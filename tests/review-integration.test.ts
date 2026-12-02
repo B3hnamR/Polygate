@@ -58,7 +58,11 @@ test('n > 1 where one choice finishes and the other is cut is an error, not a co
   settings.providers = [prov('ri', 'cut')] as any; model('ri/m', 'ri', 1);
   const plain = await ask({ model: 'ri/m', n: 2, stream: false });
   expect(plain.status).toBe(502); expect(plain.text).toContain('ended before a terminal event');
+  // The malformed plain answer may cool the model down. The independent streaming check must reach the upstream too.
+  model('ri/m', 'ri', 1);
+  const beforeStream = hits;
   const streamed = await ask({ model: 'ri/m', n: 2, stream: true });
+  expect(streamed.status).toBe(200); expect(hits).toBe(beforeStream + 1);
   expect(streamed.text).toContain('partial B'); expect(streamed.text).toContain('"error"'); // the missing completion is reported
 });
 

@@ -8,8 +8,11 @@ const { settings, saveModel, models } = await import('../backend/state');
 let gateway: Awaited<ReturnType<typeof startGateway>>, base = '';
 const sse = (x: any) => 'data: ' + JSON.stringify(x) + '\n\n';
 let argsSent = '{"path": "src/a.ts"}';
+let answerMode = 'sse';
 const up = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) {
   const u = new URL(req.url); if (u.pathname.endsWith('/models')) return Response.json({ data: [] });
+  if (answerMode === 'json') return Response.json({ choices: [{ index: 0, message: { tool_calls: [{ id: 'call_json', function: { name: 'read', arguments: { path: 'src/json.ts' } } }] }, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 7, completion_tokens: 3 } });
+  if (answerMode === 'error') return new Response(sse({ error: { message: 'fixture stream failure' } }) + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
   const half = Math.floor(argsSent.length / 2);
   return new Response(
     sse({ choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: 'Reading it.' }, finish_reason: null }] }) +
@@ -20,7 +23,7 @@ const up = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) {
 } });
 const read = { type: 'function', function: { name: 'read', description: 'Read a file', parameters: { type: 'object', properties: { filePath: { type: 'string' } }, required: ['filePath'] } } };
 beforeAll(async () => {
-  settings.retries = 0; settings.fallback = false; settings.chains = [];
+  settings.retries = 0; settings.fallback = false; settings.chains = []; settings.cooldowns = false;
   models.clear(); settings.enabled = true; settings.rotate = false; settings.routeId = 'direct';
   settings.routes = [{ id: 'direct', name: 'Fixture direct', kind: 'direct', url: '', enabled: true, models: [] }] as any;
   settings.providers = [{ id: 'cap', name: 'Cap', kind: 'openai', enabled: true, baseUrl: `http://127.0.0.1:${up.port}/v1`, apiKey: '', models: [], routeId: 'direct' }] as any;
@@ -49,4 +52,31 @@ test('a correct call reaches the client exactly as the model wrote it', async ()
   argsSent = '{"filePath": "src/a.ts"}';
   const text = await (await post('/v1/chat/completions', { model: 'cap/ds', stream: true, tools: [read], messages: [{ role: 'user', content: 'read a' }] })).text();
   expect(chatArgs(text)).toBe('{"filePath": "src/a.ts"}');
+});
+
+test('plain JSON tool arguments are serialized, repaired and keep final usage', async () => {
+  answerMode = 'json';
+  try {
+    const r = await post('/v1/chat/completions', { model: 'cap/ds', tools: [read], messages: [{ role: 'user', content: 'read' }] });
+    const j: any = await r.json(); expect(r.status).toBe(200);
+    expect(JSON.parse(j.choices[0].message.tool_calls[0].function.arguments)).toEqual({ filePath: 'src/json.ts' });
+    expect(j.usage).toMatchObject({ prompt_tokens: 7, completion_tokens: 3 });
+  } finally { answerMode = 'sse'; }
+});
+
+test('JSON with fewer choices than requested is not a completed answer', async () => {
+  answerMode = 'json';
+  try {
+    const r = await post('/v1/chat/completions', { model: 'cap/ds', n: 2, messages: [{ role: 'user', content: 'two answers' }] });
+    expect(r.status).toBe(502); expect(JSON.stringify(await r.json())).toContain('terminal event');
+  } finally { answerMode = 'sse'; }
+});
+
+test('an SSE error followed by DONE cannot become a successful JSON answer', async () => {
+  answerMode = 'error';
+  try {
+    const r = await post('/v1/chat/completions', { model: 'cap/ds', messages: [{ role: 'user', content: 'read' }] });
+    expect(r.status).toBe(502); expect(JSON.stringify(await r.json())).toContain('fixture stream failure');
+    expect(models.get('cap/ds')!.lastStatus).toBe(502);
+  } finally { answerMode = 'sse'; }
 });

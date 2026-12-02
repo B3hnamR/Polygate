@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
@@ -43,6 +43,7 @@ const eventJournal = (sid: string) => { let journal = eventJournals.get(sid); if
 const streamStates = new Map<string, { connected: boolean; generation: number }>();
 const folders = new Map<string, { abort: AbortController; ready: Promise<void> }>();
 const parentChecked=new Set<string>();
+const interruptedTurns=new Set<string>();
 const sameFolder=(a:string,b:string)=>folderKey(a)===folderKey(b);
 const folderConflict=(s:Session)=>[...sessions.values()].some(other=>other.id!==s.id&&foldersOverlap(other.folder,s.folder)&&(other.busy||other.sending||other.undoing||other.recording));
 
@@ -77,7 +78,8 @@ function invalidateOverlappingBackups(s: Session) {
 async function engine(method: string, route: string, body?: unknown, envelope = false): Promise<any> {
   const c = engineConnection(); if (!c) throw new GatewayError('Start the agent engine first.', 409, 'agent_engine_not_running');
   const r = await fetch(c.url + route, { method, headers: { authorization: c.auth, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30000) });
-  if (r.status === 404 && route.startsWith('/api/session/')) throw new GatewayError('The agent has no such session.', 404, 'agent_session_not_found');
+  if (r.status === 404 && /^\/api\/session\/[^/?]+(?:\/(?:message|prompt|interrupt|abort|revert))?(?:\?|$)/.test(route)) throw new GatewayError('The agent has no such session.', 404, 'agent_session_not_found');
+  if (r.status === 404) throw new GatewayError((await r.text().catch(() => '')).slice(0, 300) || 'The requested agent item was not found.', 404, 'agent_not_found');
   if (!r.ok) throw new GatewayError(`The agent engine answered ${r.status}: ${(await r.text().catch(() => '')).slice(0, 300)}`, 502, 'agent_engine_error');
   // OpenCode 2.x wraps its answers as {data: …} (a list also carries a cursor); callers get what is inside.
   const answer: any = r.status === 204 ? undefined : await r.json().catch(() => undefined);
@@ -117,9 +119,10 @@ const reply = (sid: string, request: string, decision: 'once' | 'reject', messag
 // 2.2.5's stream is volatile and server-wide; onEvent filters each session to its own working-folder stream.
 // Its durable session log has an `after` sequence, but message history has no matching event watermark.
 function watchFolder(folder: string) {
-  const known = folders.get(folder); if (known) return known.ready;
+  const key = folderKey(folder);
+  const known = folders.get(key); if (known) return Promise.race([known.ready, Bun.sleep(5000)]);
   const abort = new AbortController(); let opened!: () => void; const ready = new Promise<void>(r => (opened = r));
-  folders.set(folder, { abort, ready });
+  const watcher = { abort, ready }; folders.set(key, watcher);
   (async () => {
     while (!abort.signal.aborted) {
       const c = engineConnection();
@@ -127,8 +130,8 @@ function watchFolder(folder: string) {
       try {
         const r = await fetch(`${c.url}/api/event${q(folder)}`, { headers: { authorization: c.auth }, signal: abort.signal });
         if (!r.ok || !r.body) throw new Error(`events answered ${r.status}`);
-        const generation = (streamStates.get(folder)?.generation || 0) + 1;
-        streamStates.set(folder, { connected: true, generation });
+        const generation = (streamStates.get(key)?.generation || 0) + 1;
+        streamStates.set(key, { connected: true, generation });
         for (const s of sessions.values()) if (sameFolder(s.folder, folder)) publish(s.id, { type: 'agent.stream', data: { sessionID: s.id, connected: true, generation } });
         // One decoder for the whole stream: a character split across two chunks is joined, not turned into a replacement mark.
         const reader = r.body.getReader(), decoder = new TextDecoder(); let buf = '';
@@ -142,13 +145,14 @@ function watchFolder(folder: string) {
           }
         }
       } catch { /* the engine stopped or restarted: open the stream again once it is back */ }
-      const state = streamStates.get(folder);
+      const state = streamStates.get(key);
       if (state?.connected) {
         state.connected = false;
+        watcher.ready = new Promise<void>(r => (opened = r));
         for (const s of sessions.values()) if (sameFolder(s.folder, folder)) {
           s.executionEpoch++;
           // Events lost while the stream was down may have named changed files: a turn in progress can no longer list all of them.
-          if (s.busy || s.backup || s.turnMessage) { s.unsafeTurn = s.unsafeTurn || 'gap'; try { persistPending(s); } catch { /* reported when the turn is recorded */ } }
+          if (s.busy || s.backup || s.turnMessage) { interruptedTurns.add(s.id); s.unsafeTurn = s.unsafeTurn || 'gap'; try { persistPending(s); } catch { /* reported when the turn is recorded */ } }
           publish(s.id, { type: 'agent.stream', data: { sessionID: s.id, ...state } });
         }
       }
@@ -194,11 +198,11 @@ function onEvent(e: any, folder: string) {
   const d = e?.data || {}; const sid = d.sessionID || d.form?.sessionID; if (!sid || e.type === 'server.heartbeat') return;
   // Some 2.2.5 events reach every open folder stream. Process a session only on its own stream, once.
   const known = sessions.get(sid); const owner = known?.folder || e.location?.directory;
-  if (owner && path.relative(owner, folder)) return;
+  if (owner && !sameFolder(owner, folder)) return;
   const s = session(sid, folder);
   const captured=s;
-  if(!parentChecked.has(sid)){parentChecked.add(sid);void engine('GET',`/api/session/${enc(sid)}`).then(info=>{if(info.parentID){captured.parent=info.parentID;const parent=session(info.parentID,folder);parent.unsafeTurn='delegated';for(const file of captured.stepFiles)parent.stepFiles.add(file);}}).catch(()=>parentChecked.delete(sid));}
-  if(e.type==='session.created'&&d.parentID){s.parent=d.parentID;const parent=session(d.parentID,folder);parent.unsafeTurn='delegated';}
+  if(!parentChecked.has(sid)){parentChecked.add(sid);void engine('GET',`/api/session/${enc(sid)}`).then(info=>{if(info.parentID){captured.parent=info.parentID;const parent=session(info.parentID,folder);parent.unsafeTurn='delegated';for(const file of captured.stepFiles)parent.stepFiles.add(file);persistPending(parent);}}).catch(()=>parentChecked.delete(sid));}
+  if(e.type==='session.created'&&d.parentID){s.parent=d.parentID;const parent=session(d.parentID,folder);parent.unsafeTurn='delegated';persistPending(parent);}
   if(e.type==='session.inbox.delivered'){s.executionEpoch++;if(!s.turnMessage)s.turnMessage=d.inboxID;else if(s.turnMessage!==d.inboxID)s.unsafeTurn=s.unsafeTurn||'busy';persistPending(s);}
   if (e.type === 'permission.asked') {
     const resources = Array.isArray(d.resources) ? d.resources.map(String) : []; const key = keyOf(d.action, resources);
@@ -231,7 +235,7 @@ function onEvent(e: any, folder: string) {
   if (e.type === 'session.execution.started') { s.executionEpoch++; s.retries = 0; s.paused = undefined; setAgentPause(s.id); s.busy = true; invalidateOverlappingBackups(s); persistPending(s); }
   // OpenCode 2.2.5 reports step files only in Git projects. File tools still identify their targets in every folder.
   if (e.type === 'session.tool.input.started') s.toolNames.set(d.id, d.name);
-  if(e.type==='session.tool.called'&&s.toolNames.get(d.id)==='subagent')s.unsafeTurn='delegated';
+  if(e.type==='session.tool.called'&&s.toolNames.get(d.id)==='subagent'){s.unsafeTurn='delegated';persistPending(s);}
   if (e.type === 'session.tool.called' && /^(write|edit|multiedit|patch|apply_patch)$/.test(s.toolNames.get(d.id) || '')) {
     const input = d.input || {};
     const targets=new Set<string>();s.toolFiles.set(d.id,targets);
@@ -248,19 +252,39 @@ function onEvent(e: any, folder: string) {
     const pre = new Map<string, string | null | undefined>(); for (const file of targets) pre.set(file, hashNow(s.folder, file));
     (s.toolBefore ||= new Map()).set(d.id, pre);
   }
-  if(e.type==='session.tool.success'){const pre=s.toolBefore?.get(d.id);for(const file of s.toolFiles.get(d.id)||[]){s.stepFiles.add(file);noteAgentWrite(s,file,pre?.get(file));}}
-  if(/^session\.tool\.(success|failed)$/.test(e.type)){s.toolFiles.delete(d.id);s.toolBefore?.delete(d.id);}
-  // Nested Code Mode leaf calls retain their own success/failure and inputs in final metadata.
-  if(/^session\.tool\.(progress|success|failed)$/.test(e.type)&&Array.isArray(d.metadata?.toolCalls))for(const call of d.metadata.toolCalls){
-    if(/^(?:tools\.)?subagent$/.test(call.tool||''))s.unsafeTurn='delegated';
-    if(call.status!=='completed'||!/^(?:tools\.)?(write|edit|multiedit|patch|apply_patch)$/.test(call.tool||''))continue;
-    const edits=Array.isArray(call.input?.edits)?call.input.edits:[];
-    const patch=call.input?.patchText??call.input?.patch;
-    const targets=[call.input?.path??call.input?.filePath,...edits.map((x:any)=>x.path??x.filePath),...(typeof patch==='string'?[...patch.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)\r?$/gm)].map(m=>m[1].trim()):[])];
-    for(const raw of targets)if(typeof raw==='string'){const rel=path.relative(s.folder,path.resolve(s.folder,raw));if(rel&&!rel.startsWith('..')&&!path.isAbsolute(rel))s.stepFiles.add(rel.replace(/\\/g,'/'));}
+  if (e.type === 'session.tool.success') {
+    const pre = s.toolBefore?.get(d.id);
+    const toolName = (s.toolNames.get(d.id) || '').toLowerCase();
+    for (const file of s.toolFiles.get(d.id) || []) {
+      s.stepFiles.add(file);
+      const concurrent = [...s.toolFiles.entries()].some(([id, files]) => id !== d.id && files.has(file));
+      noteAgentWrite(s, file, concurrent ? undefined : pre?.get(file));
+    }
+    // Shell or Code Mode tools can write files without firing file-tool pre/post hooks; clear tracked agentHashes so later edits aren't misread as foreign.
+    if (/^(?:bash|shell|terminal|code_mode|codemode|execute)$/.test(toolName)) s.agentHashes?.clear();
   }
-  if(s.parent&&s.stepFiles.size){const parent=sessions.get(s.parent);if(parent){parent.unsafeTurn='delegated';for(const file of s.stepFiles)parent.stepFiles.add(file);}}
-  if (e.type === 'session.step.ended' && Array.isArray(d.files)) for (const f of d.files) if (typeof f === 'string' && f) s.stepFiles.add(f);
+  if (/^session\.tool\.(success|failed)$/.test(e.type)) { s.toolFiles.delete(d.id); s.toolBefore?.delete(d.id); }
+  // Nested Code Mode leaf calls retain their own success/failure and inputs in final metadata.
+  if (/^session\.tool\.(progress|success|failed)$/.test(e.type) && Array.isArray(d.metadata?.toolCalls)) for (const call of d.metadata.toolCalls) {
+    if (/^(?:tools\.)?subagent$/.test(call.tool || '')) { s.unsafeTurn = 'delegated'; persistPending(s); }
+    if (call.status !== 'completed' || !/^(?:tools\.)?(write|edit|multiedit|patch|apply_patch)$/.test(call.tool || '')) continue;
+    const edits = Array.isArray(call.input?.edits) ? call.input.edits : [];
+    const patch = call.input?.patchText ?? call.input?.patch;
+    const targets = [call.input?.path ?? call.input?.filePath, ...edits.map((x: any) => x.path ?? x.filePath), ...(typeof patch === 'string' ? [...patch.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)\r?$/gm)].map(m => m[1].trim()) : [])];
+    for (const raw of targets) if (typeof raw === 'string') {
+      const rel = path.relative(s.folder, path.resolve(s.folder, raw));
+      if (rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)) {
+        const norm = rel.replace(/\\/g, '/');
+        s.stepFiles.add(norm);
+        (s.agentHashes ||= new Map()).set(fileKey(norm), hashNow(s.folder, norm));
+      }
+    }
+  }
+  if (e.type === 'session.step.ended' && Array.isArray(d.files)) for (const f of d.files) if (typeof f === 'string' && f) {
+    const rel = path.relative(s.folder, path.resolve(s.folder, f));
+    if (rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)) s.stepFiles.add(rel.replace(/\\/g, '/'));
+  }
+  if(s.parent&&s.stepFiles.size){const parent=sessions.get(s.parent);if(parent){parent.unsafeTurn='delegated';for(const file of s.stepFiles)parent.stepFiles.add(file);persistPending(parent);}}
   if (/^session\.execution\.(succeeded|failed|interrupted)$/.test(e.type)) {
     s.busy = false;
     s.pending.clear();
@@ -291,7 +315,7 @@ function noteAgentWrite(s: Session, file: string, pre: string | null | undefined
   const key = fileKey(file), hashes = (s.agentHashes ||= new Map()), post = hashNow(s.folder, file);
   const saved = beforeFile(s.backup, file);
   const expected = hashes.has(key) ? hashes.get(key) : saved === undefined ? undefined : saved?.hash ?? null;
-  if (pre !== undefined && expected !== undefined && post !== undefined && pre !== expected && pre !== post) s.unsafeTurn = s.unsafeTurn || 'foreign';
+  if (pre !== undefined && expected !== undefined && post !== undefined && pre !== expected && pre !== post) { s.unsafeTurn = s.unsafeTurn || 'foreign'; persistPending(s); }
   hashes.set(key, post);
 }
 
@@ -372,7 +396,9 @@ function recoverUndo(s:Session, ownsUndo=false):Promise<'committed'|'rolledback'
   for(const [file,bytes]of desired){try{if(!matchesBackup(s.folder,file,bytes))uncertain=true;}catch{uncertain=true;}}
   if(uncertain)throw new GatewayError('Undo recovery could not restore and verify every file or cancel staged history. Recovery information is saved; resolve the saved Undo transaction before continuing.',409,'agent_undo_recovery');
   if(committed)saveTurns(s,journal.remaining);
-  unlinkSync(journalFile(s.id));return committed?'committed' as const:'rolledback' as const;
+   unlinkSync(journalFile(s.id));
+   if(committed&&!ownsUndo)publish(s.id,{type:'agent.undone',data:{sessionID:s.id,message:journal.message,files:journal.target.map(([file])=>file)}});
+   return committed?'committed' as const:'rolledback' as const;
   })().finally(()=>{s.recovering=undefined;s.undoing=undoing;});
   return s.recovering;
 }
@@ -420,7 +446,7 @@ function loadTurns(s: Session): Turn[] {
 }
 function saveTurns(s: Session, turns = loadTurns(s)) { mkdirSync(path.dirname(turnsFile(s.id)), { recursive: true }); writeFileAtomic(turnsFile(s.id), JSON.stringify(turns)); s.turns = turns; }
 // null only for a verified missing file; any other read failure throws, so it can never be taken for "absent".
-const hashOf = (folder: string, rel: string) => { try { return createHash('sha256').update(readFileSync(path.join(folder, rel))).digest('hex'); } catch (err: any) { if (err?.code === 'ENOENT') return null; throw err; } };
+const hashOf = (folder: string, rel: string) => { const full = filePath(folder, rel); try { return createHash('sha256').update(readFileSync(full)).digest('hex'); } catch (err: any) { if (err?.code === 'ENOENT') return null; throw err; } };
 // For live event tracking: undefined when the file cannot be read now (nothing can be concluded from it).
 const hashNow = (folder: string, rel: string) => { try { return hashOf(folder, rel); } catch { return undefined; } };
 function matchesBackup(folder: string, file: string, saved: FileBackup) {
@@ -476,10 +502,11 @@ function captureTurnCompletion(s: Session) {
   s.agentHashes = undefined;
   if (files.length) {
     const completion: PendingCompletion = { id: randomUUID(), at: Date.now(), message: s.turnMessage, files, noBackup: noBackup || (foreign ? 'foreign' : undefined) };
-    completionEpochs.set(completion, s.executionEpoch);
+    if(noBackup!=='gap'&&!interruptedTurns.has(s.id))completionEpochs.set(completion, s.executionEpoch);
     s.completions.push(completion);
   }
   s.stepFiles.clear(); s.backup = undefined; s.turnMessage = undefined; s.unsafeTurn = undefined;
+  interruptedTurns.delete(s.id);
   persistPending(s);
 }
 function recordTurn(s: Session): Promise<void> {
@@ -575,8 +602,8 @@ async function undoTurn(s: Session, message: string) {
   }
   if (conflicts.length) return { conflicts };
   const journal:UndoJournal={message,phase:'staged',rollback:[...rollback],target:[...target],history:(await history(s.id)).map(m=>m.id),remaining:turns.slice(0,from)};
-  const saveJournal=()=>writeFileAtomic(journalFile(s.id),JSON.stringify(journal));saveJournal();
-  const restore = new Map(files.map(file => { const saved = target.get(file)!; return [file, saved === null ? undefined : backupBytes(saved)] as const; }));
+   const restore = new Map(files.map(file => { const saved = target.get(file)!; return [file, saved === null ? undefined : backupBytes(saved)] as const; }));
+   const saveJournal=()=>writeFileAtomic(journalFile(s.id),JSON.stringify(journal));saveJournal();
   const written: string[] = [];
   try {
     // Stage history only. OpenCode's file snapshots can contain normalized rather than actual bytes.
@@ -636,14 +663,14 @@ export function agentModels() {
   const chains=agentChains().map(c=>{const reason=c.reason||(c.free?freeIdentityProblem(presented):'');return {...c,usable:!reason,reason};});
   return [...individual,...chains].sort((a, b) => a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name));
 }
-const inside = (folder: string, parent: string) => { const rel = path.relative(path.resolve(parent), path.resolve(folder)); return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel)); };
+const inside = (folder: string, parent: string) => { const rel = path.relative(folderKey(parent), folderKey(folder)); return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)); };
 function checkFolder(raw: unknown) {
   const folder = String(raw || '').trim();
   if (!folder || !path.isAbsolute(folder)) throw new GatewayError('Choose the working folder by its full path.', 400, 'agent_folder');
   if (!existsSync(folder) || !statSync(folder).isDirectory()) throw new GatewayError('That folder does not exist.', 400, 'agent_folder');
   const p = enginePaths();
   if ([stateDir, p.root, p.data].some(own => inside(folder, own) || inside(own, folder))) throw new GatewayError('That is Polygate\'s own folder, or holds it. Choose a project folder.', 400, 'agent_folder');
-  return path.resolve(folder);
+  return realpathSync(folder);
 }
 // Folders sessions were started in, so every session can be listed whatever its folder. Folders given consent before this list existed
 // come from the consent records. Gone folders are left out.
@@ -764,7 +791,18 @@ async function known(id: unknown, waitForRecording = true) {
     const recording = recordTurn(out).catch(err=>logEvent('warn','agent',`Turn recording is still pending: ${err?.message||err}`));
     if(waitForRecording)await recording;
   }
-  if(out.recovering||(!out.busy&&!out.undoing&&!out.recording&&!out.completions.length&&!out.pendingError))await recoverUndo(out);
+  if (!out.busy && !out.sending && !out.undoing && !out.recording && (out.backup || out.turnMessage || out.stepFiles.size) && (interruptedTurns.has(out.id)||out.unsafeTurn === 'gap')) {
+    // A lost terminal event must not let the next execution inherit the crashed turn's identity or tool state.
+    out.toolNames.clear(); out.toolFiles.clear(); out.toolBefore?.clear();
+    try { captureTurnCompletion(out); } catch(err) { if(waitForRecording)throw err; }
+    const recording = recordTurn(out).catch(err=>logEvent('warn','agent',`Interrupted turn recording is pending: ${err?.message||err}`));
+    if(waitForRecording)await recording;
+  }
+  if(out.recovering||(!out.busy&&!out.undoing&&!out.recording&&!out.completions.length&&!out.pendingError)) {
+    const recovery = recoverUndo(out);
+    if(waitForRecording)await recovery;
+    else await recovery.catch(err=>logEvent('warn','agent',`Undo recovery is pending: ${err?.message||err}`));
+  }
   return out;
 }
 
@@ -851,6 +889,7 @@ export async function agentApi(req: IncomingMessage, res: ServerResponse, pathna
     const s = await known((await readJson(req)).id);
     if(terminalState(s.id)?.running)throw new GatewayError('Stop the terminal before deleting this session.',409,'agent_terminal_busy');
     if (s.busy || s.sending || s.undoing || s.recording || s.completions.length || s.pendingError) throw new GatewayError('Stop the agent and finish recording before deleting this session.', 409, 'agent_busy');
+    if(existsSync(journalFile(s.id)))throw new GatewayError('Resolve the saved Undo transaction before deleting this session. Its recovery information was left untouched.',409,'agent_undo_recovery');
     await engine('DELETE', `/api/session/${enc(s.id)}`);
     // Polygate's own records of it go too: its turns (and their undo), a waiting backup and a pause.
     sessions.delete(s.id); setAgentPause(s.id);
@@ -864,14 +903,14 @@ export async function agentApi(req: IncomingMessage, res: ServerResponse, pathna
   if (pathname === '/admin/agent/session/create' && method === 'POST') return json(res, 200, await createSession(await readJson(req)));
   if (pathname === '/admin/agent/session' && method === 'GET') {
     const s = await known(url.searchParams.get('id'),false);
-    const before = eventJournal(s.id).seq, streamBefore = { ...streamStates.get(s.folder) };
+    const before = eventJournal(s.id).seq, streamBefore = { ...streamStates.get(folderKey(s.folder)) };
     // inbox: messages the engine holds and has not handed to the agent yet (queued ones show above the message box). Only user messages.
     const [info, messages, inbox] = await Promise.all([engine('GET', `/api/session/${encodeURIComponent(s.id)}`), history(s.id), engine('GET', `/api/session/${enc(s.id)}/inbox`).catch(() => [])]);
     const active = await engine('GET', '/api/session/active');
-    const after = eventJournal(s.id).seq, stream = streamStates.get(s.folder);
+    const after = eventJournal(s.id).seq, stream = streamStates.get(folderKey(s.folder));
     // These are controller capture boundaries, NOT an engine history watermark.
     const reconnect = { epoch: eventEpoch, before, after, stream: stream?.generation || 0, connected: !!stream?.connected, interrupted: !streamBefore.connected || !stream?.connected || streamBefore.generation !== stream?.generation };
-    return json(res, 200, { session: { ...summary(info), mode: s.mode || modeOf(info?.agent || '') }, messages: messages || [], inbox: Array.isArray(inbox) ? inbox.filter((x: any) => x?.type === 'user') : [], pending: [...s.pending.values()], paused: s.paused || '', busy: !!active?.[s.id], usage: sessionUsage(s.id), reconnect });
+    return json(res, 200, { session: { ...summary(info), mode: s.mode || modeOf(info?.agent || '') }, messages: messages || [], inbox: Array.isArray(inbox) ? inbox.filter((x: any) => x?.type === 'user') : [], pending: [...s.pending.values()], recording: s.completions.filter(c=>!c.message).map(c=>({id:c.id,at:c.at,files:c.files.map(f=>f.file)})), paused: s.paused || '', busy: !!active?.[s.id], usage: sessionUsage(s.id), reconnect });
   }
   // A message waiting in the queue: taken back (it never reaches the agent), or sent to the agent now as steering.
   if ((pathname === '/admin/agent/session/inbox/cancel' || pathname === '/admin/agent/session/inbox/steer') && method === 'POST') {
@@ -886,11 +925,11 @@ export async function agentApi(req: IncomingMessage, res: ServerResponse, pathna
     const parent=await known(url.searchParams.get('id'),false);requireTrust(parent.folder);
     const active=await engine('GET','/api/session/active');
     const childID=url.searchParams.get('child');
-    const verified=async(id:string)=>{const info=await engine('GET',`/api/session/${enc(id)}`);if(info.parentID!==parent.id||path.resolve(info.location?.directory||'')!==path.resolve(parent.folder))throw new GatewayError('That is not a child of this session in the same working folder.',403,'agent_child');return info;};
+    const verified=async(id:string)=>{const info=await engine('GET',`/api/session/${enc(id)}`);if(info.parentID!==parent.id||folderKey(info.location?.directory||'')!==folderKey(parent.folder))throw new GatewayError('That is not a child of this session in the same working folder.',403,'agent_child');return info;};
     if(childID){const info=await verified(childID);return json(res,200,{session:{...summary(info),parentID:info.parentID},messages:await history(childID),pending:[...(sessions.get(childID)?.pending.values()||[])],busy:!!active?.[childID]});}
     const page=await engine('GET',`/api/session?parentID=${enc(parent.id)}&directory=${enc(parent.folder)}&limit=100`,undefined,true);
     const list=Array.isArray(page?.data)?page.data:[];
-    return json(res,200,{children:list.filter((c:any)=>c.parentID===parent.id&&path.resolve(c.location?.directory||'')===path.resolve(parent.folder)).map((c:any)=>({...summary(c),parentID:parent.id,busy:!!active?.[c.id],pending:sessions.get(c.id)?.pending.size||0})),more:!!page?.cursor?.next});
+    return json(res,200,{children:list.filter((c:any)=>c.parentID===parent.id&&folderKey(c.location?.directory||'')===folderKey(parent.folder)).map((c:any)=>({...summary(c),parentID:parent.id,busy:!!active?.[c.id],pending:sessions.get(c.id)?.pending.size||0})),more:!!page?.cursor?.next});
   }
   if (pathname === '/admin/agent/session/project' && method === 'GET') {
     const s=await known(url.searchParams.get('id'),false);requireTrust(s.folder);
@@ -985,11 +1024,31 @@ export async function agentApi(req: IncomingMessage, res: ServerResponse, pathna
     if (decision === 'session') {
       // Allowed again in this session without asking, for exactly this action and target; other requests of the same kind waiting now go too.
       const key = keyOf(p.action, p.resources); s.allowed.add(key);
-      for (const other of [...s.pending.values()]) if (keyOf(other.action, other.resources) === key) { s.pending.delete(other.id); await reply(s.id, other.id, 'once'); publish(s.id, { type: 'agent.approval.auto', data: { sessionID: s.id, requestID: other.id, action: other.action, resources: other.resources } }); }
+      for (const other of [...s.pending.values()]) if (keyOf(other.action, other.resources) === key) {
+        s.pending.delete(other.id);
+        try { await reply(s.id, other.id, 'once'); publish(s.id, { type: 'agent.approval.auto', data: { sessionID: s.id, requestID: other.id, action: other.action, resources: other.resources } }); }
+        catch { /* sibling request already expired or answered */ }
+      }
     }
     return json(res, 200, { ok: true });
   }
   if (pathname === '/admin/agent/session/changes' && method === 'GET') { const s = await known(url.searchParams.get('id')); await recordTurn(s); return json(res, 200, { turns: loadTurns(s).map(publicTurn) }); }
+  if(pathname==='/admin/agent/session/recording/resolve'&&method==='POST'){
+    const b=await readJson(req),s=await known(b.id,false);
+    if(b.confirm!==true)throw new GatewayError('Confirm which message these captured changes belong to. Their original bytes are kept, but Undo will remain unavailable.',400,'agent_recording_consent');
+    const active=await activeInFolder(s.folder);
+    if(s.busy||s.sending||s.undoing||s.recording||folderConflict(s)||terminalInFolder(s.folder)||active.length||existsSync(journalFile(s.id)))throw new GatewayError('Stop work and resolve any saved Undo transaction before reconciling captured changes.',409,'agent_busy');
+    const completion=s.completions.find(c=>c.id===b.completion&&!c.message);
+    if(!completion)throw new GatewayError('That unidentified completion is no longer pending.',409,'agent_recording_pending');
+    s.undoing=true;
+    try{
+    if(!(await history(s.id)).some(m=>m.id===b.message&&m.type==='user'))throw new GatewayError('Choose an existing user message in this conversation.',400,'agent_recording_pending');
+    completion.message=b.message;completion.noBackup='gap';
+    // A user-supplied association resolves the queue, never reconstructs a trusted execution boundary.
+    persistPending(s);await recordTurn(s);
+    return json(res,200,{ok:true});
+    }finally{s.undoing=false;}
+  }
   if (pathname === '/admin/agent/session/undo' && method === 'POST') {
     const b = await readJson(req); const s = await known(b.id); const out = await undoTurn(s, String(b.message || ''));
     if (out.conflicts) return json(res, 409, { error: { type: 'agent_undo_conflict', message: `Nothing was undone. ${out.conflicts.map(c => `${c.file}: ${c.reason}`).join(' ')} Undoing would overwrite that.` }, conflicts: out.conflicts });
@@ -1026,7 +1085,12 @@ export async function agentApi(req: IncomingMessage, res: ServerResponse, pathna
   if (pathname === '/admin/agent/rules' && method === 'GET') { const s = await known(url.searchParams.get('id'),false); return json(res, 200, { rules: projectRules(s.folder), inspections: inspectionCommands() }); }
   if (pathname === '/admin/agent/rules/remove' && method === 'POST') { const b = await readJson(req), s = await known(b.id); removeProjectRule(s.folder, String(b.rule || '')); return json(res, 200, { ok: true }); }
   if (pathname === '/admin/agent/events' && method === 'GET') {
+    let closed = !!req.destroyed || !!res.destroyed;
+    let cleanup = () => { closed = true; };
+    const close = () => cleanup();
+    req.once('close', close); res.once?.('close', close);
     const s = await known(url.searchParams.get('id'),false);
+    if(closed || req.destroyed || res.destroyed)return;
     res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
     const journal = eventJournal(s.id), last = String(req.headers['last-event-id'] || ''), split = last.lastIndexOf(':'), epoch = last.slice(0, split), seq = Number(last.slice(split + 1));
     const replay = !!last && epoch === eventEpoch && Number.isSafeInteger(seq) && seq >= 0 && seq <= journal.seq && seq >= (journal.entries[0]?.seq ?? journal.seq + 1) - 1;
@@ -1035,9 +1099,10 @@ export async function agentApi(req: IncomingMessage, res: ServerResponse, pathna
     else res.write(`data: ${JSON.stringify({ type: 'agent.replay', data: { reset: true, epoch: eventEpoch, seq: journal.seq } })}\n\n`);
     // What the page needs after it (re)connects: approvals still waiting and whether the session is paused.
     res.write(`data: ${JSON.stringify({ type: 'agent.state', data: { sessionID: s.id, pending: [...s.pending.values()], paused: s.paused || '', busy: !!s.busy } })}\n\n`);
+    if(closed || req.destroyed || res.destroyed)return;
     const set = listeners.get(s.id) || new Set(); set.add(res); listeners.set(s.id, set);
     const ping = setInterval(() => { try { res.write(': ping\n\n'); } catch { /* closed */ } }, 15000);
-    req.on('close', () => { clearInterval(ping); set.delete(res); if (!set.size) listeners.delete(s.id); });
+    cleanup = () => { closed = true; clearInterval(ping); set.delete(res); if (!set.size) listeners.delete(s.id); req.removeListener('close',close);res.removeListener?.('close',close); };
     return;
   }
   throw new GatewayError('Admin endpoint not found', 404);

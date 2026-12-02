@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 // Source contracts only: do not invoke builds, installers, services or downloaded runtimes.
 const root = path.resolve(import.meta.dir, '..');
@@ -8,6 +9,88 @@ const read = (file: string) => readFileSync(path.join(root, file), 'utf8').repla
 const workflow = read('.github/workflows/release.yml');
 const builder = read('scripts/build-desktop.ts');
 const installer = read('install.sh');
+const cli = read('install/polygate');
+const bash = process.platform === 'win32' ? 'C:\\Program Files\\Git\\bin\\bash.exe' : '/bin/bash';
+const shellTest = test.skipIf(!existsSync(bash));
+const fn = (source: string, name: string) => source.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))![0];
+const shell = (code: string) => spawnSync(bash, ['--noprofile', '--norc', '-c', 'set -Eeuo pipefail\n' + code], { encoding: 'utf8', timeout: 10000 });
+
+shellTest('ownership checks include double-dot files and reject redirected roots and empty symlink directories', () => {
+  const code = fn(installer, 'opt_ours').replaceAll('/opt/polygate', '$fixture');
+  const run = shell(`fixture=$(mktemp -d); trap 'rm -rf "$fixture"' EXIT
+${code}
+mkdir "$fixture/releases"
+opt_ours
+touch "$fixture/..foreign"
+if opt_ours; then exit 21; fi
+rm "$fixture/..foreign"
+touch "$fixture/releases/..foreign"
+if opt_ours; then exit 22; fi
+rm "$fixture/releases/..foreign"
+mv "$fixture/releases" "$fixture/actual"
+ln -s actual "$fixture/releases"
+if opt_ours; then exit 23; fi`);
+  expect(run.status, run.stderr).toBe(0);
+});
+
+shellTest('uninstall refuses transitional or unknown service states and stop errors before deleting anything', () => {
+  for (const state of ['active', 'activating', 'deactivating', 'reloading', '', 'query-error', 'stop-error']) {
+    const run = shell(`${fn(cli, 'cmd_uninstall')}
+systemctl() { if [ "$1" = disable ]; then [ "$STATE" != stop-error ]; elif [ "$STATE" = query-error ]; then return 1; else printf '%s' "$STATE"; fi; }
+rm() { echo DELETION; exit 41; }
+STATE='${state}'
+if cmd_uninstall --yes; then exit 42; fi`);
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).not.toContain('DELETION');
+  }
+});
+
+shellTest('rollback health uses the restored management program without depending on a CLI health command', () => {
+  const run = shell(`${fn(installer, 'wait_healthy').replace('. /etc/polygate/polygate.env', ':')}
+runuser() { printf '%s\\n' "$*"; }
+sleep() { exit 43; }
+wait_healthy`);
+  expect(run.status, run.stderr).toBe(0);
+  expect(installer).toContain('build/manage.js request /healthz </dev/null');
+  expect(fn(installer, 'wait_healthy')).not.toContain('"$CLI" health');
+});
+
+shellTest('piped installers tolerate an unset BASH_SOURCE and keep update intent on handover', () => {
+  const expression = installer.match(/! cmp -s [^;]+/)![0];
+  const run = spawnSync(bash, ['--noprofile', '--norc'], { input: `set -u\nwork=/nonexistent\nif ${expression}; then echo handover; fi\n`, encoding: 'utf8' });
+  expect(run.status, run.stderr).toBe(0);
+  expect(run.stdout).toContain('handover');
+  expect(installer).toContain('"${ORIG_ARGS[@]}" --update');
+});
+
+shellTest('update state parsing honors shell quoting, export and a missing variable', () => {
+  const assignment = installer.match(/^    STATE_SET=.+$/m)![0].trim();
+  for (const value of ['', 'export POLYGATE_STATE="/custom data" # comment', 'POLYGATE_STATE="/var/lib/polygate/"']) {
+    const run = shell(`fixture=$(mktemp); trap 'rm -f "$fixture"' EXIT
+printf '%s\\n' '${value}' >"$fixture"
+POLYGATE_STATE=/inherited
+${assignment.replace('. /etc/polygate/polygate.env', '. "$fixture"')}
+printf '<%s>' "$STATE_SET"`);
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toBe(value === '' ? '<>' : value.includes('custom') ? '</custom data>' : '</var/lib/polygate/>');
+  }
+  expect(installer).toContain('The installed environment file is missing or redirected');
+});
+
+test('Linux installation restores execute permission for every bundled helper family', () => {
+  for (const file of ['warp/usque-linux-*', 'psiphon/psiphon-tunnel-core-linux-*', 'surfshark/wireproxy-linux-*']) expect(installer).toContain(file);
+});
+
+test('Docker runtime receives only selected Linux helpers and includes Psiphon data', () => {
+  const docker = read('Dockerfile');
+  const runtime = docker.slice(docker.lastIndexOf('\nFROM oven/bun:'));
+  for (const family of ['warp', 'surfshark', 'psiphon']) expect(runtime).toContain(`COPY --from=wireproxy /out/${family} /app/${family}`);
+  expect(docker).toContain('usque-linux-${TARGETARCH}');
+  expect(docker).toContain('wireproxy-linux-${TARGETARCH}');
+  expect(docker).toContain('if [ "$TARGETARCH" = amd64 ]; then cp resources/psiphon/psiphon-tunnel-core-linux-amd64');
+  for (const file of ['psiphon.json', 'server-list.dat']) expect(docker).toContain(`resources/psiphon/${file}`);
+  expect(runtime).not.toContain('COPY resources/');
+});
 
 test('Windows release uploads only the verified invocation, preserving the portable binary name', () => {
   const pkg = JSON.parse(read('package.json'));

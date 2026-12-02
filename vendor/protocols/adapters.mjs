@@ -621,6 +621,10 @@ function anthropicImageUrl(block) {
   return null
 }
 
+function invalidRequest(message) {
+  return Object.assign(new Error(message), { status: 400, type: "invalid_request_error" })
+}
+
 function anthropicToChatMessages(system, messages) {
   const out = []
   const preamble = bridgePreamble()
@@ -683,10 +687,17 @@ function anthropicToChatMessages(system, messages) {
         if (images.length) out.push({ role: "user", content: images.map((url) => ({ type: "image_url", image_url: { url } })) })
       }
     }
-    flush()
-    if (toolCalls.length) out.push({ role: "assistant", content: "", tool_calls: toolCalls })
+    if (role === "assistant" && toolCalls.length) {
+      const text = parts.filter((p) => p?.type === "text" && p.text).map((p) => p.text).join("")
+      const images = parts.filter((p) => p?.type === "image_url").map((p) => ({ type: "image_url", image_url: p.image_url }))
+      const content = images.length ? [...(text ? [{ type: "text", text }] : []), ...images] : text
+      out.push({ role: "assistant", content, tool_calls: toolCalls })
+      parts.length = 0
+    } else {
+      flush()
+      if (toolCalls.length) out.push({ role: "assistant", content: "", tool_calls: toolCalls })
+    }
   }
-  if (!out.length) out.push({ role: "user", content: "" })
   return out
 }
 
@@ -713,8 +724,11 @@ function anthropicToChatBody(body, model) {
     messages: anthropicToChatMessages(body?.system, body?.messages),
     stream: !!body?.stream,
   }
-  const mt = Number(body?.max_tokens)
-  if (Number.isFinite(mt) && mt > 0) payload.max_tokens = Math.floor(mt)
+  if (body?.max_tokens != null) {
+    const mt = Number(body.max_tokens)
+    if (!Number.isInteger(mt) || mt <= 0) throw invalidRequest("max_tokens must be a positive integer")
+    payload.max_tokens = mt
+  }
   if (body?.temperature != null) payload.temperature = body.temperature
   if (body?.top_p != null) payload.top_p = body.top_p
   if (Array.isArray(body?.stop_sequences) && body.stop_sequences.length) payload.stop = body.stop_sequences.slice(0, 4)
@@ -732,15 +746,18 @@ function anthropicToChatBody(body, model) {
   const all = bridge.length ? [...bridge, ...callerTools] : callerTools
   if (all?.length) payload.tools = all
   // Anthropic's tool_choice and opencode's use the same vocabulary once renamed.
-  if (typeof body?.tool_choice === "object" && body.tool_choice?.type === "tool") {
-    payload.tool_choice = { type: "function", function: { name: body.tool_choice.name } }
-  } else if (typeof body?.tool_choice === "object" && body.tool_choice?.type === "any") {
-    // "any" means some call must happen; upstream has no object form for that
-    // and "required" is its exact match (measured: it used to be dropped and
-    // degrade into the model's default guess). pinnedToolName treats it as
-    // null, so this cannot read as a pin. Other object shapes stay dropped —
-    // forwarding an unknown dialect has never been measured as safe.
-    payload.tool_choice = "required"
+  if (typeof body?.tool_choice === "object" && body.tool_choice !== null) {
+    if (body.tool_choice.type === "tool") {
+      if (!body.tool_choice.name) throw invalidRequest("tool_choice.name is required when tool_choice.type is 'tool'")
+      payload.tool_choice = { type: "function", function: { name: body.tool_choice.name } }
+    } else if (body.tool_choice.type === "any") {
+      payload.tool_choice = "required"
+    } else if (body.tool_choice.type === "none") {
+      payload.tool_choice = "none"
+    } else if (body.tool_choice.type === "auto") {
+      payload.tool_choice = "auto"
+    }
+    if (body.tool_choice.disable_parallel_tool_use === true) payload.parallel_tool_calls = false
   } else if (typeof body?.tool_choice === "string") {
     payload.tool_choice = body.tool_choice
   }
@@ -763,7 +780,8 @@ const STOP_REASON = { stop: "end_turn", length: "max_tokens", tool_calls: "tool_
 function chatToAnthropic(content, requested, servedBy, pin = null) {
   const msg = content?.choices?.[0]?.message ?? {}
   const blocks = []
-  if (msg.reasoning_content) blocks.push({ type: "thinking", thinking: msg.reasoning_content, signature: "" })
+  const thinking = msg.reasoning_content || msg.reasoning
+  if (thinking) blocks.push({ type: "thinking", thinking, signature: "" })
   const text = typeof msg.content === "string" ? msg.content : textOf(msg.content)
   if (text) blocks.push({ type: "text", text })
   for (const tc of msg.tool_calls ?? []) {
@@ -984,10 +1002,27 @@ function responsesInputToMessages(input) {
         const parts = []
         for (const p of content) {
           if (typeof p === "string") { if (p) parts.push({ type: "text", text: p }) }
-          else if ((p?.type === "input_text" || p?.type === "output_text" || p?.type === "text") && p.text) parts.push({ type: "text", text: p.text })
-          else if (p?.type === "input_image" && (p.image_url ?? p.url)) {
+          else if (p?.type === "input_text" || p?.type === "output_text" || p?.type === "text") {
+            if (p.text) parts.push({ type: "text", text: p.text })
+          } else if (p?.type === "input_image") {
             const image = p.image_url ?? p.url
-            parts.push({ type: "image_url", image_url: { ...(typeof image === "string" ? { url: image } : image), ...(p.detail != null ? { detail: p.detail } : {}) } })
+            if (image) {
+              parts.push({ type: "image_url", image_url: { ...(typeof image === "string" ? { url: image } : image), ...(p.detail != null ? { detail: p.detail } : {}) } })
+            } else if (p.file_id) {
+              throw invalidRequest("input_image with file_id is not supported; provide image_url or a data URL.")
+            } else {
+              throw invalidRequest("input_image requires image_url.")
+            }
+          } else if (p?.type === "input_file") {
+            if (p.file_data || p.file_id) {
+              parts.push({ type: "file", file: { ...(p.file_id ? { file_id: p.file_id } : {}), ...(p.file_data ? { file_data: p.file_data } : {}), ...(p.filename ? { filename: p.filename } : {}) } })
+            } else if (p.file_url) {
+              throw invalidRequest("input_file with file_url is not supported; provide file_data or file_id.")
+            } else {
+              throw invalidRequest("input_file requires file_data or file_id.")
+            }
+          } else {
+            throw invalidRequest(`Unsupported Responses input content part type: ${String(p?.type ?? typeof p)}`)
           }
         }
         if (parts.length) messages.push({ role, content: parts })
@@ -1008,13 +1043,32 @@ function responsesInputToMessages(input) {
     }
     if (item?.type === "function_call_output") {
       calls = null
-      messages.push({ role: "tool", tool_call_id: item?.call_id ?? item?.id ?? "call_0", content: item?.output ?? " " })
+      if (Array.isArray(item?.output)) {
+        const textParts = []
+        const images = []
+        for (const p of item.output) {
+          if (typeof p === "string") { if (p) textParts.push(p) }
+          else if ((p?.type === "input_text" || p?.type === "output_text" || p?.type === "text") && p.text) textParts.push(p.text)
+          else if (p?.type === "input_image" && (p.image_url ?? p.url)) {
+            const image = p.image_url ?? p.url
+            images.push({ type: "image_url", image_url: { ...(typeof image === "string" ? { url: image } : image), ...(p.detail != null ? { detail: p.detail } : {}) } })
+          } else if (p?.type === "input_image" && p.file_id) {
+            throw invalidRequest("function_call_output input_image with file_id is not supported; provide image_url or a data URL.")
+          } else {
+            throw invalidRequest(`Unsupported function_call_output content part type: ${String(p?.type ?? typeof p)}`)
+          }
+        }
+        messages.push({ role: "tool", tool_call_id: item?.call_id ?? item?.id ?? "call_0", content: textParts.join("\n") || " " })
+        if (images.length) messages.push({ role: "user", content: images })
+      } else {
+        messages.push({ role: "tool", tool_call_id: item?.call_id ?? item?.id ?? "call_0", content: item?.output ?? " " })
+      }
       continue
     }
     // reasoning, error and anything else unknown has no chat counterpart to
     // preserve; walk past it.
   }
-  return messages.length ? messages : [{ role: "user", content: "" }]
+  return messages
 }
 
 // Responses input as an item array: a string becomes the user message the
@@ -1039,11 +1093,34 @@ function responsesInputToChatBody(body) {
   if (body.stream != null) chat.stream = !!body.stream
   if (body.temperature != null) chat.temperature = body.temperature
   if (body.top_p != null) chat.top_p = body.top_p
-  const mt = Number(body.max_output_tokens ?? body.max_tokens)
-  if (Number.isFinite(mt) && mt > 0) {
-    chat.max_completion_tokens = Math.floor(mt)
+  const rawMax = body.max_output_tokens ?? body.max_tokens
+  if (rawMax != null) {
+    const mt = Number(rawMax)
+    if (!Number.isInteger(mt) || mt <= 0) throw invalidRequest("max_output_tokens must be a positive integer")
+    chat.max_completion_tokens = mt
   }
   if (body.parallel_tool_calls != null) chat.parallel_tool_calls = body.parallel_tool_calls
+  if (body.text?.format != null) {
+    const fmt = body.text.format
+    if (fmt?.type === "json_schema") {
+      if (typeof fmt.name !== "string" || !fmt.name.trim() || !fmt.schema || typeof fmt.schema !== "object") {
+        throw invalidRequest("text.format json_schema requires name and schema.")
+      }
+      chat.response_format = {
+        type: "json_schema",
+        json_schema: {
+          name: fmt.name,
+          ...(fmt.description != null ? { description: fmt.description } : {}),
+          schema: fmt.schema,
+          ...(fmt.strict != null ? { strict: fmt.strict } : {}),
+        },
+      }
+    } else if (fmt?.type === "json_object") {
+      chat.response_format = { type: "json_object" }
+    } else if (fmt?.type !== "text") {
+      throw invalidRequest(`Unsupported text.format type: ${String(fmt?.type ?? typeof fmt)}`)
+    }
+  }
   if (Array.isArray(body.tools) && body.tools.length) {
     const tools = []
     for (const t of body.tools) {
@@ -1076,14 +1153,15 @@ function chatToResponses(content, requested, servedBy) {
   const finish = content?.choices?.[0]?.finish_reason
   const incompleteReason = finish === "length" ? "max_output_tokens" : finish === "content_filter" ? "content_filter" : null
   const output = []
-  if (msg.reasoning_content) output.push({ type: "reasoning", summary: [{ text: msg.reasoning_content }] })
+  const thinking = msg.reasoning_content || msg.reasoning
+  if (thinking) output.push({ type: "reasoning", summary: [{ text: thinking }] })
   const text = typeof msg.content === "string" ? msg.content : textOf(msg.content)
   if (text) output.push({ type: "message", role: "assistant", content: [{ type: "output_text", text, annotations: [] }] })
-  for (const tc of msg.tool_calls ?? []) {
+  for (const [i, tc] of (msg.tool_calls ?? []).entries()) {
     output.push({
       type: "function_call",
       id: tc?.id ?? `fc_${randomBytes(8).toString("hex")}`,
-      call_id: tc?.id ?? "call_0",
+      call_id: tc?.id ?? `call_${i}`,
       name: tc?.function?.name ?? tc?.name ?? "unknown",
       arguments: typeof tc?.function?.arguments === "string" ? tc.function.arguments : JSON.stringify(tc?.function?.arguments ?? {}),
     })
@@ -1844,6 +1922,7 @@ function sseChunks(upstreamRes) {
 
 // One pump owns all writes. Event callbacks only cancel; they never emit concurrently.
 function relayFlow(req, res, cancel, options = {}) {
+  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : config.timeoutMs
   const ctrl = new AbortController()
   let closed = false, cancelled = false
   const cancelSource = () => {
@@ -1904,7 +1983,7 @@ function relayFlow(req, res, cancel, options = {}) {
         const error = new Error(terminal ? "Error response could not drain" : "Downstream stopped reading")
         finish(error)
         if (!terminal) stop(error)
-      }, terminal ? 1000 : config.timeoutMs)
+      }, terminal ? 1000 : timeoutMs)
     } catch (error) { finish(error) }
   })
   return {
@@ -1917,7 +1996,7 @@ function relayFlow(req, res, cancel, options = {}) {
           new Promise((_, reject) => {
             aborted = () => reject(ctrl.signal.reason)
             ctrl.signal.addEventListener("abort", aborted, { once: true })
-            timer = setTimeout(() => stop(new Error("upstream stalled past the relay wall")), config.timeoutMs)
+            timer = setTimeout(() => stop(new Error("upstream stalled past the relay wall")), timeoutMs)
           }),
           Promise.resolve().then(() => { if (ctrl.signal.aborted) throw ctrl.signal.reason; return next() }),
         ])
@@ -1977,8 +2056,9 @@ async function collectChatCompletion(upstreamRes) {
   part(0)
   let sawDone = false
   for await (const block of sseChunks(upstreamRes)) {
-    let raw = ""
-    for (const line of block.split("\n")) if (line.startsWith("data:")) raw = line.slice(5).trim()
+    const dataLines = []
+    for (const line of block.split("\n")) if (line.startsWith("data:")) dataLines.push(line.slice(5).trim())
+    const raw = dataLines.join("\n")
     if (raw === "[DONE]") sawDone = true
     if (!raw || raw === "[DONE]") continue
     let d
@@ -1997,13 +2077,13 @@ async function collectChatCompletion(upstreamRes) {
       const message = cp.message
       const delta = choice.delta ?? {}
       if (typeof delta.content === "string" && delta.content) message.content += delta.content
-      if (typeof delta.reasoning_content === "string" && delta.reasoning_content)
-        message.reasoning_content = (message.reasoning_content ?? "") + delta.reasoning_content
+      const reasoning = typeof delta.reasoning_content === "string" && delta.reasoning_content ? delta.reasoning_content : typeof delta.reasoning === "string" && delta.reasoning ? delta.reasoning : ""
+      if (reasoning) message.reasoning_content = (message.reasoning_content ?? "") + reasoning
       for (const tc of delta.tool_calls ?? []) {
         const idx = tc.index ?? 0
         const cur = cp.toolCalls[idx] ?? (cp.toolCalls[idx] = { id: tc.id ?? `call_${idx}`, type: "function", function: { name: "", arguments: "" } })
         if (tc.id) cur.id = tc.id
-        if (tc.function?.name) cur.function.name = tc.function.name
+        if (tc.function?.name) cur.function.name += tc.function.name
         if (tc.function?.arguments) cur.function.arguments += tc.function.arguments
       }
       if (choice.finish_reason) {
@@ -2146,19 +2226,20 @@ function chatFinishTracker(expected = 1) {
   }
 }
 function chatBlockTerminal(block) {
-  const b = block.trim()
-  if (b === "data: [DONE]") return true
-  if (!b.includes("finish_reason")) return false
-  for (const line of b.split("\n")) {
+  const dataLines = []
+  for (const line of block.split("\n")) {
     if (!line.startsWith("data:")) continue
-    try {
-      if (JSON.parse(line.slice(5).trim())?.choices?.some?.((c) => c?.finish_reason != null)) return true
-    } catch {
-      // A malformed connector guarded by the string check is not a finish.
-      return false
-    }
+    const payload = line.slice(5).trim()
+    if (payload === "[DONE]") return true
+    dataLines.push(payload)
   }
-  return false
+  const raw = dataLines.join("\n")
+  if (!raw || !raw.includes("finish_reason")) return false
+  try {
+    return !!JSON.parse(raw)?.choices?.some?.((c) => c?.finish_reason != null)
+  } catch {
+    return false
+  }
 }
 
 // Detect failure before forwarding any later completion frames, retaining its payload.
@@ -2240,9 +2321,7 @@ function relayAnthropicStream(req, res, chunks, requested, servedBy, strip = fal
         if (done) break
         if (chatBlockTerminal(chunkText)) st.finished = true
         {
-          for (const line of chunkText.split("\n")) {
-            if (!line.startsWith("data:")) continue
-            const raw = line.slice(5).trim()
+          for (const raw of [chunkText.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).replace(/^ /, "")).join("\n")]) {
             if (!raw || raw === "[DONE]") continue
             let d
             try {
@@ -2264,8 +2343,9 @@ function relayAnthropicStream(req, res, chunks, requested, servedBy, strip = fal
             if (typeof delta.content === "string" && delta.content) {
               await text("text", delta.content)
             }
-            if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
-              await text("thinking", delta.reasoning_content)
+            const thinking = typeof delta.reasoning_content === "string" && delta.reasoning_content ? delta.reasoning_content : typeof delta.reasoning === "string" && delta.reasoning ? delta.reasoning : ""
+            if (thinking) {
+              await text("thinking", thinking)
             }
             for (const tc of strip ? [] : delta.tool_calls ?? []) {
               const tIndex = tc.index ?? 0
@@ -2295,18 +2375,26 @@ function relayAnthropicStream(req, res, chunks, requested, servedBy, strip = fal
               }
               if (!st.blocks.has(tIndex)) {
                 await closeText()
-                const rawName = tc.function?.name ?? "unknown"
-                const mapped = remapAgentTool(rawName, "{}")
+                const rawName = tc.function?.name ?? ""
+                const mapped = rawName ? remapAgentTool(rawName, "{}") : null
                 const block = {
                   type: "tool_use",
                   index: st.nextBlock++,
-                  id: tc.id ?? `toolu_${randomBytes(8).toString("hex")}`,
+                  id: tc.id || null,
                   raw: rawName,
                   name: mapped ? mapped.name : rawName,
                   args: "",
                 }
                 st.blocks.set(tIndex, block)
                 st.pending.push(block)
+              } else {
+                const block = st.blocks.get(tIndex)
+                if (tc.id && !block.id) block.id = tc.id
+                if (tc.function?.name) {
+                  block.raw += tc.function.name
+                  const mapped = remapAgentTool(block.raw, "{}")
+                  block.name = mapped ? mapped.name : block.raw
+                }
               }
               if (tc.function?.arguments) st.blocks.get(tIndex).args += tc.function.arguments
             }
@@ -2317,8 +2405,10 @@ function relayAnthropicStream(req, res, chunks, requested, servedBy, strip = fal
       await closeText()
       for (const t of st.pending) {
         if (t.type === "tool_use") {
-          const mapped = remapAgentTool(t.raw, t.args || "{}")
-          await emit("content_block_start", { index: t.index, content_block: { type: "tool_use", id: t.id, name: t.name, input: {} } })
+          const rawName = t.raw || "unknown"
+          const mapped = remapAgentTool(rawName, t.args || "{}")
+          const callId = t.id || `toolu_${randomBytes(8).toString("hex")}`
+          await emit("content_block_start", { index: t.index, content_block: { type: "tool_use", id: callId, name: t.name || rawName, input: {} } })
           await emit("content_block_delta", { index: t.index, delta: { type: "input_json_delta", partial_json: mapped ? mapped.args : t.args || "{}" } })
         } else {
           await emit("content_block_start", { index: t.index, content_block: t.type === "text" ? { type: "text", text: "" } : { type: "thinking", thinking: "", signature: "" } })
@@ -2781,7 +2871,18 @@ function relayChatAsResponsesStream(req, res, upstreamRes, requested, strip = fa
   const created = Math.floor(Date.now() / 1000)
   const chunksIter = sseChunks(upstreamRes)
   const flow = relayFlow(req, res, () => { chunksIter.cancel(); return chunksIter.return() }, options)
-  const evt = (type, data) => flow.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`)
+  let nextAdded = 0
+  const pendingEvents = []
+  const evt = async (type, data) => {
+    pendingEvents.push({ type, data })
+    for (;;) {
+      const at = pendingEvents.findIndex(e => e.data.output_index == null || (e.type === "response.output_item.added" ? e.data.output_index === nextAdded : e.data.output_index < nextAdded))
+      if (at < 0) return
+      const event = pendingEvents.splice(at, 1)[0]
+      await flow.write(`event: ${event.type}\ndata: ${JSON.stringify({ type: event.type, ...event.data })}\n\n`)
+      if (event.type === "response.output_item.added") nextAdded++
+    }
+  }
 
   // Output items are created lazily at their first delta, so a reply with no
   // text or no calls produces no empty items. Reasoning deltas are delivered
@@ -2804,8 +2905,9 @@ function relayChatAsResponsesStream(req, res, upstreamRes, requested, strip = fa
         const { done, value: chunk } = await flow.read(() => chunksIter.next())
         if (done) break
         if (chatBlockTerminal(chunk)) st.finished = true
-        let raw = ""
-        for (const line of chunk.split("\n")) if (line.startsWith("data:")) raw = line.slice(5).trim()
+        const dataLines = []
+        for (const line of chunk.split("\n")) if (line.startsWith("data:")) dataLines.push(line.slice(5).trim())
+        const raw = dataLines.join("\n")
         if (!raw || raw === "[DONE]") continue
         let d
         try {
@@ -2819,8 +2921,9 @@ function relayChatAsResponsesStream(req, res, upstreamRes, requested, strip = fa
         if (!choice) continue
         if (choice.finish_reason != null) st.finishReason = choice.finish_reason
         const delta = choice.delta ?? {}
-        if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
-          await evt("response.reasoning_text.delta", { delta: delta.reasoning_content })
+        const thinking = typeof delta.reasoning_content === "string" && delta.reasoning_content ? delta.reasoning_content : typeof delta.reasoning === "string" && delta.reasoning ? delta.reasoning : ""
+        if (thinking) {
+          await evt("response.reasoning_text.delta", { delta: thinking })
         }
         if (typeof delta.content === "string" && delta.content) {
           if (!st.message) {
@@ -2836,7 +2939,19 @@ function relayChatAsResponsesStream(req, res, upstreamRes, requested, strip = fa
         }
         // Responses replies put tool calls after the message as sibling output
         // items, not interleaved into the message's content parts — so each
-        // call opens its own item the first time its (renumbered) chunk shows.
+        // call opens its own item once its real call_id has arrived (avoiding
+        // publishing an invented call_id before a deferred ID chunk arrives).
+        const flushCall = async (entry) => {
+          if (entry.emitted) return
+          if (!entry.item.call_id) entry.item.call_id = `call_${entry.index}`
+          if (!entry.item.name) entry.item.name = "unknown"
+          entry.emitted = true
+          await evt("response.output_item.added", { output_index: entry.index, item: { ...entry.item, status: "in_progress" } })
+          for (const part of entry.pendingArgs) {
+            await evt("response.function_call_arguments.delta", { item_id: entry.item.id, output_index: entry.index, delta: part })
+          }
+          entry.pendingArgs.length = 0
+        }
         for (const tc of strip ? [] : delta.tool_calls ?? []) {
           const tIndex = tc.index ?? 0
           // Same per-index contract the other relays carry: the name names the
@@ -2855,21 +2970,43 @@ function relayChatAsResponsesStream(req, res, upstreamRes, requested, strip = fa
           }
           if (!st.calls.has(tIndex)) {
             const index = items.length
-            const item = { type: "function_call", id: `fc_${randomBytes(8).toString("hex")}`, call_id: tc.id ?? `call_${index}`, name: tc.function?.name ?? "unknown", arguments: "" }
-            const entry = { index, item, args: "" }
+            const item = { type: "function_call", id: `fc_${randomBytes(8).toString("hex")}`, call_id: tc.id || "", name: tc.function?.name ?? "", arguments: "" }
+            const entry = { index, item, args: "", emitted: false, pendingArgs: [] }
             st.calls.set(tIndex, entry)
             items.push(item)
-            await evt("response.output_item.added", { output_index: index, item: { ...item, status: "in_progress" } })
+          } else {
+            const entry = st.calls.get(tIndex)
+            if (tc.id && !entry.item.call_id) entry.item.call_id = tc.id
+            if (tc.function?.name && !entry.emitted) entry.item.name += tc.function.name
           }
           const entry = st.calls.get(tIndex)
           if (tc.function?.arguments) {
             entry.args += tc.function.arguments
-            await evt("response.function_call_arguments.delta", { item_id: entry.item.id, output_index: entry.index, delta: tc.function.arguments })
+            if (entry.emitted) {
+              await evt("response.function_call_arguments.delta", { item_id: entry.item.id, output_index: entry.index, delta: tc.function.arguments })
+            } else {
+              entry.pendingArgs.push(tc.function.arguments)
+            }
+          }
+          if (!entry.emitted && entry.item.call_id && entry.item.name) {
+            await flushCall(entry)
           }
         }
       }
       // Stream complete: close what was opened in output order, then report its status.
       if (!st.finished) throw new Error("upstream stream ended mid-reply")
+      for (const entry of st.calls.values()) {
+        if (!entry.emitted) {
+          if (!entry.item.call_id) entry.item.call_id = `call_${entry.index}`
+          if (!entry.item.name) entry.item.name = "unknown"
+          entry.emitted = true
+          await evt("response.output_item.added", { output_index: entry.index, item: { ...entry.item, status: "in_progress" } })
+          for (const part of entry.pendingArgs) {
+            await evt("response.function_call_arguments.delta", { item_id: entry.item.id, output_index: entry.index, delta: part })
+          }
+          entry.pendingArgs.length = 0
+        }
+      }
       const incompleteReason = st.finishReason === "length" ? "max_output_tokens" : st.finishReason === "content_filter" ? "content_filter" : null
       const status = incompleteReason ? "incomplete" : "completed"
       const output = items.map((item) => {
@@ -3055,8 +3192,8 @@ function rewriteSSE(block, requested, strip = false, pinState = null) {
   const lines = block.split("\n")
   const out = []
   for (const line of lines) {
-    if (line.startsWith("data: ")) {
-      const payload = line.slice(6)
+    if (line.startsWith("data:")) {
+      const payload = line.slice(5).trimStart()
       if (payload === "[DONE]") {
         out.push(line)
         continue

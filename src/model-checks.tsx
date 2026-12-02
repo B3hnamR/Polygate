@@ -20,12 +20,13 @@ export function ProviderChecks({data,act,pending}:{data:Snapshot;act:Function;pe
     {rows.map(p=>{
       const models=data.models.filter(m=>m.providerId===p.id);const counts=stateCounts(models);const run=data.checks?.[p.id];const can=models.filter(m=>m.cooldownUntil<=Date.now()).length;
       const last=Math.max(0,...models.map(m=>m.checkedAt||0));
+      const interval=p.autoCheckMinutes??(data.settings.autoProbe&&p.kind!=='kilo'?data.settings.refreshMinutes:0);
       return <div className="check-row" key={p.id}>
         <div className="check-name"><strong>{p.name}</strong><small>{counts.available} available · {counts.unchecked} not checked{counts.cooldown?` · ${counts.cooldown} resting`:''}{counts.unavailable?` · ${counts.unavailable} unavailable`:''}</small></div>
         {run?.running?<div className="check-progress"><Progress value={run.total?run.done/run.total*100:0} label={`Checking ${p.name}`}/><small role="status">Checking {run.done} of {run.total}: {run.ok} answered, {run.failed} did not</small></div>
         :run?<div className="check-progress"><ModelBar counts={counts}/><small role="status" className={run.note?'amber':''}>{run.note||`Checked ${run.done}: ${run.ok} answered, ${run.failed} did not`}</small></div>
         :<div className="check-progress"><ModelBar counts={counts}/><small>{last?`Last check ${when(last)}`:'Not checked yet'}</small></div>}
-        <label className="check-auto"><span>Automatic</span><Select aria-label={`How often to check ${p.name} automatically`} value={p.autoCheckMinutes??0} onChange={v=>act('autocheck:'+p.id,'/admin/providers',{...p,autoCheckMinutes:Number(v)},Number(v)?`${p.name} is checked ${EVERY.find(e=>e[0]===Number(v))?.[1].toLowerCase()}`:`Automatic checks for ${p.name} are off`)}>{EVERY.map(([v,l])=><option key={v} value={v}>{l}</option>)}</Select></label>
+        <label className="check-auto"><span>Automatic</span><Select disabled={!!pending} aria-label={`How often to check ${p.name} automatically`} value={interval} onChange={v=>act('autocheck:'+p.id,'/admin/providers',{...p,autoCheckMinutes:Number(v)},Number(v)?`${p.name} is checked ${EVERY.find(e=>e[0]===Number(v))?.[1].toLowerCase()}`:`Automatic checks for ${p.name} are off`)}>{!EVERY.some(([v])=>v===interval)&&<option value={interval}>Every {interval} minutes (legacy)</option>}{EVERY.map(([v,l])=><option key={v} value={v}>{l}</option>)}</Select></label>
         {run?.running?<Button onClick={()=>act('stopcheck:'+p.id,'/admin/probe/provider',{id:p.id,stop:true},'')}><Square size={14}/>Stop</Button>
         :<Button disabled={!!pending||!can} title={can?undefined:'All of its models are resting'} onClick={()=>checkAll(p,can)}>{pending==='check:'+p.id?<Loader2 size={14} className="spin"/>:<Activity size={14}/>}Check all</Button>}
       </div>;

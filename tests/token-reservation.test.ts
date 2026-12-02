@@ -8,6 +8,7 @@ import { inference, queue } from '../backend/gateway';
 import { GatewayError } from '../backend/queue';
 import { timing, zaiBody } from '../backend/zai';
 import type { ApiKey, Model } from '../backend/types';
+import { toChat } from '../backend/protocols';
 
 const deferred = () => { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); return { promise, resolve }; };
 const event = (data: unknown) => `data: ${typeof data === 'string' ? data : JSON.stringify(data)}\n\n`;
@@ -35,14 +36,14 @@ async function fixture(run: (f: { key: ApiKey; body: any; model: Model; send: (b
     await run({ key, body, model, send, fetch: install });
   } finally { restore(); timing.wait = wait; globalThis.fetch = nativeFetch; [queue.max, queue.capacity] = limits; Object.assign(settings, saved); models.clear(); for (const [id, m] of catalog) models.set(id, m); }
 }
-const estimate = (body: any) => Math.ceil(JSON.stringify(body).length / 4);
+const estimate = (body: any) => Math.ceil(JSON.stringify(body.messages ? toChat(body, 'chat') : body).length / 4);
 function useZai(model: Model) {
   settings.providers[0].kind = 'zai'; settings.providers[0].id = model.providerId = 'zai';
   settings.zai = { active: 'reservation-account', accounts: [{ id: 'reservation-account', token: 'fixture-token', enabled: true, expiresAt: 0, deviceMid: 'device', name: 'Fixture', email: '', addedAt: 0 }] };
 }
 const zaiInput = (chat: any) => {
   const { system, messages, tools, tool_choice } = zaiBody(chat, 'model', 'device', 'session');
-  return estimate({ system, messages, tools, tool_choice });
+  return Math.ceil(JSON.stringify({ system, messages, tools, tool_choice }).length / 4);
 };
 const zaiReply = (text: string) => reply({ type: 'message_start', message: {} }, { type: 'content_block_delta', delta: { type: 'text_delta', text } }, { type: 'message_delta', delta: { stop_reason: 'end_turn' } }, { type: 'message_stop' });
 
@@ -269,7 +270,7 @@ test('Z.ai reserves the translated prompt and tools, not transport metadata, and
     const request = { ...body, max_tokens: 1, metadata: { trace: 'a'.repeat(4096) } };
     const input = zaiInput(request); let calls = 0;
     globalThis.fetch = Object.assign(async () => zaiReply(++calls === 1 ? 'ok' : 'too much'), { preconnect: globalThis.fetch.preconnect });
-    key.budget = input + 1; expect(key.budget).toBeLessThan(400);
+    key.budget = input + 1; expect(input).toBe(zaiInput({ ...body, max_tokens: 1 })); expect(key.budget).toBeLessThan(2000);
     const tool = { type: 'function', function: { name: 'lookup', description: 'description '.repeat(32), parameters: { type: 'object' } } };
     for (const larger of [{ ...request, tools: [tool] }, { ...request, messages: [{ role: 'system', content: 'instructions '.repeat(32) }, ...request.messages] }]) {
       expect((await send(larger)).statusCode).toBe(429); expect(calls).toBe(0); expect(key.used).toBe(0);

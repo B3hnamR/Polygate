@@ -95,11 +95,11 @@ function Pairs({ label, hint, rows, onChange, keyLabel, valueLabel, secret }: { 
 function ServerDialog({ initial, hub, data, onClose, onSaved }: { initial: Draft; hub: HubState; data: Snapshot; onClose: () => void; onSaved: (s: ServerView) => void }) {
   // A route that is switched off (Direct, when the user turned it off) is not offered: a new server starts on one that can carry it.
   const usable = data.settings.routes.filter(r => r.kind !== 'relay' && r.enabled);
-  const [d, setD] = useState(initial.routeId && !usable.some(r => r.id === initial.routeId) && usable.length ? { ...initial, routeId: usable[0].id } : initial); const [busy, setBusy] = useState(''); const [error, setError] = useState('');
+  const [d, setD] = useState(!initial.id && initial.routeId && !usable.some(r => r.id === initial.routeId) && usable.length ? { ...initial, routeId: usable[0].id } : initial); const [busy, setBusy] = useState(''); const [error, setError] = useState('');
   const [test, setTest] = useState<{ ok: boolean; ms: number; error?: string; tools?: { name: string; description?: string }[]; serverInfo?: { name?: string; version?: string } } | null>(null);
   const editing = !!initial.id; const local = d.transport === 'stdio'; const lockedLocal = local && !hub.canAddLocal;
   const set = (patch: Partial<Draft>) => { setD({ ...d, ...patch }); setTest(null); };
-  const routes = data.settings.routes.filter(r => r.kind !== 'relay' && r.enabled);
+  const routes = data.settings.routes.filter(r => r.kind !== 'relay' && (r.enabled || r.id === d.routeId));
   // A connection test can wait as long as the server takes: it can be cancelled, and closing the dialog cancels it.
   const tester = useCancel(); const close = () => { tester.cancel(); onClose(); };
   const run = async (what: 'test' | 'save') => {
@@ -123,7 +123,7 @@ function ServerDialog({ initial, hub, data, onClose, onSaved }: { initial: Draft
       <Field label="Address" hint="The server's MCP address, usually ending in /mcp (or /sse for older servers)."><input value={d.url} placeholder="https://example.com/mcp" inputMode="url" onChange={e => set({ url: e.target.value, transport: /\/sse\/?(\?|$)/.test(e.target.value) ? 'sse' : /\/sse\/?(\?|$)/.test(d.url) && d.transport === 'sse' ? 'http' : d.transport })} /></Field>
       <div className="form-grid">
         <Field label="Connection type"><Select aria-label="Connection type" value={d.transport} onChange={v => set({ transport: v as Draft['transport'] })}><option value="http">Streamable HTTP (current servers)</option><option value="sse">HTTP + SSE (older servers)</option></Select></Field>
-        <Field label="Network route" hint="How Polygate reaches this server. Relays only carry OpenCode and Kilo."><Select aria-label="Network route" value={d.routeId} onChange={v => set({ routeId: v })}>{routes.map(r => <option key={r.id} value={r.id}>{r.name}{r.enabled ? '' : ' (off)'}</option>)}</Select></Field>
+        <Field label="Network route" hint="How Polygate reaches this server. Relays only carry OpenCode and Kilo."><Select aria-label="Network route" value={d.routeId} onChange={v => set({ routeId: v })}>{!routes.some(r=>r.id===d.routeId)&&<option value={d.routeId}>{d.routeId} (unavailable)</option>}{routes.map(r => <option key={r.id} value={r.id}>{r.name}{r.enabled ? '' : ' (off)'}</option>)}</Select></Field>
       </div>
       <Pairs label="Headers" hint="Sign-in for this server, for example Authorization: Bearer … Stored encrypted; never shown again." rows={d.headers} keyLabel="Header" valueLabel="Value" secret onChange={headers => set({ headers })} />
     </> : <fieldset className="plain-fieldset" disabled={lockedLocal}>
@@ -143,7 +143,7 @@ function ServerDialog({ initial, hub, data, onClose, onSaved }: { initial: Draft
     </div></div>}
     {error && <div className="dialog-note error" role="alert"><AlertTriangle size={16} /><p>{error}</p></div>}
     <div className="dialog-actions">
-      <Button variant="primary" disabled={!!busy} onClick={() => void run('save')}>{busy === 'save' ? <Loader2 size={14} className="spin" /> : <Check size={14} />}{busy === 'save' ? 'Saving and connecting…' : editing ? 'Save' : 'Add server'}</Button>
+      <Button variant="primary" disabled={!!busy || (lockedLocal && !editing)} onClick={() => void run('save')}>{busy === 'save' ? <Loader2 size={14} className="spin" /> : <Check size={14} />}{busy === 'save' ? 'Saving and connecting…' : editing ? 'Save' : 'Add server'}</Button>
       <Button disabled={!!busy || lockedLocal && !editing} onClick={() => void run('test')}>{busy === 'test' ? <Loader2 size={14} className="spin" /> : <Plug size={14} />}{busy === 'test' ? 'Connecting…' : 'Test connection'}</Button>{busy === 'test' && <Button onClick={tester.cancel}><X size={14} />Cancel</Button>}
       <Button disabled={!!busy} onClick={onClose}>Cancel</Button>
     </div>
@@ -274,7 +274,8 @@ export function McpPage({ data, copy, notice }: { data: Snapshot; copy: (s: stri
     await load();
   };
   // While a server is still connecting (a first npx start can take a minute), the page checks back every few seconds.
-  useEffect(() => { if (!hub?.servers.some(s => s.status.state === 'connecting')) return; const t = setTimeout(() => void load(), 3000); return () => clearTimeout(t); }, [hub, load]);
+  const connecting=!!hub?.servers.some(s => s.status.state === 'connecting');
+  useEffect(() => { if (!connecting) return; const t = setInterval(() => void load(), 3000); return () => clearInterval(t); }, [connecting, load]);
   // Serialize settings writes so opposite toggles reach the server in order. Their full-state
   // responses own only the submitted settings, never servers or unrelated capability metadata.
   const settingsChange = (patch: Partial<Pick<HubState, 'enabled' | 'builtin' | 'builtinKeys'>>, done: string) => {

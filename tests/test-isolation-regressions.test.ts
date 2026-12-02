@@ -18,7 +18,9 @@ const activity = () => ['models', 'requests', 'usage_daily', 'usage_keys_daily',
 test('setup does not sweep shared temporary directories by name or age', () => {
   // Inspect source instead of re-running a preload that patches globals and opens shared state.
   const source = readFileSync(new URL('./setup.ts', import.meta.url), 'utf8');
-  expect(source).not.toMatch(/\b(?:readdir|opendir|glob)(?:Sync)?\s*\(/);
+  // Only the explicitly supplied state directory may be inspected for emptiness, never the shared temp root.
+  expect(source.match(/\breaddirSync\s*\([^)]*\)/g)).toEqual(['readdirSync(dir)']);
+  expect(source.replace(/\breaddirSync\s*\(\s*dir\s*\)/g, '')).not.toMatch(/\b(?:readdir|opendir|glob)(?:Sync)?\s*\(/);
   expect(source).not.toMatch(/\bmtime(?:Ms|Ns)?\b/);
 });
 

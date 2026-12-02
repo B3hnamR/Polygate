@@ -60,6 +60,8 @@ test('in order: after a failure the next route in the list is used, and never on
   const get = (id: string) => settings.routes.find(r => r.id === id)!;
   expect(routeAfter(p, get('prs-a'))?.id).toBe('prs-b');
   expect(routeAfter(p, get('prs-b'))?.id).toBe('prs-a'); // back to the start of the same list, never prs-c
+  expect(routeAfter(p, get('prs-b'), ['prs-a', 'prs-b'])).toBeUndefined();
+  expect(routeAfter(p, get('prs-a'), ['prs-a'])?.id).toBe('prs-b');
   expect(routeAfter(own({ ids: ['prs-a'] }), get('prs-a'))).toBeUndefined();
   expect(providerSwitches(p)).toBe(true); expect(providerPicksAgain(p)).toBe(false);
 });

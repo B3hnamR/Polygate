@@ -42,7 +42,7 @@ test('default Direct must exist, be enabled, and actually be Direct', () => {
 
 test('chat and billing fail before dispatch when default Direct is absent or disabled, including a missing provider', async () => {
   const nativeFetch = globalThis.fetch, previous = settings.zai; let calls = 0;
-  const p = zai(); const m = { upstreamId: 'GLM-5.3' } as any;
+  const p = zai(); const m = { upstreamId: 'GLM-5.4' } as any;
   try {
     settings.zai = { active: 'test-zai', accounts: [{ id: 'test-zai', enabled: true, token: 'test-token', deviceMid: 'test-device' }] } as any;
     globalThis.fetch = (async () => { calls++; throw new Error('unexpected dispatch'); }) as unknown as typeof fetch;
@@ -63,7 +63,7 @@ test('chat rechecks Direct after overload wait and does not dispatch after it is
     settings.zai = { active: 'test-zai', accounts: [{ id: 'test-zai', enabled: true, token: 'test-token', deviceMid: 'test-device' }] } as any;
     globalThis.fetch = (async () => { calls++; return Response.json({ error: { type: 'overloaded_error' } }, { status: 529 }); }) as unknown as typeof fetch;
     timing.wait = async () => { settings.routes = settings.routes.map(r => ({ ...r, enabled: false })); };
-    await expect(zaiChat(settings.providers[0], { upstreamId: 'GLM-5.3' } as any, { messages: [{ role: 'user', content: 'hello' }] }, new AbortController().signal)).rejects.toMatchObject({ type: 'route_unavailable' });
+    await expect(zaiChat(settings.providers[0], { upstreamId: 'GLM-5.4' } as any, { messages: [{ role: 'user', content: 'hello' }] }, new AbortController().signal)).rejects.toMatchObject({ type: 'route_unavailable' });
     expect(calls).toBe(1);
   } finally { globalThis.fetch = nativeFetch; settings.zai = previous; timing.wait = wait; settings.providers = savedProviders; setUp(); }
 });

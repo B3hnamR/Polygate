@@ -1,6 +1,6 @@
 import {useState,useEffect,useRef,type FormEvent} from 'react';
 import {AlertCircle,Bell,Check,CheckCircle2,ChevronLeft,ChevronRight,Cloud,Copy,ExternalLink,Gauge,Globe,Info,KeyRound,Loader2,Lock,LogOut,Play,Plus,Power,RefreshCw,Search,Shield,ShieldCheck,Square,Trash2,X,Radar} from 'lucide-react';
-import {api,at,isCancelled} from './api';
+import {api,at,BASE,isCancelled} from './api';
 import {ProxyLists} from './proxy-lists';
 import {useConfirm} from './confirm';
 import {Logo,Badge,Button,Empty,Field,Toggle,Select,Progress,usePoll,tabKeys,ms,time,when,compact,ApplyTag,useCancel,type Snapshot} from './ui';
@@ -201,10 +201,11 @@ export function SecurityPanel({serverMode,notice,onSignedOut}:{serverMode:boolea
     <div className="form-actions left"><Button onClick={async()=>{if(!await confirm('Sign out every browser and every window of the dashboard, including this one?',{title:'Sign out everywhere',confirm:'Sign out everywhere',icon:<LogOut size={18}/>}))return;try{await api('/admin/signout-all',{});onSignedOut();}catch(e){notice(errorOf(e),'error');}}}><LogOut size={14}/>Sign out everywhere</Button></div></section>;
 }
 export function NotifySettings({data,notice,refresh}:{data:Snapshot;notice:Notice;refresh:()=>void}){
-  const [url,setUrl]=useState(data.settings.notify?.webhookUrl||'');const [level,setLevel]=useState(data.settings.notify?.minLevel||'warning');const [busy,setBusy]=useState(false);
-  async function save(test=false){setBusy(true);try{await api('/admin/notify/settings',{webhookUrl:url,minLevel:level});if(test){await api('/admin/notify/test',{});notice('Test notification sent');}else notice('Notification settings saved');refresh();}catch(e){notice(errorOf(e),'error');}finally{setBusy(false);}}
+  const [url,setUrl]=useState(data.settings.notify?.webhookUrl||'');const [level,setLevel]=useState(data.settings.notify?.minLevel||'warning');const [busy,setBusy]=useState(false);const [dirty,setDirty]=useState(false);
+  useEffect(()=>{if(!dirty){setUrl(data.settings.notify?.webhookUrl||'');setLevel(data.settings.notify?.minLevel||'warning');}},[data.settings.notify?.webhookUrl,data.settings.notify?.minLevel,dirty]);
+  async function save(test=false){setBusy(true);try{await api('/admin/notify/settings',{webhookUrl:url,minLevel:level});setDirty(false);if(test){await api('/admin/notify/test',{});notice('Test notification sent');}else notice('Notification settings saved');refresh();}catch(e){notice(errorOf(e),'error');}finally{setBusy(false);}}
   return <section className="section-block form-section"><div className="section-title"><Bell size={19}/><h2>Alerts <ApplyTag when="save"/></h2></div><p className="muted">Notices appear in the bell menu. Add a Discord, Slack or generic webhook to be told when routes, models or WARP go down.</p>
-    <div className="form-grid"><Field label="Webhook URL" hint="Discord, Slack, or any endpoint that accepts JSON."><input type="url" value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://discord.com/api/webhooks/…"/></Field><Field label="Send alerts from level"><Select value={level} onChange={v=>setLevel(v as typeof level)}><option value="info">Everything</option><option value="success">Recoveries and up</option><option value="warning">Warnings and errors</option><option value="error">Errors only</option></Select></Field></div>
+    <div className="form-grid"><Field label="Webhook URL" hint="Discord, Slack, or any endpoint that accepts JSON."><input type="url" value={url} onChange={e=>{setDirty(true);setUrl(e.target.value);}} placeholder="https://discord.com/api/webhooks/…"/></Field><Field label="Send alerts from level"><Select value={level} onChange={v=>{setDirty(true);setLevel(v as typeof level);}}><option value="info">Everything</option><option value="success">Recoveries and up</option><option value="warning">Warnings and errors</option><option value="error">Errors only</option></Select></Field></div>
     <div className="form-actions"><Button disabled={busy||!url} onClick={()=>save(true)}>Save &amp; send test</Button><Button variant="primary" disabled={busy} onClick={()=>save(false)}>Save</Button></div></section>;
 }
 // ---------- HTTPS ----------
@@ -212,12 +213,13 @@ type HttpsInfo={mode:string;domain:string;ip:string;email:string;port:number;htt
 export function HttpsPanel({serverMode,notice}:{serverMode:boolean;notice:Notice}){
   const {data:s,reload,error}=usePoll<HttpsInfo>('/admin/https',2500,serverMode);const {confirm,dialog}=useConfirm();const [form,setForm]=useState({mode:'ip',domain:'',ip:'',email:'',port:443,httpPort:80,redirect:true,staging:false,certPem:'',keyPem:''});const [dirty,setDirty]=useState(false);const [busy,setBusy]=useState(false);
   const [handoffUrl,setHandoffUrl]=useState('');
+  const handoff=(address:string)=>{try{const u=new URL(address);if(['0.0.0.0','127.0.0.1','[::]','[::1]','localhost'].includes(u.hostname))u.hostname=location.hostname;u.pathname=BASE+'/';u.search='';u.hash='';return u.toString();}catch{return '';}};
   useEffect(()=>{if(s&&!dirty)setForm(f=>({...f,mode:s.mode==='off'?'ip':s.mode,domain:s.domain,ip:s.ip,email:s.email,port:s.port,httpPort:s.httpPort,redirect:s.redirect,staging:s.staging}));},[s,dirty]);
   if(!serverMode)return null;
   const edit=(p:Partial<typeof form>)=>{setDirty(true);setForm(f=>({...f,...p}));};
-  async function apply(){setBusy(true);try{const result=await api('/admin/https/apply',form);setHandoffUrl(result.url||'');setForm(f=>({...f,certPem:'',keyPem:''}));notice('Certificate setup started. Continue at the new address once it is ready.');setDirty(false);await reload();}catch(e){notice(errorOf(e),'error');}finally{setBusy(false);}}
-  async function call(path:string,ok:string){setBusy(true);try{const result=await api(path,{});if(path.endsWith('/disable')&&result.httpUrl){try{const u=new URL(result.httpUrl);if(['0.0.0.0','127.0.0.1','[::]','[::1]','localhost'].includes(u.hostname))u.hostname=location.hostname;setHandoffUrl(u.toString());}catch{/* an unparsable address (for example ':::4317') is not offered as a link */}}notice(ok);await reload();}catch(e){notice(errorOf(e),'error');}finally{setBusy(false);}}
-  const running=!!s?.job.running;const here=location.origin+'/';const moved=!!s?.url&&s.active&&s.url!==here&&!!s.job.url;
+  async function apply(){if(busy)return;setBusy(true);try{const result=await api('/admin/https/apply',form);const host=form.mode==='domain'?form.domain.trim():form.mode==='ip'?form.ip.trim()||s?.publicIp:location.hostname;setHandoffUrl(handoff(result.job?.url||`https://${host||location.hostname}:${form.port}${BASE}/`));setForm(f=>({...f,certPem:'',keyPem:''}));notice('Certificate setup started. Continue at the new address once it is ready.');setDirty(false);await reload();}catch(e){notice(errorOf(e),'error');}finally{setBusy(false);}}
+  async function call(path:string,ok:string){if(busy)return;setBusy(true);try{const result=await api(path,{});if(path.endsWith('/disable')&&result.httpUrl)setHandoffUrl(handoff(result.httpUrl));notice(ok);await reload();}catch(e){notice(errorOf(e),'error');}finally{setBusy(false);}}
+  const running=!!s?.job.running;const here=location.origin+BASE+'/';const moved=!!s?.url&&s.active&&s.url!==here&&!!s.job.url;
   return <section className="section-block form-section https-panel">{dialog}<div className="section-top"><div className="section-title"><ShieldCheck size={19}/><h2>HTTPS</h2></div>{s&&<Badge state={s.active?'healthy':'neutral'}>{s.active?`Active · ${s.daysLeft} day${s.daysLeft===1?'':'s'} left`:'Off'}</Badge>}</div>
     <p className="muted">Serve the dashboard and the API over HTTPS directly from Polygate, with no reverse proxy. Use your own domain, or just this server's IP address.</p>
     {error&&!s&&<div className="error-banner" role="alert"><AlertCircle size={16}/><span>{error}</span></div>}

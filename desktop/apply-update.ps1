@@ -5,6 +5,7 @@ $replaced = $false
 $incoming = $null
 $backup = $null
 $final = $null
+$oldClosed = $false
 function Get-UpdateHash([string]$File) {
   $stream = [IO.File]::OpenRead($File)
   $algorithm = [Security.Cryptography.SHA256]::Create()
@@ -42,7 +43,15 @@ try {
   if (!(Test-Path -LiteralPath $target -PathType Leaf) -or $config.expectedHash -notmatch '^[a-f0-9]{64}$') { throw 'The current executable or checksum is missing.' }
   if ((Get-UpdateHash $staged) -ne $config.expectedHash) { throw 'The downloaded update failed its checksum check.' }
   [IO.File]::WriteAllText((Join-Path $stageDir 'ready'), 'ready')
+  if ($config.handshake) {
+    for ($wait = 0; $wait -lt 150 -and !(Test-Path -LiteralPath (Join-Path $stageDir 'accepted')); $wait++) {
+      if (Test-Path -LiteralPath (Join-Path $stageDir 'cancelled')) { throw 'Update handover was cancelled.' }
+      Start-Sleep -Milliseconds 100
+    }
+    if ((Test-Path -LiteralPath (Join-Path $stageDir 'cancelled')) -or !(Test-Path -LiteralPath (Join-Path $stageDir 'accepted'))) { throw 'Update handover was not accepted.' }
+  }
   Wait-ForOldApp $config.parentPid 45
+  $oldClosed = $true
   $suffix = [guid]::NewGuid().ToString('N')
   $incoming = Join-Path $targetDir ('.polygate-incoming-' + $suffix + '.exe')
   # File.Replace can preserve timestamps from the old executable. Record when the backup was allocated, independently of file metadata.
@@ -64,23 +73,27 @@ try {
     $renamed = Join-Path $targetDir ($named.Groups[1].Value + $config.version + $named.Groups[2].Value)
     if ($renamed -ne $target -and !(Test-Path -LiteralPath $renamed)) { try { Move-Item -LiteralPath $target -Destination $renamed; $final = $renamed } catch { $final = $target } }
   }
-  [IO.File]::WriteAllText($config.resultPath, (@{ ok=$true; version=$config.version; path=$final } | ConvertTo-Json -Compress))
+  try { [IO.File]::WriteAllText($config.resultPath, (@{ ok=$true; version=$config.version; path=$final } | ConvertTo-Json -Compress)) } catch { [Console]::Error.WriteLine('The update was installed but its result could not be written: ' + $_.Exception.Message) }
   # The update is already in place; a launch that fails must not roll it back.
   # The previous executable is kept until the new version confirms that its gateway and dashboard are up (it writes update-started.json
   # beside the result file). Only the helper that made this backup removes it on confirmation.
   $confirmed = $false
   if (!$NoLaunch) {
-    $ack = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($config.resultPath))) 'update-started.json'
-    [IO.File]::Delete($ack) # Absence is fine, but a stale acknowledgement that cannot be cleared is not.
-    try { Remove-Item Env:POLYGATE_RELOCATED -ErrorAction SilentlyContinue; Start-Process -FilePath $final -WorkingDirectory $targetDir } catch { [Console]::Error.WriteLine('The update was installed but the app could not be started: ' + $_.Exception.Message) }
-    for ($wait = 0; $wait -lt 360 -and !$confirmed; $wait++) {
+    $canConfirm = $false; $launched = $false
+    try {
+      $ack = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($config.resultPath))) 'update-started.json'
+      [IO.File]::Delete($ack)
+      $canConfirm = $true
+    } catch { [Console]::Error.WriteLine('The startup acknowledgement could not be cleared; the previous executable is kept.') }
+    try { Remove-Item Env:POLYGATE_RELOCATED -ErrorAction SilentlyContinue; Start-Process -FilePath $final -WorkingDirectory $targetDir; $launched = $true } catch { [Console]::Error.WriteLine('The update was installed but the app could not be started: ' + $_.Exception.Message) }
+    for ($wait = 0; $launched -and $canConfirm -and $wait -lt 360 -and !$confirmed; $wait++) {
       Start-Sleep -Milliseconds 500
       try { $started = Get-Content -LiteralPath $ack -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json; if ($started.version -eq $config.version -and $started.exe -and ([IO.Path]::GetFullPath([string]$started.exe) -eq [IO.Path]::GetFullPath($final))) { $confirmed = $true } } catch {}
     }
     if (!$confirmed) { [Console]::Error.WriteLine('The new version did not confirm that it started. The previous executable is kept at ' + $backup) }
   }
   if ($confirmed) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
-  foreach ($file in @($staged, $configFile, (Join-Path $stageDir 'ready'), (Join-Path $stageDir 'launcher-error.log'), $PSCommandPath)) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+  foreach ($file in @($staged, $configFile, (Join-Path $stageDir 'ready'), (Join-Path $stageDir 'accepted'), (Join-Path $stageDir 'cancelled'), (Join-Path $stageDir 'launcher-error.log'), $PSCommandPath)) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
   Remove-Item -LiteralPath $stageDir -ErrorAction SilentlyContinue
 } catch {
   $message = $_.Exception.Message
@@ -94,6 +107,6 @@ try {
   if ($config -and $config.resultPath) {
     try { [IO.File]::WriteAllText($config.resultPath, (@{ ok=$false; error=('The update could not finish: ' + $message); version=$config.version } | ConvertTo-Json -Compress)) } catch {}
   }
-  if (!$NoLaunch -and $config -and (Test-Path -LiteralPath $config.target)) { Remove-Item Env:POLYGATE_RELOCATED -ErrorAction SilentlyContinue; Start-Process -FilePath $config.target -WorkingDirectory ([IO.Path]::GetDirectoryName($config.target)) }
+  if (!$NoLaunch -and $oldClosed -and $config -and (Test-Path -LiteralPath $config.target)) { Remove-Item Env:POLYGATE_RELOCATED -ErrorAction SilentlyContinue; Start-Process -FilePath $config.target -WorkingDirectory ([IO.Path]::GetDirectoryName($config.target)) }
   exit 1
 }

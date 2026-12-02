@@ -17,7 +17,9 @@ export function startTerminal(id:string,folder:string,command:string){
   const t:Terminal={folder,command,output:'',running:true,started:Date.now(),truncated:false};terminals.set(id,t);
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^POLYGATE_|^OPENCODE_|(?:TOKEN|PASSWORD|SECRET|API_KEY)/i.test(k)));
   const windows=process.platform==='win32';
-  const proc=spawn(windows?chooseShell():Bun.which('sh')||'/bin/sh',windows?['-NoLogo','-NoProfile','-NonInteractive','-Command',command]:['-c',command],{cwd:folder,env,windowsHide:true,detached:!windows,stdio:['ignore','pipe','pipe']});t.process=proc;
+  let proc:ChildProcess;
+  try{proc=spawn(windows?chooseShell():Bun.which('sh')||'/bin/sh',windows?['-NoLogo','-NoProfile','-NonInteractive','-Command',command]:['-c',command],{cwd:folder,env,windowsHide:true,detached:!windows,stdio:['ignore','pipe','pipe']});t.process=proc;}
+  catch(e){t.running=false;t.ended=Date.now();throw e;}
   const append=(text:string)=>{t.output+=redactError(text,text.length+1000);if(t.output.length>200000){t.output=t.output.slice(-200000);t.truncated=true;}};
   for(const stream of [proc.stdout,proc.stderr]){const decoder=new StringDecoder('utf8');stream?.on('data',chunk=>append(decoder.write(chunk)));stream?.on('end',()=>append(decoder.end()));}
   proc.once('error',e=>{append(`\nCould not start command: ${e.message}`);t.running=false;t.ended=Date.now();});

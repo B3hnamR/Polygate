@@ -53,17 +53,25 @@ function ownedCopy(ofs,base,version,complete=true){
     if(!plainCopyPath(ofs,folder)||!ofs.lstatSync(folder).isDirectory())return false;
     // Ownership (the marker) and what a start needs: the app, the gateway, its Bun runtime and the dashboard. A copy missing any of them is
     // made again instead of being chosen on every start.
-    const needed=complete?[path.join(folder,'resources','bin','bun.exe'),path.join(folder,'resources','ui','index.html')]:[];
-    for(const file of [marker,path.join(folder,'Polygate.exe'),path.join(folder,'resources','app.asar'),path.join(folder,'resources','gateway.js'),...needed]){
+    const needed=complete?['Polygate.exe','resources/app.asar','resources/gateway.js','resources/bin/bun.exe','resources/ui/index.html'].map(file=>path.join(folder,file)):[];
+    for(const file of [marker,...needed]){
       if(!plainCopyPath(ofs,file)||!ofs.lstatSync(file).isFile())return false;
+    }
+    if(!complete)for(const rel of ['Polygate.exe','resources/bin/bun.exe','resources/ui/index.html']){
+      const file=path.join(folder,rel);
+      try{if(!ofs.lstatSync(file).isFile()||!plainCopyPath(ofs,file))return false;}
+      catch(e){if(e.code!=='ENOENT'||!plainCopyPath(ofs,file,true))return false;}
     }
     if(ofs.statSync(marker).size>256)return false;
     if(complete&&!listedFilesPresent(ofs,folder))return false;
     const stamp=ofs.readFileSync(marker,'utf8').split(' ');
     // cpSync does not preserve mtimes; the marker's timestamp describes the source, not the cached gateway.
     return stamp.length===4&&stamp[0]===version&&stamp.slice(1).every(n=>/^\d+$/.test(n))&&
-      Number(stamp[1])===ofs.statSync(path.join(folder,'resources','app.asar')).size&&
-      Number(stamp[2])===ofs.statSync(path.join(folder,'resources','gateway.js')).size;
+      ['resources/app.asar','resources/gateway.js'].every((rel,i)=>{
+        const file=path.join(folder,rel);
+        try{const st=ofs.lstatSync(file);return plainCopyPath(ofs,file)&&st.isFile()&&Number(stamp[i+1])===st.size;}
+        catch(e){return !complete&&e.code==='ENOENT'&&plainCopyPath(ofs,file,true);}
+      });
   }catch{return false;}
 }
 function runningCopy(ofs){

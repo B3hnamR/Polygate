@@ -25,6 +25,18 @@ WORKDIR /src
 COPY scripts/fetch-wireproxy.py ./scripts/fetch-wireproxy.py
 COPY resources/surfshark/LICENSE resources/surfshark/README.md resources/surfshark/sha256.txt ./resources/surfshark/
 RUN python scripts/fetch-wireproxy.py linux-amd64 && python scripts/fetch-wireproxy.py linux-arm64
+ARG TARGETARCH
+COPY resources/warp ./resources/warp
+COPY resources/psiphon ./resources/psiphon
+RUN mkdir -p /out/warp /out/surfshark /out/psiphon && \
+    cp resources/warp/usque-linux-${TARGETARCH} /out/warp/ && \
+    cp resources/warp/LICENSE resources/warp/README.md resources/warp/usque.patch resources/warp/sha256.txt /out/warp/ && \
+    cp resources/surfshark/wireproxy-linux-${TARGETARCH} /out/surfshark/ && \
+    cp resources/surfshark/LICENSE resources/surfshark/README.md resources/surfshark/sha256.txt /out/surfshark/ && \
+    cp resources/psiphon/LICENSE resources/psiphon/README.md resources/psiphon/sha256.txt resources/psiphon/psiphon.json resources/psiphon/server-list.dat /out/psiphon/ && \
+    if [ "$TARGETARCH" = amd64 ]; then cp resources/psiphon/psiphon-tunnel-core-linux-amd64 /out/psiphon/; fi && \
+    chmod 0755 /out/warp/usque-linux-* /out/surfshark/wireproxy-linux-* && \
+    if [ "$TARGETARCH" = amd64 ]; then chmod 0755 /out/psiphon/psiphon-tunnel-core-linux-amd64; fi
 
 FROM oven/bun:1.4.4
 USER root
@@ -33,10 +45,9 @@ WORKDIR /app
 COPY --from=gateway /out /app/build
 COPY --from=ui /src/dist /app/dist
 COPY relays /app/relays
-COPY resources/warp /app/warp
-RUN chmod 0755 /app/warp/usque-linux-amd64 /app/warp/usque-linux-arm64
-COPY --from=wireproxy /src/resources/surfshark /app/surfshark
-RUN chmod 0755 /app/surfshark/wireproxy-linux-amd64 /app/surfshark/wireproxy-linux-arm64
+COPY --from=wireproxy /out/warp /app/warp
+COPY --from=wireproxy /out/surfshark /app/surfshark
+COPY --from=wireproxy /out/psiphon /app/psiphon
 COPY LICENSE THIRD_PARTY_NOTICES.md /app/
 COPY vendor/bridge/LICENSE /app/vendor/bridge/LICENSE
 COPY vendor/protocols/LICENSE /app/vendor/protocols/LICENSE

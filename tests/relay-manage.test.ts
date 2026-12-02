@@ -44,6 +44,34 @@ beforeAll(async () => {
 afterAll(async () => { globalThis.fetch = realFetch; delete settings.deployTokens; delete settings.deployAccounts; settings.routes = saved.routes; settings.providers = saved.providers; settings.routeId = saved.routeId; await gateway?.close(); });
 const route = (id: string) => settings.routes.find(r => r.id === id)!;
 
+test('editing a route round-trips masked URL credentials and cannot delete an MCP dependency', async () => {
+  const originalMcp = settings.mcp;
+  const proxy = { id: 'credential-proxy', name: 'Credential proxy', kind: 'proxy', url: 'http://user:fixture-secret@127.0.0.1:12345/', enabled: true, models: [] } as const;
+  settings.routes.push(proxy as any);
+  try {
+    const shown = publicSettings().routes.find(r => r.id === proxy.id)!;
+    expect(shown.url).not.toContain('fixture-secret');
+    expect((await call('/admin/routes', { ...shown, name: 'Renamed proxy' })).status).toBe(200);
+    expect(route(proxy.id).url).toBe(proxy.url);
+    settings.mcp = { enabled: false, builtin: false, servers: [{ id: 'depends', name: 'depends', enabled: false, transport: 'http', url: 'https://mcp.example', routeId: proxy.id }] };
+    const deleted = await call('/admin/routes/delete', { id: proxy.id });
+    expect(deleted.status).toBe(409); expect(deleted.body.error.message).toContain('MCP');
+    expect(route(proxy.id)).toBeDefined();
+  } finally { settings.mcp = originalMcp; settings.routes = settings.routes.filter(r => r.id !== proxy.id); }
+});
+
+test('saved Cloudflare credentials for another account are refused before platform mutation', async () => {
+  const tokens = settings.deployTokens, accounts = settings.deployAccounts;
+  settings.routes.push({ id: 'wrong-saved-account', name: 'Cloudflare', kind: 'relay', url: 'https://example.test', token: 'fixture-relay-token', enabled: true, models: [], deployed: { platform: 'cloudflare', name: 'fixture-worker', account: ACCOUNT } } as any);
+  settings.deployTokens = { cloudflare: 'fixture-platform-token' }; settings.deployAccounts = { cloudflare: 'b'.repeat(32) };
+  try {
+    for (const endpoint of ['update', 'remove']) {
+      seen = []; const result = await call(`/admin/relays/${endpoint}`, { id: 'wrong-saved-account', useSaved: true });
+      expect(result.status).toBe(409); expect(result.body.error.type).toBe('wrong_account'); expect(seen).toHaveLength(0);
+    }
+  } finally { settings.deployTokens = tokens; settings.deployAccounts = accounts; settings.routes = settings.routes.filter(r => r.id !== 'wrong-saved-account'); }
+});
+
 test('Netlify and Cloudflare tokens can be remembered too, and stay out of the dashboard and errors', async () => {
   const n = await call('/admin/relays/deploy', { platform: 'netlify', token: 'netlify-token-123456', name: 'nl-one', remember: true });
   expect(n.status).toBe(200); expect(settings.deployTokens?.netlify).toBe('netlify-token-123456'); expect(route(n.body.id).deployed).toMatchObject({ platform: 'netlify', name: 'nl-one', siteId: 'site-1' });

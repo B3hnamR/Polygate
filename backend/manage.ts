@@ -12,7 +12,9 @@ async function call(endpoint:string,body?:unknown){
   if(!/^\/(admin\/|healthz$|readyz$)/.test(endpoint))throw new Error('Only local management endpoints are allowed');
   // The same decision the gateway makes at startup: HTTPS only when it can really serve it; otherwise plain HTTP on the loopback port.
   const {secure,port}=localTarget(Number(process.env.POLYGATE_PORT||4317));
-  const token=process.env.POLYGATE_ADMIN_TOKEN||readFileSync(path.join(stateDir,'admin-token'),'utf8').trim();
+  let token=process.env.POLYGATE_ADMIN_TOKEN||'';
+  if(!token)try{token=readFileSync(path.join(stateDir,'admin-token'),'utf8').trim();}catch(e:any){if(e?.code!=='ENOENT')throw e;}
+  // A fresh install has no token yet. Still probe the listener: only a refused connection permits an offline reset.
   const response=await fetch(`${secure?'https':'http'}://127.0.0.1:${port}${endpoint}`,{method:body===undefined?'GET':'POST',headers:{authorization:`Bearer ${token}`,...(body===undefined?{}:{'content-type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(45000),...(secure?{tls:{rejectUnauthorized:false}}:{})} as any);
   return {ok:response.ok,status:response.status,text:await response.text()};
 }
@@ -25,7 +27,7 @@ async function run(){
     if(password.length<12)throw new Error('Password must contain at least 12 characters');
     // A running gateway holds the settings in memory and would write its old password back, so it is asked to change it; only a stopped one is edited on disk.
     let running=false;
-    try{const r=await call('/admin/reset-password',{password});if(!r.ok)throw new Error(`The running gateway refused the reset (${r.status}): ${r.text.slice(0,200)}`);running=true;}catch(e:any){if(/refused the reset/.test(String(e.message)))throw e;}
+    try{const r=await call('/admin/reset-password',{password});if(!r.ok)throw new Error(`The running gateway refused the reset (${r.status}): ${r.text.slice(0,200)}`);running=true;}catch(e:any){if(!['ECONNREFUSED','ConnectionRefused'].includes(e?.code)&&!['ECONNREFUSED','ConnectionRefused'].includes(e?.cause?.code))throw e;}
     if(!running){const salt=randomBytes(16).toString('hex');settings.admin={password:{salt,hash:scryptSync(password,salt,32).toString('hex')},epoch:(settings.admin?.epoch||0)+1};persist();}
     writeFileSync(path.join(stateDir,'admin-password.txt'),password+'\n',{mode:0o600});
     console.log('Password reset. Saved to '+path.join(stateDir,'admin-password.txt'));return;

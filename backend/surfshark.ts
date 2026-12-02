@@ -145,9 +145,11 @@ async function launch(inst: Instance): Promise<ChildProcess> {
   mkdirSync(regionDir(inst.region), { recursive: true });
   writeFileSync(confOf(inst.region), configText(server, inst.port), { mode: 0o600 });
   const proc = spawn(bin, ['-c', confOf(inst.region)], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  let buf = '';
-  const data = (d: Buffer) => { buf += d; if (buf.length > 1e6) buf = buf.slice(-2e5); let n; while ((n = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, n); buf = buf.slice(n + 1); onLine(inst, line); } };
-  proc.stdout!.on('data', data); proc.stderr!.on('data', data);
+  const makeReader = () => {
+    let buf = '';
+    return (d: Buffer) => { buf += d; if (buf.length > 1e6) buf = buf.slice(-2e5); let n; while ((n = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, n); buf = buf.slice(n + 1); onLine(inst, line); } };
+  };
+  proc.stdout!.on('data', makeReader()); proc.stderr!.on('data', makeReader());
   await new Promise<void>((resolve, reject) => { proc.once('spawn', () => resolve()); proc.once('error', e => { dropConf(inst.region); reject(new GatewayError(`The WireGuard client could not start: ${e.message}`, 502, 'surfshark_error')); }); });
   return proc;
 }
@@ -167,7 +169,7 @@ function startInstance(region: string, fresh = false): Promise<Instance> {
 }
 const stopped = () => new GatewayError('Surfshark was stopped', 409, 'surfshark_stopped');
 function stopProcess(proc?: ChildProcess) { try { proc?.kill(); } catch { /* already gone */ } }
-const exitOf = (proc: ChildProcess) => new Promise<void>(r => { if (proc.exitCode !== null || proc.signalCode) return r(); proc.once('exit', () => r()); setTimeout(r, 5000); });
+const exitOf = (proc: ChildProcess) => new Promise<void>(r => { if (proc.exitCode !== null || proc.signalCode) return r(); const done = () => { clearTimeout(t); r(); }; const t = setTimeout(done, 5000); t.unref?.(); proc.once('exit', done); });
 async function startOnce(region: string, fresh: boolean, at: number): Promise<Instance> {
   const old = instances.get(region);
   if (old) { old.stopping = true; stopProcess(old.proc); if (old.proc) await exitOf(old.proc); }
@@ -180,16 +182,25 @@ async function startOnce(region: string, fresh: boolean, at: number): Promise<In
   try {
     inst.proc = await launch(inst);
     inst.proc.once('exit', code => { dropConf(region); onExit(inst, code); });
-    if (at !== epoch || instances.get(region) !== inst) { inst.stopping = true; stopProcess(inst.proc); if (instances.get(region) === inst) instances.delete(region); throw stopped(); }
-    // No handshake within 45 s: the WireGuard packets (UDP 51820) do not get through, or the key is not accepted. The client is stopped and
-    // started again later with a growing wait, like a client that stopped by itself.
-    const t = setTimeout(() => { if (instances.get(region) === inst && inst.state === 'starting') { inst.error = inst.handshake ? 'Connected to Surfshark, but no request passed through the tunnel.' : 'Surfshark did not answer: the WireGuard handshake never completed. UDP port 51820 may be blocked on this network, or the key pair was replaced in your Surfshark account.'; inst.state = 'failed'; stopProcess(inst.proc); } }, 45000);
+    if (at !== epoch || instances.get(region) !== inst || !surfsharkConfig().regions.includes(region)) { inst.stopping = true; stopProcess(inst.proc); if (instances.get(region) === inst) instances.delete(region); throw stopped(); }
+    // No handshake within 45 s: the WireGuard packets (UDP 51820) do not get through, or the key is not accepted. If the handshake
+    // already succeeded, give learnExit up to 75 s to verify traffic through the tunnel before failing.
+    const t = setTimeout(() => {
+      if (instances.get(region) !== inst || inst.state !== 'starting') return;
+      if (!inst.handshake) { inst.error = 'Surfshark did not answer: the WireGuard handshake never completed. UDP port 51820 may be blocked on this network, or the key pair was replaced in your Surfshark account.'; inst.state = 'failed'; stopProcess(inst.proc); return; }
+      const t2 = setTimeout(() => { if (instances.get(region) === inst && inst.state === 'starting') { inst.error = 'Connected to Surfshark, but no request passed through the tunnel.'; inst.state = 'failed'; stopProcess(inst.proc); } }, 30000);
+      t2.unref?.();
+    }, 45000);
     t.unref?.();
-  } catch (e: any) { dropConf(region); inst.state = 'failed'; inst.error = redactError(String(e.message || e)); throw e; }
+  } catch (e: any) { dropConf(region); inst.state = 'failed'; inst.error = redactError(String(e.message || e)); if (!inst.proc && instances.get(region) === inst) instances.delete(region); throw e; }
   return inst;
 }
+const learning = new WeakSet<Instance>();
 // The exit address is what OpenCode sees, and what its allowance belongs to. A reconnect can land on another server of the same location.
 async function learnExit(inst: Instance, first: boolean) {
+  if (learning.has(inst)) return;
+  learning.add(inst);
+  try {
   let egress = null;
   for (let i = 0; i < 3 && !egress; i++) { egress = await traceVia('127.0.0.1', inst.port, 20000); if (instances.get(inst.region) !== inst) return; }
   if (!egress?.ip) { if (first) inst.output = inst.output || 'The tunnel is up but no request passed through it yet.'; return; }
@@ -205,6 +216,7 @@ async function learnExit(inst: Instance, first: boolean) {
     if (scope === 'opencode' ? spent : kiloUntil(egress.ip)) { if (!tryRenew(inst, scope)) recheck.delete(inst.region); return; }
     void checkExit(inst, scope);
   }
+  } finally { learning.delete(inst); }
 }
 const recheck = new Map<string, ExitScope>();
 function tryRenew(inst: Instance, scope: ExitScope) {
@@ -360,13 +372,14 @@ export async function setSurfsharkSettings(patch: Partial<SurfsharkSettings>) {
     if (!Array.isArray(patch.regions)) throw new GatewayError('Locations must be a list', 400);
     const list = [...new Set(patch.regions.map(r => String(r).toLowerCase()))];
     const bad = list.find(r => !ID.test(r)); if (bad) throw new GatewayError(`"${bad}" is not a Surfshark location`, 400);
+    if ((c.servers?.length || 0) > 0) { const retired = list.find(r => !serverOf(r)); if (retired) throw new GatewayError(`"${retired}" is no longer in Surfshark's server list. Remove it or press Update servers.`, 400); }
     next.regions = list;
   }
   if (patch.pinned !== undefined) { const p = String(patch.pinned || '').toLowerCase(); if (p && !ID.test(p)) throw new GatewayError(`"${p}" is not a Surfshark location`, 400); next.pinned = p; }
   if (next.mode === 'single' && !next.regions.includes(next.pinned)) next.pinned = next.regions[0] || '';
   settings.surfshark = next; persist();
   if (!next.enabled) await stopAll();
-  else if (instances.size) { for (const [region, inst] of [...instances]) if (!next.regions.includes(region)) { inst.stopping = true; stopProcess(inst.proc); instances.delete(region); dropConf(region); } for (const r of next.regions) if (!instances.has(r) && serverOf(r)) await startInstance(r).catch(() => {}); }
+  else if (instances.size) { for (const [region, inst] of [...instances]) if (!next.regions.includes(region)) { inst.stopping = true; stopProcess(inst.proc); instances.delete(region); recheck.delete(region); dropConf(region); } for (const r of next.regions) if (!instances.has(r) && serverOf(r)) await startInstance(r).catch(() => {}); }
   ensureRoute(instances.size > 0 && surfsharkConfig().enabled, patch.enabled === false || patch.regions?.length === 0);
   return surfsharkStatus();
 }

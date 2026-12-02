@@ -39,8 +39,22 @@ export function openBackup(raw: unknown, rawPassphrase: unknown): Settings {
   let parsed: any; try { parsed = JSON.parse(text); } catch { throw new GatewayError('The backup could not be read', 400); }
   const arrays = ['providers', 'routes', 'keys'];
   // Object.assign below must never invoke the prototype setter: local-program checks run on this plain parsed object.
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.hasOwn(parsed, '__proto__') || arrays.some(k => !Array.isArray(parsed[k]))) throw new GatewayError('The backup does not hold usable settings', 400);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.hasOwn(parsed, '__proto__') || arrays.some(k => !Array.isArray(parsed[k])) || !parsed.keys.length) throw new GatewayError('The backup does not hold usable settings', 400);
   if (parsed.routes.some((r: any) => !r || typeof r.id !== 'string' || typeof r.kind !== 'string') || parsed.providers.some((p: any) => !p || typeof p.id !== 'string') || parsed.keys.some((k: any) => !k || typeof k.id !== 'string' || typeof k.value !== 'string')) throw new GatewayError('The backup does not hold usable settings', 400);
+  for (const name of arrays) if (new Set(parsed[name].map((v: any) => v.id)).size !== parsed[name].length) throw new GatewayError('The backup contains duplicate ids', 400);
+  for (const [name, min, max] of [['maxConcurrent', 0, 64], ['maxQueue', 0, 512], ['timeoutMs', 1000, 600000], ['retries', 0, 2]] as const) {
+    const value = parsed[name];
+    if (value !== undefined && (!Number.isInteger(value) || value < min || value > max)) throw new GatewayError('The backup does not hold usable queue settings', 400);
+  }
+  if (parsed.mcp !== undefined) {
+    const m = parsed.mcp;
+    if (!m || typeof m !== 'object' || !Array.isArray(m.servers) || m.servers.some((s: any) => !s || typeof s.id !== 'string' || typeof s.name !== 'string' || !['stdio', 'http', 'sse'].includes(s.transport) || (s.transport === 'stdio' ? typeof s.command !== 'string' : typeof s.url !== 'string'))) throw new GatewayError('The backup does not hold usable MCP settings', 400);
+    for (const s of m.servers) {
+      for (const field of ['args', 'keys', 'disabledTools']) if (s[field] !== undefined && (!Array.isArray(s[field]) || s[field].some((v: unknown) => typeof v !== 'string'))) throw new GatewayError('The backup does not hold usable MCP settings', 400);
+      for (const field of ['headers', 'env']) if (s[field] !== undefined && (!s[field] || typeof s[field] !== 'object' || Array.isArray(s[field]) || Object.values(s[field]).some(v => typeof v !== 'string'))) throw new GatewayError('The backup does not hold usable MCP settings', 400);
+    }
+    for (const field of ['id', 'name']) if (new Set(m.servers.map((s: any) => s[field])).size !== m.servers.length) throw new GatewayError('The backup contains duplicate MCP servers', 400);
+  }
   const next = withBuiltIns({ ...initialSettings(), ...parsed });
   if (!next.routes.some(r => r.id === 'direct')) next.routes.unshift(initialSettings().routes[0]);
   return next;
@@ -52,7 +66,10 @@ export function restoreBackup(raw: unknown, passphrase: unknown, canRunLocal: bo
   const next = openBackup(raw, passphrase);
   // The WARP helper is a program the gateway starts: only a session that manages this machine may change which one (see checkHelperPath).
   if (!canRunLocal && next.warp) next.warp = { ...next.warp, helperPath: settings.warp?.helperPath || '' };
-  if (!canRunLocal && next.mcp) next.mcp = { ...next.mcp, servers: [...next.mcp.servers.filter(s => s.transport !== 'stdio'), ...(settings.mcp?.servers || []).filter(s => s.transport === 'stdio')] };
+  if (!canRunLocal) {
+    const local = (settings.mcp?.servers || []).filter(s => s.transport === 'stdio');
+    if (next.mcp || local.length) next.mcp = { ...(next.mcp || settings.mcp!), servers: [...(next.mcp?.servers || []).filter(s => s.transport !== 'stdio' && !local.some(l => l.id === s.id || l.name === s.name)), ...local] };
+  }
   // This machine's HTTPS listener stays as it is: its certificates are not in the backup, so the source's HTTPS settings would point at
   // files that do not exist here (or remove a listener this machine has). Moving HTTPS is a separate step on the HTTPS page.
   if (settings.https) next.https = settings.https; else delete next.https;

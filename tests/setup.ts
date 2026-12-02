@@ -1,7 +1,7 @@
 // Loaded before every test file (bunfig.toml). Test files share one process, so backend/state is loaded once with whichever
 // POLYGATE_STATE is set first; a per-file folder that one file deletes would break every later file. One temporary folder for the
 // whole run, with best-effort cleanup at process exit, also keeps tests away from the real state under %LOCALAPPDATA% or ~/.local/state.
-import { mkdtempSync, rmSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
@@ -13,6 +13,14 @@ const harness = process.env.POLYGATE_HARNESS === '1';
 // If the exit hook does not fire (notably on Windows), leave orphan directories rather than risk another run's data.
 const dir = harness ? process.env.POLYGATE_STATE! : mkdtempSync(path.join(os.tmpdir(), 'polygate-test-'));
 if (!dir) throw new Error('A harness must supply its temporary POLYGATE_STATE');
+if (harness) {
+  // Existing launchers hand off a fresh mkdtemp directory. Refuse existing state before importing anything that can persist it.
+  const relative = path.relative(realpathSync(os.tmpdir()), realpathSync(dir));
+  if (!path.isAbsolute(dir) || !relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) || !lstatSync(dir).isDirectory() || lstatSync(dir).isSymbolicLink() || readdirSync(dir).length) {
+    throw new Error('A harness requires a fresh empty POLYGATE_STATE directory under the system temporary directory');
+  }
+  writeFileSync(path.join(dir, '.polygate-harness-owner'), String(process.pid), { flag: 'wx' });
+}
 process.env.POLYGATE_STATE = dir;
 process.env.POLYGATE_NO_DISCOVERY = '1';
 process.env.AUTO_UPDATE = '0';
@@ -24,6 +32,7 @@ if (harness) for (const key of ['POLYGATE_DESKTOP', 'POLYGATE_DASHBOARD_PATH', '
 export const isFixtureHost = (host: string) => host === '::1' || host === '[::1]' || (net.isIPv4(host) && host.startsWith('127.'));
 const denied = (target: string) => new Error(`External network denied by test harness: ${target}`);
 const realFetch = globalThis.fetch;
+let traceFixture: ReturnType<typeof Bun.serve> | undefined;
 // Check both ends: a local target with an external proxy is still external traffic.
 globalThis.fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit & { proxy?: string }) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
@@ -31,7 +40,15 @@ globalThis.fetch = Object.assign(async (input: string | URL | Request, init?: Re
   if (!isFixtureHost(url.hostname)) {
     if (url.href === 'https://api.github.com/repos/B3hnamR/Polygate/releases/latest') return Response.json({ draft: false, prerelease: false, tag_name: 'v0.0.0', assets: [] });
     if (harness && url.hostname === 'api.vercel.com') return Response.json({ error: { message: 'Fixture token refused' } }, { status: 403 });
-    if (url.pathname === '/cdn-cgi/trace') return new Response('ip=198.51.100.20\nloc=US\n');
+    if (url.pathname === '/cdn-cgi/trace') {
+      if (!init?.proxy) return new Response('ip=198.51.100.20\nloc=US\n');
+      if (!traceFixture) {
+        traceFixture = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('ip=198.51.100.20\nloc=US\n') });
+        traceFixture.unref();
+      }
+      // Exercise the proxy, but never give it an external destination (native fetch can bypass socket guards).
+      return globalThis.fetch(`http://127.0.0.1:${traceFixture.port}/cdn-cgi/trace`, init);
+    }
     if (url.hostname === 'api.ipify.org' || (url.hostname === 'ifconfig.me' && url.pathname === '/ip')) return new Response('198.51.100.20');
     if ((url.hostname === 'opencode.ai' && url.pathname.startsWith('/update/')) || url.hostname === 'raw.githubusercontent.com' || (url.hostname === 'github.com' && url.pathname.endsWith('/releases.atom'))) return new Response('Offline verification fixture', { status: 503 });
     throw denied(url.href);

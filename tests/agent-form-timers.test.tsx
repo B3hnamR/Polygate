@@ -68,6 +68,18 @@ test('session history and stream replay survive unavailable file changes; only c
   requests.calls[6].request.reject(missing);await flush();expect(deleted).toBe(1);state.unmount();
 });
 
+test('session send blocks same-render duplicate submissions and releases its guard after failure',async()=>{
+  const state=hooks(),requests=apiQueue();
+  const controls=Object.fromEntries('Pencil Folder Files ListChecks ShieldCheck TriangleAlert AgentForms Composer ModeChip ModelChip Row'.split(' ').map(k=>[k,k]));
+  const SessionView=component('agent.tsx','SessionView','// One piece of the conversation',{...state,...requests,...agentLogic,...controls,createElement,Fragment,
+    useMemo:(fn:()=>unknown)=>fn(),useConfirm:()=>({}),usePoll:()=>({}),at:(path:string)=>path,EventSource:class{close(){}}});
+  const render=()=>find(state.render(()=>SessionView({start:session,opening:{draft:'send me'},scratch:''})),n=>n.type==='Composer').props;
+  const composer=render();const first=composer.onSend();await composer.onSend();expect(requests.calls).toHaveLength(1);
+  requests.calls[0].request.reject(new Error('send failed'));await first;
+  const retry=render().onSend();expect(requests.calls).toHaveLength(2);requests.calls[1].request.resolve({});await retry;
+  expect(render().value).toBe('');state.unmount();
+});
+
 test('new-session handlers capture originals synchronously and hand off edits made during create AND prompt',async()=>{
   const h=newSession(),c=h.render(),originalFiles=[file('first.txt')],originalSkills=[skill('first')];
   c.onChange('  first  ');c.onFiles(originalFiles);c.onSkills(originalSkills);

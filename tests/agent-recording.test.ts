@@ -54,7 +54,7 @@ beforeEach(() => {
     if (route === '/api/event') return new Response(new ReadableStream<Uint8Array>({ start(controller) {
       streams.set(url.searchParams.get('directory')!, controller);
       controller.enqueue(encoder.encode('data: {"type":"server.heartbeat"}\n\n'));
-      init?.signal?.addEventListener('abort', () => controller.close(), { once: true });
+      init?.signal?.addEventListener('abort', () => { try { controller.close(); } catch {} }, { once: true });
     } }));
     if (route === '/api/session/active') {
       const snapshot = { ...active };
@@ -132,6 +132,55 @@ test('legacy backup becomes a durable post-image before context awaits; external
   expect((await changes()).body.turns[0].undoable).toBe(true);
   expect(readTurns()[0].files[0].after).toBe(captured.files[0].after);
   expect(readFileSync(path.join(folder, 'a.txt'), 'utf8')).toContain('external edit');
+  expect(existsSync(pendingFile())).toBe(false);
+});
+
+test('step endings normalize absolute in-folder names and exclude sibling paths before recording', async () => {
+  seedBackup(); await observe();
+  writeFileSync(path.join(folder, 'a.txt'), 'agent bytes');
+  await emit('session.inbox.delivered', { inboxID: messages[0].id });
+  await emit('session.step.ended', { files: [path.join(folder, 'a.txt'), 'a.txt', path.join(root, 'outside.txt'), '../outside.txt'] });
+  await emit('session.execution.succeeded');
+  const turns = (await changes()).body.turns;
+  expect(turns[0].files.map((f: any) => f.file)).toEqual(['a.txt']);
+  expect(turns[0].undoable).toBe(true);
+});
+
+test('explicit reconciliation retains captured bytes and cannot enable Undo for an unidentified completion', async () => {
+  const captured=seedCompletion('unidentified');
+  writeFileSync(pendingFile(),JSON.stringify({version:1,completions:[{...captured,message:undefined}]}));
+  writeFileSync(path.join(folder,'a.txt'),'later user edit');
+  const snapshot=await api('/admin/agent/session?id='+sid);
+  expect(snapshot.body.recording).toEqual([{id:'unidentified',at:123,files:['a.txt']}]);
+  await expect(api('/admin/agent/session/recording/resolve',{id:sid,completion:'unidentified',message:'wrong',confirm:true})).rejects.toMatchObject({type:'agent_recording_pending'});
+  expect(readPending().completions[0].message).toBeUndefined();
+  expect((await api('/admin/agent/session/recording/resolve',{id:sid,completion:'unidentified',message:messages[0].id,confirm:true})).status).toBe(200);
+  expect(readTurns()[0]).toMatchObject({message:messages[0].id,noBackup:'gap'});
+  expect(readTurns()[0].files[0].after).toBe(captured.files[0].after);
+  expect(readFileSync(path.join(folder,'a.txt'),'utf8')).toBe('later user edit');
+  expect((await changes()).body.turns[0].undoable).toBe(false);
+});
+
+test('an SSE observer closed during session lookup never registers a heartbeat interval', async () => {
+  const req=new EventEmitter() as any,res=new EventEmitter() as any;
+  req.method='GET';req.url='/admin/agent/events?id='+sid;req.headers={};
+  const write=spyOn(res,'emit');res.writeHead=()=>{throw new Error('closed response must not be opened');};
+  activeGate=deferred();holdActiveAfter=1;
+  const pending=agentApi(req,res,'/admin/agent/events',async()=>({}),()=>{});
+  await activeReached.promise;req.emit('close');activeGate.resolve();
+  await pending;write.mockRestore();
+});
+
+test('an idle crashed turn is finalized as unsafe before a later execution can inherit its identity', async () => {
+  seedBackup();await observe();
+  await emit('session.inbox.delivered',{inboxID:'crashed'});
+  await emit('session.execution.started');
+  writeFileSync(path.join(folder,'a.txt'),'crashed edit');
+  await emit('session.step.ended',{files:['a.txt']});
+  delete active[sid];streams.get(folder)!.close();
+  await Bun.sleep(0);
+  await changes();
+  expect(readTurns()[0]).toMatchObject({message:'crashed',noBackup:'gap'});
   expect(existsSync(pendingFile())).toBe(false);
 });
 

@@ -8,16 +8,18 @@ import type { Settings, Model, LogRow, Provider, McpServer } from './types';
 // Windows keeps state under %LOCALAPPDATA%; Linux follows XDG (a service sets POLYGATE_STATE explicitly).
 export const stateDir = process.env.POLYGATE_STATE || (process.platform === 'win32' ? path.join(process.env.LOCALAPPDATA || os.homedir(), 'Polygate', 'state') : path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'polygate'));
 // The folder holds the vault key, the encrypted settings and the activity database: owner-only where the platform supports it.
-mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+const readOnly = process.env.POLYGATE_READ_ONLY_STATE === '1';
+if (!readOnly) mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 const masterPath = path.join(stateDir, 'vault.key');
-if (!existsSync(masterPath)) writeFileSync(masterPath, randomBytes(32), { mode: 0o600, flag: 'wx' });
-const master = readFileSync(masterPath);
+if (!existsSync(masterPath) && !readOnly) writeFileSync(masterPath, randomBytes(32), { mode: 0o600, flag: 'wx' });
+const master = existsSync(masterPath) ? readFileSync(masterPath) : randomBytes(32);
 // Written to a temporary file, flushed, then renamed over the old one: a crash leaves the old file or the new one, never half of one.
 export function writeFileAtomic(file: string, data: string | Buffer, mode = 0o600) {
-  const tmp = file + '.tmp'; const fd = openSync(tmp, 'w', mode);
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`; const fd = openSync(tmp, 'w', mode);
   try { writeAll(fd, typeof data === 'string' ? Buffer.from(data) : data); fsyncSync(fd); }
   catch (e) { closeSync(fd); try { unlinkSync(tmp); } catch { /* already gone */ } throw e; }
-  closeSync(fd); renameSync(tmp, file);
+  try { closeSync(fd); renameSync(tmp, file); }
+  catch (e) { try { unlinkSync(tmp); } catch { /* already gone */ } throw e; }
 }
 // writeSync may write fewer bytes than asked without an error; a file renamed over the old one must be complete.
 export function writeAll(fd: number, bytes: Buffer, write: (fd: number, b: Buffer, offset: number, length: number) => number = writeSync) {
@@ -84,13 +86,27 @@ export function persist() { writeVault(settings); }
 // Writes the given settings as the vault: complete, flushed to disk, then renamed over the old one, so a crash, a power cut or a full disk
 // leaves either the old or the new vault, never a truncated one. Used for a candidate (a restore) before it replaces the running settings.
 export function writeVault(value: Settings) {
+  // Offline management may explicitly save after a read-only import of a fresh installation.
+  if (!existsSync(masterPath)) { mkdirSync(stateDir, { recursive: true, mode: 0o700 }); writeFileSync(masterPath, master, { mode: 0o600, flag: 'wx' }); }
   const iv = randomBytes(12); const c = createCipheriv('aes-256-gcm', master, iv);
   const body = Buffer.concat([c.update(JSON.stringify(value)), c.final()]);
   writeFileAtomic(configPath, Buffer.concat([iv, c.getAuthTag(), body]), 0o600);
 }
 if(process.env.POLYGATE_READ_ONLY_STATE!=='1')persist();
 export function equal(a: string, b: string) { const x = Buffer.from(a); const y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); }
-export const db = new Database(path.join(stateDir, 'activity.sqlite'), { create: true });
+// Inspect a consistent SQLite snapshot in memory; migrations must not modify a live gateway's database.
+const databasePath = path.join(stateDir, 'activity.sqlite');
+export const db = readOnly ? (() => {
+  if (!existsSync(databasePath)) return new Database(':memory:');
+  const source = new Database(databasePath, { readonly: true });
+  try {
+    const snapshot = source.serialize();
+    // serialize includes committed WAL pages, but its header still asks SQLite to open a WAL file.
+    // An in-memory snapshot has no sidecar: mark its read/write format as rollback-journal.
+    snapshot[18] = 1; snapshot[19] = 1;
+    return Database.deserialize(snapshot);
+  } finally { source.close(); }
+})() : new Database(databasePath, { create: true });
 db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS models (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY,time INTEGER,model TEXT,provider TEXT,protocol TEXT,route TEXT,status INTEGER,ms INTEGER,input INTEGER,output INTEGER,error TEXT,keyId TEXT); CREATE INDEX IF NOT EXISTS requests_time ON requests(time);');
 // fault=1 marks rows where an upstream model returned the failing verdict; queue rejections, cancellations and local errors are not model faults.
 if(!(db.query('PRAGMA table_info(requests)').all() as {name:string}[]).some(c=>c.name==='fault'))db.exec('ALTER TABLE requests ADD COLUMN fault INTEGER NOT NULL DEFAULT 0; UPDATE requests SET fault=1 WHERE status>=500 OR status=429;');
@@ -102,7 +118,7 @@ db.exec('CREATE INDEX IF NOT EXISTS requests_session ON requests(session) WHERE 
 // The request log keeps a week. This table keeps one row per day, model and route for 400 days, so usage over months stays on the Usage page.
 // Days are UTC days. A new table is filled from the requests that are still in the log.
 db.exec('CREATE TABLE IF NOT EXISTS usage_daily (day INTEGER NOT NULL, model TEXT NOT NULL, route TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 0, errors INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, model, route));');
-if (!(db.query('SELECT 1 FROM usage_daily LIMIT 1').get())) db.exec('INSERT INTO usage_daily (day,model,route,requests,errors,input,output,ms) SELECT time/86400000, model, route, COUNT(*), SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END), COALESCE(SUM(input),0), COALESCE(SUM(output),0), COALESCE(SUM(ms),0) FROM requests GROUP BY time/86400000, model, route');
+if (!(db.query('SELECT 1 FROM usage_daily LIMIT 1').get())) db.exec("INSERT INTO usage_daily (day,model,route,requests,errors,input,output,ms) SELECT time/86400000, COALESCE(model,''), COALESCE(route,''), COUNT(*), SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END), COALESCE(SUM(input),0), COALESCE(SUM(output),0), COALESCE(SUM(ms),0) FROM requests GROUP BY time/86400000, COALESCE(model,''), COALESCE(route,'')");
 // The same daily summary per client key (Usage, grouped by key), so each client's share, the agent's own key included, stays visible past
 // the week the request log keeps. A new table is filled from the requests that are still in the log.
 db.exec('CREATE TABLE IF NOT EXISTS usage_keys_daily (day INTEGER NOT NULL, key TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 0, errors INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, key));');
@@ -138,7 +154,7 @@ const modelInstanceGenerations = new WeakMap<Model, number>();
 for (const m of models.values()) modelInstanceGenerations.set(m, 0);
 export function saveModel(m: Model) { const generation = modelGenerations.get(m.id) || 0; const previous = modelInstanceGenerations.get(m); if (previous !== undefined && previous !== generation) return; modelInstanceGenerations.set(m, generation); models.set(m.id, m); db.query('INSERT OR REPLACE INTO models VALUES (?,?)').run(m.id, JSON.stringify(m)); }
 export function removeModel(id: string) { db.query('DELETE FROM models WHERE id=?').run(id); modelGenerations.set(id, (modelGenerations.get(id) || 0) + 1); models.delete(id); }
-export function removeModels(providerId: string) { for (const [id, m] of models) if (m.providerId === providerId) { models.delete(id); db.query('DELETE FROM models WHERE id=?').run(id); } }
+export function removeModels(providerId: string) { for (const [id, m] of models) if (m.providerId === providerId) removeModel(id); }
 let lastPrune = 0;
 export function record(row: LogRow) {
   db.query('INSERT INTO requests (id,time,model,provider,protocol,route,status,ms,input,output,error,keyId,fault,detail,session) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(row.id,row.time,row.model,row.provider,row.protocol,row.route,row.status,row.ms,row.input,row.output,row.error.slice(0,800),row.keyId,row.fault?1:0,row.detail??null,row.session||null);
@@ -178,4 +194,4 @@ export const secretParams = (raw?: string) => { try { return [...new URL(raw || 
 export const maskUrl = (raw: string) => { try { const u = new URL(redactUrl(raw)); for (const [k, v] of [...u.searchParams]) if (SECRET_PARAM.test(k) && v) u.searchParams.set(k, '••••••••'); return u.toString(); } catch { return raw; } };
 export const maskMcp = (s: McpServer): McpServer => ({ ...s, url: s.url ? maskUrl(s.url) : s.url, headers: maskValues(s.headers), env: maskValues(s.env) });
 export function redactUrl(raw: string) { try { const u = new URL(raw); if (u.username || u.password) { u.username='redacted'; u.password='redacted'; } return u.toString(); } catch { return raw; } }
-export function redactError(raw: string, max = 800) { let s = raw; for (const v of [...settings.providers.map(p=>p.apiKey),...settings.routes.flatMap(r=>[r.token||'',r.url]),...settings.keys.map(k=>k.value),...Object.values(settings.deployTokens||{}),...(settings.mcp?.servers||[]).flatMap(m=>[...Object.values(m.headers||{}),...Object.values(m.env||{}),...secretParams(m.url)]),...(settings.zai?.accounts||[]).map(a=>a.token),settings.surfshark?.privateKey||'',settings.surfshark?.publicKey||'']) if(v.length>5) s=s.split(v).join('[redacted]'); return s.replace(/(Bearer\s+)[^\s"']+/gi,'$1[redacted]').slice(0,max); }
+export function redactError(raw: string, max = 800) { let s = raw; for (const v of [...settings.providers.map(p=>p.apiKey),...settings.routes.flatMap(r=>[r.token||'',r.url]),...settings.keys.map(k=>k.value),...Object.values(settings.deployTokens||{}),...(settings.mcp?.servers||[]).flatMap(m=>[...Object.values(m.headers||{}),...Object.values(m.env||{}),...secretParams(m.url)]),...(settings.zai?.accounts||[]).map(a=>a.token),settings.notify?.webhookUrl,settings.surfshark?.privateKey||'',settings.surfshark?.publicKey||'']) if(typeof v === 'string' && v.length>5) s=s.split(v).join('[redacted]'); return s.replace(/(Bearer\s+)[^\s"']+/gi,'$1[redacted]').slice(0,max); }

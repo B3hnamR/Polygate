@@ -95,7 +95,7 @@ export async function captureBackup(folder: string): Promise<Backup> {
       bytes += st.size;
       const mode = st.mode & 0o777, old = last[fileKey(rel)];
       let hash: string;
-      if (old && old.size === st.size && old.mtimeMs === st.mtimeMs && old.ctimeMs === st.ctimeMs && /^[a-f0-9]{64}$/.test(old.hash) && existsSync(blob(old.hash))) hash = old.hash;
+      if (old && old.size === st.size && old.mtimeMs === st.mtimeMs && old.ctimeMs === st.ctimeMs && /^[a-f0-9]{64}$/.test(old.hash) && existsSync(blob(old.hash))) { hash = old.hash; touch(blob(hash)); }
       else {
         const content = await readFile(full); bytes += content.length - st.size;
         if (content.length > MAX_FILE || bytes > MAX_BYTES) { excluded.push(rel); limited = true; return; }
@@ -152,6 +152,7 @@ export async function pruneBackups(refs: Set<string> | null, now = Date.now(), k
     try { blobs = readdirSync(store()); } catch { return 0; }
     let removed = 0;
     for (const name of blobs) {
+      if (capturing) break;
       if (!/^[a-f0-9]{64}$/.test(name) || keep.has(name)) continue;
       const f = path.join(store(), name);
       try { if (now - statSync(f).mtimeMs < 3600000) continue; unlinkSync(f); removed++; } catch { /* in use or already gone */ }
@@ -171,13 +172,22 @@ export function beforeFile(backup: Backup | undefined, file: string): FileBackup
 }
 export function restoreFile(folder: string, file: string, saved: FileBackup, bytes?: Buffer) {
   const full = filePath(folder, file);
-  if (saved === null) { try { unlinkSync(full); } catch (e: any) { if (e.code !== 'ENOENT') throw e; } return; }
+  let oldMode: number | undefined;
+  const writable = () => {
+    if (process.platform !== 'win32') return;
+    try { oldMode = statSync(full).mode & 0o777; if (!(oldMode & 0o200)) chmodSync(full, oldMode | 0o200); }
+    catch (e: any) { if (e.code !== 'ENOENT') throw e; }
+  };
+  const resetMode = () => { if (oldMode !== undefined) { try { chmodSync(full, oldMode); } catch {} } };
+  if (saved === null) { try { writable(); unlinkSync(full); } catch (e: any) { resetMode(); if (e.code !== 'ENOENT') throw e; } return; }
   mkdirSync(path.dirname(full), { recursive: true });
   // Unique staging names prevent an existing working-tree .tmp file from being overwritten.
   const temp = full + '.polygate-' + randomBytes(8).toString('hex');
   try {
     writeFileAtomic(temp, bytes ?? backupBytes(saved), saved.mode);
-    renameSync(temp, full); chmodSync(full, saved.mode);
+    writable();
+    try { renameSync(temp, full); } catch (e) { resetMode(); throw e; }
+    chmodSync(full, saved.mode);
   } finally { try { unlinkSync(temp); } catch {} }
 }
 // A bounded line comparison of actual bytes, not the engine's Git-normalized snapshot.

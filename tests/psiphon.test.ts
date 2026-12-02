@@ -26,7 +26,7 @@ function socksTo(targetPort: number) {
 }
 type Answer = 'ok' | 'opencode-used-up' | 'kilo-limit';
 const answers: Record<string, Answer> = {}; let hits: Record<string, number> = {};
-const target = (name: string) => Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => { hits[name] = (hits[name] || 0) + 1; const a = answers[name];
+const target = (name: string) => Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: req => { if (new URL(req.url).pathname === '/cdn-cgi/trace') return new Response('ip=198.51.100.20\nloc=DE\nwarp=off\n'); hits[name] = (hits[name] || 0) + 1; const a = answers[name];
   if (a === 'opencode-used-up') return new Response(JSON.stringify({ type: 'error', error: { type: 'FreeUsageLimitError', message: 'Free usage limit reached' } }), { status: 429, headers: { 'retry-after': '3600', 'content-type': 'application/json' } });
   if (a === 'kilo-limit') return new Response(JSON.stringify({ error: { code: 'PROMOTION_MODEL_LIMIT_REACHED', message: 'limit' } }), { status: 429, headers: { 'content-type': 'application/json' } });
   return new Response('{"ok":true}', { headers: { 'content-type': 'application/json' } }); } });

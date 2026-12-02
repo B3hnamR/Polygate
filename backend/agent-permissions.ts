@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { enginePaths } from './agent-engine';
+import { folderKey } from './agent-paths';
 import { writeFileAtomic } from './state';
 
 export type ProjectRule = { id: string; action: string; resources: string[]; effect: 'allow' | 'deny'; created: number };
@@ -16,7 +17,7 @@ export function inspectionCommands(git: string | null = Bun.which('git')) {
     `${base} diff --cached --no-ext-diff --no-textconv --ignore-submodules=all --`,
     `${base} log -n 10 --format=oneline --no-show-signature --no-decorate`];
 }
-const ruleFile = (folder: string, root = enginePaths().root) => path.join(root, 'rules', createHash('sha256').update(path.resolve(folder).replace(/\\/g, '/').toLowerCase()).digest('hex') + '.json');
+const ruleFile = (folder: string, root = enginePaths().root) => path.join(root, 'rules', createHash('sha256').update(folderKey(folder).replace(/\\/g, '/').toLowerCase()).digest('hex') + '.json');
 export function projectRules(folder: string, root?: string): ProjectRule[] {
   try {
     const rules = JSON.parse(readFileSync(ruleFile(folder, root), 'utf8'));

@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { __setBackupLimits, backupBytes, beforeFile, byteDiff, captureBackup, filePath, pruneBackups, restoreFile, saveBytes } from '../backend/agent-backup';
@@ -119,4 +119,24 @@ test('in a folder the limits cut short, saved files stay exact and files never s
     for (const rel of known) expect(backupBytes(beforeFile(saved, rel)!).toString()).toBe(rel);
     for (const rel of ['a', 'b', 'c', 'd', 'deep/e', 'created-later'].filter(r => !known.includes(r))) expect(beforeFile(saved, rel)).toBeUndefined();
   } finally { __setBackupLimits(); }
+});
+
+test('reusing an old baseline refreshes its blob before baseline-free pruning can remove it', async () => {
+  const project = path.join(root, 'reused'); mkdirSync(project); writeFileSync(path.join(project, 'a'), 'reused baseline bytes');
+  const first = await captureBackup(project), blob = path.join(enginePaths().root, 'backups', first.files.a.hash);
+  const old = new Date(Date.now() - 2 * 3600000); utimesSync(blob, old, old);
+  const next = await captureBackup(project);
+  await pruneBackups(new Set(), Date.now(), false);
+  expect(backupBytes(next.files.a).toString()).toBe('reused baseline bytes');
+});
+
+test.skipIf(process.platform !== 'win32')('readonly Windows files can be replaced and deleted while saved modes are restored', () => {
+  const project = path.join(root, 'readonly'); mkdirSync(project);
+  const full = path.join(project, 'a'); writeFileSync(full, 'old'); chmodSync(full, 0o444);
+  try {
+    restoreFile(project, 'a', { hash: saveBytes(Buffer.from('restored')), mode: 0o444 });
+    expect(readFileSync(full, 'utf8')).toBe('restored');
+    expect(statSync(full).mode & 0o200).toBe(0);
+    restoreFile(project, 'a', null); expect(existsSync(full)).toBe(false);
+  } finally { if(existsSync(full))chmodSync(full,0o666); }
 });

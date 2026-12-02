@@ -12,7 +12,7 @@ import { authenticate } from './keys';
 import { serverConfig, clientIp } from './auth';
 import { version } from './version';
 import type { AgentMcpSelection, ApiKey, McpServer, McpSettings } from './types';
-import { cancellable } from './cancel';
+import { cancellable, detached } from './cancel';
 // The MCP hub. Clients connect once to /mcp with a Polygate client API key and get the tools of every MCP server added on the MCP page,
 // named "<server>__<tool>", plus Polygate's own tools (polygate__…). /mcp/<server> offers one server with its tools' own names.
 // Remote servers are reached through a Polygate route (direct, a proxy, the proxy pool or WARP); local servers are programs started here.
@@ -115,7 +115,7 @@ class SseChannel implements Channel {
     });
   }
   async send(m: Msg, signal?: AbortSignal) {
-    const r = await networkFetch(this.endpoint, { method: 'POST', headers: { 'content-type': 'application/json', ...(this.s.headers || {}) }, body: JSON.stringify(m), signal }, routeOf(this.s));
+    const r = await networkFetch(this.endpoint, { method: 'POST', headers: { 'content-type': 'application/json', ...(this.s.headers || {}) }, body: JSON.stringify(m), signal: AbortSignal.any([signal || AbortSignal.timeout(30000), this.abort.signal]) }, routeOf(this.s));
     await r.body?.cancel().catch(() => {}); if (!r.ok) throw new Error(`The server answered HTTP ${r.status}`);
   }
   close() { this.abort.abort(); }
@@ -128,10 +128,12 @@ class StdioChannel implements Channel {
     const win = process.platform === 'win32'; const args = this.s.args || [];
     // Polygate's own secrets (admin token, settings paths) are not passed on to the program.
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('POLYGATE_'))), ...(this.s.env || {}) } as Record<string, string>;
-    // Windows starts npx, uvx and friends through cmd (they are .cmd files); arguments are quoted for it.
-    const quote = (a: string) => /[\s"&|<>^%]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a;
-    const proc = win ? spawn([this.s.command!, ...args].map(quote).join(' '), [], { shell: true, cwd: this.s.cwd || undefined, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
-      : spawn(this.s.command!, args, { cwd: this.s.cwd || undefined, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    // Spawn native Windows executables directly so cmd.exe never interprets quotes or %VAR%; use cmd quoting only for .cmd/.bat shims (npx, uvx).
+    const resolved = win ? Bun.which(this.s.command!) : null;
+    const directExe = win && !!resolved && /\.(exe|com)$/i.test(resolved);
+    const quote = (a: string) => { const safe = a.replace(/%/g, '%%'); return /[\s"&|<>^%]/.test(safe) ? `"${safe.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"` : safe; };
+    const proc = win && !directExe ? spawn([this.s.command!, ...args].map(quote).join(' '), [], { shell: true, cwd: this.s.cwd || undefined, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+      : spawn(directExe ? resolved! : this.s.command!, args, { cwd: this.s.cwd || undefined, env, stdio: ['pipe', 'pipe', 'pipe'], ...(win ? { windowsHide: true } : { detached: true }) });
     this.proc = proc;
     // Writing to a program that has just exited raises EPIPE on this stream; without a listener that would take the whole gateway down.
     proc.stdin!.on('error', e => this.onClose?.(`The program closed its input (${(e as NodeJS.ErrnoException).code || e.message})`));
@@ -173,10 +175,11 @@ class McpClient {
       }
       if (m.method === 'notifications/tools/list_changed') onToolsChanged();
     };
-    channel.onClose = why => { this.failAll(new Error(why)); if (!this.closed) onClosed(why); };
+    channel.onClose = why => { const wasClosed = this.closed; this.closed = true; this.failAll(new Error(why)); if (!wasClosed) { channel.close(); onClosed(why); } };
   }
   private failAll(e: Error) { for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(e); this.pending.delete(id); } }
   request(method: string, params: any, timeoutMs: number): Promise<any> {
+    if (this.closed) return Promise.reject(new Error('Disconnected'));
     const id = this.next++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -190,6 +193,7 @@ class McpClient {
   async connect(timeoutMs: number) {
     const opened = this.channel.open(); let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([opened, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Not ready within ${Math.round(timeoutMs / 1000)} s`)), timeoutMs); })]).finally(() => clearTimeout(timer));
+    if (this.closed) throw new Error('Disconnected');
     this.info = await this.request('initialize', { protocolVersion: PROTOCOLS[0], capabilities: { roots: { listChanged: false } }, clientInfo: { name: 'Polygate', title: 'Polygate MCP hub', version } }, timeoutMs);
     this.channel.protocolVersion = PROTOCOLS.includes(this.info?.protocolVersion) ? this.info.protocolVersion : PROTOCOLS[0];
     await this.channel.send({ jsonrpc: '2.0', method: 'notifications/initialized' }).catch(() => {});
@@ -216,9 +220,9 @@ function connect(s: McpServer): Promise<void> {
   // A connection still being made for the same settings is shared. One made for older settings is replaced: it keeps running but its result is dropped.
   if (l.connecting && l.signature === sig) return l.connecting;
   const entry = l; const gen = entry.gen = (entry.gen || 0) + 1;
-  entry.client?.close(); entry.client = undefined; entry.state = 'connecting'; entry.error = ''; entry.signature = sig;
+  entry.opening?.close(); entry.client?.close(); entry.client = undefined; entry.state = 'connecting'; entry.error = ''; entry.signature = sig;
   const started = Date.now();
-  entry.connecting = (async () => {
+  entry.connecting = detached(() => (async () => {
     const client = new McpClient(channelFor(s), () => { void refreshTools(s.id).catch(() => {}); }, why => {
       if (entry.client !== client) return; entry.client = undefined; entry.state = 'error'; entry.error = why; entry.retryAt = Date.now() + 15000;
       logEvent('warn', 'mcp', `${s.name} disconnected: ${why}`, { server: s.name });
@@ -233,12 +237,12 @@ function connect(s: McpServer): Promise<void> {
       logEvent('info', 'mcp', `${s.name} connected: ${tools.length} tool(s) in ${Date.now() - started} ms`, { server: s.name, transport: s.transport, route: s.transport === 'stdio' ? undefined : routeOf(s), serverInfo: client.info?.serverInfo, protocol: client.info?.protocolVersion });
     } catch (e) {
       client.close();
-      if (entry.gen !== gen) return entry.connecting; // replaced by a connection with newer settings, which owns the state now
+      if (live.get(s.id) !== entry || entry.gen !== gen) return entry.connecting; // replaced or removed
       entry.state = 'error'; entry.error = plain(e); entry.retryAt = Date.now() + 30000;
       logEvent('warn', 'mcp', `${s.name} could not connect: ${entry.error}`, { server: s.name, transport: s.transport });
       throw e;
     } finally { if (entry.gen === gen) { entry.connecting = undefined; entry.opening = undefined; } }
-  })();
+  })());
   return entry.connecting;
 }
 async function refreshTools(id: string) {
@@ -253,7 +257,9 @@ async function ready(s: McpServer, waitMs: number) {
   if (l?.state === 'error' && l.retryAt > Date.now() && !l.connecting) throw new Error(l.error || `${s.name} is not connected`);
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([connect(s), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${s.name} is still connecting`)), waitMs); })]).finally(() => clearTimeout(timer));
-  return live.get(s.id)!;
+  const current = live.get(s.id);
+  if (!s.enabled || !mcpConfig().enabled || !mcpConfig().servers.includes(s) || current?.state !== 'ready' || !current.client || current.client.closed || current.signature !== signature(s)) throw new AccessChanged('The MCP connection changed before dispatch');
+  return current;
 }
 // Brings the running connections in line with the settings: new and changed servers (re)connect, removed and switched-off ones close.
 export function syncMcp() {
@@ -377,17 +383,16 @@ export async function callTool(name: string, args: any, key: ApiKey | undefined,
   if (scope) server = cfg.servers.find(s => s.name === scope);
   else { const hit = hubMap().get(name); if (hit) { server = hit.server; tool = hit.tool; } else for (const s of cfg.servers) if (name.startsWith(s.name + '__')) { server = s; tool = name.slice(s.name.length + 2); } }
   if (!server || !server.enabled || !allowed(key, server.keys) || server.disabledTools?.includes(tool)) throw new RpcError(`Unknown tool: ${name}`, -32602);
-  if (key?.agent) {
-    const definition = live.get(server.id)?.tools.find(t => t.name === tool);
-    if (!definition || !agentToolAllowed(key, server, definition)) throw new RpcError(`This MCP tool is not shared with the agent: ${name}`, -32602);
-  }
+  if (key?.agent && !cfg.agentTools?.some(x => x.server === server!.id && x.tool === tool)) throw new RpcError(`This MCP tool is not shared with the agent: ${name}`, -32602);
   const s = server; const timeout = timeoutOf(s);
   const checkServer = (l?: Live) => {
     checkAccess(key, admitted, via);
     if (mcpConfig().servers.find(x => x.id === s.id) !== s || !s.enabled || !allowed(key, s.keys) || s.disabledTools?.includes(tool)) throw new AccessChanged('This MCP server or tool is no longer available to this caller');
-    if (l && (live.get(s.id) !== l || l.state !== 'ready' || !l.client || l.client.closed || l.signature !== signature(s))) throw new AccessChanged('The MCP connection changed before dispatch');
-    const definition = (l || live.get(s.id))?.tools.find(t => t.name === tool);
-    if (key?.agent && (!definition || !agentToolAllowed(key, s, definition))) throw new AccessChanged('This MCP tool is no longer shared with the agent. Review Agent settings.');
+    if (l) {
+      if (live.get(s.id) !== l || l.state !== 'ready' || !l.client || l.client.closed || l.signature !== signature(s)) throw new AccessChanged('The MCP connection changed before dispatch');
+      const definition = l.tools.find(t => t.name === tool);
+      if (key?.agent && (!definition || !agentToolAllowed(key, s, definition))) throw new AccessChanged('This MCP tool is no longer shared with the agent. Review Agent settings.');
+    }
   };
   const finish = (ok: boolean, result: any, error?: string) => {
     const l = live.get(s.id); const ms = Date.now() - started;
@@ -432,10 +437,10 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse, p: st
   const cfg = mcpConfig();
   if (!cfg.enabled) throw new GatewayError('The MCP hub is turned off. Turn it on in Polygate, on the MCP page.', 404, 'mcp_disabled');
   const scope = p === '/mcp' || p === '/mcp/' ? '' : decodePath(p.slice(5)).replace(/\/$/, '');
-  if (scope && scope !== 'polygate' && !cfg.servers.some(s => s.name === scope)) throw new GatewayError(`No MCP server named "${scope}" on this hub`, 404, 'not_found');
   let key: ApiKey;
   try { key = authenticate(req, false); }
   catch (e: any) { logEvent('warn', 'mcp', `MCP client refused from ${clientIp(req)}: ${e.message}`); throw e; }
+  if (scope && scope !== 'polygate' && !cfg.servers.some(s => s.name === scope)) throw new GatewayError(`No MCP server named "${scope}" on this hub`, 404, 'not_found');
   const admitted = admitKey(key)!;
   // No server-initiated stream: tools changes are picked up when the client lists them again.
   if (req.method === 'GET') { res.writeHead(405, { allow: 'POST, DELETE' }); res.end(); return; }
@@ -443,6 +448,7 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse, p: st
   if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST, DELETE' }); res.end(); return; }
   const body = await readBody(req);
   if (body === undefined || body === null || typeof body !== 'object') return json(res, 400, rpcError(null, -32700, 'The body is not JSON'));
+  if (Array.isArray(body) && (!body.length || body.length > 100)) return json(res, 400, rpcError(null, -32600, 'A batch must contain 1–100 requests'));
   const out: Msg[] = []; let sessionId = '';
   for (const m of (Array.isArray(body) ? body : [body]) as Msg[]) {
     if (!m || m.jsonrpc !== '2.0' || typeof m.method !== 'string') { if (m && m.id !== undefined) out.push(rpcError(m.id, -32600, 'Invalid request')); continue; }
@@ -527,7 +533,7 @@ export function cleanServer(input: any, saved: McpServer | undefined, local: boo
   }
   let url = String(input.url ?? saved?.url ?? '').trim(); if (saved?.url && url === maskUrl(saved.url)) url = saved.url;
   // An edited address that still has masked parts keeps those secrets only on the same server; on another one they must be typed again.
-  if (saved?.url && url.includes(MASK)) {
+  if (saved?.url) {
     let u: URL | undefined, old: URL | undefined; try { u = new URL(url); old = new URL(saved.url); } catch { /* reported below */ }
     if (u && old) { for (const [k, v] of [...u.searchParams]) if (v === MASK) { const had = old.searchParams.get(k); if (had === null || u.origin !== old.origin) throw new GatewayError(`Enter the value of "${k}" in the address again`, 400); u.searchParams.set(k, had); } url = u.toString(); }
   }
@@ -579,4 +585,4 @@ export async function settle(id: string, waitMs = 20000) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([pending.catch(() => {}), new Promise(r => { timer = setTimeout(r, waitMs); })]).finally(() => clearTimeout(timer));
 }
-export async function reconnect(id: string) { const s = mcpConfig().servers.find(x => x.id === id); if (!s) throw new GatewayError('No such server', 404); if (!s.enabled) throw new GatewayError('Switch the server on first', 400); live.get(s.id)!.retryAt = 0; await connect(s).catch(() => {}); return serverStatus(s); }
+export async function reconnect(id: string) { const s = mcpConfig().servers.find(x => x.id === id); if (!s) throw new GatewayError('No such server', 404); if (!s.enabled || !mcpConfig().enabled) throw new GatewayError('Switch the server and MCP hub on first', 400); const l = live.get(s.id); if (l) l.retryAt = 0; await connect(s).catch(() => {}); return serverStatus(s); }
