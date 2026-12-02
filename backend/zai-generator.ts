@@ -35,7 +35,46 @@ export type WorkerInfo = {
   category?: string;
   accountId?: string;
   logs: string[];
+  // Per-worker outcome, read from the child's own output exactly as
+  // generator.py:1138-1161 does, and surfaced as badges (planBadges()).
+  email?: string;
+  password?: string;
+  starter?: boolean | null;
+  startPlan?: boolean;
+  globalBuild?: boolean;
+  giveaway500?: boolean;
+  giveaway500Unavailable?: boolean;
 };
+
+/** What the board is allowed to see: everything but the signup password. */
+export type PublicWorkerInfo = Omit<WorkerInfo, 'password'> & { hasPassword: boolean };
+
+/**
+ * Mirror of generator.py:1138-1161. The child reports what it achieved in
+ * prose, so these are the exact markers the original keys on.
+ */
+function readWorkerLine(info: WorkerInfo, line: string): void {
+  if (line.includes('Account token email=')) {
+    info.email = line.split('Account token email=').pop()?.trim() || info.email;
+  } else if (line.includes('Using pool proxy:')) {
+    info.proxyUsed = line.split('Using pool proxy:').pop()?.trim() || info.proxyUsed;
+  } else if (line.includes('proxy=') && line.includes('email=')) {
+    const m = /proxy=([^\s]+)/.exec(line);
+    if (m) info.proxyUsed = m[1];
+  }
+  const created = /(\d+) fully created.*?\((\d+) with Starter plan\)/.exec(line);
+  if (created) {
+    const madeCount = Number(created[1]);
+    const starters = Number(created[2]);
+    if (starters) info.starter = true;
+    else if (madeCount && (info.starter === undefined || info.starter === null)) info.starter = false;
+  }
+  if (line.includes('100M Global Build active') || line.includes('issued=1')
+    || line.includes('progress=3/3') || line.includes('tasks 3/3 complete')) info.globalBuild = true;
+  if (line.includes('500M giveaway claimed')) info.giveaway500 = true;
+  if (line.includes('500M giveaway unavailable')) info.giveaway500Unavailable = true;
+  if (line.includes('Start Plan claimed')) info.startPlan = true;
+}
 
 const DEFAULT_OPTIONS: Required<ZaiGeneratorOptions> = {
   browsers: 1,
@@ -153,14 +192,38 @@ function trimWorkerHistory(): void {
   }
 }
 
-export function listWorkers(): WorkerInfo[] {
+/**
+ * The board snapshot. The signup password never travels with it: to_public()
+ * (generator.py:1206-1226) publishes a has_password flag only, and hands the
+ * secret out from a separate endpoint. Mirror that here.
+ */
+export function listWorkers(): PublicWorkerInfo[] {
   return [...workers.values()]
-    .map(w => ({ ...w.info, logs: w.info.logs.slice(-100) }))
+    .map(w => {
+      const { password, ...rest } = w.info;
+      return {
+        ...rest,
+        logs: w.info.logs.slice(-100),
+        hasPassword: w.info.status !== 'running' && !!password,
+      };
+    })
     .sort((a, b) => b.startedAt - a.startedAt);
 }
 
 export function getWorkerLogs(id: string): string[] {
   return workers.get(id)?.info.logs.slice() || [];
+}
+
+/**
+ * Port of api_dash.py:2071-2077: the password is only readable once the worker
+ * has finished, and only if one was actually captured.
+ */
+export function getWorkerPassword(id: string): { ok: true; password: string } | { ok: false; error: string } {
+  const entry = workers.get(id);
+  if (!entry) return { ok: false, error: 'Worker is no longer available' };
+  if (entry.info.status === 'running') return { ok: false, error: 'Wait for the worker to finish' };
+  if (!entry.info.password) return { ok: false, error: 'No signup password was saved for this worker' };
+  return { ok: true, password: entry.info.password };
 }
 
 export async function resolveWorkerExit(
@@ -264,6 +327,45 @@ async function upsertGeneratedLine(email: string, token: string): Promise<'added
     persist();
     return 'added';
   }
+}
+
+export type PlanRecord = {
+  email: string;
+  starter?: boolean;
+  start_plan?: boolean;
+  global_build?: boolean;
+  giveaway500?: boolean;
+  plans?: string[];
+  ts?: number;
+};
+
+/**
+ * The child writes its own verdict per account to plans<suffix>.jsonl
+ * (main.py:237). Each worker gets its own suffixed file, so scan the whole
+ * plans*.jsonl set exactly as generator.py:2559-2566 does.
+ */
+export function readPlanRecords(dir = generatorOutputDir()): Map<string, PlanRecord> {
+  const out = new Map<string, PlanRecord>();
+  const resultsDir = join(dir, 'results');
+  let names: string[] = [];
+  try {
+    names = readdirSync(resultsDir).filter(n => /^plans.*\.jsonl$/i.test(n));
+  } catch { return out; }
+  for (const name of names.sort()) {
+    try {
+      for (const raw of readFileSync(join(resultsDir, name), 'utf8').split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line) continue;
+        try {
+          const rec = JSON.parse(line) as PlanRecord;
+          const email = String(rec?.email || '').trim().toLowerCase();
+          // Later rows win: the file is append-only and re-runs re-report.
+          if (email) out.set(email, { ...rec, email });
+        } catch { /* skip malformed row */ }
+      }
+    } catch { /* unreadable file */ }
+  }
+  return out;
 }
 
 export async function importGeneratedResultFiles(
@@ -376,6 +478,9 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
   env.PYTHONUNBUFFERED = '1';
   env.ZAI_OUTPUT_DIR = outDir;
   env.ZAI_WORKER_ID = workerId;
+  // Per-process output suffix (generator.py:4314). Without it, parallel
+  // workers append to one accounts.txt/plans.jsonl and clobber each other.
+  env.ZAI_OUT_SUFFIX = workerId;
   env.ZAI_LOG_FILE = join(outDir, `worker-${workerId}.log`);
   env.ZAI_INBOX_URL = mail.inboxUrl || '';
   env.ZAI_INBOX_SECRET = mail.inboxSecret || '';
@@ -474,8 +579,11 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
     if (clean.includes('EMAIL_DOMAIN_BLOCKED')) {
       markDomainBlocked(domains[0]);
     }
+    readWorkerLine(info, clean);
     const jwtMatch = JWT_LINE_RE.exec(clean);
     if (jwtMatch) {
+      if (!info.email) info.email = jwtMatch[1].toLowerCase();
+      if (jwtMatch[2]) info.password = jwtMatch[2];
       void upsertGeneratedLine(jwtMatch[1].toLowerCase(), jwtMatch[3]).then(outcome => {
         if (outcome === 'added' || outcome === 'updated') info.imported++;
         const found = zaiAccounts().find(a => a.email.toLowerCase() === jwtMatch[1].toLowerCase());
@@ -521,6 +629,18 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
       if (!info.accountId && fileRes.emails.length) {
         const found = zaiAccounts().find(a => fileRes.emails.includes(a.email.toLowerCase()));
         if (found) info.accountId = found.id;
+      }
+
+      // plans.jsonl is authoritative over the prose markers: the child writes
+      // it after it knows the outcome (generator.py:2553-2567).
+      const email = (info.email || fileRes.emails[0] || '').toLowerCase();
+      const rec = email ? readPlanRecords(outDir).get(email) : undefined;
+      if (rec) {
+        if (typeof rec.starter === 'boolean') info.starter = rec.starter;
+        if (rec.start_plan) info.startPlan = true;
+        if (rec.global_build) info.globalBuild = true;
+        if (rec.giveaway500) info.giveaway500 = true;
+        if (!info.email) info.email = email;
       }
 
       if (exit.rawProxy && exit.ipSource === 'pool') {

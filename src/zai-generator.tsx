@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { AlertCircle, Bot, ChevronRight, Clipboard, Cpu, Loader2, Pause, Play, RefreshCw, RotateCcw, Square, Terminal, Trash2, Wrench } from 'lucide-react';
+import { AlertCircle, Bot, ChevronRight, Clipboard, Cpu, KeyRound, Loader2, Pause, Play, RefreshCw, RotateCcw, Square, Terminal, Trash2, Wrench } from 'lucide-react';
 import { api } from './api';
 import { Badge, Button, Field, Progress, Select, Toggle, usePoll, when } from './ui';
 import type { Notice } from './panels';
@@ -16,6 +16,13 @@ type WorkerInfo = {
   imported: number;
   category?: string;
   logs: string[];
+  email?: string;
+  hasPassword?: boolean;
+  starter?: boolean | null;
+  startPlan?: boolean;
+  globalBuild?: boolean;
+  giveaway500?: boolean;
+  giveaway500Unavailable?: boolean;
 };
 
 type AutoGenSnap = {
@@ -122,6 +129,18 @@ function WorkerLog({ id, text }: { id: string; text: string }) {
 
 const WORKER_TONE: Record<string, string> = { running: 'good', finished: 'good', stopped: 'warn', failed: 'bad' };
 
+/** Port of planBadges() (generator.js:22-31): what the run actually won. */
+function planBadges(w: WorkerInfo): { label: string; tone: string }[] {
+  const out: { label: string; tone: string }[] = [];
+  if (w.giveaway500) out.push({ label: '500M claimed', tone: 'warn' });
+  else if (w.giveaway500Unavailable) out.push({ label: '500M unavailable', tone: 'warn' });
+  if (w.globalBuild) out.push({ label: '100M global build', tone: 'warn' });
+  else if (w.startPlan) out.push({ label: 'Start Plan', tone: 'good' });
+  else if (w.starter === true) out.push({ label: 'Starter', tone: 'good' });
+  else if (w.starter === false && !w.startPlan && !w.giveaway500 && !w.globalBuild) out.push({ label: 'No plan', tone: '' });
+  return out;
+}
+
 /**
  * One self-contained card per worker, like the AutoZCoder job board: identity,
  * state, route, and its own log tail. A running worker opens expanded so new
@@ -136,6 +155,15 @@ function WorkerCard({ w, open, onToggle, onStop, onRemove, busy, notice }: {
     try { await navigator.clipboard.writeText(w.logs.join('\n')); notice('Log copied', 'ok'); }
     catch { notice('Could not copy the log', 'error'); }
   };
+  // The board snapshot carries a flag only; the secret is fetched on demand.
+  const copyPassword = async () => {
+    try {
+      const r = await api('/admin/zai/generator/workers/password', { id: w.id });
+      if (!r?.password) throw new Error(r?.error || 'No password');
+      await navigator.clipboard.writeText(r.password);
+      notice('Password copied', 'ok');
+    } catch { notice('Could not copy the password', 'error'); }
+  };
   return (
     <div className={`worker-card ${live ? 'live' : ''}`}>
       <div className="worker-card-head">
@@ -144,10 +172,13 @@ function WorkerCard({ w, open, onToggle, onStop, onRemove, busy, notice }: {
           <b className="mono">{w.id}</b>
         </button>
         <Badge state={WORKER_TONE[w.status] || ''}>{w.status}</Badge>
+        {w.email && <span className="mono text-xs muted truncate" title={w.email}>{w.email}</span>}
         <span className="mono text-xs faint" title={w.proxyUsed}>{w.ipSource}</span>
+        {planBadges(w).map(b => <Badge key={b.label} state={b.tone}>{b.label}</Badge>)}
         {w.imported > 0 && <span className="worker-chip">+{w.imported} imported</span>}
         {w.exitCode !== null && !live && <span className="faint text-xs">exit {w.exitCode}</span>}
         <span className="spacer" />
+        {w.hasPassword && <Button variant="quiet" onClick={copyPassword} title="Copy the signup password"><KeyRound size={14} /> Copy password</Button>}
         {!!w.logs.length && <Button variant="quiet" onClick={copyLog} title="Copy this worker's log"><Clipboard size={14} /> Copy log</Button>}
         {live
           ? <Button variant="danger" disabled={busy} onClick={onStop}>{busy ? <Loader2 size={14} className="spin" /> : <Square size={14} />} Kill</Button>
