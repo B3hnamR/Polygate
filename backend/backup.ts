@@ -66,6 +66,9 @@ export function restoreBackup(raw: unknown, passphrase: unknown, canRunLocal: bo
   const next = openBackup(raw, passphrase);
   // The WARP helper is a program the gateway starts: only a session that manages this machine may change which one (see checkHelperPath).
   if (!canRunLocal && next.warp) next.warp = { ...next.warp, helperPath: settings.warp?.helperPath || '' };
+  if (!canRunLocal && next.zai?.generator) {
+    next.zai = { ...next.zai, generator: { ...next.zai.generator, pythonExe: settings.zai?.generator?.pythonExe || '', zcodeautoDir: settings.zai?.generator?.zcodeautoDir || '' } };
+  }
   if (!canRunLocal) {
     const local = (settings.mcp?.servers || []).filter(s => s.transport === 'stdio');
     if (next.mcp || local.length) next.mcp = { ...(next.mcp || settings.mcp!), servers: [...(next.mcp?.servers || []).filter(s => s.transport !== 'stdio' && !local.some(l => l.id === s.id || l.name === s.name)), ...local] };

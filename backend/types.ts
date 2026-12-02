@@ -6,12 +6,55 @@ export type Provider = { id: string; name: string; kind: 'free' | 'openai' | 'op
 // Set when Polygate deployed a relay itself: what the platform calls it, so it can be updated or removed there later.
 export type Deployed = { platform: 'vercel' | 'netlify' | 'cloudflare'; name: string; region?: string; siteId?: string; account?: string; team?: string; runtime?: 'bun' | 'node' };
 export type Route = { id: string; name: string; kind: 'direct' | 'proxy' | 'relay' | 'warp'; url: string; token?: string; enabled: boolean; models: string[]; status?: string; latency?: number; cooldownUntil?: number; failures?: number; buffered?: boolean; poolUrls?: string[]; poolCount?: number; managed?: boolean; openUntil?: number; opened?: number; exhaustedUntil?: number; recheckedAt?: number; only?: Provider['kind']; deployed?: Deployed };
-// A Z.ai (ZCode coding plan) account imported into Polygate (backend/zai.ts). The token lives only in the encrypted settings vault.
-// quotas are per model, from the account's billing balance (resetsAt in ms; 0 = no reset known). exhausted and blocked are per model too.
+// A Z.ai (ZCode coding plan) account imported into Polygate (backend/zai.ts). Tokens stay only in the encrypted settings vault.
+// quotas are per model, from the account's billing balance (resetsAt in ms; 0 = no reset known). exhausted, blocked and modelCaps are per model too.
+export type ZaiErrorEntry = { ts: number; status: number; code: string; message: string; model: string };
+export type ZaiModelCap = { code: string; message: string; releaseAt: number };
 export type ZaiAccount = { id: string; email: string; name: string; deviceMid: string; token: string; expiresAt: number; enabled: boolean; addedAt: number; checkedAt?: number;
-  plans?: { name: string; status: string; endsAt: number }[]; quotas?: Record<string, { remaining: number; total: number; used: number; resetsAt: number }>;
-  problem?: string; exhausted?: Record<string, number>; blocked?: Record<string, { at: number; message: string }> };
-export type ZaiSettings = { active: string; accounts: ZaiAccount[] };
+  refreshToken?: string; clientId?: string; issuer?: string; source?: 'oauth' | 'app' | 'generator' | 'import' | 'pool';
+  lastUsed?: number; errorCount?: number; cooldownUntil?: number; authStrikes?: number; quotaStrikes?: number; suspendedUntil?: number;
+  plans?: { name: string; status: string; endsAt: number }[]; quotas?: Record<string, { remaining: number; total: number; used: number; resetsAt: number; startsAt?: number; pendingRemaining?: number; pendingTotal?: number; pendingStartsAt?: number }>;
+  problem?: string; exhausted?: Record<string, number>; blocked?: Record<string, { at: number; message: string }>;
+  modelCaps?: Record<string, ZaiModelCap>; errorHistory?: ZaiErrorEntry[] };
+export type ZaiStrategy = 'drain_first' | 'quota_aware' | 'least_in_flight' | 'lru' | 'round_robin';
+export type ZaiMailDomain = { domain: string; enabled: boolean; routingStatus?: string; zoneId?: string; catchAllTag?: string; lastCheckedAt?: number };
+export type ZaiMailSettings = {
+  cfAuthMode?: 'token' | 'global'; cfApiToken?: string; cfEmail?: string; cfGlobalKey?: string; cfAccountId?: string;
+  workerName?: string; workerUrl?: string; inboxUrl?: string; inboxSecret?: string;
+  domains?: ZaiMailDomain[]; rotateDomains?: boolean; activeDomain?: string; blockedDomains?: string[];
+};
+export type ZaiClaimSchedule = { enabled: boolean; dailyTime: string; utcOffsetHours: number; mode?: 'direct' | 'proxy'; lastRunDate?: string; lastRunAt?: number; lastResult?: any; lastError?: string };
+export type ZaiGeneratorOptions = {
+  browsers?: number; captcha?: 'auto' | 'ai' | 'classic' | 'mint' | 'manual'; aiJudge?: 'auto' | 'ai' | 'classic';
+  ipSources?: ('pool' | 'direct' | 'pin' | 'psiphon' | 'surfshark')[]; vpnMode?: 'spread' | 'single'; vpnPick?: string;
+  proxyTypes?: 'all' | 'socks' | 'socks5' | 'socks4' | 'http'; countryFilter?: string; pinnedProxy?: string;
+  browserDisplay?: 'auto' | 'desktop' | 'virtual' | 'headless'; retries?: number; claimStart?: boolean; claim100?: boolean; claim500?: boolean;
+};
+export type ZaiAutoGenConfig = {
+  mode: 'goal' | 'attempts'; target: number; attemptLimit: number; concurrency: number; cooldownSeconds: number;
+  ipSource: 'pool' | 'direct' | 'pin' | 'psiphon' | 'surfshark'; ipSources: ('pool' | 'direct' | 'pin' | 'psiphon' | 'surfshark')[];
+  ipMode: 'spread' | 'single'; ipPick: string; captcha: 'auto' | 'ai' | 'classic' | 'mint';
+  timeoutSeconds: number; failureLimit: number; browserDisplay: 'background' | 'desktop';
+};
+export type ZaiGeneratorSettings = {
+  zcodeautoDir?: string; pythonExe?: string; inviteCode?: string; options?: ZaiGeneratorOptions;
+  autoGenerate?: ZaiAutoGenConfig; aiJudge?: { url?: string; model?: string; apiKey?: string };
+};
+export type ZaiProxyFilterSettings = {
+  zaiVerify?: boolean; usedProxies?: string[]; badProxies?: string[]; deadCache?: Record<string, number>;
+  countries?: Record<string, string>; sourceYield?: Record<string, { fetched: number; verified: number; lastAt: number }>;
+  autoRecheckMinutes?: number; preset?: 'balanced' | 'thorough' | 'fast';
+};
+export type ZaiSettings = {
+  active: string; accounts: ZaiAccount[];
+  poolMode?: 'pool' | 'single'; strategy?: ZaiStrategy;
+  maxInFlightPerAccount?: number; acquireWaitMs?: number; cooldownSec?: number; blockedModelCooldownSec?: number;
+  balancePollSec?: number; refreshLeadSec?: number; allowTokenRefresh?: boolean;
+  pacing?: { enabled: boolean; minGapMs: number; maxGapMs: number };
+  affinityTtlMs?: number; bootstrapHarness?: boolean; clientVersion?: string;
+  autoFreeFallback?: { enabled: boolean; chain: string[] };
+  mail?: ZaiMailSettings; claimSchedule?: ZaiClaimSchedule; generator?: ZaiGeneratorSettings; proxyFilter?: ZaiProxyFilterSettings;
+};
 export type Model = { id: string; upstreamId: string; providerId: string; name: string; context: number; output: number; reasoning: boolean; tools: boolean; images?: boolean; state: 'unchecked' | 'available' | 'cooldown' | 'unavailable'; latency: number; score: number; priority: number; failCount: number; cooldownUntil: number; checkedAt: number; error: string; lastStatus?: number; okAt?: number };
 // Set by a provider adapter on a refusal that is known to belong to one model's own allowance, so a run over the provider goes on to the next model.
 export const LIMIT_SCOPE = 'x-polygate-limit-scope';
@@ -41,6 +84,6 @@ export type McpSettings = { enabled: boolean; builtin: boolean; builtinKeys?: st
 // A step is a model id, or one of the auto aliases (auto, auto:smart, auto:fast).
 export type Chain = { id: string; name: string; description?: string; enabled: boolean; models: string[]; created?: number };
 export type Settings = { chains?: Chain[]; enabled: boolean; maxConcurrent: number; noLimitDefaults?: boolean; maxQueue: number; timeoutMs: number; retries: number; fallback: boolean; strategy: 'single' | 'round_robin' | 'random' | 'fastest'; routeId: string; rotate: boolean; spreadDirect?: boolean; deployTokens?: { vercel?: string; netlify?: string; cloudflare?: string }; deployAccounts?: { cloudflare?: string }; refreshMinutes: number; autoProbe: boolean; warpProxyPort: number; warp?: WarpSettings; psiphon?: PsiphonSettings; surfshark?: SurfsharkSettings; pool?: PoolSettings; failover?: boolean; cooldowns?: boolean; trimTools?: boolean; agentBackups?: boolean; checklistAck?: Record<string, string>; exhaustedFailover?: boolean; relayRecheck?: boolean; relayRotations?: number; catalogDirect?: boolean; previousRouteId?: string; managedChoice?: string; allowDirect?: boolean; queueWaitMs?: number; notify?: { webhookUrl?: string; minLevel?: 'info' | 'success' | 'warning' | 'error' }; https?: HttpsSettings; mcp?: McpSettings; zai?: ZaiSettings; proxyLists?: { builtin: boolean; sources: ProxySource[] }; providers: Provider[]; routes: Route[]; admin?: { password?: { salt: string; hash: string }; epoch?: number }; keys: ApiKey[] };
-export type LogRow = { id: string; time: number; model: string; provider: string; protocol: string; route: string; status: number; ms: number; input: number; output: number; error: string; keyId: string; fault?: boolean; detail?: string; hasDetail?: number; session?: string;
+export type LogRow = { id: string; time: number; model: string; provider: string; protocol: string; route: string; status: number; ms: number; input: number; output: number; error: string; keyId: string; fault?: boolean; detail?: string; hasDetail?: number; session?: string; accountId?: string;
   // Tokens by the attempt that used them (a failed model or exit before the one that answered); only for usage totals, not the log row.
   spent?: { model: string; route: string; input: number; output: number }[] };
