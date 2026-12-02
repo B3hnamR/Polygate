@@ -150,7 +150,29 @@ export function PoolPanel({notice,action,refresh,go,backup}:{notice:Notice;actio
       <Toggle checked={cfg.standby!==false} onChange={v=>setCfg({...cfg,standby:v})} label="Keep clean proxies on standby" detail="In the background, runs the same funnel on a few proxies at a time to find exits that still have Free allowance. When your exit is used up, requests move to one of these immediately."/>
       <div className="form-grid"><Field label="Clean exits to keep ready" hint="Different exit addresses only: proxies sharing an address share one allowance."><input type="number" min={1} max={20} value={cfg.standbyTarget??5} onChange={e=>setCfg({...cfg,standbyTarget:+e.target.value})}/></Field></div>
       <div className="form-actions"><Button variant="primary" onClick={()=>call('cfg','/admin/pool/settings',cfg,'Pool settings saved')}>Save settings</Button></div></details>}
+    <ZaiSignupProxyBar notice={notice}/>
   </section>;
+}
+function ZaiSignupProxyBar({notice}:{notice:Notice}){
+  const {data,reload}=usePoll<any>('/admin/zai/proxies',3500);
+  const [busy,setBusy]=useState('');
+  const act=async(name:string,path:string,body:unknown,ok:string)=>{setBusy(name);try{await api(path,body);if(ok)notice(ok);await reload();}catch(e){notice(errorOf(e),'error');}finally{setBusy('');}};
+  if(!data)return null;
+  const v=data.verifyJob;
+  return <details className="disclosure pool-settings"><summary>Z.ai Signup Proxy Filter &amp; GeoIP ({data.verifiedCount} verified · {data.usedCount} used · {data.badCount} bad · {data.deadCount} dead)</summary>
+    <p className="subtle" style={{marginTop:6}}>Verifies saved pool proxies against <code>chat.z.ai</code> and resolves GeoIP country codes for the account generator.</p>
+    <div className="warp-stats" style={{margin:'8px 0'}}>
+      <div><span>Z.ai verified</span><strong>{data.verifiedCount}</strong></div>
+      <div><span>Used / Bad / Dead</span><strong>{data.usedCount} / {data.badCount} / {data.deadCount}</strong></div>
+      <div><span>GeoIP countries</span><strong>{data.countryCount}</strong></div>
+    </div>
+    <div className="form-actions left">
+      {v?.running?<Button disabled={!!busy} onClick={()=>void act('zstop','/admin/zai/proxies/stop',{},'Stopped Z.ai verification')}><Square size={13}/>Stop ({v.done}/{v.total})</Button>
+        :<Button variant="primary" disabled={!!busy} onClick={()=>void act('zver','/admin/zai/proxies/verify',{preset:data.config?.preset||'balanced'},'Started Z.ai proxy verification')}><Radar size={14}/>Verify Pool for Z.ai</Button>}
+      <Button disabled={!!busy} onClick={()=>void act('zcused','/admin/zai/proxies/clear',{which:'used'},'Cleared used signup proxies')}>Clear Used</Button>
+      <Button disabled={!!busy} onClick={()=>void act('zcall','/admin/zai/proxies/clear',{which:'all'},'Cleared used/bad/dead signup lists')}>Clear All Lists</Button>
+    </div>
+  </details>;
 }
 // ---------- scoped API keys ----------
 type KeyInfo=Snapshot['settings']['keys'][number];

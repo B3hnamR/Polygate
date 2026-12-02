@@ -1,0 +1,664 @@
+import { useEffect, useState } from 'react';
+import { AlertCircle, Bot, Cpu, Loader2, Pause, Play, RefreshCw, RotateCcw, Square, Terminal, Wrench } from 'lucide-react';
+import { api } from './api';
+import { Badge, Button, Field, Progress, Select, Toggle, usePoll, when } from './ui';
+import type { Notice } from './panels';
+
+type WorkerInfo = {
+  id: string;
+  kind: 'manual' | 'autogen' | 'claim';
+  status: 'running' | 'stopped' | 'finished' | 'failed';
+  startedAt: number;
+  finishedAt: number;
+  exitCode: number | null;
+  ipSource: string;
+  proxyUsed: string;
+  imported: number;
+  category?: string;
+  logs: string[];
+};
+
+type AutoGenSnap = {
+  status: 'idle' | 'preparing' | 'running' | 'paused' | 'stopping' | 'stopped' | 'completed' | 'failed' | 'interrupted';
+  reason: string;
+  runId: string;
+  config: {
+    mode: 'goal' | 'attempts';
+    target: number;
+    attemptLimit: number;
+    concurrency: number;
+    cooldownSeconds: number;
+    ipSource: string;
+    ipSources: ('pool' | 'direct' | 'pin' | 'psiphon' | 'surfshark')[];
+    ipMode: 'spread' | 'single';
+    ipPick: string;
+    captcha: 'auto' | 'ai' | 'classic' | 'mint';
+    timeoutSeconds: number;
+    failureLimit: number;
+    browserDisplay: 'background' | 'desktop';
+  };
+  counts: {
+    attempts: number;
+    completedAttempts: number;
+    qualified: number;
+    failed: number;
+    duplicates: number;
+    noPlan: number;
+    consecutiveFailures: number;
+  };
+  categories: Record<string, number>;
+  active: number;
+  events: { id: number; ts: number; level: string; message: string; worker?: string }[];
+  startedAt: number;
+  finishedAt: number;
+};
+
+type GenSnapshot = {
+  settings: {
+    zcodeautoDir: string;
+    pythonExe: string;
+    inviteCode: string;
+    options: {
+      browsers: number;
+      captcha: string;
+      aiJudge: string;
+      ipSources: string[];
+      vpnMode: 'spread' | 'single';
+      vpnPick: string;
+      proxyTypes: string;
+      countryFilter: string;
+      pinnedProxy: string;
+      browserDisplay: 'auto' | 'desktop' | 'virtual' | 'headless';
+      retries: number;
+      claimStart: boolean;
+      claim100: boolean;
+      claim500: boolean;
+    };
+    aiJudge: { url: string; model: string; apiKey: string; apiKeySet: boolean };
+  };
+  workers: WorkerInfo[];
+  mailReady: boolean;
+  usableDomains: string[];
+  autogen: AutoGenSnap;
+};
+
+const ALL_IP_SOURCES: { id: 'pool' | 'direct' | 'psiphon' | 'surfshark' | 'pin'; label: string }[] = [
+  { id: 'pool', label: 'Proxy Pool' },
+  { id: 'psiphon', label: 'Psiphon' },
+  { id: 'surfshark', label: 'Surfshark' },
+  { id: 'pin', label: 'Pinned Proxy' },
+  { id: 'direct', label: 'Direct IP' },
+];
+
+export function ZaiGeneratorPage({
+  mode,
+  notice,
+  go,
+}: {
+  mode: 'manual' | 'autogen';
+  notice: Notice;
+  go: (p: 'Email setup' | 'Doctor' | 'Providers') => void;
+}) {
+  const { data, reload, error } = usePoll<GenSnapshot>('/admin/zai/generator', 2000);
+  const { data: autoData, reload: reloadAuto } = usePoll<{ status: AutoGenSnap; savedConfig: AutoGenSnap['config'] }>('/admin/zai/autogen', 2000);
+  const [busy, setBusy] = useState('');
+  const [selectedWorker, setSelectedWorker] = useState('');
+
+  // Manual form
+  const [manualCount, setManualCount] = useState(1);
+  const [manualForm, setManualForm] = useState<GenSnapshot['settings'] | null>(null);
+  const [judgeKey, setJudgeKey] = useState('');
+  const [manualDirty, setManualDirty] = useState(false);
+
+  // AutoGen form
+  const [autoForm, setAutoForm] = useState<AutoGenSnap['config'] | null>(null);
+  const [autoDirty, setAutoDirty] = useState(false);
+
+  useEffect(() => {
+    if (data && !manualDirty) setManualForm(data.settings);
+    if (autoData && !autoDirty) setAutoForm(autoData.savedConfig);
+  }, [data, autoData, manualDirty, autoDirty]);
+
+  async function run<T = any>(name: string, path: string, body: unknown, okMsg = ''): Promise<T | null> {
+    setBusy(name);
+    try {
+      const res = await api(path, body);
+      if (okMsg) notice(okMsg);
+      await Promise.all([reload(), reloadAuto()]);
+      return res as T;
+    } catch (e: any) {
+      notice(e?.message || String(e), 'error');
+      return null;
+    } finally {
+      setBusy('');
+    }
+  }
+
+  if (!data && error) {
+    return (
+      <div className="error-banner" role="alert">
+        <AlertCircle size={16} />
+        <span>{error}</span>
+        <Button onClick={() => void reload()}>Try again</Button>
+      </div>
+    );
+  }
+  if (!data || !manualForm || !autoForm) {
+    return (
+      <div className="loading">
+        <Loader2 className="spin" /> Loading Z.ai Generator…
+      </div>
+    );
+  }
+
+  const ag = autoData?.status || data.autogen;
+  const activeWorker = data.workers.find(w => w.id === selectedWorker) || data.workers[0];
+  const toggleSource = (list: string[], id: string) => (list.includes(id) ? list.filter(x => x !== id) : [...list, id]);
+
+  const mailBanner = !data.mailReady && (
+    <div className="dialog-note warn" style={{ marginBottom: 14 }}>
+      <AlertCircle size={16} />
+      <p style={{ flex: 1 }}>
+        <strong>Email setup required:</strong> Configure a Cloudflare Mail Worker &amp; catch-all domain before launching signups.
+      </p>
+      <Button onClick={() => go('Email setup')}>Open Email Setup</Button>
+      <Button onClick={() => go('Doctor')}>Open Doctor</Button>
+    </div>
+  );
+
+  if (mode === 'autogen') {
+    const active = ['preparing', 'running', 'stopping'].includes(ag.status);
+    const goalTotal = ag.config.mode === 'goal' ? ag.config.target : ag.config.attemptLimit;
+    const goalCurrent = ag.config.mode === 'goal' ? ag.counts.qualified : ag.counts.completedAttempts;
+    const pct = goalTotal > 0 ? Math.min(100, Math.round((goalCurrent / goalTotal) * 100)) : 0;
+
+    return (
+      <div className="stack-lg">
+        {mailBanner}
+        <section className="section-block form-section">
+          <div className="section-top">
+            <div className="section-title">
+              <Bot size={19} />
+              <h2>Auto Generate Controller</h2>
+            </div>
+            <Badge state={ag.status === 'running' || ag.status === 'completed' ? 'healthy' : ag.status === 'paused' || ag.status === 'interrupted' ? 'cooldown' : ag.status === 'failed' ? 'error' : 'neutral'}>
+              {ag.status.toUpperCase()}{ag.reason ? ` · ${ag.reason}` : ''}
+            </Badge>
+          </div>
+          <p className="subtle">
+            Runs supervised signup workers until your target qualified Z.ai account count (or attempt budget) is met. Auto-pauses cleanly on domain blocks or consecutive failures, and recovers across gateway restarts.
+          </p>
+
+          <div className="warp-stats" style={{ marginBottom: 12 }}>
+            <div><span>Qualified</span><strong>{ag.counts.qualified}</strong></div>
+            <div><span>Attempts</span><strong>{ag.counts.completedAttempts} / {ag.counts.attempts}</strong></div>
+            <div><span>Active Slots</span><strong>{ag.active}</strong></div>
+            <div><span>Duplicates / Failed</span><strong>{ag.counts.duplicates} / {ag.counts.failed}</strong></div>
+          </div>
+
+          {(active || ag.counts.attempts > 0) && (
+            <div className="progress-block" style={{ marginBottom: 14 }}>
+              <Progress value={pct} label="Auto Generate progress" />
+              <small>{goalCurrent} of {goalTotal} {ag.config.mode === 'goal' ? 'qualified accounts' : 'attempts'}</small>
+            </div>
+          )}
+
+          <div className="form-grid three">
+            <Field label="Run Mode">
+              <Select
+                value={autoForm.mode}
+                onChange={v => {
+                  setAutoDirty(true);
+                  setAutoForm(f => f && ({ ...f, mode: v as 'goal' | 'attempts' }));
+                }}
+              >
+                <option value="goal">Reach Target Qualified Count</option>
+                <option value="attempts">Fixed Attempt Budget</option>
+              </Select>
+            </Field>
+            <Field label="Target Qualified">
+              <input
+                type="number"
+                min={1}
+                max={500}
+                value={autoForm.target}
+                onChange={e => {
+                  setAutoDirty(true);
+                  setAutoForm(f => f && ({ ...f, target: Number(e.target.value) }));
+                }}
+              />
+            </Field>
+            <Field label="Max Attempts Cap">
+              <input
+                type="number"
+                min={1}
+                max={2000}
+                value={autoForm.attemptLimit}
+                onChange={e => {
+                  setAutoDirty(true);
+                  setAutoForm(f => f && ({ ...f, attemptLimit: Number(e.target.value) }));
+                }}
+              />
+            </Field>
+            <Field label="Concurrency (workers)">
+              <input
+                type="number"
+                min={1}
+                max={8}
+                value={autoForm.concurrency}
+                onChange={e => {
+                  setAutoDirty(true);
+                  setAutoForm(f => f && ({ ...f, concurrency: Number(e.target.value) }));
+                }}
+              />
+            </Field>
+            <Field label="Slot Cooldown (sec)">
+              <input
+                type="number"
+                min={0}
+                max={300}
+                value={autoForm.cooldownSeconds}
+                onChange={e => {
+                  setAutoDirty(true);
+                  setAutoForm(f => f && ({ ...f, cooldownSeconds: Number(e.target.value) }));
+                }}
+              />
+            </Field>
+            <Field label="Failure Limit (auto-pause)">
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={autoForm.failureLimit}
+                onChange={e => {
+                  setAutoDirty(true);
+                  setAutoForm(f => f && ({ ...f, failureLimit: Number(e.target.value) }));
+                }}
+              />
+            </Field>
+            <Field label="Attempt Timeout (sec)">
+              <input
+                type="number"
+                min={30}
+                max={900}
+                value={autoForm.timeoutSeconds}
+                onChange={e => {
+                  setAutoDirty(true);
+                  setAutoForm(f => f && ({ ...f, timeoutSeconds: Number(e.target.value) }));
+                }}
+              />
+            </Field>
+            <Field label="Captcha Strategy">
+              <Select
+                value={autoForm.captcha}
+                onChange={v => {
+                  setAutoDirty(true);
+                  setAutoForm(f => f && ({ ...f, captcha: v as any }));
+                }}
+              >
+                <option value="auto">Auto (Mint + AI fallback)</option>
+                <option value="mint">Traceless Captcha Mint</option>
+                <option value="ai">AI Slider Judge</option>
+                <option value="classic">Classic Computer Vision</option>
+              </Select>
+            </Field>
+            <Field label="Browser Display">
+              <Select
+                value={autoForm.browserDisplay}
+                onChange={v => {
+                  setAutoDirty(true);
+                  setAutoForm(f => f && ({ ...f, browserDisplay: v as 'background' | 'desktop' }));
+                }}
+              >
+                <option value="background">Background / Headless (Xvfb/Server ready)</option>
+                <option value="desktop">Visible Desktop Window</option>
+              </Select>
+            </Field>
+          </div>
+
+          <div className="field" style={{ marginTop: 8 }}>
+            <span>Exit IP Sources (in priority order)</span>
+            <div className="chip-row" style={{ marginTop: 6 }}>
+              {ALL_IP_SOURCES.map(src => {
+                const on = autoForm.ipSources.includes(src.id);
+                return (
+                  <button
+                    key={src.id}
+                    type="button"
+                    className={`button ${on ? 'primary' : ''}`}
+                    onClick={() => {
+                      const next = toggleSource(autoForm.ipSources, src.id) as AutoGenSnap['config']['ipSources'];
+                      if (next.length) {
+                        setAutoDirty(true);
+                        setAutoForm(f => f && ({ ...f, ipSources: next, ipSource: next[0] }));
+                      }
+                    }}
+                  >
+                    {src.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="form-actions" style={{ marginTop: 14 }}>
+            {!active && ag.status !== 'paused' && ag.status !== 'interrupted' && (
+              <Button variant="primary" disabled={!!busy} onClick={() => void run('ag-start', '/admin/zai/autogen/start', autoForm, 'Auto Generate started')}>
+                <Play size={14} /> Start Auto Generate
+              </Button>
+            )}
+            {(ag.status === 'paused' || ag.status === 'interrupted') && (
+              <Button variant="primary" disabled={!!busy} onClick={() => void run('ag-resume', '/admin/zai/autogen/resume', {}, 'Resumed Auto Generate')}>
+                <Play size={14} /> Resume
+              </Button>
+            )}
+            {ag.status === 'running' && (
+              <Button disabled={!!busy} onClick={() => void run('ag-pause', '/admin/zai/autogen/pause', {}, 'Paused Auto Generate')}>
+                <Pause size={14} /> Pause
+              </Button>
+            )}
+            {active && (
+              <Button disabled={!!busy} onClick={() => void run('ag-stop', '/admin/zai/autogen/stop', {}, 'Stop requested')}>
+                <Square size={14} /> Stop
+              </Button>
+            )}
+            {!active && (
+              <Button disabled={!!busy} onClick={() => void run('ag-reset', '/admin/zai/autogen/reset', {}, 'Reset progress')}>
+                <RotateCcw size={14} /> Reset Progress
+              </Button>
+            )}
+            <Button disabled={!!busy || !autoDirty} onClick={async () => { if (await run('ag-save', '/admin/zai/autogen/config', autoForm, 'Auto Generate settings saved')) setAutoDirty(false); }}>
+              Save Config
+            </Button>
+          </div>
+        </section>
+
+        <section className="section-block form-section">
+          <div className="section-top">
+            <div className="section-title">
+              <Terminal size={18} />
+              <h2>Events &amp; Outcome Breakdown</h2>
+            </div>
+          </div>
+          {Object.keys(ag.categories).length > 0 && (
+            <div className="chip-row" style={{ marginBottom: 10 }}>
+              {Object.entries(ag.categories).map(([cat, count]) => (
+                <span key={cat} className={`chip ${cat === 'qualified' ? 'ok' : 'warn'}`}>
+                  {cat.replace(/_/g, ' ')}: {count}
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="code-block" style={{ maxHeight: 240, overflow: 'auto', fontSize: 12 }}>
+            {ag.events.length ? ag.events.slice(-40).map(ev => `[${when(ev.ts)}] ${ev.message}`).join('\n') : 'No Auto Generate events yet.'}
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  return (
+    <div className="stack-lg">
+      {mailBanner}
+      <section className="section-block form-section">
+        <div className="section-top">
+          <div className="section-title">
+            <Wrench size={19} />
+            <h2>Manual Z.ai Signup Runner</h2>
+          </div>
+          <Badge state={data.usableDomains.length ? 'healthy' : 'cooldown'}>
+            {data.usableDomains.length ? `Domains: ${data.usableDomains.join(', ')}` : 'No usable domains'}
+          </Badge>
+        </div>
+        <p className="subtle">
+          Launches one or more supervised Playwright signup passes with your selected IP sources, captcha solver, AI Judge, and post-signup Start Plan claim options. Accounts auto-import directly into Z.ai Pool.
+        </p>
+
+        <div className="form-grid three">
+          <Field label="Accounts to Generate">
+            <input type="number" min={1} max={50} value={manualCount} onChange={e => setManualCount(Number(e.target.value) || 1)} />
+          </Field>
+          <Field label="Captcha Strategy">
+            <Select
+              value={manualForm.options.captcha}
+              onChange={v => {
+                setManualDirty(true);
+                setManualForm(f => f && ({ ...f, options: { ...f.options, captcha: v } }));
+              }}
+            >
+              <option value="auto">Auto</option>
+              <option value="mint">Traceless Captcha Mint</option>
+              <option value="ai">AI Judge</option>
+              <option value="classic">Classic Vision</option>
+              <option value="manual">Manual Slider</option>
+            </Select>
+          </Field>
+          <Field label="Browser Display">
+            <Select
+              value={manualForm.options.browserDisplay}
+              onChange={v => {
+                setManualDirty(true);
+                setManualForm(f => f && ({ ...f, options: { ...f.options, browserDisplay: v as any } }));
+              }}
+            >
+              <option value="auto">Auto (desktop on Windows, headless on Linux VPS)</option>
+              <option value="desktop">Desktop Browser</option>
+              <option value="virtual">Linux Virtual Display (xvfb-run)</option>
+              <option value="headless">Headless Chromium</option>
+            </Select>
+          </Field>
+          <Field label="Invite Code">
+            <input
+              value={manualForm.inviteCode}
+              onChange={e => {
+                setManualDirty(true);
+                setManualForm(f => f && ({ ...f, inviteCode: e.target.value }));
+              }}
+            />
+          </Field>
+          <Field label="Proxy Type Filter">
+            <Select
+              value={manualForm.options.proxyTypes}
+              onChange={v => {
+                setManualDirty(true);
+                setManualForm(f => f && ({ ...f, options: { ...f.options, proxyTypes: v } }));
+              }}
+            >
+              <option value="all">All (HTTP + SOCKS)</option>
+              <option value="socks">SOCKS4/5</option>
+              <option value="socks5">SOCKS5 only</option>
+              <option value="http">HTTP only</option>
+            </Select>
+          </Field>
+          <Field label="Country Filter (optional)" hint="Comma-separated ISO codes, e.g. US,DE">
+            <input
+              value={manualForm.options.countryFilter}
+              onChange={e => {
+                setManualDirty(true);
+                setManualForm(f => f && ({ ...f, options: { ...f.options, countryFilter: e.target.value } }));
+              }}
+              placeholder="Any country"
+            />
+          </Field>
+        </div>
+
+        <div className="field" style={{ marginTop: 8 }}>
+          <span>IP Sources</span>
+          <div className="chip-row" style={{ marginTop: 6 }}>
+            {ALL_IP_SOURCES.map(src => {
+              const on = manualForm.options.ipSources.includes(src.id);
+              return (
+                <button
+                  key={src.id}
+                  type="button"
+                  className={`button ${on ? 'primary' : ''}`}
+                  onClick={() => {
+                    const next = toggleSource(manualForm.options.ipSources, src.id);
+                    if (next.length) {
+                      setManualDirty(true);
+                      setManualForm(f => f && ({ ...f, options: { ...f.options, ipSources: next } }));
+                    }
+                  }}
+                >
+                  {src.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {manualForm.options.ipSources.includes('pin') && (
+          <Field label="Pinned Proxy URL" hint="Used when Pinned Proxy is selected">
+            <input
+              value={manualForm.options.pinnedProxy}
+              onChange={e => {
+                setManualDirty(true);
+                setManualForm(f => f && ({ ...f, options: { ...f.options, pinnedProxy: e.target.value } }));
+              }}
+              placeholder="socks5://127.0.0.1:1080"
+            />
+          </Field>
+        )}
+
+        <details className="disclosure" style={{ marginTop: 12 }}>
+          <summary>Advanced: AI Judge Endpoint, Python Path &amp; Claim Options</summary>
+          <div className="form-grid" style={{ marginTop: 10 }}>
+            <Field label="AI Judge Base URL (optional)" hint="Leave empty to use Polygate's own local gateway">
+              <input
+                value={manualForm.aiJudge.url}
+                onChange={e => {
+                  setManualDirty(true);
+                  setManualForm(f => f && ({ ...f, aiJudge: { ...f.aiJudge, url: e.target.value } }));
+                }}
+                placeholder="Default: local Polygate /v1"
+              />
+            </Field>
+            <Field label="AI Judge Model">
+              <input
+                value={manualForm.aiJudge.model}
+                onChange={e => {
+                  setManualDirty(true);
+                  setManualForm(f => f && ({ ...f, aiJudge: { ...f.aiJudge, model: e.target.value } }));
+                }}
+              />
+            </Field>
+            <Field label="AI Judge API Key (optional)" hint={manualForm.aiJudge.apiKeySet ? 'Saved encrypted' : ''}>
+              <input
+                type="password"
+                value={judgeKey}
+                onChange={e => {
+                  setManualDirty(true);
+                  setJudgeKey(e.target.value);
+                }}
+                placeholder={manualForm.aiJudge.apiKeySet ? '•••••••• (saved)' : 'Uses gateway key if empty'}
+              />
+            </Field>
+            <Field label="Custom Python Exe (optional)">
+              <input
+                value={manualForm.pythonExe}
+                onChange={e => {
+                  setManualDirty(true);
+                  setManualForm(f => f && ({ ...f, pythonExe: e.target.value }));
+                }}
+                placeholder="Auto-detect genenv / PATH"
+              />
+            </Field>
+          </div>
+          <Toggle
+            checked={manualForm.options.claimStart}
+            onChange={v => {
+              setManualDirty(true);
+              setManualForm(f => f && ({ ...f, options: { ...f.options, claimStart: v } }));
+            }}
+            label="Auto-claim Start Plan immediately after signup"
+          />
+        </details>
+
+        <div className="form-actions" style={{ marginTop: 14 }}>
+          <Button
+            variant="primary"
+            disabled={!!busy}
+            onClick={() =>
+              void run(
+                'man-start',
+                '/admin/zai/generator/start',
+                {
+                  count: manualCount,
+                  ipSources: manualForm.options.ipSources,
+                  proxyTypes: manualForm.options.proxyTypes,
+                  countryFilter: manualForm.options.countryFilter,
+                  pinnedProxy: manualForm.options.pinnedProxy,
+                  captcha: manualForm.options.captcha,
+                  browserDisplay: manualForm.options.browserDisplay,
+                  inviteCode: manualForm.inviteCode,
+                  claimStart: manualForm.options.claimStart,
+                },
+                'Launched signup worker'
+              )
+            }
+          >
+            <Play size={14} /> Start Manual Signup ({manualCount})
+          </Button>
+          <Button disabled={!!busy} onClick={() => void run('man-stop', '/admin/zai/generator/stop', {}, 'Stopped active generator workers')}>
+            <Square size={14} /> Stop All Workers
+          </Button>
+          <Button disabled={!!busy} onClick={async () => {
+            const r = await run<any>('imp', '/admin/zai/generator/import-results', {});
+            if (r) notice(`Scanned results: imported ${r.imported}, updated ${r.updated}`);
+          }}>
+            <RefreshCw size={14} /> Import Disk Results
+          </Button>
+          <Button
+            disabled={!!busy || !manualDirty}
+            onClick={async () => {
+              const payload = {
+                ...manualForm,
+                ...(judgeKey.trim() ? { aiJudge: { ...manualForm.aiJudge, apiKey: judgeKey.trim() } } : {}),
+              };
+              if (await run('save-gen', '/admin/zai/generator/settings', payload, 'Generator settings saved')) {
+                setManualDirty(false);
+                setJudgeKey('');
+              }
+            }}
+          >
+            Save Defaults
+          </Button>
+        </div>
+      </section>
+
+      <section className="section-block form-section">
+        <div className="section-top">
+          <div className="section-title">
+            <Cpu size={18} />
+            <h2>Worker Processes &amp; Logs</h2>
+          </div>
+          <span className="subtle">{data.workers.filter(w => w.status === 'running').length} running</span>
+        </div>
+
+        {data.workers.length > 0 ? (
+          <>
+            <div className="chip-row" style={{ marginBottom: 10 }}>
+              {data.workers.map(w => (
+                <button
+                  key={w.id}
+                  type="button"
+                  className={`button ${activeWorker?.id === w.id ? 'primary' : ''}`}
+                  onClick={() => setSelectedWorker(w.id)}
+                >
+                  {w.id} · {w.status} ({w.ipSource}, +{w.imported})
+                </button>
+              ))}
+            </div>
+            {activeWorker && (
+              <pre className="code-block" style={{ maxHeight: 280, overflow: 'auto', fontSize: 12 }}>
+                {activeWorker.logs.length ? activeWorker.logs.join('\n') : `Worker ${activeWorker.id} starting (${activeWorker.proxyUsed})…`}
+              </pre>
+            )}
+          </>
+        ) : (
+          <p className="muted">No worker runs recorded in this session yet.</p>
+        )}
+      </section>
+    </div>
+  );
+}

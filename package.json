@@ -161,6 +161,24 @@
         ]
       },
       {
+        "from": "resources/generator",
+        "to": "generator",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**"
+        ]
+      },
+      {
+        "from": "resources/mail-worker",
+        "to": "mail-worker",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "vendor/captcha-mint",
+        "to": "captcha-mint",
+        "filter": ["**/*"]
+      },
+      {
         "from": "vendor/licenses",
         "to": "licenses",
         "filter": ["**/*"]

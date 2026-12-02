@@ -17,6 +17,10 @@ COPY desktop/releases.cjs ./desktop/releases.cjs
 COPY vendor/bridge ./vendor/bridge
 COPY vendor/protocols ./vendor/protocols
 COPY relays ./relays
+COPY resources/mail-worker ./resources/mail-worker
+COPY resources/generator ./resources/generator
+COPY vendor/captcha-mint ./vendor/captcha-mint
+RUN cd vendor/captcha-mint && bun install --production
 RUN bun build backend/main.ts --target bun --outfile /out/gateway.js && bun build backend/manage.ts --target bun --outfile /out/manage.js
 
 FROM python:3.13-slim-bookworm AS wireproxy
@@ -40,11 +44,14 @@ RUN mkdir -p /out/warp /out/surfshark /out/psiphon && \
 
 FROM oven/bun:1.4.4
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 python3-venv python3-pip xvfb && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=gateway /out /app/build
 COPY --from=ui /src/dist /app/dist
 COPY relays /app/relays
+COPY --from=gateway /src/resources/generator /app/resources/generator
+COPY --from=gateway /src/resources/mail-worker /app/resources/mail-worker
+COPY --from=gateway /src/vendor/captcha-mint /app/vendor/captcha-mint
 COPY --from=wireproxy /out/warp /app/warp
 COPY --from=wireproxy /out/surfshark /app/surfshark
 COPY --from=wireproxy /out/psiphon /app/psiphon

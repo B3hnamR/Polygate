@@ -64,7 +64,7 @@ export function RoutingMap({data,act,pending,notice,go,onTest,onManage,onDelete,
   const countFor=(p:Provider)=>metrics?.byProvider.find(x=>x.provider===p.id)?.requests||0;
   const routeCount=(r:Route)=>metrics?.byRoute.find(x=>x.route===r.name)?.requests||0;
   const linkCount=(p:Provider,r:Route)=>metrics?.byLink?.find(x=>x.provider===p.id&&x.route===r.name)?.requests||0;
-  const followers=s.providers.filter(p=>p.kind!=='zai'&&!routesOf(p));
+  const followers=s.providers.filter(p=>!routesOf(p));
   // The route in use, and why it cannot take requests right now (empty when it can).
   const inUse=s.routes.find(r=>r.id===s.routeId);
   const inUseOut=!inUse?'':!inUse.enabled?'is switched off':usedUp(inUse)?'is used up':resting(inUse)?'is resting after errors':'';
@@ -76,7 +76,6 @@ export function RoutingMap({data,act,pending,notice,go,onTest,onManage,onDelete,
     const out:Line[]=[];
     for(const p of s.providers){
       out.push({id:'in:'+p.id,kind:'in',from:'requests',to:providerNode(p.id),provider:p,requests:countFor(p),state:!s.enabled||!p.enabled?'paused':'live',why:!s.enabled?'The gateway is paused':!p.enabled?`${p.name} is switched off`:'Requests can use this provider'});
-      if(p.kind==='zai'){const zset=routesOf(p);const r=s.routes.find(x=>x.id===(zset?.ids[0]||'direct'));if(r)out.push({id:'locked:'+p.id,kind:'locked',from:providerNode(p.id),to:routeNode(r.id),provider:p,route:r,requests:linkCount(p,r),...(zset?linkState(p,r,!!zset.paused?.includes(r.id)):{state:p.enabled?'live' as const:'off' as const,why:p.enabled?'Z.ai uses Direct unless you give it a proxy of your own':`${p.name} is switched off`})});continue;}
       const set=routesOf(p);
       if(!set){out.push({id:'follow:'+p.id,kind:'follow',from:providerNode(p.id),to:'gate',provider:p,requests:countFor(p),state:p.enabled?'live':'off',why:p.enabled?'Follows the route in use':`${p.name} is switched off`});continue;}
       const active=set.ids.filter(id=>!set.paused?.includes(id));
@@ -237,7 +236,7 @@ export function RoutingMap({data,act,pending,notice,go,onTest,onManage,onDelete,
         <span className="map-col-label" style={{left:COLS.requests}}>Incoming</span><span className="map-col-label" style={{left:COLS.providers}}>Providers</span><span className="map-col-label" style={{left:COLS.gate}}>Shared route</span><span className="map-col-label" style={{left:COLS.routes}}>Exits</span>
         {shell('requests','Incoming requests',s.enabled?'':'is-paused',<><span className="map-kind">Incoming{metrics?` · ${compact(metrics.requests)} in 24 h`:''}</span><strong className="map-name">Requests</strong><span className="map-meta"><b>{data.queue.active}</b> running · <b>{data.queue.waiting}</b> waiting</span></>,{out:false,pause:{paused:!s.enabled,name:'the gateway',run:toggleGateway}})}
         {shell('gate','Route in use','gate',<><span className="map-kind">Route in use</span><strong className="map-name" title={gateName}>{gateName}</strong><span className="map-meta">{standInName?<span className="amber">Requests go to {shortName(standInName)}</span>:followers.length?`${followers.length} provider${followers.length===1?'':'s'} follow${followers.length===1?'s':''} it`:'No provider follows it'}</span></>,{hasIn:true,inDrag:'Drag to a provider to make it follow the route in use',out:s.rotate?false:'Drag to an exit to make it the route in use',outWhy:s.rotate?'Spreading is on, so requests use every exit. Turn spreading off to pick one.':undefined})}
-        {s.providers.map(p=>{const c=stateCounts(data.models.filter(m=>m.providerId===p.id));const id=providerNode(p.id);return shell(id,`Provider ${p.name}`,p.enabled?'':'is-paused',<><span className="map-kind">{providerKind(p)}</span><strong className="map-name" title={p.name}>{p.name}</strong><span className="map-meta">{c.available} of {c.total} models · {compact(countFor(p))} in 24 h</span></>,{hasIn:true,out:p.kind==='zai'?'Drag to Direct or a proxy of your own':'Drag to an exit to join them, or to Route in use to follow it',pause:{paused:!p.enabled,name:p.name,run:()=>toggleProvider(p)}});})}
+        {s.providers.map(p=>{const c=stateCounts(data.models.filter(m=>m.providerId===p.id));const id=providerNode(p.id);return shell(id,`Provider ${p.name}`,p.enabled?'':'is-paused',<><span className="map-kind">{providerKind(p)}</span><strong className="map-name" title={p.name}>{p.name}</strong><span className="map-meta">{c.available} of {c.total} models · {compact(countFor(p))} in 24 h</span></>,{hasIn:true,out:'Drag to an exit to join them, or to Route in use to follow it',pause:{paused:!p.enabled,name:p.name,run:()=>toggleProvider(p)}});})}
         {s.routes.map(r=>{const info=data.routeInfo?.[r.id];const out=usedUp(r);const id=routeNode(r.id);const chosen=!s.rotate&&s.routeId===r.id;return shell(id,`Exit ${r.name}`,`${r.enabled?'':'is-paused'} ${out?'used':''} ${chosen?'chosen':''}`,<><span className="map-kind">{kindName(r)}{chosen?' · in use':''}</span><strong className="map-name" title={r.name}>{shortName(r.name)}</strong><span className="map-meta">{out?`${compact(routeCount(r))} in 24 h`:<><i className={`map-tone ${info?.tone||'neutral'}`}/>{r.enabled?(info?.label||r.status||'Not tested').slice(0,26):'Paused'} · {compact(routeCount(r))}</>}</span>{out&&<Stamp until={r.exhaustedUntil!} refused={r.status?.startsWith('Refused')}/>}</>,{hasIn:true,inDrag:'Drag to a provider to join them',pause:{paused:!r.enabled,name:r.name,run:()=>toggleRoute(r),title:r.enabled?`Pause ${r.name}`:`Resume ${r.name}`}});})}
         {pickedLine&&place[pickedLine.from]&&place[pickedLine.to]&&pickedLine.kind==='link'&&(()=>{const m=along(outOf(pickedLine.from),inOf(pickedLine.to),.5);const paused=pickedLine.state==='paused';return <div className="map-line-tools" style={{left:m.x,top:m.y,transform:`translate(-50%,-50%) scale(${1/view.k})`}}><button type="button" className="icon-button" aria-label={paused?'Resume this line':'Pause this line'} title={paused?'Resume':'Pause'} onClick={()=>togglePause(pickedLine.provider!,pickedLine.route!.id)}>{paused?<Play size={15}/>:<Pause size={15}/>}</button><button type="button" className="icon-button danger" aria-label="Remove this line" title="Remove" onClick={()=>{disconnect(pickedLine.provider!,pickedLine.route!.id);setPicked(null);}}><X size={15}/></button></div>;})()}
       </div>
@@ -268,7 +267,7 @@ function Fact({label,children}:{label:string;children:ReactNode}){return <div><d
 function SetupSummary({data,pickNode,onClose}:{data:Snapshot;pickNode:(id:string)=>void;onClose:()=>void}){
   const s=data.settings;const current=s.routes.find(r=>r.id===s.routeId);
   return <Section title="Your setup" kind="In words" onClose={onClose}>
-    <ul className="map-setup">{s.providers.map(p=><li key={p.id} className={p.enabled?'':'off'}><button type="button" className="text-button" onClick={()=>pickNode(providerNode(p.id))}>{p.name}</button><span>{!p.enabled?'Paused':p.kind==='zai'&&!routesOf(p)?'Direct connection':shortRouteText(p,data)}</span></li>)}</ul>
+    <ul className="map-setup">{s.providers.map(p=><li key={p.id} className={p.enabled?'':'off'}><button type="button" className="text-button" onClick={()=>pickNode(providerNode(p.id))}>{p.name}</button><span>{!p.enabled?'Paused':shortRouteText(p,data)}</span></li>)}</ul>
     <p className="map-fact"><b>Route in use:</b> {s.rotate?'requests take turns over your exits.':current?shortName(current.name)+'.':'none selected.'} <button type="button" className="text-button" onClick={()=>pickNode('gate')}>Change</button></p>
     <h3 className="subhead">Using the map</h3>
     <ul className="map-howto"><li>Drag from a provider's right dot to an exit, or from an exit's left dot to a provider, to join them. The provider then uses only the exits it is joined to.</li><li>Drag the small dot near a line's end to move that end to another exit, or to Route in use to follow the shared route again.</li><li>Click a line to pause or remove it. Click a node for its settings.</li><li>The pause button on a node is the same switch as on the list view.</li></ul>
@@ -301,7 +300,7 @@ function ProviderPanel({p,data,go,count,toggleProvider,saveRoutes,connect,discon
   return <Section title={p.name} kind={providerKind(p)} onClose={onClose}>
     <Toggle checked={p.enabled} onChange={()=>toggleProvider(p)} label={p.enabled?'Running':'Paused'} detail="The same switch as on the Providers page." name={p.name}/>
     <dl className="map-facts"><Fact label="Models"><button type="button" className="text-button" onClick={models}>{c.available} of {c.total} available <ChevronRight size={14}/></button></Fact><Fact label="In 24 h">{count(p).toLocaleString()} requests</Fact></dl>
-    {p.kind==='zai'?<><Field label="Exit"><Select aria-label="Exit for Z.ai" value={set?.ids[0]||'direct'} onChange={v=>{const r=routes.find(x=>x.id===v);if(r)connect(p,r);}}>{routes.filter(r=>!routeRefusal(p,r)).map(r=><option key={r.id} value={r.id}>{shortName(r.name)}{r.enabled?'':' (off)'}</option>)}</Select></Field><p className="map-fact">{ZAI_EXITS}</p></>:<>
+    <>
       <h3 className="subhead">Lines</h3>
       {set?<ol className="map-links">{set.ids.map((id,i)=>{const r=routes.find(x=>x.id===id);if(!r)return null;const paused=!!set.paused?.includes(id);const st=linkState(p,r,paused);return <li key={id} className={st.state}>
         <span className="map-link-n">{set.spread?'':i+1}</span>
@@ -314,14 +313,14 @@ function ProviderPanel({p,data,go,count,toggleProvider,saveRoutes,connect,discon
       {set&&set.ids.length>1&&<Toggle checked={!!set.spread} onChange={spread=>saveRoutes(p,{...set,spread},spread?'Requests take turns over its exits':'Exits are used in order')} label="Take turns over its exits" detail="Off: the first one, and the next only when a connection fails."/>}
       {set&&(p.kind==='free'||p.kind==='kilo')&&<Toggle checked={!!set.backups} onChange={backups=>saveRoutes(p,{...set,backups},backups?'Backup exits allowed':'Backup exits not used')} label="Use backup exits when these are used up" detail="OpenCode Free and Kilo. Off: a used-up exit here fails the request. The backup exits are the ones under Route in use."/>}
       {set&&<div className="map-actions"><Button onClick={()=>follow(p)}><Unlink size={15}/>Follow the route in use</Button></div>}
-    </>}
+    </>
     <p className="map-sentence">Route: {providerRouteText(p,data)}</p>
   </Section>;
 }
 
 function RoutePanel({r,data,pending,go,count,toggleRoute,useExit,connect,act,onTest,onManage,onDelete,onShowList,pickNode,onClose}:{r:Route;data:Snapshot;pending:string;go:(page:any)=>void;count:(r:Route)=>number;toggleRoute:(r:Route)=>void;useExit:(r:Route)=>void;connect:(p:Provider,r:Route)=>void;act:Function;onTest:(r:Route)=>void;onManage:(r:Route,mode:'update'|'remove')=>void;onDelete:(r:Route)=>void;onShowList:()=>void;pickNode:(id:string)=>void;onClose:()=>void}){
   const s=data.settings;const info=data.routeInfo?.[r.id];const chosen=s.routeId===r.id;const out=usedUp(r);const uses=usedByText(r,data);
-  const open=s.providers.filter(p=>!routesOf(p)?.ids.includes(r.id)&&!routeRefusal(p,r)&&!(p.kind==='zai'&&!routesOf(p)&&r.id==='direct'));
+  const open=s.providers.filter(p=>!routesOf(p)?.ids.includes(r.id)&&!routeRefusal(p,r));
   return <Section title={shortName(r.name)} kind={kindName(r)} onClose={onClose}>
     <Toggle checked={r.enabled} onChange={()=>toggleRoute(r)} label={r.enabled?'Running':'Paused'} detail={r.id==='direct'?'Off means requests never leave from your own address. Needs another exit to be on.':'The same switch as Disable on the list view.'} name={r.name}/>
     <dl className="map-facts"><Fact label="Now"><Badge state={info?.tone||'neutral'}>{info?.label||r.status||'Not tested'}</Badge></Fact>{info?.detail&&<Fact label="Detail">{info.detail}</Fact>}{r.latency?<Fact label="Last answer">{ms(r.latency)}</Fact>:null}<Fact label="In 24 h">{count(r).toLocaleString()} requests</Fact><Fact label="Used by">{uses?uses.replace(/^Used by /,''):'No provider'}</Fact></dl>

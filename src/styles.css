@@ -1119,6 +1119,47 @@ nav.ag-q-tabs{flex-direction:row;align-items:center}.agent-folder-trust>p.subtle
 .ag-workspace-tabs button[aria-selected=true]{background:var(--surface-raised);border-color:var(--line);color:var(--text)}
 .ag-workspace-tabs button:hover{color:var(--text)}
 
+/* Header segmented provider/pool pill bar */
+.provider-pills{display:inline-flex;align-items:center;gap:4px;padding:4px;border-radius:999px;background:#07141b;border:1px solid var(--line-strong)}
+.provider-pill{display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border:0;border-radius:999px;background:transparent;color:var(--text-secondary);font-size:13px;font-weight:500;cursor:pointer;transition:background .15s,color .15s}
+.provider-pill:hover{color:var(--text);background:rgba(147,177,166,.08)}
+.provider-pill.on{background:var(--surface-raised);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent-line)}
+.pill-dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+.pill-dot.emerald{background:#10b981;box-shadow:0 0 6px #10b98188}
+.pill-dot.blue{background:#3b82f6;box-shadow:0 0 6px #3b82f688}
+.pill-dot.amber{background:#eab308;box-shadow:0 0 6px #eab30888}
+.pill-dot.muted{background:var(--muted)}
+.pill-count{padding:1px 7px;border-radius:999px;font-size:11.5px;background:rgba(147,177,166,.12);color:var(--text)}
+
+/* Z.ai Pool, Generator & Mail controls */
+.stack-lg{display:flex;flex-direction:column;gap:18px}
+.chip-row{display:flex;flex-wrap:wrap;gap:8px}
+.zai-box{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
+.zai-pool-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+.zai-metrics{display:flex;flex-wrap:wrap;gap:14px;font-size:13.5px;color:var(--text-secondary)}
+.zai-controls-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.seg.compact{margin:0}
+.seg.compact button{padding:5px 10px;font-size:12.5px}
+.zai-actions-bar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.zai-import-form{margin:10px 0 14px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--canvas)}
+.zai-cards{display:grid;gap:10px}
+.zai-card{padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--canvas)}
+.zai-card.active{border-color:var(--accent-line)}
+.zai-card.off{opacity:.68}
+.zai-card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}
+.zai-id{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.zai-badges{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}
+.zai-quotas{display:grid;gap:8px;margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
+.zai-quota-row{display:flex;flex-direction:column;gap:4px}
+.zai-q-label{display:flex;justify-content:space-between;gap:10px;font-size:12.5px}
+.zai-bar{height:5px;border-radius:999px;background:var(--line);overflow:hidden}
+.zai-bar>span{display:block;height:100%;border-radius:999px;background:var(--accent)}
+.zai-bar>span.low{background:var(--amber)}
+.zai-bar>span.warn{background:var(--red)}
+.zai-err-foot{margin-top:8px}
+.zai-err-list{margin:6px 0 0;padding-left:16px;font-size:11.5px;color:var(--muted)}
+@media(max-width:720px){.provider-pills{order:3;width:100%;justify-content:center}}
+
 /* Rules: saved approvals for the folder, in the workspace. */
 .ag-workspace .agent-project-rules{padding:0;border:0;max-height:none;background:transparent;font-size:13px;display:flex;flex-direction:column;gap:8px}
 .ag-workspace .agent-project-rules>p{margin:0}
