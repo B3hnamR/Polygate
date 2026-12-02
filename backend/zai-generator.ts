@@ -91,7 +91,6 @@ const DEFAULT_OPTIONS: Required<ZaiGeneratorOptions> = {
   browserDisplay: 'desktop',
   retries: 2,
   claimStart: true,
-  claim100: false,
   claim500: false,
 };
 
@@ -107,7 +106,6 @@ export function generatorState(): ZaiGeneratorSettings {
   const z = zaiState();
   if (!z.generator) {
     z.generator = {
-      inviteCode: 'MT9GNDQ8',
       options: { ...DEFAULT_OPTIONS },
       aiJudge: { url: '', model: 'GLM-5.3-Flash', apiKey: '' },
     };
@@ -128,7 +126,6 @@ export function publicGeneratorSettings() {
   return {
     zcodeautoDir: g.zcodeautoDir || '',
     pythonExe: g.pythonExe || '',
-    inviteCode: g.inviteCode ?? 'MT9GNDQ8',
     options: { ...DEFAULT_OPTIONS, ...(g.options || {}) },
     aiJudge: {
       url: g.aiJudge?.url || '',
@@ -143,7 +140,6 @@ export function updateGeneratorSettings(patch: Record<string, any>) {
   const g = generatorState();
   if (typeof patch.zcodeautoDir === 'string') g.zcodeautoDir = patch.zcodeautoDir.trim();
   if (typeof patch.pythonExe === 'string') g.pythonExe = patch.pythonExe.trim();
-  if (typeof patch.inviteCode === 'string') g.inviteCode = patch.inviteCode.trim().slice(0, 64);
 
   if (patch.options && typeof patch.options === 'object') {
     const o = patch.options;
@@ -163,7 +159,6 @@ export function updateGeneratorSettings(patch: Record<string, any>) {
       browserDisplay: ['auto', 'desktop', 'virtual', 'headless'].includes(o.browserDisplay) ? o.browserDisplay : cur.browserDisplay,
       retries: o.retries !== undefined ? Math.max(0, Math.min(10, Math.trunc(Number(o.retries) || 0))) : cur.retries,
       claimStart: o.claimStart !== undefined ? !!o.claimStart : cur.claimStart,
-      claim100: o.claim100 !== undefined ? !!o.claim100 : cur.claim100,
       claim500: o.claim500 !== undefined ? !!o.claim500 : cur.claim500,
     };
   }
@@ -429,9 +424,7 @@ export type LaunchWorkerOptions = {
   captcha?: string;
   browserDisplay?: 'auto' | 'desktop' | 'virtual' | 'headless';
   timeoutSeconds?: number;
-  inviteCode?: string;
   claimStart?: boolean;
-  claim100?: boolean;
   claim500?: boolean;
 };
 
@@ -497,13 +490,12 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
   else env.ZAI_CAPTCHA_STRATEGY = captchaMode === 'mint' ? 'auto' : captchaMode;
   if (captchaMode === 'mint') env.ZAI_CAPTCHA_MINT = '1';
   else delete env.ZAI_CAPTCHA_MINT;
-  // The legacy 100M invite claim is off unless its campaign is enabled; an
-  // always-on code binds every signup to a referral (generator.py:4340-4343).
-  const claim100 = !!(opts.claim100 ?? gOpts.claim100);
-  env.ZAI_INVITE_CODE = claim100 ? (opts.inviteCode ?? g.inviteCode ?? '') : '';
+  // The 100M invite campaign is retired: main.py treats an empty code as off,
+  // and no referral is ever attached to a signup (generator.py:4340-4343).
+  env.ZAI_INVITE_CODE = '';
   if (mintScript) env.ZAI_CAPTCHA_CMD = `"${bunExe}" run "${mintScript}"`;
+  // Start Plan (billing preview -> billing/claim) is the default path now.
   env.ZAI_CLAIM_START = (opts.claimStart ?? gOpts.claimStart) !== false ? '1' : '0';
-  env.ZAI_CLAIM100 = claim100 ? '1' : '0';
   env.ZAI_CLAIM500 = (opts.claim500 ?? gOpts.claim500) ? '1' : '0';
   env.ZAI_PROXY_RETRIES = String(gOpts.retries ?? 2);
   env.ZAI_AUTO_GENERATE = opts.kind === 'autogen' ? '1' : '0';

@@ -64,7 +64,6 @@ type GenSnapshot = {
   settings: {
     zcodeautoDir: string;
     pythonExe: string;
-    inviteCode: string;
     options: {
       browsers: number;
       captcha: string;
@@ -78,7 +77,6 @@ type GenSnapshot = {
       browserDisplay: 'auto' | 'desktop' | 'virtual' | 'headless';
       retries: number;
       claimStart: boolean;
-      claim100: boolean;
       claim500: boolean;
     };
     aiJudge: { url: string; model: string; apiKey: string; apiKeySet: boolean };
@@ -564,15 +562,6 @@ export function ZaiGeneratorPage({
               <option value="headless">Headless Chromium</option>
             </Select>
           </Field>
-          <Field label="Invite Code">
-            <input
-              value={manualForm.inviteCode}
-              onChange={e => {
-                setManualDirty(true);
-                setManualForm(f => f && ({ ...f, inviteCode: e.target.value }));
-              }}
-            />
-          </Field>
           <Field label="Proxy Type Filter">
             <Select
               value={manualForm.options.proxyTypes}
@@ -707,7 +696,6 @@ export function ZaiGeneratorPage({
                   pinnedProxy: manualForm.options.pinnedProxy,
                   captcha: manualForm.options.captcha,
                   browserDisplay: manualForm.options.browserDisplay,
-                  inviteCode: manualForm.inviteCode,
                   claimStart: manualForm.options.claimStart,
                 },
                 'Launched signup worker'

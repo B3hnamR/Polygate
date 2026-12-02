@@ -353,9 +353,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
         vpnPick:typeof b.vpnPick==='string'?b.vpnPick:undefined,
         captcha:typeof b.captcha==='string'?b.captcha:undefined,
         browserDisplay:['auto','desktop','virtual','headless'].includes(b.browserDisplay)?b.browserDisplay:undefined,
-        inviteCode:typeof b.inviteCode==='string'?b.inviteCode:undefined,
         claimStart:typeof b.claimStart==='boolean'?b.claimStart:undefined,
-        claim100:typeof b.claim100==='boolean'?b.claim100:undefined,
         claim500:typeof b.claim500==='boolean'?b.claim500:undefined,
       });
       return json(res,200,{ok:true,worker,workers:listWorkers()});
