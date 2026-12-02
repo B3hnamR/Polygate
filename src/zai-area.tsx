@@ -50,8 +50,8 @@ export function ZaiArea({
           <div className="brand-mark"><Bot size={30} /></div>
           <span>Z.ai<small>ZCode gateway</small></span>
         </div>
-        <button type="button" className="nav-back" onClick={onBack}>
-          <ArrowLeft size={17} /> Back to Polygate
+        <button type="button" className="nav-agent nav-back" onClick={onBack} title="Leave the Z.ai workspace">
+          <ArrowLeft size={18} /><span>Polygate<small>Back to the gateway</small></span>
         </button>
         <nav aria-label="Z.ai">
           {TABS.map(t => (

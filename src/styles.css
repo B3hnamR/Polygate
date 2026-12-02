@@ -1149,10 +1149,13 @@ nav.ag-q-tabs{flex-direction:row;align-items:center}.agent-folder-trust>p.subtle
 /* Z.ai area: its own workspace, with its own rail replacing the main one */
 .zai-brand{font-size:24px}
 .zai-brand .brand-mark{color:var(--accent)}
-.nav-back{display:flex;align-items:center;gap:9px;width:calc(100% - 16px);margin:0 16px 14px 0;padding:9px 12px;border:1px solid transparent;border-radius:9px;background:rgba(255,255,255,.05);color:var(--rail-ink);font-size:14.5px;font-weight:600;text-align:left;transition:background .15s,transform .15s}
-.nav-back:hover{background:rgba(255,255,255,.1)}
+/* Leaving the workspace sits where the Agent card sits in the main rail, so
+   the slot that takes you between workspaces is the same in both. */
+.nav-back{transition:background 140ms,transform 140ms}
 .nav-back:active{transform:translateX(-2px)}
-@media (prefers-reduced-motion:reduce){.nav-back{transition:none}.nav-back:active{transform:none}}
+.nav-back>svg:first-child{transition:transform 140ms}
+.nav-back:hover>svg:first-child{transform:translateX(-2px)}
+@media (prefers-reduced-motion:reduce){.nav-back,.nav-back>svg:first-child{transition:none}.nav-back:active,.nav-back:hover>svg:first-child{transform:none}}
 
 /* Entering the area: the rail slides in while the page settles, so the
    workspace swap reads as movement rather than a hard cut. */
