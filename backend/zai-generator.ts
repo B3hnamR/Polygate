@@ -39,7 +39,9 @@ export type WorkerInfo = {
 
 const DEFAULT_OPTIONS: Required<ZaiGeneratorOptions> = {
   browsers: 1,
-  captcha: 'auto',
+  // Manual signup is supervised by definition: the operator drags the slider
+  // in a real window. Auto Generate overrides both for unattended runs.
+  captcha: 'manual',
   aiJudge: 'auto',
   ipSources: ['pool', 'direct'],
   vpnMode: 'spread',
@@ -47,7 +49,7 @@ const DEFAULT_OPTIONS: Required<ZaiGeneratorOptions> = {
   proxyTypes: 'all',
   countryFilter: '',
   pinnedProxy: '',
-  browserDisplay: 'auto',
+  browserDisplay: 'desktop',
   retries: 2,
   claimStart: true,
   claim100: false,
@@ -216,7 +218,9 @@ async function upsertGeneratedLine(email: string, token: string): Promise<'added
   } catch {
     return 'skipped';
   }
-  const id = String(claims.user_id || claims.sub || '').toLowerCase();
+  // accounts_dir_bridge.py:55 falls back to the email when the token carries
+  // no account claim, so a generated account is never silently dropped.
+  const id = String(claims.user_id || claims.sub || claims.id || email || '').toLowerCase();
   if (!id) return 'skipped';
   const bundle = JSON.stringify({
     format: 'autozcoder-account',

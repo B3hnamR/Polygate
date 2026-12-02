@@ -77,7 +77,9 @@ export function parseImport(raw: unknown) {
   if (!text || text.length > 16384 || /\s/.test(text)) throw new Error('Paste one JWT token (not the whole snapshot).');
   const c = jwtClaims(text);
   if (c.user_id && c.sub && c.user_id !== c.sub) throw new Error('The token names two different accounts.');
-  const id = String(c.user_id || c.sub || '');
+  // ZCode chat tokens name the account in "id"; device/billing tokens use
+  // "user_id" or "sub" (accounts_dir_bridge.py:55 accepts any of them).
+  const id = String(c.user_id || c.sub || c.id || '');
   if (!UUID.test(id)) throw new Error('The token has no Z.ai account ID.');
   const exp = c.exp ?? 0;
   if (typeof exp !== 'number' || !Number.isFinite(exp) || exp < 0 || exp > 253402300799) {
@@ -251,7 +253,15 @@ export async function importAccount(raw: unknown, source: ZaiAccount['source'] =
   const z = zaiState();
   const old = z.accounts.find(a => a.id === x.id);
   const deviceMid = x.deviceMid || old?.deviceMid || randomUUID();
-  const b = await balance(x.token, deviceMid, zaiBaseUrl());
+  // A freshly generated chat token cannot read billing yet. The account still
+  // joins the pool and is verified afterwards (api_dash.py:1356-1366); a
+  // balance failure must never discard a working account.
+  let b: Awaited<ReturnType<typeof balance>>;
+  try {
+    b = await balance(x.token, deviceMid, zaiBaseUrl());
+  } catch {
+    b = { plans: (old?.plans || []) as any, quotas: (old?.quotas || {}) as any };
+  }
   const claims = jwtClaims(x.token);
   const a: ZaiAccount = {
     ...(old || { enabled: true, addedAt: Date.now() }),

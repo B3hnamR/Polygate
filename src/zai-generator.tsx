@@ -187,6 +187,25 @@ export function ZaiGeneratorPage({
     if (autoData && !autoDirty) setAutoForm(autoData.savedConfig);
   }, [data, autoData, manualDirty, autoDirty]);
 
+  // Every selection is a preference, not a draft: persist edits shortly after
+  // they stop changing, so a reload never silently reverts what was picked.
+  // The API key is excluded; it is only sent by the explicit save.
+  const saving = useRef(false);
+  useEffect(() => {
+    if (!manualDirty || !manualForm) return;
+    const t = setTimeout(async () => {
+      if (saving.current) return;
+      saving.current = true;
+      try {
+        await api('/admin/zai/generator/settings', manualForm);
+        setManualDirty(false);
+        await reload();
+      } catch { /* keep the edit; the Save button reports the failure */ }
+      finally { saving.current = false; }
+    }, 600);
+    return () => clearTimeout(t);
+  }, [manualForm, manualDirty, reload]);
+
   async function run<T = any>(name: string, path: string, body: unknown, okMsg = ''): Promise<T | null> {
     setBusy(name);
     try {
