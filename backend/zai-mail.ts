@@ -264,6 +264,21 @@ async function cfCall<T = any>(
   return json as T;
 }
 
+/** GET every page of a paginated Cloudflare list endpoint. */
+async function cfList<T = any>(path: string, override?: CfAuthOverride, perPage = 50): Promise<T[]> {
+  const out: T[] = [];
+  const sep = path.includes('?') ? '&' : '?';
+  for (let page = 1; page <= 50; page++) {
+    const res = await cfCall<any>('GET', `${path}${sep}per_page=${perPage}&page=${page}`, { override });
+    const batch = Array.isArray(res?.result) ? res.result : [];
+    out.push(...batch);
+    const info = res?.result_info;
+    const totalPages = Number(info?.total_pages) || 0;
+    if (totalPages ? page >= totalPages : batch.length < perPage) break;
+  }
+  return out;
+}
+
 async function findZoneForDomain(domain: string, override?: CfAuthOverride): Promise<{ id: string; name: string; status: string; accountId?: string }> {
   const labels = domain.split('.');
   for (let i = 0; i < labels.length - 1; i++) {
@@ -292,8 +307,7 @@ async function resolveCfAccountId(override?: CfAuthOverride): Promise<string> {
     if (!/^[a-f0-9]{32}$/.test(explicit)) throw new GatewayError('Cloudflare Account ID must be 32 hexadecimal characters', 400);
     return explicit;
   }
-  const acctsRes = await cfCall<any>('GET', '/accounts?per_page=50', { override });
-  const accts: any[] = Array.isArray(acctsRes?.result) ? acctsRes.result.filter((a: any) => a?.id) : [];
+  const accts: any[] = (await cfList<any>('/accounts', override, 50)).filter((a: any) => a?.id);
   if (accts.length === 1) return String(accts[0].id).toLowerCase();
   if (!accts.length) throw new GatewayError('No Cloudflare accounts visible with this credential; enter your Account ID.', 400);
 
@@ -311,8 +325,8 @@ async function resolveCfAccountId(override?: CfAuthOverride): Promise<string> {
 }
 
 async function ensureMailKvNamespace(accountId: string, title = 'MAIL', override?: CfAuthOverride): Promise<string> {
-  const listRes = await cfCall<any>('GET', `/accounts/${accountId}/storage/kv/namespaces?per_page=100`, { override });
-  const existing = (listRes?.result || []).find((ns: any) => String(ns?.title || '').toUpperCase() === title.toUpperCase());
+  const namespaces = await cfList<any>(`/accounts/${accountId}/storage/kv/namespaces`, override, 100);
+  const existing = namespaces.find((ns: any) => String(ns?.title || '').toUpperCase() === title.toUpperCase());
   if (existing?.id) return String(existing.id);
 
   const created = await cfCall<any>('POST', `/accounts/${accountId}/storage/kv/namespaces`, {
