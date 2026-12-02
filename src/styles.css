@@ -1119,7 +1119,15 @@ nav.ag-q-tabs{flex-direction:row;align-items:center}.agent-folder-trust>p.subtle
 .ag-workspace-tabs button[aria-selected=true]{background:var(--surface-raised);border-color:var(--line);color:var(--text)}
 .ag-workspace-tabs button:hover{color:var(--text)}
 
-/* Z.ai area: a full page entered from Providers, left with one back button */
+/* Header: Z.ai is an area, not an action, so it reads as its own entry point */
+.area-button{display:inline-flex;align-items:center;gap:8px;min-height:38px;padding:0 14px;border:1px solid var(--accent-line);border-radius:9px;background:var(--accent-soft);color:var(--accent);font-size:14.5px;font-weight:600;transition:background .15s,border-color .15s}
+.area-button:hover{background:var(--accent-line);border-color:var(--accent)}
+.area-count{display:inline-grid;place-items:center;min-width:21px;height:19px;padding:0 6px;border-radius:999px;background:var(--accent);color:var(--rail);font:700 12px/1 var(--font);font-style:normal;font-variant-numeric:tabular-nums}
+.header-divider{width:1px;height:22px;background:var(--line-strong);margin:0 2px}
+.header-actions .icon-only{padding:0 11px}
+@media (max-width:900px){.header-divider{display:none}.area-button span{display:none}}
+
+/* Z.ai area: a full page entered from the header, left with one back button */
 .zai-area-head{display:flex;align-items:flex-start;gap:14px;margin-bottom:4px}
 .zai-area-head h2{margin-bottom:2px}
 .back-button{display:inline-flex;align-items:center;gap:6px;padding:7px 13px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--text-secondary);font-size:14px;transition:color .15s,border-color .15s}
