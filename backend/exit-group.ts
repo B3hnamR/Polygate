@@ -4,16 +4,16 @@ import type { Route } from './types';
 // treats every group the same way: one exit per request, taking turns or staying on one; a used-up exit skipped for that provider only and
 // given a new address that is checked first; a refused request moved on; a route test that checks every exit; the exit named in the log.
 
-// Which limits a request is subject to: OpenCode Free's daily allowance and Kilo's per-address limit belong to different services, so an exit
+// Which limits a request is subject to: OpenCode Free's daily allowance, Kilo's per-address limit, and Z.ai's exits belong to different services, so an exit
 // used up for one is still good for the other, and for every other provider.
-export type ExitScope = 'opencode' | 'kilo' | 'other';
+export type ExitScope = 'opencode' | 'kilo' | 'zai' | 'other';
 // Tests reach only local addresses, so they say which service a request stands for.
 export const __exitTest = { scope: '' as ExitScope | '' };
 export const scopeOfUrl = (url: string): ExitScope => {
   if (__exitTest.scope) return __exitTest.scope;
-  try { const h = new URL(url).hostname; return h === 'opencode.ai' || h.endsWith('.opencode.ai') ? 'opencode' : h === 'kilo.ai' || h.endsWith('.kilo.ai') ? 'kilo' : 'other'; } catch { return 'other'; }
+  try { const h = new URL(url).hostname; return h === 'opencode.ai' || h.endsWith('.opencode.ai') ? 'opencode' : h === 'kilo.ai' || h.endsWith('.kilo.ai') ? 'kilo' : h === 'zcode.z.ai' || h.endsWith('.z.ai') ? 'zai' : 'other'; } catch { return 'other'; }
 };
-export const scopeOfKind = (kind?: string): ExitScope => kind === 'free' ? 'opencode' : kind === 'kilo' ? 'kilo' : 'other';
+export const scopeOfKind = (kind?: string): ExitScope => kind === 'free' ? 'opencode' : kind === 'kilo' ? 'kilo' : kind === 'zai' ? 'zai' : 'other';
 
 export type ExitPick = { region: string; port: number };
 // 'unknown' (the check could not be sent or read) lets real requests decide.

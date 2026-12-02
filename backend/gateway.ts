@@ -21,6 +21,7 @@ import { checklist } from './checklist';
 import { LIMIT_SCOPE, type Model, type ApiKey, type Chain, type Provider } from './types';
 import { freeIdentityProblem } from './agent-engine';
 import { presentedOpenCodeVersion } from './providers';
+import { zaiRequestContext } from './zai';
 export const queue=new AdmissionQueue(settings.maxConcurrent,settings.maxQueue);
 export async function readJson(req:IncomingMessage,limit=8*1024*1024){let size=0;const chunks:Buffer[]=[];for await(const c of req){size+=c.length;if(size>limit)throw new GatewayError(limit>=1024*1024?`Request exceeds ${limit/1024/1024} MiB`:`Request exceeds ${Math.round(limit/1024)} KiB`,413,'request_too_large');chunks.push(Buffer.from(c));}try{const b=JSON.parse(Buffer.concat(chunks).toString()||'{}');if(!b||typeof b!=='object'||Array.isArray(b))throw new Error();return b;}catch{throw new GatewayError('Request body must be a JSON object',400,'invalid_json');}}
 export function json(res:ServerResponse,status:number,data:any){res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify(data));}
@@ -135,7 +136,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
   };
   // keepRoute: the next attempt goes through the exit just switched to, not a fresh pick (which could be the refusing one again).
   // region: the Psiphon region the last answer came through, shown in the log line.
-  let keepRoute=false;let routeId='';let region='';
+  let keepRoute=false;let routeId='';let region='';let accountId='';
   let retryAfter='';let fault=false;let tried=false;let t0=start;let exhausted:Exhaustion|undefined;let confirmedClean=false;let totalSwitches=0;const providerExits=new Map<string,{tried:Set<string>;switches:number}>();let upstreamMessage='';let trimmed:string[]=[];let trimmedFor='';let trimRetried=false;let imagesDropped=false;
   // The first provider whose exit was used up: kept while later providers (not on that allowance) are tried, and reported if none of them answers.
   let spent:{ex:Exhaustion;message:string;status:number;used:typeof used;route:string;routeId:string}|undefined;
@@ -181,19 +182,21 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           // Validate output before adapter preflight. Z.ai can only estimate input after translation.
           const allowance=k.budget||k.tpm?outputAllowance(p,m,chat):0;
           startAttempt(m,route,tracked?0:attemptInput,allowance?allowance+(p.kind==='zai'?0:attemptInput):0);
-          upstream=await providerChat(p,m,chat,controller.signal,r.id,sessionFor(k.id,chat.messages,req.headers),requestId,tracked?{
-            before(payload,input=Math.ceil(JSON.stringify(payload).length/4),routeName=r.name){
+          const dispatch=() => providerChat(p,m,chat,controller.signal,r.id,sessionFor(k.id,chat.messages,req.headers),requestId,tracked?{
+            before(payload,input=Math.ceil(JSON.stringify(payload).length/4),routeName=r.name,zaiAccountId=''){
               settleAttempt();
               if(controller.signal.aborted)throw controller.signal.reason;
               k=authenticate(req,false);if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
               if(!modelAllowed(k,m.id))throw new GatewayError('This API key is not allowed to use that model',403,'permission_error');
               // The first hold covered preflight without consumption. Each generation owns a hold;
               // a failed internal generation is debited before the next callback can reserve.
-              route=routeName;
+              route=routeName;if(zaiAccountId)accountId=zaiAccountId;
               startAttempt(m,routeName,input,k.budget||k.tpm?input+outputAllowance(p,m,payload):0);
             },
             failed:settleAttempt
-          }:undefined);status=upstream.status;region=exitGroupOf(r.id)?takeExitRegion(requestId)||'':'';
+          }:undefined);
+          upstream=await (p.kind==='zai'?zaiRequestContext.run({nativeAnthropic:protocol==='anthropic'&&!trimmed.length&&!imagesDropped?body:undefined,affinityScope:String(req.headers['x-zcode-affinity-scope']||''),clientKeyId:k.id},dispatch):dispatch());
+          status=upstream.status;region=exitGroupOf(r.id)?takeExitRegion(requestId)||'':'';
           if(upstream.ok){retained=true;break;}
           fault=true;const refusal=await upstream.text();message=refusal.slice(0,4000);const after=upstream.headers.get('retry-after');retryAfter=after||'';const parsed=after?(Number(after)*1000||Date.parse(after)-Date.now()):0;
           if(reservation){let usage;try{usage=JSON.parse(refusal)?.usage;}catch{}settleAttempt(usage);}
@@ -339,7 +342,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
       const singleExit=!!ro&&ro.kind!=='warp'&&ro.id!=='proxy-pool'&&!exitGroupOf(ro.id);
       detail=JSON.stringify({v:1,model:used.id,protocol,status,route:{name:route,id:ro?.id||'',kind:ro?.kind||'',...(region?{region}:{})},cooldownsEnabled:settings.cooldowns===true,client:clientShape,upstreamMessage:upstreamMessage||undefined,attempts:takeAttempts(requestId),egress:failed&&singleExit?await egressInfo(ro.id,networkFetch):undefined,exhausted:exhausted?{until:exhausted.until,seconds:exhausted.seconds}:undefined});
     }catch{/* diagnostics never affect the request */}}
-    const ms=Date.now()-start;record({id:requestId,time:Date.now(),model:used.id,provider:used.providerId,protocol,route,status,ms,input,output,error:message,keyId:k.id,fault:fault&&tried,detail,spent:usedBy,
+    const ms=Date.now()-start;record({id:requestId,time:Date.now(),model:used.id,provider:used.providerId,protocol,route,status,ms,input,output,error:message,keyId:k.id,fault:fault&&tried,detail,spent:usedBy,accountId:accountId||undefined,
       // The agent engine names its session in each request; kept for the agent's key only (per-session usage on the Agent page).
       session:k.agent?String(req.headers['x-opencode-session-id']||req.headers['x-session-id']||'').slice(0,80)||undefined:undefined});
     logEvent(status<400||status===499?'info':status>=500?'error':'warn','requests',`${status} ${chain?chain.name+' → ':''}${used.id}${route?` via ${route}${region?' '+region:''}`:''} · ${ms<1000?ms+' ms':(ms/1000).toFixed(1)+' s'}${hops.length?` · skipped ${hops.join(', ')}`:''}${status===499?' · cancelled by the client':status>=400&&message?` · ${message.slice(0,300)}`:''}`,{requestId,protocol,model:used.id,provider:used.providerId,route,status,...(chain?{chain:chain.name,skipped:hops.length?hops:undefined}:{}),durationMs:ms,inputTokens:input,outputTokens:output,key:k.name||k.id,stream:!!body.stream,...(status>=400?{error:message,upstream:upstreamMessage&&upstreamMessage!==message?upstreamMessage:undefined}:{})});}

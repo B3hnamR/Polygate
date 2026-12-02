@@ -6,7 +6,7 @@ import { AUTO_CHECK_CHOICES, checkRuns, startCheck, stopCheck } from './model-ch
 import { discover, identityState, syncIdentity, rankedModels, presentedOpenCodeVersion } from './providers';
 import { startScan, startImport, stopEngine, removeProxies, proxyLists, fetchList } from './proxy-engine';
 import { PROXY_SOURCES } from './proxy-sources';
-import { testRoute, describeRoutes, backupChain, providerRoutes, steadyExit, spreadRoutes } from './transport';
+import { testRoute, describeRoutes, backupChain, providerRoutes, steadyExit, spreadRoutes, zaiSteadyOnly } from './transport';
 import { warpStatus, warpConnect, warpDisconnect, warpInstall, warpRotate, setWarpSettings, checkHelperPath } from './warp';
 import { psiphonStatus, psiphonConnect, psiphonDisconnect, psiphonUpdateNodes, renewRegion, setPsiphonSettings, reconcilePsiphon, ROUTE_ID as PSIPHON } from './psiphon';
 import { surfsharkStatus, surfsharkConnect, surfsharkDisconnect, surfsharkUpdateServers, renewSurfshark, setSurfsharkSettings, setSurfsharkKeys, clearSurfsharkKeys, reconcileSurfshark, ROUTE_ID as SURFSHARK } from './surfshark';
@@ -14,6 +14,8 @@ import { poolStatus, testPool, stopPoolTest, poolConfig, poolEntries, attachPool
 import { createKey, updateKey } from './keys';
 import { KILO_ID, KILO_BASE } from './kilo';
 import { ZAI_BASE, ZAI_ID, exportAccount, importAccount, publicAccounts, refreshQuota, removeAccount, updateAccount, zaiAccounts } from './zai';
+import { availabilityMatrix, DEFAULT_POOL_SETTINGS, edgeBreaker, exportAllAccounts, purgeDrainedAccounts, zaiState } from './zai-pool';
+import { cancelDeviceLogin, detectLocalZcode, getDeviceLoginStatus, importBulkAccounts, importLocalZcodeCredentials, refreshAllQuotas, startDeviceLogin } from './zai-auth';
 import { deployRelay, inspectVercel, removeFromPlatform } from './relay-deploy';
 import { relayReport } from './metrics';
 import { metrics, usage } from './metrics';
@@ -88,16 +90,16 @@ function chosenRoutes(b: any, old?: Provider): ProviderRoutes | undefined {
   if (raw === null || (Array.isArray(raw.ids) && !raw.ids.length)) return undefined;
   if (typeof raw !== 'object' || !Array.isArray(raw.ids)) throw new GatewayError('Choose the routes as a list of route ids', 400);
   const ids = [...new Set<string>(raw.ids.map(String))]; if (ids.length > 50) throw new GatewayError('At most 50 routes', 400);
-  if (b.kind === 'zai') {
-    if (ids.length > 1) throw new GatewayError('Z.ai uses one route at a time.', 400);
+  if (b.kind === 'zai' && zaiSteadyOnly()) {
+    if (ids.length > 1) throw new GatewayError('Z.ai uses one route at a time while single-account steady mode is active.', 400);
     const route = settings.routes.find(r => r.id === ids[0]);
-    if (route && !steadyExit(route)) throw new GatewayError('Z.ai keeps one steady address, so it can use Direct or a proxy of your own, not a relay, the proxy pool or WARP.', 400);
+    if (route && !steadyExit(route)) throw new GatewayError('Z.ai keeps one steady address while single-account steady mode is active, so it can use Direct or a proxy of your own.', 400);
     if (ids[0] === 'direct') return undefined;
   }
   for (const id of ids) {
     const route = settings.routes.find(r => r.id === id);
     if (!route) throw new GatewayError('Provider route does not exist', 400);
-    if (route.only && route.only !== b.kind && !(route.only === 'kilo' && b.kind === 'openai')) throw new GatewayError('This relay cannot carry that provider: OpenCode refuses a Cloudflare Worker. Choose a Vercel or Netlify relay, Direct, a proxy or WARP.', 400);
+    if (route.only && route.only !== b.kind && !(route.only === 'kilo' && (b.kind === 'openai' || b.kind === 'zai'))) throw new GatewayError('This relay cannot carry that provider: OpenCode refuses a Cloudflare Worker. Choose a Vercel or Netlify relay, Direct, a proxy or WARP.', 400);
   }
   const paused = Array.isArray(raw.paused) ? [...new Set<string>(raw.paused.map(String))].filter(id => ids.includes(id)) : [];
   return { ids, spread: raw.spread === true, backups: (b.kind === 'free' || b.kind === 'kilo') && raw.backups === true, ...(paused.length ? { paused } : {}) };
@@ -118,6 +120,24 @@ function providerPrefix(b: any): string {
   const base = String(b.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
   if (base && !PREFIX_RESERVED.has(base) && !settings.providers.some(x => x.id === base)) return base;
   return (base || 'p') + '-' + randomBytes(3).toString('hex');
+}
+function zaiSettingsPublic() {
+  const z = zaiState();
+  return {
+    poolMode: z.poolMode || 'pool',
+    strategy: z.strategy || 'round_robin',
+    maxInFlightPerAccount: z.maxInFlightPerAccount ?? DEFAULT_POOL_SETTINGS.maxInFlightPerAccount,
+    acquireWaitMs: z.acquireWaitMs ?? DEFAULT_POOL_SETTINGS.acquireWaitMs,
+    cooldownSec: z.cooldownSec ?? DEFAULT_POOL_SETTINGS.cooldownSec,
+    blockedModelCooldownSec: z.blockedModelCooldownSec ?? DEFAULT_POOL_SETTINGS.blockedModelCooldownSec,
+    balancePollSec: z.balancePollSec ?? DEFAULT_POOL_SETTINGS.balancePollSec,
+    refreshLeadSec: z.refreshLeadSec ?? DEFAULT_POOL_SETTINGS.refreshLeadSec,
+    allowTokenRefresh: z.allowTokenRefresh ?? DEFAULT_POOL_SETTINGS.allowTokenRefresh,
+    bootstrapHarness: z.bootstrapHarness ?? DEFAULT_POOL_SETTINGS.bootstrapHarness,
+    clientVersion: z.clientVersion || DEFAULT_POOL_SETTINGS.clientVersion,
+    affinityTtlMs: z.affinityTtlMs ?? DEFAULT_POOL_SETTINGS.affinityTtlMs,
+    pacing: z.pacing || DEFAULT_POOL_SETTINGS.pacing,
+  };
 }
 export async function admin(req:IncomingMessage,res:ServerResponse,pathname:string){
   const method=req.method;
@@ -215,16 +235,44 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(old){if(!routes)delete old.routes;Object.assign(old,p);}else settings.providers.push(p);persist();return json(res,200,{ok:true,id:p.id});
   }
   if(pathname==='/admin/providers/delete'&&method==='POST'){const b=await readJson(req);if(b.id==='opencode'||b.id===KILO_ID||b.id===ZAI_ID)throw new GatewayError('Disable the built-in provider instead of deleting it',400);settings.providers=settings.providers.filter(p=>p.id!==b.id);removeModels(String(b.id));persist();return json(res,200,{ok:true});}
-  // Z.ai (ZCode) accounts: listed without their tokens; a token leaves only through an explicit copy for sharing.
+  // Z.ai (ZCode) accounts & pool management: tokens stay in vault unless explicitly exported.
   if(pathname.startsWith('/admin/zai')){
     const run=async<T>(f:()=>T|Promise<T>)=>{try{return await f();}catch(e:any){if(e instanceof GatewayError)throw e;throw new GatewayError(e.message||String(e),e.status||400,'zai_account');}};
     const known=(id:unknown)=>{if(!zaiAccounts().some(a=>a.id===id))throw new GatewayError('That Z.ai account is not in the list',404);return String(id);};
-    if(pathname==='/admin/zai'&&method==='GET')return json(res,200,publicAccounts());
+    if(pathname==='/admin/zai'&&method==='GET')return json(res,200,{...publicAccounts(),pool:availabilityMatrix(),settings:zaiSettingsPublic()});
+    if(pathname==='/admin/zai/availability'&&method==='GET')return json(res,200,availabilityMatrix());
+    if(pathname==='/admin/zai/zcode-status'&&method==='GET')return json(res,200,await detectLocalZcode());
+    if(pathname==='/admin/zai/login/status'&&method==='GET')return json(res,200,getDeviceLoginStatus());
+    if(pathname==='/admin/zai/login/start'&&method==='POST'){await readJson(req);return json(res,200,await startDeviceLogin());}
+    if(pathname==='/admin/zai/login/cancel'&&method==='POST'){await readJson(req);return json(res,200,cancelDeviceLogin());}
     if(pathname==='/admin/zai/import'&&method==='POST'){const b=await readJson(req);const r=await run(()=>importAccount(b.text));return json(res,200,{...r,...publicAccounts()});}
-    if(pathname==='/admin/zai/account'&&method==='POST'){const b=await readJson(req);await run(()=>updateAccount(known(b.id),b));return json(res,200,publicAccounts());}
-    if(pathname==='/admin/zai/refresh'&&method==='POST'){const b=await readJson(req);const a=zaiAccounts().find(x=>x.id===known(b.id))!;await run(()=>refreshQuota(a));return json(res,200,publicAccounts());}
-    if(pathname==='/admin/zai/remove'&&method==='POST'){const b=await readJson(req);removeAccount(known(b.id));return json(res,200,publicAccounts());}
+    if(pathname==='/admin/zai/import-bulk'&&method==='POST'){const b=await readJson(req,4*1024*1024);const r=await run(()=>importBulkAccounts(b.text??b.accounts));return json(res,200,{...r,pool:availabilityMatrix()});}
+    if(pathname==='/admin/zai/import-app'&&method==='POST'){if(!canManageLocal(req))throw new GatewayError('Importing local ZCode credentials requires desktop or local manager access',403);const b=await readJson(req);const r=await run(()=>importLocalZcodeCredentials(typeof b.path==='string'&&b.path?b.path:undefined));return json(res,200,{...r,pool:availabilityMatrix()});}
+    if(pathname==='/admin/zai/account'&&method==='POST'){const b=await readJson(req);await run(()=>updateAccount(known(b.id),b));return json(res,200,{...publicAccounts(),pool:availabilityMatrix()});}
+    if(pathname==='/admin/zai/refresh'&&method==='POST'){const b=await readJson(req);const a=zaiAccounts().find(x=>x.id===known(b.id))!;await run(()=>refreshQuota(a));return json(res,200,{...publicAccounts(),pool:availabilityMatrix()});}
+    if(pathname==='/admin/zai/refresh-all'&&method==='POST'){await readJson(req);return json(res,200,{...(await refreshAllQuotas()),pool:availabilityMatrix()});}
+    if(pathname==='/admin/zai/remove'&&method==='POST'){const b=await readJson(req);removeAccount(known(b.id));return json(res,200,{...publicAccounts(),pool:availabilityMatrix()});}
+    if(pathname==='/admin/zai/purge-drained'&&method==='POST'){const b=await readJson(req);const r=purgeDrainedAccounts(!!b.includeDead);return json(res,200,{...r,...publicAccounts(),pool:availabilityMatrix()});}
     if(pathname==='/admin/zai/export'&&method==='POST'){const b=await readJson(req);res.setHeader('cache-control','no-store, private');return json(res,200,exportAccount(known(b.id)));}
+    if(pathname==='/admin/zai/export-all'&&method==='POST'){await readJson(req);res.setHeader('cache-control','no-store, private');return json(res,200,exportAllAccounts());}
+    if(pathname==='/admin/zai/breaker/reset'&&method==='POST'){await readJson(req);edgeBreaker.reset();return json(res,200,{ok:true,breaker:edgeBreaker.status()});}
+    if(pathname==='/admin/zai/settings'&&method==='POST'){
+      const b=await readJson(req);const z=zaiState();
+      if(b.poolMode!==undefined){if(!['pool','single'].includes(b.poolMode))throw new GatewayError('poolMode must be pool or single',400);z.poolMode=b.poolMode;}
+      if(b.strategy!==undefined){if(!['drain_first','quota_aware','least_in_flight','lru','round_robin'].includes(b.strategy))throw new GatewayError('Unknown Z.ai pool strategy',400);z.strategy=b.strategy;}
+      if(b.maxInFlightPerAccount!==undefined)z.maxInFlightPerAccount=bounded(b.maxInFlightPerAccount,0,64);
+      if(b.acquireWaitMs!==undefined)z.acquireWaitMs=bounded(b.acquireWaitMs,0,60000);
+      if(b.cooldownSec!==undefined)z.cooldownSec=bounded(b.cooldownSec,0,3600);
+      if(b.blockedModelCooldownSec!==undefined)z.blockedModelCooldownSec=bounded(b.blockedModelCooldownSec,10,86400);
+      if(b.balancePollSec!==undefined)z.balancePollSec=bounded(b.balancePollSec,10,3600);
+      if(b.refreshLeadSec!==undefined)z.refreshLeadSec=bounded(b.refreshLeadSec,0,86400);
+      if(b.allowTokenRefresh!==undefined)z.allowTokenRefresh=!!b.allowTokenRefresh;
+      if(b.bootstrapHarness!==undefined)z.bootstrapHarness=!!b.bootstrapHarness;
+      if(b.clientVersion!==undefined&&typeof b.clientVersion==='string'&&b.clientVersion.trim())z.clientVersion=b.clientVersion.trim().slice(0,32);
+      if(b.affinityTtlMs!==undefined)z.affinityTtlMs=bounded(b.affinityTtlMs,0,86400000);
+      if(b.pacing&&typeof b.pacing==='object'){const cur=z.pacing||DEFAULT_POOL_SETTINGS.pacing;z.pacing={enabled:b.pacing.enabled!==undefined?!!b.pacing.enabled:cur.enabled,minGapMs:b.pacing.minGapMs!==undefined?bounded(b.pacing.minGapMs,0,10000):cur.minGapMs,maxGapMs:b.pacing.maxGapMs!==undefined?bounded(b.pacing.maxGapMs,0,10000):cur.maxGapMs};}
+      persist();return json(res,200,{ok:true,settings:zaiSettingsPublic(),pool:availabilityMatrix()});
+    }
   }
   if(pathname==='/admin/routes'&&method==='POST'){
     const b=await readJson(req);if(!['proxy','relay','warp'].includes(b.kind))throw new GatewayError('Choose proxy, relay, or WARP',400);

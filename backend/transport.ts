@@ -27,7 +27,7 @@ const coolingDown=(r:Route)=>(!!r.cooldownUntil&&r.cooldownUntil>now())||isExhau
 // so a route that is used up for OpenCode is still the right one for them.
 const exhaustionApplies=(kind?:string)=>!kind||kind==='free';
 // The verified proxy pool is public proxies: a provider on its own server (its key and prompts) never falls back to it unless it is chosen for that provider.
-const publicPool=(r:Route,kind?:string)=>r.id==='proxy-pool'&&!!kind&&kind!=='free'&&kind!=='kilo';
+const publicPool=(r:Route,kind?:string)=>r.id==='proxy-pool'&&!!kind&&kind!=='free'&&kind!=='kilo'&&kind!=='zai';
 // Kilo's free tier limits anonymous use per network address. Like OpenCode's allowance it belongs to the exit, not to a model: the exit is set aside
 // for Kilo only (every other provider can still use it) until the pause is over, and Kilo's requests move to another exit meanwhile.
 const kiloLimits=new Map<string,number>();
@@ -152,8 +152,8 @@ async function judgeExhaustion(routeId:string,viaRelay:boolean,response:Response
 }
 // Where a request goes when its route's exit is used up: a pool proxy that just proved itself clean, else the next healthy route.
 // Some relays carry one provider only (the Cloudflare Worker forwards to Kilo and refuses every other host), so they are skipped for any other.
-// A relay forwards to any public HTTPS host. The one limit is a relay marked `only`: a Cloudflare Worker is refused by OpenCode Free, so it carries Kilo and the providers the user added, not OpenCode.
-const carries=(r:Route,kind?:string)=>!r.only||r.only===kind||(r.only==='kilo'&&kind==='openai');
+// A relay forwards to any public HTTPS host. The one limit is a relay marked `only`: a Cloudflare Worker is refused by OpenCode Free, so it carries Kilo, Z.ai and the providers the user added, not OpenCode.
+const carries=(r:Route,kind?:string)=>!r.only||r.only===kind||(r.only==='kilo'&&(kind==='openai'||kind==='zai'));
 export function exhaustedAlternative(current:Route,excluded:readonly string[]=[],kind?:string):Route|undefined{
   if(settings.exhaustedFailover===false)return;
   // Kilo's limit is not OpenCode's allowance, so the pool's clean-for-OpenCode standby means nothing for it: the next usable exit in the failover order.
@@ -230,11 +230,11 @@ function whyNot(id: string, kind?: string): string {
   if (!groupCan(r, kind)) return exitGroupOf(r.id)?.unavailable(scopeOfKind(kind)) || `${r.name} has no exit available for this provider`;
   return `${r.name} is resting after errors${r.cooldownUntil && r.cooldownUntil > now() ? ` until ${new Date(r.cooldownUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}. Resume it on the Routes page if the connection is back` : ''}`;
 }
-// Z.ai's coding plan keeps one steady address: Direct, or one proxy the user added. A relay, the proxy pool and WARP change address between requests, which is
-// what an account's unusual-activity check looks at, so they are not offered, and nothing moves Z.ai to another exit on its own (zai.ts).
+// Z.ai supports AutoZCoder's pooled multi-exit rotation by default; when poolMode is explicitly 'single', it keeps one steady exit (Direct or one user proxy).
 export const steadyExit = (r: Route) => r.kind === 'direct' || (r.kind === 'proxy' && r.id !== 'proxy-pool' && !exitGroupOf(r.id) && !r.poolUrls?.length);
+export const zaiSteadyOnly = () => settings.zai?.poolMode === 'single';
 export function routeForProvider(p: Provider, model: string, peek=false): Route {
-  if (p.kind === 'zai') {
+  if (p.kind === 'zai' && zaiSteadyOnly()) {
     const id = p.routes?.ids?.[0] || 'direct';
     const r = settings.routes.find(x => x.id === id);
     if (p.routes?.paused?.includes(id)) throw new GatewayError(`The route of ${p.name} is paused. Resume it on the Routing page.`, 503, 'route_unavailable');
@@ -259,7 +259,7 @@ export function routeForProvider(p: Provider, model: string, peek=false): Route 
 // in use uses the global fallback order.
 // `tried` are the exits this request already used: with A, B and C in the list, a failure on B moves on to C, not back to A.
 export function routeAfter(p: Provider, current: Route, tried: readonly string[] = []): Route | undefined {
-  if (p.kind === 'zai') return;
+  if (p.kind === 'zai' && zaiSteadyOnly()) return;
   const set = providerRoutes(p);
   const next = set ? set.ids.map(id => findRoute(id)).filter((r): r is Route => routeUsable(r, p.kind) && r.id !== current.id) : failoverRoutes(current, p.kind);
   return next.find(r => !tried.includes(r.id)) || (tried.length ? undefined : next[0]);
@@ -267,7 +267,7 @@ export function routeAfter(p: Provider, current: Route, tried: readonly string[]
 // The route to move to when the one in use has used up the allowance of its address (OpenCode Free's, or Kilo's). `tried` are the exits this
 // request already went through, so an exit whose mark did not stick is not tried twice.
 export function exhaustedRouteAfter(p: Provider, current: Route, tried: readonly string[] = []): Route | undefined {
-  if (p.kind === 'zai') return;
+  if (p.kind === 'zai' && zaiSteadyOnly()) return;
   const set = providerRoutes(p);
   if (!set) return exhaustedAlternative(current, tried, p.kind);
   if (!set.ids.length) return;
@@ -617,10 +617,10 @@ export type RouteTest={ok:boolean;status:number;latency?:number;buffered:boolean
 export type ExitTest={region:string;exitIp:string;ok:boolean;chat:string;latency?:number;summary:string};
 export type PsiphonRegionTest=ExitTest;
 function testProvider(route:Route,providerId?:string):Provider|undefined{
-  const enabled=settings.providers.filter(p=>p.enabled&&p.kind!=='zai');
+  const enabled=settings.providers.filter(p=>p.enabled&&(p.kind!=='zai'||!!settings.zai?.accounts?.some(a=>a.enabled)));
   const chosen=providerId?enabled.find(p=>p.id===providerId):route.only?enabled.find(p=>p.kind===route.only):undefined;
   if(providerId&&!chosen)throw new GatewayError('That provider is not enabled',400);
-  if(chosen&&route.only&&chosen.kind!==route.only)throw new GatewayError(`This relay carries ${route.only==='kilo'?'Kilo':route.only} only, so it cannot be tested with ${chosen.name}`,400);
+  if(chosen&&route.only&&chosen.kind!==route.only&&!(route.only==='kilo'&&(chosen.kind==='openai'||chosen.kind==='zai')))throw new GatewayError(`This relay carries ${route.only==='kilo'?'Kilo':route.only} only, so it cannot be tested with ${chosen.name}`,400);
   if(!chosen&&route.only)throw new GatewayError(`This relay carries ${route.only==='kilo'?'Kilo':route.only} only; enable that provider to test it`,400);
   return chosen&&chosen.kind!=='free'?chosen:undefined;
 }
@@ -683,8 +683,8 @@ async function testRouteOnce(id:string,providerId?:string):Promise<RouteTest>{
   const start=now();
   try{
     // Reachability: OpenCode's catalog (not counted against any allowance), or the chosen provider's own catalog.
-    const catalog=other&&other.kind!=='opencode'?other.baseUrl.replace(/\/$/,'')+'/models':'https://opencode.ai/inference/v1/models';
-    const r=other?.kind==='opencode'?undefined:await networkFetch(catalog,{headers:other?.apiKey?{authorization:`Bearer ${other.apiKey}`}:{},signal:cancellable(15000)},id);await r?.body?.cancel();
+    const catalog=other&&other.kind!=='opencode'&&other.kind!=='zai'?other.baseUrl.replace(/\/$/,'')+'/models':'https://opencode.ai/inference/v1/models';
+    const r=(other?.kind==='opencode'||other?.kind==='zai')?undefined:await networkFetch(catalog,{headers:other?.apiKey?{authorization:`Bearer ${other.apiKey}`}:{},signal:cancellable(15000)},id);await r?.body?.cancel();
     const reached=r?r.ok:true;const code=r?.status??200;
     route.status=reached?'healthy':`HTTP ${code}`;route.latency=now()-start;if(code<500){route.failures=0;route.opened=0;route.cooldownUntil=0;}persist();
     if(other){

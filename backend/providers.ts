@@ -97,7 +97,7 @@ const catalogRoute=(p:Provider)=>routeForProvider(p,'',true).id;
 // Optional inference-only accounting. before() is synchronous and may reject dispatch; failed()
 // preserves usage from a consumed refusal before the adapter changes/retries its payload.
 // Adapters that translate the prompt can supply its input estimate and the route selected for this dispatch.
-export type GenerationAccounting={before:(chat:any,inputTokens?:number,routeName?:string)=>void;failed:(usage?:unknown)=>void};
+export type GenerationAccounting={before:(chat:any,inputTokens?:number,routeName?:string,accountId?:string)=>void;failed:(usage?:unknown)=>void};
 export async function providerChat(p:Provider,model:Model,body:any,signal:AbortSignal,routeId:string,session:string,requestId='',accounting?:GenerationAccounting):Promise<Response>{
   if(p.kind==='free'){
     if(!bridgeUrl||!bridgeSecret)throw new GatewayError('The internal Free bridge is not running',503,'provider_unavailable');
@@ -105,8 +105,7 @@ export async function providerChat(p:Provider,model:Model,body:any,signal:AbortS
   }
   if(p.kind==='opencode')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>realOpenCode(p,model,body,signal,routeId));
   if(p.kind==='kilo')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>kiloChat(p,model,body,signal,routeId,accounting));
-  // Z.ai chooses its own exit (zai.ts): Direct or the one proxy set for it, whatever the route's failover would pick.
-  if(p.kind==='zai')return zaiChat(p,model,body,signal,accounting);
+  if(p.kind==='zai')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>zaiChat(p,model,body,signal,accounting));
   const send=(b:any)=>{accounting?.before(b);return networkFetch(p.baseUrl.replace(/\/$/,'')+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',...(p.apiKey?{authorization:`Bearer ${p.apiKey}`}:{})},body:JSON.stringify({...b,model:model.upstreamId,stream:true}),signal},routeId);};
   return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>withOutputLimit(model,body,send,accounting));
 }
