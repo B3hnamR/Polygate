@@ -62,7 +62,10 @@ export async function discover(){
         else if(p.kind==='kilo')found=await kiloCatalog(p,catalogRoute(p));
         else if(p.kind==='zai')found=zaiCatalog();
         else found=p.models.map(id=>({id}));
-        const freeCatalog=p.kind==='free'||p.kind==='kilo';
+        // Catalogs that fully enumerate their models: anything missing is gone,
+        // not merely unlisted, so a retired model is dropped instead of being
+        // kept forever as an "unavailable" row the user cannot act on.
+        const freeCatalog=p.kind==='free'||p.kind==='kilo'||p.kind==='zai';
         if(!found.length&&p.models.length&&!freeCatalog)found=p.models.map(id=>({id}));
         if(!found.length&&!freeCatalog)throw new Error(p.kind==='opencode'?'List this OpenCode server\'s provider/model IDs in Model IDs':'Provider returned an empty catalog; existing models were kept');
         // A malformed response must not partially replace a previously usable free catalog.
