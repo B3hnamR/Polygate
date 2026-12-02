@@ -377,11 +377,24 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
   env.ZAI_INBOX_SECRET = mail.inboxSecret || '';
   env.ZAI_MAIL_DOMAINS = domains.join(',');
   env.ZAI_MAIL_DOMAIN = domains[0];
-  env.ZAI_INVITE_CODE = opts.inviteCode ?? g.inviteCode ?? '';
-  env.ZAI_CAPTCHA_STRATEGY = opts.captcha || gOpts.captcha || 'auto';
+  // Captcha contract from generator.py:4152-4153 and 4328-4333. "manual" is a
+  // mode, not a strategy: the child reads ZAI_MANUAL and must NOT receive a
+  // strategy, or it solves automatically and the slider is never handed over.
+  // "mint" maps to strategy "auto" plus the mint flag.
+  const captchaMode = opts.captcha || gOpts.captcha || 'auto';
+  const manualCaptcha = captchaMode === 'manual';
+  env.ZAI_MANUAL = manualCaptcha ? '1' : '0';
+  if (manualCaptcha) delete env.ZAI_CAPTCHA_STRATEGY;
+  else env.ZAI_CAPTCHA_STRATEGY = captchaMode === 'mint' ? 'auto' : captchaMode;
+  if (captchaMode === 'mint') env.ZAI_CAPTCHA_MINT = '1';
+  else delete env.ZAI_CAPTCHA_MINT;
+  // The legacy 100M invite claim is off unless its campaign is enabled; an
+  // always-on code binds every signup to a referral (generator.py:4340-4343).
+  const claim100 = !!(opts.claim100 ?? gOpts.claim100);
+  env.ZAI_INVITE_CODE = claim100 ? (opts.inviteCode ?? g.inviteCode ?? '') : '';
   if (mintScript) env.ZAI_CAPTCHA_CMD = `"${bunExe}" run "${mintScript}"`;
   env.ZAI_CLAIM_START = (opts.claimStart ?? gOpts.claimStart) !== false ? '1' : '0';
-  env.ZAI_CLAIM100 = (opts.claim100 ?? gOpts.claim100) ? '1' : '0';
+  env.ZAI_CLAIM100 = claim100 ? '1' : '0';
   env.ZAI_CLAIM500 = (opts.claim500 ?? gOpts.claim500) ? '1' : '0';
   env.ZAI_PROXY_RETRIES = String(gOpts.retries ?? 2);
   env.ZAI_AUTO_GENERATE = opts.kind === 'autogen' ? '1' : '0';
@@ -413,7 +426,9 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
 
   const display = opts.browserDisplay || gOpts.browserDisplay || 'auto';
   const linuxHeadlessNoDisplay = process.platform !== 'win32' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
-  if (display === 'headless' || (display === 'auto' && linuxHeadlessNoDisplay)) {
+  // Manual captcha needs a window to drag the slider in, so it never runs
+  // headless no matter what the display setting says (generator.py:4322).
+  if (!manualCaptcha && (display === 'headless' || (display === 'auto' && linuxHeadlessNoDisplay))) {
     env.ZAI_HEADLESS = '1';
   } else {
     env.ZAI_HEADLESS = '0';
@@ -558,4 +573,21 @@ export function stopGeneratorWorker(workerId?: string): { stopped: number } {
     }
   }
   return { stopped };
+}
+
+/** Drop one finished worker from the board. Running workers must be killed first. */
+export function removeGeneratorWorker(workerId: string): { removed: number } {
+  const entry = workers.get(workerId);
+  if (!entry || entry.info.status === 'running') return { removed: 0 };
+  workers.delete(workerId);
+  return { removed: 1 };
+}
+
+/** Clear every finished worker, leaving running ones in place. */
+export function clearFinishedWorkers(): { removed: number } {
+  let removed = 0;
+  for (const [id, entry] of workers) {
+    if (entry.info.status !== 'running') { workers.delete(id); removed++; }
+  }
+  return { removed };
 }

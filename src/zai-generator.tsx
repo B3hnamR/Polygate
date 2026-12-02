@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { AlertCircle, Bot, Cpu, Loader2, Pause, Play, RefreshCw, RotateCcw, Square, Terminal, Wrench } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { AlertCircle, Bot, ChevronRight, Clipboard, Cpu, Loader2, Pause, Play, RefreshCw, RotateCcw, Square, Terminal, Trash2, Wrench } from 'lucide-react';
 import { api } from './api';
 import { Badge, Button, Field, Progress, Select, Toggle, usePoll, when } from './ui';
 import type { Notice } from './panels';
@@ -90,6 +90,74 @@ const ALL_IP_SOURCES: { id: 'pool' | 'direct' | 'psiphon' | 'surfshark' | 'pin';
   { id: 'direct', label: 'Direct IP' },
 ];
 
+/**
+ * Worker log tail. Follows new output, but stops following the moment the
+ * reader scrolls up, so a log that is being read does not yank itself away.
+ * Switching worker always jumps to the newest line.
+ */
+function WorkerLog({ id, text }: { id: string; text: string }) {
+  const box = useRef<HTMLPreElement>(null);
+  const stick = useRef(true);
+  useLayoutEffect(() => { stick.current = true; const el = box.current; if (el) el.scrollTop = el.scrollHeight; }, [id]);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [text]);
+  return (
+    <pre
+      ref={box}
+      className="code-block worker-log"
+      tabIndex={0}
+      aria-label={`Log for worker ${id}`}
+      onScroll={e => {
+        const el = e.currentTarget;
+        // 24px of slack so a near-bottom position still counts as following.
+        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+      }}
+    >
+      {text}
+    </pre>
+  );
+}
+
+const WORKER_TONE: Record<string, string> = { running: 'good', finished: 'good', stopped: 'warn', failed: 'bad' };
+
+/**
+ * One self-contained card per worker, like the AutoZCoder job board: identity,
+ * state, route, and its own log tail. A running worker opens expanded so new
+ * output is visible without hunting for a tab.
+ */
+function WorkerCard({ w, open, onToggle, onStop, onRemove, busy, notice }: {
+  w: WorkerInfo; open: boolean; onToggle: () => void; onStop: () => void; onRemove: () => void; busy: boolean; notice: Notice;
+}) {
+  const live = w.status === 'running';
+  const tail = w.logs.length ? w.logs.join('\n') : `Worker ${w.id} starting (${w.proxyUsed || 'direct'})…`;
+  const copyLog = async () => {
+    try { await navigator.clipboard.writeText(w.logs.join('\n')); notice('Log copied', 'ok'); }
+    catch { notice('Could not copy the log', 'error'); }
+  };
+  return (
+    <div className={`worker-card ${live ? 'live' : ''}`}>
+      <div className="worker-card-head">
+        <button type="button" className="worker-card-toggle" onClick={onToggle} aria-expanded={open}>
+          <ChevronRight size={15} className={open ? 'rot' : ''} />
+          <b className="mono">{w.id}</b>
+        </button>
+        <Badge state={WORKER_TONE[w.status] || ''}>{w.status}</Badge>
+        <span className="mono text-xs faint" title={w.proxyUsed}>{w.ipSource}</span>
+        {w.imported > 0 && <span className="worker-chip">+{w.imported} imported</span>}
+        {w.exitCode !== null && !live && <span className="faint text-xs">exit {w.exitCode}</span>}
+        <span className="spacer" />
+        {!!w.logs.length && <Button variant="quiet" onClick={copyLog} title="Copy this worker's log"><Clipboard size={14} /> Copy log</Button>}
+        {live
+          ? <Button variant="danger" disabled={busy} onClick={onStop}>{busy ? <Loader2 size={14} className="spin" /> : <Square size={14} />} Kill</Button>
+          : <Button variant="quiet" disabled={busy} onClick={onRemove} title="Remove from the list" aria-label={`Remove ${w.id}`}><Trash2 size={14} /></Button>}
+      </div>
+      {open && <WorkerLog id={w.id} text={tail} />}
+    </div>
+  );
+}
+
 export function ZaiGeneratorPage({
   mode,
   notice,
@@ -102,7 +170,7 @@ export function ZaiGeneratorPage({
   const { data, reload, error } = usePoll<GenSnapshot>('/admin/zai/generator', 2000);
   const { data: autoData, reload: reloadAuto } = usePoll<{ status: AutoGenSnap; savedConfig: AutoGenSnap['config'] }>('/admin/zai/autogen', 2000);
   const [busy, setBusy] = useState('');
-  const [selectedWorker, setSelectedWorker] = useState('');
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
   // Manual form
   const [manualCount, setManualCount] = useState(1);
@@ -152,7 +220,6 @@ export function ZaiGeneratorPage({
   }
 
   const ag = autoData?.status || data.autogen;
-  const activeWorker = data.workers.find(w => w.id === selectedWorker) || data.workers[0];
   const toggleSource = (list: string[], id: string) => (list.includes(id) ? list.filter(x => x !== id) : [...list, id]);
 
   const mailBanner = !data.mailReady && (
@@ -632,29 +699,29 @@ export function ZaiGeneratorPage({
             <Cpu size={18} />
             <h2>Worker Processes &amp; Logs</h2>
           </div>
-          <span className="subtle">{data.workers.filter(w => w.status === 'running').length} running</span>
+          <div className="row-actions">
+            <span className="subtle">{data.workers.filter(w => w.status === 'running').length} running</span>
+            {data.workers.some(w => w.status !== 'running') && (
+              <Button variant="quiet" disabled={!!busy} onClick={() => void run('wclear', '/admin/zai/generator/workers/clear', {}, 'Cleared finished workers')}>Clear finished</Button>
+            )}
+          </div>
         </div>
 
         {data.workers.length > 0 ? (
-          <>
-            <div className="chip-row" style={{ marginBottom: 10 }}>
-              {data.workers.map(w => (
-                <button
-                  key={w.id}
-                  type="button"
-                  className={`button ${activeWorker?.id === w.id ? 'primary' : ''}`}
-                  onClick={() => setSelectedWorker(w.id)}
-                >
-                  {w.id} · {w.status} ({w.ipSource}, +{w.imported})
-                </button>
-              ))}
-            </div>
-            {activeWorker && (
-              <pre className="code-block" style={{ maxHeight: 280, overflow: 'auto', fontSize: 12 }}>
-                {activeWorker.logs.length ? activeWorker.logs.join('\n') : `Worker ${activeWorker.id} starting (${activeWorker.proxyUsed})…`}
-              </pre>
-            )}
-          </>
+          <div className="worker-board">
+            {data.workers.map(w => (
+              <WorkerCard
+                key={w.id}
+                w={w}
+                open={expanded[w.id] ?? (w.status === 'running')}
+                onToggle={() => setExpanded(s => ({ ...s, [w.id]: !(s[w.id] ?? (w.status === 'running')) }))}
+                onStop={() => void run(`stop-${w.id}`, '/admin/zai/generator/stop', { id: w.id }, `Stopping ${w.id}`)}
+                onRemove={() => void run(`rm-${w.id}`, '/admin/zai/generator/workers/remove', { id: w.id }, `Removed ${w.id}`)}
+                busy={busy === `stop-${w.id}` || busy === `rm-${w.id}`}
+                notice={notice}
+              />
+            ))}
+          </div>
         ) : (
           <p className="muted">No worker runs recorded in this session yet.</p>
         )}

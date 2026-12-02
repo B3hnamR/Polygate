@@ -22,7 +22,7 @@ import { clearBlockedDomains, configureEmailRouting, deployMailWorker, isMailRea
 import { inspectKiloConfig, syncKiloReasoning } from './client-sync';
 import { autoGenerate } from './zai-autogen';
 import { repairStatus, runDoctor, runEnvironmentRepair } from './zai-doctor';
-import { getWorkerLogs, importGeneratedResultFiles, listWorkers, publicGeneratorSettings, spawnGeneratorWorker, stopGeneratorWorker, updateGeneratorSettings } from './zai-generator';
+import { clearFinishedWorkers, getWorkerLogs, importGeneratedResultFiles, listWorkers, publicGeneratorSettings, removeGeneratorWorker, spawnGeneratorWorker, stopGeneratorWorker, updateGeneratorSettings } from './zai-generator';
 import { clearZaiProxyLists, markZaiProxyOutcome, proxyFilterState, stopZaiProxyVerify, verifyPoolForZaiSignup, zaiProxyStatus } from './zai-proxies';
 import { deployRelay, inspectVercel, removeFromPlatform } from './relay-deploy';
 import { relayReport } from './metrics';
@@ -361,6 +361,8 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
       return json(res,200,{ok:true,worker,workers:listWorkers()});
     }
     if(pathname==='/admin/zai/generator/stop'&&method==='POST'){const b=await readJson(req);return json(res,200,{...stopGeneratorWorker(typeof b.id==='string'?b.id:undefined),workers:listWorkers()});}
+    if(pathname==='/admin/zai/generator/workers/remove'&&method==='POST'){const b=await readJson(req);return json(res,200,{...removeGeneratorWorker(typeof b.id==='string'?b.id:''),workers:listWorkers()});}
+    if(pathname==='/admin/zai/generator/workers/clear'&&method==='POST'){await readJson(req);return json(res,200,{...clearFinishedWorkers(),workers:listWorkers()});}
     if(pathname==='/admin/zai/generator/logs'&&method==='GET'){const id=new URL(req.url||'/','http://x').searchParams.get('id')||'';return json(res,200,{id,logs:getWorkerLogs(id)});}
     if(pathname==='/admin/zai/generator/import-results'&&method==='POST'){await readJson(req);const r=await importGeneratedResultFiles();return json(res,200,{...r,...publicAccounts(),pool:availabilityMatrix()});}
     if(pathname==='/admin/zai/autogen'&&method==='GET')return json(res,200,{status:autoGenerate.snapshot(),savedConfig:autoGenerate.savedConfig()});
