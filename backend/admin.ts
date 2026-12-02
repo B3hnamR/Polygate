@@ -18,6 +18,7 @@ import { availabilityMatrix, DEFAULT_POOL_SETTINGS, edgeBreaker, exportAllAccoun
 import { cancelDeviceLogin, detectLocalZcode, getDeviceLoginStatus, importBulkAccounts, importLocalZcodeCredentials, refreshAllQuotas, startDeviceLogin } from './zai-auth';
 import { captchaPool, sidecarMint } from './zai-captcha';
 import { claimBatchStatus, claimScheduleConfig, claimStartForAccount, parseDailyTime, startClaimAll, stopClaimBatch, tickClaimScheduler, weekendWindow } from './zai-claims';
+import { clearBlockedDomains, configureEmailRouting, deployMailWorker, markDomainBlocked, publicMailSettings, testWorkerInbox, updateMailSettings } from './zai-mail';
 import { deployRelay, inspectVercel, removeFromPlatform } from './relay-deploy';
 import { relayReport } from './metrics';
 import { metrics, usage } from './metrics';
@@ -316,6 +317,16 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
       const r=await run(()=>claimStartForAccount(id,{dryRun,dailyOnly,planId:typeof b.planId==='string'?b.planId.trim():undefined,forceDirect:!!b.forceDirect}));
       return json(res,200,{...r,...publicAccounts(),pool:availabilityMatrix()});
     }
+    if(pathname==='/admin/zai/mail'&&method==='GET')return json(res,200,publicMailSettings());
+    if(pathname==='/admin/zai/mail'&&method==='POST'){const b=await readJson(req);return json(res,200,updateMailSettings(b));}
+    if(pathname==='/admin/zai/mail/deploy'&&method==='POST'){const b=await readJson(req);return json(res,200,await deployMailWorker(b));}
+    if(pathname==='/admin/zai/mail/route'&&method==='POST'){
+      const b=await readJson(req);
+      return json(res,200,await configureEmailRouting(String(b.domain||''),{...b,replaceExisting:b.replaceExisting===true,confirmationFingerprint:typeof b.confirmationFingerprint==='string'?b.confirmationFingerprint:''}));
+    }
+    if(pathname==='/admin/zai/mail/test'&&method==='POST'){const b=await readJson(req);return json(res,200,await testWorkerInbox(typeof b.inboxUrl==='string'?b.inboxUrl:undefined,typeof b.inboxSecret==='string'?b.inboxSecret:undefined));}
+    if(pathname==='/admin/zai/mail/blocked/clear'&&method==='POST'){await readJson(req);clearBlockedDomains();return json(res,200,publicMailSettings());}
+    if(pathname==='/admin/zai/mail/block'&&method==='POST'){const b=await readJson(req);markDomainBlocked(String(b.domain||''));return json(res,200,publicMailSettings());}
   }
   if(pathname==='/admin/routes'&&method==='POST'){
     const b=await readJson(req);if(!['proxy','relay','warp'].includes(b.kind))throw new GatewayError('Choose proxy, relay, or WARP',400);
