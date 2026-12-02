@@ -861,9 +861,16 @@ export async function tickClaimScheduler(nowMs = Date.now(), force = false): Pro
   schedulerAttemptAt = nowMs;
   try {
     const res = await startClaimAll();
+    if (res.lastError) {
+      // "claim-all already running" and similar: leave the day pending so the
+      // next retry window tries again (claim_schedule.py:142-148).
+      cfg.lastError = res.lastError;
+      persist();
+      return false;
+    }
     cfg.lastRunDate = local.date;
     cfg.lastRunAt = nowMs;
-    cfg.lastError = res.lastError || '';
+    cfg.lastError = '';
     persist();
     return true;
   } catch (e: any) {
