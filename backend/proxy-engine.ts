@@ -190,7 +190,7 @@ function httpConnect(c: Candidate, host: string, port: number, timeoutMs: number
     socket.once('error', fail); socket.once('close', () => fail(new Error('Proxy closed the connection')));
   });
 }
-function openTunnel(c: Candidate, host: string, port: number, timeoutMs: number): Promise<net.Socket> {
+export function openTunnel(c: Candidate, host: string, port: number, timeoutMs: number): Promise<net.Socket> {
   const u = new URL(c.proxy);
   if (u.protocol === 'https:' || /^https:/i.test(c.url)) throw new Error(TLS_PROXY_UNSUPPORTED);
   if (!['http', 'socks4', 'socks4a', 'socks5'].includes(c.proto) || u.protocol !== c.proto + ':') throw new Error('Proxy protocol does not match its URL');

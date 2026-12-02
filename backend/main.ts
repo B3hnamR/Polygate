@@ -29,6 +29,8 @@ import { pruneAgentBackups, stopAgent } from './agent';
 import { startZaiMaintenance } from './zai-auth';
 import { captchaPool } from './zai-captcha';
 import { startClaimScheduler, stopClaimScheduler } from './zai-claims';
+import { autoGenerate } from './zai-autogen';
+import { setGeneratorGateway, stopGeneratorWorker } from './zai-generator';
 const mimeTypes:Record<string,string>={'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.json':'application/json','.png':'image/png','.ico':'image/x-icon','.woff':'font/woff','.woff2':'font/woff2','.map':'application/json','.txt':'text/plain'};
 export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),host=serverConfig().host){
   const token=process.env.POLYGATE_ADMIN_TOKEN||randomBytes(32).toString('hex');rememberAdminToken(token);
@@ -118,6 +120,7 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
   let actual=server.port as number;
   // The agent engine sends its model requests to this gateway, on loopback, whatever address the listener has.
   setEngineGateway(`http://127.0.0.1:${actual}`);
+  setGeneratorGateway(`http://127.0.0.1:${actual}`, settings.keys[0]?.value || '');
   // Agent backup copies nothing needs any more (folder backups are off by default) are cleaned up a minute after the start.
   const backupPrune=desktop?setTimeout(()=>pruneAgentBackups(true),60000):undefined;backupPrune?.unref?.();
   let current:{port:number;host:string;tls?:{cert:string;key:string}}={port:actual,host:firstHost,tls:secure.tls};
@@ -140,7 +143,7 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
     const old=server;server=next;actual=next.port as number;current={...o,port:actual};setEngineGateway(`http://127.0.0.1:${actual}`);old.stop();return actual;
   };
   let closing:Promise<void>|undefined;
-  const close=()=>closing??=(async()=>{clearInterval(timer);clearTimeout(backupPrune);clearTimeout(enginePrune);stopAutoChecks();stopZaiMaintenance();stopClaimScheduler();captchaPool.stop();stopNotifier();stopRecheck();stopPool();logEvent('info','gateway','Polygate is stopping');stopMcp();flushKeys();server.stop(true);stopHttps();stopBridge();closeSocksBridges();stopAgent();await Promise.all([stopWarp(),stopPsiphon(),stopSurfshark(),stopEngine()]);})();
+  const close=()=>closing??=(async()=>{clearInterval(timer);clearTimeout(backupPrune);clearTimeout(enginePrune);stopAutoChecks();stopZaiMaintenance();stopClaimScheduler();autoGenerate.stop();stopGeneratorWorker();captchaPool.stop();stopNotifier();stopRecheck();stopPool();logEvent('info','gateway','Polygate is stopping');stopMcp();flushKeys();server.stop(true);stopHttps();stopBridge();closeSocksBridges();stopAgent();await Promise.all([stopWarp(),stopPsiphon(),stopSurfshark(),stopEngine()]);})();
   if(process.env.POLYGATE_NO_DISCOVERY!=='1')discover().catch(e=>console.error('[catalog]',redactError(String(e))));
   startWarp().catch(e=>console.error('[warp]',redactError(String(e))));
   startPsiphon().catch(e=>console.error('[psiphon]',redactError(String(e))));

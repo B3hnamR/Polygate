@@ -6,6 +6,11 @@ const one = (sql: string, ...args: (number | string)[]) => (db.query(sql).get(..
 const percentile = (sorted: number[], p: number) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] : 0;
 // Keys by their current name; a key deleted since is shown with the start of its id, so two deleted keys stay apart.
 const keyName = (id: string) => !id ? 'No key' : settings.keys.find(k => k.id === id)?.name || `Deleted key ${id.slice(0, 6)}`;
+const accountName = (id: string) => {
+  if (!id) return '-';
+  const a = settings.zai?.accounts?.find(x => x.id === id);
+  return a?.email || a?.name || `Account ${id.slice(0, 8)}`;
+};
 // The message a provider or the gateway gave, without the JSON around it.
 export function failureText(raw: string) {
   let text = String(raw || '').trim();
@@ -35,33 +40,48 @@ function windowHours(since: number, until: number, live = false) {
     UNION ALL SELECT time/3600000 h, COUNT(*), SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END), COALESCE(SUM(input),0), COALESCE(SUM(output),0), COALESCE(SUM(ms),0)
     FROM requests WHERE (time>? AND time<?) OR (time>=? AND time<=?) GROUP BY time/3600000 ORDER BY h`).all(first, end, since, first * hourMs, end * hourMs, until) as {h: number, n: number, errors: number, input: number, output: number, ms: number}[];
 }
-export function metrics(now = Date.now()) {
-  const day = now - 86400000; const minute = now - 60000;
-  const hourly = windowHours(day, now, true);
+export function metrics(now = Date.now(), rangeHours: 1 | 6 | 24 = 24) {
+  const hours = rangeHours === 1 ? 1 : rangeHours === 6 ? 6 : 24;
+  const windowMs = hours * hourMs;
+  const since = now - windowMs;
+  const minute = now - 60000;
+  const bucketMs = hours === 1 ? 5 * 60000 : hours === 6 ? 15 * 60000 : hourMs;
+  const hourly = hours === 24
+    ? windowHours(since, now, true).map(r => ({ hour: r.h * hourMs, n: r.n, errors: r.errors, input: r.input, output: r.output, ms: r.ms }))
+    : rows(
+        `SELECT (time/${bucketMs})*${bucketMs} h, COUNT(*) n, SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END) errors, COALESCE(SUM(input),0) input, COALESCE(SUM(output),0) output, COALESCE(SUM(ms),0) ms FROM requests WHERE time>? AND time<=? GROUP BY time/${bucketMs} ORDER BY h`,
+        since,
+        now
+      ).map(r => ({ hour: Number(r.h), n: Number(r.n), errors: Number(r.errors), input: Number(r.input), output: Number(r.output), ms: Number(r.ms) }));
   const sum = (key: 'n' | 'errors' | 'input' | 'output' | 'ms') => hourly.reduce((s, r) => s + r[key], 0);
   const n = sum('n'), errors = sum('errors');
-  const latencies = rows('SELECT ms FROM requests WHERE time>? AND time<=? AND status<400 ORDER BY ms', day, now).map(r => Number(r.ms)); const live = one('SELECT COUNT(*) n, COALESCE(SUM(input+output),0) tokens FROM requests WHERE time>? AND time<=?', minute, now);
-  const speed = one('SELECT COALESCE(SUM(output),0) out, COALESCE(SUM(ms),0) ms FROM requests WHERE time>? AND time<=? AND status<400 AND output>0', day, now);
-  const byModel = rows('SELECT model, COUNT(*) n, SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END) errors, COALESCE(SUM(input+output),0) tokens, COALESCE(AVG(ms),0) avg FROM requests WHERE time>? AND time<=? GROUP BY model ORDER BY n DESC LIMIT 12', day, now);
-  const byRoute = rows("SELECT CASE WHEN route='' THEN '-' ELSE route END route, COUNT(*) n, SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END) errors, COALESCE(AVG(ms),0) avg FROM requests WHERE time>? AND time<=? GROUP BY route ORDER BY n DESC LIMIT 12", day, now);
-  const byStatus = rows('SELECT status, COUNT(*) n FROM requests WHERE time>? AND time<=? GROUP BY status ORDER BY n DESC LIMIT 8', day, now);
+  const latencies = rows('SELECT ms FROM requests WHERE time>? AND time<=? AND status<400 ORDER BY ms', since, now).map(r => Number(r.ms)); const live = one('SELECT COUNT(*) n, COALESCE(SUM(input+output),0) tokens FROM requests WHERE time>? AND time<=?', minute, now);
+  const speed = one('SELECT COALESCE(SUM(output),0) out, COALESCE(SUM(ms),0) ms FROM requests WHERE time>? AND time<=? AND status<400 AND output>0', since, now);
+  const byModel = rows('SELECT model, COUNT(*) n, SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END) errors, COALESCE(SUM(input+output),0) tokens, COALESCE(AVG(ms),0) avg FROM requests WHERE time>? AND time<=? GROUP BY model ORDER BY n DESC LIMIT 12', since, now);
+  const byRoute = rows("SELECT CASE WHEN route='' THEN '-' ELSE route END route, COUNT(*) n, SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END) errors, COALESCE(AVG(ms),0) avg FROM requests WHERE time>? AND time<=? GROUP BY route ORDER BY n DESC LIMIT 12", since, now);
+  const byStatus = rows('SELECT status, COUNT(*) n FROM requests WHERE time>? AND time<=? GROUP BY status ORDER BY n DESC LIMIT 8', since, now);
   // Where the requests went and came from, and what failed: the Overview's summary and the Routing map's line weights.
-  const byProvider = rows('SELECT provider, COUNT(*) n, SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END) errors, COALESCE(SUM(input+output),0) tokens, COALESCE(AVG(ms),0) avg FROM requests WHERE time>? AND time<=? GROUP BY provider ORDER BY n DESC LIMIT 60', day, now);
-  const byLink = rows("SELECT provider, route, COUNT(*) n FROM requests WHERE time>? AND time<=? AND route<>'' GROUP BY provider, route LIMIT 500", day, now);
-  const byKey = rows('SELECT keyId, COUNT(*) n, COALESCE(SUM(input+output),0) tokens FROM requests WHERE time>? AND time<=? GROUP BY keyId ORDER BY n DESC LIMIT 8', day, now);
-  const before = windowHours(day - 86400000, day);
+  const byProvider = rows('SELECT provider, COUNT(*) n, SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END) errors, COALESCE(SUM(input+output),0) tokens, COALESCE(AVG(ms),0) avg FROM requests WHERE time>? AND time<=? GROUP BY provider ORDER BY n DESC LIMIT 60', since, now);
+  const byLink = rows("SELECT provider, route, COUNT(*) n FROM requests WHERE time>? AND time<=? AND route<>'' GROUP BY provider, route LIMIT 500", since, now);
+  const byKey = rows('SELECT keyId, COUNT(*) n, COALESCE(SUM(input+output),0) tokens FROM requests WHERE time>? AND time<=? GROUP BY keyId ORDER BY n DESC LIMIT 8', since, now);
+  const byAccount = rows("SELECT accountId, COUNT(*) n, SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END) errors, COALESCE(SUM(input+output),0) tokens, COALESCE(AVG(ms),0) avg FROM requests WHERE time>? AND time<=? AND accountId IS NOT NULL AND accountId<>'' GROUP BY accountId ORDER BY n DESC LIMIT 12", since, now);
+  const before = hours === 24
+    ? windowHours(since - windowMs, since).reduce((s, r) => s + r.n, 0)
+    : Number(one('SELECT COUNT(*) n FROM requests WHERE time>? AND time<=?', since - windowMs, since).n || 0);
   return {
+    rangeHours: hours,
     uptimeSeconds: Math.round(process.uptime()), requests: n, successRate: n ? Math.round((n - errors) / n * 1000) / 10 : null, errors,
     inputTokens: sum('input'), outputTokens: sum('output'), avgMs: n ? Math.round(sum('ms') / n) : 0, p50: percentile(latencies, 0.5), p95: percentile(latencies, 0.95), p99: percentile(latencies, 0.99),
     rpm: Number(live.n), tpm: Number(live.tokens), tokensPerSecond: Number(speed.ms) ? Math.round(Number(speed.out) / (Number(speed.ms) / 1000) * 10) / 10 : 0,
-    hourly: hourly.map(r => ({ hour: r.h * hourMs, requests: r.n, errors: r.errors, tokens: r.input + r.output, avgMs: r.n ? Math.round(r.ms / r.n) : 0 })),
+    hourly: hourly.map(r => ({ hour: r.hour, requests: r.n, errors: r.errors, tokens: r.input + r.output, avgMs: r.n ? Math.round(r.ms / r.n) : 0 })),
     byModel: byModel.map(r => ({ model: r.model, requests: Number(r.n), errors: Number(r.errors), tokens: Number(r.tokens), avgMs: Math.round(Number(r.avg)) })),
     byRoute: byRoute.map(r => ({ route: r.route, requests: Number(r.n), errors: Number(r.errors), avgMs: Math.round(Number(r.avg)) })),
     byStatus: byStatus.map(r => ({ status: Number(r.status), requests: Number(r.n) })),
     byProvider: byProvider.map(r => ({ provider: String(r.provider), requests: Number(r.n), errors: Number(r.errors), tokens: Number(r.tokens), avgMs: Math.round(Number(r.avg)) })),
     byLink: byLink.map(r => ({ provider: String(r.provider), route: String(r.route), requests: Number(r.n) })),
     byKey: byKey.map(r => ({ name: keyName(String(r.keyId || '')), requests: Number(r.n), tokens: Number(r.tokens) })),
-    previousRequests: before.reduce((s, r) => s + r.n, 0), failures: topFailures(day, now),
+    byAccount: byAccount.map(r => ({ accountId: String(r.accountId || ''), name: accountName(String(r.accountId || '')), requests: Number(r.n), errors: Number(r.errors), tokens: Number(r.tokens), avgMs: Math.round(Number(r.avg)) })),
+    previousRequests: before, failures: topFailures(since, now),
     keys: settings.keys.map(k => ({ id: k.id, name: k.name, requests: k.requests || 0, tokens: k.used || 0, budget: k.budget || 0, lastUsed: k.lastUsed || 0 })),
   };
 }
@@ -85,13 +105,13 @@ export function usage(rawDays: number) {
   const days = [7, 30, 90, 365].includes(rawDays) ? rawDays : 30; const today = Math.floor(Date.now() / 86400000); const first = today - days + 1;
   const base = rows('SELECT day, COALESCE(SUM(requests),0) n, COALESCE(SUM(errors),0) errors, COALESCE(SUM(input),0) input, COALESCE(SUM(output),0) output, COALESCE(SUM(ms),0) ms FROM usage_daily WHERE day>=? GROUP BY day', first);
   const daily = Array.from({ length: days }, (_, i) => { const r = base.find(x => Number(x.day) === first + i); return { day: (first + i) * 86400000, requests: Number(r?.n || 0), errors: Number(r?.errors || 0), input: Number(r?.input || 0), output: Number(r?.output || 0) }; });
-  const group = (column: 'model' | 'route' | 'key', table = 'usage_daily', label = (name: string) => name || '-') => {
+  const group = (column: 'model' | 'route' | 'key' | 'account', table = 'usage_daily', label = (name: string) => name || '-') => {
     const top = rows(`SELECT ${column} name, SUM(requests) n, SUM(errors) errors, SUM(input+output) tokens, SUM(ms) ms FROM ${table} WHERE day>=? GROUP BY ${column} ORDER BY n DESC LIMIT 10`, first);
     return top.map(t => { const per = rows(`SELECT day, SUM(requests) n FROM ${table} WHERE day>=? AND ${column}=? GROUP BY day`, first, String(t.name)); const n = Number(t.n);
       return { name: label(String(t.name)), requests: n, errors: Number(t.errors), tokens: Number(t.tokens), avgMs: n ? Math.round(Number(t.ms) / n) : 0, daily: Array.from({ length: days }, (_, i) => Number(per.find(x => Number(x.day) === first + i)?.n || 0)) }; });
   };
   const requests = daily.reduce((s, d) => s + d.requests, 0); const busiest = daily.reduce((b, d) => d.requests > b.requests ? d : b, daily[0]);
-  return { days, daily, models: group('model'), routes: group('route'), keys: group('key', 'usage_keys_daily', keyName), totals: { requests, errors: daily.reduce((s, d) => s + d.errors, 0), input: daily.reduce((s, d) => s + d.input, 0), output: daily.reduce((s, d) => s + d.output, 0), activeDays: daily.filter(d => d.requests).length, busiestDay: busiest.requests ? busiest.day : 0, busiestRequests: busiest.requests } };
+  return { days, daily, models: group('model'), routes: group('route'), keys: group('key', 'usage_keys_daily', keyName), accounts: group('account', 'usage_accounts_daily', accountName), totals: { requests, errors: daily.reduce((s, d) => s + d.errors, 0), input: daily.reduce((s, d) => s + d.input, 0), output: daily.reduce((s, d) => s + d.output, 0), activeDays: daily.filter(d => d.requests).length, busiestDay: busiest.requests ? busiest.day : 0, busiestRequests: busiest.requests } };
 }
 // How each relay has done lately, from the per-day outcome counters (route_outcomes). A relay that has never worked while being refused, redirected or failing
 // over several days is flagged, so a region OpenCode does not accept from can be replaced by one it does.

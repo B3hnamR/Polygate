@@ -18,7 +18,12 @@ import { availabilityMatrix, DEFAULT_POOL_SETTINGS, edgeBreaker, exportAllAccoun
 import { cancelDeviceLogin, detectLocalZcode, getDeviceLoginStatus, importBulkAccounts, importLocalZcodeCredentials, refreshAllQuotas, startDeviceLogin } from './zai-auth';
 import { captchaPool, sidecarMint } from './zai-captcha';
 import { claimBatchStatus, claimScheduleConfig, claimStartForAccount, parseDailyTime, startClaimAll, stopClaimBatch, tickClaimScheduler, weekendWindow } from './zai-claims';
-import { clearBlockedDomains, configureEmailRouting, deployMailWorker, markDomainBlocked, publicMailSettings, testWorkerInbox, updateMailSettings } from './zai-mail';
+import { clearBlockedDomains, configureEmailRouting, deployMailWorker, isMailReady, markDomainBlocked, publicMailSettings, testWorkerInbox, updateMailSettings, usableMailDomains } from './zai-mail';
+import { inspectKiloConfig, syncKiloReasoning } from './client-sync';
+import { autoGenerate } from './zai-autogen';
+import { repairStatus, runDoctor, runEnvironmentRepair } from './zai-doctor';
+import { getWorkerLogs, importGeneratedResultFiles, listWorkers, publicGeneratorSettings, spawnGeneratorWorker, stopGeneratorWorker, updateGeneratorSettings } from './zai-generator';
+import { clearZaiProxyLists, markZaiProxyOutcome, proxyFilterState, stopZaiProxyVerify, verifyPoolForZaiSignup, zaiProxyStatus } from './zai-proxies';
 import { deployRelay, inspectVercel, removeFromPlatform } from './relay-deploy';
 import { relayReport } from './metrics';
 import { metrics, usage } from './metrics';
@@ -147,7 +152,11 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   if(pathname==='/admin/updates'&&method==='GET')return json(res,200,await checkForUpdates());
   if(pathname==='/admin/updates/check'&&method==='POST'){await readJson(req);return json(res,200,await checkForUpdates(true));}
   if(pathname==='/admin/state'&&method==='GET')return json(res,200,{settings:publicSettings(),models:rankedModels(),logs:logs(),stats:stats(),queue:{active:queue.active,waiting:queue.waiting.length},identity:identityState(),ready:readiness(),notices:notices().unread,server:{platform:process.platform,mode:serverConfig().desktop?'desktop':'server'},version,runtime:Bun.version,routeInfo:describeRoutes(),backup:backupChain(),spread:settings.rotate?spreadRoutes().map(r=>r.id):[],checks:checkRuns()});
-  if(pathname==='/admin/metrics'&&method==='GET')return json(res,200,metrics());
+  if(pathname==='/admin/metrics'&&method==='GET'){
+    const r=new URL(req.url||'/','http://x').searchParams.get('range');
+    const rangeHours=r==='1h'||r==='1'?1:r==='6h'||r==='6'?6:24;
+    return json(res,200,metrics(Date.now(),rangeHours));
+  }
   // Settings backup: one passphrase-protected file that can be restored on any computer (see backup.ts). The file is sent to the dashboard to be saved; nothing is written on disk here.
   if(pathname==='/admin/backup/export'&&method==='POST'){const b=await readJson(req);requirePassword(req,b.password);const out=createBackup(b.passphrase);logEvent('info','backup',`Settings backup exported (${out.providers} providers, ${out.routes} routes, ${out.keys} keys)`);return json(res,200,out);}
   if(pathname==='/admin/backup/restore'&&method==='POST'){
@@ -327,6 +336,59 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(pathname==='/admin/zai/mail/test'&&method==='POST'){const b=await readJson(req);return json(res,200,await testWorkerInbox(typeof b.inboxUrl==='string'?b.inboxUrl:undefined,typeof b.inboxSecret==='string'?b.inboxSecret:undefined));}
     if(pathname==='/admin/zai/mail/blocked/clear'&&method==='POST'){await readJson(req);clearBlockedDomains();return json(res,200,publicMailSettings());}
     if(pathname==='/admin/zai/mail/block'&&method==='POST'){const b=await readJson(req);markDomainBlocked(String(b.domain||''));return json(res,200,publicMailSettings());}
+    if(pathname==='/admin/zai/generator'&&method==='GET'){
+      return json(res,200,{settings:publicGeneratorSettings(),workers:listWorkers(),mailReady:isMailReady(),usableDomains:usableMailDomains(),autogen:autoGenerate.snapshot()});
+    }
+    if(pathname==='/admin/zai/generator/settings'&&method==='POST'){const b=await readJson(req);return json(res,200,{ok:true,settings:updateGeneratorSettings(b)});}
+    if(pathname==='/admin/zai/generator/start'&&method==='POST'){
+      const b=await readJson(req);
+      const {worker}=await spawnGeneratorWorker({
+        kind:'manual',
+        count:b.count?bounded(b.count,1,50):undefined,
+        ipSources:Array.isArray(b.ipSources)?b.ipSources:undefined,
+        proxyTypes:typeof b.proxyTypes==='string'?b.proxyTypes:undefined,
+        countryFilter:typeof b.countryFilter==='string'?b.countryFilter:undefined,
+        pinnedProxy:typeof b.pinnedProxy==='string'?b.pinnedProxy:undefined,
+        vpnMode:b.vpnMode==='single'?'single':b.vpnMode==='spread'?'spread':undefined,
+        vpnPick:typeof b.vpnPick==='string'?b.vpnPick:undefined,
+        captcha:typeof b.captcha==='string'?b.captcha:undefined,
+        browserDisplay:['auto','desktop','virtual','headless'].includes(b.browserDisplay)?b.browserDisplay:undefined,
+        inviteCode:typeof b.inviteCode==='string'?b.inviteCode:undefined,
+        claimStart:typeof b.claimStart==='boolean'?b.claimStart:undefined,
+        claim100:typeof b.claim100==='boolean'?b.claim100:undefined,
+        claim500:typeof b.claim500==='boolean'?b.claim500:undefined,
+      });
+      return json(res,200,{ok:true,worker,workers:listWorkers()});
+    }
+    if(pathname==='/admin/zai/generator/stop'&&method==='POST'){const b=await readJson(req);return json(res,200,{...stopGeneratorWorker(typeof b.id==='string'?b.id:undefined),workers:listWorkers()});}
+    if(pathname==='/admin/zai/generator/logs'&&method==='GET'){const id=new URL(req.url||'/','http://x').searchParams.get('id')||'';return json(res,200,{id,logs:getWorkerLogs(id)});}
+    if(pathname==='/admin/zai/generator/import-results'&&method==='POST'){await readJson(req);const r=await importGeneratedResultFiles();return json(res,200,{...r,...publicAccounts(),pool:availabilityMatrix()});}
+    if(pathname==='/admin/zai/autogen'&&method==='GET')return json(res,200,{status:autoGenerate.snapshot(),savedConfig:autoGenerate.savedConfig()});
+    if(pathname==='/admin/zai/autogen/config'&&method==='POST'){const b=await readJson(req);return json(res,200,{ok:true,savedConfig:autoGenerate.saveConfig(b),status:autoGenerate.snapshot()});}
+    if(pathname==='/admin/zai/autogen/start'&&method==='POST'){const b=await readJson(req);return json(res,200,await autoGenerate.start(Object.keys(b).length?b:undefined));}
+    if(pathname==='/admin/zai/autogen/pause'&&method==='POST'){await readJson(req);return json(res,200,autoGenerate.pause());}
+    if(pathname==='/admin/zai/autogen/resume'&&method==='POST'){await readJson(req);return json(res,200,await autoGenerate.resume());}
+    if(pathname==='/admin/zai/autogen/stop'&&method==='POST'){await readJson(req);return json(res,200,autoGenerate.stop());}
+    if(pathname==='/admin/zai/autogen/reset'&&method==='POST'){await readJson(req);return json(res,200,autoGenerate.reset());}
+    if(pathname==='/admin/zai/doctor'&&method==='GET')return json(res,200,await runDoctor(true));
+    if(pathname==='/admin/zai/doctor/repair'&&method==='GET')return json(res,200,repairStatus());
+    if(pathname==='/admin/zai/doctor/repair'&&method==='POST'){
+      const b=await readJson(req);const action=['venv','deps','chromium','all'].includes(b.action)?b.action:'all';
+      void runEnvironmentRepair(action);
+      return json(res,200,repairStatus());
+    }
+    if(pathname==='/admin/zai/client-sync'&&method==='GET')return json(res,200,inspectKiloConfig());
+    if(pathname==='/admin/zai/client-sync'&&method==='POST'){const b=await readJson(req);return json(res,200,syncKiloReasoning({dryRun:!!b.dryRun,path:typeof b.path==='string'&&b.path?b.path:undefined}));}
+    if(pathname==='/admin/zai/proxies'&&method==='GET')return json(res,200,zaiProxyStatus());
+    if(pathname==='/admin/zai/proxies/verify'&&method==='POST'){
+      const b=await readJson(req);
+      if(typeof b.preset==='string'&&['balanced','thorough','fast'].includes(b.preset)){proxyFilterState().preset=b.preset;persist();}
+      void verifyPoolForZaiSignup({concurrency:b.concurrency?bounded(b.concurrency,1,32):undefined,timeoutMs:b.timeoutMs?bounded(b.timeoutMs,2000,30000):undefined,limit:b.limit?bounded(b.limit,1,1000):undefined,includeCaptchaHost:typeof b.includeCaptchaHost==='boolean'?b.includeCaptchaHost:undefined});
+      return json(res,200,zaiProxyStatus());
+    }
+    if(pathname==='/admin/zai/proxies/stop'&&method==='POST'){await readJson(req);stopZaiProxyVerify();return json(res,200,zaiProxyStatus());}
+    if(pathname==='/admin/zai/proxies/clear'&&method==='POST'){const b=await readJson(req);const w=['used','bad','dead','all'].includes(b.which)?b.which:'all';clearZaiProxyLists(w);return json(res,200,zaiProxyStatus());}
+    if(pathname==='/admin/zai/proxies/mark'&&method==='POST'){const b=await readJson(req);if(typeof b.url==='string'&&['used','bad','dead'].includes(b.outcome))markZaiProxyOutcome(b.url,b.outcome);return json(res,200,zaiProxyStatus());}
   }
   if(pathname==='/admin/routes'&&method==='POST'){
     const b=await readJson(req);if(!['proxy','relay','warp'].includes(b.kind))throw new GatewayError('Choose proxy, relay, or WARP',400);

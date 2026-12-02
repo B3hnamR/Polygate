@@ -1,0 +1,561 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { logEvent } from './logbook';
+import { notify } from './notifications';
+import { pickPsiphon, psiphonVirtualRoute } from './psiphon';
+import { GatewayError } from './queue';
+import { parseSocksUrl, socksBridge } from './socks-bridge';
+import { persist, redactError, settings, stateDir } from './state';
+import { pickSurfshark, surfsharkVirtualRoute } from './surfshark';
+import type { ZaiGeneratorOptions, ZaiGeneratorSettings } from './types';
+import { importAccount, jwtClaims } from './zai-auth';
+import { findBunExecutable, findMintScript } from './zai-captcha';
+import { findGeneratorDir, resolvePythonExe } from './zai-doctor';
+import { isMailReady, mailState, markDomainBlocked, usableMailDomains } from './zai-mail';
+import { zaiAccounts, zaiState } from './zai-pool';
+import { markZaiProxyOutcome, pickZaiSignupProxy } from './zai-proxies';
+
+const MASK = '••••••••';
+const MAX_LOGS = 500;
+const JWT_LINE_RE = /([^\s:]+):([^:\s]*):(eyJ[A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+)/;
+
+export type GeneratorIpSource = 'pool' | 'direct' | 'pin' | 'psiphon' | 'surfshark';
+
+export type WorkerInfo = {
+  id: string;
+  kind: 'manual' | 'autogen' | 'claim';
+  status: 'running' | 'stopped' | 'finished' | 'failed';
+  startedAt: number;
+  finishedAt: number;
+  exitCode: number | null;
+  ipSource: GeneratorIpSource;
+  proxyUsed: string;
+  imported: number;
+  category?: string;
+  accountId?: string;
+  logs: string[];
+};
+
+const DEFAULT_OPTIONS: Required<ZaiGeneratorOptions> = {
+  browsers: 1,
+  captcha: 'auto',
+  aiJudge: 'auto',
+  ipSources: ['pool', 'direct'],
+  vpnMode: 'spread',
+  vpnPick: '',
+  proxyTypes: 'all',
+  countryFilter: '',
+  pinnedProxy: '',
+  browserDisplay: 'auto',
+  retries: 2,
+  claimStart: true,
+  claim100: false,
+  claim500: false,
+};
+
+let gatewayLoopbackUrl = '';
+let gatewayInternalKey = '';
+
+export function setGeneratorGateway(url: string, key = ''): void {
+  gatewayLoopbackUrl = url.replace(/\/$/, '');
+  if (key) gatewayInternalKey = key;
+}
+
+export function generatorState(): ZaiGeneratorSettings {
+  const z = zaiState();
+  if (!z.generator) {
+    z.generator = {
+      inviteCode: 'MT9GNDQ8',
+      options: { ...DEFAULT_OPTIONS },
+      aiJudge: { url: '', model: 'GLM-5.3-Flash', apiKey: '' },
+    };
+  }
+  z.generator.options = { ...DEFAULT_OPTIONS, ...(z.generator.options || {}) };
+  z.generator.aiJudge ??= { url: '', model: 'GLM-5.3-Flash', apiKey: '' };
+  return z.generator;
+}
+
+export function generatorOutputDir(): string {
+  const dir = join(stateDir, 'zai-generator');
+  mkdirSync(join(dir, 'results'), { recursive: true });
+  return dir;
+}
+
+export function publicGeneratorSettings() {
+  const g = generatorState();
+  return {
+    zcodeautoDir: g.zcodeautoDir || '',
+    pythonExe: g.pythonExe || '',
+    inviteCode: g.inviteCode ?? 'MT9GNDQ8',
+    options: { ...DEFAULT_OPTIONS, ...(g.options || {}) },
+    aiJudge: {
+      url: g.aiJudge?.url || '',
+      model: g.aiJudge?.model || 'GLM-5.3-Flash',
+      apiKey: g.aiJudge?.apiKey ? MASK : '',
+      apiKeySet: Boolean(g.aiJudge?.apiKey),
+    },
+  };
+}
+
+export function updateGeneratorSettings(patch: Record<string, any>) {
+  const g = generatorState();
+  if (typeof patch.zcodeautoDir === 'string') g.zcodeautoDir = patch.zcodeautoDir.trim();
+  if (typeof patch.pythonExe === 'string') g.pythonExe = patch.pythonExe.trim();
+  if (typeof patch.inviteCode === 'string') g.inviteCode = patch.inviteCode.trim().slice(0, 64);
+
+  if (patch.options && typeof patch.options === 'object') {
+    const o = patch.options;
+    const cur = g.options || { ...DEFAULT_OPTIONS };
+    g.options = {
+      browsers: o.browsers !== undefined ? Math.max(1, Math.min(8, Math.trunc(Number(o.browsers) || 1))) : cur.browsers,
+      captcha: ['auto', 'ai', 'classic', 'mint', 'manual'].includes(o.captcha) ? o.captcha : cur.captcha,
+      aiJudge: ['auto', 'ai', 'classic'].includes(o.aiJudge) ? o.aiJudge : cur.aiJudge,
+      ipSources: Array.isArray(o.ipSources) && o.ipSources.length
+        ? o.ipSources.filter((x: string) => ['pool', 'direct', 'pin', 'psiphon', 'surfshark'].includes(x))
+        : cur.ipSources,
+      vpnMode: o.vpnMode === 'single' ? 'single' : 'spread',
+      vpnPick: typeof o.vpnPick === 'string' ? o.vpnPick.trim().slice(0, 32) : cur.vpnPick,
+      proxyTypes: ['all', 'socks', 'socks5', 'socks4', 'http'].includes(o.proxyTypes) ? o.proxyTypes : cur.proxyTypes,
+      countryFilter: typeof o.countryFilter === 'string' ? o.countryFilter.trim().slice(0, 120) : cur.countryFilter,
+      pinnedProxy: typeof o.pinnedProxy === 'string' ? o.pinnedProxy.trim().slice(0, 256) : cur.pinnedProxy,
+      browserDisplay: ['auto', 'desktop', 'virtual', 'headless'].includes(o.browserDisplay) ? o.browserDisplay : cur.browserDisplay,
+      retries: o.retries !== undefined ? Math.max(0, Math.min(10, Math.trunc(Number(o.retries) || 0))) : cur.retries,
+      claimStart: o.claimStart !== undefined ? !!o.claimStart : cur.claimStart,
+      claim100: o.claim100 !== undefined ? !!o.claim100 : cur.claim100,
+      claim500: o.claim500 !== undefined ? !!o.claim500 : cur.claim500,
+    };
+  }
+
+  if (patch.aiJudge && typeof patch.aiJudge === 'object') {
+    g.aiJudge ??= {};
+    if (typeof patch.aiJudge.url === 'string') g.aiJudge.url = patch.aiJudge.url.trim().slice(0, 256);
+    if (typeof patch.aiJudge.model === 'string') g.aiJudge.model = patch.aiJudge.model.trim().slice(0, 120);
+    if (typeof patch.aiJudge.apiKey === 'string' && patch.aiJudge.apiKey !== MASK) {
+      g.aiJudge.apiKey = patch.aiJudge.apiKey.trim();
+    }
+  }
+
+  persist();
+  return publicGeneratorSettings();
+}
+
+const workers = new Map<string, { info: WorkerInfo; proc?: ChildProcess; timer?: ReturnType<typeof setTimeout>; stopRequested: boolean }>();
+let workerSeq = 0;
+
+function trimWorkerHistory(): void {
+  const entries = [...workers.entries()];
+  if (entries.length <= 25) return;
+  for (const [id, w] of entries.slice(0, entries.length - 25)) {
+    if (w.info.status !== 'running') workers.delete(id);
+  }
+}
+
+export function listWorkers(): WorkerInfo[] {
+  return [...workers.values()]
+    .map(w => ({ ...w.info, logs: w.info.logs.slice(-100) }))
+    .sort((a, b) => b.startedAt - a.startedAt);
+}
+
+export function getWorkerLogs(id: string): string[] {
+  return workers.get(id)?.info.logs.slice() || [];
+}
+
+export async function resolveWorkerExit(
+  sources: GeneratorIpSource[],
+  opts: { pinnedProxy?: string; proxyTypes?: string; countryFilter?: string; vpnMode?: 'spread' | 'single'; vpnPick?: string } = {}
+): Promise<{ ipSource: GeneratorIpSource; rawProxy: string; bridgedProxy: string } | null> {
+  for (const src of sources) {
+    if (src === 'pool') {
+      const p = pickZaiSignupProxy({ types: opts.proxyTypes, countryFilter: opts.countryFilter });
+      if (p) {
+        const parsed = parseSocksUrl(p);
+        const bridged = parsed ? await socksBridge(parsed).catch(() => p) : p;
+        return { ipSource: 'pool', rawProxy: p, bridgedProxy: bridged };
+      }
+    } else if (src === 'psiphon') {
+      const picked = opts.vpnMode === 'single' && opts.vpnPick
+        ? { region: opts.vpnPick.toUpperCase() }
+        : pickPsiphon(new Set(), 'zai');
+      if (picked) {
+        const route = psiphonVirtualRoute(picked.region);
+        if (route?.url) {
+          const parsed = parseSocksUrl(route.url);
+          const bridged = parsed ? await socksBridge(parsed).catch(() => route.url) : route.url;
+          return { ipSource: 'psiphon', rawProxy: route.url, bridgedProxy: bridged };
+        }
+      }
+    } else if (src === 'surfshark') {
+      const picked = opts.vpnMode === 'single' && opts.vpnPick
+        ? { region: opts.vpnPick.toLowerCase() }
+        : pickSurfshark(new Set(), 'zai');
+      if (picked) {
+        const route = surfsharkVirtualRoute(picked.region);
+        if (route?.url) {
+          const parsed = parseSocksUrl(route.url);
+          const bridged = parsed ? await socksBridge(parsed).catch(() => route.url) : route.url;
+          return { ipSource: 'surfshark', rawProxy: route.url, bridgedProxy: bridged };
+        }
+      }
+    } else if (src === 'pin' && opts.pinnedProxy) {
+      const p = opts.pinnedProxy.trim();
+      const parsed = parseSocksUrl(p);
+      const bridged = parsed ? await socksBridge(parsed).catch(() => p) : p;
+      return { ipSource: 'pin', rawProxy: p, bridgedProxy: bridged };
+    } else if (src === 'direct') {
+      return { ipSource: 'direct', rawProxy: '', bridgedProxy: '' };
+    }
+  }
+  return null;
+}
+
+async function upsertGeneratedLine(email: string, token: string): Promise<'added' | 'updated' | 'skipped'> {
+  let claims: Record<string, any>;
+  try {
+    claims = jwtClaims(token);
+  } catch {
+    return 'skipped';
+  }
+  const id = String(claims.user_id || claims.sub || '').toLowerCase();
+  if (!id) return 'skipped';
+  const bundle = JSON.stringify({
+    format: 'autozcoder-account',
+    version: 1,
+    account_id: id,
+    email,
+    name: email,
+    access_token: token,
+  });
+  try {
+    const r = await importAccount(bundle, 'generator');
+    return r.updated ? 'updated' : 'added';
+  } catch {
+    const z = zaiState();
+    const old = z.accounts.find(a => a.id === id);
+    const exp = typeof claims.exp === 'number' ? claims.exp * 1000 : 0;
+    if (old) {
+      old.token = token;
+      old.email = email || old.email;
+      old.name = email || old.name;
+      old.expiresAt = exp;
+      old.source = 'generator';
+      persist();
+      return 'updated';
+    }
+    z.accounts.push({
+      id,
+      email,
+      name: email,
+      deviceMid: id,
+      token,
+      expiresAt: exp,
+      enabled: true,
+      addedAt: Date.now(),
+      checkedAt: 0,
+      source: 'generator',
+      plans: [],
+      quotas: {},
+    });
+    if (!z.active) z.active = id;
+    persist();
+    return 'added';
+  }
+}
+
+export async function importGeneratedResultFiles(
+  dir = generatorOutputDir(),
+  sinceMs = 0
+): Promise<{ imported: number; updated: number; emails: string[] }> {
+  const resultsDir = join(dir, 'results');
+  if (!existsSync(resultsDir)) return { imported: 0, updated: 0, emails: [] };
+  const items: { email: string; token: string }[] = [];
+  const emails: string[] = [];
+  for (const name of readdirSync(resultsDir)) {
+    if (!/^(?:account|starter|startplan).*\.txt$/i.test(name)) continue;
+    const p = join(resultsDir, name);
+    try {
+      const st = statSync(p);
+      if (sinceMs && st.mtimeMs < sinceMs - 5_000) continue;
+      for (const raw of readFileSync(p, 'utf8').split(/\r?\n/)) {
+        const m = JWT_LINE_RE.exec(raw.trim());
+        if (m) {
+          items.push({ email: m[1].toLowerCase(), token: m[3] });
+          emails.push(m[1].toLowerCase());
+        }
+      }
+    } catch {
+      // Ignore unreadable result file.
+    }
+  }
+  let imported = 0;
+  let updated = 0;
+  for (const item of items) {
+    const outcome = await upsertGeneratedLine(item.email, item.token);
+    if (outcome === 'added') imported++;
+    else if (outcome === 'updated') updated++;
+  }
+  return { imported, updated, emails: [...new Set(emails)] };
+}
+
+function classifyFailure(logs: string[], timedOut: boolean, stopped: boolean): string {
+  if (stopped) return 'stopped';
+  if (timedOut) return 'timeout';
+  const joined = logs.join('\n');
+  if (joined.includes('EMAIL_DOMAIN_BLOCKED')) return 'email_domain_blocked';
+  if (/mail.*timeout|verification.*timeout/i.test(joined)) return 'mail_timeout';
+  if (/captcha.*fail|slider.*fail|3007/i.test(joined)) return 'captcha_failed';
+  if (/proxy_unavailable|no working proxy|CONNECT refused/i.test(joined)) return 'proxy_unavailable';
+  if (/browser|playwright|chromium|EXECUTABLE/i.test(joined)) return 'browser_failed';
+  if (/finish.*signup|signup.*failed/i.test(joined)) return 'finish_signup_failed';
+  return 'failed';
+}
+
+export type LaunchWorkerOptions = {
+  kind?: 'manual' | 'autogen';
+  attemptId?: string;
+  count?: number;
+  ipSources?: GeneratorIpSource[];
+  proxyTypes?: string;
+  countryFilter?: string;
+  pinnedProxy?: string;
+  vpnMode?: 'spread' | 'single';
+  vpnPick?: string;
+  captcha?: string;
+  browserDisplay?: 'auto' | 'desktop' | 'virtual' | 'headless';
+  timeoutSeconds?: number;
+  inviteCode?: string;
+  claimStart?: boolean;
+  claim100?: boolean;
+  claim500?: boolean;
+};
+
+export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Promise<{ worker: WorkerInfo; done: Promise<WorkerInfo> }> {
+  if (!isMailReady()) {
+    throw new GatewayError('Finish Email setup (deploy Mail Worker and configure domain routing) before generating accounts.', 400);
+  }
+  const domains = usableMailDomains();
+  if (!domains.length) {
+    throw new GatewayError('No usable email domains remain (all configured domains were blocked by Z.ai). Add another domain or clear blocked domains.', 400);
+  }
+  const genDir = findGeneratorDir();
+  if (!genDir) {
+    throw new GatewayError('Z.ai generator scripts (resources/generator/main.py) were not found.', 500);
+  }
+  const pythonExe = await resolvePythonExe();
+  if (!pythonExe) {
+    throw new GatewayError('Python runtime not found. Open Doctor -> Prepare Python environment first.', 400);
+  }
+
+  const g = generatorState();
+  const mail = mailState();
+  const gOpts = g.options || DEFAULT_OPTIONS;
+  const exit = await resolveWorkerExit(opts.ipSources || gOpts.ipSources || ['pool', 'direct'], {
+    pinnedProxy: opts.pinnedProxy ?? gOpts.pinnedProxy,
+    proxyTypes: opts.proxyTypes ?? gOpts.proxyTypes,
+    countryFilter: opts.countryFilter ?? gOpts.countryFilter,
+    vpnMode: opts.vpnMode ?? gOpts.vpnMode,
+    vpnPick: opts.vpnPick ?? gOpts.vpnPick,
+  });
+  if (!exit) {
+    throw new GatewayError('No proxy or exit route available for the selected IP sources.', 400);
+  }
+
+  const workerId = opts.attemptId || `w-${++workerSeq}-${Date.now().toString(36)}`;
+  const outDir = generatorOutputDir();
+  const mintScript = findMintScript();
+  const bunExe = findBunExecutable();
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined) env[k] = v;
+  }
+
+  env.PYTHONUNBUFFERED = '1';
+  env.ZAI_OUTPUT_DIR = outDir;
+  env.ZAI_WORKER_ID = workerId;
+  env.ZAI_LOG_FILE = join(outDir, `worker-${workerId}.log`);
+  env.ZAI_INBOX_URL = mail.inboxUrl || '';
+  env.ZAI_INBOX_SECRET = mail.inboxSecret || '';
+  env.ZAI_MAIL_DOMAINS = domains.join(',');
+  env.ZAI_MAIL_DOMAIN = domains[0];
+  env.ZAI_INVITE_CODE = opts.inviteCode ?? g.inviteCode ?? '';
+  env.ZAI_CAPTCHA_STRATEGY = opts.captcha || gOpts.captcha || 'auto';
+  if (mintScript) env.ZAI_CAPTCHA_CMD = `"${bunExe}" run "${mintScript}"`;
+  env.ZAI_CLAIM_START = (opts.claimStart ?? gOpts.claimStart) !== false ? '1' : '0';
+  env.ZAI_CLAIM100 = (opts.claim100 ?? gOpts.claim100) ? '1' : '0';
+  env.ZAI_CLAIM500 = (opts.claim500 ?? gOpts.claim500) ? '1' : '0';
+  env.ZAI_PROXY_RETRIES = String(gOpts.retries ?? 2);
+  env.ZAI_AUTO_GENERATE = opts.kind === 'autogen' ? '1' : '0';
+  if (opts.kind === 'autogen') env.ZAI_COUNT = '1';
+  else if (opts.count) env.ZAI_COUNT = String(Math.max(1, opts.count));
+
+  if (exit.bridgedProxy) {
+    env.ZAI_PROXY = exit.bridgedProxy;
+    env.ZAI_REQUIRE_PROXY = '1';
+  } else {
+    delete env.ZAI_PROXY;
+  }
+
+  // Wire PolyGate's AI Judge (custom endpoint or local gateway OpenAI endpoint).
+  const aiUrl = g.aiJudge?.url || gatewayLoopbackUrl;
+  const aiKey = g.aiJudge?.apiKey || gatewayInternalKey || settings.keys[0]?.value || '';
+  if (aiUrl) {
+    if (g.aiJudge?.url) {
+      env.ZAI_CUSTOM_AI = '1';
+      env.ZAI_AI_URL = g.aiJudge.url;
+      env.ZAI_AI_KEY = aiKey;
+      env.ZAI_AI_MODEL = g.aiJudge.model || 'gpt-4o-mini';
+    } else {
+      env.ZAI_GATEWAY_URL = gatewayLoopbackUrl;
+      env.ZAI_GATEWAY_KEY = aiKey;
+      env.ZAI_GATEWAY_AI_MODEL = g.aiJudge?.model || 'GLM-5.3-Flash';
+    }
+  }
+
+  const display = opts.browserDisplay || gOpts.browserDisplay || 'auto';
+  const linuxHeadlessNoDisplay = process.platform !== 'win32' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+  if (display === 'headless' || (display === 'auto' && linuxHeadlessNoDisplay)) {
+    env.ZAI_HEADLESS = '1';
+  } else {
+    env.ZAI_HEADLESS = '0';
+  }
+
+  let cmd = pythonExe;
+  let args = [join(genDir, 'main.py')];
+  if (linuxHeadlessNoDisplay && (display === 'virtual' || display === 'desktop')) {
+    cmd = 'xvfb-run';
+    args = ['-a', pythonExe, join(genDir, 'main.py')];
+  }
+
+  const info: WorkerInfo = {
+    id: workerId,
+    kind: opts.kind || 'manual',
+    status: 'running',
+    startedAt: Date.now(),
+    finishedAt: 0,
+    exitCode: null,
+    ipSource: exit.ipSource,
+    proxyUsed: redactError(exit.rawProxy || 'direct'),
+    imported: 0,
+    logs: [],
+  };
+
+  const entry = { info, proc: undefined as ChildProcess | undefined, timer: undefined as ReturnType<typeof setTimeout> | undefined, stopRequested: false };
+  workers.set(workerId, entry);
+  trimWorkerHistory();
+
+  let timedOut = false;
+  const proc = spawn(cmd, args, { cwd: genDir, env, windowsHide: true });
+  entry.proc = proc;
+
+  const pushLine = (raw: string) => {
+    const clean = redactError(raw.trimEnd(), 400);
+    if (!clean) return;
+    info.logs.push(clean);
+    if (info.logs.length > MAX_LOGS) info.logs.shift();
+    if (clean.includes('EMAIL_DOMAIN_BLOCKED')) {
+      markDomainBlocked(domains[0]);
+    }
+    const jwtMatch = JWT_LINE_RE.exec(clean);
+    if (jwtMatch) {
+      void upsertGeneratedLine(jwtMatch[1].toLowerCase(), jwtMatch[3]).then(outcome => {
+        if (outcome === 'added' || outcome === 'updated') info.imported++;
+        const found = zaiAccounts().find(a => a.email.toLowerCase() === jwtMatch[1].toLowerCase());
+        if (found) info.accountId = found.id;
+      });
+    }
+  };
+
+  let outBuf = '';
+  let errBuf = '';
+  proc.stdout?.on('data', (chunk: Buffer) => {
+    outBuf += chunk.toString('utf8');
+    const lines = outBuf.split(/\r?\n/);
+    outBuf = lines.pop() || '';
+    for (const l of lines) pushLine(l);
+  });
+  proc.stderr?.on('data', (chunk: Buffer) => {
+    errBuf += chunk.toString('utf8');
+    const lines = errBuf.split(/\r?\n/);
+    errBuf = lines.pop() || '';
+    for (const l of lines) pushLine('[stderr] ' + l);
+  });
+
+  if (opts.timeoutSeconds && opts.timeoutSeconds > 0) {
+    entry.timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        proc.kill('SIGTERM');
+      } catch {}
+    }, opts.timeoutSeconds * 1000);
+    entry.timer.unref?.();
+  }
+
+  const done = new Promise<WorkerInfo>(resolve => {
+    proc.once('exit', async code => {
+      if (entry.timer) clearTimeout(entry.timer);
+      if (outBuf) pushLine(outBuf);
+      if (errBuf) pushLine('[stderr] ' + errBuf);
+      info.exitCode = code;
+      info.finishedAt = Date.now();
+      const fileRes = await importGeneratedResultFiles(outDir, info.startedAt);
+      info.imported = Math.max(info.imported, fileRes.imported + fileRes.updated);
+      if (!info.accountId && fileRes.emails.length) {
+        const found = zaiAccounts().find(a => fileRes.emails.includes(a.email.toLowerCase()));
+        if (found) info.accountId = found.id;
+      }
+
+      if (exit.rawProxy && exit.ipSource === 'pool') {
+        if (info.imported > 0) markZaiProxyOutcome(exit.rawProxy, 'used');
+        else if (classifyFailure(info.logs, timedOut, entry.stopRequested) === 'proxy_unavailable') markZaiProxyOutcome(exit.rawProxy, 'dead');
+      }
+
+      if (entry.stopRequested) {
+        info.status = 'stopped';
+        info.category = timedOut ? 'timeout' : 'stopped';
+      } else if (code === 0 && info.imported > 0) {
+        info.status = 'finished';
+        info.category = 'qualified';
+      } else {
+        info.status = code === 0 ? 'finished' : 'failed';
+        info.category = info.imported > 0 ? 'qualified' : classifyFailure(info.logs, timedOut, false);
+      }
+
+      if (info.imported > 0 && opts.kind !== 'autogen') {
+        logEvent('info', 'zai-generator', `Generator worker ${workerId} imported ${info.imported} account(s)`);
+        notify('Z.ai account generated', `Imported ${info.imported} account(s) into the Z.ai Pool.`, 'success');
+      }
+      resolve({ ...info, logs: info.logs.slice(-100) });
+    });
+    proc.once('error', err => {
+      if (entry.timer) clearTimeout(entry.timer);
+      pushLine('[spawn-error] ' + String(err?.message || err));
+      info.status = 'failed';
+      info.category = 'launch_failed';
+      info.finishedAt = Date.now();
+      resolve({ ...info, logs: info.logs.slice(-100) });
+    });
+  });
+
+  return { worker: { ...info, logs: info.logs.slice(-100) }, done };
+}
+
+export function stopGeneratorWorker(workerId?: string): { stopped: number } {
+  let stopped = 0;
+  for (const [id, entry] of workers) {
+    if (workerId && id !== workerId) continue;
+    if (entry.info.status === 'running' && entry.proc) {
+      entry.stopRequested = true;
+      if (entry.timer) clearTimeout(entry.timer);
+      try {
+        entry.proc.kill('SIGTERM');
+        setTimeout(() => {
+          try {
+            if (!entry.proc?.killed) entry.proc?.kill('SIGKILL');
+          } catch {}
+        }, 3000).unref?.();
+        stopped++;
+      } catch {}
+    }
+  }
+  return { stopped };
+}
