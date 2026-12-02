@@ -15,7 +15,7 @@ export type ZaiAccount = { id: string; email: string; name: string; deviceMid: s
   lastUsed?: number; errorCount?: number; cooldownUntil?: number; authStrikes?: number; quotaStrikes?: number; suspendedUntil?: number;
   plans?: { name: string; status: string; endsAt: number }[]; quotas?: Record<string, { remaining: number; total: number; used: number; resetsAt: number; startsAt?: number; pendingRemaining?: number; pendingTotal?: number; pendingStartsAt?: number }>;
   problem?: string; exhausted?: Record<string, number>; blocked?: Record<string, { at: number; message: string }>;
-  modelCaps?: Record<string, ZaiModelCap>; errorHistory?: ZaiErrorEntry[] };
+  modelCaps?: Record<string, ZaiModelCap>; errorHistory?: ZaiErrorEntry[]; hasPlan?: boolean; planCheckedAt?: number };
 export type ZaiStrategy = 'drain_first' | 'quota_aware' | 'least_in_flight' | 'lru' | 'round_robin';
 export type ZaiMailDomain = { domain: string; enabled: boolean; routingStatus?: string; zoneId?: string; catchAllTag?: string; lastCheckedAt?: number };
 export type ZaiMailSettings = {
