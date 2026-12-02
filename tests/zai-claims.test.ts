@@ -1,0 +1,213 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { settings } from '../backend/state';
+import { CaptchaTicketPool, findMintScript } from '../backend/zai-captcha';
+import {
+  claimBatchStatus,
+  claimScheduleConfig,
+  claimStartForAccount,
+  parseDailyTime,
+  startClaimAll,
+  tickClaimScheduler,
+  weekendWindow,
+} from '../backend/zai-claims';
+import { zaiAccounts } from '../backend/zai-pool';
+
+const realFetch = globalThis.fetch;
+
+function fakeJwt(payload: Record<string, any>): string {
+  const h = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const b = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  return `${h}.${b}.sig`;
+}
+
+beforeEach(() => {
+  zaiAccounts().length = 0;
+  if (settings.zai?.claimSchedule) delete settings.zai.claimSchedule;
+});
+
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  zaiAccounts().length = 0;
+});
+
+test('vendor/captcha-mint/mint.ts exists and CaptchaTicketPool manages single-use TTL tickets', async () => {
+  expect(findMintScript()).toContain('mint.ts');
+
+  let clock = 100_000;
+  let seq = 0;
+  const pool = new CaptchaTicketPool({
+    size: 2,
+    ttlSeconds: 60,
+    now: () => clock,
+    mint: async () => ({ param: `verify_${++seq}_${'a'.repeat(24)}`, region: 'sgp', mintedAt: clock }),
+  });
+
+  expect(pool.enabled).toBe(true);
+  pool.put({ param: 'p_old_' + 'x'.repeat(24), region: 'sgp', mintedAt: 10_000 }); // expired (100k - 10k > 55k)
+  expect(pool.take()).toBeNull();
+
+  pool.put({ param: 'p_fresh_' + 'x'.repeat(24), region: 'sgp', mintedAt: clock });
+  const got = pool.take();
+  expect(got?.param).toStartWith('p_fresh_');
+  expect(pool.take()).toBeNull(); // single-use
+
+  const minted = await pool.takeOrMint();
+  expect(minted?.param).toStartWith('verify_');
+  pool.stop();
+});
+
+test('weekendWindow computes Beijing Saturday 00:00 -> Monday 00:00 accurately', () => {
+  // 2026-12-05T08:00:00+08:00 is Saturday 08:00 Beijing == 2026-12-05T00:00:00Z
+  const sat = Date.UTC(2026, 11, 5, 0, 0, 0);
+  const wSat = weekendWindow(sat, 8);
+  expect(wSat.active).toBe(true);
+  expect(wSat.endsAt - wSat.startsAt).toBe(2 * 86_400_000);
+
+  // Wednesday 2026-12-02T12:00:00Z -> Wednesday 20:00 Beijing (outside weekend)
+  const wed = Date.UTC(2026, 11, 2, 12, 0, 0);
+  const wWed = weekendWindow(wed, 8);
+  expect(wWed.active).toBe(false);
+  expect(wWed.nextStartsAt).toBeGreaterThan(wed);
+});
+
+test('claimStartForAccount runs CLI OAuth exchange, telemetry, preview+marketing merge, captcha claim, and updates account plans', async () => {
+  const zjwt = fakeJwt({ user_id: '11111111-1111-4111-8111-111111111111', iss: 'https://zcode.z.ai', exp: Math.floor(Date.now() / 1000) + 3600 });
+  const chatJwt = fakeJwt({ user_id: '11111111-1111-4111-8111-111111111111', exp: Math.floor(Date.now() / 1000) + 3600 });
+
+  zaiAccounts().push({
+    id: 'acc-1',
+    email: 'claim@example.com',
+    name: 'claim@example.com',
+    token: chatJwt,
+    deviceMid: 'mid-1',
+    expiresAt: Date.now() + 3600_000,
+    addedAt: Date.now(),
+    checkedAt: 0,
+    enabled: true,
+    hasPlan: false,
+    plans: [],
+    quotas: {},
+  });
+
+  const seen: { url: string; headers: Record<string, string>; body?: string }[] = [];
+  let claimedBalance = false;
+
+  globalThis.fetch = (async (url: any, init: any = {}) => {
+    const u = String(url);
+    const headers: Record<string, string> = {};
+    new Headers(init.headers).forEach((v, k) => { headers[k.toLowerCase()] = v; });
+    seen.push({ url: u, headers, body: init.body ? String(init.body) : undefined });
+
+    if (u.includes('/oauth/cli/init')) {
+      return Response.json({
+        code: 0,
+        data: { flow_id: 'flow_1', poll_token: 'poll_tok', authorize_url: 'https://chat.z.ai/oauth?state=st_1', poll_interval_sec: 0.1 },
+      });
+    }
+    if (u.includes('chat.z.ai/api/oauth/authorize')) {
+      return Response.json({ redirect_url: 'https://zcode.z.ai/app/oauth/login?code=code-abc123&state=st_1' });
+    }
+    if (u.includes('/oauth/cli/callback/zai')) return Response.json({ code: 0 });
+    if (u.includes('/oauth/cli/poll/flow_1')) {
+      return Response.json({ code: 0, data: { status: 'ready', token: zjwt } });
+    }
+    if (u.includes('/zcode-plan/billing/balance')) {
+      return Response.json({
+        code: 0,
+        data: {
+          plans: claimedBalance ? [{ plan_id: 'zcode-start-plan', status: 'active' }] : [],
+          quotas: claimedBalance ? { 'glm-4.7': { remaining: 500000, total: 500000 } } : {},
+        },
+      });
+    }
+    if (u.includes('/event/report')) return Response.json({ code: 0 });
+    if (u.includes('/zcode-plan/billing/preview')) {
+      return Response.json({ code: 0, data: { plans: [{ plan_id: 'zcode-start-plan', name: 'Start Plan' }] } });
+    }
+    if (u.includes('/marketing/touch')) {
+      return Response.json({
+        code: 0,
+        data: {
+          deliveries: [
+            {
+              campaign_id: 'wknd_1',
+              banner: {
+                hero: { args: { zcode_plan: { plan_id: 'zcode-weekend-99', name: 'ZCODE WEEKEND BUILD' } } },
+                buttons: [{ action: { type: 'claim_zcode_plan', args: { plan_id: 'zcode-weekend-99' } } }],
+              },
+            },
+          ],
+        },
+      });
+    }
+    if (u.includes('/zcode-plan/billing/claim')) {
+      expect(headers['x-aliyun-captcha-verify-param']).toStartWith('ticket_');
+      expect(headers['x-aliyun-captcha-verify-region']).toBe('sgp');
+      claimedBalance = true;
+      return Response.json({ code: 0, msg: 'ok' });
+    }
+    return Response.json({ error: 'unexpected ' + u }, { status: 404 });
+  }) as any;
+
+  const dry = await claimStartForAccount('acc-1', { dryRun: true, forceDirect: true });
+  expect(dry.offers.map(o => o.planId)).toEqual(['zcode-start-plan', 'zcode-weekend-99']);
+  expect(dry.claimed).toBe(false);
+
+  const res = await claimStartForAccount('acc-1', {
+    forceDirect: true,
+    mintCaptcha: async () => ({ param: 'ticket_' + 'z'.repeat(28), region: 'sgp', mintedAt: Date.now() }),
+  });
+  expect(res.ok).toBe(true);
+  expect(res.claimed).toBe(true);
+  expect(res.granted).toEqual(['zcode-start-plan', 'zcode-weekend-99']);
+  expect(zaiAccounts()[0].hasPlan).toBe(true);
+  expect(zaiAccounts()[0].plans?.some(p => p.name === 'zcode-start-plan')).toBe(true);
+});
+
+test('batch claim runner and daily ClaimScheduler honor schedule and run once per day', async () => {
+  const zjwt = fakeJwt({ user_id: '22222222-2222-4222-8222-222222222222', iss: 'https://zcode.z.ai', exp: Math.floor(Date.now() / 1000) + 3600 });
+  zaiAccounts().push({
+    id: 'acc-2',
+    email: 'sched@example.com',
+    name: 'sched@example.com',
+    token: zjwt,
+    deviceMid: 'mid-2',
+    expiresAt: Date.now() + 3600_000,
+    addedAt: Date.now(),
+    checkedAt: 0,
+    enabled: true,
+    hasPlan: false,
+    plans: [],
+    quotas: {},
+  });
+
+  globalThis.fetch = (async (url: any) => {
+    const u = String(url);
+    if (u.includes('/zcode-plan/billing/balance')) return Response.json({ code: 0, data: { plans: [{ plan_id: 'zcode-start-plan', status: 'active' }] } });
+    if (u.includes('/event/report')) return Response.json({ code: 0 });
+    if (u.includes('/marketing/touch')) return Response.json({ code: 0, data: { deliveries: [] } });
+    return Response.json({ code: 0, data: null });
+  }) as any;
+
+  expect(parseDailyTime('09:30').formatted).toBe('09:30');
+  expect(parseDailyTime('invalid').formatted).toBe('19:02');
+
+  const sched = claimScheduleConfig();
+  sched.enabled = true;
+  sched.dailyTime = '10:00';
+  sched.utcOffsetHours = 0;
+
+  // Before 10:00 UTC -> does not run
+  expect(await tickClaimScheduler(Date.UTC(2026, 11, 2, 9, 59))).toBe(false);
+  // After 10:00 UTC -> runs once and records lastRunDate
+  expect(await tickClaimScheduler(Date.UTC(2026, 11, 2, 10, 5))).toBe(true);
+  expect(sched.lastRunDate).toBe('2026-12-02');
+  expect(claimBatchStatus().done).toBe(1);
+  // Same day -> does not re-run
+  expect(await tickClaimScheduler(Date.UTC(2026, 11, 2, 12, 0))).toBe(false);
+
+  // Batch runner with includeAlreadyClaimed handles empty or ready accounts cleanly
+  const batch = await startClaimAll({ includeAlreadyClaimed: true, delayMs: 0, forceDirect: true });
+  expect(batch.total).toBe(1);
+  expect(batch.done).toBe(1);
+});

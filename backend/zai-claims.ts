@@ -1,0 +1,889 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { GatewayError } from './queue';
+import { logEvent } from './logbook';
+import { notify } from './notifications';
+import { persist, redactError, settings, ZAI_BASE, ZAI_ID } from './state';
+import { networkFetch, routeAfter, routeForProvider } from './transport';
+import type { ZaiAccount, ZaiClaimSchedule } from './types';
+import { captchaPool, fetchCaptchaConfig, sidecarMint, type CaptchaTicket } from './zai-captcha';
+import {
+  APP_VERSION,
+  clearQuotaCap,
+  clientHeaders,
+  isPlanActive,
+  label,
+  parseBalance,
+  zaiAccounts,
+  zaiBaseUrl,
+  zaiClientVersion,
+  zaiState,
+} from './zai-pool';
+import { jwtClaims } from './zai-auth';
+
+const CLI_CLIENT_ID = 'client_P8X5CMWmlaRO9gyO-KSqtg';
+const CHAT_AUTHORIZE_URL = 'https://chat.z.ai/api/oauth/authorize';
+const CAMPAIGN_NAMES = new Set(['ZCODE GLOBAL BUILD', 'ZCODE WEEKEND BUILD']);
+
+const WEEKEND_START_DAY = 6; // Saturday (UTC/getUTCDay: 0=Sun .. 6=Sat)
+const WEEKEND_LENGTH_MS = 2 * 86_400_000;
+const DEFAULT_DAILY_TIME = '19:02';
+const DEFAULT_UTC_OFFSET = 8.0;
+
+export type ClaimOffer = {
+  planId: string;
+  name: string;
+  source: 'billing' | 'marketing';
+  campaignId?: string;
+};
+
+export type ClaimResult = {
+  accountId: string;
+  email: string;
+  ok: boolean;
+  claimed: boolean;
+  alreadyClaimed: boolean;
+  needsCaptcha: boolean;
+  unavailable?: boolean;
+  routeProblem: boolean;
+  plans: string[];
+  granted: string[];
+  offers: ClaimOffer[];
+  route?: string;
+  code?: number;
+  error?: string;
+};
+
+export type ClaimBatchStatus = {
+  running: boolean;
+  stopRequested: boolean;
+  total: number;
+  done: number;
+  succeeded: number;
+  alreadyClaimed: number;
+  failed: number;
+  needsCaptcha: number;
+  startedAt: number;
+  finishedAt: number;
+  currentEmail: string;
+  lastError: string;
+  results: ClaimResult[];
+};
+
+export type WeekendWindowInfo = {
+  active: boolean;
+  startsAt: number;
+  endsAt: number;
+  nextStartsAt: number;
+  utcOffsetHours: number;
+};
+
+export type ClaimOptions = {
+  planId?: string;
+  dryRun?: boolean;
+  forceDirect?: boolean;
+  routeId?: string;
+  dailyOnly?: boolean;
+  mintCaptcha?: () => Promise<CaptchaTicket | null>;
+  cachedZcodeJwt?: string;
+};
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+export function isStartPlanId(planId: string, includeCampaign = false): boolean {
+  const id = (planId || '').trim().toLowerCase();
+  if (!id) return false;
+  if (id.includes('start-plan') || id.includes('starter')) return true;
+  if (includeCampaign && (id.includes('global') || id.includes('weekend') || id.includes('campaign') || id.includes('build'))) {
+    return true;
+  }
+  return id.startsWith('zcode-');
+}
+
+export function isCampaignPlanName(name: string): boolean {
+  return CAMPAIGN_NAMES.has(String(name || '').trim().toUpperCase().replace(/\s+/g, ' '));
+}
+
+export function parseDailyTime(raw?: string): { hour: number; minute: number; formatted: string } {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(raw || '').trim());
+  if (m) {
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+      return { hour: h, minute: min, formatted: `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}` };
+    }
+  }
+  return { hour: 19, minute: 2, formatted: DEFAULT_DAILY_TIME };
+}
+
+export function weekendWindow(nowMs = Date.now(), utcOffsetHours = DEFAULT_UTC_OFFSET): WeekendWindowInfo {
+  const offsetMs = utcOffsetHours * 3_600_000;
+  const shifted = new Date(nowMs + offsetMs);
+  const daysSinceSat = (shifted.getUTCDay() - WEEKEND_START_DAY + 7) % 7;
+  const startLocalMs = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate() - daysSinceSat, 0, 0, 0, 0);
+  const endLocalMs = startLocalMs + WEEKEND_LENGTH_MS;
+  const active = shifted.getTime() >= startLocalMs && shifted.getTime() < endLocalMs;
+  const nextLocalMs = startLocalMs > shifted.getTime() ? startLocalMs : startLocalMs + 7 * 86_400_000;
+  return {
+    active,
+    startsAt: startLocalMs - offsetMs,
+    endsAt: endLocalMs - offsetMs,
+    nextStartsAt: nextLocalMs - offsetMs,
+    utcOffsetHours,
+  };
+}
+
+function perAccountDeviceMid(account: ZaiAccount): string {
+  if (account.deviceMid) return account.deviceMid;
+  const hash = createHash('sha256').update('zcode-device:' + (account.email || account.id || account.token)).digest('hex');
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
+
+function claimPlatform(): string {
+  return `${process.platform === 'win32' ? 'win32' : process.platform}-x64`;
+}
+
+function rootZaiApi(): string {
+  return (zaiBaseUrl() || ZAI_BASE).replace(/\/$/, '');
+}
+
+async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: string): Promise<string> {
+  const base = rootZaiApi();
+  const ver = zaiClientVersion() || APP_VERSION;
+  const mid = perAccountDeviceMid(account);
+  let pollToken = randomBytes(32).toString('hex');
+
+  const initHeaders = clientHeaders(pollToken, mid, false);
+  const initResp = await networkFetch(
+    `${base}/oauth/cli/init`,
+    {
+      method: 'POST',
+      headers: initHeaders,
+      body: JSON.stringify({ provider: 'zai' }),
+      signal: AbortSignal.timeout(25_000),
+      polygateQuiet: true,
+    },
+    routeId
+  );
+  const initJson: any = await initResp.json().catch(() => undefined);
+  if (!initResp.ok || initJson?.code !== 0 || !initJson?.data?.flow_id) {
+    throw new GatewayError(initJson?.msg || `OAuth CLI init failed (HTTP ${initResp.status})`, initResp.status === 401 ? 401 : 502);
+  }
+  const flowId = String(initJson.data.flow_id);
+  pollToken = String(initJson.data.poll_token || pollToken);
+  const authorizeUrl = String(initJson.data.authorize_url || '');
+  const stateMatch = /[?&]state=([^&]+)/.exec(authorizeUrl);
+  const state = stateMatch ? decodeURIComponent(stateMatch[1]) : '';
+  const intervalMs = Math.max(500, Math.min(5000, Number(initJson.data.poll_interval_sec || 1) * 1000));
+  const redirectUri = `${base.replace(/\/api\/v1$/, '')}/app/oauth/login?redirect=${encodeURIComponent('zcode://oauth/callback')}&app_version=${encodeURIComponent(ver)}`;
+
+  const authBody = new URLSearchParams({
+    client_id: CLI_CLIENT_ID,
+    redirect_uri: redirectUri,
+    state,
+    response_type: 'code',
+    action: 'approve',
+  });
+  const authResp = await networkFetch(
+    CHAT_AUTHORIZE_URL,
+    {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${account.token}`,
+        'content-type': 'application/x-www-form-urlencoded',
+        'x-region': 'overseas',
+        origin: 'https://chat.z.ai',
+        'user-agent': 'Mozilla/5.0',
+      },
+      body: authBody.toString(),
+      signal: AbortSignal.timeout(25_000),
+      polygateQuiet: true,
+    },
+    routeId
+  );
+  const authJson: any = await authResp.json().catch(() => undefined);
+  const codeMatch = /code=(code-[0-9a-fA-F]+)/.exec(String(authJson?.redirect_url || ''));
+  if (!authResp.ok || !codeMatch) {
+    throw new GatewayError(
+      authJson?.msg || `OAuth consent failed (HTTP ${authResp.status}) — account may require ZCode desktop login`,
+      authResp.status === 401 || authResp.status === 403 ? 401 : 502
+    );
+  }
+
+  const cbResp = await networkFetch(
+    `${base}/oauth/cli/callback/zai?code=${encodeURIComponent(codeMatch[1])}&state=${encodeURIComponent(state)}`,
+    { headers: initHeaders, signal: AbortSignal.timeout(25_000), polygateQuiet: true },
+    routeId
+  );
+  await cbResp.body?.cancel().catch(() => {});
+
+  for (let i = 0; i < 12; i++) {
+    const pollResp = await networkFetch(
+      `${base}/oauth/cli/poll/${encodeURIComponent(flowId)}`,
+      { headers: clientHeaders(pollToken, mid, false), signal: AbortSignal.timeout(20_000), polygateQuiet: true },
+      routeId
+    );
+    const pollJson: any = await pollResp.json().catch(() => undefined);
+    const data = pollJson?.data;
+    if (data?.status === 'ready' && typeof data.token === 'string' && data.token) {
+      return data.token;
+    }
+    if (data?.status === 'expired' || data?.status === 'denied' || data?.status === 'cancelled') {
+      throw new GatewayError(`OAuth CLI flow ${data.status}`, 400);
+    }
+    if (i < 11) await sleep(intervalMs);
+  }
+  throw new GatewayError('OAuth CLI poll timed out waiting for ZCode token', 504);
+}
+
+async function resolveZcodeJwtForClaim(account: ZaiAccount, routeId: string, cached?: string): Promise<string> {
+  if (cached) return cached;
+  // Direct ZCode JWTs (whose issuer/client matches ZCode CLI/WorkOS or whose balance succeeds directly) work immediately;
+  // chat.z.ai tokens are exchanged via the CLI OAuth flow when needed.
+  const base = rootZaiApi();
+  const ver = zaiClientVersion() || APP_VERSION;
+  const mid = perAccountDeviceMid(account);
+  if (!/^workos:/i.test(account.token)) {
+    try {
+      const claims = jwtClaims(account.token);
+      if (claims.iss && /zcode|workos/i.test(String(claims.iss))) {
+        return account.token;
+      }
+      const probe = await networkFetch(
+        `${base}/zcode-plan/billing/balance?app_version=${encodeURIComponent(ver)}`,
+        { headers: clientHeaders(account.token, mid, true), signal: AbortSignal.timeout(15_000), polygateQuiet: true },
+        routeId
+      );
+      const env: any = await probe.json().catch(() => undefined);
+      if (probe.ok && env?.code === 0 && env.data) {
+        return account.token;
+      }
+    } catch {
+      // Try chat->zcode OAuth exchange below.
+    }
+  }
+  return await exchangeChatForZcodeJwt(account, routeId);
+}
+
+async function reportAppActivity(zcodeJwt: string, mid: string, routeId: string): Promise<void> {
+  const base = rootZaiApi();
+  const ver = zaiClientVersion() || APP_VERSION;
+  let userId = '';
+  try {
+    const c = jwtClaims(zcodeJwt);
+    userId = String(c.user_id || c.sub || '');
+  } catch {}
+  const headers = clientHeaders(zcodeJwt, mid, true);
+  const template = {
+    client_timezone: 'UTC',
+    client_language: 'en-US',
+    event_text: '',
+    user_id: userId,
+    screen_resolution: '1920x1080',
+    app_version: ver,
+    device_os_category: process.platform === 'win32' ? 'windows' : 'linux',
+    device_os_version: process.platform === 'win32' ? 'Windows 11 Pro' : 'Linux',
+    device_mid: mid,
+    mac_id: '',
+    marketing_params: '{"utm_source":"z.ai"}',
+  };
+  for (const elementName of ['app_launch', 'app_daily_active']) {
+    try {
+      const r = await networkFetch(
+        `${base}/event/report`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            ...template,
+            event_id: randomUUID(),
+            element_name: elementName,
+            event_region: 'app',
+            event_type: 'view',
+            event_extra_detail: {},
+          }),
+          signal: AbortSignal.timeout(15_000),
+          polygateQuiet: true,
+        },
+        routeId
+      );
+      await r.body?.cancel().catch(() => {});
+    } catch {
+      // Telemetry failure is best-effort.
+    }
+  }
+}
+
+function walkPlanIds(node: unknown, out: ClaimOffer[], seen: Set<string>): void {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) walkPlanIds(item, out, seen);
+    return;
+  }
+  const obj = node as Record<string, unknown>;
+  const pid = obj.plan_id ?? obj.planId;
+  if (typeof pid === 'string' && pid.startsWith('zcode-') && !seen.has(pid)) {
+    seen.add(pid);
+    out.push({
+      planId: pid,
+      name: String(obj.name || obj.show_name || pid),
+      source: 'billing',
+    });
+  }
+  for (const value of Object.values(obj)) walkPlanIds(value, out, seen);
+}
+
+async function fetchBillingPreview(zcodeJwt: string, mid: string, routeId: string): Promise<ClaimOffer[]> {
+  const base = rootZaiApi();
+  const ver = zaiClientVersion() || APP_VERSION;
+  const r = await networkFetch(
+    `${base}/zcode-plan/billing/preview?app_version=${encodeURIComponent(ver)}&platform=${encodeURIComponent(claimPlatform())}`,
+    { headers: clientHeaders(zcodeJwt, mid, true), signal: AbortSignal.timeout(20_000), polygateQuiet: true },
+    routeId
+  );
+  if (!r.ok) {
+    await r.body?.cancel().catch(() => {});
+    const routeProblem = r.status === 403 || r.status === 405 || r.status === 408 || r.status === 429 || r.status >= 500;
+    throw Object.assign(new GatewayError(`Billing preview HTTP ${r.status}`, r.status), { routeProblem });
+  }
+  const j: any = await r.json().catch(() => undefined);
+  if (!j || typeof j !== 'object' || typeof j.code !== 'number') {
+    throw new GatewayError('Malformed billing preview response', 502);
+  }
+  if (j.code !== 0 && j.code !== 200) {
+    const routeProblem = j.code === 3012 || j.code === 405 || j.code === -1;
+    throw Object.assign(new GatewayError(`Billing preview failed (code=${j.code})`, 502), { code: j.code, routeProblem });
+  }
+  if (j.data === null || j.data === undefined) return [];
+  const found: ClaimOffer[] = [];
+  walkPlanIds(j, found, new Set());
+  return found;
+}
+
+async function fetchMarketingPlans(zcodeJwt: string, mid: string, routeId: string): Promise<ClaimOffer[]> {
+  const base = rootZaiApi();
+  const r = await networkFetch(
+    `${base}/marketing/touch?seq=0`,
+    { headers: clientHeaders(zcodeJwt, mid, true), signal: AbortSignal.timeout(20_000), polygateQuiet: true },
+    routeId
+  );
+  if (!r.ok) {
+    await r.body?.cancel().catch(() => {});
+    const routeProblem = r.status === 403 || r.status === 405 || r.status === 408 || r.status === 429 || r.status >= 500;
+    throw Object.assign(new GatewayError(`Marketing feed HTTP ${r.status}`, r.status), { routeProblem });
+  }
+  const j: any = await r.json().catch(() => undefined);
+  if (!j || typeof j !== 'object' || typeof j.code !== 'number') {
+    throw new GatewayError('Malformed marketing response', 502);
+  }
+  if (j.code !== 0 && j.code !== 200) {
+    const routeProblem = j.code === 3012 || j.code === 405 || j.code === -1;
+    throw Object.assign(new GatewayError(`Marketing feed failed (code=${j.code})`, 502), { code: j.code, routeProblem });
+  }
+  const deliveries = Array.isArray(j.data?.deliveries) ? j.data.deliveries : [];
+  const offers: ClaimOffer[] = [];
+  const seen = new Set<string>();
+  for (const delivery of deliveries) {
+    if (!delivery || typeof delivery !== 'object') continue;
+    const campaignId = String(delivery.campaign_id || '');
+    for (const slot of ['banner', 'popup'] as const) {
+      const content = delivery[slot];
+      if (!content || typeof content !== 'object') continue;
+      const buttons = Array.isArray(content.buttons) ? content.buttons : [];
+      for (const button of buttons) {
+        const action = button?.action;
+        if (action?.type !== 'claim_zcode_plan') continue;
+        const pid = String(action?.args?.plan_id || '').trim();
+        if (!pid || seen.has(pid)) continue;
+        seen.add(pid);
+        let name = pid;
+        for (const k of ['background', 'hero'] as const) {
+          const zplan = content?.[k]?.args?.zcode_plan;
+          if (zplan && zplan.plan_id === pid && zplan.name) {
+            name = String(zplan.name);
+            break;
+          }
+        }
+        offers.push({ planId: pid, name, source: 'marketing', ...(campaignId ? { campaignId } : {}) });
+      }
+    }
+  }
+  return offers;
+}
+
+async function fetchClaimBalance(zcodeJwt: string, mid: string, routeId: string) {
+  const base = rootZaiApi();
+  const ver = zaiClientVersion() || APP_VERSION;
+  const r = await networkFetch(
+    `${base}/zcode-plan/billing/balance?app_version=${encodeURIComponent(ver)}`,
+    { headers: clientHeaders(zcodeJwt, mid, true), signal: AbortSignal.timeout(20_000), polygateQuiet: true },
+    routeId
+  );
+  if (!r.ok) {
+    await r.body?.cancel().catch(() => {});
+    throw Object.assign(new GatewayError(`Balance HTTP ${r.status}`, r.status), { routeProblem: true });
+  }
+  const j: any = await r.json().catch(() => undefined);
+  if (!j || j.code !== 0 || !j.data || typeof j.data !== 'object') {
+    throw Object.assign(new GatewayError(`Balance business failure (code=${j?.code ?? -1})`, 502), {
+      code: typeof j?.code === 'number' ? j.code : -1,
+      routeProblem: j?.code === 3012 || j?.code === 405 || j?.code === -1,
+    });
+  }
+  return parseBalance(j.data);
+}
+
+async function postClaimPlan(
+  zcodeJwt: string,
+  mid: string,
+  planId: string,
+  routeId: string,
+  ticket?: CaptchaTicket | null
+): Promise<{ code: number; msg: string }> {
+  const base = rootZaiApi();
+  const headers = clientHeaders(zcodeJwt, mid, true);
+  headers['x-platform'] = claimPlatform();
+  headers.accept = '*/*';
+  if (ticket?.param) {
+    headers['x-aliyun-captcha-verify-param'] = ticket.param;
+    if (ticket.region) headers['x-aliyun-captcha-verify-region'] = ticket.region;
+  }
+  try {
+    const r = await networkFetch(
+      `${base}/zcode-plan/billing/claim`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ plan_id: planId }),
+        signal: AbortSignal.timeout(25_000),
+        polygateQuiet: true,
+      },
+      routeId
+    );
+    if (!r.ok) {
+      await r.body?.cancel().catch(() => {});
+      return { code: -1, msg: `claim HTTP ${r.status}` };
+    }
+    const j: any = await r.json().catch(() => undefined);
+    if (!j || typeof j.code !== 'number') return { code: -1, msg: 'malformed claim envelope' };
+    return { code: j.code, msg: String(j.msg || '') };
+  } catch (e: any) {
+    return { code: -1, msg: redactError(String(e?.message || e)) };
+  }
+}
+
+function isRouteCode(code: number | undefined, msg: string): boolean {
+  if (code === -1 || code === 405 || code === 3012) return true;
+  const low = msg.toLowerCase();
+  return low.includes('waf') || low.includes('blocked') || low.includes('rate') || low.includes('timeout');
+}
+
+function updateAccountAfterClaim(account: ZaiAccount, parsed: ReturnType<typeof parseBalance>): void {
+  const now = Date.now();
+  account.plans = parsed.plans;
+  account.quotas = parsed.quotas;
+  account.checkedAt = now;
+  account.hasPlan = isPlanActive(account, now);
+  account.planCheckedAt = now;
+  if (account.hasPlan && account.problem && /No active plan|^Exhausted:/i.test(account.problem)) {
+    delete account.problem;
+  }
+  for (const [model, q] of Object.entries(parsed.quotas)) {
+    if (q.remaining > 0 && (q.startsAt || 0) <= now) clearQuotaCap(account, model);
+  }
+  persist();
+}
+
+export async function claimStartForAccount(
+  accountOrId: ZaiAccount | string,
+  opts: ClaimOptions = {}
+): Promise<ClaimResult> {
+  const account = typeof accountOrId === 'string'
+    ? zaiAccounts().find(a => a.id === accountOrId || a.email === accountOrId)
+    : accountOrId;
+  if (!account) throw new GatewayError('Z.ai account not found', 404);
+
+  const zaiProvider = settings.providers.find(p => p.id === ZAI_ID);
+  const triedRoutes: string[] = [];
+  const pickRoute = (): { id: string; name: string } => {
+    if (opts.routeId) return { id: opts.routeId, name: opts.routeId };
+    if (opts.forceDirect) return { id: 'direct', name: 'Direct' };
+    if (!zaiProvider) return { id: 'direct', name: 'Direct' };
+    if (!triedRoutes.length) {
+      const first = routeForProvider(zaiProvider, '');
+      triedRoutes.push(first.id);
+      return { id: first.id, name: first.name };
+    }
+    const prev = settings.routes.find(r => r.id === triedRoutes[triedRoutes.length - 1]);
+    const next = prev ? routeAfter(zaiProvider, prev, triedRoutes) : undefined;
+    if (next) {
+      triedRoutes.push(next.id);
+      return { id: next.id, name: next.name };
+    }
+    return { id: triedRoutes[0], name: triedRoutes[0] };
+  };
+
+  let route = pickRoute();
+  const mid = perAccountDeviceMid(account);
+  let zcodeJwt = '';
+  try {
+    zcodeJwt = await resolveZcodeJwtForClaim(account, route.id, opts.cachedZcodeJwt);
+  } catch (e: any) {
+    return {
+      accountId: account.id,
+      email: label(account),
+      ok: false,
+      claimed: false,
+      alreadyClaimed: false,
+      needsCaptcha: false,
+      routeProblem: e?.status !== 401,
+      plans: (account.plans || []).map(p => p.name).filter(Boolean),
+      granted: [],
+      offers: [],
+      route: route.name,
+      error: redactError(String(e?.message || e)),
+    };
+  }
+
+  let initialBalance: ReturnType<typeof parseBalance> | undefined;
+  try {
+    initialBalance = await fetchClaimBalance(zcodeJwt, mid, route.id);
+  } catch (e: any) {
+    // Continue and attempt activity/preview on next route if needed.
+  }
+
+  const initialNames = (initialBalance?.plans || account.plans || []).map((p: { name: string }) => p.name).filter(Boolean);
+  const entitledIds = new Set<string>(initialNames);
+  const alreadyStarter = [...entitledIds].some(id => isStartPlanId(id, false));
+
+  await reportAppActivity(zcodeJwt, mid, route.id);
+
+  const offers: ClaimOffer[] = [];
+  const seenOffers = new Set<string>();
+  const errors: any[] = [];
+  if (!alreadyStarter) {
+    try {
+      for (const o of await fetchBillingPreview(zcodeJwt, mid, route.id)) {
+        if (!seenOffers.has(o.planId)) {
+          seenOffers.add(o.planId);
+          offers.push(o);
+        }
+      }
+    } catch (e) {
+      errors.push(e);
+    }
+  }
+  try {
+    for (const o of await fetchMarketingPlans(zcodeJwt, mid, route.id)) {
+      if (!seenOffers.has(o.planId)) {
+        seenOffers.add(o.planId);
+        offers.push(o);
+      }
+    }
+  } catch (e) {
+    errors.push(e);
+  }
+
+  let candidates = opts.dailyOnly ? offers.filter(o => isCampaignPlanName(o.name)) : offers.slice();
+  if (opts.planId && !candidates.some(c => c.planId === opts.planId)) {
+    candidates.unshift({ planId: opts.planId, name: opts.planId, source: 'billing' });
+  }
+  candidates = candidates.filter(c => !entitledIds.has(c.planId));
+
+  if (!offers.length && errors.length && !candidates.length) {
+    const firstErr = errors[0];
+    return {
+      accountId: account.id,
+      email: label(account),
+      ok: alreadyStarter,
+      claimed: alreadyStarter,
+      alreadyClaimed: alreadyStarter,
+      needsCaptcha: false,
+      routeProblem: firstErr?.routeProblem ?? true,
+      plans: [...entitledIds],
+      granted: [],
+      offers,
+      route: route.name,
+      code: firstErr?.code,
+      error: redactError(String(firstErr?.message || firstErr)),
+    };
+  }
+
+  if (opts.dryRun || !candidates.length) {
+    return {
+      accountId: account.id,
+      email: label(account),
+      ok: alreadyStarter,
+      claimed: alreadyStarter,
+      alreadyClaimed: alreadyStarter,
+      needsCaptcha: false,
+      routeProblem: false,
+      plans: [...entitledIds],
+      granted: [],
+      offers,
+      route: route.name,
+      ...(candidates.length ? {} : { error: alreadyStarter ? '' : 'No claimable plan in billing preview or marketing feed' }),
+    };
+  }
+
+  const mint = opts.mintCaptcha || (async () => {
+    const cfg = await fetchCaptchaConfig(route.id).catch(() => undefined);
+    return await captchaPool.takeOrMint(cfg ? { scene: cfg.scene, region: cfg.region, prefix: cfg.prefix, routeId: route.id } : { routeId: route.id });
+  });
+
+  const granted: string[] = [];
+  const terminalCodes: number[] = [];
+  let needsCaptcha = false;
+  let lastCode = -1;
+  let lastMsg = '';
+  let routeError: { code: number; msg: string } | undefined;
+
+  for (const candidate of candidates) {
+    if (needsCaptcha) break;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const ticket = await mint();
+      const resp = await postClaimPlan(zcodeJwt, mid, candidate.planId, route.id, ticket);
+      lastCode = resp.code;
+      lastMsg = `${candidate.planId}: ${resp.code} ${resp.msg}`.trim();
+      if (isRouteCode(resp.code, resp.msg)) {
+        routeError = { code: resp.code, msg: lastMsg };
+        if (attempt === 0 && !opts.routeId && !opts.forceDirect) {
+          route = pickRoute();
+        }
+      }
+      if (resp.code === 0 || resp.code === 1003 || resp.msg.toLowerCase().includes('already')) {
+        granted.push(candidate.planId);
+        break;
+      }
+      if (resp.code === 3007) {
+        needsCaptcha = true;
+        break;
+      }
+      if (resp.code === 1001 || resp.code === 1005) {
+        break;
+      }
+      if (attempt === 0) await sleep(600);
+    }
+    terminalCodes.push(lastCode);
+  }
+
+  let finalBalance: ReturnType<typeof parseBalance> | undefined;
+  try {
+    finalBalance = await fetchClaimBalance(zcodeJwt, mid, route.id);
+    updateAccountAfterClaim(account, finalBalance);
+  } catch {
+    if (granted.length && !account.hasPlan) {
+      account.hasPlan = true;
+      account.planCheckedAt = Date.now();
+      persist();
+    }
+  }
+
+  const finalPlanNames = (finalBalance?.plans || account.plans || []).map((p: { name: string }) => p.name).filter(Boolean);
+  const mergedPlanNames = finalPlanNames.length ? finalPlanNames : [...entitledIds];
+  const activeStarterOrCampaign = mergedPlanNames.some((id: string) => isStartPlanId(id, true)) || isPlanActive(account);
+  const claimed = activeStarterOrCampaign || granted.length > 0;
+  const unavailable = !routeError && terminalCodes.length === candidates.length && terminalCodes.length > 0 && terminalCodes.every(c => c === 1005);
+
+  const error = claimed
+    ? undefined
+    : needsCaptcha
+      ? 'The claim endpoint asked for an Aliyun captcha ticket (3007) — ensure captcha-mint or Chromium fallback is available.'
+      : unavailable
+        ? 'Server answered 1005 (quota/limit reached) for every offered plan.'
+        : lastMsg || 'Claim did not land';
+
+  return {
+    accountId: account.id,
+    email: label(account),
+    ok: claimed,
+    claimed,
+    alreadyClaimed: alreadyStarter && granted.length === 0,
+    needsCaptcha,
+    ...(unavailable ? { unavailable: true } : {}),
+    routeProblem: !claimed && !needsCaptcha && !unavailable && (Boolean(routeError) || isRouteCode(lastCode, lastMsg)),
+    plans: mergedPlanNames,
+    granted,
+    offers,
+    route: route.name,
+    ...(!claimed ? { code: routeError?.code ?? lastCode, error } : {}),
+  };
+}
+
+let batchState: ClaimBatchStatus = {
+  running: false,
+  stopRequested: false,
+  total: 0,
+  done: 0,
+  succeeded: 0,
+  alreadyClaimed: 0,
+  failed: 0,
+  needsCaptcha: 0,
+  startedAt: 0,
+  finishedAt: 0,
+  currentEmail: '',
+  lastError: '',
+  results: [],
+};
+let batchPromise: Promise<ClaimBatchStatus> | null = null;
+
+export function claimBatchStatus(): ClaimBatchStatus {
+  return { ...batchState, results: batchState.results.slice() };
+}
+
+export function stopClaimBatch(): { ok: boolean; running: boolean } {
+  if (!batchState.running) return { ok: true, running: false };
+  batchState.stopRequested = true;
+  return { ok: true, running: true };
+}
+
+export function startClaimAll(opts: ClaimOptions & { includeAlreadyClaimed?: boolean; delayMs?: number } = {}): Promise<ClaimBatchStatus> {
+  if (batchState.running && batchPromise) return batchPromise;
+
+  const accounts = zaiAccounts().filter(a => a.enabled !== false && (opts.includeAlreadyClaimed || !a.hasPlan));
+  batchState = {
+    running: true,
+    stopRequested: false,
+    total: accounts.length,
+    done: 0,
+    succeeded: 0,
+    alreadyClaimed: 0,
+    failed: 0,
+    needsCaptcha: 0,
+    startedAt: Date.now(),
+    finishedAt: 0,
+    currentEmail: '',
+    lastError: '',
+    results: [],
+  };
+
+  logEvent('info', 'zai-claims', `Batch claim started for ${accounts.length} account(s)`);
+  batchPromise = (async () => {
+    try {
+      for (let i = 0; i < accounts.length; i++) {
+        if (batchState.stopRequested) break;
+        const acc = accounts[i];
+        batchState.currentEmail = label(acc);
+        try {
+          const res = await claimStartForAccount(acc, opts);
+          batchState.results.push(res);
+          batchState.done++;
+          if (res.alreadyClaimed) batchState.alreadyClaimed++;
+          else if (res.claimed) batchState.succeeded++;
+          else {
+            batchState.failed++;
+            if (res.needsCaptcha) batchState.needsCaptcha++;
+            if (res.error) batchState.lastError = res.error;
+          }
+        } catch (e: any) {
+          const msg = redactError(String(e?.message || e));
+          batchState.done++;
+          batchState.failed++;
+          batchState.lastError = msg;
+          batchState.results.push({
+            accountId: acc.id,
+            email: label(acc),
+            ok: false,
+            claimed: false,
+            alreadyClaimed: false,
+            needsCaptcha: false,
+            routeProblem: true,
+            plans: (acc.plans || []).map(p => p.name).filter(Boolean),
+            granted: [],
+            offers: [],
+            error: msg,
+          });
+        }
+        if (i < accounts.length - 1 && !batchState.stopRequested) {
+          await sleep(Math.max(0, opts.delayMs ?? 400));
+        }
+      }
+      logEvent(
+        batchState.failed > 0 && batchState.succeeded === 0 ? 'warn' : 'info',
+        'zai-claims',
+        `Batch claim finished: ${batchState.succeeded} claimed, ${batchState.alreadyClaimed} already held, ${batchState.failed} failed`
+      );
+      if (batchState.succeeded > 0) {
+        notify('Z.ai batch claim completed', `${batchState.succeeded} account(s) received new plans.`, 'success');
+      }
+      return claimBatchStatus();
+    } finally {
+      batchState.running = false;
+      batchState.finishedAt = Date.now();
+      batchState.currentEmail = '';
+      batchPromise = null;
+    }
+  })();
+
+  return batchPromise;
+}
+
+const DEFAULT_RETRY_MS = 300_000;
+const SCHEDULER_POLL_MS = 30_000;
+let schedulerTimer: ReturnType<typeof setInterval> | undefined;
+let schedulerAttemptAt = 0;
+
+export function claimScheduleConfig(): ZaiClaimSchedule {
+  const z = zaiState();
+  if (!z.claimSchedule) {
+    z.claimSchedule = { enabled: false, dailyTime: DEFAULT_DAILY_TIME, utcOffsetHours: DEFAULT_UTC_OFFSET };
+  }
+  return z.claimSchedule;
+}
+
+export function localDateParts(nowMs: number, utcOffsetHours: number) {
+  const shifted = new Date(nowMs + utcOffsetHours * 3_600_000);
+  const year = shifted.getUTCFullYear();
+  const month = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(shifted.getUTCDate()).padStart(2, '0');
+  return {
+    date: `${year}-${month}-${day}`,
+    hour: shifted.getUTCHours(),
+    minute: shifted.getUTCMinutes(),
+  };
+}
+
+export async function tickClaimScheduler(nowMs = Date.now(), force = false): Promise<boolean> {
+  const cfg = claimScheduleConfig();
+  if (!force && !cfg.enabled) return false;
+  if (batchState.running) return false;
+
+  const { hour, minute, formatted } = parseDailyTime(cfg.dailyTime);
+  cfg.dailyTime = formatted;
+  const offset = typeof cfg.utcOffsetHours === 'number' && Number.isFinite(cfg.utcOffsetHours) ? cfg.utcOffsetHours : DEFAULT_UTC_OFFSET;
+  const local = localDateParts(nowMs, offset);
+
+  if (!force) {
+    if (cfg.lastRunDate === local.date) return false;
+    if (local.hour < hour || (local.hour === hour && local.minute < minute)) return false;
+    if (schedulerAttemptAt > 0 && nowMs - schedulerAttemptAt < DEFAULT_RETRY_MS) return false;
+  }
+
+  schedulerAttemptAt = nowMs;
+  try {
+    const res = await startClaimAll();
+    cfg.lastRunDate = local.date;
+    cfg.lastRunAt = nowMs;
+    cfg.lastError = res.lastError || '';
+    persist();
+    return true;
+  } catch (e: any) {
+    cfg.lastError = redactError(String(e?.message || e));
+    persist();
+    return false;
+  }
+}
+
+export function startClaimScheduler(): void {
+  if (schedulerTimer) return;
+  schedulerTimer = setInterval(() => {
+    void tickClaimScheduler();
+  }, SCHEDULER_POLL_MS);
+  schedulerTimer.unref?.();
+}
+
+export function stopClaimScheduler(): void {
+  if (schedulerTimer) {
+    clearInterval(schedulerTimer);
+    schedulerTimer = undefined;
+  }
+}

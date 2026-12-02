@@ -16,6 +16,8 @@ import { KILO_ID, KILO_BASE } from './kilo';
 import { ZAI_BASE, ZAI_ID, exportAccount, importAccount, publicAccounts, refreshQuota, removeAccount, updateAccount, zaiAccounts } from './zai';
 import { availabilityMatrix, DEFAULT_POOL_SETTINGS, edgeBreaker, exportAllAccounts, purgeDrainedAccounts, zaiState } from './zai-pool';
 import { cancelDeviceLogin, detectLocalZcode, getDeviceLoginStatus, importBulkAccounts, importLocalZcodeCredentials, refreshAllQuotas, startDeviceLogin } from './zai-auth';
+import { captchaPool, sidecarMint } from './zai-captcha';
+import { claimBatchStatus, claimScheduleConfig, claimStartForAccount, parseDailyTime, startClaimAll, stopClaimBatch, tickClaimScheduler, weekendWindow } from './zai-claims';
 import { deployRelay, inspectVercel, removeFromPlatform } from './relay-deploy';
 import { relayReport } from './metrics';
 import { metrics, usage } from './metrics';
@@ -272,6 +274,47 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
       if(b.affinityTtlMs!==undefined)z.affinityTtlMs=bounded(b.affinityTtlMs,0,86400000);
       if(b.pacing&&typeof b.pacing==='object'){const cur=z.pacing||DEFAULT_POOL_SETTINGS.pacing;z.pacing={enabled:b.pacing.enabled!==undefined?!!b.pacing.enabled:cur.enabled,minGapMs:b.pacing.minGapMs!==undefined?bounded(b.pacing.minGapMs,0,10000):cur.minGapMs,maxGapMs:b.pacing.maxGapMs!==undefined?bounded(b.pacing.maxGapMs,0,10000):cur.maxGapMs};}
       persist();return json(res,200,{ok:true,settings:zaiSettingsPublic(),pool:availabilityMatrix()});
+    }
+    if(pathname==='/admin/zai/captcha/status'&&method==='GET')return json(res,200,captchaPool.stats());
+    if(pathname==='/admin/zai/captcha/config'&&method==='POST'){
+      const b=await readJson(req);
+      captchaPool.configure({size:b.size!==undefined?bounded(b.size,0,20):undefined,ttlSeconds:b.ttlSeconds!==undefined?bounded(b.ttlSeconds,15,90):undefined});
+      if(captchaPool.enabled)captchaPool.start();
+      return json(res,200,captchaPool.stats());
+    }
+    if(pathname==='/admin/zai/captcha/mint'&&method==='POST'){
+      const b=await readJson(req);
+      const t=await sidecarMint({scene:typeof b.scene==='string'?b.scene:undefined,region:typeof b.region==='string'?b.region:undefined,prefix:typeof b.prefix==='string'?b.prefix:undefined});
+      if(!t)throw new GatewayError('Could not mint captcha ticket cleanly',502);
+      return json(res,200,{ok:true,region:t.region,length:t.param.length,mintedAt:t.mintedAt});
+    }
+    if(pathname==='/admin/zai/claims/status'&&method==='GET'){
+      return json(res,200,{batch:claimBatchStatus(),schedule:claimScheduleConfig(),weekend:weekendWindow(Date.now(),claimScheduleConfig().utcOffsetHours??8),captcha:captchaPool.stats()});
+    }
+    if(pathname==='/admin/zai/claims/start'&&method==='POST'){
+      const b=await readJson(req);
+      void startClaimAll({includeAlreadyClaimed:!!b.includeAlreadyClaimed,dryRun:!!b.dryRun,planId:typeof b.planId==='string'?b.planId.trim():undefined,dailyOnly:!!b.dailyOnly,forceDirect:!!b.forceDirect});
+      return json(res,200,claimBatchStatus());
+    }
+    if(pathname==='/admin/zai/claims/stop'&&method==='POST'){await readJson(req);return json(res,200,stopClaimBatch());}
+    if(pathname==='/admin/zai/claims/schedule'&&method==='POST'){
+      const b=await readJson(req);const cfg=claimScheduleConfig();
+      if(b.enabled!==undefined)cfg.enabled=!!b.enabled;
+      if(b.dailyTime!==undefined)cfg.dailyTime=parseDailyTime(String(b.dailyTime)).formatted;
+      if(b.utcOffsetHours!==undefined){const off=Number(b.utcOffsetHours);if(Number.isFinite(off)&&off>=-12&&off<=14)cfg.utcOffsetHours=off;}
+      persist();
+      if(b.runNow)await tickClaimScheduler(Date.now(),true);
+      return json(res,200,{ok:true,schedule:claimScheduleConfig(),batch:claimBatchStatus()});
+    }
+    if((pathname==='/admin/zai/claim'||/^\/admin\/zai\/accounts\/[^/]+\/claim(?:-(?:start|check|daily))?$/.test(pathname))&&method==='POST'){
+      const b=await readJson(req);
+      const m=/^\/admin\/zai\/accounts\/([^/]+)\/claim(?:-(start|check|daily))?$/.exec(pathname);
+      const id=known(m?decodeURIComponent(m[1]):b.id);
+      const sub=m?.[2];
+      const dryRun=sub==='check'||!!b.dryRun;
+      const dailyOnly=sub==='daily'||!!b.dailyOnly;
+      const r=await run(()=>claimStartForAccount(id,{dryRun,dailyOnly,planId:typeof b.planId==='string'?b.planId.trim():undefined,forceDirect:!!b.forceDirect}));
+      return json(res,200,{...r,...publicAccounts(),pool:availabilityMatrix()});
     }
   }
   if(pathname==='/admin/routes'&&method==='POST'){
