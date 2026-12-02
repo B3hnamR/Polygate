@@ -50,7 +50,8 @@ let _syncFetchWorker: Worker | null = null;
 function ensureSyncFetchWorker(): Worker {
   if (_syncFetchWorker) return _syncFetchWorker;
   _syncFetchWorker = new Worker(SYNC_WORKER_SRC, { eval: true, workerData: {
-    nativeProxy: typeof Bun !== "undefined", undiciURL: import.meta.resolve("undici"),
+    nativeProxy: typeof Bun !== "undefined",
+    undiciURL: (() => { try { return import.meta.resolve("undici"); } catch { return ""; } })(),
   } });
   const worker = _syncFetchWorker;
   worker.on("error", () => { if (_syncFetchWorker === worker) shutdownSyncFetchWorker(); });

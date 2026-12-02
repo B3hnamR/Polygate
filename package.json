@@ -1,6 +1,6 @@
 {
   "name": "polygate",
-  "version": "0.6.7",
+  "version": "0.7.0",
   "private": true,
   "license": "MIT",
   "description": "A free model gateway for Windows and Linux with WARP and a proxy pool",
@@ -14,8 +14,9 @@
     "check": "tsc --noEmit",
     "build:ui": "vite build",
     "build:gateway": "bun build backend/main.ts --target bun --outfile build/gateway.js",
+    "build:captcha": "bun build vendor/captcha-mint/mint.ts --target bun --outfile build/captcha-mint.js",
     "build:runtime": "python scripts/bundle-bun.py",
-    "build": "bun run check && bun run build:ui && bun run build:gateway && bun run build:runtime",
+    "build": "bun run check && bun run build:ui && bun run build:gateway && bun run build:captcha && bun run build:runtime",
     "dist": "bun scripts/build-desktop.ts",
     "desktop": "electron .",
     "build:linux": "bash scripts/build-linux.sh amd64",
@@ -174,9 +175,8 @@
         "filter": ["**/*"]
       },
       {
-        "from": "vendor/captcha-mint",
-        "to": "captcha-mint",
-        "filter": ["**/*"]
+        "from": "build/captcha-mint.js",
+        "to": "captcha-mint/mint.js"
       },
       {
         "from": "vendor/licenses",

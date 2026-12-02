@@ -31,11 +31,16 @@ export type MintOptions = {
 
 export function findMintScript(): string {
   const candidates = [
+    ...(typeof (process as any).resourcesPath === 'string'
+      ? [
+          join((process as any).resourcesPath, 'captcha-mint', 'mint.js'),
+          join((process as any).resourcesPath, 'captcha-mint', 'mint.ts'),
+        ]
+      : []),
     resolve(dirname(import.meta.dir), 'vendor', 'captcha-mint', 'mint.ts'),
     resolve(process.cwd(), 'vendor', 'captcha-mint', 'mint.ts'),
-    ...(typeof (process as any).resourcesPath === 'string'
-      ? [join((process as any).resourcesPath, 'captcha-mint', 'mint.ts')]
-      : []),
+    resolve(dirname(import.meta.dir), 'build', 'captcha-mint.js'),
+    resolve(process.cwd(), 'build', 'captcha-mint.js'),
   ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;
