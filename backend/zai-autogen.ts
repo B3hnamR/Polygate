@@ -387,8 +387,9 @@ export class AutoGenerateController {
   }
 
   private budgetRemaining(): boolean {
-    const cap = this.runConfig.mode === 'goal' ? this.runConfig.attemptLimit : this.runConfig.attemptLimit;
-    return this.counts.attempts < cap;
+    // Both modes are bounded by attemptLimit: in goal mode it is the mandatory
+    // safety budget, in attempts mode it is the target itself.
+    return this.counts.attempts < this.runConfig.attemptLimit;
   }
 
   private scheduleLoop(delayMs: number): void {
