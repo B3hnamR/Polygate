@@ -16,6 +16,7 @@ import {
   clientHeaders,
   DEFAULT_MAX_OUTPUT,
   DEFAULT_POOL_SETTINGS,
+  credentialKey,
   edgeBreaker,
   label,
   looksLikeEdgeBlock,
@@ -589,6 +590,9 @@ export async function zaiChat(
       let route: Route = routeForProvider(p, model);
       const triedRoutes: string[] = [route.id];
       let authRefreshed = false;
+      // Bind refresh effects to the credentials actually sent, not the mutable
+      // account read later (service.py:525-527).
+      let credentials = credentialKey(a);
 
       for (let overloadTry = 1; ; overloadTry++) {
         await paceZai(signal);
@@ -660,8 +664,9 @@ export async function zaiChat(
         recordAccountError(a, status, code, message, model);
 
         if (status === 401) {
-          if (!authRefreshed && await refreshAccountToken(a, true).catch(() => false)) {
+          if (!authRefreshed && await refreshAccountToken(a, true, credentials).catch(() => false)) {
             authRefreshed = true;
+            credentials = credentialKey(a);
             overloadTry--;
             continue;
           }

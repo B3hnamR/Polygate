@@ -741,10 +741,23 @@ async function runDevicePoll(session: DeviceLoginSession, base: string) {
 // --- WorkOS Refresh Token Redemption (tokens.py) ---
 const refreshLocks = new Map<string, Promise<boolean>>();
 
-export async function refreshAccountToken(a: ZaiAccount, force = false): Promise<boolean> {
+export async function refreshAccountToken(
+  a: ZaiAccount,
+  force = false,
+  expectedCredentials?: string,
+): Promise<boolean> {
+  // Serialize per account id like tokens.py's per-ID lock: a forced refresh
+  // must still do real work after queueing behind an in-flight background
+  // refresh, otherwise a 401 retry reuses the very token that was rejected.
   const existing = refreshLocks.get(a.id);
-  if (existing) return existing;
-  const p = doRefreshAccountToken(a, force).finally(() => refreshLocks.delete(a.id));
+  const run = async (): Promise<boolean> => {
+    if (expectedCredentials !== undefined && credentialKey(a) !== expectedCredentials) {
+      return !!a.token;
+    }
+    return doRefreshAccountToken(a, force);
+  };
+  const p = (existing ? existing.catch(() => false).then(run) : run())
+    .finally(() => { if (refreshLocks.get(a.id) === p) refreshLocks.delete(a.id); });
   refreshLocks.set(a.id, p);
   return p;
 }

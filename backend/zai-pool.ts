@@ -236,13 +236,18 @@ export function isModelEligible(a: ZaiAccount, model: string, now = Date.now()):
   if (!quotas || !Object.keys(quotas).length) return true;
   const q = quotas[model];
   if (!q) return false;
+  // A not-yet-open grant window (night-only referral grant) must NOT be routed
+  // to — the upstream rejects it with "exceed quota limit". WINDOW_GRACE_MS
+  // absorbs server clock skew / window boundaries: a startsAt 1-2s in the
+  // future is "open now", and parking for it flashed quota errors at clients.
   const starts = q.startsAt || 0;
   if (starts > now + WINDOW_GRACE_MS) return false;
-  if ((q.remaining || 0) <= 0) {
-    if (q.resetsAt && q.resetsAt <= now) return true;
-    return false;
-  }
-  return true;
+  const pendingStart = q.pendingStartsAt || 0;
+  return (
+    (q.remaining || 0) > 0
+    || (!!q.resetsAt && q.resetsAt <= now)
+    || (pendingStart > 0 && pendingStart <= now && (q.pendingRemaining || 0) > 0)
+  );
 }
 
 export function isModelCapped(a: ZaiAccount, model: string, now = Date.now()): boolean {
