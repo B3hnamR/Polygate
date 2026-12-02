@@ -1146,13 +1146,21 @@ nav.ag-q-tabs{flex-direction:row;align-items:center}.agent-folder-trust>p.subtle
 .header-actions .icon-only{padding:0 11px}
 @media (max-width:900px){.header-divider{display:none}.area-button span{display:none}}
 
-/* Z.ai area: a full page entered from the header, left with one back button */
-.zai-area-head{display:flex;align-items:flex-start;gap:14px;margin-bottom:4px}
-.zai-area-head h2{margin-bottom:2px}
-.back-button{display:inline-flex;align-items:center;gap:6px;padding:7px 13px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--text-secondary);font-size:14px;transition:color .15s,border-color .15s}
-.back-button:hover{color:var(--text);border-color:var(--accent-line)}
-.zai-area-tabs{flex-wrap:wrap}
-.zai-area-tabs button{display:inline-flex;align-items:center;gap:7px}
+/* Z.ai area: its own workspace, with its own rail replacing the main one */
+.zai-brand{font-size:24px}
+.zai-brand .brand-mark{color:var(--accent)}
+.nav-back{display:flex;align-items:center;gap:9px;width:calc(100% - 16px);margin:0 16px 14px 0;padding:9px 12px;border:1px solid transparent;border-radius:9px;background:rgba(255,255,255,.05);color:var(--rail-ink);font-size:14.5px;font-weight:600;text-align:left;transition:background .15s,transform .15s}
+.nav-back:hover{background:rgba(255,255,255,.1)}
+.nav-back:active{transform:translateX(-2px)}
+@media (prefers-reduced-motion:reduce){.nav-back{transition:none}.nav-back:active{transform:none}}
+
+/* Entering the area: the rail slides in while the page settles, so the
+   workspace swap reads as movement rather than a hard cut. */
+@keyframes zai-rail-in{from{transform:translateX(-100%)}to{transform:translateX(0)}}
+@keyframes zai-body-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.zai-enter .zai-sidebar{animation:zai-rail-in .34s cubic-bezier(.22,1,.36,1)}
+.zai-enter main{animation:zai-body-in .36s cubic-bezier(.22,1,.36,1) .04s backwards}
+@media (prefers-reduced-motion:reduce){.zai-enter .zai-sidebar,.zai-enter main{animation:none}}
 
 /* Z.ai Pool, Generator & Mail controls */
 .stack-lg{display:flex;flex-direction:column;gap:18px}

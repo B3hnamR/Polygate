@@ -75,7 +75,10 @@ export function App(){
   const compactView=desktop.compact&&(data?<MiniView data={data} base={base} apiKey={key} busy={!!pending} copy={copy} notice={setNotice} onRoute={id=>void act('route','/admin/settings',{routeId:id},'Route changed')} pinned={desktop.pinned} onPin={desktop.setPinned} onFull={()=>desktop.setCompact(false)} onToggle={()=>void act('gateway','/admin/settings',{enabled:!data.settings.enabled},data.settings.enabled?'Gateway paused':'Gateway resumed')}/>:<div className="loading"><Loader2 className="spin"/> Loading…</div>);
   // The Agent is a workspace of its own: it takes the whole window, and its back button returns to the page it was opened from.
   const agentOpen=page==='Agent'&&data?.server?.mode==='desktop';
-  return <>{compactView}{!desktop.compact&&agentOpen&&<AgentApp onBack={()=>setPage(lastPage.current)}/>}<div className="app-shell" style={desktop.compact||agentOpen?{display:'none'}:undefined}>
+  // Z.ai is its own workspace: it replaces the whole shell, sidebar included,
+  // and its back button restores the page it was opened from.
+  const zaiOpen=page==='Z.ai'&&!!data;
+  return <>{compactView}{!desktop.compact&&agentOpen&&<AgentApp onBack={()=>setPage(lastPage.current)}/>}{!desktop.compact&&zaiOpen&&data&&<div className="zai-enter"><ZaiArea data={data} notice={setNotice} onBack={()=>setPage(zaiFrom.current==='Z.ai'?'Overview':zaiFrom.current)} goDoctor={()=>setPage('Doctor')} onDiscover={()=>{void act('discover','/admin/discover',{},'Model catalog refreshed');}}/></div>}<div className="app-shell" style={desktop.compact||agentOpen||zaiOpen?{display:'none'}:undefined}>
     <aside className="sidebar"><a className="brand" href="#" onClick={e=>{e.preventDefault();setPage('Overview');}} aria-label="Polygate overview"><div className="brand-mark"><Logo size={38}/></div><span>Polygate<small>Free model gateway</small></span></a>
       <div className="workspace-label"><span className="workspace-avatar">{serverMode?'S':'L'}</span><span>{serverMode?'Server dashboard':'Personal workspace'}<small title={serverMode?location.hostname:undefined}>{serverMode?location.hostname:'On this computer'}</small></span><Shield size={15}/></div>
       {data?.server?.mode==='desktop'&&<button className="nav-agent" onClick={()=>setPage('Agent')} title="Open the coding agent"><Hammer size={18}/><span>Agent<small>Coding agent</small></span><ArrowUpRight size={15}/></button>}
@@ -91,7 +94,7 @@ export function App(){
         {page==='Models'&&<Models data={data} pending={pending} act={act} select={id=>{setSelectedModel(id);setPage('Playground');}}/>}
         {page==='Chains'&&<ChainsPage data={data} copy={copy} notice={setNotice} refresh={refresh} tryChain={name=>{setSelectedModel(name);setPage('Playground');}}/>}
         {page==='Providers'&&<Providers data={data} act={act} action={action} pending={pending} openZai={()=>{zaiFrom.current='Providers';setPage('Z.ai');}}/>}
-        {page==='Z.ai'&&<ZaiArea data={data} notice={setNotice} onBack={()=>setPage(zaiFrom.current==='Z.ai'?'Overview':zaiFrom.current)} goDoctor={()=>setPage('Doctor')} onDiscover={()=>{void act('discover','/admin/discover',{},'Model catalog refreshed');}}/>}
+
         {page==='Doctor'&&<DoctorPage notice={setNotice}/>}
         {page==='Proxies'&&<Proxies go={setPage} data={data} action={action} notice={setNotice} refresh={refresh}/>}
         {(page==='Relays'||page==='Routing')&&<Routes data={data} act={act} action={action} pending={pending} relayOnly={page==='Relays'} notice={setNotice} refresh={refresh} go={setPage}/>}
