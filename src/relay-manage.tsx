@@ -6,14 +6,14 @@ import {Dialog} from './mcp';
 import type {Route,Settings} from '../backend/types';
 // Looking after relays Polygate deployed: update one to the current relay code, remove one from its platform, and see how each has done lately.
 // A platform token is used for the one call; a token the user chose to remember stays in the gateway and is never sent back to this page.
-type Platform='vercel'|'netlify'|'cloudflare';
-const LABEL:Record<Platform,string>={vercel:'Vercel',netlify:'Netlify',cloudflare:'Cloudflare'};
-const KIND:Record<Platform,string>={vercel:'project',netlify:'site',cloudflare:'Worker'};
+type Platform='vercel'|'netlify'|'cloudflare'|'deno';
+const LABEL:Record<Platform,string>={vercel:'Vercel',netlify:'Netlify',cloudflare:'Cloudflare',deno:'Deno Deploy'};
+const KIND:Record<Platform,string>={vercel:'project',netlify:'site',cloudflare:'Worker',deno:'app'};
 // Mirrors the gateway: a relay Polygate deployed carries what its platform calls it; older ones are recognised by their name.
-const NAMED=/^(Vercel|Netlify|Cloudflare) relay(?: [a-z]{3}\d)? \(([a-z0-9][a-z0-9-]*)\)$/;
+const NAMED=/^(Vercel|Netlify|Cloudflare|Deno Deploy) relay(?: [a-z]{3}\d)? \(([a-z0-9][a-z0-9-]*)\)$/;
 export function platformOf(route:Route):Platform|null{
   if(route.kind!=='relay')return null;if(route.deployed)return route.deployed.platform;
-  const m=NAMED.exec(route.name);return m?m[1].toLowerCase() as Platform:null;
+  const m=NAMED.exec(route.name);return m?(m[1]==='Deno Deploy'?'deno':m[1].toLowerCase()) as Platform:null;
 }
 // What the platform calls it: shown before anything is changed or deleted there, so it is clear which project is meant.
 const platformName=(route:Route)=>route.deployed?.name||NAMED.exec(route.name)?.[2]||'';
@@ -22,17 +22,18 @@ function Shell({title,onClose,busy,children}:{title:string;onClose:()=>void;busy
 }
 // The token part of both dialogs: the saved token when there is one, otherwise a field with a Remember box (and the Account ID for Cloudflare).
 function useToken(platform:Platform,settings:Settings){
-  const saved=!!settings.deployTokens?.[platform];const savedAccount=!!settings.deployAccounts?.cloudflare;
+  const saved=!!settings.deployTokens?.[platform];const savedAccount=platform==='deno'?!!settings.deployAccounts?.deno:!!settings.deployAccounts?.cloudflare;
   const [token,setToken]=useState('');const [account,setAccount]=useState('');const [remember,setRemember]=useState(false);const [another,setAnother]=useState(false);
-  const usingSaved=saved&&!another;const needsAccount=platform==='cloudflare'&&!(usingSaved&&savedAccount);
-  const ready=(usingSaved||token.trim().length>7)&&(!needsAccount||/^[a-fA-F0-9]{32}$/.test(account.trim()));
-  const credentials=()=>usingSaved?{useSaved:true,...(needsAccount?{accountId:account.trim()}:{})}:{token:token.trim(),remember,...(platform==='cloudflare'?{accountId:account.trim()}:{})};
+  const usingSaved=saved&&!another;const needsAccount=(platform==='cloudflare'||platform==='deno')&&!(usingSaved&&savedAccount);
+  const accountValid=platform==='cloudflare'?/^[a-fA-F0-9]{32}$/.test(account.trim()):/^[a-z0-9][a-z0-9-]{0,62}(?:\.deno\.net)?$/i.test(account.trim().replace(/^https?:\/\//,'').split('/')[0]);
+  const ready=(usingSaved||token.trim().length>7)&&(!needsAccount||accountValid);
+  const credentials=()=>usingSaved?{useSaved:true,...(needsAccount?{accountId:account.trim()}:{})}:{token:token.trim(),remember,...((platform==='cloudflare'||platform==='deno')?{accountId:account.trim()}:{})};
   const fields=<>
     {usingSaved?<div className="dialog-note good saved-token"><Check size={16}/><div><p><strong>Using your saved {LABEL[platform]} token.</strong> It is kept encrypted on this computer and is not shown again.</p><div className="token-row"><Button onClick={()=>setAnother(true)}>Use another token</Button></div></div></div>
     :<><Field label={`${LABEL[platform]} API token`} hint="The token of the account the relay was deployed to."><input data-autofocus type="password" autoComplete="new-password" value={token} onChange={e=>setToken(e.target.value)} spellCheck={false}/></Field>
       <div className="check-row"><input id={`remember-${platform}`} type="checkbox" checked={remember} onChange={e=>setRemember(e.target.checked)}/><label htmlFor={`remember-${platform}`}><span>Remember this token on this computer</span><small>Saved encrypted with your other settings.</small></label></div>
       {saved&&<div className="token-row"><Button onClick={()=>setAnother(false)}>Use the saved token instead</Button></div>}</>}
-    {needsAccount&&<Field label="Account ID" hint="32 letters and digits. Shown in the Cloudflare dashboard under Workers & Pages."><input value={account} onChange={e=>setAccount(e.target.value)} placeholder="0123456789abcdef0123456789abcdef" spellCheck={false} autoComplete="off"/></Field>}
+    {needsAccount&&<Field label={platform==='deno'?'Organization domain or slug':'Account ID'} hint={platform==='deno'?'For example, your-org.deno.net or your-org.':'32 letters and digits. Shown in the Cloudflare dashboard under Workers & Pages.'}><input value={account} onChange={e=>setAccount(e.target.value)} placeholder={platform==='deno'?'your-org.deno.net':'0123456789abcdef0123456789abcdef'} spellCheck={false} autoComplete="off"/></Field>}
   </>;
   return {fields,ready,credentials};
 }

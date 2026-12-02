@@ -309,24 +309,25 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   if(pathname==='/admin/routes/test'&&method==='POST'){const b=await readJson(req);return json(res,200,await testRoute(b.id,b.providerId?String(b.providerId):undefined));}
   // Platform tokens: a token the user chose to remember (b.useSaved) is read from the encrypted settings here and never sent to the dashboard.
   // Without that choice a token is used for the one call and dropped.
-  const labels={netlify:'Netlify',cloudflare:'Cloudflare',vercel:'Vercel'} as const;
-  const platformOf=(raw:unknown)=>{if(raw!=='vercel'&&raw!=='netlify'&&raw!=='cloudflare')throw new GatewayError('Choose Vercel, Netlify or Cloudflare',400);return raw;};
+  const labels={netlify:'Netlify',cloudflare:'Cloudflare',vercel:'Vercel',deno:'Deno Deploy'} as const;
+  const platformOf=(raw:unknown)=>{if(raw!=='vercel'&&raw!=='netlify'&&raw!=='cloudflare'&&raw!=='deno')throw new GatewayError('Choose Vercel, Netlify, Cloudflare or Deno Deploy',400);return raw;};
   const deployToken=(b:any)=>{if(b.useSaved!==true)return String(b.token||'');const platform=platformOf(b.platform);const saved=settings.deployTokens?.[platform];if(!saved)throw new GatewayError(`No ${labels[platform]} token is saved. Paste a token to continue.`,400);return saved;};
-  const deployAccount=(b:any)=>String(b.accountId||'').trim()||(b.useSaved===true?settings.deployAccounts?.cloudflare||'':'');
+  const deployAccount=(b:any)=>{const platform=platformOf(b.platform);const raw=String(b.accountId||b.orgDomain||'').trim();if(raw)return raw;if(b.useSaved===true)return platform==='deno'?settings.deployAccounts?.deno||'':settings.deployAccounts?.cloudflare||'';return '';};
   // An existing relay is changed only in the account it was deployed to. The remembered account (or one typed now) may belong to another
   // Cloudflare account, where a Worker of the same name would be updated or removed instead.
-  const relayAccount=(b:any,d:{account?:string})=>{const asked=deployAccount(b).toLowerCase();if(d.account){if(asked&&asked!==d.account.toLowerCase())throw new GatewayError(`This relay was deployed to Cloudflare account ${d.account}. Use a token for that account; nothing was changed.`,409,'wrong_account');return d.account;}return deployAccount(b)||'';};
-  const remember=(platform:'vercel'|'netlify'|'cloudflare',token:string,account?:string)=>{settings.deployTokens={...settings.deployTokens,[platform]:token.trim()};if(platform==='cloudflare'&&account)settings.deployAccounts={...settings.deployAccounts,cloudflare:account.trim().toLowerCase()};};
+  const relayAccount=(b:any,d:{account?:string})=>{const asked=deployAccount(b).toLowerCase();if(d.account){if(asked&&asked!==d.account.toLowerCase()&&asked.split('.')[0]!==d.account.toLowerCase())throw new GatewayError(`This relay was deployed to ${b.platform==='deno'?'Deno organization':'Cloudflare account'} ${d.account}. Use a token for that account; nothing was changed.`,409,'wrong_account');return d.account;}return deployAccount(b)||'';};
+  const remember=(platform:'vercel'|'netlify'|'cloudflare'|'deno',token:string,account?:string)=>{settings.deployTokens={...settings.deployTokens,[platform]:token.trim()};if((platform==='cloudflare'||platform==='deno')&&account)settings.deployAccounts={...settings.deployAccounts,[platform]:account.trim().toLowerCase()};};
   // What a deployed relay is called on its platform: stored when Polygate deployed it, or read from the route's name ("Vercel relay fra1 (polygate-relay-fra1-a2d9)") for relays deployed by earlier versions.
   const deployedOf=(route:Route):Deployed|undefined=>{
     if(route.kind!=='relay')return undefined;if(route.deployed)return route.deployed;
-    const m=/^(Vercel|Netlify|Cloudflare) relay(?: ([a-z]{3}\d))? \(([a-z0-9][a-z0-9-]*)\)$/.exec(route.name);if(!m)return undefined;
-    return {platform:m[1].toLowerCase() as Deployed['platform'],name:m[3],...(m[2]?{region:m[2]}:{})};
+    const m=/^(Vercel|Netlify|Cloudflare|Deno Deploy) relay(?: ([a-z]{3}\d))? \(([a-z0-9][a-z0-9-]*)\)$/.exec(route.name);if(!m)return undefined;
+    const pl=(m[1]==='Deno Deploy'?'deno':m[1].toLowerCase()) as Deployed['platform'];
+    return {platform:pl,name:m[3],...(m[2]?{region:m[2]}:{})};
   };
   const relayRoute=(id:unknown)=>{const route=settings.routes.find(r=>r.id===id);if(!route||route.kind!=='relay')throw new GatewayError('Relay not found',404);return route;};
   // Reads the plan of a Vercel account (Hobby allows one function region per project; Pro up to five) before anything is deployed.
   if(pathname==='/admin/relays/inspect'&&method==='POST'){const b=await readJson(req);if(b.platform!=='vercel')throw new GatewayError('Only Vercel accounts can be inspected',400);return json(res,200,await inspectVercel(deployToken(b),b.teamId?String(b.teamId):undefined));}
-  if(pathname==='/admin/relays/token/forget'&&method==='POST'){const b=await readJson(req);if(b.platform){const p=platformOf(b.platform);if(settings.deployTokens)delete settings.deployTokens[p];if(p==='cloudflare')delete settings.deployAccounts;}else{delete settings.deployTokens;delete settings.deployAccounts;}if(settings.deployTokens&&!Object.keys(settings.deployTokens).length)delete settings.deployTokens;persist();return json(res,200,{ok:true});}
+  if(pathname==='/admin/relays/token/forget'&&method==='POST'){const b=await readJson(req);if(b.platform){const p=platformOf(b.platform);if(settings.deployTokens)delete settings.deployTokens[p];if(settings.deployAccounts&&(p==='cloudflare'||p==='deno'))delete settings.deployAccounts[p];}else{delete settings.deployTokens;delete settings.deployAccounts;}if(settings.deployTokens&&!Object.keys(settings.deployTokens).length)delete settings.deployTokens;if(settings.deployAccounts&&!Object.keys(settings.deployAccounts).length)delete settings.deployAccounts;persist();return json(res,200,{ok:true});}
   // One-click relay: deploys the bundled template with the platform's API token, then saves the relay as a route (with what the platform calls it, for updating or removing it later).
   if(pathname==='/admin/relays/deploy'&&method==='POST'){
     const b=await readJson(req);const platform=platformOf(b.platform);const token=deployToken(b);const accountId=deployAccount(b);

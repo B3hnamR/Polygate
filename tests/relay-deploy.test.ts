@@ -7,10 +7,10 @@ __timing.poll = 1; __timing.verify = 1;
 const realFetch = globalThis.fetch; afterEach(() => { globalThis.fetch = realFetch; });
 type Call = { url: string; method: string; headers: Headers; body: any };
 const API_TOKEN = 'platform-api-token-123456';
-const isApi = (url: string) => url.startsWith('https://api.vercel.com/') || url.startsWith('https://api.netlify.com/') || url.startsWith('https://api.cloudflare.com/');
+const isApi = (url: string) => url.startsWith('https://api.vercel.com/') || url.startsWith('https://api.netlify.com/') || url.startsWith('https://api.cloudflare.com/') || url.startsWith('https://api.deno.com/');
 // Names already in use on the platform (a new relay must not take one): the existence check finds these, and nothing else.
 let taken: string[] = []; afterEach(() => { taken = []; });
-const existenceCheck = (c: Call) => c.method === 'GET' && (/api\.vercel\.com\/v9\/projects\/([^/?]+)/.exec(c.url) || /workers\/scripts\/([^/?]+)$/.exec(c.url));
+const existenceCheck = (c: Call) => c.method === 'GET' && (/api\.vercel\.com\/v9\/projects\/([^/?]+)/.exec(c.url) || /workers\/scripts\/([^/?]+)$/.exec(c.url) || /api\.deno\.com\/v2\/apps\/([^/?]+)$/.exec(c.url));
 function platform(answer: (c: Call) => Response | undefined) {
   const calls: Call[] = [];
   globalThis.fetch = (async (url: any, init: any = {}) => {
@@ -203,4 +203,37 @@ test('cancellation before a deployment response is accepted never deletes an unc
     expect(calls.some(c => c.method === 'POST' || c.method === 'PUT')).toBe(true);
     expect(calls.some(c => c.method === 'DELETE')).toBe(false);
   }
+});
+
+test('Deno Deploy: creates the v2 app, bakes access token into main.ts, polls revision, and deletes cleanly', async () => {
+  const { removeFromPlatform } = await import('../backend/relay-deploy');
+  const calls = platform(c => {
+    if (c.url === 'https://api.deno.com/v2/apps' && c.method === 'POST') return ok({ id: 'app_123', slug: 'my-deno-relay' });
+    if (c.url === 'https://api.deno.com/v2/apps/app_123/deploy' && c.method === 'POST') return ok({ id: 'rev_1', status: 'queued' });
+    if (c.url === 'https://api.deno.com/v2/revisions/rev_1' && c.method === 'GET') return ok({ id: 'rev_1', status: 'succeeded' });
+    if (c.method === 'DELETE') return ok({});
+  });
+  const r = await deployRelay({ platform: 'deno', token: API_TOKEN, accountId: 'my-org.deno.net', name: 'my-deno-relay' });
+  expect(r.url).toBe('https://my-deno-relay.my-org.deno.net');
+  expect(r.runtime).toBe('deno-deploy');
+  expect(r.only).toBe('kilo');
+  expect(r.siteId).toBe('app_123');
+  expect(r.account).toBe('my-org');
+  expect(r.reachable).toBe(true);
+  const deployCall = calls.find(c => c.url.endsWith('/deploy'))!;
+  const body = JSON.parse(String(deployCall.body));
+  expect(body.assets['main.ts'].content).toContain(r.accessToken);
+  expect(body.assets['main.ts'].content).toContain('x-relay-runtime');
+  await removeFromPlatform({ platform: 'deno', token: API_TOKEN, name: 'my-deno-relay', siteId: 'app_123' });
+  expect(calls.some(c => c.method === 'DELETE' && c.url === 'https://api.deno.com/v2/apps/app_123')).toBe(true);
+});
+
+test('Deno Deploy: cleans up newly created app if revision build fails', async () => {
+  const calls = platform(c => {
+    if (c.url === 'https://api.deno.com/v2/apps' && c.method === 'POST') return ok({ id: 'app_bad', slug: 'bad-deno' });
+    if (c.url === 'https://api.deno.com/v2/apps/app_bad/deploy' && c.method === 'POST') return ok({ id: 'rev_bad', status: 'failed' });
+    if (c.method === 'DELETE') return ok({});
+  });
+  await expect(deployRelay({ platform: 'deno', token: API_TOKEN, accountId: 'acme', name: 'bad-deno' })).rejects.toThrow('status "failed"');
+  expect(calls.some(c => c.method === 'DELETE' && c.url === 'https://api.deno.com/v2/apps/app_bad')).toBe(true);
 });

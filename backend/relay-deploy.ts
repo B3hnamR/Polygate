@@ -5,19 +5,20 @@ import { setTimeout as delay } from 'node:timers/promises';
 import vercelModule from '../relays/vercel-bun/api/relay.js' with { type: 'text' };
 import netlifyModule from '../relays/netlify-relay.js' with { type: 'text' };
 import cloudflareModule from '../relays/cloudflare-worker.js' with { type: 'text' };
+import denoModule from '../relays/deno-relay.js' with { type: 'text' };
 // One-click relay deployment. The platform API token is used for this call only: it is never written to settings, logs or the saved route.
 // The relay's own access token is generated here, stored as a secret on the platform, and returned once to be saved in the Polygate route.
 // A relay is the TLS client OpenCode Free sees, and the Free tier accepts a client only if its handshake lists Bun's 17 cipher suites in Bun's order
 //. Vercel runs the relay on Bun. Netlify runs it on Node with that cipher list. Cloudflare Workers and Deno Deploy
 // give a function no control over the cipher list, and OpenCode Free refused a Cloudflare Worker, so Polygate never sends OpenCode Free through a Worker relay (Kilo does not check the handshake, and any other provider is fine).
-const sources = { vercel: vercelModule as unknown as string, netlify: netlifyModule as unknown as string, cloudflare: cloudflareModule as unknown as string };
-export type Platform = 'vercel' | 'netlify' | 'cloudflare';
+const sources = { vercel: vercelModule as unknown as string, netlify: netlifyModule as unknown as string, cloudflare: cloudflareModule as unknown as string, deno: denoModule as unknown as string };
+export type Platform = 'vercel' | 'netlify' | 'cloudflare' | 'deno';
 // runtime (Vercel only): 'bun' (default) or 'node' (the same relay with Bun's cipher list set explicitly).
-// accountId (Cloudflare only): the account the Worker is created in.
-// update: redeploys the relay Polygate made earlier under the same name and access token (siteId: the Netlify site, when known).
+// accountId (Cloudflare/Deno): the Cloudflare Account ID or Deno organization domain/slug.
+// update: redeploys the relay Polygate made earlier under the same name and access token (siteId: the Netlify site or Deno app ID, when known).
 export type DeployInput = { platform: Platform; token: string; name?: string; region?: string; teamId?: string; runtime?: 'bun' | 'node'; accountId?: string; update?: { access: string; siteId?: string } };
-export type DeployResult = { platform: Platform; name: string; url: string; accessToken: string; buffered: boolean; runtime: 'bun' | 'node-bun-ciphers' | 'cloudflare-worker'; region?: string; only?: 'kilo'; siteId?: string; account?: string; reachable: boolean; status: number; detail: string };
-export const PLATFORMS: Platform[] = ['vercel', 'netlify', 'cloudflare'];
+export type DeployResult = { platform: Platform; name: string; url: string; accessToken: string; buffered: boolean; runtime: 'bun' | 'node-bun-ciphers' | 'cloudflare-worker' | 'deno-deploy'; region?: string; only?: 'kilo'; siteId?: string; account?: string; reachable: boolean; status: number; detail: string };
+export const PLATFORMS: Platform[] = ['vercel', 'netlify', 'cloudflare', 'deno'];
 const fail = (message: string, status = 502) => new GatewayError(message, status, 'deploy_failed');
 const slug = (value: string | undefined, fallback: string) => { const s = String(value || '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40); return s || fallback + '-' + randomBytes(2).toString('hex'); };
 // An update must reach the project, site or Worker that exists: its name is used as it is, never shortened or replaced by a generated one (that would create a second one).
@@ -134,6 +135,67 @@ async function deployCloudflare(i: DeployInput, access: string): Promise<{ name:
   catch (e) { if (!i.update && uploaded) await fetch(`${base}/workers/scripts/${encodeURIComponent(name)}`, { method: 'DELETE', headers: auth, signal: AbortSignal.timeout(30000) }).catch(() => {}); throw e; }
   return { name, url: `https://${name}.${subdomain}.workers.dev`, buffered: false, runtime: 'cloudflare-worker', only: 'kilo', account };
 }
+const normalizeDenoOrg = (raw: string | undefined) =>
+  String(raw || '').trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split('.')[0].trim();
+async function deployDeno(i: DeployInput, access: string): Promise<{ name: string; url: string; buffered: boolean; runtime: 'deno-deploy'; only: 'kilo'; siteId: string; account: string }> {
+  const org = normalizeDenoOrg(i.accountId);
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(org)) {
+    throw new GatewayError('Enter your Deno Deploy organization domain or slug (for example, your-org.deno.net)', 400);
+  }
+  const secrets = [i.token, access];
+  const auth = json(i.token);
+  const base = 'https://api.deno.com/v2';
+  const name = named(i, 'polygate-relay');
+  let appId = i.update?.siteId || '';
+  if (!i.update) {
+    const exists = await fetch(`${base}/apps/${encodeURIComponent(name)}`, { headers: { authorization: 'Bearer ' + i.token }, signal: cancellable(30000) })
+      .catch(e => { if (isCancelled()) throw cancelledError(); throw fail(`Deno Deploy could not be reached: ${reason(undefined, String(e?.message || e), secrets)}`); });
+    await exists.body?.cancel().catch(() => {});
+    if (exists.ok) throw fail(`A Deno Deploy app named "${name}" already exists. Choose another name, or leave the name empty for a generated one.`, 409);
+    if (exists.status !== 404) throw fail(`Deno Deploy could not confirm that the app name is available (HTTP ${exists.status}). Nothing was deployed.`);
+    const created = await api('Deno Deploy', `${base}/apps`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({
+        slug: name,
+        labels: { 'custom.kind': 'polygate-relay' },
+        config: { install: 'deno install', runtime: { type: 'dynamic', entrypoint: 'main.ts' } },
+      }),
+    }, secrets);
+    appId = String(created?.id || name);
+  } else if (!appId) {
+    const info = await api('Deno Deploy', `${base}/apps/${encodeURIComponent(name)}`, { headers: { authorization: 'Bearer ' + i.token } }, secrets);
+    appId = String(info?.id || name);
+  }
+  const baked = sources.deno.replace('"__POLYGATE_RELAY_TOKEN__"', JSON.stringify(access));
+  const dropApp = () => afterCancel(() => api('Deno Deploy', `${base}/apps/${encodeURIComponent(appId)}`, { method: 'DELETE', headers: { authorization: 'Bearer ' + i.token } }, secrets, [404])).catch(() => {});
+  try {
+    const revision = await api('Deno Deploy', `${base}/apps/${encodeURIComponent(appId)}/deploy`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ assets: { 'main.ts': { kind: 'file', content: baked, encoding: 'utf-8' } } }),
+    }, secrets);
+    const revId = String(revision?.id || '');
+    if (!revId) throw fail('Deno Deploy did not return a revision ID.');
+    let st = String(revision?.status || 'queued');
+    const until = Date.now() + 90000;
+    while ((st === 'queued' || st === 'building') && Date.now() < until) {
+      await sleep(__timing.poll);
+      stopIfCancelled();
+      const rev = await api('Deno Deploy', `${base}/revisions/${encodeURIComponent(revId)}`, { headers: { authorization: 'Bearer ' + i.token } }, secrets);
+      st = String(rev?.status || '');
+    }
+    if (st !== 'succeeded') {
+      throw fail(st === 'queued' || st === 'building'
+        ? 'Deno Deploy did not finish building the revision in time.'
+        : `Deno Deploy revision finished with status "${st}".`);
+    }
+  } catch (e) {
+    if (!i.update && appId) await dropApp();
+    throw e;
+  }
+  return { name, url: `https://${name}.${org}.deno.net`, buffered: false, runtime: 'deno-deploy', only: 'kilo', siteId: appId, account: org };
+}
 // What the Vercel account allows. Limits are the published ones (vercel.com/docs/limits and /docs/functions/configuring-functions/region, read 26 October 2026).
 const PLAN_LIMITS: Record<string, { regionsPerProject: number; deploymentsPerDay: number; projects: number | null }> = {
   hobby: { regionsPerProject: 1, deploymentsPerDay: 100, projects: 200 }, pro: { regionsPerProject: 5, deploymentsPerDay: 6000, projects: null }, enterprise: { regionsPerProject: 99, deploymentsPerDay: 24000, projects: null },
@@ -170,25 +232,29 @@ export async function verifyRelay(url: string, token: string): Promise<{ reachab
   return { reachable: false, status };
 }
 export async function deployRelay(input: DeployInput): Promise<DeployResult> {
-  if (!PLATFORMS.includes(input.platform)) throw new GatewayError('Choose Vercel, Netlify or Cloudflare', 400);
+  if (!PLATFORMS.includes(input.platform)) throw new GatewayError('Choose Vercel, Netlify, Cloudflare or Deno Deploy', 400);
   const token = String(input.token || '').trim(); if (token.length < 8) throw new GatewayError('Enter the platform API token', 400);
   const i = { ...input, token }; const access = input.update?.access || accessToken();
-  const made = i.platform === 'netlify' ? await deployNetlify(i, access) : i.platform === 'cloudflare' ? await deployCloudflare(i, access) : await deployVercel(i, access);
+  const made = i.platform === 'netlify' ? await deployNetlify(i, access) : i.platform === 'cloudflare' ? await deployCloudflare(i, access) : i.platform === 'deno' ? await deployDeno(i, access) : await deployVercel(i, access);
   // Cancelled after the relay went up but before Polygate saved it: it is removed from the platform, so nothing is left running unseen.
   let check: Awaited<ReturnType<typeof verifyRelay>>;
-  try { stopIfCancelled(); check = i.platform === 'cloudflare' ? await verifyWorker(made.url, access) : await verifyRelay(made.url, access); stopIfCancelled(); }
+  try { stopIfCancelled(); check = (i.platform === 'cloudflare' || i.platform === 'deno') ? await verifyWorker(made.url, access) : await verifyRelay(made.url, access); stopIfCancelled(); }
   catch (e) { if (isCancelled() && !i.update) await afterCancel(() => removeFromPlatform({ platform: i.platform, token, name: made.name, teamId: i.teamId, accountId: (i as any).accountId, siteId: (made as any).siteId })).catch(() => {}); throw e; }
-  return { platform: i.platform, ...made, accessToken: access, ...check, detail: check.reachable ? (i.platform === 'cloudflare' ? 'The Worker answered its status check several times in a row through its access token. It forwards to any public HTTPS host except OpenCode traffic, which Polygate does not send it.' : 'The relay answered a catalog request through its access token.') : `The relay was deployed but did not answer yet (HTTP ${check.status || 'no answer'}). Give it a minute and use Test.` };
+  const workerDetail = i.platform === 'deno'
+    ? 'The Deno Deploy relay answered its status check through its access token. It forwards to Z.ai, Kilo, and custom providers.'
+    : 'The Worker answered its status check several times in a row through its access token. It forwards to any public HTTPS host except OpenCode traffic, which Polygate does not send it.';
+  return { platform: i.platform, ...made, accessToken: access, ...check, detail: check.reachable ? ((i.platform === 'cloudflare' || i.platform === 'deno') ? workerDetail : 'The relay answered a catalog request through its access token.') : `The relay was deployed but did not answer yet (HTTP ${check.status || 'no answer'}). Give it a minute and use Test.` };
 }
 // Removes what deployRelay made on the platform, so deleting a relay in Polygate does not leave a project, site or Worker running (and counting toward a plan's limits).
 // A project that is already gone counts as removed.
 export async function removeFromPlatform(input: { platform: Platform; token: string; name: string; siteId?: string; accountId?: string; teamId?: string }): Promise<void> {
-  if (!PLATFORMS.includes(input.platform)) throw new GatewayError('Choose Vercel, Netlify or Cloudflare', 400);
+  if (!PLATFORMS.includes(input.platform)) throw new GatewayError('Choose Vercel, Netlify, Cloudflare or Deno Deploy', 400);
   const token = String(input.token || '').trim(); if (token.length < 8) throw new GatewayError('Enter the platform API token', 400);
   const name = String(input.name || ''); if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) throw new GatewayError('This relay has no usable platform name to remove', 400);
   const secrets = [token]; const gone = [404];
   if (input.platform === 'vercel') { await api('Vercel', `https://api.vercel.com/v9/projects/${encodeURIComponent(name)}${input.teamId ? `?teamId=${encodeURIComponent(input.teamId)}` : ''}`, { method: 'DELETE', headers: { authorization: 'Bearer ' + token } }, secrets, gone); return; }
   if (input.platform === 'netlify') { await api('Netlify', `https://api.netlify.com/api/v1/sites/${encodeURIComponent(input.siteId || name + '.netlify.app')}`, { method: 'DELETE', headers: { authorization: 'Bearer ' + token } }, secrets, gone); return; }
+  if (input.platform === 'deno') { await api('Deno Deploy', `https://api.deno.com/v2/apps/${encodeURIComponent(input.siteId || name)}`, { method: 'DELETE', headers: { authorization: 'Bearer ' + token } }, secrets, gone); return; }
   const account = String(input.accountId || '').trim().toLowerCase();
   if (!/^[a-f0-9]{32}$/.test(account)) throw new GatewayError('Enter the Cloudflare Account ID: 32 letters and digits, shown in the dashboard under Workers & Pages', 400);
   await api('Cloudflare', `https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/${encodeURIComponent(name)}`, { method: 'DELETE', headers: { authorization: 'Bearer ' + token } }, secrets, gone);

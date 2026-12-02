@@ -1,11 +1,11 @@
 import {useEffect,useRef,useState,type ReactNode} from 'react';
-import {Check,Cloud,Diamond,ExternalLink,CloudUpload,TriangleAlert,X} from 'lucide-react';
+import {Check,Cloud,Diamond,ExternalLink,CloudUpload,TriangleAlert,X,Zap} from 'lucide-react';
 import {api,isCancelled} from './api';
 import {Button,Field,Select,useCancel} from './ui';
 // One-click relay deployment. The platform's API token goes to the local gateway for this one call; the gateway deploys the bundled relay,
 // stores a freshly generated access token as the relay's secret, and saves the relay as a route. Nothing here keeps the API token.
-type Platform='vercel'|'netlify'|'cloudflare';
-type Result={ok:boolean;id:string;name:string;url:string;platform:Platform;runtime:'bun'|'node-bun-ciphers'|'cloudflare-worker';region?:string;reachable:boolean;status:number;detail:string};
+type Platform='vercel'|'netlify'|'cloudflare'|'deno';
+type Result={ok:boolean;id:string;name:string;url:string;platform:Platform;runtime:'bun'|'node-bun-ciphers'|'cloudflare-worker'|'deno-deploy';region?:string;reachable:boolean;status:number;detail:string};
 const VercelMark=({size=16}:{size?:number})=><svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 21.5 20h-19z" fill="currentColor"/></svg>;
 type Spec={id:Platform;name:string;icon:ReactNode;color:string;intro:string;bullets:string[];steps:string[];tokenLabel:string;tokenHint:string;tokenUrl:string;tokenPlaceholder:string;nameLabel:string;namePlaceholder:string;verdict:{tone:'good'|'warn';text:string}};
 const SPECS:Spec[]=[
@@ -19,26 +19,31 @@ const SPECS:Spec[]=[
     steps:['Open User settings → Applications','Personal access tokens → New access token','Copy the token and paste it below'],
     tokenLabel:'API token',tokenHint:'Used for the deploy. Kept only if you tick Remember.',tokenUrl:'https://app.netlify.com/user/applications#personal-access-tokens',tokenPlaceholder:'nfp_…',nameLabel:'Site name',namePlaceholder:'polygate-relay',
     verdict:{tone:'warn',text:'Light use only. A deployed relay carried real chat requests in a test (a 2,200-character answer in 8.5 s), but answers are buffered and Netlify stops a function after 30 seconds, so a long answer or a long coding session fails. For OpenCode, deploy a Vercel relay instead.'}},
-  {id:'cloudflare',name:'Cloudflare',icon:<Cloud size={16}/>,color:'#f6821f',intro:'Deploys a Cloudflare Worker as a relay for Kilo. Requests leave from Cloudflare’s network. OpenCode Free refuses a Worker’s TLS handshake, so Polygate never sends OpenCode requests through it. It forwards to Kilo and to any other provider you add.',
+  {id:'cloudflare',name:'Cloudflare',icon:<Cloud size={16}/>,color:'#f6821f',intro:'Deploys a Cloudflare Worker as a relay for Z.ai, Kilo, and custom providers. Requests leave from Cloudflare’s network. OpenCode Free refuses a Worker’s TLS handshake, so Polygate never sends OpenCode requests through it.',
     bullets:['Free plan: 100,000 requests per day','Streams responses','A new Worker needs up to a minute before every Cloudflare location serves it'],
     steps:['Open My Profile → API Tokens → Create Token','Use the “Edit Cloudflare Workers” template (or Workers Scripts: Edit on your account)','Copy the token, and your Account ID from Workers & Pages, and paste both below'],
     tokenLabel:'API token',tokenHint:'Used for the deploy. Kept only if you tick Remember.',tokenUrl:'https://dash.cloudflare.com/profile/api-tokens',tokenPlaceholder:'cfut_…',nameLabel:'Worker name',namePlaceholder:'polygate-relay',
-    verdict:{tone:'warn',text:'Kilo and your own providers, not OpenCode. Tested on 27 October 2026: a deployed Worker carried Kilo chat and streaming requests from a Cloudflare address. It needs the account to have a workers.dev address (Workers & Pages shows it).'}},
+    verdict:{tone:'warn',text:'Z.ai, Kilo, and custom providers (not OpenCode). Tested on 27 October 2026: a deployed Worker carried Kilo chat and streaming requests from a Cloudflare address. It needs the account to have a workers.dev address.'}},
+  {id:'deno',name:'Deno Deploy',icon:<Zap size={16}/>,color:'#70ffaf',intro:'Deploys a Deno Deploy app as a streaming relay for Z.ai, Kilo, and custom providers using Deno Deploy v2.',
+    bullets:['Global edge network with streaming responses','Quickly deploys main.ts from your Deno Deploy v2 token','Skips OpenCode Free automatically'],
+    steps:['Open Deno Deploy → Access Tokens → New Token','Copy your Organization domain (for example, your-org.deno.net)','Paste both below'],
+    tokenLabel:'Deploy token',tokenHint:'Used for the deploy. Kept only if you tick Remember.',tokenUrl:'https://console.deno.com/account/tokens',tokenPlaceholder:'ddo_…',nameLabel:'App name',namePlaceholder:'polygate-relay',
+    verdict:{tone:'good',text:'Great for Z.ai Pool, Kilo, and OpenAI/Anthropic relays alongside Vercel and Cloudflare.'}},
 ];
 const REGIONS=[['fra1','Frankfurt (fra1)'],['iad1','Washington, D.C. (iad1)'],['sfo1','San Francisco (sfo1)'],['lhr1','London (lhr1)'],['cdg1','Paris (cdg1)'],['arn1','Stockholm (arn1)'],['dub1','Dublin (dub1)'],['cle1','Cleveland (cle1)'],['pdx1','Portland (pdx1)'],['yul1','Montréal (yul1)'],['gru1','São Paulo (gru1)'],['sin1','Singapore (sin1)'],['hnd1','Tokyo (hnd1)'],['kix1','Osaka (kix1)'],['icn1','Seoul (icn1)'],['hkg1','Hong Kong (hkg1)'],['bom1','Mumbai (bom1)'],['syd1','Sydney (syd1)'],['cpt1','Cape Town (cpt1)']];
 type Row={region:string;status:'waiting'|'running'|'done'|'failed'|'skipped';result?:Result;error?:string};
 const regionLabel=(v:string)=>REGIONS.find(([k])=>k===v)?.[1]||v;
-export function RelayDeployBar({onDeployed,onNotice,existing=[],saved={vercel:false,netlify:false,cloudflare:false},savedAccount=false}:{onDeployed:()=>void;onNotice:(s:string)=>void;existing?:string[];saved?:Record<Platform,boolean>;savedAccount?:boolean}){
+export function RelayDeployBar({onDeployed,onNotice,existing=[],saved={vercel:false,netlify:false,cloudflare:false,deno:false},savedAccount=false,savedDenoOrg=false}:{onDeployed:()=>void;onNotice:(s:string)=>void;existing?:string[];saved?:Record<Platform,boolean>;savedAccount?:boolean;savedDenoOrg?:boolean}){
   const [open,setOpen]=useState<Platform|null>(null);
-  return <section className="section-block form-section relay-deploy"><div className="section-top"><div><h2>Deploy a relay</h2><p className="subtle">Pick a platform, paste its API token and Polygate deploys the relay and adds it as a route. The token is used for the deploy only and is not stored, except a token you ask Polygate to remember. OpenCode Free accepts a relay only if it sends Bun’s TLS cipher list: Vercel runs it on Bun (or Node), Netlify on Node.</p><p className="relay-advice"><strong>Advice:</strong> for OpenCode, Vercel is the best choice. Netlify is for light, short requests only, and Cloudflare cannot carry OpenCode (it carries Kilo and your own providers).</p></div></div>
-    <div className="deploy-buttons">{SPECS.map(s=><button key={s.id} type="button" className="deploy-button" style={{'--brand':s.color} as any} onClick={()=>setOpen(s.id)}><span className="deploy-icon">{s.icon}</span>Deploy {s.name} Relay{s.id==='cloudflare'?<span className="deploy-tag">Not OpenCode</span>:s.id==='vercel'?<><span className="deploy-tag">Best for OpenCode</span><span className="deploy-tag">Works with Kilo</span></>:<><span className="deploy-tag light">Light use</span><span className="deploy-tag">Works with Kilo</span></>}</button>)}</div>
-    {open&&<DeployDialog existing={existing} saved={saved[open]} savedAccount={savedAccount} onForget={()=>void api('/admin/relays/token/forget',{platform:open}).then(onDeployed).catch(()=>{})} spec={SPECS.find(s=>s.id===open)!} onClose={()=>setOpen(null)} onDone={(r)=>{onDeployed();onNotice(`${r.platform} relay deployed${r.reachable?'':' (not answering yet)'}`);}}/>}
+  return <section className="section-block form-section relay-deploy"><div className="section-top"><div><h2>Deploy a relay</h2><p className="subtle">Pick a platform, paste its API token and Polygate deploys the relay and adds it as a route. Vercel and Netlify support OpenCode Free; Cloudflare Workers and Deno Deploy carry Z.ai Pool, Kilo, and custom providers.</p><p className="relay-advice"><strong>Advice:</strong> for OpenCode, Vercel is the best choice. For Z.ai Pool or Kilo, Vercel, Cloudflare, and Deno Deploy all stream cleanly.</p></div></div>
+    <div className="deploy-buttons">{SPECS.map(s=><button key={s.id} type="button" className="deploy-button" style={{'--brand':s.color} as any} onClick={()=>setOpen(s.id)}><span className="deploy-icon">{s.icon}</span>Deploy {s.name} Relay{s.id==='cloudflare'||s.id==='deno'?<span className="deploy-tag">Z.ai · Kilo</span>:s.id==='vercel'?<><span className="deploy-tag">Best for OpenCode</span><span className="deploy-tag">Works with Z.ai & Kilo</span></>:<><span className="deploy-tag light">Light use</span><span className="deploy-tag">Works with Z.ai & Kilo</span></>}</button>)}</div>
+    {open&&<DeployDialog existing={existing} saved={saved[open]} savedAccount={open==='deno'?savedDenoOrg:savedAccount} onForget={()=>void api('/admin/relays/token/forget',{platform:open}).then(onDeployed).catch(()=>{})} spec={SPECS.find(s=>s.id===open)!} onClose={()=>setOpen(null)} onDone={(r)=>{onDeployed();onNotice(`${r.platform} relay deployed${r.reachable?'':' (not answering yet)'}`);}}/>}
   </section>;
 }
 function DeployDialog({spec,onClose,onDone,existing,saved,savedAccount,onForget}:{spec:Spec;onClose:()=>void;onDone:(r:Result)=>void;existing:string[];saved:boolean;savedAccount:boolean;onForget:()=>void}){
   const [form,setForm]=useState({token:'',name:'',region:'fra1',runtime:'bun',accountId:''});
   // A remembered Vercel token is used from the gateway's encrypted settings; the dashboard never sees it again.
-  const [remember,setRemember]=useState(false);const [another,setAnother]=useState(false);const usingSaved=saved&&!another;const needsAccount=spec.id==='cloudflare'&&!(usingSaved&&savedAccount);
+  const [remember,setRemember]=useState(false);const [another,setAnother]=useState(false);const usingSaved=saved&&!another;const needsAccount=(spec.id==='cloudflare'||spec.id==='deno')&&!(usingSaved&&savedAccount);
   const [picked,setPicked]=useState<string[]>(['fra1']);const [batch,setBatch]=useState<Row[]|null>(null);const stop=useRef(false);const [busy,setBusy]=useState(false);const [error,setError]=useState('');const [result,setResult]=useState<Result|null>(null);
   const first=useRef<HTMLInputElement>(null);const box=useRef<HTMLDivElement>(null);const note=useRef<HTMLDivElement>(null);const closing=useRef(onClose);const [done,setDone]=useState<string[]>([]);const [plan,setPlan]=useState<any>(null);const [next,setNext]=useState('');
   // Closing while a deploy runs cancels it; the gateway removes what that deploy had created on the platform.
@@ -55,7 +60,8 @@ function DeployDialog({spec,onClose,onDone,existing,saved,savedAccount,onForget}
   const taken=new Set([...done,...existing]);const free=REGIONS.filter(([v])=>!taken.has(v));
   const chosen=spec.id==='vercel'?picked.filter(v=>!taken.has(v)):[];
   const haveToken=usingSaved||form.token.trim().length>7;
-  const ready=haveToken&&(!needsAccount||/^[a-fA-F0-9]{32}$/.test(form.accountId.trim()))&&(spec.id!=='vercel'||chosen.length>0);
+  const accountValid=spec.id==='cloudflare'?/^[a-fA-F0-9]{32}$/.test(form.accountId.trim()):spec.id==='deno'?/^[a-z0-9][a-z0-9-]{0,62}(?:\.deno\.net)?$/i.test(form.accountId.trim().replace(/^https?:\/\//,'').split('/')[0]):true;
+  const ready=haveToken&&(!needsAccount||accountValid)&&(spec.id!=='vercel'||chosen.length>0);
   const credentials=()=>usingSaved?{useSaved:true}:{token:form.token.trim(),remember};
   async function deploy(region=form.region,name=form.name.trim()){
     setBusy(true);setError('');setCancelled(false);
@@ -111,7 +117,7 @@ function DeployDialog({spec,onClose,onDone,existing,saved,savedAccount,onForget}
         {<div className="check-row"><input id="remember-token" type="checkbox" checked={remember} onChange={e=>setRemember(e.target.checked)}/><label htmlFor="remember-token">Remember this token on this computer<small>Saved encrypted with your other settings, so the next deploy needs no pasting. You can forget it here at any time.</small></label></div>}
         {saved&&<div className="token-row"><Button disabled={busy} onClick={()=>setAnother(false)}>Use the saved token instead</Button></div>}</>}
         <div className="token-row"><a className="token-link" href={spec.tokenUrl} target="_blank" rel="noreferrer noopener">Get a token<ExternalLink size={12}/></a>{spec.id==='vercel'&&<Button disabled={busy||!haveToken} onClick={()=>void checkPlan()}>Check my plan</Button>}</div>{planNote}
-        {needsAccount&&<Field label="Account ID" hint="32 letters and digits. Shown in the Cloudflare dashboard under Workers & Pages."><input required value={form.accountId} onChange={e=>setForm({...form,accountId:e.target.value})} placeholder="0123456789abcdef0123456789abcdef" spellCheck={false} autoComplete="off"/></Field>}
+        {needsAccount&&<Field label={spec.id==='deno'?'Organization domain or slug':'Account ID'} hint={spec.id==='deno'?'Shown in Deno Deploy, e.g. your-org.deno.net or your-org.':'32 letters and digits. Shown in the Cloudflare dashboard under Workers & Pages.'}><input required value={form.accountId} onChange={e=>setForm({...form,accountId:e.target.value})} placeholder={spec.id==='deno'?'your-org.deno.net':'0123456789abcdef0123456789abcdef'} spellCheck={false} autoComplete="off"/></Field>}
         <Field label={spec.nameLabel} hint="Lowercase letters, numbers and hyphens. Leave empty for a generated name."><input value={form.name} onChange={e=>setForm({...form,name:e.target.value})} placeholder={spec.namePlaceholder} spellCheck={false}/></Field>
         {spec.id==='vercel'&&<div className="field"><span>Regions</span>
           <div className="region-tools"><Button disabled={busy} onClick={()=>setPicked(free.map(([v])=>v))}>Select all</Button><Button disabled={busy} onClick={()=>setPicked([])}>Clear</Button><span className="subtle">{chosen.length} selected</span></div>
