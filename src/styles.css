@@ -1166,6 +1166,9 @@ nav.ag-q-tabs{flex-direction:row;align-items:center}.agent-folder-trust>p.subtle
 @media (prefers-reduced-motion:reduce){.zai-enter .zai-sidebar,.zai-enter main{animation:none}}
 
 /* Z.ai Pool, Generator & Mail controls */
+.zai-page .section-title{min-width:0;max-width:100%}
+.zai-page .section-title h2{min-width:0;overflow-wrap:anywhere}
+.zai-page .section-title>svg{flex-shrink:0}
 .stack-lg{display:flex;flex-direction:column;gap:18px}
 .chip-row{display:flex;flex-wrap:wrap;gap:8px}
 .zai-box{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}

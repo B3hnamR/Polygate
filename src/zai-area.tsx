@@ -1,19 +1,20 @@
 import { useState } from 'react';
-import { ArrowLeft, Bot, ChevronRight, Gift, Mail, Stethoscope, Users, Wrench } from 'lucide-react';
+import { ArrowLeft, Bot, ChevronRight, Gift, Globe, Mail, Stethoscope, Users, Wrench } from 'lucide-react';
 import { ZaiAccounts } from './zai-accounts';
 import { ZaiGeneratorPage } from './zai-generator';
 import { ZaiMailPage } from './zai-mail';
 import { ZaiClaimsPage } from './zai-claims';
-import type { Notice } from './panels';
+import { ZaiSignupProxyBar, type Notice } from './panels';
 import type { Snapshot } from './ui';
 
-export type ZaiTab = 'Accounts' | 'Manual signup' | 'Auto Generate' | 'Email setup' | 'Batch claims';
+export type ZaiTab = 'Accounts' | 'Manual signup' | 'Auto Generate' | 'Email setup' | 'Batch claims' | 'Proxy filter';
 
 export const ZAI_TABS: { name: ZaiTab; icon: any; blurb: string }[] = [
   { name: 'Accounts', icon: Users, blurb: 'Your pooled Z.ai accounts, their plans, quotas, and routing.' },
   { name: 'Manual signup', icon: Wrench, blurb: 'Run a supervised signup with proxies, captcha mint, and AI Judge.' },
   { name: 'Auto Generate', icon: Bot, blurb: 'Goal-driven generation with concurrency, failure limits, and restart recovery.' },
   { name: 'Email setup', icon: Mail, blurb: 'Connect a Cloudflare domain to the verification inbox.' },
+  { name: 'Proxy filter', icon: Globe, blurb: 'Fetch, verify, and reserve signup proxies with the AutoZCoder pool.' },
   { name: 'Batch claims', icon: Gift, blurb: 'Claim Start Plan and Global/Weekend Build cards across the pool.' },
 ];
 const TABS = ZAI_TABS;
@@ -50,7 +51,7 @@ export function ZaiArea({
           <div className="brand-mark"><Bot size={30} /></div>
           <span>Z.ai<small>ZCode gateway</small></span>
         </div>
-        <button type="button" className="nav-agent nav-back" onClick={onBack} title="Leave the Z.ai workspace">
+        <button type="button" className="nav-agent nav-back" onClick={onBack} title="Leave the Z.ai workspace" aria-label="Back to Polygate">
           <ArrowLeft size={18} /><span>Polygate<small>Back to the gateway</small></span>
         </button>
         <nav aria-label="Z.ai">
@@ -60,6 +61,8 @@ export function ZaiArea({
               type="button"
               className={`nav-item ${tab === t.name ? 'active' : ''}`}
               aria-current={tab === t.name ? 'page' : undefined}
+              aria-label={t.name}
+              title={t.name}
               onClick={() => setTab(t.name)}
             >
               <t.icon size={18} /><span>{t.name}</span>
@@ -95,6 +98,7 @@ export function ZaiArea({
             <ZaiGeneratorPage mode="autogen" notice={notice} go={p => (p === 'Doctor' ? goDoctor() : p === 'Email setup' ? setTab('Email setup') : onBack())} />
           )}
           {tab === 'Email setup' && <ZaiMailPage notice={notice} />}
+          {tab === 'Proxy filter' && <section className="section-block"><ZaiSignupProxyBar notice={notice} /></section>}
           {tab === 'Batch claims' && <ZaiClaimsPage notice={notice} />}
         </div>
       </main>

@@ -153,7 +153,7 @@ export function PoolPanel({notice,action,refresh,go,backup}:{notice:Notice;actio
     <ZaiSignupProxyBar notice={notice}/>
   </section>;
 }
-function ZaiSignupProxyBar({notice}:{notice:Notice}){
+export function ZaiSignupProxyBar({notice}:{notice:Notice}){
   const {data,reload}=usePoll<any>('/admin/zai/proxies',3500);
   const [busy,setBusy]=useState('');
   const act=async(name:string,path:string,body:unknown,ok:string)=>{setBusy(name);try{await api(path,body);if(ok)notice(ok);await reload();}catch(e){notice(errorOf(e),'error');}finally{setBusy('');}};
@@ -169,9 +169,13 @@ function ZaiSignupProxyBar({notice}:{notice:Notice}){
     <div className="form-actions left">
       {v?.running?<Button disabled={!!busy} onClick={()=>void act('zstop','/admin/zai/proxies/stop',{},'Stopped Z.ai verification')}><Square size={13}/>Stop ({v.done}/{v.total})</Button>
         :<Button variant="primary" disabled={!!busy} onClick={()=>void act('zver','/admin/zai/proxies/verify',{preset:data.config?.preset||'balanced'},'Started Z.ai proxy verification')}><Radar size={14}/>Verify Pool for Z.ai</Button>}
+      <Button disabled={!!busy||v?.running} onClick={()=>void act('zall','/admin/zai/proxies/verify',{action:'all',preset:data.config?.preset||'balanced'},'Started Z.ai proxy fetch and verification')}>Fetch &amp; Verify</Button>
+      <Button disabled={!!busy||v?.running} onClick={()=>void act('zrecheck','/admin/zai/proxies/verify',{action:'recheck',preset:data.config?.preset||'balanced'},'Started Z.ai pool recheck')}>Recheck</Button>
+      <Button disabled={!!busy||v?.running} onClick={()=>void act('zcountries','/admin/zai/proxies/verify',{action:'countries'},'Started country lookup')}>Lookup Countries</Button>
       <Button disabled={!!busy} onClick={()=>void act('zcused','/admin/zai/proxies/clear',{which:'used'},'Cleared used signup proxies')}>Clear Used</Button>
       <Button disabled={!!busy} onClick={()=>void act('zcall','/admin/zai/proxies/clear',{which:'all'},'Cleared used/bad/dead signup lists')}>Clear All Lists</Button>
     </div>
+    {v?.error&&<p className="subtle" role="alert">{v.error}</p>}
   </details>;
 }
 // ---------- scoped API keys ----------
