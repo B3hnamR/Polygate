@@ -7,7 +7,7 @@ import { addVerified, storedProxies } from '../backend/proxy-engine';
 import { settings } from '../backend/state';
 import { AutoGenerateController, validateAutoGenConfig } from '../backend/zai-autogen';
 import { findGeneratorDir, findMailWorkerDir, runDoctor } from '../backend/zai-doctor';
-import { importGeneratedResultFiles, publicGeneratorSettings, resolveWorkerExit, updateGeneratorSettings } from '../backend/zai-generator';
+import { clearFinishedWorkers, getWorkerDetails, importGeneratedResultFiles, listWorkers, publicGeneratorSettings, resolveWorkerExit, spawnGeneratorWorker, updateGeneratorSettings } from '../backend/zai-generator';
 import { zaiAccounts } from '../backend/zai-pool';
 import { preserveTestState } from './setup';
 import { clearZaiProxyLists, lookupProxyCountries, markZaiProxyOutcome, pickZaiSignupProxy, zaiProxyStatus } from '../backend/zai-proxies';
@@ -45,6 +45,7 @@ beforeEach(async () => {
   zaiAccounts().length = 0;
   await clearZaiProxyLists('all');
   if (settings.zai) delete settings.zai.generator;
+  clearFinishedWorkers();
 });
 
 afterEach(() => {
@@ -156,6 +157,31 @@ test('zai-generator persists masked AI Judge settings, resolves direct exit, and
   expect(zaiAccounts().some(a => a.id === uid && a.source === 'generator')).toBe(true);
   expect(zaiAccounts()[0].token).toBe(api.codingToken);
   expect(api.seen).toContain('/api/v1/oauth/cli/init');
+});
+
+test('worker completion reads only its own files and serves full private log and password after registration', async () => {
+  const uid = '44444444-4444-4444-8444-444444444444';
+  const chat = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ id: uid, email: 'worker@example.com', region: 'overseas', cli: false })).toString('base64url')}.sig`;
+  const api = generatedAccountApi(uid);
+  const script = `import os, json\nfrom pathlib import Path\np=Path(os.environ['ZAI_OUTPUT_DIR'])\ns=os.environ['ZAI_OUT_SUFFIX']\n(p/'results'/('accounts'+s+'.txt')).write_text('worker@example.com:secret-password:${chat}\\n')\n(p/'results'/('plans'+s+'.jsonl')).write_text(json.dumps({'email':'worker@example.com','starter':True,'start_plan':True})+'\\n')\nPath(os.environ['ZAI_LOG_FILE']).write_text('FULL PRIVATE LOG\\n'+'older line\\n'*100)\nprint('1 fully created (1 with Starter plan)',flush=True)\nprint('AUTO_GENERATE_RESULT '+json.dumps({'category':'generated','email':'worker@example.com'}),flush=True)\nif os.environ['ZAI_AUTO_GENERATE']=='1':\n assert os.environ['ZAI_ROUTE_POLICY']=='direct'\n assert os.environ['ZAI_PROXY_RETRIES']=='0'\n assert os.environ['ZAI_CLAIM_START']=='1'\n Path(os.environ['ZAI_AUTO_ROUTE_FILE']).write_text(json.dumps({'proxy':''}))\n`;
+  writeFileSync(join(tempDir, 'main.py'), script);
+  updateGeneratorSettings({ zcodeautoDir: tempDir, options: { ipSources: ['direct'], captcha: 'classic', claimStart: false } });
+  settings.zai!.mail = { inboxUrl: 'https://fixture.workers.dev/inbox', inboxSecret: 'fixture-secret', inboxOk: true, rotateDomains: true, domains: [{ domain: 'example.com', enabled: true, routingStatus: 'routed' }] };
+  const spawned = await spawnGeneratorWorker({ kind: 'autogen', attemptId: 'fixture-run-1', ipSources: ['direct'], captcha: 'classic' });
+  await expect(getWorkerDetails(spawned.worker.id, spawned.worker.startedAt, 'password')).rejects.toMatchObject({ status: 409 });
+  const worker = await spawned.done;
+  expect(worker.category).toBe('qualified');
+  expect(worker.imported).toBe(1);
+  expect(worker.accountId).toBe(uid);
+  const publicWorker = listWorkers().find(w => w.id === worker.id)!;
+  expect(publicWorker.hasLog).toBe(true);
+  expect(publicWorker.hasPassword).toBe(true);
+  expect(publicWorker).not.toHaveProperty('password');
+  expect(JSON.stringify(publicWorker)).not.toContain(chat);
+  expect(await getWorkerDetails(worker.id, worker.startedAt, 'password')).toEqual({ password: 'secret-password' });
+  expect((await getWorkerDetails(worker.id, worker.startedAt, 'log')).log).toStartWith('FULL PRIVATE LOG');
+  await expect(getWorkerDetails(worker.id, worker.startedAt + 1, 'log')).rejects.toMatchObject({ status: 404 });
+  expect(zaiAccounts()[0].token).toBe(api.codingToken);
 });
 
 test('AutoGenerateController runs to goal completion, handles duplicates, pauses on email_domain_blocked, and recovers interrupted runs', async () => {

@@ -10,7 +10,7 @@ import { parseSocksUrl, socksBridge } from './socks-bridge';
 import { persist, redactError, settings, stateDir, writeFileAtomic } from './state';
 import { surfsharkRegionsReady, surfsharkVirtualRoute } from './surfshark';
 import type { ZaiAccount, ZaiGeneratorOptions, ZaiGeneratorSettings } from './types';
-import { adoptGeneratedAccount, importAccount, jwtClaims } from './zai-auth';
+import { adoptGeneratedAccount, jwtClaims } from './zai-auth';
 import { exchangeChatForZcodeJwt, isStartPlanId } from './zai-claims';
 import { findBunExecutable, findMintScript } from './zai-captcha';
 import { findGeneratorDir, resolvePythonExe } from './zai-doctor';
@@ -21,6 +21,17 @@ import { zaiProxyStatus } from './zai-proxies';
 const MASK = '••••••••';
 const MAX_LOGS = 500;
 const JWT_LINE_RE = /([^\s:]+):([^:\s]*):(eyJ[A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+)/;
+
+function stopProcessTree(proc: ChildProcess): void {
+  if (!proc.pid || proc.exitCode !== null || proc.signalCode !== null) return;
+  if (process.platform === 'win32') {
+    const killed = spawnSync(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+    if (!killed.error && killed.status === 0) return;
+  } else {
+    try { process.kill(-proc.pid, 'SIGKILL'); return; } catch { /* the group may already have exited */ }
+  }
+  try { proc.kill('SIGKILL'); } catch { /* already exited */ }
+}
 
 export type GeneratorIpSource = 'pool' | 'direct' | 'pin' | 'psiphon' | 'surfshark';
 
@@ -446,61 +457,6 @@ async function registerGeneratedAccountImpl(row: GeneratedRow, opts: Registratio
   return { category: 'qualified', accountId: account.id, updated: saved.updated };
 }
 
-async function upsertGeneratedLine(email: string, token: string): Promise<'added' | 'updated' | 'skipped'> {
-  let claims: Record<string, any>;
-  try {
-    claims = jwtClaims(token);
-  } catch {
-    return 'skipped';
-  }
-  // accounts_dir_bridge.py:55 falls back to the email when the token carries
-  // no account claim, so a generated account is never silently dropped.
-  const id = String(claims.user_id || claims.sub || claims.id || email || '').toLowerCase();
-  if (!id) return 'skipped';
-  const bundle = JSON.stringify({
-    format: 'autozcoder-account',
-    version: 1,
-    account_id: id,
-    email,
-    name: email,
-    access_token: token,
-  });
-  try {
-    const r = await importAccount(bundle, 'generator');
-    return r.updated ? 'updated' : 'added';
-  } catch {
-    const z = zaiState();
-    const old = z.accounts.find(a => a.id === id);
-    const exp = typeof claims.exp === 'number' ? claims.exp * 1000 : 0;
-    if (old) {
-      old.token = token;
-      old.email = email || old.email;
-      old.name = email || old.name;
-      old.expiresAt = exp;
-      old.source = 'generator';
-      persist();
-      return 'updated';
-    }
-    z.accounts.push({
-      id,
-      email,
-      name: email,
-      deviceMid: id,
-      token,
-      expiresAt: exp,
-      enabled: true,
-      addedAt: Date.now(),
-      checkedAt: 0,
-      source: 'generator',
-      plans: [],
-      quotas: {},
-    });
-    if (!z.active) z.active = id;
-    persist();
-    return 'added';
-  }
-}
-
 export type PlanRecord = {
   email: string;
   starter?: boolean;
@@ -748,6 +704,7 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
     ipSource: exit.ipSource,
     proxyUsed: redactError(exit.rawProxy || 'direct'),
     imported: 0,
+    starter: null,
     logs: [],
   };
 
@@ -758,26 +715,27 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
   let timedOut = false;
   const proc = spawn(cmd, args, { cwd: genDir, env, windowsHide: true, detached: process.platform !== 'win32' });
   entry.proc = proc;
-
+  let scriptResult: { category?: string; email?: string } = {};
   const pushLine = (raw: string) => {
-    const clean = redactError(raw.trimEnd(), 400);
+    const line = raw.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').trimEnd();
+    if (line.startsWith('AUTO_GENERATE_RESULT ')) {
+      try {
+        const parsed = JSON.parse(line.slice('AUTO_GENERATE_RESULT '.length));
+        if (parsed && typeof parsed === 'object') {
+          scriptResult = { category: typeof parsed.category === 'string' ? parsed.category : undefined, email: typeof parsed.email === 'string' ? parsed.email : undefined };
+          if (scriptResult.email) info.email = scriptResult.email;
+        }
+      } catch { /* ignore malformed diagnostic output */ }
+    }
+    const clean = redactError(line.replace(JWT_LINE_RE, '$1:[redacted]:[redacted]'), 800);
     if (!clean) return;
     info.logs.push(clean);
     if (info.logs.length > MAX_LOGS) info.logs.shift();
     if (clean.includes('EMAIL_DOMAIN_BLOCKED')) {
-      markDomainBlocked(domains[0]);
+      const domain = /@([A-Za-z0-9.-]+)/.exec(line)?.[1] || info.email?.split('@')[1];
+      if (domain) markDomainBlocked(domain);
     }
     readWorkerLine(info, clean);
-    const jwtMatch = JWT_LINE_RE.exec(clean);
-    if (jwtMatch) {
-      if (!info.email) info.email = jwtMatch[1].toLowerCase();
-      if (jwtMatch[2]) info.password = jwtMatch[2];
-      void upsertGeneratedLine(jwtMatch[1].toLowerCase(), jwtMatch[3]).then(outcome => {
-        if (outcome === 'added' || outcome === 'updated') info.imported++;
-        const found = zaiAccounts().find(a => a.email.toLowerCase() === jwtMatch[1].toLowerCase());
-        if (found) info.accountId = found.id;
-      });
-    }
   };
 
   let outBuf = '';
@@ -798,64 +756,69 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
   if (opts.timeoutSeconds && opts.timeoutSeconds > 0) {
     entry.timer = setTimeout(() => {
       timedOut = true;
-      try {
-        proc.kill('SIGTERM');
-      } catch {}
+      stopProcessTree(proc);
     }, opts.timeoutSeconds * 1000);
     entry.timer.unref?.();
   }
 
-  const done = new Promise<WorkerInfo>(resolve => {
-    proc.once('exit', async code => {
-      if (entry.timer) clearTimeout(entry.timer);
+  const done = new Promise<WorkerInfo>(resolveDone => {
+    let launchError = false;
+    proc.once('error', err => {
+      launchError = true;
+      pushLine('[spawn-error] ' + String(err?.message || err));
+    });
+    proc.once('close', async code => {
+      try {
       if (outBuf) pushLine(outBuf);
       if (errBuf) pushLine('[stderr] ' + errBuf);
       info.exitCode = code;
-      info.finishedAt = Date.now();
-      const fileRes = await importGeneratedResultFiles(outDir, info.startedAt);
-      info.imported = Math.max(info.imported, fileRes.imported + fileRes.updated);
-      if (!info.accountId && fileRes.emails.length) {
-        const found = zaiAccounts().find(a => fileRes.emails.includes(a.email.toLowerCase()));
-        if (found) info.accountId = found.id;
-      }
-
-      // plans.jsonl is authoritative over the prose markers: the child writes
-      // it after it knows the outcome (generator.py:2553-2567).
-      const email = (info.email || fileRes.emails[0] || '').toLowerCase();
-      const rec = email ? readPlanRecords(outDir).get(email) : undefined;
+      const row = accountRows(join(outDir, 'results', `accounts${workerId}.txt`)).at(-1);
+      if (row) { info.email = row.email; info.password = row.password; }
+      const rec = row ? readPlanRecords(outDir, workerId).get(row.email) : undefined;
       if (rec) {
         if (typeof rec.starter === 'boolean') info.starter = rec.starter;
         if (rec.start_plan) info.startPlan = true;
         if (rec.global_build) info.globalBuild = true;
         if (rec.giveaway500) info.giveaway500 = true;
-        if (!info.email) info.email = email;
       }
-
-
-      if (entry.stopRequested) {
-        info.status = 'stopped';
-        info.category = timedOut ? 'timeout' : 'stopped';
-      } else if (code === 0 && info.imported > 0) {
-        info.status = 'finished';
-        info.category = 'qualified';
-      } else {
-        info.status = code === 0 ? 'finished' : 'failed';
-        info.category = info.imported > 0 ? 'qualified' : classifyFailure(info.logs, timedOut, false);
-      }
+      const cancelled = () => entry.stopRequested || timedOut;
+      if (cancelled()) info.category = timedOut ? 'timeout' : 'stopped';
+      else if (launchError) info.category = 'launch_failed';
+      else if (code !== 0) info.category = 'failed';
+      else if (opts.kind === 'autogen' && scriptResult.category !== 'generated') info.category = scriptResult.category || 'failed';
+      else if (row && (info.starter !== false || info.startPlan || info.giveaway500)) {
+        let proxy = '';
+        if (opts.kind === 'autogen') {
+          const metadata = JSON.parse(readFileSync(routeFile, 'utf8'));
+          if (typeof metadata?.proxy !== 'string' || (env.ZAI_ROUTE_POLICY === 'proxy' && !metadata.proxy)
+            || (env.ZAI_ROUTE_POLICY === 'direct' && metadata.proxy)) throw new Error('Worker route verification missing');
+          proxy = metadata.proxy;
+        }
+        const result = await registerGeneratedAccount(row, { auto: opts.kind === 'autogen', hinted: !!(info.starter || info.startPlan), proxy, cancelled,
+          attemptId: workerId, onRegistered: opts.onRegistered });
+        info.category = result.category;
+        if (result.category === 'qualified') { info.imported = 1; info.accountId = result.accountId; }
+      } else info.category = opts.kind === 'autogen' ? 'no_plan' : classifyFailure(info.logs, false, false);
 
       if (info.imported > 0 && opts.kind !== 'autogen') {
         logEvent('info', 'zai-generator', `Generator worker ${workerId} imported ${info.imported} account(s)`);
         notify('Z.ai account generated', `Imported ${info.imported} account(s) into the Z.ai Pool.`, 'success');
       }
-      resolve({ ...info, logs: info.logs.slice(-100) });
-    });
-    proc.once('error', err => {
-      if (entry.timer) clearTimeout(entry.timer);
-      pushLine('[spawn-error] ' + String(err?.message || err));
-      info.status = 'failed';
-      info.category = 'launch_failed';
-      info.finishedAt = Date.now();
-      resolve({ ...info, logs: info.logs.slice(-100) });
+      } catch {
+        info.category = 'registration_error';
+      } finally {
+        if (entry.timer) clearTimeout(entry.timer);
+        if (routeFile) try { unlinkSync(routeFile); } catch { /* already absent */ }
+        try {
+          for (const line of readFileSync(join(outDir, 'blocked_domains.txt'), 'utf8').split(/\r?\n/)) {
+            if (line.trim()) markDomainBlocked(line.split('\t')[0]);
+          }
+        } catch { /* no rejected domains */ }
+        if (entry.stopRequested || timedOut) info.category = timedOut ? 'timeout' : 'stopped';
+        info.status = entry.stopRequested || timedOut ? 'stopped' : launchError || code !== 0 ? 'failed' : 'finished';
+        info.finishedAt = Date.now();
+        resolveDone({ ...info, logs: info.logs.slice(-80) });
+      }
     });
   });
 
@@ -869,15 +832,8 @@ export function stopGeneratorWorker(workerId?: string): { stopped: number } {
     if (entry.info.status === 'running' && entry.proc) {
       entry.stopRequested = true;
       if (entry.timer) clearTimeout(entry.timer);
-      try {
-        entry.proc.kill('SIGTERM');
-        setTimeout(() => {
-          try {
-            if (!entry.proc?.killed) entry.proc?.kill('SIGKILL');
-          } catch {}
-        }, 3000).unref?.();
-        stopped++;
-      } catch {}
+      stopProcessTree(entry.proc);
+      stopped++;
     }
   }
   return { stopped };
