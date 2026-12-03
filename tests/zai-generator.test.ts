@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,10 +9,30 @@ import { AutoGenerateController, validateAutoGenConfig } from '../backend/zai-au
 import { findGeneratorDir, findMailWorkerDir, runDoctor } from '../backend/zai-doctor';
 import { importGeneratedResultFiles, publicGeneratorSettings, resolveWorkerExit, updateGeneratorSettings } from '../backend/zai-generator';
 import { zaiAccounts } from '../backend/zai-pool';
+import { preserveTestState } from './setup';
 import { clearZaiProxyLists, lookupProxyCountries, markZaiProxyOutcome, pickZaiSignupProxy, zaiProxyStatus } from '../backend/zai-proxies';
 
 const realFetch = globalThis.fetch;
 let tempDir = '';
+let restore: () => void;
+beforeAll(() => { restore = preserveTestState(); });
+afterAll(() => restore());
+
+function generatedAccountApi(uid: string) {
+  const codingToken = fakeJwt(uid);
+  const seen: string[] = [];
+  globalThis.fetch = (async (url: any) => {
+    const path = new URL(String(url)).pathname;
+    seen.push(path);
+    if (path.endsWith('/oauth/cli/init')) return Response.json({ code: 0, data: { flow_id: 'fixture', poll_token: 'fixture-poll', authorize_url: 'https://chat.z.ai/oauth?state=fixture' } });
+    if (path.endsWith('/api/oauth/authorize')) return Response.json({ redirect_url: 'https://zcode.z.ai/app/oauth/login?code=code-abc123&state=fixture' });
+    if (path.endsWith('/oauth/cli/callback/zai')) return Response.json({ code: 0 });
+    if (path.endsWith('/oauth/cli/poll/fixture')) return Response.json({ code: 0, data: { status: 'ready', token: codingToken } });
+    if (path.endsWith('/zcode-plan/billing/balance')) return Response.json({ code: 0, data: { plans: [{ user_plan_id: 'up1', plan_id: 'zcode-v3-start-plan-0817', status: 'active' }], balances: [{ user_plan_id: 'up1', show_name: 'GLM-5.4', available_units: 100, total_units: 100 }] } });
+    throw new Error('Unexpected fixture endpoint ' + path);
+  }) as any;
+  return { seen, codingToken };
+}
 
 function fakeJwt(id: string): string {
   const h = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
@@ -129,10 +149,13 @@ test('zai-generator persists masked AI Judge settings, resolves direct exit, and
   const fakeOut = join(tempDir, 'out');
   mkdirSync(join(fakeOut, 'results'), { recursive: true });
   const uid = '33333333-3333-4333-8333-333333333333';
+  const api = generatedAccountApi(uid);
   writeFileSync(join(fakeOut, 'results', 'startplan_gen.txt'), `gen@example.com:pw123:${fakeJwt(uid)}\n`, 'utf8');
   const imp = await importGeneratedResultFiles(fakeOut);
   expect(imp.imported).toBe(1);
   expect(zaiAccounts().some(a => a.id === uid && a.source === 'generator')).toBe(true);
+  expect(zaiAccounts()[0].token).toBe(api.codingToken);
+  expect(api.seen).toContain('/api/v1/oauth/cli/init');
 });
 
 test('AutoGenerateController runs to goal completion, handles duplicates, pauses on email_domain_blocked, and recovers interrupted runs', async () => {

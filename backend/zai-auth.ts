@@ -250,18 +250,24 @@ export const publicAccounts = () => {
 
 export async function importAccount(raw: unknown, source: ZaiAccount['source'] = 'import') {
   const x = parseImport(raw);
+  const old = zaiAccounts().find(a => a.id === x.id);
+  const deviceMid = x.deviceMid || old?.deviceMid || randomUUID();
+  const b = await balance(x.token, deviceMid, zaiBaseUrl());
+  return saveImportedAccount({ ...x, deviceMid }, source, b);
+}
+
+// Generated chat tokens must first complete the CLI exchange. Only the minted
+// coding token reaches this bridge (accounts_dir_bridge.py:43-97).
+export function adoptGeneratedAccount(email: string, token: string, deviceMid: string, checked?: ReturnType<typeof parseBalance>) {
+  const c = jwtClaims(token);
+  const id = String(c.user_id || c.sub || email).toLowerCase();
+  if (!id || /[\r\n]/.test(id + email + token)) throw new Error('Invalid generated account identity');
+  return saveImportedAccount({ id, token, email, name: email, deviceMid, expiresAt: Number(c.exp || 0) * 1000 }, 'generator', checked);
+}
+
+function saveImportedAccount(x: ReturnType<typeof parseImport>, source: ZaiAccount['source'], b?: ReturnType<typeof parseBalance>) {
   const z = zaiState();
   const old = z.accounts.find(a => a.id === x.id);
-  const deviceMid = x.deviceMid || old?.deviceMid || randomUUID();
-  // A freshly generated chat token cannot read billing yet. The account still
-  // joins the pool and is verified afterwards (api_dash.py:1356-1366); a
-  // balance failure must never discard a working account.
-  let b: Awaited<ReturnType<typeof balance>>;
-  try {
-    b = await balance(x.token, deviceMid, zaiBaseUrl());
-  } catch {
-    b = { plans: (old?.plans || []) as any, quotas: (old?.quotas || {}) as any };
-  }
   const claims = jwtClaims(x.token);
   const a: ZaiAccount = {
     ...(old || { enabled: true, addedAt: Date.now() }),
@@ -270,14 +276,14 @@ export async function importAccount(raw: unknown, source: ZaiAccount['source'] =
     expiresAt: x.expiresAt,
     email: x.email || old?.email || '',
     name: x.name || old?.name || '',
-    deviceMid,
+    deviceMid: x.deviceMid,
     refreshToken: (x as any).refreshToken || old?.refreshToken,
     clientId: (x as any).clientId || old?.clientId || (typeof claims.client_id === 'string' ? claims.client_id : undefined),
     issuer: (x as any).issuer || old?.issuer || (typeof claims.iss === 'string' ? claims.iss : undefined),
     source: old?.source || source,
-    plans: b.plans,
-    quotas: b.quotas,
-    checkedAt: Date.now(),
+    plans: b?.plans || old?.plans || [],
+    quotas: b?.quotas || old?.quotas || {},
+    checkedAt: b ? Date.now() : 0,
     problem: undefined,
     exhausted: {},
     modelCaps: {},
@@ -286,7 +292,6 @@ export async function importAccount(raw: unknown, source: ZaiAccount['source'] =
     cooldownUntil: 0,
     suspendedUntil: 0,
   } as ZaiAccount;
-  if (!old && z.accounts.length >= 200) throw new Error('Keep at most 200 Z.ai accounts.');
   if (old) {
     Object.assign(old, a);
     bumpCredentialGeneration(old.id);

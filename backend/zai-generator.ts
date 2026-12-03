@@ -7,14 +7,15 @@ import { notify } from './notifications';
 import { psiphonRegionsReady, psiphonVirtualRoute } from './psiphon';
 import { GatewayError } from './queue';
 import { parseSocksUrl, socksBridge } from './socks-bridge';
-import { persist, redactError, settings, stateDir } from './state';
+import { persist, redactError, settings, stateDir, writeFileAtomic } from './state';
 import { surfsharkRegionsReady, surfsharkVirtualRoute } from './surfshark';
-import type { ZaiGeneratorOptions, ZaiGeneratorSettings } from './types';
-import { importAccount, jwtClaims } from './zai-auth';
+import type { ZaiAccount, ZaiGeneratorOptions, ZaiGeneratorSettings } from './types';
+import { adoptGeneratedAccount, importAccount, jwtClaims } from './zai-auth';
+import { exchangeChatForZcodeJwt, isStartPlanId } from './zai-claims';
 import { findBunExecutable, findMintScript } from './zai-captcha';
 import { findGeneratorDir, resolvePythonExe } from './zai-doctor';
 import { isMailReady, mailState, markDomainBlocked, usableMailDomains } from './zai-mail';
-import { zaiAccounts, zaiState } from './zai-pool';
+import { clientHeaders, parseBalance, zaiAccounts, zaiBaseUrl, zaiClientVersion, zaiState } from './zai-pool';
 import { zaiProxyStatus } from './zai-proxies';
 
 const MASK = '••••••••';
@@ -296,6 +297,155 @@ export async function resolveWorkerExit(
 
 const manualExitHistory = { last: '' };
 
+type GeneratedRow = { email: string; password: string; token: string };
+
+function accountRows(path: string): GeneratedRow[] {
+  try {
+    return readFileSync(path, 'utf8').split(/\r?\n/).flatMap(line => {
+      const m = JWT_LINE_RE.exec(line.trim());
+      return m ? [{ email: m[1].toLowerCase(), password: m[2], token: m[3] }] : [];
+    });
+  } catch { return []; }
+}
+
+export function unclaimedGeneratedAccounts(): ZaiAccount[] {
+  const dir = generatorOutputDir();
+  const granted = new Set<string>();
+  const accounts = new Map<string, GeneratedRow>();
+  for (const base of [join(dir, 'results'), dir]) {
+    let files: string[];
+    try { files = readdirSync(base).sort(); } catch { continue; }
+    for (const file of files) {
+      if (/^(?:startplan|starter|accounts500m).*\.txt$/i.test(file)) for (const row of accountRows(join(base, file))) granted.add(row.email);
+      if (/^plans.*\.jsonl$/i.test(file)) {
+        try {
+          for (const line of readFileSync(join(base, file), 'utf8').split(/\r?\n/)) {
+            try {
+              const r = JSON.parse(line);
+              if (r.starter || r.start_plan || r.giveaway500 || r.global_build || r.plans?.length) granted.add(String(r.email || '').trim().toLowerCase());
+            } catch { /* malformed row */ }
+          }
+        } catch { /* unreadable ledger */ }
+      }
+      if (/^accounts.*\.txt$/i.test(file)) for (const row of accountRows(join(base, file))) {
+        try {
+          const claims = jwtClaims(row.token);
+          if (!row.password || !row.email.includes('@') || claims.email?.toLowerCase() !== row.email
+            || row.email.endsWith('@guest.com') || row.email.startsWith('guest-')) continue;
+          if (!accounts.has(row.email)) accounts.set(row.email, row);
+        } catch { /* locally produced records can still be malformed */ }
+      }
+    }
+  }
+  return [...accounts.values()].filter(row => !granted.has(row.email)).map(row => ({
+    id: row.email, email: row.email, name: row.email, token: row.token, deviceMid: randomUUID(), expiresAt: 0, enabled: true, addedAt: Date.now(),
+  }));
+}
+
+export async function settleGeneratedClaim(email: string): Promise<void> {
+  const dir = generatorOutputDir();
+  for (const base of [join(dir, 'results'), dir]) {
+    let names: string[];
+    try { names = readdirSync(base).sort(); } catch { continue; }
+    for (const name of names.filter(n => /^accounts.*\.txt$/i.test(n))) {
+      const row = accountRows(join(base, name)).find(r => r.email === email.toLowerCase());
+      if (!row) continue;
+      const target = join(dir, 'results', 'startplan_claimed.txt');
+      let old = '';
+      try { old = readFileSync(target, 'utf8'); } catch { /* first claimed account */ }
+      writeFileAtomic(target, `${old}${row.email}:${row.password}:${row.token}\n`);
+      await registerGeneratedAccount(row, { hinted: true });
+      return;
+    }
+  }
+}
+
+function registeredEmails(): Set<string> {
+  try { return new Set<string>(JSON.parse(readFileSync(join(generatorOutputDir(), 'registered.json'), 'utf8')).emails || []); }
+  catch { return new Set(); }
+}
+
+let registrationQueue: Promise<unknown> = Promise.resolve();
+
+type RegistrationOptions = { auto?: boolean; hinted?: boolean; proxy?: string; cancelled?: () => boolean;
+  attemptId?: string; onRegistered?: (accountId: string) => void };
+
+function registerGeneratedAccount(row: GeneratedRow, opts: RegistrationOptions = {}) {
+  const pending = registrationQueue.catch(() => {}).then(() => registerGeneratedAccountImpl(row, opts));
+  registrationQueue = pending;
+  return pending;
+}
+
+function qualifiesStart(raw: any, nowMs = Date.now()): boolean {
+  const now = nowMs / 1000;
+  for (const plan of Array.isArray(raw?.plans) ? raw.plans : []) {
+    if (plan?.status !== 'active' || !isStartPlanId(plan.plan_id) || (plan.starts_at || 0) > now
+      || (plan.ends_at && plan.ends_at <= now)) continue;
+    const balances = (Array.isArray(raw.balances) ? raw.balances : [])
+      .filter((b: any) => plan.user_plan_id && b?.user_plan_id === plan.user_plan_id);
+    if (!balances.length) return true;
+    const parsed = parseBalance({ plans: [{ ...plan, entitlements: [] }], balances }, nowMs);
+    if (Object.values(parsed.quotas).some(q => q.remaining > 0 && (q.startsAt || 0) <= nowMs
+      && (!q.resetsAt || q.resetsAt > nowMs))) return true;
+  }
+  return false;
+}
+
+async function registerGeneratedAccountImpl(row: GeneratedRow, opts: RegistrationOptions = {}) {
+  const cancelled = opts.cancelled || (() => false);
+  const draft: ZaiAccount = { id: row.email, email: row.email, name: row.email, token: row.token,
+    deviceMid: randomUUID(), expiresAt: 0, enabled: true, addedAt: Date.now() };
+  let token = '';
+  for (let attempt = 0; attempt < 3 && !cancelled(); attempt++) {
+    try { token = await exchangeChatForZcodeJwt(draft, 'direct', opts.proxy ?? ''); } catch { /* retry a transient mint failure */ }
+    if (token) break;
+    if (attempt < 2) await new Promise(r => setTimeout(r, 3000));
+  }
+  if (cancelled()) return { category: 'stopped' };
+  if (!token) return { category: 'registration_error' };
+  let raw: any;
+  let plans: string[] = [];
+  for (let attempt = 0; attempt < 3 && !cancelled(); attempt++) {
+    try {
+      const response = await fetch(`${zaiBaseUrl()}/zcode-plan/billing/balance?app_version=${encodeURIComponent(zaiClientVersion())}`, {
+        headers: clientHeaders(token, draft.deviceMid, true), proxy: opts.proxy || undefined, signal: AbortSignal.timeout(30000),
+      });
+      const body: any = await response.json();
+      if (response.ok && body?.code === 0 && body.data && Array.isArray(body.data.plans)) {
+        raw = body.data;
+        plans = raw.plans.filter((p: any) => p?.status === 'active' && typeof p.plan_id === 'string').map((p: any) => p.plan_id);
+      }
+    } catch { /* the worker's verified plan survives an unavailable balance read */ }
+    if (plans.length) break;
+    if (attempt < 2) await new Promise(r => setTimeout(r, 3000));
+  }
+  if (cancelled()) return { category: 'stopped' };
+  const claims = jwtClaims(token);
+  const id = String(claims.user_id || claims.sub || row.email).toLowerCase();
+  if (opts.auto) {
+    if (plans.length && !plans.some(p => isStartPlanId(p))) return { category: 'no_plan' };
+    if (!claims.user_id && !claims.sub) return { category: 'registration_error' };
+    if (zaiAccounts().some(a => a.id === id)) return { category: 'duplicate', accountId: id };
+    if (!opts.hinted && (!plans.some(p => isStartPlanId(p)) || !qualifiesStart(raw))) return { category: 'no_plan' };
+  }
+  const saved = adoptGeneratedAccount(row.email, token, draft.deviceMid, raw ? parseBalance(raw) : undefined);
+  const account = zaiAccounts().find(a => a.id === saved.account.id)!;
+  account.hasPlan = !!opts.hinted || qualifiesStart(raw);
+  account.planCheckedAt = Date.now();
+  if (cancelled()) return { category: 'stopped' };
+  if (opts.auto && opts.attemptId) {
+    account.generatorRunId = opts.attemptId.slice(0, opts.attemptId.lastIndexOf('-'));
+    account.generatorAttemptId = opts.attemptId;
+    account.generatorRegisteredAt = Date.now();
+  }
+  persist();
+  opts.onRegistered?.(account.id);
+  const registered = registeredEmails();
+  registered.add(row.email);
+  writeFileAtomic(join(generatorOutputDir(), 'registered.json'), JSON.stringify({ emails: [...registered].sort() }));
+  return { category: 'qualified', accountId: account.id, updated: saved.updated };
+}
+
 async function upsertGeneratedLine(email: string, token: string): Promise<'added' | 'updated' | 'skipped'> {
   let claims: Record<string, any>;
   try {
@@ -366,12 +516,12 @@ export type PlanRecord = {
  * (main.py:237). Each worker gets its own suffixed file, so scan the whole
  * plans*.jsonl set exactly as generator.py:2559-2566 does.
  */
-export function readPlanRecords(dir = generatorOutputDir()): Map<string, PlanRecord> {
+export function readPlanRecords(dir = generatorOutputDir(), suffix?: string): Map<string, PlanRecord> {
   const out = new Map<string, PlanRecord>();
   const resultsDir = join(dir, 'results');
   let names: string[] = [];
   try {
-    names = readdirSync(resultsDir).filter(n => /^plans.*\.jsonl$/i.test(n));
+    names = readdirSync(resultsDir).filter(n => suffix === undefined ? /^plans.*\.jsonl$/i.test(n) : n === `plans${suffix}.jsonl`);
   } catch { return out; }
   for (const name of names.sort()) {
     try {
@@ -381,8 +531,7 @@ export function readPlanRecords(dir = generatorOutputDir()): Map<string, PlanRec
         try {
           const rec = JSON.parse(line) as PlanRecord;
           const email = String(rec?.email || '').trim().toLowerCase();
-          // Later rows win: the file is append-only and re-runs re-report.
-          if (email) out.set(email, { ...rec, email });
+          if (email && (!out.has(email) || Number(rec.ts || 0) >= Number(out.get(email)?.ts || 0))) out.set(email, { ...rec, email });
         } catch { /* skip malformed row */ }
       }
     } catch { /* unreadable file */ }
@@ -395,32 +544,35 @@ export async function importGeneratedResultFiles(
   sinceMs = 0
 ): Promise<{ imported: number; updated: number; emails: string[] }> {
   const resultsDir = join(dir, 'results');
-  if (!existsSync(resultsDir)) return { imported: 0, updated: 0, emails: [] };
-  const items: { email: string; token: string }[] = [];
+  const items = new Map<string, GeneratedRow>();
+  const registered = registeredEmails();
   const emails: string[] = [];
-  for (const name of readdirSync(resultsDir)) {
-    if (!/^(?:account|starter|startplan).*\.txt$/i.test(name)) continue;
-    const p = join(resultsDir, name);
-    try {
-      const st = statSync(p);
-      if (sinceMs && st.mtimeMs < sinceMs - 5_000) continue;
-      for (const raw of readFileSync(p, 'utf8').split(/\r?\n/)) {
-        const m = JWT_LINE_RE.exec(raw.trim());
-        if (m) {
-          items.push({ email: m[1].toLowerCase(), token: m[3] });
-          emails.push(m[1].toLowerCase());
+  for (const base of [resultsDir, dir]) {
+    let names: string[];
+    try { names = readdirSync(base).sort(); } catch { continue; }
+    for (const name of names) {
+      if (!/^(?:startplan|starter|accounts500m).*\.txt$/i.test(name)) continue;
+      const p = join(base, name);
+      try {
+        const st = statSync(p);
+        if (sinceMs && st.mtimeMs < sinceMs - 5_000) continue;
+        for (const row of accountRows(p)) {
+          if (registered.has(row.email)) continue;
+          items.set(row.email, row);
         }
+      } catch {
+        // Ignore unreadable result file.
       }
-    } catch {
-      // Ignore unreadable result file.
     }
   }
   let imported = 0;
   let updated = 0;
-  for (const item of items) {
-    const outcome = await upsertGeneratedLine(item.email, item.token);
-    if (outcome === 'added') imported++;
-    else if (outcome === 'updated') updated++;
+  for (const item of items.values()) {
+    const outcome = await registerGeneratedAccount(item);
+    if (outcome.category === 'qualified') {
+      if (outcome.updated) updated++; else imported++;
+      emails.push(item.email);
+    }
   }
   return { imported, updated, emails: [...new Set(emails)] };
 }
