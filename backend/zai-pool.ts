@@ -190,7 +190,7 @@ export function parseBalance(data: any, nowMs = Date.now()) {
   for (const q of Object.values(quotas)) {
     if (!q.total && !q.remaining && !q.used && q.pendingStartsAt) q.startsAt = q.pendingStartsAt;
   }
-  return { plans: plans.map((x: any) => ({ name: x.name, status: x.status, endsAt: x.ends * 1000 })), quotas };
+  return { plans: plans.map((x: any, i: number) => ({ name: x.name, planId: data.plans[i]?.plan_id || '', status: x.status, startsAt: x.starts * 1000, endsAt: x.ends * 1000 })), quotas };
 }
 
 // --- Runtime Account Tracking & Caps ---
@@ -227,7 +227,7 @@ export function recordAccountError(a: ZaiAccount, status: number, code: string, 
 export function isPlanActive(a: ZaiAccount, now = Date.now()): boolean {
   const plans = a.plans;
   if (!plans || !plans.length) return true;
-  return plans.some(p => p.status === 'active' && (!p.endsAt || p.endsAt > now));
+  return plans.some(p => p.status === 'active' && (!p.startsAt || p.startsAt <= now) && (!p.endsAt || p.endsAt > now));
 }
 
 export function isModelEligible(a: ZaiAccount, model: string, now = Date.now()): boolean {
@@ -282,9 +282,9 @@ export function accountPoolState(a: ZaiAccount, now = Date.now()): PoolAccountSt
   const quotas = a.quotas;
   if (quotas && Object.keys(quotas).length > 0) {
     const vals = Object.values(quotas);
-    const anyUsable = vals.some(q => (q.remaining || 0) > 0 || ((q.startsAt || q.pendingStartsAt || 0) > now) || ((q.resetsAt || 0) > now));
+    const anyUsable = vals.some(q => (q.remaining || 0) > 0 || ((q.startsAt || q.pendingStartsAt || 0) > 0) || ((q.resetsAt || 0) > 0));
     if (!anyUsable) return 'exhausted';
-    if (vals.every(q => (q.remaining || 0) <= 0) && !vals.some(q => (q.startsAt || q.pendingStartsAt || 0) > now)) {
+    if (vals.every(q => (q.remaining || 0) <= 0) && !vals.some(q => ((q.startsAt || q.pendingStartsAt || 0) > 0) || (q.resetsAt > 0 && q.resetsAt <= now))) {
       return 'exhausted';
     }
   }
@@ -537,7 +537,7 @@ export async function acquireZaiAccount(
     acquireSlot(a.id);
     return { account: a, release: () => releaseSlot(a.id) };
   }
-  const maxInFlight = Math.max(0, z.maxInFlightPerAccount ?? DEFAULT_POOL_SETTINGS.maxInFlightPerAccount);
+  const maxInFlight = Math.max(1, z.maxInFlightPerAccount ?? DEFAULT_POOL_SETTINGS.maxInFlightPerAccount);
   const waitMs = Math.max(0, z.acquireWaitMs ?? DEFAULT_POOL_SETTINGS.acquireWaitMs);
   const deadline = Date.now() + waitMs;
 
@@ -666,7 +666,7 @@ export function availabilityMatrix(now = Date.now()) {
         entry.capped++;
         releaseAt = q.startsAt!;
         capReason = 'Grant window not open yet';
-      } else if (q && q.remaining <= 0 && (!q.resetsAt || q.resetsAt > now)) {
+      } else if (q && !isModelEligible(a, model, now)) {
         status = 'no_credit';
         entry.noCredit++;
         releaseAt = q.resetsAt || 0;

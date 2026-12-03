@@ -140,7 +140,7 @@ function commitBalance(a: ZaiAccount, b: ReturnType<typeof parseBalance>, expect
   a.checkedAt = now;
   a.authStrikes = 0;
   a.quotaStrikes = 0;
-  a.hasPlan = isPlanActive(a, now);
+  a.hasPlan = !!a.plans?.length && isPlanActive(a, now);
   a.planCheckedAt = now;
 
   if (!b.plans.length && !Object.keys(b.quotas).length) {
