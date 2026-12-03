@@ -19,6 +19,10 @@ import {
   zaiState,
 } from './zai-pool';
 import { jwtClaims } from './zai-auth';
+import { generatorState, settleGeneratedClaim, unclaimedGeneratedAccounts } from './zai-generator';
+import { pickZaiClaimProxy } from './zai-proxies';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { parseSocksUrl, socksBridge } from './socks-bridge';
 
 const CLI_CLIENT_ID = 'client_P8X5CMWmlaRO9gyO-KSqtg';
 const CHAT_AUTHORIZE_URL = 'https://chat.z.ai/api/oauth/authorize';
@@ -81,6 +85,7 @@ export type ClaimOptions = {
   planId?: string;
   dryRun?: boolean;
   forceDirect?: boolean;
+  signal?: AbortSignal;
   routeId?: string;
   dailyOnly?: boolean;
   mintCaptcha?: () => Promise<CaptchaTicket | null>;
@@ -88,6 +93,14 @@ export type ClaimOptions = {
 };
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const claimRoute = new AsyncLocalStorage<{ proxy: string }>();
+
+function claimFetch(url: string, init: RequestInit & { polygateQuiet?: boolean }, route: string): Promise<Response> {
+  const selected = claimRoute.getStore();
+  if (!selected) return networkFetch(url, init, route);
+  const { polygateQuiet, ...request } = init;
+  return fetch(url, { ...request, proxy: selected.proxy || '' });
+}
 
 export function isStartPlanId(planId: string, includeCampaign = false): boolean {
   const id = (planId || '').trim();
@@ -149,7 +162,7 @@ export async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: stri
   const request = (url: string, init: RequestInit & { polygateQuiet?: boolean }, route: string) => {
     signal?.throwIfAborted();
     if (signal) init = { ...init, signal: AbortSignal.any([signal, ...(init.signal ? [init.signal] : [])]) };
-    if (proxyUrl === undefined) return networkFetch(url, init, route);
+    if (proxyUrl === undefined) return claimFetch(url, init, route);
     const { polygateQuiet, ...requestInit } = init;
     return fetch(url, { ...requestInit, proxy: proxyUrl || undefined });
   };
@@ -238,7 +251,8 @@ export async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: stri
   throw new GatewayError('OAuth CLI poll timed out waiting for ZCode token', 504);
 }
 
-async function resolveZcodeJwtForClaim(account: ZaiAccount, routeId: string, cached?: string): Promise<string> {
+async function resolveZcodeJwtForClaim(account: ZaiAccount, routeId: string, cached?: string, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
   if (cached) return cached;
   // Direct ZCode JWTs (whose issuer/client matches ZCode CLI/WorkOS or whose balance succeeds directly) work immediately;
   // chat.z.ai tokens are exchanged via the CLI OAuth flow when needed.
@@ -251,9 +265,9 @@ async function resolveZcodeJwtForClaim(account: ZaiAccount, routeId: string, cac
       if (claims.iss && /zcode|workos/i.test(String(claims.iss))) {
         return account.token;
       }
-      const probe = await networkFetch(
+      const probe = await claimFetch(
         `${base}/zcode-plan/billing/balance?app_version=${encodeURIComponent(ver)}`,
-        { headers: clientHeaders(account.token, mid, true), signal: AbortSignal.timeout(15_000), polygateQuiet: true },
+        { headers: clientHeaders(account.token, mid, true), signal: claimSignal(15_000, signal), polygateQuiet: true },
         routeId
       );
       const env: any = await probe.json().catch(() => undefined);
@@ -264,10 +278,14 @@ async function resolveZcodeJwtForClaim(account: ZaiAccount, routeId: string, cac
       // Try chat->zcode OAuth exchange below.
     }
   }
-  return await exchangeChatForZcodeJwt(account, routeId);
+  return await exchangeChatForZcodeJwt(account, routeId, undefined, signal);
 }
 
-async function reportAppActivity(zcodeJwt: string, mid: string, routeId: string): Promise<void> {
+function claimSignal(timeout: number, signal?: AbortSignal): AbortSignal {
+  return signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
+}
+
+async function reportAppActivity(zcodeJwt: string, mid: string, routeId: string, signal?: AbortSignal): Promise<void> {
   const base = rootZaiApi();
   const ver = zaiClientVersion() || APP_VERSION;
   let userId = '';
@@ -291,7 +309,7 @@ async function reportAppActivity(zcodeJwt: string, mid: string, routeId: string)
   };
   for (const elementName of ['app_launch', 'app_daily_active']) {
     try {
-      const r = await networkFetch(
+      const r = await claimFetch(
         `${base}/event/report`,
         {
           method: 'POST',
@@ -304,7 +322,7 @@ async function reportAppActivity(zcodeJwt: string, mid: string, routeId: string)
             event_type: 'view',
             event_extra_detail: {},
           }),
-          signal: AbortSignal.timeout(15_000),
+          signal: claimSignal(15_000, signal),
           polygateQuiet: true,
         },
         routeId
@@ -335,12 +353,12 @@ function walkPlanIds(node: unknown, out: ClaimOffer[], seen: Set<string>): void 
   for (const value of Object.values(obj)) walkPlanIds(value, out, seen);
 }
 
-async function fetchBillingPreview(zcodeJwt: string, mid: string, routeId: string): Promise<ClaimOffer[]> {
+async function fetchBillingPreview(zcodeJwt: string, mid: string, routeId: string, signal?: AbortSignal): Promise<ClaimOffer[]> {
   const base = rootZaiApi();
   const ver = zaiClientVersion() || APP_VERSION;
-  const r = await networkFetch(
+  const r = await claimFetch(
     `${base}/zcode-plan/billing/preview?app_version=${encodeURIComponent(ver)}&platform=${encodeURIComponent(claimPlatform())}`,
-    { headers: clientHeaders(zcodeJwt, mid, true), signal: AbortSignal.timeout(20_000), polygateQuiet: true },
+    { headers: clientHeaders(zcodeJwt, mid, true), signal: claimSignal(20_000, signal), polygateQuiet: true },
     routeId
   );
   if (!r.ok) {
@@ -357,16 +375,17 @@ async function fetchBillingPreview(zcodeJwt: string, mid: string, routeId: strin
     throw Object.assign(new GatewayError(`Billing preview failed (code=${j.code})`, 502), { code: j.code, routeProblem });
   }
   if (j.data === null || j.data === undefined) return [];
+  if (typeof j.data !== 'object') throw new GatewayError('Malformed billing preview data', 502);
   const found: ClaimOffer[] = [];
   walkPlanIds(j, found, new Set());
   return found;
 }
 
-async function fetchMarketingPlans(zcodeJwt: string, mid: string, routeId: string): Promise<ClaimOffer[]> {
+async function fetchMarketingPlans(zcodeJwt: string, mid: string, routeId: string, signal?: AbortSignal): Promise<ClaimOffer[]> {
   const base = rootZaiApi();
-  const r = await networkFetch(
+  const r = await claimFetch(
     `${base}/marketing/touch?seq=0`,
-    { headers: clientHeaders(zcodeJwt, mid, true), signal: AbortSignal.timeout(20_000), polygateQuiet: true },
+    { headers: clientHeaders(zcodeJwt, mid, true), signal: claimSignal(20_000, signal), polygateQuiet: true },
     routeId
   );
   if (!r.ok) {
@@ -382,7 +401,8 @@ async function fetchMarketingPlans(zcodeJwt: string, mid: string, routeId: strin
     const routeProblem = j.code === 3012 || j.code === 405 || j.code === -1;
     throw Object.assign(new GatewayError(`Marketing feed failed (code=${j.code})`, 502), { code: j.code, routeProblem });
   }
-  const deliveries = Array.isArray(j.data?.deliveries) ? j.data.deliveries : [];
+  if (!Array.isArray(j.data?.deliveries)) throw new GatewayError('Marketing response has no deliveries', 502);
+  const deliveries = j.data.deliveries;
   const offers: ClaimOffer[] = [];
   const seen = new Set<string>();
   for (const delivery of deliveries) {
@@ -413,12 +433,12 @@ async function fetchMarketingPlans(zcodeJwt: string, mid: string, routeId: strin
   return offers;
 }
 
-async function fetchClaimBalance(zcodeJwt: string, mid: string, routeId: string) {
+async function fetchClaimBalance(zcodeJwt: string, mid: string, routeId: string, signal?: AbortSignal) {
   const base = rootZaiApi();
   const ver = zaiClientVersion() || APP_VERSION;
-  const r = await networkFetch(
+  const r = await claimFetch(
     `${base}/zcode-plan/billing/balance?app_version=${encodeURIComponent(ver)}`,
-    { headers: clientHeaders(zcodeJwt, mid, true), signal: AbortSignal.timeout(20_000), polygateQuiet: true },
+    { headers: clientHeaders(zcodeJwt, mid, true), signal: claimSignal(20_000, signal), polygateQuiet: true },
     routeId
   );
   if (!r.ok) {
@@ -432,7 +452,12 @@ async function fetchClaimBalance(zcodeJwt: string, mid: string, routeId: string)
       routeProblem: j?.code === 3012 || j?.code === 405 || j?.code === -1,
     });
   }
-  return parseBalance(j.data);
+  const parsed = parseBalance(j.data);
+  const activeIds = (Array.isArray(j.data.plans) ? j.data.plans : [])
+    .filter((p: any) => p?.status === 'active' && typeof p.plan_id === 'string').map((p: any) => p.plan_id as string);
+  const entitlements = (Array.isArray(j.data.plans) ? j.data.plans : []).flatMap((p: any) =>
+    Array.isArray(p?.entitlements) ? p.entitlements.map((e: any) => e?.plan_id || p.plan_id).filter((id: unknown) => typeof id === 'string') : []);
+  return { ...parsed, activeIds: activeIds as string[], entitledIds: [...new Set<string>([...activeIds, ...entitlements])] };
 }
 
 async function postClaimPlan(
@@ -440,7 +465,8 @@ async function postClaimPlan(
   mid: string,
   planId: string,
   routeId: string,
-  ticket?: CaptchaTicket | null
+  ticket?: CaptchaTicket | null,
+  signal?: AbortSignal
 ): Promise<{ code: number; msg: string }> {
   const base = rootZaiApi();
   const headers = clientHeaders(zcodeJwt, mid, true);
@@ -451,13 +477,13 @@ async function postClaimPlan(
     if (ticket.region) headers['x-aliyun-captcha-verify-region'] = ticket.region;
   }
   try {
-    const r = await networkFetch(
+    const r = await claimFetch(
       `${base}/zcode-plan/billing/claim`,
       {
         method: 'POST',
         headers,
         body: JSON.stringify({ plan_id: planId }),
-        signal: AbortSignal.timeout(25_000),
+        signal: claimSignal(25_000, signal),
         polygateQuiet: true,
       },
       routeId
@@ -485,7 +511,7 @@ function updateAccountAfterClaim(account: ZaiAccount, parsed: ReturnType<typeof 
   account.plans = parsed.plans;
   account.quotas = parsed.quotas;
   account.checkedAt = now;
-  account.hasPlan = isPlanActive(account, now);
+  account.hasPlan = !!parsed.plans.length && isPlanActive(account, now);
   account.planCheckedAt = now;
   if (account.hasPlan && account.problem && /No active plan|^Exhausted:/i.test(account.problem)) {
     delete account.problem;
@@ -500,6 +526,7 @@ export async function claimStartForAccount(
   accountOrId: ZaiAccount | string,
   opts: ClaimOptions = {}
 ): Promise<ClaimResult> {
+  opts.signal?.throwIfAborted();
   const account = typeof accountOrId === 'string'
     ? zaiAccounts().find(a => a.id === accountOrId || a.email === accountOrId)
     : accountOrId;
@@ -526,10 +553,12 @@ export async function claimStartForAccount(
   };
 
   let route = pickRoute();
+  const selectedProxy = claimRoute.getStore();
+  if (selectedProxy) route = { id: 'direct', name: selectedProxy.proxy ? 'Verified proxy' : 'Direct' };
   const mid = perAccountDeviceMid(account);
   let zcodeJwt = '';
   try {
-    zcodeJwt = await resolveZcodeJwtForClaim(account, route.id, opts.cachedZcodeJwt);
+    zcodeJwt = await resolveZcodeJwtForClaim(account, route.id, opts.cachedZcodeJwt, opts.signal);
   } catch (e: any) {
     return {
       accountId: account.id,
@@ -547,25 +576,27 @@ export async function claimStartForAccount(
     };
   }
 
-  let initialBalance: ReturnType<typeof parseBalance> | undefined;
+  let initialBalance: Awaited<ReturnType<typeof fetchClaimBalance>> | undefined;
   try {
-    initialBalance = await fetchClaimBalance(zcodeJwt, mid, route.id);
+    initialBalance = await fetchClaimBalance(zcodeJwt, mid, route.id, opts.signal);
+    updateAccountAfterClaim(account, initialBalance);
   } catch (e: any) {
     // Continue and attempt activity/preview on next route if needed.
   }
 
-  const initialNames = (initialBalance?.plans || account.plans || []).map((p: { name: string }) => p.name).filter(Boolean);
-  const entitledIds = new Set<string>(initialNames);
-  const alreadyStarter = [...entitledIds].some(id => isStartPlanId(id, false));
+  const initialNames = initialBalance?.activeIds || [];
+  const entitledIds = new Set<string>(initialBalance?.entitledIds || []);
+  const alreadyStarter = initialNames.some(id => isStartPlanId(id));
 
-  await reportAppActivity(zcodeJwt, mid, route.id);
+  opts.signal?.throwIfAborted();
+  await reportAppActivity(zcodeJwt, mid, route.id, opts.signal);
 
   const offers: ClaimOffer[] = [];
   const seenOffers = new Set<string>();
   const errors: any[] = [];
   if (!alreadyStarter) {
     try {
-      for (const o of await fetchBillingPreview(zcodeJwt, mid, route.id)) {
+      for (const o of await fetchBillingPreview(zcodeJwt, mid, route.id, opts.signal)) {
         if (!seenOffers.has(o.planId)) {
           seenOffers.add(o.planId);
           offers.push(o);
@@ -576,7 +607,7 @@ export async function claimStartForAccount(
     }
   }
   try {
-    for (const o of await fetchMarketingPlans(zcodeJwt, mid, route.id)) {
+    for (const o of await fetchMarketingPlans(zcodeJwt, mid, route.id, opts.signal)) {
       if (!seenOffers.has(o.planId)) {
         seenOffers.add(o.planId);
         offers.push(o);
@@ -586,11 +617,12 @@ export async function claimStartForAccount(
     errors.push(e);
   }
 
+  opts.signal?.throwIfAborted();
   let candidates = opts.dailyOnly ? offers.filter(o => isCampaignPlanName(o.name)) : offers.slice();
   if (opts.planId && !candidates.some(c => c.planId === opts.planId)) {
     candidates.unshift({ planId: opts.planId, name: opts.planId, source: 'billing' });
   }
-  candidates = candidates.filter(c => !entitledIds.has(c.planId));
+  candidates = candidates.filter(c => c.planId === opts.planId || !entitledIds.has(c.planId));
 
   if (!offers.length && errors.length && !candidates.length) {
     const firstErr = errors[0];
@@ -643,15 +675,15 @@ export async function claimStartForAccount(
   for (const candidate of candidates) {
     if (needsCaptcha) break;
     for (let attempt = 0; attempt < 2; attempt++) {
+      opts.signal?.throwIfAborted();
       const ticket = await mint();
-      const resp = await postClaimPlan(zcodeJwt, mid, candidate.planId, route.id, ticket);
+      opts.signal?.throwIfAborted();
+      const resp = await postClaimPlan(zcodeJwt, mid, candidate.planId, route.id, ticket, opts.signal);
+      opts.signal?.throwIfAborted();
       lastCode = resp.code;
       lastMsg = `${candidate.planId}: ${resp.code} ${resp.msg}`.trim();
       if (isRouteCode(resp.code, resp.msg)) {
         routeError = { code: resp.code, msg: lastMsg };
-        if (attempt === 0 && !opts.routeId && !opts.forceDirect) {
-          route = pickRoute();
-        }
       }
       if (resp.code === 0 || resp.code === 1003 || resp.msg.toLowerCase().includes('already')) {
         granted.push(candidate.planId);
@@ -664,28 +696,26 @@ export async function claimStartForAccount(
       if (resp.code === 1001 || resp.code === 1005) {
         break;
       }
-      if (attempt === 0) await sleep(600);
+      if (attempt === 0) await sleep(2000);
     }
     terminalCodes.push(lastCode);
   }
 
-  let finalBalance: ReturnType<typeof parseBalance> | undefined;
+  let finalBalance: Awaited<ReturnType<typeof fetchClaimBalance>> | undefined;
+  let balanceError: any;
   try {
-    finalBalance = await fetchClaimBalance(zcodeJwt, mid, route.id);
+    finalBalance = await fetchClaimBalance(zcodeJwt, mid, route.id, opts.signal);
     updateAccountAfterClaim(account, finalBalance);
-  } catch {
-    if (granted.length && !account.hasPlan) {
-      account.hasPlan = true;
-      account.planCheckedAt = Date.now();
-      persist();
-    }
+  } catch (e) {
+    balanceError = e;
   }
 
-  const finalPlanNames = (finalBalance?.plans || account.plans || []).map((p: { name: string }) => p.name).filter(Boolean);
-  const mergedPlanNames = finalPlanNames.length ? finalPlanNames : [...entitledIds];
-  const activeStarterOrCampaign = mergedPlanNames.some((id: string) => isStartPlanId(id, true)) || isPlanActive(account);
-  const claimed = activeStarterOrCampaign || granted.length > 0;
-  const unavailable = !routeError && terminalCodes.length === candidates.length && terminalCodes.length > 0 && terminalCodes.every(c => c === 1005);
+  const mergedPlanNames = finalBalance?.activeIds || [];
+  opts.signal?.throwIfAborted();
+  const activeStarter = mergedPlanNames.some(id => isStartPlanId(id));
+  const activeCampaign = mergedPlanNames.some(id => ['zcode-v3-start-plan-1024', 'zcode-v3-start-plan-500m'].includes(id));
+  const claimed = activeStarter || activeCampaign || (granted.length > 0 && !!finalBalance?.entitledIds.some(id => isStartPlanId(id, true)));
+  const unavailable = !balanceError && !routeError && terminalCodes.length === candidates.length && terminalCodes.length > 0 && terminalCodes.every(c => c === 1005);
 
   const error = claimed
     ? undefined
@@ -693,14 +723,14 @@ export async function claimStartForAccount(
       ? 'The claim endpoint asked for an Aliyun captcha ticket (3007) — ensure captcha-mint or Chromium fallback is available.'
       : unavailable
         ? 'Server answered 1005 (quota/limit reached) for every offered plan.'
-        : lastMsg || 'Claim did not land';
+         : balanceError?.message || (lastCode === 1003 ? 'Already claimed, but not present in balance/entitlements yet; re-check after effective_at' : lastMsg || 'Claim did not land');
 
   return {
     accountId: account.id,
     email: label(account),
     ok: claimed,
     claimed,
-    alreadyClaimed: alreadyStarter && granted.length === 0,
+    alreadyClaimed: activeStarter && granted.length === 0,
     needsCaptcha,
     ...(unavailable ? { unavailable: true } : {}),
     routeProblem: !claimed && !needsCaptcha && !unavailable && (Boolean(routeError) || isRouteCode(lastCode, lastMsg)),
@@ -728,6 +758,7 @@ let batchState: ClaimBatchStatus = {
   results: [],
 };
 let batchPromise: Promise<ClaimBatchStatus> | null = null;
+let batchAbort: AbortController | undefined;
 
 export function claimBatchStatus(): ClaimBatchStatus {
   return { ...batchState, results: batchState.results.slice() };
@@ -736,13 +767,17 @@ export function claimBatchStatus(): ClaimBatchStatus {
 export function stopClaimBatch(): { ok: boolean; running: boolean } {
   if (!batchState.running) return { ok: true, running: false };
   batchState.stopRequested = true;
+  batchAbort?.abort();
   return { ok: true, running: true };
 }
 
 export function startClaimAll(opts: ClaimOptions & { includeAlreadyClaimed?: boolean; delayMs?: number } = {}): Promise<ClaimBatchStatus> {
   if (batchState.running && batchPromise) return batchPromise;
 
-  const accounts = zaiAccounts().filter(a => a.enabled !== false && (opts.includeAlreadyClaimed || !a.hasPlan));
+  const pending = unclaimedGeneratedAccounts();
+  const accounts = [...pending, ...(opts.includeAlreadyClaimed ? zaiAccounts().filter(a => a.enabled !== false
+    && !pending.some(p => p.email === a.email)) : [])];
+  batchAbort = new AbortController();
   batchState = {
     running: true,
     stopRequested: false,
@@ -767,7 +802,18 @@ export function startClaimAll(opts: ClaimOptions & { includeAlreadyClaimed?: boo
         const acc = accounts[i];
         batchState.currentEmail = label(acc);
         try {
-          const res = await claimStartForAccount(acc, opts);
+          const signal = claimSignal(600_000, batchAbort?.signal);
+          let proxy = '';
+          if (opts.forceDirect === false) {
+            try { proxy = await pickZaiClaimProxy(generatorState().options?.pinnedProxy, signal); }
+            catch { signal.throwIfAborted(); }
+          }
+          const socks = parseSocksUrl(proxy);
+          if (socks) proxy = await socksBridge(socks);
+          signal.throwIfAborted();
+          const res = await claimRoute.run({ proxy }, () => claimStartForAccount(acc, { ...opts, forceDirect: !proxy, signal }));
+          if (batchState.stopRequested) break;
+          if (res.claimed && pending.includes(acc) && !opts.dryRun) await settleGeneratedClaim(acc.email);
           batchState.results.push(res);
           batchState.done++;
           if (res.alreadyClaimed) batchState.alreadyClaimed++;
@@ -778,6 +824,7 @@ export function startClaimAll(opts: ClaimOptions & { includeAlreadyClaimed?: boo
             if (res.error) batchState.lastError = res.error;
           }
         } catch (e: any) {
+          if (batchState.stopRequested) break;
           const msg = redactError(String(e?.message || e));
           batchState.done++;
           batchState.failed++;
@@ -808,13 +855,14 @@ export function startClaimAll(opts: ClaimOptions & { includeAlreadyClaimed?: boo
       if (batchState.succeeded > 0) {
         notify('Z.ai batch claim completed', `${batchState.succeeded} account(s) received new plans.`, 'success');
       }
-      return claimBatchStatus();
     } finally {
       batchState.running = false;
       batchState.finishedAt = Date.now();
       batchState.currentEmail = '';
       batchPromise = null;
+      batchAbort = undefined;
     }
+    return claimBatchStatus();
   })();
 
   return batchPromise;
@@ -863,7 +911,7 @@ export async function tickClaimScheduler(nowMs = Date.now(), force = false): Pro
 
   schedulerAttemptAt = nowMs;
   try {
-    const res = await startClaimAll();
+    const res = await startClaimAll({ forceDirect: cfg.mode !== 'proxy' });
     if (res.lastError) {
       // "claim-all already running" and similar: leave the day pending so the
       // next retry window tries again (claim_schedule.py:142-148).

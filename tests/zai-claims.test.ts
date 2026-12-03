@@ -7,6 +7,7 @@ import {
   claimStartForAccount,
   parseDailyTime,
   startClaimAll,
+  stopClaimBatch,
   tickClaimScheduler,
   weekendWindow,
 } from '../backend/zai-claims';
@@ -202,7 +203,7 @@ test('batch claim runner and daily ClaimScheduler honor schedule and run once pe
   // After 10:00 UTC -> runs once and records lastRunDate
   expect(await tickClaimScheduler(Date.UTC(2026, 11, 2, 10, 5))).toBe(true);
   expect(sched.lastRunDate).toBe('2026-12-02');
-  expect(claimBatchStatus().done).toBe(1);
+  expect(claimBatchStatus().done).toBe(0);
   // Same day -> does not re-run
   expect(await tickClaimScheduler(Date.UTC(2026, 11, 2, 12, 0))).toBe(false);
 
@@ -210,4 +211,47 @@ test('batch claim runner and daily ClaimScheduler honor schedule and run once pe
   const batch = await startClaimAll({ includeAlreadyClaimed: true, delayMs: 0, forceDirect: true });
   expect(batch.total).toBe(1);
   expect(batch.done).toBe(1);
+});
+
+test('Stop batch aborts the active balance request and leaves it uncounted', async () => {
+  zaiAccounts().push({ id: 'cancel-me', email: 'cancel@example.test', name: 'Cancel', token: fakeJwt({ iss: 'https://zcode.z.ai' }), deviceMid: 'mid', expiresAt: 0, enabled: true, addedAt: 1 });
+  let ready!: () => void;
+  const started = new Promise<void>(resolve => { ready = resolve; });
+  let aborted = false;
+  globalThis.fetch = ((_url: unknown, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    ready();
+    init.signal?.addEventListener('abort', () => { aborted = true; reject(init.signal?.reason); }, { once: true });
+  })) as any;
+  const done = startClaimAll({ includeAlreadyClaimed: true, forceDirect: true, delayMs: 0 });
+  await started;
+  stopClaimBatch();
+  const status = await done;
+  expect(aborted).toBe(true);
+  expect(status.running).toBe(false);
+  expect(status.stopRequested).toBe(true);
+  expect(status.done).toBe(0);
+  expect(status.failed).toBe(0);
+});
+
+test('batch proxy mode uses the pinned exit and direct mode explicitly bypasses application proxies', async () => {
+  const previous = settings.zai!.generator;
+  const proxy = 'http://127.0.0.1:9999';
+  settings.zai!.generator = { options: { pinnedProxy: proxy } };
+  zaiAccounts().push({ id: 'route-me', email: 'route@example.test', name: 'Route', token: fakeJwt({ iss: 'https://zcode.z.ai' }), deviceMid: 'mid', expiresAt: 0, enabled: true, addedAt: 1 });
+  const exits: string[] = [];
+  globalThis.fetch = (async (url: unknown, init: any) => {
+    exits.push(init.proxy);
+    if (String(url).includes('/billing/balance')) return Response.json({ code: 0, data: { plans: [] } });
+    if (String(url).includes('/marketing/touch')) return Response.json({ code: 0, data: { deliveries: [] } });
+    return Response.json({ code: 0, data: [] });
+  }) as any;
+  try {
+    await startClaimAll({ includeAlreadyClaimed: true, forceDirect: false, dryRun: true, delayMs: 0 });
+    expect(exits.length).toBeGreaterThan(0);
+    expect(exits.every(exit => exit === proxy)).toBe(true);
+    exits.length = 0;
+    await startClaimAll({ includeAlreadyClaimed: true, forceDirect: true, dryRun: true, delayMs: 0 });
+    expect(exits.length).toBeGreaterThan(0);
+    expect(exits.every(exit => exit === '')).toBe(true);
+  } finally { settings.zai!.generator = previous; }
 });

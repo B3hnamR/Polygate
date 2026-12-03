@@ -60,6 +60,7 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
   const [busy, setBusy] = useState('');
   const [includeClaimed, setIncludeClaimed] = useState(false);
   const [dailyOnly, setDailyOnly] = useState(false);
+  const [forceDirect, setForceDirect] = useState(true);
   const [planId, setPlanId] = useState('');
   const [sched, setSched] = useState({ enabled: false, dailyTime: '19:02', utcOffsetHours: 8 });
   const [schedDirty, setSchedDirty] = useState(false);
@@ -130,7 +131,7 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
           </Badge>
         </div>
         <p className="subtle">
-          Exchanges account credentials via ZCode CLI OAuth, emits app activity telemetry, checks billing preview + marketing drop cards, and claims eligible Start Plan / Global / Weekend Build plans across unlocked routes.
+          Claims Start Plan and Global/Weekend Build offers for saved successful signups without a recorded grant. Accounts run one at a time; this does not create new signups.
         </p>
 
         <div className="form-grid three">
@@ -144,14 +145,20 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
             <Toggle checked={dailyOnly} onChange={setDailyOnly} label="Campaign drops only" detail="Filter to ZCODE GLOBAL / WEEKEND BUILD cards" />
           </div>
         </div>
+        <Field label="Batch Claim Connection">
+          <select value={forceDirect ? 'direct' : 'proxy'} disabled={batch.running || !!busy} onChange={e => setForceDirect(e.target.value === 'direct')}>
+            <option value="direct">Direct (no proxy)</option>
+            <option value="proxy">Proxy pool, then direct</option>
+          </select>
+        </Field>
 
         <div className="form-actions">
           {!batch.running ? (
             <>
-              <Button variant="primary" disabled={!!busy} onClick={() => void run('start', '/admin/zai/claims/start', { includeAlreadyClaimed: includeClaimed, dailyOnly, ...(planId.trim() ? { planId: planId.trim() } : {}) }, 'Batch claim started')}>
+              <Button variant="primary" disabled={!!busy} onClick={() => void run('start', '/admin/zai/claims/start', { forceDirect, includeAlreadyClaimed: includeClaimed, dailyOnly, ...(planId.trim() ? { planId: planId.trim() } : {}) }, 'Batch claim started')}>
                 <Play size={14} /> Claim All Pending
               </Button>
-              <Button disabled={!!busy} onClick={() => void run('dry', '/admin/zai/claims/start', { dryRun: true, includeAlreadyClaimed: includeClaimed, dailyOnly, ...(planId.trim() ? { planId: planId.trim() } : {}) }, 'Dry run check started')}>
+              <Button disabled={!!busy} onClick={() => void run('dry', '/admin/zai/claims/start', { forceDirect, dryRun: true, includeAlreadyClaimed: includeClaimed, dailyOnly, ...(planId.trim() ? { planId: planId.trim() } : {}) }, 'Dry run check started')}>
                 Dry Run (Check Offers)
               </Button>
             </>

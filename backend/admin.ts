@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { settings, publicSettings, persist, models, logs, stats, saveModel, removeModels, requestDetail, recentFailureDetails, recentBaselineDetails } from './state';
+import { settings, publicSettings, persist, models, logs, stats, saveModel, removeModels, redactError, requestDetail, recentFailureDetails, recentBaselineDetails } from './state';
 import { json, readJson, queue, probeResult, probeSummary, readiness } from './gateway';
 import { AUTO_CHECK_CHOICES, checkRuns, startCheck, stopCheck } from './model-checks';
 import { discover, identityState, syncIdentity, rankedModels, presentedOpenCodeVersion } from './providers';
@@ -303,7 +303,8 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     }
     if(pathname==='/admin/zai/claims/start'&&method==='POST'){
       const b=await readJson(req);
-      void startClaimAll({includeAlreadyClaimed:!!b.includeAlreadyClaimed,dryRun:!!b.dryRun,planId:typeof b.planId==='string'?b.planId.trim():undefined,dailyOnly:!!b.dailyOnly,forceDirect:!!b.forceDirect});
+      if(claimBatchStatus().running)throw new GatewayError('Batch claim is already running',409);
+      void startClaimAll({includeAlreadyClaimed:!!b.includeAlreadyClaimed,dryRun:!!b.dryRun,planId:typeof b.planId==='string'?b.planId.trim():undefined,dailyOnly:!!b.dailyOnly,forceDirect:!!b.forceDirect}).catch(e=>logEvent('error','zai-claims',redactError(String(e?.message||e))));
       return json(res,200,claimBatchStatus());
     }
     if(pathname==='/admin/zai/claims/stop'&&method==='POST'){await readJson(req);return json(res,200,stopClaimBatch());}
