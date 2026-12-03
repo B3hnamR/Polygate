@@ -78,7 +78,6 @@ type GenSnapshot = {
       browserDisplay: 'auto' | 'desktop' | 'virtual' | 'headless';
       retries: number;
       claimStart: boolean;
-      claim500: boolean;
     };
     aiJudge: { url: string; model: string; apiKey: string; apiKeySet: boolean };
   };
@@ -214,26 +213,29 @@ export function ZaiGeneratorPage({
   useEffect(() => {
     if (data && !manualDirty) setManualForm(data.settings);
     if (autoData && !autoDirty) setAutoForm(autoData.savedConfig);
-  }, [data, autoData, manualDirty, autoDirty]);
+  }, [data, autoData]);
 
   // Every selection is a preference, not a draft: persist edits shortly after
   // they stop changing, so a reload never silently reverts what was picked.
   // The API key is excluded; it is only sent by the explicit save.
-  const saving = useRef(false);
+  const saveQueue = useRef(Promise.resolve());
+  const currentForm = useRef(manualForm);
+  currentForm.current = manualForm;
+  function persistOptions(form: GenSnapshot['settings']) {
+    const saved = saveQueue.current.catch(() => {}).then(async () => {
+      await api('/admin/zai/generator/settings', form);
+      if (currentForm.current === form) setManualDirty(false);
+    });
+    saveQueue.current = saved;
+    return saved;
+  }
   useEffect(() => {
     if (!manualDirty || !manualForm) return;
-    const t = setTimeout(async () => {
-      if (saving.current) return;
-      saving.current = true;
-      try {
-        await api('/admin/zai/generator/settings', manualForm);
-        setManualDirty(false);
-        await reload();
-      } catch { /* keep the edit; the Save button reports the failure */ }
-      finally { saving.current = false; }
-    }, 600);
-    return () => clearTimeout(t);
-  }, [manualForm, manualDirty, reload]);
+    let queued = false;
+    const save = () => { queued = true; void persistOptions(manualForm).catch(() => {}); };
+    const t = setTimeout(save, 600);
+    return () => { clearTimeout(t); if (!queued) save(); };
+  }, [manualForm, manualDirty]);
 
   async function run<T = any>(name: string, path: string, body: unknown, okMsg = ''): Promise<T | null> {
     setBusy(name);
@@ -550,8 +552,8 @@ export function ZaiGeneratorPage({
         </p>
 
         <div className="form-grid three">
-          <Field label="Accounts to Generate">
-            <input type="number" min={1} max={50} value={manualCount} onChange={e => setManualCount(Number(e.target.value) || 1)} />
+          <Field label="Concurrent Browsers">
+            <input type="number" min={1} max={8} value={manualCount} onChange={e => setManualCount(Number(e.target.value) || 1)} />
           </Field>
           <Field label="Captcha Strategy">
             <Select
@@ -576,7 +578,7 @@ export function ZaiGeneratorPage({
                 setManualForm(f => f && ({ ...f, options: { ...f.options, browserDisplay: v as any } }));
               }}
             >
-              <option value="auto">Auto (desktop on Windows, headless on Linux VPS)</option>
+              <option value="auto">Auto (desktop, virtual display on Linux servers)</option>
               <option value="desktop">Desktop Browser</option>
               <option value="virtual">Linux Virtual Display (xvfb-run)</option>
               <option value="headless">Headless Chromium</option>
@@ -673,7 +675,6 @@ export function ZaiGeneratorPage({
                 type="password"
                 value={judgeKey}
                 onChange={e => {
-                  setManualDirty(true);
                   setJudgeKey(e.target.value);
                 }}
                 placeholder={manualForm.aiJudge.apiKeySet ? '•••••••• (saved)' : 'Uses gateway key if empty'}
@@ -690,22 +691,26 @@ export function ZaiGeneratorPage({
               />
             </Field>
           </div>
-          <Toggle
-            checked={manualForm.options.claimStart}
-            onChange={v => {
-              setManualDirty(true);
-              setManualForm(f => f && ({ ...f, options: { ...f.options, claimStart: v } }));
-            }}
-            label="Auto-claim Start Plan immediately after signup"
-          />
         </details>
+
+        <Toggle
+          checked={manualForm.options.claimStart}
+          onChange={v => {
+            setManualDirty(true);
+            setManualForm(f => f && ({ ...f, options: { ...f.options, claimStart: v } }));
+          }}
+          label="Claim Start Plan and Global/Weekend Build after signup"
+          detail="Runs the billing preview and marketing claim pass when enabled."
+        />
 
         <div className="form-actions" style={{ marginTop: 14 }}>
           <Button
             variant="primary"
             disabled={!!busy}
-            onClick={() =>
-              void run(
+            onClick={async () => {
+              try { await persistOptions(manualForm); }
+              catch (e: any) { notice(e.message || 'Could not save signup options', 'error'); return; }
+              await run(
                 'man-start',
                 '/admin/zai/generator/start',
                 {
@@ -714,13 +719,15 @@ export function ZaiGeneratorPage({
                   proxyTypes: manualForm.options.proxyTypes,
                   countryFilter: manualForm.options.countryFilter,
                   pinnedProxy: manualForm.options.pinnedProxy,
+                  vpnMode: manualForm.options.vpnMode,
+                  vpnPick: manualForm.options.vpnPick,
                   captcha: manualForm.options.captcha,
                   browserDisplay: manualForm.options.browserDisplay,
                   claimStart: manualForm.options.claimStart,
                 },
                 'Launched signup worker'
-              )
-            }
+              );
+            }}
           >
             <Play size={14} /> Start Manual Signup ({manualCount})
           </Button>
@@ -734,7 +741,7 @@ export function ZaiGeneratorPage({
             <RefreshCw size={14} /> Import Disk Results
           </Button>
           <Button
-            disabled={!!busy || !manualDirty}
+            disabled={!!busy || (!manualDirty && !judgeKey)}
             onClick={async () => {
               const payload = {
                 ...manualForm,
