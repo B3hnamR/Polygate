@@ -228,7 +228,8 @@ export function zaiBody(chat: any, model: string, deviceMid: string, sessionId: 
       delete out.tool_choice;
     }
     const asked = out.max_tokens ?? cap;
-    out.max_tokens = Number.isInteger(asked) && asked > 0 ? Math.min(asked, cap) : cap;
+    if (!Number.isInteger(asked) || asked <= 0) throw new Error('max_tokens must be a positive integer');
+    out.max_tokens = Math.min(asked, cap);
     out.system = bootstrapSystem(out.system, harness);
   } else {
     const messages: any[] = [];
@@ -272,13 +273,14 @@ export function zaiBody(chat: any, model: string, deviceMid: string, sessionId: 
     if (none && messages.some(m => m.content.some((b: any) => b.type === 'tool_use' || b.type === 'tool_result'))) {
       throw new Error("tool_choice \"none\" with earlier tool calls is not supported by Z.ai's coding plan.");
     }
-    if (chat.response_format != null && chat.response_format?.type !== 'text') {
+    if (chat.response_format != null) {
       throw new Error("response_format is not supported by Z.ai's coding plan.");
     }
-    for (const k of ['temperature', 'top_p', 'top_k']) if (chat[k] != null) out[k] = chat[k];
+    for (const k of ['temperature', 'top_p', 'top_k', 'metadata']) if (chat[k] != null) out[k] = structuredClone(chat[k]);
     if (chat.stop != null) out.stop_sequences = typeof chat.stop === 'string' ? [chat.stop] : chat.stop;
     const asked = chat.max_tokens ?? chat.max_completion_tokens ?? cap;
-    out.max_tokens = Number.isInteger(asked) && asked > 0 ? Math.min(asked, cap) : cap;
+    if (!Number.isInteger(asked) || asked <= 0) throw new Error('max_tokens must be a positive integer');
+    out.max_tokens = Math.min(asked, cap);
     const requestedEffort = chat.output_config?.effort ?? chat.reasoning_effort ?? chat.reasoningEffort ?? chat.reasoning?.effort;
     const disabledThinking = chat.enable_thinking === false || chat.reasoning?.enabled === false || chat.thinking?.type === 'disabled' || ['none', 'off', 'disabled'].includes(requestedEffort);
     if (disabledThinking) throw new Error('ZCode GLM models always use reasoning. Use reasoning_effort low, high, or max; disabling reasoning is not supported.');
@@ -287,7 +289,9 @@ export function zaiBody(chat: any, model: string, deviceMid: string, sessionId: 
     out.system = bootstrapSystem(undefined, harness);
   }
 
-  out.metadata = { ...(out.metadata || {}), user_id: JSON.stringify({ device_id: deviceMid, account_uuid: '', session_id: sessionId }) };
+  if (out.metadata == null || (typeof out.metadata === 'object' && !('user_id' in out.metadata))) {
+    out.metadata = { ...(out.metadata || {}), user_id: JSON.stringify({ device_id: deviceMid, account_uuid: '', session_id: sessionId }) };
+  }
   annotateMessages(out.messages, true);
   out.stream = true;
   return out;
@@ -331,13 +335,13 @@ export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string, on
           if (!init) empty.add(e.index);
           out(chunk({ tool_calls: [{ index: n, id: b.id, type: 'function', function: { name: b.name, arguments: init } }] }));
         } else if (b.text) out(chunk({ content: b.text }));
-        else if (b.thinking) out(chunk({ reasoning_content: b.thinking }));
+        else if (b.thinking) out(chunk({ reasoning_content: b.thinking, reasoning: b.thinking }));
         break;
       }
       case 'content_block_delta': {
         const d = e.delta || {};
         if (d.type === 'text_delta') out(chunk({ content: d.text || '' }));
-        else if (d.type === 'thinking_delta') out(chunk({ reasoning_content: d.thinking || '' }));
+        else if (d.type === 'thinking_delta') out(chunk({ reasoning_content: d.thinking || '', reasoning: d.thinking || '' }));
         else if (d.type === 'input_json_delta' && tools.has(e.index)) {
           if (d.partial_json) empty.delete(e.index);
           out(chunk({ tool_calls: [{ index: tools.get(e.index), function: { arguments: d.partial_json || '' } }] }));
@@ -511,14 +515,15 @@ export async function zaiChat(
     if (until > Date.now()) return quotaFail(a, model, until);
 
     let body: any;
-    try { body = zaiBody(chat, model, a.deviceMid, randomUUID(), ctx?.nativeAnthropic); } catch (e: any) { return fail(400, e.message); }
+    const sessionId = randomUUID();
+    try { body = zaiBody(chat, model, a.deviceMid, sessionId, ctx?.nativeAnthropic); } catch (e: any) { return fail(400, e.message); }
     const { system, messages, tools, tool_choice } = body;
     const input = accounting ? Math.ceil(JSON.stringify({ system, messages, tools, tool_choice }).length / 4) : 0;
 
     for (let attempt = 1; ; attempt++) {
       const route = routeForProvider(p, model);
       accounting?.before({ ...chat, max_tokens: body.max_tokens }, input, route.name, a.id);
-      const r = await networkFetch(url, { method: 'POST', headers: clientHeaders(a.token, a.deviceMid, false), body: JSON.stringify(body), signal, polygateQuiet: true }, route.id);
+      const r = await networkFetch(url, { method: 'POST', headers: clientHeaders(a.token, a.deviceMid, false, { sessionId, anthropicBeta: ctx?.nativeAnthropic?.['anthropic-beta'] }), body: JSON.stringify(body), signal, polygateQuiet: true }, route.id);
       const isJson = /application\/json/i.test(r.headers.get('content-type') || '');
       if (r.ok && !isJson && r.body) {
         return new Response(toOpenAI(r.body, model), { status: 200, headers: { 'content-type': 'text/event-stream' } });
@@ -582,7 +587,8 @@ export async function zaiChat(
 
     try {
       let body: any;
-      try { body = zaiBody(chat, model, a.deviceMid, randomUUID(), ctx?.nativeAnthropic); }
+      const sessionId = randomUUID();
+      try { body = zaiBody(chat, model, a.deviceMid, sessionId, ctx?.nativeAnthropic); }
       catch (e: any) { return fail(400, e.message); }
       const { system, messages, tools, tool_choice } = body;
       const input = accounting ? Math.ceil(JSON.stringify({ system, messages, tools, tool_choice }).length / 4) : 0;
@@ -602,7 +608,7 @@ export async function zaiChat(
         try {
           r = await networkFetch(url, {
             method: 'POST',
-            headers: clientHeaders(a.token, a.deviceMid, false, { anthropicBeta: ctx?.nativeAnthropic?.['anthropic-beta'] }),
+            headers: clientHeaders(a.token, a.deviceMid, false, { sessionId, anthropicBeta: ctx?.nativeAnthropic?.['anthropic-beta'] }),
             body: JSON.stringify(body),
             signal,
             polygateQuiet: true,

@@ -133,6 +133,9 @@ test('the request keeps ZCode 4.0.0\'s three-block system envelope, keeps caller
   expect(() => zai.zaiBody({ messages: [{ role: 'user', content: 'hi' }], reasoning_effort: 'none' }, 'GLM-5.4', 'd', 's')).toThrow(/always use reasoning/);
   expect(() => zai.effort({ reasoning_effort: 'bogus' })).toThrow(/Reasoning effort/);
   expect(() => zai.zaiBody({ messages: [{ role: 'user', content: 'x' }], response_format: { type: 'json_object' } }, 'GLM-5.4', 'd', 's')).toThrow(/response_format/);
+  expect(() => zai.zaiBody({ messages: [{ role: 'user', content: 'x' }], response_format: { type: 'text' } }, 'GLM-5.4', 'd', 's')).toThrow(/response_format/);
+  for (const max_tokens of [0, -1, 1.5, true, '32']) expect(() => zai.zaiBody({ messages: [{ role: 'user', content: 'hi' }], max_tokens }, 'GLM-5.4', 'd', 's')).toThrow(/positive integer/);
+  expect(zai.zaiBody({ messages: [{ role: 'user', content: 'hi' }], metadata: { user_id: 'caller-identity', custom: 'kept' } }, 'GLM-5.4', 'd', 's').metadata).toEqual({ user_id: 'caller-identity', custom: 'kept' });
 });
 
 test('the answer stream becomes OpenAI chunks with reasoning, text, finish and usage; a cut stream is an error', async () => {
