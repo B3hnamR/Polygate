@@ -13,30 +13,14 @@ export type KiloSyncStatus = {
   error: string;
 };
 
-const NON_REASONING_MARKERS = [
-  'embed',
-  'rerank',
-  'tts',
-  'whisper',
-  'speech',
-  'audio',
-  'moderation',
-  'guard',
-  'dall-e',
-  'imagen',
-];
-
 const VARIANT_LADDERS: [string, Record<string, any>][] = [
-  ['glm', { low: { reasoning: { effort: 'low' } }, high: { reasoning: { effort: 'high' } } }],
-  ['o1', { low: { reasoningEffort: 'low' }, medium: { reasoningEffort: 'medium' }, high: { reasoningEffort: 'high' } }],
-  ['o3', { low: { reasoningEffort: 'low' }, medium: { reasoningEffort: 'medium' }, high: { reasoningEffort: 'high' } }],
-  ['o4', { low: { reasoningEffort: 'low' }, medium: { reasoningEffort: 'medium' }, high: { reasoningEffort: 'high' } }],
-  ['claude', { high: { thinking: { type: 'enabled', budgetTokens: 16000 } } }],
+  ['glm-5.4', { low: { reasoning_effort: 'low' }, high: { reasoning_effort: 'high' }, max: { reasoning_effort: 'max' } }],
+  ['glm-5.3-flash', { low: { reasoning_effort: 'low' }, high: { reasoning_effort: 'high' }, max: { reasoning_effort: 'max' } }],
 ];
 
 function shouldFlagReasoning(modelId: string): boolean {
   const low = modelId.toLowerCase();
-  return !NON_REASONING_MARKERS.some(m => low.includes(m));
+  return low.trim() !== 'glm-5.3';
 }
 
 function ladderForModel(modelId: string): Record<string, any> | undefined {
@@ -98,8 +82,10 @@ export function stripJsonComments(text: string): string {
 }
 
 function isGatewayBaseUrl(rawUrl: string): boolean {
-  const low = rawUrl.trim().toLowerCase();
-  return low.includes('127.0.0.1') || low.includes('localhost') || low.includes('polygate') || low.includes('zcode');
+  try {
+    const url = new URL(rawUrl.includes('://') ? rawUrl : `http://${rawUrl}`);
+    return ['127.0.0.1', 'localhost', '0.0.0.0'].includes(url.hostname.toLowerCase());
+  } catch { return false; }
 }
 
 function providerBlocks(text: string): { name: string; start: number; end: number }[] {
@@ -154,7 +140,8 @@ function insertModelFlags(text: string, provider: string, models: Record<string,
       Object.entries(fields)
         .map(([k, v]) => `"${k}": ${JSON.stringify(v)}`)
         .join(',\n        ');
-    segment = segment.slice(0, m.index + m[0].length) + insertion + ',' + segment.slice(m.index + m[0].length);
+    const tail = segment.slice(m.index + m[0].length);
+    segment = segment.slice(0, m.index + m[0].length) + insertion + (tail.trimStart().startsWith('}') ? '' : ',') + tail;
     changed++;
   }
   if (!changed) return { text, changed: 0 };

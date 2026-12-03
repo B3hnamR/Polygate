@@ -56,21 +56,22 @@ test('client-sync strips JSONC comments, inspects Kilo models, and patches reaso
   const inspected = inspectKiloConfig(kiloPath);
   expect(inspected.found).toBe(true);
   expect(inspected.gatewayProviders).toEqual(['polygate']);
-  expect(inspected.modelsMissingFlag).toEqual(['glm-5.4']);
+  expect(inspected.modelsMissingFlag).toEqual(['glm-5.4', 'text-embed-3']);
   expect(inspected.needsSync).toBe(true);
 
   const dry = syncKiloReasoning({ path: kiloPath, dryRun: true });
-  expect(dry.models).toEqual(['glm-5.4']);
+  expect(dry.models).toEqual(['glm-5.4', 'text-embed-3']);
 
   const res = syncKiloReasoning({ path: kiloPath });
   expect(res.ok).toBe(true);
-  expect(res.changed).toBe(1);
+  expect(res.changed).toBe(2);
   expect(existsSync(res.backup)).toBe(true);
 
   const updated = JSON.parse(stripJsonComments(readFileSync(kiloPath, 'utf8')));
   expect(updated.provider.polygate.models['glm-5.4'].reasoning).toBe(true);
-  expect(updated.provider.polygate.models['glm-5.4'].variants.high.reasoning.effort).toBe('high');
-  expect(updated.provider.polygate.models['text-embed-3'].reasoning).toBeUndefined();
+  expect(updated.provider.polygate.models['glm-5.4'].variants.high.reasoning_effort).toBe('high');
+  expect(updated.provider.polygate.models['glm-5.4'].variants.max.reasoning_effort).toBe('max');
+  expect(updated.provider.polygate.models['text-embed-3'].reasoning).toBe(true);
   expect(inspectKiloConfig(kiloPath).needsSync).toBe(false);
 });
 
