@@ -1,6 +1,7 @@
-import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { dirname, extname, join, resolve } from 'node:path';
 import { logEvent } from './logbook';
 import { notify } from './notifications';
 import { pickPsiphon, psiphonVirtualRoute } from './psiphon';
@@ -47,7 +48,7 @@ export type WorkerInfo = {
 };
 
 /** What the board is allowed to see: everything but the signup password. */
-export type PublicWorkerInfo = Omit<WorkerInfo, 'password'> & { hasPassword: boolean };
+export type PublicWorkerInfo = Omit<WorkerInfo, 'password'> & { hasPassword: boolean; hasLog: boolean };
 
 /**
  * Mirror of generator.py:1138-1161. The child reports what it achieved in
@@ -121,6 +122,13 @@ export function generatorOutputDir(): string {
   return dir;
 }
 
+/** HHMMSS, matching the per-worker log name in generator.py:4229. */
+function stamp(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
 export function publicGeneratorSettings() {
   const g = generatorState();
   return {
@@ -176,7 +184,7 @@ export function updateGeneratorSettings(patch: Record<string, any>) {
   return publicGeneratorSettings();
 }
 
-const workers = new Map<string, { info: WorkerInfo; proc?: ChildProcess; timer?: ReturnType<typeof setTimeout>; stopRequested: boolean }>();
+const workers = new Map<string, { info: WorkerInfo; logFile: string; proc?: ChildProcess; timer?: ReturnType<typeof setTimeout>; stopRequested: boolean }>();
 let workerSeq = 0;
 
 function trimWorkerHistory(): void {
@@ -198,8 +206,9 @@ export function listWorkers(): PublicWorkerInfo[] {
       const { password, ...rest } = w.info;
       return {
         ...rest,
-        logs: w.info.logs.slice(-100),
-        hasPassword: w.info.status !== 'running' && !!password,
+        logs: w.info.logs.slice(-80),
+        hasPassword: w.info.status === 'finished' && !!password,
+        hasLog: w.info.status !== 'running' && w.info.status !== 'stopped' && existsSync(w.logFile),
       };
     })
     .sort((a, b) => b.startedAt - a.startedAt);
@@ -209,16 +218,38 @@ export function getWorkerLogs(id: string): string[] {
   return workers.get(id)?.info.logs.slice() || [];
 }
 
-/**
- * Port of api_dash.py:2071-2077: the password is only readable once the worker
- * has finished, and only if one was actually captured.
- */
-export function getWorkerPassword(id: string): { ok: true; password: string } | { ok: false; error: string } {
+export async function getWorkerDetails(id: string, startedAt: unknown, action: 'password' | 'log' | 'open-log') {
   const entry = workers.get(id);
-  if (!entry) return { ok: false, error: 'Worker is no longer available' };
-  if (entry.info.status === 'running') return { ok: false, error: 'Wait for the worker to finish' };
-  if (!entry.info.password) return { ok: false, error: 'No signup password was saved for this worker' };
-  return { ok: true, password: entry.info.password };
+  if (!entry || entry.info.startedAt !== startedAt) throw new GatewayError('Worker is no longer available', 404);
+  if (entry.info.status === 'running' || entry.info.status === 'stopped') throw new GatewayError('Wait for the worker to finish', 409);
+  if (action === 'password') {
+    if (!entry.info.password) throw new GatewayError('No signup password was saved for this worker', 404);
+    return { password: entry.info.password };
+  }
+  const path = resolve(entry.logFile);
+  const logDir = resolve(generatorOutputDir(), 'logs', 'workers');
+  if (dirname(path) !== logDir || extname(path).toLowerCase() !== '.log'
+    || !existsSync(path) || !statSync(path).isFile()) {
+    throw new GatewayError('Worker log file is unavailable', 404);
+  }
+  if (action === 'open-log' && process.platform !== 'win32') {
+    throw new GatewayError('Opening the file directly requires Windows. Use Copy log instead.', 400);
+  }
+  try {
+    if (action === 'open-log') {
+      const python = await resolvePythonExe();
+      if (!python) throw new Error('Python runtime unavailable');
+      await new Promise<void>((resolveOpen, reject) => {
+        const child = spawn(python, ['-c', 'import os, sys; os.startfile(sys.argv[1])', path], { windowsHide: true, stdio: 'ignore' });
+        child.once('error', reject);
+        child.once('close', code => code === 0 ? resolveOpen() : reject(new Error('Could not open log')));
+      });
+      return { opened: true };
+    }
+    return { log: readFileSync(path, 'utf8') };
+  } catch {
+    throw new GatewayError('Could not access the worker log file', 409);
+  }
 }
 
 export async function resolveWorkerExit(
@@ -474,7 +505,11 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
   // Per-process output suffix (generator.py:4314). Without it, parallel
   // workers append to one accounts.txt/plans.jsonl and clobber each other.
   env.ZAI_OUT_SUFFIX = workerId;
-  env.ZAI_LOG_FILE = join(outDir, `worker-${workerId}.log`);
+  // Sorted per-worker logs under <data>/logs/workers (generator.py:4225-4229),
+  // so the open-log action has one directory it can safely confine itself to.
+  const logDir = join(outDir, 'logs', 'workers');
+  mkdirSync(logDir, { recursive: true });
+  env.ZAI_LOG_FILE = join(logDir, `${workerId}_${stamp()}.log`);
   env.ZAI_INBOX_URL = mail.inboxUrl || '';
   env.ZAI_INBOX_SECRET = mail.inboxSecret || '';
   env.ZAI_MAIL_DOMAINS = domains.join(',');
@@ -555,7 +590,7 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
     logs: [],
   };
 
-  const entry = { info, proc: undefined as ChildProcess | undefined, timer: undefined as ReturnType<typeof setTimeout> | undefined, stopRequested: false };
+  const entry = { info, logFile: env.ZAI_LOG_FILE, proc: undefined as ChildProcess | undefined, timer: undefined as ReturnType<typeof setTimeout> | undefined, stopRequested: false };
   workers.set(workerId, entry);
   trimWorkerHistory();
 
@@ -700,10 +735,10 @@ export function removeGeneratorWorker(workerId: string): { removed: number } {
 }
 
 /** Clear every finished worker, leaving running ones in place. */
-export function clearFinishedWorkers(): { removed: number } {
+export function clearFinishedWorkers(kind?: 'manual' | 'autogen'): { removed: number } {
   let removed = 0;
   for (const [id, entry] of workers) {
-    if (entry.info.status !== 'running') { workers.delete(id); removed++; }
+    if (entry.info.status !== 'running' && (!kind || entry.info.kind === kind)) { workers.delete(id); removed++; }
   }
   return { removed };
 }

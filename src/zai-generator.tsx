@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { AlertCircle, Bot, ChevronRight, Clipboard, Cpu, KeyRound, Loader2, Pause, Play, RefreshCw, RotateCcw, Square, Terminal, Trash2, Wrench } from 'lucide-react';
+import { AlertCircle, Bot, ChevronRight, Clipboard, Cpu, FileText, KeyRound, Loader2, Pause, Play, RefreshCw, RotateCcw, Square, Terminal, Trash2, Wrench } from 'lucide-react';
 import { api } from './api';
 import { Badge, Button, Field, Progress, Select, Toggle, usePoll, when } from './ui';
 import type { Notice } from './panels';
@@ -18,6 +18,7 @@ type WorkerInfo = {
   logs: string[];
   email?: string;
   hasPassword?: boolean;
+  hasLog?: boolean;
   starter?: boolean | null;
   startPlan?: boolean;
   globalBuild?: boolean;
@@ -82,6 +83,7 @@ type GenSnapshot = {
     aiJudge: { url: string; model: string; apiKey: string; apiKeySet: boolean };
   };
   workers: WorkerInfo[];
+  platform: string;
   mailReady: boolean;
   usableDomains: string[];
   autogen: AutoGenSnap;
@@ -144,23 +146,20 @@ function planBadges(w: WorkerInfo): { label: string; tone: string }[] {
  * state, route, and its own log tail. A running worker opens expanded so new
  * output is visible without hunting for a tab.
  */
-function WorkerCard({ w, open, onToggle, onStop, onRemove, busy, notice }: {
-  w: WorkerInfo; open: boolean; onToggle: () => void; onStop: () => void; onRemove: () => void; busy: boolean; notice: Notice;
+function WorkerCard({ w, platform, open, onToggle, onStop, onRemove, busy, notice }: {
+  w: WorkerInfo; platform: string; open: boolean; onToggle: () => void; onStop: () => void; onRemove: () => void; busy: boolean; notice: Notice;
 }) {
   const live = w.status === 'running';
   const tail = w.logs.length ? w.logs.join('\n') : `Worker ${w.id} starting (${w.proxyUsed || 'direct'})…`;
-  const copyLog = async () => {
-    try { await navigator.clipboard.writeText(w.logs.join('\n')); notice('Log copied', 'ok'); }
-    catch { notice('Could not copy the log', 'error'); }
-  };
-  // The board snapshot carries a flag only; the secret is fetched on demand.
-  const copyPassword = async () => {
+  const detail = async (action: 'log' | 'open-log' | 'password') => {
     try {
-      const r = await api('/admin/zai/generator/workers/password', { id: w.id });
-      if (!r?.password) throw new Error(r?.error || 'No password');
-      await navigator.clipboard.writeText(r.password);
-      notice('Password copied', 'ok');
-    } catch { notice('Could not copy the password', 'error'); }
+      const r = await api(`/admin/zai/generator/workers/${action}`, { id: w.id, startedAt: w.startedAt });
+      if (action === 'open-log') notice('Log opened', 'ok');
+      else {
+        await navigator.clipboard.writeText(action === 'password' ? r.password : r.log);
+        notice(action === 'password' ? 'Password copied' : 'Log copied', 'ok');
+      }
+    } catch (e: any) { notice(e?.message || 'Could not read worker details', 'error'); }
   };
   return (
     <div className={`worker-card ${live ? 'live' : ''}`}>
@@ -176,8 +175,9 @@ function WorkerCard({ w, open, onToggle, onStop, onRemove, busy, notice }: {
         {w.imported > 0 && <span className="worker-chip">+{w.imported} imported</span>}
         {w.exitCode !== null && !live && <span className="faint text-xs">exit {w.exitCode}</span>}
         <span className="spacer" />
-        {w.hasPassword && <Button variant="quiet" onClick={copyPassword} title="Copy the signup password"><KeyRound size={14} /> Copy password</Button>}
-        {!!w.logs.length && <Button variant="quiet" onClick={copyLog} title="Copy this worker's log"><Clipboard size={14} /> Copy log</Button>}
+        {w.hasLog && platform === 'win32' && <Button variant="quiet" onClick={() => void detail('open-log')}><FileText size={14} /> Open log</Button>}
+        {w.hasLog && <Button variant="quiet" onClick={() => void detail('log')} title="Copy this worker's full log"><Clipboard size={14} /> Copy log</Button>}
+        {w.hasPassword && <Button variant="quiet" onClick={() => void detail('password')} title="Copy the signup password"><KeyRound size={14} /> Copy password</Button>}
         {live
           ? <Button variant="danger" disabled={busy} onClick={onStop}>{busy ? <Loader2 size={14} className="spin" /> : <Square size={14} />} Kill</Button>
           : <Button variant="quiet" disabled={busy} onClick={onRemove} title="Remove from the list" aria-label={`Remove ${w.id}`}><Trash2 size={14} /></Button>}
@@ -280,6 +280,25 @@ export function ZaiGeneratorPage({
       <Button onClick={() => go('Doctor')}>Open Doctor</Button>
     </div>
   );
+
+  const shownWorkers = data.workers.filter(w => mode === 'autogen' ? w.kind === 'autogen' : w.kind !== 'autogen');
+  const workerBoard = <section className="section-block form-section">
+    <div className="section-top">
+      <div className="section-title"><Cpu size={18} /><h2>Worker Processes &amp; Logs</h2></div>
+      <div className="row-actions">
+        <span className="subtle">{shownWorkers.filter(w => w.status === 'running').length} running</span>
+        {shownWorkers.some(w => w.status !== 'running') && <Button variant="quiet" disabled={!!busy} onClick={() => void run('wclear', '/admin/zai/generator/workers/clear', { kind: mode }, 'Cleared finished workers')}>Clear finished</Button>}
+      </div>
+    </div>
+    {shownWorkers.length ? <div className="worker-board">{shownWorkers.map(w => <WorkerCard
+      key={w.id} w={w} platform={data.platform}
+      open={expanded[w.id] ?? w.status === 'running'}
+      onToggle={() => setExpanded(s => ({ ...s, [w.id]: !(s[w.id] ?? w.status === 'running') }))}
+      onStop={() => void run(`stop-${w.id}`, '/admin/zai/generator/stop', { id: w.id }, `Stopping ${w.id}`)}
+      onRemove={() => void run(`rm-${w.id}`, '/admin/zai/generator/workers/remove', { id: w.id }, `Removed ${w.id}`)}
+      busy={busy === `stop-${w.id}` || busy === `rm-${w.id}`} notice={notice}
+    />)}</div> : <p className="muted">No worker runs recorded in this session yet.</p>}
+  </section>;
 
   if (mode === 'autogen') {
     const active = ['preparing', 'running', 'stopping'].includes(ag.status);
@@ -508,6 +527,7 @@ export function ZaiGeneratorPage({
             {ag.events.length ? ag.events.slice(-40).map(ev => `[${when(ev.ts)}] ${ev.message}`).join('\n') : 'No Auto Generate events yet.'}
           </div>
         </section>
+        {workerBoard}
       </div>
     );
   }
@@ -731,39 +751,7 @@ export function ZaiGeneratorPage({
         </div>
       </section>
 
-      <section className="section-block form-section">
-        <div className="section-top">
-          <div className="section-title">
-            <Cpu size={18} />
-            <h2>Worker Processes &amp; Logs</h2>
-          </div>
-          <div className="row-actions">
-            <span className="subtle">{data.workers.filter(w => w.status === 'running').length} running</span>
-            {data.workers.some(w => w.status !== 'running') && (
-              <Button variant="quiet" disabled={!!busy} onClick={() => void run('wclear', '/admin/zai/generator/workers/clear', {}, 'Cleared finished workers')}>Clear finished</Button>
-            )}
-          </div>
-        </div>
-
-        {data.workers.length > 0 ? (
-          <div className="worker-board">
-            {data.workers.map(w => (
-              <WorkerCard
-                key={w.id}
-                w={w}
-                open={expanded[w.id] ?? (w.status === 'running')}
-                onToggle={() => setExpanded(s => ({ ...s, [w.id]: !(s[w.id] ?? (w.status === 'running')) }))}
-                onStop={() => void run(`stop-${w.id}`, '/admin/zai/generator/stop', { id: w.id }, `Stopping ${w.id}`)}
-                onRemove={() => void run(`rm-${w.id}`, '/admin/zai/generator/workers/remove', { id: w.id }, `Removed ${w.id}`)}
-                busy={busy === `stop-${w.id}` || busy === `rm-${w.id}`}
-                notice={notice}
-              />
-            ))}
-          </div>
-        ) : (
-          <p className="muted">No worker runs recorded in this session yet.</p>
-        )}
-      </section>
+      {workerBoard}
     </div>
   );
 }

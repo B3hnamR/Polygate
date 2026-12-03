@@ -22,7 +22,7 @@ import { clearBlockedDomains, configureEmailRouting, deployMailWorker, isMailRea
 import { inspectKiloConfig, syncKiloReasoning } from './client-sync';
 import { autoGenerate } from './zai-autogen';
 import { repairStatus, runDoctor, runEnvironmentRepair } from './zai-doctor';
-import { clearFinishedWorkers, getWorkerLogs, getWorkerPassword, importGeneratedResultFiles, listWorkers, publicGeneratorSettings, removeGeneratorWorker, spawnGeneratorWorker, stopGeneratorWorker, updateGeneratorSettings } from './zai-generator';
+import { clearFinishedWorkers, getWorkerDetails, getWorkerLogs, importGeneratedResultFiles, listWorkers, publicGeneratorSettings, removeGeneratorWorker, spawnGeneratorWorker, stopGeneratorWorker, updateGeneratorSettings } from './zai-generator';
 import { clearZaiProxyLists, markZaiProxyOutcome, proxyFilterState, stopZaiProxyVerify, verifyPoolForZaiSignup, zaiProxyStatus } from './zai-proxies';
 import { deployRelay, inspectVercel, removeFromPlatform } from './relay-deploy';
 import { relayReport } from './metrics';
@@ -30,7 +30,7 @@ import { metrics, usage } from './metrics';
 import { createBackup, restoreBackup } from './backup';
 import { notices, markAllRead, clearNotices, testWebhook } from './notifications';
 import { httpsStatus, httpsApply, httpsDisable, httpsRenew } from './https';
-import { serverConfig, requirePassword } from './auth';
+import { clientIp, serverConfig, requirePassword } from './auth';
 import { previewRouting, needsOf } from './plan';
 import { toChat } from './protocols';
 import { GatewayError } from './queue';
@@ -337,7 +337,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(pathname==='/admin/zai/mail/blocked/clear'&&method==='POST'){await readJson(req);clearBlockedDomains();return json(res,200,publicMailSettings());}
     if(pathname==='/admin/zai/mail/block'&&method==='POST'){const b=await readJson(req);markDomainBlocked(String(b.domain||''));return json(res,200,publicMailSettings());}
     if(pathname==='/admin/zai/generator'&&method==='GET'){
-      return json(res,200,{settings:publicGeneratorSettings(),workers:listWorkers(),mailReady:isMailReady(),usableDomains:usableMailDomains(),autogen:autoGenerate.snapshot()});
+      return json(res,200,{settings:publicGeneratorSettings(),workers:listWorkers(),platform:process.platform,mailReady:isMailReady(),usableDomains:usableMailDomains(),autogen:autoGenerate.snapshot()});
     }
     if(pathname==='/admin/zai/generator/settings'&&method==='POST'){const b=await readJson(req);return json(res,200,{ok:true,settings:updateGeneratorSettings(b)});}
     if(pathname==='/admin/zai/generator/start'&&method==='POST'){
@@ -360,16 +360,15 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     }
     if(pathname==='/admin/zai/generator/stop'&&method==='POST'){const b=await readJson(req);return json(res,200,{...stopGeneratorWorker(typeof b.id==='string'?b.id:undefined),workers:listWorkers()});}
     if(pathname==='/admin/zai/generator/workers/remove'&&method==='POST'){const b=await readJson(req);return json(res,200,{...removeGeneratorWorker(typeof b.id==='string'?b.id:''),workers:listWorkers()});}
-    if(pathname==='/admin/zai/generator/workers/clear'&&method==='POST'){await readJson(req);return json(res,200,{...clearFinishedWorkers(),workers:listWorkers()});}
+    if(pathname==='/admin/zai/generator/workers/clear'&&method==='POST'){const b=await readJson(req);return json(res,200,{...clearFinishedWorkers(b.kind==='manual'||b.kind==='autogen'?b.kind:undefined),workers:listWorkers()});}
     if(pathname==='/admin/zai/generator/logs'&&method==='GET'){const id=new URL(req.url||'/','http://x').searchParams.get('id')||'';return json(res,200,{id,logs:getWorkerLogs(id)});}
-    // The signup password never rides along with the board snapshot; it is
-    // fetched on demand once the worker has exited (api_dash.py:2071-2077).
-    if(pathname==='/admin/zai/generator/workers/password'&&method==='POST'){
+    if(['/admin/zai/generator/workers/password','/admin/zai/generator/workers/log','/admin/zai/generator/workers/open-log'].includes(pathname)&&method==='POST'){
+      const action=pathname.split('/').pop() as 'password'|'log'|'open-log';
+      if(action!=='log'&&!/^(?:127\.0\.0\.1|::1|::ffff:127\.0\.0\.1|localhost)$/i.test(clientIp(req)))throw new GatewayError('This action is available on the gateway computer only',403);
       const b=await readJson(req);
-      const r=getWorkerPassword(typeof b.id==='string'?b.id:'');
-      if(!r.ok)return json(res,404,{error:r.error});
+      const r=await getWorkerDetails(typeof b.id==='string'?b.id:'',b.startedAt,action);
       res.setHeader('Cache-Control','no-store');
-      return json(res,200,{password:r.password});
+      return json(res,200,r);
     }
     if(pathname==='/admin/zai/generator/import-results'&&method==='POST'){await readJson(req);const r=await importGeneratedResultFiles();return json(res,200,{...r,...publicAccounts(),pool:availabilityMatrix()});}
     if(pathname==='/admin/zai/autogen'&&method==='GET')return json(res,200,{status:autoGenerate.snapshot(),savedConfig:autoGenerate.savedConfig()});
