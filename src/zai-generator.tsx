@@ -320,7 +320,7 @@ export function ZaiGeneratorPage({
             </Badge>
           </div>
           <p className="subtle">
-            Runs supervised signup workers until your target qualified Z.ai account count (or attempt budget) is met. Auto-pauses cleanly on domain blocks or consecutive failures, and recovers across gateway restarts.
+            Runs signup workers until your target qualified Z.ai account count or attempt budget is met. Pauses when email or routing needs repair, stops at the failure limit, and recovers progress after a restart.
           </p>
 
           <div className="warp-stats" style={{ marginBottom: 12 }}>
@@ -354,7 +354,7 @@ export function ZaiGeneratorPage({
               <input
                 type="number"
                 min={1}
-                max={500}
+                max={1000}
                 value={autoForm.target}
                 onChange={e => {
                   setAutoDirty(true);
@@ -366,7 +366,7 @@ export function ZaiGeneratorPage({
               <input
                 type="number"
                 min={1}
-                max={2000}
+                max={10000}
                 value={autoForm.attemptLimit}
                 onChange={e => {
                   setAutoDirty(true);
@@ -378,7 +378,7 @@ export function ZaiGeneratorPage({
               <input
                 type="number"
                 min={1}
-                max={8}
+                max={100}
                 value={autoForm.concurrency}
                 onChange={e => {
                   setAutoDirty(true);
@@ -390,7 +390,7 @@ export function ZaiGeneratorPage({
               <input
                 type="number"
                 min={0}
-                max={300}
+                max={3600}
                 value={autoForm.cooldownSeconds}
                 onChange={e => {
                   setAutoDirty(true);
@@ -398,7 +398,7 @@ export function ZaiGeneratorPage({
                 }}
               />
             </Field>
-            <Field label="Failure Limit (auto-pause)">
+            <Field label="Consecutive Failure Limit">
               <input
                 type="number"
                 min={1}
@@ -413,8 +413,8 @@ export function ZaiGeneratorPage({
             <Field label="Attempt Timeout (sec)">
               <input
                 type="number"
-                min={30}
-                max={900}
+                min={60}
+                max={3600}
                 value={autoForm.timeoutSeconds}
                 onChange={e => {
                   setAutoDirty(true);
@@ -430,7 +430,7 @@ export function ZaiGeneratorPage({
                   setAutoForm(f => f && ({ ...f, captcha: v as any }));
                 }}
               >
-                <option value="auto">Auto (Mint + AI fallback)</option>
+                <option value="auto">Auto (computer vision + AI judge)</option>
                 <option value="mint">Traceless Captcha Mint</option>
                 <option value="ai">AI Slider Judge</option>
                 <option value="classic">Classic Computer Vision</option>
@@ -444,24 +444,24 @@ export function ZaiGeneratorPage({
                   setAutoForm(f => f && ({ ...f, browserDisplay: v as 'background' | 'desktop' }));
                 }}
               >
-                <option value="background">Background / Headless (Xvfb/Server ready)</option>
+                <option value="background">Background (headless on Windows, Xvfb on Linux)</option>
                 <option value="desktop">Visible Desktop Window</option>
               </Select>
             </Field>
           </div>
 
           <div className="field" style={{ marginTop: 8 }}>
-            <span>Exit IP Sources (in priority order)</span>
+            <span>Exit IP Sources</span>
             <div className="chip-row" style={{ marginTop: 6 }}>
               {ALL_IP_SOURCES.map(src => {
-                const on = autoForm.ipSources.includes(src.id);
+                const on = (autoForm.ipSources.length ? autoForm.ipSources : [autoForm.ipSource]).includes(src.id as any);
                 return (
                   <button
                     key={src.id}
                     type="button"
                     className={`button ${on ? 'primary' : ''}`}
                     onClick={() => {
-                      const next = toggleSource(autoForm.ipSources, src.id) as AutoGenSnap['config']['ipSources'];
+                      const next = toggleSource(autoForm.ipSources.length ? autoForm.ipSources : [autoForm.ipSource], src.id) as AutoGenSnap['config']['ipSources'];
                       if (next.length) {
                         setAutoDirty(true);
                         setAutoForm(f => f && ({ ...f, ipSources: next, ipSource: next[0] }));
@@ -491,12 +491,12 @@ export function ZaiGeneratorPage({
                 <Pause size={14} /> Pause
               </Button>
             )}
-            {active && (
+            {(active || ag.status === 'paused' || ag.status === 'interrupted') && (
               <Button disabled={!!busy} onClick={() => void run('ag-stop', '/admin/zai/autogen/stop', {}, 'Stop requested')}>
                 <Square size={14} /> Stop
               </Button>
             )}
-            {!active && (
+            {!active && ag.status !== 'paused' && (
               <Button disabled={!!busy} onClick={() => void run('ag-reset', '/admin/zai/autogen/reset', {}, 'Reset progress')}>
                 <RotateCcw size={14} /> Reset Progress
               </Button>
