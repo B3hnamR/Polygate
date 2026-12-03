@@ -236,5 +236,88 @@ test('AutoGenerateController runs to goal completion, handles duplicates, pauses
   writeFileSync(journal, JSON.stringify({ status: 'running', runId: 'r1', counts: { qualified: 1 } }), 'utf8');
   const recovered = new AutoGenerateController({ journalPath: journal });
   expect(recovered.snapshot().status).toBe('interrupted');
-  expect(recovered.snapshot().reason).toBe('gateway_restart');
+  expect(recovered.snapshot().reason).toBe('process_restart');
+});
+
+test('autogen validates the original limits and never starts surplus workers for a one-account goal', async () => {
+  expect(() => validateAutoGenConfig({ target: 5, attemptLimit: 4 })).toThrow(/at least target/);
+  expect(() => validateAutoGenConfig({ concurrency: 0 })).toThrow(/concurrency/);
+  expect(validateAutoGenConfig({ mode: 'attempts', concurrency: 100, timeoutSeconds: 3600, attemptLimit: 10000 }).concurrency).toBe(100);
+  let launched = 0;
+  let finish!: (outcome: any) => void;
+  const controller = new AutoGenerateController({ journalPath: join(tempDir, 'goal.json'), hooks: {
+    preflight: async () => ({ ok: true }),
+    launchAttempt: async () => { launched++; return { stop: () => {}, done: new Promise(resolve => { finish = resolve; }) }; },
+  } });
+  await controller.start({ target: 1, attemptLimit: 5, concurrency: 3, cooldownSeconds: 0 });
+  await Bun.sleep(30);
+  expect(launched).toBe(1);
+  finish({ qualified: true, category: 'qualified', accountId: 'one-account' });
+  await Bun.sleep(30);
+  expect(controller.snapshot().status).toBe('completed');
+  expect(controller.snapshot().counts.qualified).toBe(1);
+});
+
+test('stop during asynchronous launch keeps the slot owned until its worker finishes', async () => {
+  let releaseLaunch!: () => void;
+  let finish!: (outcome: any) => void;
+  let stopped = false;
+  const gate = new Promise<void>(resolve => { releaseLaunch = resolve; });
+  const controller = new AutoGenerateController({ journalPath: join(tempDir, 'stop.json'), hooks: {
+    preflight: async () => ({ ok: true }),
+    launchAttempt: async () => { await gate; return { stop: () => { stopped = true; }, done: new Promise(resolve => { finish = resolve; }) }; },
+  } });
+  await controller.start({ target: 1, attemptLimit: 1, cooldownSeconds: 0 });
+  await Bun.sleep(20);
+  expect(controller.snapshot().active).toBe(1);
+  controller.stop();
+  expect(controller.snapshot().status).toBe('stopping');
+  await expect(controller.start()).rejects.toMatchObject({ status: 409 });
+  releaseLaunch();
+  await Bun.sleep(20);
+  expect(stopped).toBe(true);
+  finish({ qualified: true, category: 'qualified', accountId: 'late-account' });
+  await Bun.sleep(20);
+  expect(controller.snapshot().status).toBe('stopped');
+  expect(controller.snapshot().counts.qualified).toBe(0);
+});
+
+test('failure limit terminates a run and restart records each reserved attempt as interrupted', async () => {
+  const journal = join(tempDir, 'limits.json');
+  const controller = new AutoGenerateController({ journalPath: journal, hooks: {
+    preflight: async () => ({ ok: true }),
+    launchAttempt: async attemptId => ({ stop: () => {}, done: Promise.resolve({ attemptId, category: 'captcha_failed' }) }),
+  } });
+  await controller.start({ target: 1, attemptLimit: 2, concurrency: 1, failureLimit: 1, cooldownSeconds: 0 });
+  await Bun.sleep(30);
+  expect(controller.snapshot().status).toBe('failed');
+  expect(controller.snapshot().reason).toBe('failure_limit');
+  writeFileSync(journal, JSON.stringify({ status: 'paused', counts: { attempts: 2, completedAttempts: 0 }, activeAttempts: [{ id: 'a' }, { id: 'b' }] }));
+  const recovered = new AutoGenerateController({ journalPath: journal }).snapshot();
+  expect(recovered.status).toBe('interrupted');
+  expect(recovered.counts.completedAttempts).toBe(2);
+  expect(recovered.counts.interruptedAttempts).toBe(2);
+});
+
+test('a durable registration survives restart and late Stop without double-counting', async () => {
+  const journal = join(tempDir, 'receipt.json');
+  let attempt = '';
+  let finish!: (outcome: any) => void;
+  const controller = new AutoGenerateController({ journalPath: journal, hooks: {
+    preflight: async () => ({ ok: true }),
+    launchAttempt: async attemptId => { attempt = attemptId; return { stop: () => {}, done: new Promise(resolve => { finish = resolve; }) }; },
+  } });
+  await controller.start({ target: 1, attemptLimit: 1, cooldownSeconds: 0 });
+  await Bun.sleep(20);
+  controller.recordRegistration(attempt, 'durable-account');
+  const recovered = new AutoGenerateController({ journalPath: journal }).snapshot();
+  expect(recovered.counts.qualified).toBe(1);
+  expect(recovered.counts.interruptedAttempts).toBe(0);
+  expect(() => controller.recordRegistration(attempt, 'other-account')).toThrow(/identity/);
+  expect(() => controller.recordRegistration('foreign-1', 'durable-account')).toThrow();
+  controller.stop();
+  finish({ attemptId: attempt, category: 'stopped' });
+  await Bun.sleep(20);
+  expect(controller.snapshot().counts.qualified).toBe(1);
+  expect(new AutoGenerateController({ journalPath: journal }).snapshot().counts.qualified).toBe(1);
 });
