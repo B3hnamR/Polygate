@@ -115,14 +115,14 @@ test('claimStartForAccount runs CLI OAuth exchange, telemetry, preview+marketing
       return Response.json({
         code: 0,
         data: {
-          plans: claimedBalance ? [{ plan_id: 'zcode-start-plan', status: 'active' }] : [],
+          plans: claimedBalance ? [{ plan_id: 'zcode-v3-start-plan-0817', status: 'active' }] : [],
           quotas: claimedBalance ? { 'glm-4.7': { remaining: 500000, total: 500000 } } : {},
         },
       });
     }
     if (u.includes('/event/report')) return Response.json({ code: 0 });
     if (u.includes('/zcode-plan/billing/preview')) {
-      return Response.json({ code: 0, data: { plans: [{ plan_id: 'zcode-start-plan', name: 'Start Plan' }] } });
+      return Response.json({ code: 0, data: { plans: [{ plan_id: 'zcode-v3-start-plan-0817', name: 'Start Plan' }] } });
     }
     if (u.includes('/marketing/touch')) {
       return Response.json({
@@ -150,7 +150,7 @@ test('claimStartForAccount runs CLI OAuth exchange, telemetry, preview+marketing
   }) as any;
 
   const dry = await claimStartForAccount('acc-1', { dryRun: true, forceDirect: true });
-  expect(dry.offers.map(o => o.planId)).toEqual(['zcode-start-plan', 'zcode-weekend-99']);
+  expect(dry.offers.map(o => o.planId)).toEqual(['zcode-v3-start-plan-0817', 'zcode-weekend-99']);
   expect(dry.claimed).toBe(false);
 
   const res = await claimStartForAccount('acc-1', {
@@ -159,9 +159,9 @@ test('claimStartForAccount runs CLI OAuth exchange, telemetry, preview+marketing
   });
   expect(res.ok).toBe(true);
   expect(res.claimed).toBe(true);
-  expect(res.granted).toEqual(['zcode-start-plan', 'zcode-weekend-99']);
+  expect(res.granted).toEqual(['zcode-v3-start-plan-0817', 'zcode-weekend-99']);
   expect(zaiAccounts()[0].hasPlan).toBe(true);
-  expect(zaiAccounts()[0].plans?.some(p => p.name === 'zcode-start-plan')).toBe(true);
+  expect(zaiAccounts()[0].plans?.some(p => p.name === 'zcode-v3-start-plan-0817')).toBe(true);
 });
 
 test('batch claim runner and daily ClaimScheduler honor schedule and run once per day', async () => {
@@ -183,7 +183,7 @@ test('batch claim runner and daily ClaimScheduler honor schedule and run once pe
 
   globalThis.fetch = (async (url: any) => {
     const u = String(url);
-    if (u.includes('/zcode-plan/billing/balance')) return Response.json({ code: 0, data: { plans: [{ plan_id: 'zcode-start-plan', status: 'active' }] } });
+    if (u.includes('/zcode-plan/billing/balance')) return Response.json({ code: 0, data: { plans: [{ plan_id: 'zcode-v3-start-plan-0817', status: 'active' }] } });
     if (u.includes('/event/report')) return Response.json({ code: 0 });
     if (u.includes('/marketing/touch')) return Response.json({ code: 0, data: { deliveries: [] } });
     return Response.json({ code: 0, data: null });

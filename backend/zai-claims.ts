@@ -90,13 +90,9 @@ export type ClaimOptions = {
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 export function isStartPlanId(planId: string, includeCampaign = false): boolean {
-  const id = (planId || '').trim().toLowerCase();
-  if (!id) return false;
-  if (id.includes('start-plan') || id.includes('starter')) return true;
-  if (includeCampaign && (id.includes('global') || id.includes('weekend') || id.includes('campaign') || id.includes('build'))) {
-    return true;
-  }
-  return id.startsWith('zcode-');
+  const id = (planId || '').trim();
+  return id.startsWith('zcode-v3-start-plan-')
+    && (includeCampaign || !['zcode-v3-start-plan-1024', 'zcode-v3-start-plan-500m'].includes(id));
 }
 
 export function isCampaignPlanName(name: string): boolean {
@@ -146,14 +142,21 @@ function rootZaiApi(): string {
   return (zaiBaseUrl() || ZAI_BASE).replace(/\/$/, '');
 }
 
-async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: string): Promise<string> {
+export async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: string, proxyUrl?: string, signal?: AbortSignal): Promise<string> {
   const base = rootZaiApi();
   const ver = zaiClientVersion() || APP_VERSION;
   const mid = perAccountDeviceMid(account);
+  const request = (url: string, init: RequestInit & { polygateQuiet?: boolean }, route: string) => {
+    signal?.throwIfAborted();
+    if (signal) init = { ...init, signal: AbortSignal.any([signal, ...(init.signal ? [init.signal] : [])]) };
+    if (proxyUrl === undefined) return networkFetch(url, init, route);
+    const { polygateQuiet, ...requestInit } = init;
+    return fetch(url, { ...requestInit, proxy: proxyUrl || undefined });
+  };
   let pollToken = randomBytes(32).toString('hex');
 
   const initHeaders = clientHeaders(pollToken, mid, false);
-  const initResp = await networkFetch(
+  const initResp = await request(
     `${base}/oauth/cli/init`,
     {
       method: 'POST',
@@ -173,7 +176,7 @@ async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: string): Pr
   const authorizeUrl = String(initJson.data.authorize_url || '');
   const stateMatch = /[?&]state=([^&]+)/.exec(authorizeUrl);
   const state = stateMatch ? decodeURIComponent(stateMatch[1]) : '';
-  const intervalMs = Math.max(500, Math.min(5000, Number(initJson.data.poll_interval_sec || 1) * 1000));
+  const intervalMs = Math.max(1, Math.trunc(Number(initJson.data.poll_interval_sec || 2))) * 1000;
   const redirectUri = `${base.replace(/\/api\/v1$/, '')}/app/oauth/login?redirect=${encodeURIComponent('zcode://oauth/callback')}&app_version=${encodeURIComponent(ver)}`;
 
   const authBody = new URLSearchParams({
@@ -183,7 +186,7 @@ async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: string): Pr
     response_type: 'code',
     action: 'approve',
   });
-  const authResp = await networkFetch(
+  const authResp = await request(
     CHAT_AUTHORIZE_URL,
     {
       method: 'POST',
@@ -209,15 +212,15 @@ async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: string): Pr
     );
   }
 
-  const cbResp = await networkFetch(
+  const cbResp = await request(
     `${base}/oauth/cli/callback/zai?code=${encodeURIComponent(codeMatch[1])}&state=${encodeURIComponent(state)}`,
     { headers: initHeaders, signal: AbortSignal.timeout(25_000), polygateQuiet: true },
     routeId
   );
   await cbResp.body?.cancel().catch(() => {});
 
-  for (let i = 0; i < 12; i++) {
-    const pollResp = await networkFetch(
+  for (let i = 0; i < 15; i++) {
+    const pollResp = await request(
       `${base}/oauth/cli/poll/${encodeURIComponent(flowId)}`,
       { headers: clientHeaders(pollToken, mid, false), signal: AbortSignal.timeout(20_000), polygateQuiet: true },
       routeId
@@ -230,7 +233,7 @@ async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: string): Pr
     if (data?.status === 'expired' || data?.status === 'denied' || data?.status === 'cancelled') {
       throw new GatewayError(`OAuth CLI flow ${data.status}`, 400);
     }
-    if (i < 11) await sleep(intervalMs);
+    if (i < 14) await sleep(intervalMs);
   }
   throw new GatewayError('OAuth CLI poll timed out waiting for ZCode token', 504);
 }
