@@ -20,10 +20,10 @@ function fakeJwt(id: string): string {
   return `${h}.${b}.sig`;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   tempDir = mkdtempSync(join(tmpdir(), 'polygate-gen-'));
   zaiAccounts().length = 0;
-  clearZaiProxyLists('all');
+  await clearZaiProxyLists('all');
   if (settings.zai) delete settings.zai.generator;
 });
 
@@ -82,9 +82,13 @@ test('zai-doctor locates bundled generator/mail-worker/captcha-mint resources cl
   expect(report.checks.find(c => c.id === 'generator_scripts')?.ok).toBe(true);
   expect(report.checks.find(c => c.id === 'mail_worker')?.ok).toBe(true);
   expect(report.checks.find(c => c.id === 'captcha_mint')?.ok).toBe(true);
-});
+}, 30_000);
 
 test('zai-proxies filters used/bad/dead/country lists cleanly and Lookup resolves country codes', async () => {
+  const original = findGeneratorDir()!;
+  writeFileSync(join(tempDir, 'main.py'), '');
+  writeFileSync(join(tempDir, 'proxy_pool.py'), `import sys\nfrom pathlib import Path\nsys.path.insert(0,${JSON.stringify(original).replace(/\\\\/g, '/')})\nsource=Path(${JSON.stringify(join(original, 'proxy_pool.py')).replace(/\\\\/g, '/')})\nexec(compile(source.read_text(encoding='utf-8'),str(source),'exec'),globals())\nprobe_detailed=lambda url,timeout:(0.08,'')\ngeo.lookup_many=lambda hosts,**kw:{h:('US' if h=='5.6.7.8' else 'DE') for h in hosts}\n`);
+  updateGeneratorSettings({ zcodeautoDir: tempDir });
   addVerified(
     [
       { url: 'http://1.2.3.4:8080', proxy: 'http://1.2.3.4:8080', proto: 'http', host: '1.2.3.4', port: 8080 },
@@ -97,21 +101,17 @@ test('zai-proxies filters used/bad/dead/country lists cleanly and Lookup resolve
   );
   expect(storedProxies().length).toBeGreaterThanOrEqual(2);
 
-  globalThis.fetch = (async () =>
-    Response.json([
-      { status: 'success', query: '1.2.3.4', countryCode: 'DE' },
-      { status: 'success', query: '5.6.7.8', countryCode: 'US' },
-    ])) as any;
   await lookupProxyCountries(['1.2.3.4', '5.6.7.8']);
-
-  expect(pickZaiSignupProxy({ types: 'socks5', countryFilter: 'US' })).toBe('socks5://5.6.7.8:1080');
-  markZaiProxyOutcome('socks5://5.6.7.8:1080', 'used');
-  expect(pickZaiSignupProxy({ types: 'socks5', countryFilter: 'US' })).toBeNull();
+  const { verifyPoolForZaiSignup } = await import('../backend/zai-proxies');
+  expect((await verifyPoolForZaiSignup()).error).toBe('');
+  expect(await pickZaiSignupProxy({ types: 'socks5', countryFilter: 'US' })).toBe('socks5://5.6.7.8:1080');
+  await markZaiProxyOutcome('socks5://5.6.7.8:1080', 'used');
+  expect(await pickZaiSignupProxy({ types: 'socks5', countryFilter: 'US' })).toBeNull();
   expect(zaiProxyStatus().usedCount).toBe(1);
 
-  clearZaiProxyLists('used');
+  await clearZaiProxyLists('used');
   expect(zaiProxyStatus().usedCount).toBe(0);
-}, 30_000);
+}, 20_000);
 
 test('zai-generator persists masked AI Judge settings, resolves direct exit, and imports result token files', async () => {
   const pub = updateGeneratorSettings({

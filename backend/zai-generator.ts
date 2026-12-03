@@ -4,18 +4,18 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync 
 import { dirname, extname, join, resolve } from 'node:path';
 import { logEvent } from './logbook';
 import { notify } from './notifications';
-import { pickPsiphon, psiphonVirtualRoute } from './psiphon';
+import { psiphonRegionsReady, psiphonVirtualRoute } from './psiphon';
 import { GatewayError } from './queue';
 import { parseSocksUrl, socksBridge } from './socks-bridge';
 import { persist, redactError, settings, stateDir } from './state';
-import { pickSurfshark, surfsharkVirtualRoute } from './surfshark';
+import { surfsharkRegionsReady, surfsharkVirtualRoute } from './surfshark';
 import type { ZaiGeneratorOptions, ZaiGeneratorSettings } from './types';
 import { importAccount, jwtClaims } from './zai-auth';
 import { findBunExecutable, findMintScript } from './zai-captcha';
 import { findGeneratorDir, resolvePythonExe } from './zai-doctor';
 import { isMailReady, mailState, markDomainBlocked, usableMailDomains } from './zai-mail';
 import { zaiAccounts, zaiState } from './zai-pool';
-import { markZaiProxyOutcome, pickZaiSignupProxy } from './zai-proxies';
+import { zaiProxyStatus } from './zai-proxies';
 
 const MASK = '••••••••';
 const MAX_LOGS = 500;
@@ -254,51 +254,44 @@ export async function getWorkerDetails(id: string, startedAt: unknown, action: '
 
 export async function resolveWorkerExit(
   sources: GeneratorIpSource[],
-  opts: { pinnedProxy?: string; proxyTypes?: string; countryFilter?: string; vpnMode?: 'spread' | 'single'; vpnPick?: string } = {}
+  opts: { pinnedProxy?: string; proxyTypes?: string; countryFilter?: string; vpnMode?: 'spread' | 'single'; vpnPick?: string; history?: { last: string }; checkOnly?: boolean } = {}
 ): Promise<{ ipSource: GeneratorIpSource; rawProxy: string; bridgedProxy: string } | null> {
-  for (const src of sources) {
-    if (src === 'pool') {
-      const p = pickZaiSignupProxy({ types: opts.proxyTypes, countryFilter: opts.countryFilter });
-      if (p) {
-        const parsed = parseSocksUrl(p);
-        const bridged = parsed ? await socksBridge(parsed).catch(() => p) : p;
-        return { ipSource: 'pool', rawProxy: p, bridgedProxy: bridged };
+  const vpns = sources.filter(s => s === 'psiphon' || s === 'surfshark');
+  const choices: { source: GeneratorIpSource; key: string; proxy: string }[] = [];
+  for (const source of vpns.length ? vpns : sources) {
+    if (source === 'psiphon' || source === 'surfshark') {
+      const rows = source === 'psiphon' ? psiphonRegionsReady() : surfsharkRegionsReady();
+      for (const row of rows) {
+        const route = source === 'psiphon' ? psiphonVirtualRoute(row.region) : surfsharkVirtualRoute(row.region);
+        if (route?.url) choices.push({ source, key: `${source}:${row.region}`, proxy: route.url });
       }
-    } else if (src === 'psiphon') {
-      const picked = opts.vpnMode === 'single' && opts.vpnPick
-        ? { region: opts.vpnPick.toUpperCase() }
-        : pickPsiphon(new Set(), 'zai');
-      if (picked) {
-        const route = psiphonVirtualRoute(picked.region);
-        if (route?.url) {
-          const parsed = parseSocksUrl(route.url);
-          const bridged = parsed ? await socksBridge(parsed).catch(() => route.url) : route.url;
-          return { ipSource: 'psiphon', rawProxy: route.url, bridgedProxy: bridged };
-        }
-      }
-    } else if (src === 'surfshark') {
-      const picked = opts.vpnMode === 'single' && opts.vpnPick
-        ? { region: opts.vpnPick.toLowerCase() }
-        : pickSurfshark(new Set(), 'zai');
-      if (picked) {
-        const route = surfsharkVirtualRoute(picked.region);
-        if (route?.url) {
-          const parsed = parseSocksUrl(route.url);
-          const bridged = parsed ? await socksBridge(parsed).catch(() => route.url) : route.url;
-          return { ipSource: 'surfshark', rawProxy: route.url, bridgedProxy: bridged };
-        }
-      }
-    } else if (src === 'pin' && opts.pinnedProxy) {
-      const p = opts.pinnedProxy.trim();
-      const parsed = parseSocksUrl(p);
-      const bridged = parsed ? await socksBridge(parsed).catch(() => p) : p;
-      return { ipSource: 'pin', rawProxy: p, bridgedProxy: bridged };
-    } else if (src === 'direct') {
-      return { ipSource: 'direct', rawProxy: '', bridgedProxy: '' };
-    }
+    } else if (source === 'pool') {
+      if (zaiProxyStatus({ types: opts.proxyTypes, country: opts.countryFilter }).verifiedCount) choices.push({ source, key: source, proxy: '' });
+    } else if (source === 'direct') choices.push({ source, key: source, proxy: '' });
+    else if (source === 'pin' && opts.pinnedProxy) choices.push({ source, key: source, proxy: opts.pinnedProxy.trim() });
   }
-  return null;
+  if (!choices.length) return null;
+  const history = opts.history || manualExitHistory;
+  let chosen: (typeof choices)[number];
+  if (vpns.length && opts.vpnMode === 'single') chosen = choices.find(e => e.key === opts.vpnPick || e.key.split(':')[1] === opts.vpnPick) || choices[0];
+  else {
+    const fresh = choices.filter(e => e.key !== history.last);
+    const available = fresh.length ? fresh : choices;
+    const providers = [...new Set(available.map(e => e.source))];
+    const source = providers[Math.floor(Math.random() * providers.length)];
+    const exits = available.filter(e => e.source === source);
+    chosen = exits[Math.floor(Math.random() * exits.length)];
+  }
+  history.last = chosen.key;
+  if (opts.checkOnly) return { ipSource: chosen.source, rawProxy: chosen.proxy, bridgedProxy: chosen.proxy };
+  // AutoZCoder leaves pool selection to main.py, which verifies and atomically
+  // reserves the exit immediately before signup and can rotate it on retry.
+  if (chosen.source === 'pool') return { ipSource: 'pool', rawProxy: 'pool', bridgedProxy: '' };
+  const parsed = parseSocksUrl(chosen.proxy);
+  return { ipSource: chosen.source, rawProxy: chosen.proxy, bridgedProxy: parsed ? await socksBridge(parsed) : chosen.proxy };
 }
+
+const manualExitHistory = { last: '' };
 
 async function upsertGeneratedLine(email: string, token: string): Promise<'added' | 'updated' | 'skipped'> {
   let claims: Record<string, any>;
@@ -670,10 +663,6 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
         if (!info.email) info.email = email;
       }
 
-      if (exit.rawProxy && exit.ipSource === 'pool') {
-        if (info.imported > 0) markZaiProxyOutcome(exit.rawProxy, 'used');
-        else if (classifyFailure(info.logs, timedOut, entry.stopRequested) === 'proxy_unavailable') markZaiProxyOutcome(exit.rawProxy, 'dead');
-      }
 
       if (entry.stopRequested) {
         info.status = 'stopped';

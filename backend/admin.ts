@@ -391,12 +391,12 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(pathname==='/admin/zai/proxies/verify'&&method==='POST'){
       const b=await readJson(req);
       if(typeof b.preset==='string'&&['balanced','thorough','fast'].includes(b.preset)){proxyFilterState().preset=b.preset;persist();}
-      void verifyPoolForZaiSignup({concurrency:b.concurrency?bounded(b.concurrency,1,32):undefined,timeoutMs:b.timeoutMs?bounded(b.timeoutMs,2000,30000):undefined,limit:b.limit?bounded(b.limit,1,1000):undefined,includeCaptchaHost:typeof b.includeCaptchaHost==='boolean'?b.includeCaptchaHost:undefined});
+      void verifyPoolForZaiSignup({action:['all','verify','recheck','countries'].includes(b.action)?b.action:'verify',concurrency:b.concurrency?bounded(b.concurrency,1,1000):undefined,timeoutMs:b.timeoutMs?bounded(b.timeoutMs,2000,30000):undefined,limit:b.limit?bounded(b.limit,1,150000):undefined});
       return json(res,200,zaiProxyStatus());
     }
     if(pathname==='/admin/zai/proxies/stop'&&method==='POST'){await readJson(req);stopZaiProxyVerify();return json(res,200,zaiProxyStatus());}
-    if(pathname==='/admin/zai/proxies/clear'&&method==='POST'){const b=await readJson(req);const w=['used','bad','dead','all'].includes(b.which)?b.which:'all';clearZaiProxyLists(w);return json(res,200,zaiProxyStatus());}
-    if(pathname==='/admin/zai/proxies/mark'&&method==='POST'){const b=await readJson(req);if(typeof b.url==='string'&&['used','bad','dead'].includes(b.outcome))markZaiProxyOutcome(b.url,b.outcome);return json(res,200,zaiProxyStatus());}
+    if(pathname==='/admin/zai/proxies/clear'&&method==='POST'){const b=await readJson(req);const w=['used','bad','dead','all'].includes(b.which)?b.which:'all';await clearZaiProxyLists(w);return json(res,200,zaiProxyStatus());}
+    if(pathname==='/admin/zai/proxies/mark'&&method==='POST'){const b=await readJson(req);if(typeof b.url==='string'&&['used','bad','dead'].includes(b.outcome))await markZaiProxyOutcome(b.url,b.outcome);return json(res,200,zaiProxyStatus());}
   }
   if(pathname==='/admin/routes'&&method==='POST'){
     const b=await readJson(req);if(!['proxy','relay','warp'].includes(b.kind))throw new GatewayError('Choose proxy, relay, or WARP',400);
