@@ -81,18 +81,17 @@ const DEFAULT_OPTIONS: Required<ZaiGeneratorOptions> = {
   browsers: 1,
   // Manual signup is supervised by definition: the operator drags the slider
   // in a real window. Auto Generate overrides both for unattended runs.
-  captcha: 'manual',
+  captcha: process.platform === 'linux' ? 'ai' : 'manual',
   aiJudge: 'auto',
-  ipSources: ['pool', 'direct'],
+  ipSources: ['direct'],
   vpnMode: 'spread',
   vpnPick: '',
-  proxyTypes: 'all',
+  proxyTypes: 'socks',
   countryFilter: '',
   pinnedProxy: '',
-  browserDisplay: 'desktop',
-  retries: 2,
-  claimStart: true,
-  claim500: false,
+  browserDisplay: 'auto',
+  retries: 5,
+  claimStart: false,
 };
 
 let gatewayLoopbackUrl = '';
@@ -112,6 +111,11 @@ export function generatorState(): ZaiGeneratorSettings {
     };
   }
   z.generator.options = { ...DEFAULT_OPTIONS, ...(z.generator.options || {}) };
+  // These persisted flags belonged to withdrawn campaigns and cannot re-enable
+  // them through a stale settings snapshot.
+  delete (z.generator as any).inviteCode;
+  delete (z.generator.options as any).claim100;
+  delete (z.generator.options as any).claim500;
   z.generator.aiJudge ??= { url: '', model: 'GLM-5.3-Flash', apiKey: '' };
   return z.generator;
 }
@@ -159,7 +163,7 @@ export function updateGeneratorSettings(patch: Record<string, any>) {
       ipSources: Array.isArray(o.ipSources) && o.ipSources.length
         ? o.ipSources.filter((x: string) => ['pool', 'direct', 'pin', 'psiphon', 'surfshark'].includes(x))
         : cur.ipSources,
-      vpnMode: o.vpnMode === 'single' ? 'single' : 'spread',
+      vpnMode: o.vpnMode === 'single' || o.vpnMode === 'spread' ? o.vpnMode : cur.vpnMode,
       vpnPick: typeof o.vpnPick === 'string' ? o.vpnPick.trim().slice(0, 32) : cur.vpnPick,
       proxyTypes: ['all', 'socks', 'socks5', 'socks4', 'http'].includes(o.proxyTypes) ? o.proxyTypes : cur.proxyTypes,
       countryFilter: typeof o.countryFilter === 'string' ? o.countryFilter.trim().slice(0, 120) : cur.countryFilter,
@@ -167,7 +171,6 @@ export function updateGeneratorSettings(patch: Record<string, any>) {
       browserDisplay: ['auto', 'desktop', 'virtual', 'headless'].includes(o.browserDisplay) ? o.browserDisplay : cur.browserDisplay,
       retries: o.retries !== undefined ? Math.max(0, Math.min(10, Math.trunc(Number(o.retries) || 0))) : cur.retries,
       claimStart: o.claimStart !== undefined ? !!o.claimStart : cur.claimStart,
-      claim500: o.claim500 !== undefined ? !!o.claim500 : cur.claim500,
     };
   }
 
@@ -438,7 +441,6 @@ function classifyFailure(logs: string[], timedOut: boolean, stopped: boolean): s
 export type LaunchWorkerOptions = {
   kind?: 'manual' | 'autogen';
   attemptId?: string;
-  count?: number;
   ipSources?: GeneratorIpSource[];
   proxyTypes?: string;
   countryFilter?: string;
@@ -449,7 +451,9 @@ export type LaunchWorkerOptions = {
   browserDisplay?: 'auto' | 'desktop' | 'virtual' | 'headless';
   timeoutSeconds?: number;
   claimStart?: boolean;
-  claim500?: boolean;
+  settings?: ZaiGeneratorSettings;
+  exitHistory?: { last: string };
+  onRegistered?: (accountId: string) => void;
 };
 
 export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Promise<{ worker: WorkerInfo; done: Promise<WorkerInfo> }> {
@@ -469,27 +473,29 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
     throw new GatewayError('Python runtime not found. Open Doctor -> Prepare Python environment first.', 400);
   }
 
-  const g = generatorState();
+  const g = opts.settings || generatorState();
   const mail = mailState();
   const gOpts = g.options || DEFAULT_OPTIONS;
-  const exit = await resolveWorkerExit(opts.ipSources || gOpts.ipSources || ['pool', 'direct'], {
+  const exit = await resolveWorkerExit(opts.ipSources || gOpts.ipSources || ['direct'], {
     pinnedProxy: opts.pinnedProxy ?? gOpts.pinnedProxy,
     proxyTypes: opts.proxyTypes ?? gOpts.proxyTypes,
     countryFilter: opts.countryFilter ?? gOpts.countryFilter,
     vpnMode: opts.vpnMode ?? gOpts.vpnMode,
     vpnPick: opts.vpnPick ?? gOpts.vpnPick,
+    history: opts.exitHistory,
   });
   if (!exit) {
-    throw new GatewayError('No proxy or exit route available for the selected IP sources.', 400);
+    throw Object.assign(new GatewayError('No proxy or exit route available for the selected IP sources.', 400), { category: 'proxy_unavailable' });
   }
 
   const workerId = opts.attemptId || `w-${++workerSeq}-${Date.now().toString(36)}`;
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(workerId) || workers.has(workerId)) throw new GatewayError('Invalid or duplicate worker ID', 400);
   const outDir = generatorOutputDir();
   const mintScript = findMintScript();
   const bunExe = findBunExecutable();
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined) env[k] = v;
+    if (v !== undefined && !k.startsWith('ZAI_') && !/^(?:https?|all|no)_proxy$/i.test(k)) env[k] = v;
   }
 
   env.PYTHONUNBUFFERED = '1';
@@ -523,23 +529,31 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
   env.ZAI_INVITE_CODE = '';
   if (mintScript) env.ZAI_CAPTCHA_CMD = `"${bunExe}" run "${mintScript}"`;
   // Start Plan (billing preview -> billing/claim) is the default path now.
-  env.ZAI_CLAIM_START = (opts.claimStart ?? gOpts.claimStart) !== false ? '1' : '0';
-  env.ZAI_CLAIM500 = (opts.claim500 ?? gOpts.claim500) ? '1' : '0';
-  env.ZAI_PROXY_RETRIES = String(gOpts.retries ?? 2);
+  env.ZAI_CLAIM_START = opts.kind === 'autogen' || (opts.claimStart ?? gOpts.claimStart) !== false ? '1' : '0';
+  env.ZAI_CLAIM500 = '0';
+  env.ZAI_PROXY_RETRIES = opts.kind === 'autogen' ? '0' : String(gOpts.retries ?? DEFAULT_OPTIONS.retries);
   env.ZAI_AUTO_GENERATE = opts.kind === 'autogen' ? '1' : '0';
-  if (opts.kind === 'autogen') env.ZAI_COUNT = '1';
-  else if (opts.count) env.ZAI_COUNT = String(Math.max(1, opts.count));
-
-  if (exit.bridgedProxy) {
-    env.ZAI_PROXY = exit.bridgedProxy;
-    env.ZAI_REQUIRE_PROXY = '1';
-  } else {
-    delete env.ZAI_PROXY;
+  env.ZAI_USE_POOL = exit.ipSource === 'pool' ? '1' : '0';
+  env.ZAI_PROXY_TYPES = (opts.proxyTypes || gOpts.proxyTypes) === 'socks' ? 'socks4,socks5' : opts.proxyTypes || gOpts.proxyTypes || 'all';
+  env.ZAI_SOCKS_ONLY = '0';
+  env.ZAI_REQUIRE_PROXY = exit.bridgedProxy ? '1' : '0';
+  env.ZAI_PROXY_COUNTRY = opts.countryFilter || gOpts.countryFilter || 'ALL';
+  env.ZAI_PROXY = exit.bridgedProxy || '0';
+  let routeFile = '';
+  if (opts.kind === 'autogen') {
+    env.ZAI_ROUTE_POLICY = exit.ipSource === 'pool' || exit.bridgedProxy ? 'proxy' : 'direct';
+    env.ZAI_AUTO_RUN_ID = workerId.slice(0, workerId.lastIndexOf('-'));
+    env.ZAI_AUTO_ATTEMPT_ID = workerId;
+    const privateDir = join(outDir, 'auto-private');
+    mkdirSync(privateDir, { recursive: true, mode: 0o700 });
+    routeFile = join(privateDir, `${workerId}.json`);
+    env.ZAI_AUTO_ROUTE_FILE = routeFile;
   }
 
   // Wire PolyGate's AI Judge (custom endpoint or local gateway OpenAI endpoint).
   const aiUrl = g.aiJudge?.url || gatewayLoopbackUrl;
-  const aiKey = g.aiJudge?.apiKey || gatewayInternalKey || settings.keys[0]?.value || '';
+  const aiKey = g.aiJudge?.url ? g.aiJudge.apiKey || '' : gatewayInternalKey || settings.keys[0]?.value || '';
+  env.ZAI_CUSTOM_AI = g.aiJudge?.url ? '1' : '0';
   if (aiUrl) {
     if (g.aiJudge?.url) {
       env.ZAI_CUSTOM_AI = '1';
@@ -554,20 +568,22 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
   }
 
   const display = opts.browserDisplay || gOpts.browserDisplay || 'auto';
-  const linuxHeadlessNoDisplay = process.platform !== 'win32' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+  const linuxNoDisplay = process.platform === 'linux' && !process.env.DISPLAY;
   // Manual captcha needs a window to drag the slider in, so it never runs
   // headless no matter what the display setting says (generator.py:4322).
-  if (!manualCaptcha && (display === 'headless' || (display === 'auto' && linuxHeadlessNoDisplay))) {
+  if (!manualCaptcha && process.platform === 'win32' && display === 'headless') {
     env.ZAI_HEADLESS = '1';
   } else {
     env.ZAI_HEADLESS = '0';
   }
 
   let cmd = pythonExe;
-  let args = [join(genDir, 'main.py')];
-  if (linuxHeadlessNoDisplay && (display === 'virtual' || display === 'desktop')) {
+  let args = ['-u', join(genDir, 'main.py'), '1'];
+  if (process.platform === 'linux' && !manualCaptcha && (display === 'virtual' || linuxNoDisplay)) {
     cmd = 'xvfb-run';
-    args = ['-a', pythonExe, join(genDir, 'main.py')];
+    args = ['-a', pythonExe, ...args];
+  } else if (manualCaptcha && linuxNoDisplay) {
+    throw new GatewayError('Manual captcha needs a desktop display. Choose an automatic solver for a Linux server.', 400);
   }
 
   const info: WorkerInfo = {
@@ -588,7 +604,7 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
   trimWorkerHistory();
 
   let timedOut = false;
-  const proc = spawn(cmd, args, { cwd: genDir, env, windowsHide: true });
+  const proc = spawn(cmd, args, { cwd: genDir, env, windowsHide: true, detached: process.platform !== 'win32' });
   entry.proc = proc;
 
   const pushLine = (raw: string) => {

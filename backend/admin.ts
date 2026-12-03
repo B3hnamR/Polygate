@@ -342,9 +342,12 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(pathname==='/admin/zai/generator/settings'&&method==='POST'){const b=await readJson(req);return json(res,200,{ok:true,settings:updateGeneratorSettings(b)});}
     if(pathname==='/admin/zai/generator/start'&&method==='POST'){
       const b=await readJson(req);
+      if(['preparing','running','paused','stopping'].includes(autoGenerate.snapshot().status))throw new GatewayError('Finish or stop Auto Generate first',409);
+      const started=[];
+      const count=b.count?bounded(b.count,1,8):1;
+      for(let i=0;i<count;i++){
       const {worker}=await spawnGeneratorWorker({
         kind:'manual',
-        count:b.count?bounded(b.count,1,50):undefined,
         ipSources:Array.isArray(b.ipSources)?b.ipSources:undefined,
         proxyTypes:typeof b.proxyTypes==='string'?b.proxyTypes:undefined,
         countryFilter:typeof b.countryFilter==='string'?b.countryFilter:undefined,
@@ -354,11 +357,12 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
         captcha:typeof b.captcha==='string'?b.captcha:undefined,
         browserDisplay:['auto','desktop','virtual','headless'].includes(b.browserDisplay)?b.browserDisplay:undefined,
         claimStart:typeof b.claimStart==='boolean'?b.claimStart:undefined,
-        claim500:typeof b.claim500==='boolean'?b.claim500:undefined,
       });
-      return json(res,200,{ok:true,worker,workers:listWorkers()});
+      started.push(worker.id);
+      }
+      return json(res,200,{ok:true,started,workers:listWorkers()});
     }
-    if(pathname==='/admin/zai/generator/stop'&&method==='POST'){const b=await readJson(req);return json(res,200,{...stopGeneratorWorker(typeof b.id==='string'?b.id:undefined),workers:listWorkers()});}
+    if(pathname==='/admin/zai/generator/stop'&&method==='POST'){const b=await readJson(req);if(typeof b.id!=='string')autoGenerate.stop();return json(res,200,{...stopGeneratorWorker(typeof b.id==='string'?b.id:undefined),workers:listWorkers()});}
     if(pathname==='/admin/zai/generator/workers/remove'&&method==='POST'){const b=await readJson(req);return json(res,200,{...removeGeneratorWorker(typeof b.id==='string'?b.id:''),workers:listWorkers()});}
     if(pathname==='/admin/zai/generator/workers/clear'&&method==='POST'){const b=await readJson(req);return json(res,200,{...clearFinishedWorkers(b.kind==='manual'||b.kind==='autogen'?b.kind:undefined),workers:listWorkers()});}
     if(pathname==='/admin/zai/generator/logs'&&method==='GET'){const id=new URL(req.url||'/','http://x').searchParams.get('id')||'';return json(res,200,{id,logs:getWorkerLogs(id)});}

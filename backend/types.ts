@@ -28,7 +28,7 @@ export type ZaiGeneratorOptions = {
   browsers?: number; captcha?: 'auto' | 'ai' | 'classic' | 'mint' | 'manual'; aiJudge?: 'auto' | 'ai' | 'classic';
   ipSources?: ('pool' | 'direct' | 'pin' | 'psiphon' | 'surfshark')[]; vpnMode?: 'spread' | 'single'; vpnPick?: string;
   proxyTypes?: 'all' | 'socks' | 'socks5' | 'socks4' | 'http'; countryFilter?: string; pinnedProxy?: string;
-  browserDisplay?: 'auto' | 'desktop' | 'virtual' | 'headless'; retries?: number; claimStart?: boolean; claim500?: boolean;
+  browserDisplay?: 'auto' | 'desktop' | 'virtual' | 'headless'; retries?: number; claimStart?: boolean;
 };
 export type ZaiAutoGenConfig = {
   mode: 'goal' | 'attempts'; target: number; attemptLimit: number; concurrency: number; cooldownSeconds: number;
