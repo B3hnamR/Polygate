@@ -20,7 +20,7 @@ export type ZaiStrategy = 'drain_first' | 'quota_aware' | 'least_in_flight' | 'l
 export type ZaiMailDomain = { domain: string; enabled: boolean; routingStatus?: string; zoneId?: string; catchAllTag?: string; lastCheckedAt?: number };
 export type ZaiMailSettings = {
   cfAuthMode?: 'token' | 'global'; cfApiToken?: string; cfEmail?: string; cfGlobalKey?: string; cfAccountId?: string;
-  workerName?: string; workerUrl?: string; inboxUrl?: string; inboxSecret?: string;
+  workerName?: string; workerUrl?: string; inboxUrl?: string; inboxSecret?: string; inboxOk?: boolean;
   domains?: ZaiMailDomain[]; rotateDomains?: boolean; activeDomain?: string; blockedDomains?: string[];
 };
 export type ZaiClaimSchedule = { enabled: boolean; dailyTime: string; utcOffsetHours: number; mode?: 'direct' | 'proxy'; lastRunDate?: string; lastRunAt?: number; lastResult?: any; lastError?: string };

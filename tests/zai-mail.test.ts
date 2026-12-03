@@ -83,6 +83,7 @@ test('configureEmailRouting guards existing catch-all rules behind confirmationF
   globalThis.fetch = (async (url: any, init: any = {}) => {
     const u = String(url);
     const method = init.method || 'GET';
+    if (u.startsWith('https://zai-mail.acme.workers.dev/inbox')) return Response.json([]);
     if (u.includes('/zones?name=example.com')) {
       return Response.json({ success: true, result: [{ id: ZONE_ID, name: 'example.com', status: 'active' }] });
     }
@@ -121,6 +122,8 @@ test('configureEmailRouting guards existing catch-all rules behind confirmationF
   });
   expect(applied.ok).toBe(true);
   expect(applied.routingStatus).toBe('routed');
+  expect(isMailReady()).toBe(false);
+  expect((await testWorkerInbox()).ok).toBe(true);
   expect(isMailReady()).toBe(true);
   expect(usableMailDomains()).toEqual(['example.com']);
 

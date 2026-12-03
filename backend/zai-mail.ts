@@ -1,8 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import mailWorkerModule from '../resources/mail-worker/src/index.js' with { type: 'text' };
 import { logEvent } from './logbook';
 import { GatewayError } from './queue';
-import { persist, redactError, settings } from './state';
+import { persist, redactError, settings, stateDir } from './state';
 import type { ZaiMailDomain, ZaiMailSettings } from './types';
 import { zaiState } from './zai-pool';
 
@@ -47,16 +49,19 @@ export function domainsInUse(mail = mailState()): string[] {
     .filter(d => d.enabled !== false && (d.routingStatus === 'routed' || d.routingStatus === 'active' || d.routingStatus === 'ready'))
     .map(d => normalizeDomain(d.domain));
   const active = normalizeDomain(mail.activeDomain);
-  if (mail.rotateDomains !== false && routed.length > 0) {
+  if (mail.rotateDomains !== false) {
     return [...routed].sort((a, b) => (a === active ? -1 : b === active ? 1 : 0));
   }
-  if (active && doms.includes(active)) return [active];
-  if (routed.length) return [routed[0]];
-  return doms.slice(0, 1);
+  return active && doms.includes(active) ? [active] : [];
 }
 
 export function usableMailDomains(mail = mailState()): string[] {
   const blocked = new Set((mail.blockedDomains || []).map(d => normalizeDomain(d)));
+  try {
+    for (const line of readFileSync(join(stateDir, 'zai-generator', 'blocked_domains.txt'), 'utf8').split(/\r?\n/)) {
+      if (line.trim()) blocked.add(normalizeDomain(line.split('\t')[0]));
+    }
+  } catch { /* no worker block ledger yet */ }
   return domainsInUse(mail).filter(d => !blocked.has(d));
 }
 
@@ -71,6 +76,7 @@ export function isMailReady(mail = mailState()): boolean {
     inUse.length > 0 &&
       mail.inboxUrl &&
       mail.inboxSecret &&
+      mail.inboxOk &&
       inUse.every(d => doneSet.has(d))
   );
 }
@@ -89,6 +95,7 @@ export function publicMailSettings(mail = mailState()) {
     inboxUrl: mail.inboxUrl || '',
     inboxSecret: mail.inboxSecret ? MASK : '',
     inboxSecretSet: Boolean(mail.inboxSecret),
+    inboxOk: !!mail.inboxOk,
     domains: (mail.domains || []).map(d => ({ ...d })),
     rotateDomains: mail.rotateDomains !== false,
     activeDomain: mail.activeDomain || '',
@@ -114,6 +121,7 @@ export function markDomainBlocked(rawDomain: string): string[] {
 export function clearBlockedDomains(): string[] {
   const mail = mailState();
   mail.blockedDomains = [];
+  try { unlinkSync(join(stateDir, 'zai-generator', 'blocked_domains.txt')); } catch { /* no ledger yet */ }
   persist();
   return [];
 }
@@ -141,6 +149,7 @@ export function updateMailSettings(patch: Record<string, any>) {
   }
   if (typeof patch.inboxUrl === 'string') {
     const u = patch.inboxUrl.trim().replace(/\/+$/, '');
+    if (u !== mail.inboxUrl) mail.inboxOk = false;
     if (u) {
       let parsed: URL;
       try {
@@ -159,6 +168,7 @@ export function updateMailSettings(patch: Record<string, any>) {
     }
   }
   if (typeof patch.inboxSecret === 'string' && patch.inboxSecret !== MASK) {
+    if (patch.inboxSecret.trim() !== mail.inboxSecret) mail.inboxOk = false;
     mail.inboxSecret = patch.inboxSecret.trim();
   }
   if (typeof patch.rotateDomains === 'boolean') mail.rotateDomains = patch.rotateDomains;
@@ -342,17 +352,21 @@ export async function testWorkerInbox(rawUrl?: string, rawSecret?: string): Prom
   const mail = mailState();
   const inboxUrl = (rawUrl || mail.inboxUrl || '').trim();
   const secret = (rawSecret && rawSecret !== MASK ? rawSecret : mail.inboxSecret || '').trim();
-  if (!inboxUrl) return { ok: false, error: 'Worker inbox URL is not configured' };
+  const result = (value: { ok: boolean; status?: number; count?: number; error?: string }) => {
+    if (inboxUrl === mail.inboxUrl && secret === mail.inboxSecret) { mail.inboxOk = value.ok; persist(); }
+    return value;
+  };
+  if (!inboxUrl) return result({ ok: false, error: 'Worker inbox URL is not configured' });
   let parsed: URL;
   try {
     parsed = new URL(inboxUrl);
     if (!/^https?:$/.test(parsed.protocol) || parsed.pathname !== '/inbox' || parsed.search || parsed.hash) {
-      return { ok: false, error: 'Use the production /inbox URL without query parameters' };
+      return result({ ok: false, error: 'Use the production /inbox URL without query parameters' });
     }
   } catch {
-    return { ok: false, error: 'Worker inbox URL is invalid' };
+    return result({ ok: false, error: 'Worker inbox URL is invalid' });
   }
-  if (!secret) return { ok: false, error: 'INBOX_SECRET is not configured — deploy the worker first' };
+  if (!secret) return result({ ok: false, error: 'INBOX_SECRET is not configured - deploy the worker first' });
 
   let lastStatus = 0;
   let lastError = 'Inbox check failed';
@@ -366,12 +380,12 @@ export async function testWorkerInbox(rawUrl?: string, rawSecret?: string): Prom
       if (r.status === 200) {
         const body: any = await r.json().catch(() => null);
         if (Array.isArray(body)) {
-          return { ok: true, status: 200, count: body.length };
+          return result({ ok: true, status: 200, count: body.length });
         }
-        return { ok: false, status: 200, error: 'HTTP 200 did not return an inbox message array' };
+        return result({ ok: false, status: 200, error: 'HTTP 200 did not return an inbox message array' });
       }
       await r.body?.cancel().catch(() => {});
-      if (r.status === 404) return { ok: false, status: 404, error: 'HTTP 404: wrong worker endpoint (/inbox missing)' };
+      if (r.status === 404) return result({ ok: false, status: 404, error: 'HTTP 404: wrong worker endpoint (/inbox missing)' });
       if (r.status === 401) lastError = 'HTTP 401: INBOX_SECRET mismatch — redeploy worker';
       else if (r.status === 503) lastError = 'HTTP 503: worker unavailable or INBOX_SECRET unset';
       else lastError = `HTTP ${r.status}: inbox verification failed`;
@@ -382,7 +396,7 @@ export async function testWorkerInbox(rawUrl?: string, rawSecret?: string): Prom
       await new Promise(resolve => setTimeout(resolve, __mailTiming.verifyDelayMs));
     }
   }
-  return { ok: false, status: lastStatus || undefined, error: lastError };
+  return result({ ok: false, status: lastStatus || undefined, error: lastError });
 }
 
 export async function deployMailWorker(opts: CfAuthOverride & { workerName?: string; inboxSecret?: string } = {}) {
