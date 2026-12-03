@@ -477,9 +477,9 @@ async function paceZai(signal: AbortSignal) {
 }
 
 async function quotaReset(a: ZaiAccount, model: string) {
-  try { await refreshQuota(a); } catch { /* fall back to known or 1h */ }
+  if ((a.quotas?.[model]?.remaining || 0) > 0) return Date.now() + 600_000;
   const at = a.quotas?.[model]?.resetsAt || 0;
-  return at > Date.now() ? at : Date.now() + UNKNOWN_RESET_MS;
+  return at > Date.now() ? at : Date.now() + 900_000;
 }
 
 const quotaFail = (a: ZaiAccount, model: string, until: number) => {
@@ -572,7 +572,7 @@ export async function zaiChat(
   const z = zaiState();
   const affinityKey = affinityKeyFromPayload(ctx?.nativeAnthropic || chat, ctx?.clientKeyId || '', ctx?.affinityScope || '');
   const excludeIds = new Set<string>();
-  const maxAccounts = Math.max(1, Math.min(zaiAccounts().filter(a => a.enabled).length || 1, 6));
+  const maxAccounts = 3;
   const cooldownMs = Math.max(1000, (z.cooldownSec ?? DEFAULT_POOL_SETTINGS.cooldownSec) * 1000);
   const blockedCooldownMs = Math.max(5000, (z.blockedModelCooldownSec ?? DEFAULT_POOL_SETTINGS.blockedModelCooldownSec) * 1000);
   let lastFail: Response | undefined;
@@ -667,6 +667,11 @@ export async function zaiChat(
           return fail(503, `Z.ai's ${model} is overloaded and did not answer after ${OVERLOAD.attempts} tries. Try again in a minute.`);
         }
 
+        if (credentialKey(a) !== credentials || !zaiAccounts().includes(a)) {
+          excludeIds.add(a.id);
+          lastFail = fail(status >= 400 ? status : 502, message);
+          break;
+        }
         recordAccountError(a, status, code, message, model);
 
         if (status === 401) {
@@ -688,8 +693,11 @@ export async function zaiChat(
         if (isQuota(status, code)) {
           const at = await quotaReset(a, model);
           capModel(a, model, at - Date.now(), code, message, true);
-          a.quotaStrikes = (a.quotaStrikes || 0) + 1;
-          if (!a.quotas?.[model] && a.quotaStrikes >= 3) a.problem = `Exhausted: ${model} quota exceeded`;
+          const quota = a.quotas?.[model];
+          if (!(quota?.remaining && quota.remaining > 0) && !(quota?.resetsAt && quota.resetsAt > Date.now() + 1000)) {
+            a.quotaStrikes = (a.quotaStrikes || 0) + 1;
+            if (a.quotaStrikes >= 3) a.problem = `Exhausted: ${model} quota exceeded`;
+          }
           persist();
           excludeIds.add(a.id);
           lastFail = fail(429, `Z.ai account "${label(a)}" exhausted ${model} quota until ${resetTime(at)}.`, (at - Date.now()) / 1000);
@@ -699,11 +707,14 @@ export async function zaiChat(
 
         if (isBlock(status, code, message)) {
           if (isClientNotSupported(message)) {
-            return fail(503, `Z.ai rejected the ZCode client version or request shape: ${message}`);
+            capModel(a, model, 120_000, 'CLIENT_NOT_SUPPORTED', message);
+            persist();
+            excludeIds.add(a.id);
+            lastFail = fail(503, `Z.ai rejected the ZCode client version or request shape: ${message}`);
+            break;
           }
           if (isSuspendedAccount(message)) {
             a.suspendedUntil = Date.now() + SUSPENDED_PARK_MS;
-            a.problem = message.slice(0, 300);
             persist();
             excludeIds.add(a.id);
             lastFail = fail(503, `Z.ai suspended account "${label(a)}": ${message}`);
@@ -727,17 +738,17 @@ export async function zaiChat(
           break;
         }
 
-        if (status === 403 && isEntitlement(code)) {
-          capModel(a, model, 3600_000, code, message);
+        if (status === 403 || status === 451) {
+          capModel(a, model, status === 451 ? 600_000 : 300_000, status === 451 ? 'GEO_BLOCKED' : 'ENTITLEMENT_ERROR', message);
           persist();
           excludeIds.add(a.id);
           lastFail = fail(503, `The plan of Z.ai account "${label(a)}" does not include ${model}.`);
           break;
         }
 
-        if (status === 429) {
-          const waitMs = retryAfterMs(r.headers) ?? cooldownMs;
-          a.cooldownUntil = Date.now() + waitMs;
+        if (status === 429 || code === 'rate_limit_error') {
+          const waitMs = Math.min(3600_000, Math.max(1000, retryAfterMs(r.headers) ?? cooldownMs));
+          capModel(a, model, waitMs, 'RATE_LIMITED', message);
           persist();
           excludeIds.add(a.id);
           lastFail = fail(429, `Z.ai is rate limiting ${model} for account "${label(a)}": ${message}`, waitMs / 1000);
