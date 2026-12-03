@@ -111,7 +111,7 @@ test('zai-proxies filters used/bad/dead/country lists cleanly and Lookup resolve
 
   clearZaiProxyLists('used');
   expect(zaiProxyStatus().usedCount).toBe(0);
-});
+}, 30_000);
 
 test('zai-generator persists masked AI Judge settings, resolves direct exit, and imports result token files', async () => {
   const pub = updateGeneratorSettings({

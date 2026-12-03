@@ -67,6 +67,8 @@ export function findGeneratorDir(): string {
   const custom = (zaiState().generator?.zcodeautoDir || '').trim();
   const candidates = [
     ...(custom ? [custom, join(custom, 'generator')] : []),
+    resolve(import.meta.dir, 'generator'),
+    resolve(process.cwd(), 'generator'),
     resolve(dirname(import.meta.dir), 'resources', 'generator'),
     resolve(process.cwd(), 'resources', 'generator'),
     ...(typeof (process as any).resourcesPath === 'string'
@@ -81,6 +83,8 @@ export function findGeneratorDir(): string {
 
 export function findMailWorkerDir(): string {
   const candidates = [
+    resolve(import.meta.dir, 'mail-worker'),
+    resolve(process.cwd(), 'mail-worker'),
     resolve(dirname(import.meta.dir), 'resources', 'mail-worker'),
     resolve(process.cwd(), 'resources', 'mail-worker'),
     ...(typeof (process as any).resourcesPath === 'string'
@@ -150,6 +154,7 @@ export async function runDoctor(canRunLocal = true): Promise<DoctorReport> {
     id: 'captcha_mint',
     label: 'Aliyun captcha-mint sidecar',
     ok: Boolean(mintScript && bunProbe.ok && mintDepsOk),
+    optional: true,
     detail: !mintScript
       ? 'vendor/captcha-mint/mint.ts missing'
       : !bunProbe.ok
@@ -172,12 +177,12 @@ export async function runDoctor(canRunLocal = true): Promise<DoctorReport> {
       pythonExe,
       [
         '-c',
-        'import importlib; mods=["playwright","httpx","requests","bs4","PIL"]; miss=[m for m in mods if importlib.util.find_spec(m) is None]; print(",".join(miss))',
+        'import importlib\nmods=["playwright","ddddocr","cv2","PIL","numpy","requests","urllib3","certifi","socks"]\nmiss=[]\nfor m in mods:\n try: importlib.import_module(m)\n except Exception: miss.append(m)\nprint(",".join(miss))',
       ],
-      6_000
+      120_000
     );
     if (modCheck.ok) {
-      missingPkgs = modCheck.stdout ? modCheck.stdout.split(',').filter(Boolean) : [];
+      missingPkgs = modCheck.stdout.split(/\r?\n/).at(-1)?.split(',').filter(Boolean) || [];
       depsOk = missingPkgs.length === 0;
     }
     if (!missingPkgs.includes('playwright')) {
@@ -185,9 +190,9 @@ export async function runDoctor(canRunLocal = true): Promise<DoctorReport> {
         pythonExe,
         [
           '-c',
-          'import os; from playwright.sync_api import sync_playwright; p=sync_playwright().start(); exe=p.chromium.executable_path; p.stop(); print(exe if os.path.exists(exe) else "")',
+          'from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n b=p.chromium.launch(headless=True,timeout=15000)\n b.close()\n print("ready")',
         ],
-        12_000
+        25_000
       );
       chromiumOk = bw.ok && Boolean(bw.stdout);
     }
@@ -196,16 +201,16 @@ export async function runDoctor(canRunLocal = true): Promise<DoctorReport> {
   checks.push({
     id: 'python',
     label: 'Python runtime & venv',
-    ok: Boolean(pythonExe && pyVer),
+    ok: Boolean(pythonExe && /^3\.(?:9|1[0-4])\./.test(pyVer)),
     detail: pythonExe ? `${pythonExe}${pyVer ? ` (Python ${pyVer})` : ''}` : 'Python 3 not found on PATH or genenv',
-    fixHint: 'Install Python 3.10+ or set custom Python executable path in Generator settings.',
+    fixHint: 'Install Python 3.9-3.14 or set the Python executable in Generator settings.',
   });
 
   checks.push({
     id: 'python_deps',
     label: 'Generator Python packages',
     ok: depsOk,
-    detail: depsOk ? 'playwright, httpx, requests, beautifulsoup4, Pillow installed' : `Missing: ${missingPkgs.join(', ') || 'check failed'}`,
+    detail: depsOk ? 'All nine AutoZCoder generator packages import successfully' : `Missing: ${missingPkgs.join(', ') || 'check failed'}`,
     fixHint: 'Click "Prepare Python environment" to install requirements into isolated genenv.',
   });
 
@@ -213,13 +218,13 @@ export async function runDoctor(canRunLocal = true): Promise<DoctorReport> {
     id: 'chromium',
     label: 'Playwright Chromium browser',
     ok: chromiumOk,
-    detail: chromiumOk ? 'Playwright Chromium binary present' : 'Chromium binary not installed',
+    detail: chromiumOk ? 'Playwright Chromium started and closed successfully' : 'Chromium is missing or cannot start',
     fixHint: 'Click "Install Chromium" to download Playwright Chromium for the generator.',
   });
 
   let displayMode: DoctorReport['displayMode'] = process.platform === 'win32' ? 'desktop' : 'headless';
-  if (process.platform !== 'win32') {
-    const hasDisplay = Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+  if (process.platform === 'linux') {
+    const hasDisplay = Boolean(process.env.DISPLAY);
     const xvfbProbe = await execQuiet('which', ['xvfb-run'], 3_000);
     if (hasDisplay) {
       displayMode = 'desktop';
@@ -232,9 +237,8 @@ export async function runDoctor(canRunLocal = true): Promise<DoctorReport> {
       checks.push({
         id: 'display',
         label: 'Headless Linux display / Xvfb',
-        ok: true,
-        optional: true,
-        detail: 'No DISPLAY or xvfb-run; Chromium runs headless (install xvfb for virtual desktop mode).',
+        ok: false,
+        detail: 'No DISPLAY or xvfb-run; install Xvfb for automatic captcha or provide a desktop display for manual captcha.',
       });
     }
   }
@@ -292,7 +296,7 @@ export async function runEnvironmentRepair(action: 'venv' | 'deps' | 'chromium' 
       if (!reqPath || !existsSync(reqPath)) throw new Error('generator/requirements.txt not found');
       const pipRes = await execFileAsync(
         targetPy,
-        ['-m', 'pip', 'install', '--upgrade', 'pip', '-r', reqPath],
+        ['-m', 'pip', 'install', '-r', reqPath],
         { timeout: 300_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }
       );
       logs.push('Installed generator Python dependencies');
