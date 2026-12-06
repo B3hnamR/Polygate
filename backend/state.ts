@@ -5,15 +5,15 @@ import path from 'node:path';
 import os from 'node:os';
 import type { Settings, Model, LogRow, Provider, McpServer } from './types';
 
-const darwinStateDir = () => {
-  const appSupport = path.join(os.homedir(), 'Library', 'Application Support', 'Polygate', 'state');
-  const legacy = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'polygate');
+export function darwinStateDir(home = os.homedir(), xdgStateHome = process.env.XDG_STATE_HOME, warn: (msg: string) => void = console.warn) {
+  const appSupport = path.join(home, 'Library', 'Application Support', 'Polygate', 'state');
+  const legacy = path.join(xdgStateHome || path.join(home, '.local', 'state'), 'polygate');
   if (!existsSync(path.join(appSupport, 'vault.key')) && existsSync(path.join(legacy, 'vault.key'))) {
-    console.warn(`[state] Using existing legacy state directory ${legacy}. Set POLYGATE_STATE or move it to ${appSupport}.`);
+    warn(`[state] Using existing legacy state directory ${legacy}. Set POLYGATE_STATE or move it to ${appSupport}.`);
     return legacy;
   }
   return appSupport;
-};
+}
 // Windows keeps state under %LOCALAPPDATA%; macOS under Application Support; Linux follows XDG (a service sets POLYGATE_STATE explicitly).
 export const stateDir = process.env.POLYGATE_STATE || (process.platform === 'win32' ? path.join(process.env.LOCALAPPDATA || os.homedir(), 'Polygate', 'state') : process.platform === 'darwin' ? darwinStateDir() : path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'polygate'));
 // The folder holds the vault key, the encrypted settings and the activity database: owner-only where the platform supports it.

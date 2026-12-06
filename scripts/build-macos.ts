@@ -97,10 +97,28 @@ function runSync(cmd: string[], cwd: string, env: NodeJS.ProcessEnv = process.en
   return capture ? (res.stdout ?? Buffer.alloc(0)).toString('utf8').trim() : '';
 }
 
+export function isCachedWarpValid(dest: string, sidecar: string, metaPath: string, patchPath: string, goArch: 'arm64' | 'amd64', expectedCommit = USQUE_COMMIT) {
+  if (!existsSync(dest) || !existsSync(sidecar) || !existsSync(metaPath) || !existsSync(patchPath)) return false;
+  try {
+    const m = /^([a-f0-9]{64})  (\S+)$/.exec(readFileSync(sidecar, 'utf8').trim());
+    if (!m || m[2] !== path.basename(dest)) return false;
+    const digest = hash(dest);
+    if (m[1] !== digest) return false;
+    const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+    if (meta.commit !== expectedCommit || meta.goArch !== goArch || meta.patchSha256 !== hash(patchPath) || meta.binarySha256 !== digest) return false;
+    assertMachO(dest, goArch);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function ensureWarpHelper(root: string, goArch: 'arm64' | 'amd64') {
   const outDir = path.join(root, 'build', 'warp');
   const dest = path.join(outDir, `usque-darwin-${goArch}`);
+  // Build-time integrity record for the helper compiled from pinned USQUE_COMMIT + usque.patch (not a pre-pinned binary hash like wireproxy).
   const sidecar = `${dest}.sha256`;
+  const metaPath = `${dest}.meta.json`;
   const patchPath = path.join(root, 'resources/warp/usque.patch');
   mkdirSync(outDir, { recursive: true });
   const supplied = process.env.POLYGATE_WARP_HELPER;
@@ -109,17 +127,12 @@ function ensureWarpHelper(root: string, goArch: 'arm64' | 'amd64') {
     copyFileSync(supplied, dest);
     chmodSync(dest, 0o755);
     writeFileSync(sidecar, `${hash(dest)}  ${path.basename(dest)}\n`);
+    rmSync(metaPath, { force: true });
     return dest;
   }
-  if (existsSync(dest) && existsSync(sidecar)) {
-    try {
-      const m = /^([a-f0-9]{64})  (\S+)$/.exec(readFileSync(sidecar, 'utf8').trim());
-      if (m && m[2] === path.basename(dest) && hash(dest) === m[1] && statSync(dest).mtimeMs >= statSync(patchPath).mtimeMs) {
-        assertMachO(dest, goArch);
-        chmodSync(dest, 0o755);
-        return dest;
-      }
-    } catch { /* Rebuild when cached helper fails verification */ }
+  if (isCachedWarpValid(dest, sidecar, metaPath, patchPath, goArch)) {
+    chmodSync(dest, 0o755);
+    return dest;
   }
   const work = mkdtempSync(path.join(tmpdir(), 'polygate-usque-'));
   try {
@@ -145,7 +158,9 @@ function ensureWarpHelper(root: string, goArch: 'arm64' | 'amd64') {
     runSync(['go', 'build', '-mod=readonly', '-trimpath', '-buildvcs=false', '-ldflags=-s -w -buildid=', '-o', dest, '.'], src, goEnv);
     chmodSync(dest, 0o755);
     assertMachO(dest, goArch);
-    writeFileSync(sidecar, `${hash(dest)}  ${path.basename(dest)}\n`);
+    const binarySha256 = hash(dest);
+    writeFileSync(sidecar, `${binarySha256}  ${path.basename(dest)}\n`);
+    writeFileSync(metaPath, JSON.stringify({ commit: USQUE_COMMIT, patchSha256: hash(patchPath), goArch, binarySha256 }) + '\n');
     return dest;
   } finally {
     rmSync(work, { recursive: true, force: true });

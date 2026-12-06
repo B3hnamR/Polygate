@@ -1,9 +1,11 @@
 import { expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { assertMachO, macosManifest, macosResources, verifyMacosResources } from '../scripts/build-macos';
+import { assertMachO, isCachedWarpValid, macosManifest, macosResources, verifyMacosResources } from '../scripts/build-macos';
 import { createPortableUpdater, portableTarget } from '../desktop/updater.cjs';
+import { darwinStateDir } from '../backend/state';
 import { helperName } from '../backend/warp';
 import { binName } from '../backend/surfshark';
 
@@ -141,8 +143,7 @@ test('package.json and CI/release workflows maintain macOS matrix and ordering c
   expect(pkg.build.dmg.artifactName).toBe('Polygate-${version}-macOS-${arch}.${ext}');
 
   const ci = read('.github/workflows/ci.yml');
-  expect(ci).toContain('macos-15');
-  expect(ci).toContain('macos-15-intel');
+  expect(ci).toContain('os: [macos-15, macos-15-intel]');
   expect(ci).toContain('npm run verify:ui');
   expect(ci.indexOf('\n  macos:')).toBeGreaterThan(ci.indexOf('\n  linux:'));
   expect(ci.indexOf('\n  macos:')).toBeLessThan(ci.indexOf('\n  windows:'));
@@ -151,4 +152,76 @@ test('package.json and CI/release workflows maintain macOS matrix and ordering c
   expect(release).toContain('bun run dist:mac ${{ matrix.arch }}');
   expect(release.indexOf('\n  macos:')).toBeGreaterThan(release.indexOf('\n  linux:'));
   expect(release.indexOf('\n  macos:')).toBeLessThan(release.indexOf('\n  windows:'));
+});
+
+test('WARP cache validation rejects commit bumps, patch edits regardless of mtime, arch mismatches, and missing metadata', () => {
+  const temp = mkdtempSync(path.join(tmpdir(), 'polygate-warp-cache-'));
+  const sha = (buf: Buffer | string) => createHash('sha256').update(buf).digest('hex');
+  try {
+    const dest = path.join(temp, 'usque-darwin-arm64');
+    const sidecar = `${dest}.sha256`;
+    const metaPath = `${dest}.meta.json`;
+    const patchPath = path.join(temp, 'usque.patch');
+    const bin = thinMachO(0x0100000c);
+    const patch = 'diff --git a/foo b/foo\n';
+    const commit = '6aa03fc97d12848dce34eedbd187fb1077b5d1ea';
+    writeFileSync(dest, bin);
+    writeFileSync(patchPath, patch);
+    writeFileSync(sidecar, `${sha(bin)}  usque-darwin-arm64\n`);
+    writeFileSync(metaPath, JSON.stringify({ commit, patchSha256: sha(patch), goArch: 'arm64', binarySha256: sha(bin) }));
+
+    expect(isCachedWarpValid(dest, sidecar, metaPath, patchPath, 'arm64', commit)).toBe(true);
+    expect(isCachedWarpValid(dest, sidecar, metaPath, patchPath, 'arm64', 'deadbeef')).toBe(false);
+    expect(isCachedWarpValid(dest, sidecar, metaPath, patchPath, 'amd64', commit)).toBe(false);
+
+    writeFileSync(patchPath, 'diff --git a/foo b/bar\n');
+    expect(isCachedWarpValid(dest, sidecar, metaPath, patchPath, 'arm64', commit)).toBe(false);
+    writeFileSync(patchPath, patch);
+    expect(isCachedWarpValid(dest, sidecar, metaPath, patchPath, 'arm64', commit)).toBe(true);
+
+    writeFileSync(dest, thinMachO(0x01000007));
+    expect(isCachedWarpValid(dest, sidecar, metaPath, patchPath, 'arm64', commit)).toBe(false);
+    writeFileSync(dest, bin);
+
+    rmSync(metaPath);
+    expect(isCachedWarpValid(dest, sidecar, metaPath, patchPath, 'arm64', commit)).toBe(false);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('darwinStateDir preserves legacy XDG state with a warning and prefers Application Support when initialized', () => {
+  const temp = mkdtempSync(path.join(tmpdir(), 'polygate-darwin-state-'));
+  try {
+    const legacyHome = path.join(temp, 'legacy-only');
+    const legacyDir = path.join(legacyHome, '.local', 'state', 'polygate');
+    const appSupportDir = path.join(legacyHome, 'Library', 'Application Support', 'Polygate', 'state');
+    mkdirSync(legacyDir, { recursive: true });
+    writeFileSync(path.join(legacyDir, 'vault.key'), 'legacy-key');
+    const warnings: string[] = [];
+    expect(darwinStateDir(legacyHome, undefined, msg => warnings.push(msg))).toBe(legacyDir);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(legacyDir);
+
+    const customXdg = path.join(temp, 'custom-xdg');
+    const customLegacy = path.join(customXdg, 'polygate');
+    mkdirSync(customLegacy, { recursive: true });
+    writeFileSync(path.join(customLegacy, 'vault.key'), 'xdg-key');
+    const xdgWarnings: string[] = [];
+    expect(darwinStateDir(path.join(temp, 'empty-home'), customXdg, msg => xdgWarnings.push(msg))).toBe(customLegacy);
+    expect(xdgWarnings).toHaveLength(1);
+
+    mkdirSync(appSupportDir, { recursive: true });
+    writeFileSync(path.join(appSupportDir, 'vault.key'), 'new-key');
+    const bothWarnings: string[] = [];
+    expect(darwinStateDir(legacyHome, undefined, msg => bothWarnings.push(msg))).toBe(appSupportDir);
+    expect(bothWarnings).toHaveLength(0);
+
+    const freshHome = path.join(temp, 'fresh');
+    const freshWarnings: string[] = [];
+    expect(darwinStateDir(freshHome, undefined, msg => freshWarnings.push(msg))).toBe(path.join(freshHome, 'Library', 'Application Support', 'Polygate', 'state'));
+    expect(freshWarnings).toHaveLength(0);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 });
