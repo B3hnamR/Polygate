@@ -81,6 +81,12 @@ test('zai-doctor locates bundled generator/mail-worker/captcha-mint resources cl
   expect(report.checks.find(c => c.id === 'generator_scripts')?.ok).toBe(true);
   expect(report.checks.find(c => c.id === 'mail_worker')?.ok).toBe(true);
   expect(report.checks.find(c => c.id === 'captcha_mint')?.ok).toBe(true);
+  if (report.checks.find(c => c.id === 'python')?.ok) {
+    const deps = report.checks.find(c => c.id === 'python_deps');
+    expect(deps?.detail).not.toContain('check failed');
+    expect(deps?.detail).not.toContain('httpx');
+    expect(deps?.detail).not.toContain('bs4');
+  }
 });
 
 test('zai-proxies filters used/bad/dead/country lists cleanly and Lookup resolves country codes', async () => {

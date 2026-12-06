@@ -69,6 +69,8 @@ export function findGeneratorDir(): string {
     ...(custom ? [custom, join(custom, 'generator')] : []),
     resolve(dirname(import.meta.dir), 'resources', 'generator'),
     resolve(process.cwd(), 'resources', 'generator'),
+    join(import.meta.dir, 'generator'),
+    join(process.cwd(), 'generator'),
     ...(typeof (process as any).resourcesPath === 'string'
       ? [join((process as any).resourcesPath, 'generator')]
       : []),
@@ -83,6 +85,8 @@ export function findMailWorkerDir(): string {
   const candidates = [
     resolve(dirname(import.meta.dir), 'resources', 'mail-worker'),
     resolve(process.cwd(), 'resources', 'mail-worker'),
+    join(import.meta.dir, 'mail-worker'),
+    join(process.cwd(), 'mail-worker'),
     ...(typeof (process as any).resourcesPath === 'string'
       ? [join((process as any).resourcesPath, 'mail-worker')]
       : []),
@@ -145,7 +149,9 @@ export async function runDoctor(canRunLocal = true): Promise<DoctorReport> {
 
   const bunExe = findBunExecutable();
   const bunProbe = await execQuiet(bunExe, ['--version'], 4_000);
-  const mintDepsOk = Boolean(mintScript && existsSync(join(dirname(mintScript), 'node_modules', 'happy-dom')));
+  const mintDepsOk = Boolean(
+    mintScript && (mintScript.endsWith('.js') || existsSync(join(dirname(mintScript), 'node_modules', 'happy-dom')))
+  );
   checks.push({
     id: 'captcha_mint',
     label: 'Aliyun captcha-mint sidecar',
@@ -172,7 +178,7 @@ export async function runDoctor(canRunLocal = true): Promise<DoctorReport> {
       pythonExe,
       [
         '-c',
-        'import importlib; mods=["playwright","httpx","requests","bs4","PIL"]; miss=[m for m in mods if importlib.util.find_spec(m) is None]; print(",".join(miss))',
+        'import importlib.util; mods=["playwright","ddddocr","cv2","PIL","numpy","requests","urllib3","certifi","socks"]; miss=[m for m in mods if importlib.util.find_spec(m) is None]; print(",".join(miss))',
       ],
       6_000
     );
@@ -205,7 +211,7 @@ export async function runDoctor(canRunLocal = true): Promise<DoctorReport> {
     id: 'python_deps',
     label: 'Generator Python packages',
     ok: depsOk,
-    detail: depsOk ? 'playwright, httpx, requests, beautifulsoup4, Pillow installed' : `Missing: ${missingPkgs.join(', ') || 'check failed'}`,
+    detail: depsOk ? 'playwright, ddddocr, opencv-python, Pillow, numpy, requests, urllib3, certifi, PySocks installed' : `Missing: ${missingPkgs.join(', ') || 'check failed'}`,
     fixHint: 'Click "Prepare Python environment" to install requirements into isolated genenv.',
   });
 
