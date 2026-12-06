@@ -1,4 +1,4 @@
-export type UpdateKind = 'windows' | 'linux' | 'docker' | 'manual';
+export type UpdateKind = 'windows' | 'macos' | 'linux' | 'docker' | 'manual';
 export type UpdateState = {
   currentVersion: string; latestVersion: string; available: boolean; releaseUrl: string; checkedAt: number;
   status: 'idle' | 'checking' | 'current' | 'available' | 'error' | 'downloading' | 'installing';

@@ -217,8 +217,8 @@ export async function runDoctor(canRunLocal = true): Promise<DoctorReport> {
     fixHint: 'Click "Install Chromium" to download Playwright Chromium for the generator.',
   });
 
-  let displayMode: DoctorReport['displayMode'] = process.platform === 'win32' ? 'desktop' : 'headless';
-  if (process.platform !== 'win32') {
+  let displayMode: DoctorReport['displayMode'] = process.platform === 'win32' || process.platform === 'darwin' ? 'desktop' : 'headless';
+  if (process.platform === 'linux') {
     const hasDisplay = Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
     const xvfbProbe = await execQuiet('which', ['xvfb-run'], 3_000);
     if (hasDisplay) {

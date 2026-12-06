@@ -15,7 +15,7 @@ const shellTest = test.skipIf(!existsSync(bash));
 const fn = (source: string, name: string) => source.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))![0];
 const shell = (code: string) => spawnSync(bash, ['--noprofile', '--norc', '-c', 'set -Eeuo pipefail\n' + code], { encoding: 'utf8', timeout: 10000 });
 
-shellTest('ownership checks include double-dot files and reject redirected roots and empty symlink directories', () => {
+test.skipIf(process.platform !== 'linux' || !existsSync(bash))('ownership checks include double-dot files and reject redirected roots and empty symlink directories', () => {
   const code = fn(installer, 'opt_ours').replaceAll('/opt/polygate', '$fixture');
   const run = shell(`fixture=$(mktemp -d); trap 'rm -rf "$fixture"' EXIT
 ${code}

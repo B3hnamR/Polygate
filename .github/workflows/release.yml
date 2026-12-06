@@ -42,6 +42,59 @@ jobs:
           name: polygate-linux-${{ matrix.arch }}
           path: release/polygate-linux-*
           if-no-files-found: error
+  macos:
+    needs: validation
+    strategy:
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+            bun_target: darwin-aarch64
+            wireproxy_target: darwin-arm64
+          - arch: x64
+            runner: macos-15-intel
+            bun_target: darwin-x64
+            wireproxy_target: darwin-amd64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Verify the release tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: node -e 'const p=require("./package.json"),l=require("./package-lock.json"); if(process.env.RELEASE_TAG!=="v"+p.version || l.version!==p.version || l.packages[""].version!==p.version) throw new Error("Release tag and package versions must match"); console.log("Verified "+process.env.RELEASE_TAG);'
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26.x'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: '1.4.4'
+      - run: npm ci --ignore-scripts
+      - name: Provision the pinned macOS wireproxy helper
+        run: python3 scripts/fetch-wireproxy.py ${{ matrix.wireproxy_target }}
+      - name: Prepare the Electron packaging runtime
+        run: node node_modules/electron/install.js
+      - name: Fetch the Bun runtime and verify its release checksum
+        run: python3 scripts/fetch-bun.py 1.4.4 ${{ matrix.bun_target }}
+      - name: Build and verify the macOS disk image
+        id: desktop
+        run: bun run dist:mac ${{ matrix.arch }}
+        env:
+          POLYGATE_BUN_RUNTIME: ${{ github.workspace }}/build/runtime/1.4.4/${{ matrix.bun_target }}/bun
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: polygate-macos-${{ matrix.arch }}
+          path: |
+            ${{ steps.desktop.outputs.dmg }}
+            ${{ steps.desktop.outputs.checksum }}
+          if-no-files-found: error
   windows:
     needs: validation
     runs-on: windows-2025
@@ -86,7 +139,7 @@ jobs:
           if-no-files-found: error
   draft-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows]
+    needs: [linux, macos, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -101,4 +154,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" artifacts/* --draft --verify-tag --title "Polygate $TAG" --notes 'Windows portable app and Linux amd64/arm64 server packages. Verify checksums before installation. See README.md.'
+        run: gh release create "$TAG" artifacts/* --draft --verify-tag --title "Polygate $TAG" --notes 'Windows portable app, macOS Apple Silicon / Intel .dmg, and Linux amd64/arm64 server packages. Verify checksums before installation. See README.md.'

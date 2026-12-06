@@ -1,6 +1,6 @@
 """Provision public wireproxy artifacts, never execute them. Python standard library only.
 
-Usage: python scripts/fetch-wireproxy.py [all|windows-amd64|linux-amd64|linux-arm64] [--offline]
+Usage: python scripts/fetch-wireproxy.py [all|windows-amd64|linux-amd64|linux-arm64|darwin-amd64|darwin-arm64] [--offline]
 Verified archives are cached in build/wireproxy/1.1.3 for offline builds.
 """
 import argparse
@@ -26,11 +26,15 @@ ARCHIVES = {
     'windows-amd64': ('wireproxy_windows_amd64.tar.gz', 'bce041ea9fe0f8a3351301dcbe29cdf6a523bb25cf9c62f17ebb5699a8051d0f'),
     'linux-amd64': ('wireproxy_linux_amd64.tar.gz', 'e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c'),
     'linux-arm64': ('wireproxy_linux_arm64.tar.gz', '370e00bd2167960d1ecd1c3c1439715bbaa94a0a110a2040468670c9af6021b6'),
+    'darwin-amd64': ('wireproxy_darwin_amd64.tar.gz', '5d89742a0f381d9508d3ad828a0d300dceee24fa49015427eaff42a23f7a50bd'),
+    'darwin-arm64': ('wireproxy_darwin_arm64.tar.gz', '28d34342c48c309b628d9c06ab4efc05b82fba49821f360605c02139c02547a5'),
 }
 BINARY_HASHES = {
     'wireproxy-windows-amd64.exe': 'b176b561fd8bf15d828fcab484cfd5b4fb941cb9f61807901ca64b955af27e1f',
     'wireproxy-linux-amd64': '70ae5e52223dac7974af8d98a321f14a0e1689d2b14655ebc8dadfa1ec69466d',
     'wireproxy-linux-arm64': '5852e32671afb8918c39c59330b85f833c187ed41b6b1f683c90b6bfd320f3fa',
+    'wireproxy-darwin-amd64': '1e76b051e47fa34d40904712484ae94b82d9a9ee01afe0a5ceb8f7eac555c7b4',
+    'wireproxy-darwin-arm64': '37889c2f0ea4a9f2f59fc1bfefc372b24ffc4e56e2e34a0188aabe3a4e8c1ec3',
     'LICENSE': '12e05cf70e2876d0cfd1c649e1c0032f82a370b365dcccd7d5a03feee17f2625',
 }
 MAX_ARCHIVE = 8 * 1024 * 1024

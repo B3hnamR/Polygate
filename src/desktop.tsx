@@ -5,7 +5,7 @@ type DesktopPrefs = { closeToTray: boolean };
 export type DesktopView = { compact: boolean; pinned: boolean };
 type DesktopBridge = { getPrefs(): Promise<DesktopPrefs>; setCloseToTray(value: boolean): Promise<DesktopPrefs>; getView?(): Promise<DesktopView>; setCompact?(value: boolean): Promise<DesktopView>; setPinned?(value: boolean): Promise<DesktopView>; pickFolder?(): Promise<string>; onView?(callback: (view: DesktopView) => void): () => void };
 declare global { interface Window { polygateDesktop?: DesktopBridge } }
-// Only the Windows app has a window and a tray; in a browser this panel is not shown.
+// Only the desktop app has a window and a tray; in a browser this panel is not shown.
 export function DesktopPanel() {
   const bridge = window.polygateDesktop;
   const [prefs, setPrefs] = useState<DesktopPrefs | null>(null);
@@ -26,7 +26,7 @@ export function DesktopPanel() {
     {!prefs && error && <Button disabled={loading} onClick={() => void load()}>Try again</Button>}
   </section>;
 }
-// The compact portrait view exists only in the Windows app (it is a window of its own); in a browser `available` is false.
+// The compact portrait view exists only in the desktop app (it is a window of its own); in a browser `available` is false.
 export function useDesktopView() {
   const bridge = window.polygateDesktop;
   const available = !!(bridge?.getView && bridge.setCompact && bridge.setPinned);

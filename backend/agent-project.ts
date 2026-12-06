@@ -33,11 +33,11 @@ export function projectSources(folder:string){
 }
 export function readProjectSource(folder:string,relative:string,hash:string){
   const source=projectSources(folder).find(f=>f.path===relative&&f.hash===hash);if(!source)throw new Error('This source changed or is not in the reviewed project inventory. Refresh and review it again.');
-  const full=path.resolve(folder,relative);
-  // Recheck path components immediately before reading, not just during the earlier inventory.
-  for(let current=full;;current=path.dirname(current)){
+  const root=realpathSync(folder),full=path.resolve(root,relative);
+  if(full!==root&&!full.startsWith(root+path.sep))throw new Error('Linked project sources are not imported.');
+  // Recheck path components inside the project folder immediately before reading, not just during the earlier inventory.
+  for(let current=full;current!==root;current=path.dirname(current)){
     if(lstatSync(current).isSymbolicLink())throw new Error('Linked project sources are not imported.');
-    if(current===path.dirname(current))break;
   }
   const text=readFileSync(full,'utf8');if(Buffer.byteLength(text)>32000||digest(text)!==hash||text.includes('\0'))throw new Error('Project source changed or is not valid text. Refresh and review it again.');
   return {path:relative,text};

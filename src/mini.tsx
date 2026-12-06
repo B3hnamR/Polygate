@@ -8,7 +8,8 @@ type Metrics = { tokensPerSecond: number };
 type WarpInfo = { state: string; busy: boolean; egress: null | { ip: string; colo: string }; progress?: { message: string }; lastError?: string };
 const shortModel = (id: string) => id.replace(/^[^/]+\//, '');
 
-// The compact portrait view of the Windows app: just enough to follow the gateway from a small window kept beside other work.
+// The compact portrait view of the desktop app: just enough to follow the gateway from a small window kept beside other work.
+const compactShortcut = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent) ? 'Cmd+Shift+M' : 'Ctrl+Shift+M';
 export function MiniView({ data, base, apiKey, busy, copy, notice, onToggle, onRoute, onFull, pinned, onPin }: { data: Snapshot; base: string; apiKey: string; busy: boolean; copy: (value: string) => void; notice: (message: string, kind?: 'ok' | 'error') => void; onToggle: () => void; onRoute: (id: string) => void; onFull: () => void; pinned: boolean; onPin: (value: boolean) => void }) {
   const metrics = usePoll<Metrics>('/admin/metrics', 5000).data;
   const hasWarp = data.settings.routes.some(r => r.id === 'warp');
@@ -30,7 +31,7 @@ export function MiniView({ data, base, apiKey, busy, copy, notice, onToggle, onR
     <header className="mini-head">
       <Logo size={22} /><strong>Polygate</strong><span className="toolbar-spacer" />
       <button className={`icon-button${pinned ? ' on' : ''}`} aria-pressed={pinned} aria-label="Keep on top of other windows" title={pinned ? 'Kept on top of other windows: click to let it go behind' : 'Keep on top of other windows'} onClick={() => onPin(!pinned)}>{pinned ? <Pin size={15} /> : <PinOff size={15} />}</button>
-      <button className="icon-button" aria-label="Open the full window" title="Back to the full window (Ctrl+Shift+M)" onClick={onFull}><Maximize2 size={15} /></button>
+      <button className="icon-button" aria-label="Open the full window" title={`Back to the full window (${compactShortcut})`} onClick={onFull}><Maximize2 size={15} /></button>
     </header>
     <section className="mini-card" aria-label="Gateway status">
       <div className="mini-line"><Badge state={gs.badge}>{gs.label}</Badge><span className="toolbar-spacer" />

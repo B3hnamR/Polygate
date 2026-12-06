@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes, type Hash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, watch, writeSync, type FSWatcher } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, watch, writeSync, type FSWatcher } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +26,12 @@ export const ENGINE_PACKAGES: Record<string, { name: string; integrity: string }
   x64: { name: '@opencode/cli-windows-x64', integrity: 'sha512-0wnPu8aCczjN82X6qK+XmMFiheyvOnBXRsb+hkyTWaeG6WlIeN9cM6J7vKnj741juyIE7q57SmRSRVPWUmun/g==' },
   arm64: { name: '@opencode/cli-windows-arm64', integrity: 'sha512-dqOtQicdmaKxyA8fSBYysegVl0QrlHYWXy/D/ocgZvGa0bNGi+9KR6N1Za9BCkOu/q7gemroXliMS+aBREhShA==' },
 };
+export const DARWIN_ENGINE_PACKAGES: Record<string, { name: string; integrity: string }> = {
+  arm64: { name: '@opencode/cli-darwin-arm64', integrity: 'sha512-ey2HOWX2DK2YJrKta5a+pcvIlkiCyJJsN7NjkJZPsVg9TDXpQWE1OJLWVFqjxZcWNtaMjvKYlrlCY6g8Z2Lb+A==' },
+  x64: { name: '@opencode/cli-darwin-x64', integrity: 'sha512-OARYGefjQb1xClR9lX0bTl/unxaJ2H9kpyqYuEH+59YdgantqpMdPrXXnJgwiydk3WP94CxWLXFOxSYtCxoDQQ==' },
+};
+export const engineBinaryName = (platform: NodeJS.Platform = process.platform) => platform === 'darwin' ? 'opencode' : 'opencode.exe';
+export const enginePackageFor = (platform: NodeJS.Platform, arch: string) => platform === 'darwin' ? DARWIN_ENGINE_PACKAGES[arch] : ENGINE_PACKAGES[arch];
 const REGISTRY = 'registry.npmjs.org';
 const MAX_DOWNLOAD = 300 * 1024 * 1024;
 // OpenCode keeps file snapshots (diffs, undo) at <data>\opencode\snapshot\<40 hex>\<40 hex>, about 100 characters more, and Git for
@@ -41,12 +47,12 @@ export function assertRegistry(raw: string) {
   if (u.protocol !== 'https:' || u.hostname !== REGISTRY || u.port || u.username || u.password) throw new GatewayError('The agent engine is downloaded from the npm registry only. Nothing was installed.', 502, 'agent_engine_source');
 }
 
-export function enginePaths(root = process.env.POLYGATE_AGENT_DIR || path.join(stateDir, 'agent')) {
+export function enginePaths(root = process.env.POLYGATE_AGENT_DIR || path.join(stateDir, 'agent'), platform: NodeJS.Platform = process.platform) {
   const home = path.join(root, 'home'), config = path.join(home, 'config'), bin = path.join(root, 'engine', ENGINE_VERSION);
   let data = path.join(root, 'data');
   if (data.length > MAX_DATA_PATH) data = path.join(process.env.LOCALAPPDATA || os.homedir(), 'PolygateAgent');
   if (data.length > MAX_DATA_PATH) data = path.join(path.parse(root).root, 'PolygateAgent');
-  return { root, bin, exe: path.join(bin, 'opencode.exe'), manifest: path.join(bin, 'manifest.json'), home, config, configDir: path.join(config, 'opencode'),
+  return { root, bin, exe: path.join(bin, engineBinaryName(platform)), manifest: path.join(bin, 'manifest.json'), home, config, configDir: path.join(config, 'opencode'),
     cache: path.join(home, 'cache'), state: path.join(home, 'state'), userhome: path.join(home, 'userhome'), data, log: path.join(root, 'engine.log'), skills: path.join(root, 'skills') };
 }
 type Paths = ReturnType<typeof enginePaths>;
@@ -103,7 +109,7 @@ class TarPicker {
     }
   }
   private take(bytes: Buffer) {
-    if (this.out) { writeSync(this.out.fd, bytes); this.out.hash.update(bytes); this.out.size += bytes.length; if (this.out.head.length < 2) this.out.head = Buffer.concat([this.out.head, bytes]).subarray(0, 2); }
+    if (this.out) { writeSync(this.out.fd, bytes); this.out.hash.update(bytes); this.out.size += bytes.length; if (this.out.head.length < 4) this.out.head = Buffer.concat([this.out.head, bytes]).subarray(0, 4); }
     else if (this.paxParts) this.paxParts.push(Buffer.from(bytes));
   }
   private close() {
@@ -117,7 +123,7 @@ class TarPicker {
   finish() { this.dispose(); if (this.left) throw new Error('The engine download ended in the middle of a file.'); }
 }
 
-export type InstallOptions = { arch?: string; fetcher?: typeof fetch; source?: { url: string; integrity: string } };
+export type InstallOptions = { arch?: string; platform?: NodeJS.Platform; fetcher?: typeof fetch; source?: { url: string; integrity: string } };
 let installing: Promise<void> | undefined;
 // Cancel for the download: the Agent page's Cancel button ends it here, and nothing is installed.
 let installAbort: AbortController | undefined;
@@ -127,11 +133,15 @@ export function installEngine(o: InstallOptions = {}) {
   installing ||= doInstall(o).finally(() => { installing = undefined; });
   return installing;
 }
+const MACHO_MAGIC = new Set(['cffaedfe', 'cefaedfe', 'feedfacf', 'feedface', 'cafebabe', 'bebafeca']);
 async function doInstall(o: InstallOptions) {
-  const p = enginePaths(); if (readManifest(p)) return;
-  if (!o.source && process.platform !== 'win32') throw new GatewayError('The agent runs in the Windows desktop app.', 404, 'agent_desktop_only');
-  const arch = o.arch || process.arch; const pkg = ENGINE_PACKAGES[arch];
-  if (!pkg) throw new GatewayError(`The agent engine is not available for Windows on ${arch}.`, 501, 'agent_engine_unsupported');
+  const platform = o.platform || process.platform;
+  const p = enginePaths(undefined, platform); if (readManifest(p)) return;
+  if (!o.source && platform !== 'win32' && platform !== 'darwin') throw new GatewayError('The agent runs in the desktop app (Windows and macOS).', 404, 'agent_desktop_only');
+  const arch = o.arch || process.arch; const pkg = enginePackageFor(platform, arch);
+  if (!pkg) throw new GatewayError(`The agent engine is not available for ${platform === 'darwin' ? 'macOS' : 'Windows'} on ${arch}.`, 501, 'agent_engine_unsupported');
+  const isDarwin = platform === 'darwin';
+  const binName = engineBinaryName(platform);
   const src = o.source || { url: tarballUrl(pkg.name), integrity: pkg.integrity };
   if (!o.source) assertRegistry(src.url);
   const [algorithm, expected] = [src.integrity.slice(0, src.integrity.indexOf('-')), src.integrity.slice(src.integrity.indexOf('-') + 1)];
@@ -147,7 +157,7 @@ async function doInstall(o: InstallOptions) {
     const total = Number(r.headers.get('content-length')) || 0;
     if (total > MAX_DOWNLOAD) throw new Error('The engine download is larger than any engine package.');
     const hash = createHash('sha512'); const unzip = gunzip = createGunzip();
-    const archive = picker = new TarPicker({ 'package/bin/opencode.exe': 'opencode.exe', 'package/package.json': 'package.json' }, staging);
+    const archive = picker = new TarPicker({ [`package/bin/${binName}`]: binName, 'package/package.json': 'package.json' }, staging);
     let failure: unknown;
     unzip.on('data', (c: Buffer) => { if (failure) return; try { archive.write(c); } catch (e) { failure = e; } });
     const ended = new Promise<void>((resolve, reject) => { unzip.once('end', resolve); unzip.once('error', reject); });
@@ -164,9 +174,14 @@ async function doInstall(o: InstallOptions) {
     gunzip.end(); await ended; if (failure) throw failure; picker.finish();
     if (installAbort.signal.aborted) throw new Error('cancelled');
     if (hash.digest('base64') !== expected) throw new Error('The engine download did not match the checksum npm published. Nothing was installed.');
-    const exe = picker.found.get('opencode.exe'); const meta = picker.found.get('package.json');
+    const exe = picker.found.get(binName); const meta = picker.found.get('package.json');
     if (!exe || !meta) throw new Error('The engine package has no program in it. Nothing was installed.');
-    if (exe.head.toString('latin1') !== 'MZ') throw new Error('The engine package does not hold a Windows program. Nothing was installed.');
+    if (isDarwin) {
+      if (!MACHO_MAGIC.has(exe.head.toString('hex'))) throw new Error('The engine package does not hold a macOS program. Nothing was installed.');
+      chmodSync(exe.file, 0o755);
+    } else {
+      if (exe.head.subarray(0, 2).toString('latin1') !== 'MZ') throw new Error('The engine package does not hold a Windows program. Nothing was installed.');
+    }
     const info = JSON.parse(readFileSync(meta.file, 'utf8'));
     if (info.name !== pkg.name || info.version !== ENGINE_VERSION) throw new Error(`The engine package is ${info.name}@${info.version}, not ${pkg.name}@${ENGINE_VERSION}. Nothing was installed.`);
     writeFileAtomic(path.join(staging, 'manifest.json'), JSON.stringify({ version: ENGINE_VERSION, package: pkg.name, integrity: src.integrity, exeSha256: exe.sha256, installedAt: Date.now() } satisfies Manifest));

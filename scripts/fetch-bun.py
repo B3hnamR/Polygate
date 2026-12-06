@@ -7,7 +7,7 @@ import zipfile
 
 version=sys.argv[1] if len(sys.argv)>1 else '1.4.4'
 target=sys.argv[2] if len(sys.argv)>2 else 'windows-x64'
-if target not in ('windows-x64','linux-x64','linux-aarch64'): raise SystemExit('Unsupported build target')
+if target not in ('windows-x64','linux-x64','linux-aarch64','darwin-x64','darwin-aarch64'): raise SystemExit('Unsupported build target')
 if not all(part.isdigit() for part in version.split('.')) or len(version.split('.'))!=3: raise SystemExit('Invalid version')
 root=Path(__file__).resolve().parent.parent
 out=root/'build/runtime'/version/target
@@ -24,5 +24,6 @@ if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest()!=exp
 if hashlib.sha256(archive.read_bytes()).hexdigest()!=expected: raise SystemExit('Bun runtime checksum mismatch')
 name='bun.exe' if target.startswith('windows') else 'bun'
 with zipfile.ZipFile(archive) as z: (out/name).write_bytes(z.read(asset+'/'+name))
+if not target.startswith('windows'): (out/name).chmod(0o755)
 (out/'runtime.sha256').write_text(hashlib.sha256((out/name).read_bytes()).hexdigest()+'\n')
 print(out/name)

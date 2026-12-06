@@ -69,12 +69,12 @@ export async function clearSurfsharkKeys() {
 }
 
 // --- the bundled client ---
-const binName = () => isWin ? (process.arch === 'x64' ? 'wireproxy-windows-amd64.exe' : '') : process.platform === 'linux' ? (process.arch === 'x64' ? 'wireproxy-linux-amd64' : process.arch === 'arm64' ? 'wireproxy-linux-arm64' : '') : '';
+const binName = () => isWin ? (process.arch === 'x64' ? 'wireproxy-windows-amd64.exe' : '') : process.platform === 'darwin' ? (process.arch === 'arm64' ? 'wireproxy-darwin-arm64' : process.arch === 'x64' ? 'wireproxy-darwin-amd64' : '') : process.platform === 'linux' ? (process.arch === 'x64' ? 'wireproxy-linux-amd64' : process.arch === 'arm64' ? 'wireproxy-linux-arm64' : '') : '';
 const folders = () => [process.env.POLYGATE_SURFSHARK_DIR || '', path.join(appDir, 'surfshark'), path.join(appDir, 'resources', 'surfshark'), path.join(path.dirname(process.execPath), 'surfshark')].filter(Boolean);
 function runnable(file: string) { try { if (!statSync(file).isFile()) return false; if (!isWin) accessSync(file, fsConstants.X_OK); return true; } catch { return false; } }
 export function findWireproxy(): string | null { const name = binName(); if (!name) return null; for (const f of folders()) { const p = path.join(f, name); if (runnable(p)) return p; } return null; }
 export function wireproxyMissing(): string {
-  if (!binName()) return `Surfshark's WireGuard client has no build for this platform (${process.platform} ${process.arch}). It runs on Windows x64 and Linux x64 and arm64.`;
+  if (!binName()) return `Surfshark's WireGuard client has no build for this platform (${process.platform} ${process.arch}). It runs on Windows x64, macOS (arm64 and x64), and Linux (x64 and arm64).`;
   const present = folders().map(f => path.join(f, binName())).find(f => { try { return statSync(f).isFile() && !runnable(f); } catch { return false; } });
   return present ? `The WireGuard client at ${present} cannot be run (it has no execute permission). Fix it with: chmod +x ${present}` : 'The WireGuard client is not in this build. It belongs in the app\'s surfshark folder.';
 }

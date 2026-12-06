@@ -308,6 +308,7 @@ test('Psiphon stdout and stderr fragments never share a notice buffer', async ()
   const proc: any = new EventEmitter(); proc.stdout = new EventEmitter(); proc.stderr = new EventEmitter();
   const p = isolated('../backend/psiphon.ts', {
     ...psiphonBase(), __exitTest: {}, registerExitGroup() {}, logEvent() {},
+    process: { ...process, platform: 'linux', arch: 'x64' }, fsConstants: { X_OK: 1 },
     statSync: () => ({ isFile: () => true }), accessSync() {}, existsSync: () => true, readFileSync: () => '{}',
     spawn: () => { queueMicrotask(() => proc.emit('spawn')); return proc; },
   }, ['launch']);
@@ -322,6 +323,7 @@ test('Psiphon launch failure removes its unspawned instance and permits a retry'
   let launches = 0;
   const p = isolated('../backend/psiphon.ts', {
     ...psiphonBase({ psiphon: { regions: ['DE'] } }), __exitTest: {}, registerExitGroup() {}, logEvent() {},
+    process: { ...process, platform: 'linux', arch: 'x64' }, fsConstants: { X_OK: 1 },
     statSync: () => ({ isFile: () => true }), accessSync() {}, existsSync: () => true, readFileSync: () => '{}',
     freePort: async () => 47100, cpSync() {}, rmSync() {},
     spawn: () => { launches++;const proc: any = new EventEmitter();proc.stdout = new EventEmitter();proc.stderr = new EventEmitter();queueMicrotask(() => proc.emit('error', new Error('fixture launch failure')));return proc; },

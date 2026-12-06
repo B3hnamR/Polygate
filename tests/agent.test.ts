@@ -1,13 +1,13 @@
 import { test, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 // The agent controller (docs/agent/PLAN.md, Phase 2a): the desktop-only API the Agent page uses, in front of the engine. A stand-in engine
 // (fixtures/fake-opencode.ts) records what the controller asks of it and sends the events a test tells it to.
-process.env.POLYGATE_AGENT_DIR = mkdtempSync(path.join(tmpdir(), 'pg-agentc-'));
+process.env.POLYGATE_AGENT_DIR = realpathSync(mkdtempSync(path.join(tmpdir(), 'pg-agentc-')));
 process.env.FAKE_OPENCODE_SAVED = '1';
-process.env.POLYGATE_AGENT_SCRATCH = mkdtempSync(path.join(tmpdir(), 'pg-scratch-'));
-const FOLDER = mkdtempSync(path.join(tmpdir(), 'pg-project-'));
+process.env.POLYGATE_AGENT_SCRATCH = realpathSync(mkdtempSync(path.join(tmpdir(), 'pg-scratch-')));
+const FOLDER = realpathSync(mkdtempSync(path.join(tmpdir(), 'pg-project-')));
 const engine = await import('../backend/agent-engine');
 const { settings, saveModel, models, db, stateDir } = await import('../backend/state');
 const { startGateway } = await import('../backend/main');
@@ -793,7 +793,7 @@ test("deleting a session removes it from the engine and Polygate's own records o
 });
 
 test("every folder's sessions are listed together, each with its folder, and the folders with their consent", async () => {
-  const other = mkdtempSync(path.join(tmpdir(), 'pg-project-two-'));
+  const other = realpathSync(mkdtempSync(path.join(tmpdir(), 'pg-project-two-')));
   await trustFolder(other);
   const r = await admin('/admin/agent/session/create', { folder: other, model: MODEL, mode: 'ask', title: 'In the other folder' }); expect(r.status).toBe(200);
   const mine = await create();

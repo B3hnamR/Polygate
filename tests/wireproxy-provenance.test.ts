@@ -11,6 +11,8 @@ const hashes = {
   'wireproxy-windows-amd64.exe': 'b176b561fd8bf15d828fcab484cfd5b4fb941cb9f61807901ca64b955af27e1f',
   'wireproxy-linux-amd64': '70ae5e52223dac7974af8d98a321f14a0e1689d2b14655ebc8dadfa1ec69466d',
   'wireproxy-linux-arm64': '5852e32671afb8918c39c59330b85f833c187ed41b6b1f683c90b6bfd320f3fa',
+  'wireproxy-darwin-amd64': '1e76b051e47fa34d40904712484ae94b82d9a9ee01afe0a5ceb8f7eac555c7b4',
+  'wireproxy-darwin-arm64': '37889c2f0ea4a9f2f59fc1bfefc372b24ffc4e56e2e34a0188aabe3a4e8c1ec3',
   LICENSE: '12e05cf70e2876d0cfd1c649e1c0032f82a370b365dcccd7d5a03feee17f2625',
 };
 
@@ -30,6 +32,8 @@ test('wireproxy public provenance and source-only checkout contract', () => {
     'bce041ea9fe0f8a3351301dcbe29cdf6a523bb25cf9c62f17ebb5699a8051d0f',
     'e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c',
     '370e00bd2167960d1ecd1c3c1439715bbaa94a0a110a2040468670c9af6021b6',
+    '5d89742a0f381d9508d3ad828a0d300dceee24fa49015427eaff42a23f7a50bd',
+    '28d34342c48c309b628d9c06ab4efc05b82fba49821f360605c02139c02547a5',
   ]) expect(source).toContain(digest);
   expect(source).not.toMatch(/\.(?:extract|extractall)\(/);
   expect(source).not.toMatch(/subprocess|os\.system|urlretrieve/);
@@ -46,6 +50,11 @@ test('desktop, Linux and Docker provision verified helpers before packaging', ()
   expect(fetchDesktop).toBeLessThan(desktop.indexOf("Bun.spawnSync([process.execPath, 'run', 'build']"));
   expect(fetchDesktop).toBeLessThan(desktop.indexOf('const manifest = resourceManifest(root, build.extraResources)'));
   expect(desktop).toContain("if (helper.exitCode !== 0) throw new Error('Verified wireproxy provisioning failed");
+  const macos = text('scripts/build-macos.ts');
+  const fetchMacos = macos.indexOf("runSync(['python3', 'scripts/fetch-wireproxy.py', `darwin-${goArch}`], root)");
+  expect(fetchMacos).toBeGreaterThan(-1);
+  expect(fetchMacos).toBeLessThan(macos.indexOf("runSync([process.execPath, 'run', 'build:ui']"));
+  expect(fetchMacos).toBeLessThan(macos.indexOf('const manifest = resourceManifest(root, extraResources)'));
   const linux = text('scripts/build-linux.sh');
   const fetchLinux = linux.indexOf('python3 scripts/fetch-wireproxy.py "linux-$ARCH"');
   expect(fetchLinux).toBeGreaterThan(-1);

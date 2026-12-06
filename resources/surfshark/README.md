@@ -6,7 +6,7 @@ firewall rule, so only the gateway's own requests use it.
 
 - Source: https://github.com/pufferffish/wireproxy (release v1.1.3, published 2026-07-16)
 - Licence: ISC (see LICENSE)
-- Files: `wireproxy-windows-amd64.exe`, `wireproxy-linux-amd64`, `wireproxy-linux-arm64`, each the `wireproxy` binary from that release's
+- Files: `wireproxy-windows-amd64.exe`, `wireproxy-linux-amd64`, `wireproxy-linux-arm64`, `wireproxy-darwin-amd64`, `wireproxy-darwin-arm64`, each the `wireproxy` binary from that release's
   `wireproxy_<os>_<arch>.tar.gz`, checked against the release's `checksums.txt`. `sha256.txt` lists the files as shipped.
 
 Polygate writes each location's WireGuard settings (the account's key pair from Surfshark's manual setup, and the location's server and key
