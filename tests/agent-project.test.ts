@@ -22,4 +22,8 @@ test('source imports preview only reviewed markdown and detect changed content; 
   expect(readProjectSource(folder,source.path,source.hash).text).toBe('Project guidance');expect(readFileSync(path.join(folder,'opencode.json'),'utf8')).toBe('{}');
   writeFileSync(path.join(folder,'AGENTS.md'),'Changed guidance');expect(()=>readProjectSource(folder,source.path,source.hash)).toThrow(/changed/);
   expect(()=>readProjectSource(folder,'../outside','any')).toThrow(/inventory/);
+  const nested=path.join(folder,'nested');mkdirSync(nested);
+  const parentSrc=projectSources(nested).find(s=>s.path==='../AGENTS.md');
+  expect(parentSrc).toBeDefined();
+  expect(readProjectSource(nested,parentSrc!.path,parentSrc!.hash).text).toBe('Changed guidance');
 });

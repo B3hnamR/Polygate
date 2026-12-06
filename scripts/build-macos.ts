@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { appendFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { resourceManifest } from './build-desktop';
@@ -7,7 +7,7 @@ import { resourceManifest } from './build-desktop';
 const USQUE_VERSION = 'v4.2.1';
 const USQUE_COMMIT = '6aa03fc97d12848dce34eedbd187fb1077b5d1ea';
 const ELECTRON_RESOURCE = /^(?:app\.asar|icon\.icns|electron\.icns|Assets\.car|LICENSE\.electron\.txt|LICENSES\.chromium\.html|[^/]+\.lproj\/.+)$/;
-const MACHO_MAGIC = new Set(['cffaedfe', 'cefaedfe', 'feedfacf', 'feedface', 'cafebabe', 'bebafeca']);
+const CPU_TYPE = { amd64: 0x01000007, arm64: 0x0100000c } as const;
 
 const hash = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
 
@@ -26,6 +26,7 @@ export function macosResources(goArch: 'arm64' | 'amd64') {
     { from: 'build/gateway.js', to: 'gateway.js' },
     { from: 'build/bin/bun', to: 'bin/bun' },
     { from: `build/warp/usque-darwin-${goArch}`, to: `warp/usque-darwin-${goArch}` },
+    { from: `build/warp/usque-darwin-${goArch}.sha256`, to: `warp/usque-darwin-${goArch}.sha256` },
     { from: 'resources/warp/LICENSE', to: 'warp/LICENSE' },
     { from: 'resources/warp/README.md', to: 'warp/README.md' },
     { from: 'resources/warp/usque.patch', to: 'warp/usque.patch' },
@@ -47,6 +48,18 @@ export function macosResources(goArch: 'arm64' | 'amd64') {
   ];
 }
 
+export function macosManifest(root: string, resources: ReturnType<typeof macosResources>) {
+  const manifest = resourceManifest(root, resources);
+  for (const { to, filter } of resources) {
+    if (!filter?.includes('!**/__pycache__/**')) continue;
+    const prefix = to.replace(/\\/g, '/').replace(/\/+$/, '') + '/';
+    for (const key of manifest.keys()) {
+      if (key.startsWith(prefix) && /(^|\/)__pycache__(\/|$)/.test(key.slice(prefix.length))) manifest.delete(key);
+    }
+  }
+  return manifest;
+}
+
 export function verifyMacosResources(resources: string, manifest: Map<string, string>) {
   const actual = walkFiles(resources);
   for (const [file, expected] of manifest) {
@@ -57,11 +70,25 @@ export function verifyMacosResources(resources: string, manifest: Map<string, st
   }
 }
 
-function assertMachO(file: string) {
+export function assertMachO(file: string, expectedArch: 'arm64' | 'amd64') {
   const st = lstatSync(file);
   if (st.isSymbolicLink() || !st.isFile()) throw new Error(`Expected regular Mach-O binary: ${file}`);
-  const magic = readFileSync(file).subarray(0, 4).toString('hex');
-  if (!MACHO_MAGIC.has(magic)) throw new Error(`Expected Mach-O executable at ${file}`);
+  const buf = Buffer.alloc(4096);
+  const fd = openSync(file, 'r');
+  let n = 0;
+  try { n = readSync(fd, buf, 0, buf.length, 0); } finally { closeSync(fd); }
+  const expectedCpu = CPU_TYPE[expectedArch];
+  if (n >= 8) {
+    if (buf.readUInt32LE(0) === 0xfeedfacf && buf.readUInt32LE(4) === expectedCpu) return;
+    if (buf.readUInt32BE(0) === 0xfeedfacf && buf.readUInt32BE(4) === expectedCpu) return;
+    if (buf.readUInt32BE(0) === 0xcafebabe) {
+      const nfat = buf.readUInt32BE(4);
+      if (nfat >= 1 && nfat <= 16 && n >= 8 + nfat * 20) {
+        for (let i = 0; i < nfat; i++) if (buf.readUInt32BE(8 + i * 20) === expectedCpu) return;
+      }
+    }
+  }
+  throw new Error(`Expected Mach-O (${expectedArch}) executable at ${file}`);
 }
 
 function runSync(cmd: string[], cwd: string, env: NodeJS.ProcessEnv = process.env, capture = false) {
@@ -73,19 +100,26 @@ function runSync(cmd: string[], cwd: string, env: NodeJS.ProcessEnv = process.en
 function ensureWarpHelper(root: string, goArch: 'arm64' | 'amd64') {
   const outDir = path.join(root, 'build', 'warp');
   const dest = path.join(outDir, `usque-darwin-${goArch}`);
+  const sidecar = `${dest}.sha256`;
+  const patchPath = path.join(root, 'resources/warp/usque.patch');
   mkdirSync(outDir, { recursive: true });
   const supplied = process.env.POLYGATE_WARP_HELPER;
   if (supplied) {
-    assertMachO(supplied);
+    assertMachO(supplied, goArch);
     copyFileSync(supplied, dest);
     chmodSync(dest, 0o755);
-    writeFileSync(`${dest}.sha256`, `${hash(dest)}  ${path.basename(dest)}\n`);
+    writeFileSync(sidecar, `${hash(dest)}  ${path.basename(dest)}\n`);
     return dest;
   }
-  if (existsSync(dest)) {
-    assertMachO(dest);
-    chmodSync(dest, 0o755);
-    return dest;
+  if (existsSync(dest) && existsSync(sidecar)) {
+    try {
+      const m = /^([a-f0-9]{64})  (\S+)$/.exec(readFileSync(sidecar, 'utf8').trim());
+      if (m && m[2] === path.basename(dest) && hash(dest) === m[1] && statSync(dest).mtimeMs >= statSync(patchPath).mtimeMs) {
+        assertMachO(dest, goArch);
+        chmodSync(dest, 0o755);
+        return dest;
+      }
+    } catch { /* Rebuild when cached helper fails verification */ }
   }
   const work = mkdtempSync(path.join(tmpdir(), 'polygate-usque-'));
   try {
@@ -98,7 +132,7 @@ function ensureWarpHelper(root: string, goArch: 'arm64' | 'amd64') {
     }
     const actual = runSync(['git', '-C', src, 'rev-parse', 'HEAD'], root, process.env, true);
     if (actual !== USQUE_COMMIT) throw new Error(`usque ${USQUE_VERSION} resolved to ${actual}, expected ${USQUE_COMMIT}`);
-    runSync(['git', '-C', src, 'apply', path.join(root, 'resources/warp/usque.patch')], root);
+    runSync(['git', '-C', src, 'apply', patchPath], root);
     const goEnv = {
       ...process.env,
       CGO_ENABLED: '0',
@@ -110,8 +144,8 @@ function ensureWarpHelper(root: string, goArch: 'arm64' | 'amd64') {
     };
     runSync(['go', 'build', '-mod=readonly', '-trimpath', '-buildvcs=false', '-ldflags=-s -w -buildid=', '-o', dest, '.'], src, goEnv);
     chmodSync(dest, 0o755);
-    assertMachO(dest);
-    writeFileSync(`${dest}.sha256`, `${hash(dest)}  ${path.basename(dest)}\n`);
+    assertMachO(dest, goArch);
+    writeFileSync(sidecar, `${hash(dest)}  ${path.basename(dest)}\n`);
     return dest;
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -139,6 +173,7 @@ function buildMacos() {
   const runtime = process.env.POLYGATE_BUN_RUNTIME || cachedRuntime;
   if (!existsSync(runtime)) runSync(['python3', 'scripts/fetch-bun.py', '1.4.4', bunTarget], root);
   if (!existsSync(runtime)) throw new Error(`Missing verified Bun runtime: ${runtime}`);
+  assertMachO(runtime, goArch);
   mkdirSync(output, { recursive: true });
   for (const file of ['dist', 'build/gateway.js', 'build/captcha-mint.js', 'build/bin']) {
     rmSync(path.join(root, file), { recursive: true, force: true });
@@ -154,8 +189,8 @@ function buildMacos() {
   runSync(['python3', 'scripts/bundle-bun.py'], root, env);
 
   const extraResources = macosResources(goArch);
-  const manifest = resourceManifest(root, extraResources);
-  for (const required of ['ui/index.html', 'bin/bun', 'gateway.js', `warp/usque-darwin-${goArch}`, `surfshark/wireproxy-darwin-${goArch}`, 'LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+  const manifest = macosManifest(root, extraResources);
+  for (const required of ['ui/index.html', 'bin/bun', 'gateway.js', `warp/usque-darwin-${goArch}`, `warp/usque-darwin-${goArch}.sha256`, `surfshark/wireproxy-darwin-${goArch}`, 'LICENSE', 'THIRD_PARTY_NOTICES.md']) {
     if (!manifest.has(required)) throw new Error(`Required macOS desktop resource is missing: ${required}`);
   }
   const builderConfig = path.join(root, 'build', 'macos-builder.json');

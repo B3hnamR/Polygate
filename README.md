@@ -175,7 +175,7 @@ The app is currently unsigned, so Windows may show SmartScreen. Download from th
 ### macOS
 
 1. **[Download the macOS app](https://github.com/B3hnamR/Polygate/releases/latest)** — choose `Polygate-<version>-macOS-arm64.dmg` (Apple Silicon) or `Polygate-<version>-macOS-x64.dmg` (Intel).
-2. Verify the `.dmg` against its `.sha256` file (`shasum -a 256 -c Polygate-<version>-macOS-*.dmg.sha256`), open it, and drag **Polygate** to **Applications**.
+2. Verify the `.dmg` against its `.sha256` file (`shasum -a 256 -c Polygate-*-macOS-*.dmg.sha256`), open it, and drag **Polygate** to **Applications**.
 3. The app is currently unsigned, so macOS Gatekeeper may warn on first launch (right-click **Polygate** → **Open**, or run `xattr -cr /Applications/Polygate.app`).
 
 Closing the window keeps Polygate running in the menu bar so your tools keep working; choose **Exit** from the menu bar icon (or turn close-to-tray off in **Settings → Desktop app**) to stop it. **Compact view** works the same as on Windows (press **Cmd+Shift+M**). Your settings, keys, and history are kept in `~/Library/Application Support/Polygate/state`.

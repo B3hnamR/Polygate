@@ -25,7 +25,10 @@ jobs:
       - run: bun test tests
       - run: docker build .
   macos:
-    runs-on: macos-15
+    strategy:
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -44,9 +47,11 @@ jobs:
         run: python3 scripts/fetch-wireproxy.py all
       - name: Enable 127.0.0.2 loopback alias for network isolation tests
         run: sudo ifconfig lo0 alias 127.0.0.2 up
+      - run: npx --no-install playwright install chromium
       - run: npm run check
       - run: bun test tests
       - run: npm run build:ui
+      - run: npm run verify:ui
   windows:
     # GitHub-hosted disposable VM, never a contributor's Windows workstation.
     runs-on: windows-2025

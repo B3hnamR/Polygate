@@ -69,7 +69,7 @@ export async function clearSurfsharkKeys() {
 }
 
 // --- the bundled client ---
-const binName = () => isWin ? (process.arch === 'x64' ? 'wireproxy-windows-amd64.exe' : '') : process.platform === 'darwin' ? (process.arch === 'arm64' ? 'wireproxy-darwin-arm64' : process.arch === 'x64' ? 'wireproxy-darwin-amd64' : '') : process.platform === 'linux' ? (process.arch === 'x64' ? 'wireproxy-linux-amd64' : process.arch === 'arm64' ? 'wireproxy-linux-arm64' : '') : '';
+export const binName = (platform: NodeJS.Platform = process.platform, arch: string = process.arch) => platform === 'win32' ? (arch === 'x64' ? 'wireproxy-windows-amd64.exe' : '') : platform === 'darwin' ? (arch === 'arm64' ? 'wireproxy-darwin-arm64' : arch === 'x64' ? 'wireproxy-darwin-amd64' : '') : platform === 'linux' ? (arch === 'x64' ? 'wireproxy-linux-amd64' : arch === 'arm64' ? 'wireproxy-linux-arm64' : '') : '';
 const folders = () => [process.env.POLYGATE_SURFSHARK_DIR || '', path.join(appDir, 'surfshark'), path.join(appDir, 'resources', 'surfshark'), path.join(path.dirname(process.execPath), 'surfshark')].filter(Boolean);
 function runnable(file: string) { try { if (!statSync(file).isFile()) return false; if (!isWin) accessSync(file, fsConstants.X_OK); return true; } catch { return false; } }
 export function findWireproxy(): string | null { const name = binName(); if (!name) return null; for (const f of folders()) { const p = path.join(f, name); if (runnable(p)) return p; } return null; }

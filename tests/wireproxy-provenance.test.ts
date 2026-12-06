@@ -54,7 +54,7 @@ test('desktop, Linux and Docker provision verified helpers before packaging', ()
   const fetchMacos = macos.indexOf("runSync(['python3', 'scripts/fetch-wireproxy.py', `darwin-${goArch}`], root)");
   expect(fetchMacos).toBeGreaterThan(-1);
   expect(fetchMacos).toBeLessThan(macos.indexOf("runSync([process.execPath, 'run', 'build:ui']"));
-  expect(fetchMacos).toBeLessThan(macos.indexOf('const manifest = resourceManifest(root, extraResources)'));
+  expect(fetchMacos).toBeLessThan(macos.indexOf('const manifest = macosManifest(root, extraResources)'));
   const linux = text('scripts/build-linux.sh');
   const fetchLinux = linux.indexOf('python3 scripts/fetch-wireproxy.py "linux-$ARCH"');
   expect(fetchLinux).toBeGreaterThan(-1);

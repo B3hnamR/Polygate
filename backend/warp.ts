@@ -49,10 +49,10 @@ const progress = (percent: number, stage: string, message: string) => { status.p
 const fail = (message: string) => { status.lastError = redactError(message); status.progress = { percent: 0, stage: 'error', message: status.lastError }; return status.lastError; };
 // --- discovery ---
 function which(name: string) { try { return (Bun.which(name) as string | null) || ''; } catch { return ''; } }
-const helperName = (): string => {
-  if (process.platform === 'win32') return 'usque-windows-amd64.exe';
-  if (process.platform === 'darwin') return process.arch === 'arm64' ? 'usque-darwin-arm64' : process.arch === 'x64' ? 'usque-darwin-amd64' : '';
-  if (process.platform === 'linux') return process.arch === 'arm64' ? 'usque-linux-arm64' : process.arch === 'x64' ? 'usque-linux-amd64' : '';
+export const helperName = (platform: NodeJS.Platform = process.platform, arch: string = process.arch): string => {
+  if (platform === 'win32') return 'usque-windows-amd64.exe';
+  if (platform === 'darwin') return arch === 'arm64' ? 'usque-darwin-arm64' : arch === 'x64' ? 'usque-darwin-amd64' : '';
+  if (platform === 'linux') return arch === 'arm64' ? 'usque-linux-arm64' : arch === 'x64' ? 'usque-linux-amd64' : '';
   return '';
 };
 // A directory or a file without the execute bit is not a helper: spawning it emits 'error', which used to end the whole gateway.

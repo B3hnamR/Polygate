@@ -13,10 +13,10 @@ const trayIconPath=process.platform!=='win32'?iconPath:app.isPackaged?path.join(
 const DEFAULT_PORT=4317;
 let child,win,tray,port,quitting=false,reaped=false;const token=randomBytes(32).toString('hex');
 const killTree=()=>{
-  if(reaped||!child||child.exitCode!==null||child.signalCode)return;reaped=true;
-  if(process.platform==='win32'&&child.pid){const r=spawnSync(path.join(process.env.SystemRoot||'C:\\Windows','System32','taskkill.exe'),['/pid',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore',timeout:5000});if(r.error||r.status)child.kill();}
-  else if(child.pid){try{process.kill(-child.pid,'SIGTERM');}catch{child.kill();}}
-  else child.kill();
+  if(reaped||!child)return;reaped=true;
+  if(process.platform==='win32'){if(child.exitCode!==null||child.signalCode)return;if(child.pid){const r=spawnSync(path.join(process.env.SystemRoot||'C:\\Windows','System32','taskkill.exe'),['/pid',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore',timeout:5000});if(r.error||r.status)child.kill();}else child.kill();}
+  else if(child.pid){try{process.kill(-child.pid,'SIGTERM');}catch{if(child.exitCode===null&&!child.signalCode)child.kill();}}
+  else if(child.exitCode===null&&!child.signalCode)child.kill();
 };
 // The portable exe unpacks the whole app into %TEMP% on every start, and Windows (Storage Sense, disk cleanup) deletes files there that
 // are not open at that moment, even while the app runs. Psiphon's settings, the dashboard's files, the WARP helper between two starts and
