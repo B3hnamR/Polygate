@@ -84,8 +84,15 @@ test('zai-doctor locates bundled generator/mail-worker/captcha-mint resources cl
   if (report.checks.find(c => c.id === 'python')?.ok) {
     const deps = report.checks.find(c => c.id === 'python_deps');
     expect(deps?.detail).not.toContain('check failed');
-    expect(deps?.detail).not.toContain('httpx');
-    expect(deps?.detail).not.toContain('bs4');
+    if (deps?.ok) {
+      expect(deps.detail).toContain('playwright');
+    } else {
+      const missing = (deps?.detail || '').replace(/^Missing:\s*/, '').split(/,\s*/).filter(Boolean);
+      expect(missing.length).toBeGreaterThan(0);
+      for (const mod of missing) {
+        expect(['playwright', 'ddddocr', 'cv2', 'PIL', 'numpy', 'requests', 'urllib3', 'certifi', 'socks']).toContain(mod);
+      }
+    }
   }
 });
 
