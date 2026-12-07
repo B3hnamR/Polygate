@@ -15,7 +15,8 @@ const shellTest = test.skipIf(!existsSync(bash));
 const fn = (source: string, name: string) => source.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))![0];
 const shell = (code: string) => spawnSync(bash, ['--noprofile', '--norc', '-c', 'set -Eeuo pipefail\n' + code], { encoding: 'utf8', timeout: 10000 });
 
-shellTest('ownership checks include double-dot files and reject redirected roots and empty symlink directories', () => {
+// macOS BSD readlink lacks GNU -e used by Linux install.sh's opt_ours; Linux and Windows Git Bash provide GNU readlink.
+test.skipIf(process.platform === 'darwin' || !existsSync(bash))('ownership checks include double-dot files and reject redirected roots and empty symlink directories', () => {
   const code = fn(installer, 'opt_ours').replaceAll('/opt/polygate', '$fixture');
   const run = shell(`fixture=$(mktemp -d); trap 'rm -rf "$fixture"' EXIT
 ${code}

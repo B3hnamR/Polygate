@@ -13,9 +13,10 @@ const trayIconPath=process.platform!=='win32'?iconPath:app.isPackaged?path.join(
 const DEFAULT_PORT=4317;
 let child,win,tray,port,quitting=false,reaped=false;const token=randomBytes(32).toString('hex');
 const killTree=()=>{
-  if(reaped||!child||child.exitCode!==null||child.signalCode)return;reaped=true;
-  if(process.platform==='win32'&&child.pid){const r=spawnSync(path.join(process.env.SystemRoot||'C:\\Windows','System32','taskkill.exe'),['/pid',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore',timeout:5000});if(r.error||r.status)child.kill();}
-  else child.kill();
+  if(reaped||!child)return;reaped=true;
+  if(process.platform==='win32'){if(child.exitCode!==null||child.signalCode)return;if(child.pid){const r=spawnSync(path.join(process.env.SystemRoot||'C:\\Windows','System32','taskkill.exe'),['/pid',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore',timeout:5000});if(r.error||r.status)child.kill();}else child.kill();}
+  else if(child.pid){try{process.kill(-child.pid,'SIGTERM');}catch{if(child.exitCode===null&&!child.signalCode)child.kill();}}
+  else if(child.exitCode===null&&!child.signalCode)child.kill();
 };
 // The portable exe unpacks the whole app into %TEMP% on every start, and Windows (Storage Sense, disk cleanup) deletes files there that
 // are not open at that moment, even while the app runs. Psiphon's settings, the dashboard's files, the WARP helper between two starts and
@@ -164,14 +165,26 @@ else{
 app.on('second-instance',()=>{if(win&&!win.isDestroyed()){if(win.isMinimized())win.restore();win.show();win.focus();}});
 app.whenReady().then(async()=>{
   if(process.env.POLYGATE_USER_DATA)app.setPath('userData',process.env.POLYGATE_USER_DATA);
-  Menu.setApplicationMenu(null);app.setAppUserModelId('dev.polygate.desktop');
+  if(process.platform==='darwin'){
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      {label:'Polygate',submenu:[{role:'about'},{type:'separator'},{role:'hide'},{role:'hideOthers'},{role:'unhide'},{type:'separator'},{role:'quit'}]},
+      {label:'Edit',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'selectAll'}]},
+      {label:'Window',submenu:[{role:'minimize'},{role:'close'}]},
+    ]));
+    if(!app.isPackaged)app.dock?.setIcon(iconPath);
+  }else{
+    Menu.setApplicationMenu(null);
+    if(process.platform==='win32')app.setAppUserModelId('dev.polygate.desktop');
+  }
   const logDir=app.getPath('userData');fs.mkdirSync(logDir,{recursive:true});const logFile=path.join(logDir,'gateway.log');
   // The gateway's output is appended for as long as the app is installed; past 5 MB the old part is set aside (one previous file is kept).
   try{if(fs.statSync(logFile).size>5*1024*1024)fs.renameSync(logFile,logFile+'.1');}catch{/* no log yet, or it is in use: keep appending */}
   const log=fs.openSync(logFile,'a');
   pruneCopies(log);
   const root=app.isPackaged?process.resourcesPath:path.resolve(__dirname,'..');
-  const exe=app.isPackaged?path.join(root,'bin','bun.exe'):(process.env.BUN_EXE||path.join(process.env.USERPROFILE,'.bun','bin','bun.exe'));
+  const bunName=process.platform==='win32'?'bun.exe':'bun';
+  const defaultBun=path.join(process.platform==='win32'?(process.env.USERPROFILE||app.getPath('home')):(process.env.HOME||app.getPath('home')),'.bun','bin',bunName);
+  const exe=app.isPackaged?path.join(root,'bin',bunName):(process.env.BUN_EXE||(fs.existsSync(defaultBun)?defaultBun:bunName));
   const entry=app.isPackaged?path.join(root,'gateway.js'):path.join(root,'backend','main.ts');
   // Desktop preferences: the API port (clients are set up with it, so it must not change between launches) and what closing the window does.
   const prefsFile=path.join(logDir,'desktop.json');let prefs={};
@@ -179,7 +192,12 @@ app.whenReady().then(async()=>{
   const savePrefs=next=>{prefs={...prefs,...next};try{fs.writeFileSync(prefsFile,JSON.stringify(prefs));}catch(e){fs.writeSync(log,`[desktop] could not save preferences: ${e.message}\n`);}};
   const savedPort=Number(prefs.port);const preferred=Number.isInteger(savedPort)&&savedPort>=1024&&savedPort<=65535?savedPort:DEFAULT_PORT;
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^POLYGATE_(HOST|ALLOWED_HOSTS|TRUST_PROXY|COOKIE_SECURE|DEV|ADMIN_PASSWORD|PUBLIC_IP|ACME_INSECURE|ACME_DIRECTORY)$/i.test(k)));
-  child=spawn(exe,[entry],{cwd:root,windowsHide:true,env:{...env,POLYGATE_DESKTOP:'1',POLYGATE_HOST:'127.0.0.1',POLYGATE_PORT:String(preferred),POLYGATE_ADMIN_TOKEN:token,POLYGATE_STATE:path.join(logDir,'state'),POLYGATE_UI_DIST:app.isPackaged?path.join(root,'ui'):path.join(root,'dist')},stdio:['ignore','pipe',log]});
+  if(process.platform==='darwin'){
+    const parts=(env.PATH||'').split(':').filter(Boolean);
+    for(const dir of ['/opt/homebrew/bin','/usr/local/bin'])if(!parts.includes(dir))parts.push(dir);
+    env.PATH=parts.join(':');
+  }
+  child=spawn(exe,[entry],{cwd:root,windowsHide:true,detached:process.platform!=='win32',env:{...env,POLYGATE_DESKTOP:'1',POLYGATE_HOST:'127.0.0.1',POLYGATE_PORT:String(preferred),POLYGATE_ADMIN_TOKEN:token,POLYGATE_STATE:path.join(logDir,'state'),POLYGATE_UI_DIST:app.isPackaged?path.join(root,'ui'):path.join(root,'dist')},stdio:['ignore','pipe',log]});
   try{
     port=await new Promise((resolve,reject)=>{let buffer='';const timeout=setTimeout(()=>reject(new Error('Gateway startup timed out. See gateway.log in '+logDir)),25000);child.once('error',e=>{clearTimeout(timeout);reject(e);});child.stdout.on('data',chunk=>{fs.writeSync(log,chunk);buffer+=chunk.toString();let i;while((i=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,i);buffer=buffer.slice(i+1);try{const x=JSON.parse(line);if(x.polygateReady){clearTimeout(timeout);resolve(x.port);}}catch{}}});child.once('exit',code=>{clearTimeout(timeout);reject(new Error('Gateway exited before startup (code '+code+'). See '+logDir));});});
     // When the saved port was taken, the gateway picked another; that one is kept from now on.
@@ -187,7 +205,8 @@ app.whenReady().then(async()=>{
     const first=defaultFull(screen.getPrimaryDisplay().workArea);
     win=new BrowserWindow({x:first.x,y:first.y,width:first.width,height:first.height,minWidth:Math.min(FULL_MIN.width,first.width),minHeight:Math.min(FULL_MIN.height,first.height),title:'Polygate',icon:iconPath,backgroundColor:'#14171c',show:false,autoHideMenuBar:true,webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true}});
     const resultPath=path.join(logDir,'update-result.json');
-    const updater=createPortableUpdater({version:app.getVersion(),target:portableTarget(process.env.PORTABLE_EXECUTABLE_FILE,app.isPackaged),tempDir:app.getPath('temp'),resultPath,fetcher:(...args)=>net.fetch(...args),onState:state=>{if(win&&!win.isDestroyed())win.webContents.send('polygate:updates:changed',state);},onReady:()=>setTimeout(()=>app.quit(),500)});
+    const updateKind=process.platform==='darwin'?'macos':'windows';
+    const updater=createPortableUpdater({version:app.getVersion(),kind:updateKind,target:portableTarget(process.env.PORTABLE_EXECUTABLE_FILE,app.isPackaged),tempDir:app.getPath('temp'),resultPath,fetcher:(...args)=>net.fetch(...args),onState:state=>{if(win&&!win.isDestroyed())win.webContents.send('polygate:updates:changed',state);},onReady:()=>setTimeout(()=>app.quit(),500)});
     // IPC is available only to this window's own top-level dashboard, never another frame or remote page.
     const fromDashboard=fn=>async(event,...args)=>{if(event.sender!==win.webContents||event.senderFrame!==win.webContents.mainFrame||new URL(event.senderFrame.url).origin!==`http://127.0.0.1:${port}`)throw new Error('This action is not allowed from this page');return fn(...args);};
     ipcMain.handle('polygate:updates:state',fromDashboard(()=>updater.getState()));
@@ -199,6 +218,7 @@ app.whenReady().then(async()=>{
     ipcMain.handle('polygate:desktop:close-to-tray',fromDashboard(value=>{if(typeof value!=='boolean')throw new Error('Expected true or false');savePrefs({closeToTray:value});return desktopPrefs();}));
     // Closing the window keeps the gateway serving clients from the tray, unless that is turned off in Settings; the tray's Exit stops it.
     const showWindow=()=>{if(win.isDestroyed())return;if(win.isMinimized())win.restore();win.show();win.focus();};
+    app.on('activate',showWindow);
     // Compact view: a small portrait window to keep beside other work. It remembers where it was, and where the full window was.
     let compact=prefs.compact===true,pinned=prefs.pinned!==false;
     const viewState=()=>({compact,pinned});
@@ -222,16 +242,17 @@ app.whenReady().then(async()=>{
     // The page is told which view it is in whenever the window comes back, so a change made while it was hidden in the tray cannot leave it showing the other layout.
     win.on('show',sendView);win.on('restore',sendView);
     win.on('resized',rememberSoon);win.on('moved',rememberSoon);win.on('maximize',rememberSoon);win.on('unmaximize',rememberSoon);
-    // Ctrl+Shift+M switches between the two views from inside the window.
-    win.webContents.on('before-input-event',(e,input)=>{if(input.type==='keyDown'&&input.control&&input.shift&&!input.alt&&!input.meta&&String(input.key).toLowerCase()==='m'){e.preventDefault();setCompact(!compact);}});
+    // Ctrl+Shift+M (Cmd+Shift+M on macOS) switches between the two views from inside the window.
+    win.webContents.on('before-input-event',(e,input)=>{const mod=process.platform==='darwin'?(input.meta&&!input.control):(input.control&&!input.meta);if(input.type==='keyDown'&&mod&&input.shift&&!input.alt&&String(input.key).toLowerCase()==='m'){e.preventDefault();setCompact(!compact);}});
     ipcMain.handle('polygate:desktop:view',fromDashboard(()=>viewState()));
     ipcMain.handle('polygate:desktop:set-compact',fromDashboard(value=>{if(typeof value!=='boolean')throw new Error('Expected true or false');return setCompact(value);}));
-    // The Agent page's working folder: Windows' own folder dialog, so the page never types or guesses a path. Only the chosen folder comes back.
+    // The Agent page's working folder: native folder dialog, so the page never types or guesses a path. Only the chosen folder comes back.
     ipcMain.handle('polygate:desktop:pick-folder',fromDashboard(async()=>{const r=await dialog.showOpenDialog(win,{title:"Choose the agent's working folder",properties:['openDirectory']});return r.canceled?'':r.filePaths[0]||'';}));
     ipcMain.handle('polygate:desktop:set-pinned',fromDashboard(value=>{if(typeof value!=='boolean')throw new Error('Expected true or false');return setPinned(value);}));
-    tray=new Tray(nativeImage.createFromPath(trayIconPath));tray.setToolTip(`Polygate · 127.0.0.1:${port}`);
+    const trayImage=process.platform==='darwin'?nativeImage.createFromPath(trayIconPath).resize({width:18,height:18}):nativeImage.createFromPath(trayIconPath);
+    tray=new Tray(trayImage);tray.setToolTip(`Polygate · 127.0.0.1:${port}`);
     refreshTray();
-    tray.on('click',showWindow);
+    if(process.platform!=='darwin')tray.on('click',showWindow);
     win.on('close',e=>{
       rememberBounds();
       if(quitting||prefs.closeToTray===false)return;e.preventDefault();win.hide();
@@ -253,7 +274,7 @@ app.whenReady().then(async()=>{
       const authenticated=await win.webContents.executeJavaScript(`(async()=>{for(let i=0;i<50;i++){const w=await fetch('/admin/whoami').then(r=>r.json());if(w.authenticated)return (await fetch('/admin/state')).ok;await new Promise(r=>setTimeout(r,100));}return false;})()`);
       const identity=await win.webContents.executeJavaScript(`fetch('/admin/whoami').then(r=>r.json())`);
       const updateState=await win.webContents.executeJavaScript(`window.polygateUpdates.getState()`);
-      fs.writeFileSync(path.join(logDir,'desktop-smoke.json'),JSON.stringify({ok:authenticated&&identity.authenticated&&identity.mode==='desktop'&&updateState.kind==='windows',mode:identity.mode,title:win.getTitle(),url:new URL(win.webContents.getURL()).pathname,updates:{bridge:true,kind:updateState.kind,canInstall:updateState.canInstall,currentVersion:updateState.currentVersion}}));setTimeout(()=>app.quit(),1000);
+      fs.writeFileSync(path.join(logDir,'desktop-smoke.json'),JSON.stringify({ok:authenticated&&identity.authenticated&&identity.mode==='desktop'&&updateState.kind===updateKind,mode:identity.mode,title:win.getTitle(),url:new URL(win.webContents.getURL()).pathname,updates:{bridge:true,kind:updateState.kind,canInstall:updateState.canInstall,currentVersion:updateState.currentVersion}}));setTimeout(()=>app.quit(),1000);
     }
     child.on('exit',code=>{if(!quitting){dialog.showErrorBox('Polygate gateway stopped',`The gateway exited (${code}). Reopen Polygate. Details are in ${path.join(logDir,'gateway.log')}.`);app.quit();}});
   }catch(e){dialog.showErrorBox('Could not start Polygate',String(e.message||e));app.quit();}

@@ -49,9 +49,10 @@ const progress = (percent: number, stage: string, message: string) => { status.p
 const fail = (message: string) => { status.lastError = redactError(message); status.progress = { percent: 0, stage: 'error', message: status.lastError }; return status.lastError; };
 // --- discovery ---
 function which(name: string) { try { return (Bun.which(name) as string | null) || ''; } catch { return ''; } }
-const helperName = (): string => {
-  if (process.platform === 'win32') return 'usque-windows-amd64.exe';
-  if (process.platform === 'linux') return process.arch === 'arm64' ? 'usque-linux-arm64' : process.arch === 'x64' ? 'usque-linux-amd64' : '';
+export const helperName = (platform: NodeJS.Platform = process.platform, arch: string = process.arch): string => {
+  if (platform === 'win32') return 'usque-windows-amd64.exe';
+  if (platform === 'darwin') return arch === 'arm64' ? 'usque-darwin-arm64' : arch === 'x64' ? 'usque-darwin-amd64' : '';
+  if (platform === 'linux') return arch === 'arm64' ? 'usque-linux-arm64' : arch === 'x64' ? 'usque-linux-amd64' : '';
   return '';
 };
 // A directory or a file without the execute bit is not a helper: spawning it emits 'error', which used to end the whole gateway.
@@ -63,7 +64,7 @@ function helperCandidates() {
   const configured = warpConfig().helperPath;
   // A configured path is checked even on platforms Polygate does not ship a helper for: a user-supplied usque build
   // works there too. Bundled names only exist where the packages carry them.
-  const bundled = name ? [path.join(appDir, 'warp', name), path.join(binDir, name), path.join(appDir, 'resources', 'warp', name), path.join(path.dirname(process.execPath), name)] : [];
+  const bundled = name ? [path.join(appDir, 'warp', name), path.join(binDir, name), path.join(appDir, 'resources', 'warp', name), path.join(appDir, 'build', 'warp', name), path.join(path.dirname(process.execPath), name)] : [];
   return [configured, process.env.POLYGATE_WARP_HELPER || '', ...bundled, which('usque')];
 }
 export function findWarpHelper() { return helperCandidates().find(c => c && runnable(c)) || ''; }

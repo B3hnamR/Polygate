@@ -33,7 +33,7 @@ export function projectSources(folder:string){
 }
 export function readProjectSource(folder:string,relative:string,hash:string){
   const source=projectSources(folder).find(f=>f.path===relative&&f.hash===hash);if(!source)throw new Error('This source changed or is not in the reviewed project inventory. Refresh and review it again.');
-  const full=path.resolve(folder,relative);
+  const full=path.resolve(realpathSync(folder),relative);
   // Recheck path components immediately before reading, not just during the earlier inventory.
   for(let current=full;;current=path.dirname(current)){
     if(lstatSync(current).isSymbolicLink())throw new Error('Linked project sources are not imported.');

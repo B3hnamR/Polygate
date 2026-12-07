@@ -412,7 +412,7 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
   }
 
   const display = opts.browserDisplay || gOpts.browserDisplay || 'auto';
-  const linuxHeadlessNoDisplay = process.platform !== 'win32' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+  const linuxHeadlessNoDisplay = process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
   if (display === 'headless' || (display === 'auto' && linuxHeadlessNoDisplay)) {
     env.ZAI_HEADLESS = '1';
   } else {

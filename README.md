@@ -6,7 +6,7 @@
   <a href="https://github.com/B3hnamR/Polygate/releases/latest"><img src="https://img.shields.io/github/v/release/B3hnamR/Polygate?color=5c8374&label=release" alt="Latest release"></a>
   <a href="https://github.com/B3hnamR/Polygate/releases"><img src="https://img.shields.io/github/downloads/B3hnamR/Polygate/total?color=183d3d&label=downloads" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-183d3d" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20Docker-94a3b8" alt="Windows, Linux, and Docker">
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Docker-94a3b8" alt="Windows, macOS, Linux, and Docker">
 </p>
 
 <p align="center">
@@ -38,10 +38,10 @@ Your tools keep one base URL and one key. Polygate picks the model, moves to ano
 | **Automatic model selection** | Use `auto`, `auto:smart`, or `auto:fast`; Polygate can try another model when one is busy or rate-limited. Or name your own **chain** (`my-coding`: try model A, then B, then C). |
 | **Control your connection** | Direct access, HTTP/SOCKS proxies, a verified proxy pool (from public lists or your own list links), WARP, Psiphon, Surfshark with your own subscription, and deployable relays. |
 | **One MCP address for your tools** | Add MCP servers once; every AI client gets all their tools from `/mcp` with its Polygate key, reached through your own routes. |
-| **A coding agent in the app** | The Windows app has an **Agent** workspace: sessions per folder, permission modes, each turn's changed files with Undo. It runs on the models your gateway already serves. |
+| **A coding agent in the app** | The desktop app (Windows and macOS) has an **Agent** workspace: sessions per folder, permission modes, each turn's changed files with Undo. It runs on the models your gateway already serves. |
 | **Limits that hold** | Client keys can carry a token budget, a per-minute limit, an expiry and a model list. A request that cannot fit is refused, not cut short. |
 | **See what is happening** | Model availability, request timing, a searchable log of everything the gateway does, usage by day, and a Playground for real requests: conversations, side-by-side model comparison, tool and reasoning output, speed and token figures. |
-| **Run it your way** | Portable Windows app, Linux service with a manager, or Docker. Built-in HTTPS is available on servers. |
+| **Run it your way** | Portable Windows app, macOS `.dmg` app, Linux service with a manager, or Docker. Built-in HTTPS is available on servers. |
 
 > [!NOTE]
 > Free models have provider limits and changing availability. Polygate helps you manage access; it cannot guarantee capacity or remove provider limits. Follow each provider’s terms.
@@ -171,6 +171,17 @@ The API stays at `http://127.0.0.1:4317/v1` from one launch to the next (if anot
 **Compact view.** Press **Compact view** in the header (or Ctrl+Shift+M, or the tray menu) to shrink the app into a small portrait window you can keep beside your work. It shows whether the gateway is online, the route, the success rate and speed, and your latest requests, with buttons to pause it and copy the base URL or API key. It stays on top of other windows (turn that off with the pin), and the app remembers where each view was.
 
 The app is currently unsigned, so Windows may show SmartScreen. Download from this repository’s release page and verify the executable against the supplied `.sha256` file. Your settings, keys and history are kept in `%APPDATA%\Polygate` (the `state` folder holds the vault and its key); back up that folder. `%LOCALAPPDATA%\Polygatepp` only holds replaceable copies of the program, made from the downloaded `.exe`, and is not your data.
+
+### macOS
+
+1. **[Download the macOS app](https://github.com/B3hnamR/Polygate/releases/latest)** — choose `Polygate-<version>-macOS-arm64.dmg` (Apple Silicon) or `Polygate-<version>-macOS-x64.dmg` (Intel).
+2. Verify the `.dmg` against its `.sha256` file (`shasum -a 256 -c Polygate-*-macOS-*.dmg.sha256`), open it, and drag **Polygate** to **Applications**.
+3. The app is currently unsigned, so macOS Gatekeeper may warn on first launch (right-click **Polygate** → **Open**, or run `xattr -cr /Applications/Polygate.app`).
+
+Closing the window keeps Polygate running in the menu bar so your tools keep working; choose **Exit** from the menu bar icon (or turn close-to-tray off in **Settings → Desktop app**) to stop it. **Compact view** works the same as on Windows (press **Cmd+Shift+M**). Your settings, keys, and history are kept in `~/Library/Application Support/Polygate/state`.
+
+> [!NOTE]
+> Psiphon does not publish an official macOS binary, so the Psiphon route is not available on macOS. Direct, proxies, proxy pool, WARP, Surfshark, relays, and the Agent workspace all work on macOS.
 
 ### Docker
 
@@ -472,13 +483,13 @@ cd Polygate
 npm install
 python scripts/fetch-wireproxy.py all  # verified Surfshark helpers for resource checks
 bun run check        # type check
-bun test tests       # the test suite
+bun test tests       # the test suite (on macOS, core/kilo/proxy-engine tests need: sudo ifconfig lo0 alias 127.0.0.2 up)
 bun run dev          # dashboard + gateway with live reload
 ```
 
-`backend/` is the gateway (Bun, no framework), `src/` the dashboard (React), `desktop/` the Windows app (Electron), `relays/` the relay templates,
+`backend/` is the gateway (Bun, no framework), `src/` the dashboard (React), `desktop/` the desktop app (Electron for Windows and macOS), `relays/` the relay templates,
 `install.sh` and `install/` the Linux installer and the `polygate` command, `vendor/` code reused from other open projects (see below).
-The release workflow validates the release commit, builds Windows and Linux artifacts, and prepares a draft for review. The commands below also build locally; they do not publish a release. Each published package has a `.sha256` file.
+The release workflow validates the release commit, builds Windows, macOS, and Linux artifacts, and prepares a draft for review. The commands below also build locally; they do not publish a release. Each published package has a `.sha256` file.
 
 Surfshark helper binaries are not committed to Git. `scripts/fetch-wireproxy.py` retrieves the pinned upstream archives and verifies their SHA-256 and extracted helper hashes; Windows and Linux package builds call it automatically for their target. Before source tests that check bundled resources, fetch all helpers as above (`python3` on systems where that is the Python command). `--offline` uses only already available, verified files or cache entries and fails if they are missing or do not match. Runtime credentials and local state are not build inputs.
 
@@ -490,7 +501,14 @@ $env:POLYGATE_BUN_RUNTIME = "$PWD\build\runtime\1.4.4\windows-x64\bun.exe"
 bun run dist
 ```
 
-The executable is written to `release/`. For Linux packages, run `bash scripts/build-linux.sh amd64` (or `arm64`).
+The executable is written to `release/`. On macOS (with Go installed to build the WARP helper from the pinned `usque` tag + patch):
+
+```bash
+bun run dist:mac        # builds the DMG for your Mac's architecture (arm64 or x64)
+npm run desktop         # run the Electron app directly from a source checkout
+```
+
+For Linux packages, run `bash scripts/build-linux.sh amd64` (or `arm64`).
 
 ## License
 

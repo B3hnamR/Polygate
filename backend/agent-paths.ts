@@ -2,8 +2,18 @@ import { realpathSync } from 'node:fs';
 import path from 'node:path';
 
 export const folderKey = (folder: string) => {
-  try { folder = realpathSync(folder); } catch {}
-  const resolved = path.resolve(folder);
+  let cur = path.resolve(folder);
+  const rest: string[] = [];
+  for (;;) {
+    try { cur = realpathSync(cur); break; } catch (e: any) {
+      if (e?.code !== 'ENOENT') break;
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      rest.unshift(path.basename(cur));
+      cur = parent;
+    }
+  }
+  const resolved = rest.length ? path.join(cur, ...rest) : cur;
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 };
 

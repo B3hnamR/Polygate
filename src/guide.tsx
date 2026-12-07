@@ -9,7 +9,7 @@ const SECTIONS:Section[]=[
     {title:'Connect your client',page:'Overview',text:'Copy the Base URL and an API key from the top of Overview. OpenAI clients use /v1/chat/completions or /v1/responses; Anthropic clients use /v1/messages with the key as x-api-key. The model list is at /v1/models.',words:'base url api key endpoint openai anthropic claude code kilo cline cursor opencode setup'},
     {title:'The checklist',page:'Overview',text:'When something stops requests or hurts some of them (no route can take requests, an exit used up, WARP down, a catalog that cannot be read), Overview lists it with what it means and a button that fixes it when a retry is enough.',words:'needs attention problems readiness recovery'},
     {title:'Pause the gateway',text:'Pause gateway in the top right stops new model requests until you resume. The dashboard keeps working.',words:'stop disable resume'},
-    {title:'Compact view (Windows app)',text:'A small window to keep beside your work (Ctrl+Shift+M): gateway state, the route in use, recent requests and the last 24 hours. It can stay on top of other windows.',words:'mini window tray always on top'},
+    {title:'Compact view (Desktop app)',text:'A small window to keep beside your work (Ctrl+Shift+M, or Cmd+Shift+M on macOS): gateway state, the route in use, recent requests and the last 24 hours. It can stay on top of other windows.',words:'mini window tray always on top'},
     {title:'Notifications',text:'The bell collects notices: an exit used up or switched, a model resting, WARP down, updates. Alerts in Settings can also send them to a webhook.',words:'bell notices'},
   ]},
   {name:'Models',entries:[
@@ -41,9 +41,9 @@ const SECTIONS:Section[]=[
   ]},
   {name:'MCP',entries:[
     {title:'One MCP address',page:'MCP',text:'Add MCP servers once; every AI client gets all their tools from /mcp with its Polygate key. Remote servers are reached through the route you choose; their headers and keys are stored encrypted.',words:'mcp tools server hub streamable http sse'},
-    {title:'Local MCP programs',page:'MCP',text:'npx or uvx programs can be added in the Windows app. On a server they are added only from the server itself (sudo polygate mcp add-local), never from the web dashboard.',words:'npx uvx local program'},
+    {title:'Local MCP programs',page:'MCP',text:'npx or uvx programs can be added in the desktop app. On a server they are added only from the server itself (sudo polygate mcp add-local), never from the web dashboard.',words:'npx uvx local program'},
   ]},
-  {name:'Agent (Windows app)',entries:[
+  {name:'Agent (Desktop app)',entries:[
     {title:'The Agent',page:'Agent',text:'A coding agent that works in a folder you choose, through your own models. Sessions are kept per folder, each with its model and mode. It runs on OpenCode\'s engine (2.3.0), downloaded and checked by Polygate on first use.',words:'agent coding sessions folder engine opencode'},
     {title:'Permission modes',page:'Agent',text:'Ask for approval asks before it writes or runs commands; Accept edits writes files without asking; Plan only reads and plans; Rules-based approvals follows the rules you saved for the folder; Full access works without asking and needs a confirmation. Polygate\'s own folders stay closed in every mode.',words:'ask for approval accept edits plan rules full access permissions approve'},
     {title:'Undo',page:'Agent',text:'Each turn lists the files it changed; Undo puts them back and keeps your own edits made in the meantime. Folder backups for Undo are off until you turn them on in the Agent settings.',words:'undo revert backup changes'},
@@ -62,7 +62,7 @@ const SECTIONS:Section[]=[
     {title:'Dashboard security and HTTPS',page:'Settings',text:'The dashboard password (on servers), and built-in HTTPS with a domain, the server\'s IP address or your own certificate.',words:'password https certificate tls domain lets encrypt'},
     {title:'Alerts',page:'Settings',text:'Send notices to a Discord, Slack or any JSON webhook, from the level you choose. Save & send test sends one test notice right away.',words:'webhook discord slack alerts notify'},
     {title:'Backup and restore',page:'Settings',text:'One file, protected by your passphrase, with providers and keys, routes and relay tokens, client keys, chains, MCP servers, Psiphon settings and preferences. The dashboard password, HTTPS certificates, WARP registration and request history are not included. Restore keeps a copy of the current settings and needs a restart.',words:'backup restore export import passphrase migrate'},
-    {title:'Updates',page:'Settings',text:'The Windows app downloads the new version, checks its SHA-256 and restarts itself (Update & restart). On Linux run sudo polygate update.',words:'update upgrade version release'},
+    {title:'Updates',page:'Settings',text:'The Windows app downloads the new version, checks its SHA-256 and restarts itself (Update & restart). On macOS download the latest .dmg; on Linux run sudo polygate update.',words:'update upgrade version release'},
   ]},
   {name:'When something goes wrong',entries:[
     {title:'"Daily allowance used up" (OpenCode)',page:'Routing',text:'That network address has used OpenCode\'s daily allowance. Add another exit (Psiphon, WARP, a proxy or a relay) and keep Move on when an exit is used up switched on.',words:'429 used up allowance limit'},

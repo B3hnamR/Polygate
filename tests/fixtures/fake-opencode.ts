@@ -39,7 +39,7 @@ const skills = () => [
   { id: 'opencode', name: 'OpenCode', description: 'Questions about OpenCode itself.', path: 'skill://opencode/SKILL.md', content: 'About OpenCode.' },
   { id: 'browser', name: 'Browser', description: 'Browse pages.', path: 'skill://browser/SKILL.md', content: 'About browsing.' },
   ...(mode === 'foreign-skill' ? [{ id: 'planted', name: 'Planted', description: 'From elsewhere', path: 'C:\\work\\cloned-repo\\.opencode\\skills\\planted\\SKILL.md', content: 'x' }] : []),
-  ...(config.skills || []).flatMap((dir: string) => { try { return readdirSync(dir); } catch { return []; } }).flatMap((id: string) => {
+  ...(config.skills || []).flatMap((dir: string) => { try { return readdirSync(dir).sort(); } catch { return []; } }).flatMap((id: string) => {
     const file = path.join(config.skills[0], id, 'SKILL.md'); if (!existsSync(file)) return [];
     const m = readFileSync(file, 'utf8').match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/); if (!m) return [];
     const head = Object.fromEntries(m[1].split('\n').map(l => l.split(/:\s(.*)/s)).map(([k, v]) => [k, v === 'true' ? true : JSON.parse(v)]));

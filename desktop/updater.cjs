@@ -71,12 +71,12 @@ function removeStaleStaging(tempDir) {
     }
   } catch { /* temp folder unreadable: nothing to clean */ }
 }
-function createPortableUpdater({ version, target, tempDir, resultPath, fetcher = fetch, onState = () => {}, onReady = () => {}, launchHelper = startHelper }) {
+function createPortableUpdater({ version, kind = 'windows', target, tempDir, resultPath, fetcher = fetch, onState = () => {}, onReady = () => {}, launchHelper = startHelper }) {
   let state, busy = false, cancelling;
   const canInstall = !!target;
   if (canInstall) removeStaleStaging(tempDir);
-  const emit = patch => { state = { ...state, ...patch, kind: 'windows', canInstall }; onState({ ...state }); return { ...state }; };
-  const checker = createReleaseChecker({ version, kind: 'windows', fetcher, onState: next => { if (!busy) emit(next); } });
+  const emit = patch => { state = { ...state, ...patch, kind, canInstall }; onState({ ...state }); return { ...state }; };
+  const checker = createReleaseChecker({ version, kind, fetcher, onState: next => { if (!busy) emit(next); } });
   state = { ...checker.getState(), canInstall };
   const result = {
     getState: () => ({ ...state }),
@@ -85,7 +85,7 @@ function createPortableUpdater({ version, target, tempDir, resultPath, fetcher =
     async check(force = false) { if (busy) return { ...state }; await checker.check(force); return { ...state }; },
     async install() {
       if (busy) return { ...state };
-      if (!canInstall) return emit({ status: 'error', error: 'One-click updates are available in the packaged Windows portable app. Download the release to update this copy.' });
+      if (!canInstall) return emit({ status: 'error', error: kind === 'macos' ? 'Download the latest macOS release (.dmg) to update Polygate.' : 'One-click updates are available in the packaged Windows portable app. Download the release to update this copy.' });
       busy = true; let directory, helperStarted = false;
       try {
         const checked = await checker.check(true);

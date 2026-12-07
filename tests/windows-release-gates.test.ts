@@ -71,8 +71,9 @@ test('release packaging and publication depend on this SHA passing CI validation
   expect(ci).toContain('  workflow_call:');
   expect(release).toContain('uses: ./.github/workflows/ci.yml');
   expect(release).toMatch(/\n  linux:\n    needs: validation/);
+  expect(release).toMatch(/\n  macos:\n    needs: validation/);
   expect(release).toMatch(/\n  windows:\n    needs: validation/);
-  expect(release).toContain('needs: [linux, windows]');
+  expect(release).toContain('needs: [linux, macos, windows]');
   expect(release).toContain('pattern: polygate-*');
   const builder = read('scripts/build-desktop.ts');
   expect(builder).toContain("['dist', 'build/gateway.js', 'build/bin']");

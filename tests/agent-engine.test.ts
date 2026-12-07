@@ -28,12 +28,23 @@ function tgz(entries: [string, string | Buffer][]) {
   return Buffer.from(Bun.gzipSync(Buffer.concat(blocks)));
 }
 const integrity = (b: Buffer) => 'sha512-' + createHash('sha512').update(b).digest('base64');
-const program = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(70000, 7)]);
-const pkg = JSON.stringify({ name: '@opencode/cli-windows-x64', version: engine.ENGINE_VERSION });
+const isMac = process.platform === 'darwin';
+const binName = engine.engineBinaryName();
+const pkgName = isMac ? '@opencode/cli-darwin-arm64' : '@opencode/cli-windows-x64';
+const testArch = isMac ? 'arm64' : 'x64';
+const program = Buffer.concat([Buffer.from(isMac ? 'cffaedfe' : '4d5a', 'hex'), Buffer.alloc(70000, 7)]);
+const pkg = JSON.stringify({ name: pkgName, version: engine.ENGINE_VERSION });
+const winPkg = JSON.stringify({ name: '@opencode/cli-windows-x64', version: engine.ENGINE_VERSION });
+const macPkg = JSON.stringify({ name: '@opencode/cli-darwin-arm64', version: engine.ENGINE_VERSION });
+const winProgram = Buffer.concat([Buffer.from('MZ'), Buffer.alloc(70000, 7)]);
+const macProgram = Buffer.concat([Buffer.from('cffaedfe', 'hex'), Buffer.alloc(70000, 7)]);
 const archives: Record<string, Buffer> = {
-  '/good.tgz': tgz([['package/package.json', pkg], ['package/bin/opencode.exe', program]]),
-  '/hostile.tgz': tgz([['package/package.json', pkg], ['../../escaped.txt', 'x'], ['package/bin/../../../escaped2.txt', 'x'], ['package/bin/opencode.exe', program], ['package/postinstall.js', 'x']]),
-  '/not-a-program.tgz': tgz([['package/package.json', pkg], ['package/bin/opencode.exe', 'echo hi']]),
+  '/good.tgz': tgz([['package/package.json', pkg], [`package/bin/${binName}`, program]]),
+  '/hostile.tgz': tgz([['package/package.json', pkg], ['../../escaped.txt', 'x'], ['package/bin/../../../escaped2.txt', 'x'], [`package/bin/${binName}`, program], ['package/postinstall.js', 'x']]),
+  '/not-a-program.tgz': tgz([['package/package.json', pkg], [`package/bin/${binName}`, 'echo hi']]),
+  '/mac-good.tgz': tgz([['package/package.json', macPkg], ['package/bin/opencode', macProgram]]),
+  '/mac-bad.tgz': tgz([['package/package.json', macPkg], ['package/bin/opencode', winProgram]]),
+  '/win-good.tgz': tgz([['package/package.json', winPkg], ['package/bin/opencode.exe', winProgram]]),
 };
 const registry = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: req => { const body = archives[new URL(req.url).pathname]; return new Response(body ? new Uint8Array(body) : 'missing', { status: body ? 200 : 404 }); } });
 const source = (name: string, sum = integrity(archives[name])) => ({ url: `http://127.0.0.1:${registry.port}${name}`, integrity: sum });
@@ -49,42 +60,56 @@ beforeEach(async () => { await engine.stopEngine(); engine.setEngineGateway('htt
 
 test('downloads come from the npm registry over HTTPS, and nowhere else', () => {
   expect(engine.tarballUrl('@opencode/cli-windows-x64')).toBe(`https://registry.npmjs.org/@opencode/cli-windows-x64/-/cli-windows-x64-${engine.ENGINE_VERSION}.tgz`);
+  expect(engine.tarballUrl('@opencode/cli-darwin-arm64')).toBe(`https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-${engine.ENGINE_VERSION}.tgz`);
   expect(() => engine.assertRegistry(engine.tarballUrl('@opencode/cli-windows-arm64'))).not.toThrow();
+  expect(() => engine.assertRegistry(engine.tarballUrl('@opencode/cli-darwin-x64'))).not.toThrow();
   for (const bad of ['http://registry.npmjs.org/x.tgz', 'https://registry.npmjs.org.evil.example/x.tgz', 'https://user:pw@registry.npmjs.org/x.tgz', 'https://registry.npmjs.org:8443/x.tgz', 'https://evil.example/x.tgz'])
     expect(() => engine.assertRegistry(bad)).toThrow();
 });
 
 test('an engine download that does not match the published checksum is refused, and nothing is left behind', async () => {
   rmSync(paths().bin, { recursive: true, force: true });
-  await expect(engine.installEngine({ source: source('/good.tgz', integrity(Buffer.from('something else'))), arch: 'x64' })).rejects.toThrow(/checksum/);
+  await expect(engine.installEngine({ source: source('/good.tgz', integrity(Buffer.from('something else'))), arch: testArch })).rejects.toThrow(/checksum/);
   expect(engine.engineStatus().installed).toBe(false);
   expect(existsSync(paths().bin)).toBe(false);
   expect(readdirSync(path.dirname(paths().bin)).filter(n => n.startsWith('.download'))).toEqual([]);
 });
 
-test('an archive whose program is not a Windows executable is refused', async () => {
+test('an archive whose program does not match the platform binary format is refused', async () => {
   rmSync(paths().bin, { recursive: true, force: true });
-  await expect(engine.installEngine({ source: source('/not-a-program.tgz'), arch: 'x64' })).rejects.toThrow(/Windows program/);
+  await expect(engine.installEngine({ source: source('/not-a-program.tgz'), arch: testArch })).rejects.toThrow(isMac ? /macOS program/ : /Windows program/);
   expect(engine.engineStatus().installed).toBe(false);
 });
 
+test('macOS engine install extracts opencode Mach-O binary, sets execute bit, and rejects non-Mach-O binaries', async () => {
+  const macPaths = engine.enginePaths(undefined, 'darwin');
+  rmSync(macPaths.bin, { recursive: true, force: true });
+  await expect(engine.installEngine({ source: source('/mac-bad.tgz'), platform: 'darwin', arch: 'arm64' })).rejects.toThrow(/macOS program/);
+  expect(existsSync(macPaths.bin)).toBe(false);
+  await engine.installEngine({ source: source('/mac-good.tgz'), platform: 'darwin', arch: 'arm64' });
+  expect(readdirSync(macPaths.bin).sort()).toEqual(['manifest.json', 'opencode', 'package.json']);
+  expect(readFileSync(macPaths.exe).equals(macProgram)).toBe(true);
+  if (process.platform !== 'win32') expect((await import('node:fs')).statSync(macPaths.exe).mode & 0o111).not.toBe(0);
+  rmSync(macPaths.bin, { recursive: true, force: true });
+});
+
 test('only the program and its package file are taken from the archive, whatever else it holds or wherever it points', async () => {
-  await engine.installEngine({ source: source('/hostile.tgz'), arch: 'x64' });
+  await engine.installEngine({ source: source('/hostile.tgz'), arch: testArch });
   const p = paths();
-  expect(readdirSync(p.bin).sort()).toEqual(['manifest.json', 'opencode.exe', 'package.json']);
+  expect(readdirSync(p.bin).sort()).toEqual(['manifest.json', binName, 'package.json'].sort());
   expect(readFileSync(p.exe).equals(program)).toBe(true);
   for (const dir of [p.root, path.dirname(p.root), path.dirname(p.bin), path.dirname(path.dirname(p.bin))]) for (const n of ['escaped.txt', 'escaped2.txt']) expect(existsSync(path.join(dir, n))).toBe(false);
   const manifest = JSON.parse(readFileSync(path.join(p.bin, 'manifest.json'), 'utf8'));
-  expect(manifest).toMatchObject({ version: engine.ENGINE_VERSION, package: '@opencode/cli-windows-x64', exeSha256: createHash('sha256').update(program).digest('hex') });
+  expect(manifest).toMatchObject({ version: engine.ENGINE_VERSION, package: pkgName, exeSha256: createHash('sha256').update(program).digest('hex') });
   expect(engine.engineStatus()).toMatchObject({ installed: true, state: 'installed' });
 });
 
 test('old engine versions and an interrupted download are removed after an install; the pinned engine and anything else stay', async () => {
   const p = paths(), dir = path.dirname(p.bin);
-  for (const n of ['2.0.32', '2.2.6', '.download-dead1234']) { mkdirSync(path.join(dir, n), { recursive: true }); writeFileSync(path.join(dir, n, 'opencode.exe'), 'old'); }
+  for (const n of ['2.0.32', '2.2.6', '.download-dead1234']) { mkdirSync(path.join(dir, n), { recursive: true }); writeFileSync(path.join(dir, n, binName), 'old'); }
   mkdirSync(path.join(dir, 'notes'), { recursive: true });
   rmSync(p.bin, { recursive: true, force: true });
-  await engine.installEngine({ source: source('/good.tgz'), arch: 'x64' });
+  await engine.installEngine({ source: source('/good.tgz'), arch: testArch });
   expect(readdirSync(dir).sort()).toEqual([engine.ENGINE_VERSION, 'notes'].sort());
   expect(engine.engineStatus().installed).toBe(true);
   // At start, the same: an old folder left by an earlier version is removed, the installed engine is kept.
@@ -95,7 +120,7 @@ test('old engine versions and an interrupted download are removed after an insta
 });
 
 test('a changed engine program is not started', async () => {
-  await engine.installEngine({ source: source('/good.tgz'), arch: 'x64' });
+  await engine.installEngine({ source: source('/good.tgz'), arch: testArch });
   const p = paths(); const saved = readFileSync(p.exe);
   writeFileSync(p.exe, Buffer.concat([saved, Buffer.from('tampered')]));
   engine.setEngineGateway('http://127.0.0.1:9');
@@ -217,7 +242,7 @@ test('a transport failure during extraction closes partial output files before r
     controller.enqueue(archive.subarray(0,archive.length-40));
     await Bun.sleep(30);controller.error(new Error('synthetic interrupted download'));
   }}))) as unknown as typeof fetch;
-  await expect(engine.installEngine({source:source('/good.tgz'),arch:'x64',fetcher})).rejects.toThrow('synthetic interrupted download');
+  await expect(engine.installEngine({source:source('/good.tgz'),arch:testArch,fetcher})).rejects.toThrow('synthetic interrupted download');
   expect(readdirSync(path.dirname(paths().bin)).filter(n=>n.startsWith('.download'))).toEqual([]);
   expect(engine.engineStatus().installed).toBe(false);
 });
@@ -291,7 +316,7 @@ test('the agent\'s own client key is created once and kept, and a turned-off key
 });
 
 test('the engine routes answer in the desktop app only', async () => {
-  await engine.installEngine({ source: source('/good.tgz'), arch: 'x64' });
+  await engine.installEngine({ source: source('/good.tgz'), arch: testArch });
   const { startGateway } = await import('../backend/main');
   const saved = { token: process.env.POLYGATE_ADMIN_TOKEN, desktop: process.env.POLYGATE_DESKTOP };
   process.env.POLYGATE_ADMIN_TOKEN = 'agent-engine-secret'; delete process.env.POLYGATE_DESKTOP;
