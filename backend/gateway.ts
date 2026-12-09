@@ -99,7 +99,36 @@ function outputAllowance(p:Provider,m:Model,chat:any){
   if(!Number.isSafeInteger(allowance))throw new GatewayError('Requested output token allowance is too large',400,'invalid_request_error');
   return allowance;
 }
-export function classifyModel(m:Model,status:number,message:string,latency:number,retryAfter=0){const before={state:m.state,cooldownUntil:m.cooldownUntil};m.checkedAt=Date.now();m.latency=latency;m.error=status<400?'':redactError(message);
+export function formatModelError(raw:string,depth=0):string{
+  const text=String(raw||'').replace(/\s+/g,' ').trim();
+  if(!text)return '';
+  if(depth<2&&(text.startsWith('{')||text.startsWith('['))){
+    try{
+      const parsed:any=JSON.parse(text);
+      if(parsed&&typeof parsed==='object'){
+        const picked=(typeof parsed.error==='string'&&parsed.error)
+          ||parsed.error?.message
+          ||parsed.message
+          ||parsed.detail
+          ||parsed.error?.code;
+        if(typeof picked==='string'&&picked.trim())return formatModelError(picked,depth+1);
+      }
+    }catch{
+      const m=/"(?:message|detail|error)"\s*:\s*"((?:[^"\\]|\\.)*)(?:"|$)/.exec(text);
+      if(m?.[1]){
+        const inner=m[1].replace(/\\"/g,'"').replace(/\\\\/g,'\\').replace(/\\n/g,' ').replace(/\\r/g,' ').replace(/\\t/g,' ').replace(/\s+/g,' ').trim();
+        if(inner)return inner;
+      }
+    }
+  }
+  const low=text.toLowerCase();
+  if(low.startsWith('<!doctype html')||low.startsWith('<html')){
+    const title=/<title[^>]*>([^<]+)<\/title>/i.exec(text)?.[1]?.trim();
+    return title|| 'Upstream returned an HTML error page';
+  }
+  return text;
+}
+export function classifyModel(m:Model,status:number,message:string,latency:number,retryAfter=0){const before={state:m.state,cooldownUntil:m.cooldownUntil};m.checkedAt=Date.now();m.latency=latency;m.error=status<400?'':redactError(formatModelError(message));
   // What the latest check or request got, and when the model last answered: a temporary failure moves the state without erasing either.
   m.lastStatus=status;if(status<400)m.okAt=m.checkedAt;const wait=Number.isFinite(retryAfter)?retryAfter:0;
   if(status<400){m.state='available';m.failCount=0;m.cooldownUntil=0;}

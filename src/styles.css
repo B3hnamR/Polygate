@@ -1261,7 +1261,8 @@ nav.ag-q-tabs{flex-direction:row;align-items:center}.agent-folder-trust>p.subtle
 @media(max-width:1120px){.connection-fields>.connection-actions{grid-column:1/-1;justify-content:flex-end}}
 .log-day{display:block;font-size:var(--fs-2xs);color:var(--muted)}
 /* The reason under a model's state wraps to three lines instead of being cut after a few words; the full text is in its tooltip. */
-.model-why{max-width:260px;white-space:normal;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;line-height:1.4}
+.model-why{max-width:340px;white-space:normal;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;line-height:1.4}
+.model-meta{display:block;max-width:340px;white-space:normal;margin-top:2px;font-size:var(--fs-xs)}
 
 /* A searchable checklist of models (a provider's list, a key's allowed models). */
 .model-pick{border:1px solid var(--line);border-radius:var(--r-md);overflow:hidden}

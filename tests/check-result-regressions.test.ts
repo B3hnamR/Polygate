@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // State folder comes from tests/setup.ts.
 const { settings, models, saveModel, removeModels } = await import('../backend/state');
-const { classifyModel, probeSummary } = await import('../backend/gateway');
+const { classifyModel, formatModelError, probeSummary } = await import('../backend/gateway');
 
 const PID = 'check-result';
 const fresh = (id: string) => saveModel({ id: `${PID}/${id}`, upstreamId: id, providerId: PID, name: id.toUpperCase(), context: 0, output: 0, reasoning: false, tools: true, state: 'unchecked', latency: 0, score: 0, priority: 1, failCount: 0, cooldownUntil: 0, checkedAt: 0, error: '' });
@@ -59,4 +59,19 @@ test('cached tools keep the release they came from; the presented version is not
     if (had === undefined) delete process.env.OPENCODE_CACHE_DIR; else process.env.OPENCODE_CACHE_DIR = had;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('formatModelError and classifyModel unwrap JSON, truncated JSON, and HTML upstream error bodies', () => {
+  expect(formatModelError('{"error":{"message":"This model is not available in your country"}}')).toBe('This model is not available in your country');
+  expect(formatModelError('{"error":{"message":"Upstream request failed: Model is overloaded"}}')).toBe('Upstream request failed: Model is overloaded');
+  expect(formatModelError('{"error":{"message":"This model is not available in your...')).toBe('This model is not available in your...');
+  expect(formatModelError('<!doctype html><html><head><title>403 Forbidden</title></head></html>')).toBe('403 Forbidden');
+  expect(formatModelError('Plain gateway timeout message')).toBe('Plain gateway timeout message');
+
+  fresh('jsonerr');
+  const m = models.get(`${PID}/jsonerr`)!;
+  settings.cooldowns = false;
+  classifyModel(m, 403, '{"error":{"message":"This model is not available in your region"}}', 25);
+  expect(m.error).toBe('This model is not available in your region');
+  expect(m.lastStatus).toBe(403);
 });
