@@ -1178,8 +1178,14 @@ nav.ag-q-tabs{flex-direction:row;align-items:center}.agent-folder-trust>p.subtle
 .seg.compact{margin:0}
 .seg.compact button{padding:5px 10px;font-size:var(--fs-xs)}
 .zai-actions-bar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.zai-box .dialog-note{margin:10px 0 12px}
 .zai-import-form{margin:10px 0 14px;padding:12px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--canvas)}
 .zai-cards{display:grid;gap:10px}
+.deepai-routing-card{margin:10px 0 14px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface-raised);display:flex;flex-direction:column;gap:8px}
+.deepai-routing-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}
+.deepai-routing-stats{display:flex;flex-wrap:wrap;gap:12px;font-size:var(--fs-xs);color:var(--text-secondary)}
+.deepai-routing-list{display:grid;gap:4px;margin-top:8px;max-height:190px;overflow:auto;padding-right:4px}
+.deepai-routing-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 8px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--canvas);font-size:var(--fs-xs)}
 .zai-card{padding:12px 14px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--canvas)}
 .zai-card.active{border-color:var(--accent-line)}
 .zai-card.off{opacity:.68}

@@ -10,6 +10,9 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Route as RouteIcon,
+  Square,
   Trash2,
 } from 'lucide-react';
 import { api } from './api';
@@ -78,6 +81,25 @@ type AppStatus = {
   isPro?: boolean;
 };
 
+type DeepaiRoutingStatus = {
+  running: boolean;
+  phase: 'idle' | 'download' | 'check' | 'done' | 'stopped' | 'error';
+  sourcesTotal: number;
+  sourcesDone: number;
+  candidatesTotal: number;
+  tested: number;
+  clean: number;
+  nonProxyErrors: number;
+  dirty: number;
+  message: string;
+  error?: string;
+  startedAt: number;
+  finishedAt: number;
+  routeAttached: boolean;
+  cleanCount: number;
+  proxies: { url: string; proto: string; latencyMs: number; checkedAt: number }[];
+};
+
 export function DeepaiAccounts({
   enabled,
   onImported,
@@ -97,6 +119,7 @@ export function DeepaiAccounts({
   const [error, setError] = useState('');
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [usageInfo, setUsageInfo] = useState<Record<string, any>>({});
+  const [routing, setRouting] = useState<DeepaiRoutingStatus | null>(null);
   const { confirm, dialog } = useConfirm();
 
   const load = useCallback(async () => {
@@ -109,12 +132,39 @@ export function DeepaiAccounts({
     }
   }, []);
 
+  const loadRouting = useCallback(async () => {
+    try {
+      const next = (await api('/admin/deepai/routing')) as DeepaiRoutingStatus;
+      setRouting(next);
+      return next;
+    } catch {
+      return null;
+    }
+  }, []);
+
   useEffect(() => {
     void load();
+    void loadRouting();
     void api('/admin/deepai/app-status')
       .then(d => setAppStatus(d as AppStatus))
       .catch(() => {});
-  }, [load]);
+  }, [load, loadRouting]);
+
+  useEffect(() => {
+    if (!routing?.running) return;
+    const t = setInterval(() => {
+      void api('/admin/deepai/routing')
+        .then((s: DeepaiRoutingStatus) => {
+          setRouting(s);
+          if (!s.running) {
+            void load();
+            if (s.routeAttached || s.cleanCount > 0) onImported();
+          }
+        })
+        .catch(() => {});
+    }, 1000);
+    return () => clearInterval(t);
+  }, [routing?.running, load, onImported]);
 
   useEffect(() => {
     if (!login?.running) return;
@@ -206,7 +256,61 @@ export function DeepaiAccounts({
     }
   }
 
+  async function fixRouting() {
+    setBusy('fixroute');
+    setError('');
+    try {
+      const next = (await api('/admin/deepai/routing/fix', {})) as DeepaiRoutingStatus;
+      setRouting(next);
+    } catch (e: any) {
+      setError(e.message || String(e));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function stopRouting() {
+    setBusy('stoproute');
+    try {
+      const next = (await api('/admin/deepai/routing/stop', {})) as DeepaiRoutingStatus;
+      setRouting(next);
+    } catch (e: any) {
+      setError(e.message || String(e));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function clearRouting() {
+    setBusy('clearroute');
+    setError('');
+    try {
+      const next = (await api('/admin/deepai/routing/clear', {})) as DeepaiRoutingStatus;
+      setRouting(next);
+      onImported();
+    } catch (e: any) {
+      setError(e.message || String(e));
+    } finally {
+      setBusy('');
+    }
+  }
+
   const avail = data?.pool;
+  const hasEnabledAccount = !!data?.accounts.some(a => a.enabled);
+  const showRoutingCard =
+    !!routing &&
+    (routing.running ||
+      routing.cleanCount > 0 ||
+      routing.phase === 'stopped' ||
+      routing.phase === 'error' ||
+      routing.phase === 'done');
+  const routingPct = !routing
+    ? 0
+    : routing.candidatesTotal > 0
+      ? Math.min(100, Math.round((routing.tested / routing.candidatesTotal) * 100))
+      : routing.sourcesTotal > 0
+        ? Math.min(100, Math.round((routing.sourcesDone / routing.sourcesTotal) * 100))
+        : 0;
 
   return (
     <div className="zai-box">
@@ -277,12 +381,105 @@ export function DeepaiAccounts({
               <RefreshCw size={14} className={busy === 'probeall' ? 'spin' : ''} />
               Refresh Theos
             </Button>
+            {routing?.running ? (
+              <Button disabled={!!busy} onClick={() => void stopRouting()}>
+                <Square size={14} />
+                Stop Fix Routing
+              </Button>
+            ) : (
+              <Button
+                disabled={!!busy || !hasEnabledAccount}
+                title={
+                  hasEnabledAccount
+                    ? 'Scan DeepAI proxy sources via /deepai_code/theos and attach clean proxies for DeepAI'
+                    : 'Enable or add a DeepAI account first'
+                }
+                onClick={() => void fixRouting()}
+              >
+                <RouteIcon size={14} />
+                Fix Routing
+              </Button>
+            )}
           </div>
+
+          {showRoutingCard && routing && (
+            <div className="deepai-routing-card">
+              <div className="deepai-routing-head">
+                <div className="zai-id">
+                  <strong>DeepAI Clean Proxy Routing</strong>
+                  <Badge
+                    state={
+                      routing.running
+                        ? 'cooldown'
+                        : routing.phase === 'error'
+                          ? 'error'
+                          : routing.routeAttached && routing.cleanCount > 0
+                            ? 'healthy'
+                            : 'neutral'
+                    }
+                  >
+                    {routing.running
+                      ? 'Scanning…'
+                      : routing.phase === 'error'
+                        ? 'Failed'
+                        : routing.routeAttached && routing.cleanCount > 0
+                          ? `Active · ${routing.cleanCount} clean`
+                          : routing.cleanCount > 0
+                            ? `${routing.cleanCount} clean`
+                            : 'Idle'}
+                  </Badge>
+                </div>
+                <div className="row-actions">
+                  {routing.running ? (
+                    <Button disabled={!!busy} onClick={() => void stopRouting()}>
+                      <Square size={13} />
+                      Stop
+                    </Button>
+                  ) : (
+                    (routing.cleanCount > 0 || routing.routeAttached) && (
+                      <Button disabled={!!busy} onClick={() => void clearRouting()}>
+                        <RotateCcw size={13} />
+                        Reset routing
+                      </Button>
+                    )
+                  )}
+                </div>
+              </div>
+              {routing.message && <p className="subtle" style={{ margin: 0 }}>{routing.message}</p>}
+              {routing.running && (
+                <div className="zai-bar" aria-label="DeepAI proxy scan progress">
+                  <span style={{ width: `${Math.max(4, routingPct)}%` }} />
+                </div>
+              )}
+              <div className="deepai-routing-stats mono">
+                <span>Clean: {routing.cleanCount || routing.clean}</span>
+                <span>Checked: {routing.tested}{routing.candidatesTotal ? `/${routing.candidatesTotal}` : ''}</span>
+                <span>Non-proxy errors: {routing.nonProxyErrors}</span>
+                {routing.sourcesTotal > 0 && (
+                  <span>Sources: {routing.sourcesDone}/{routing.sourcesTotal}</span>
+                )}
+              </div>
+              {routing.proxies.length > 0 && (
+                <details className="disclosure">
+                  <summary>
+                    Verified DeepAI proxies ({routing.cleanCount > routing.proxies.length ? `fastest ${routing.proxies.length} of ${routing.cleanCount}` : routing.proxies.length})
+                  </summary>
+                  <div className="deepai-routing-list">
+                    {routing.proxies.map(p => (
+                      <div key={p.url} className="deepai-routing-item mono">
+                        <span>{p.url}</span>
+                        <span className="muted">{p.latencyMs} ms</span>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              )}
+            </div>
+          )}
 
           {login && (login.running || login.error || login.status === 'succeeded') && (
             <div
               className={`dialog-note ${login.error ? 'error' : login.status === 'succeeded' ? 'good' : 'info'}`}
-              style={{ marginTop: 8 }}
             >
               {login.running ? (
                 <Loader2 size={15} className="spin" />
@@ -382,7 +579,7 @@ export function DeepaiAccounts({
           )}
 
           {error && (
-            <div className="dialog-note error" style={{ marginTop: 8 }}>
+            <div className="dialog-note error">
               <AlertCircle size={15} />
               <p>{error}</p>
             </div>

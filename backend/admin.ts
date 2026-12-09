@@ -27,6 +27,7 @@ import { clearFinishedWorkers, getWorkerDetails, getWorkerLogs, importGeneratedR
 import { clearZaiProxyLists, markZaiProxyOutcome, proxyFilterState, stopZaiProxyVerify, verifyPoolForZaiSignup, zaiProxyStatus } from './zai-proxies';
 import { availabilityMatrix as deepaiAvailability, deepaiAccounts, deepaiState, detectLane as detectDeepaiLane, probeAccountTheos, publicDeepaiAccount, publicDeepaiSettings } from './deepai-pool';
 import { addManualDeepaiAccount, cancelDeepaiLogin, detectLocalDeepai, fetchDeepaiUsageSummary, getDeepaiLoginStatus, importLocalDeepaiCredentials, probeAllDeepaiAccounts, removeDeepaiAccount, startDeepaiLogin, submitDeepaiLoginCallback, updateDeepaiAccount } from './deepai-auth';
+import { clearDeepaiCleanProxies, DEEPAI_CLEAN_ROUTE_ID, deepaiFixRoutingStatus, startDeepaiFixRouting, stopDeepaiFixRouting } from './deepai-proxies';
 import { closeDeepaiProofHelpers, isValidProofHelperPath } from './deepai-proof';
 import { deployRelay, inspectVercel, removeFromPlatform } from './relay-deploy';
 import { relayReport } from './metrics';
@@ -503,6 +504,10 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
       if(resLane.error&&!resLane.lane)throw new GatewayError(resLane.error,502,'upstream_error');
       return json(res,200,{ok:true,lane:resLane.lane,...statePayload()});
     }
+    if(pathname==='/admin/deepai/routing'&&method==='GET')return json(res,200,deepaiFixRoutingStatus());
+    if(pathname==='/admin/deepai/routing/fix'&&method==='POST'){await readJson(req);return json(res,200,startDeepaiFixRouting());}
+    if(pathname==='/admin/deepai/routing/stop'&&method==='POST'){await readJson(req);stopDeepaiFixRouting();return json(res,200,deepaiFixRoutingStatus());}
+    if(pathname==='/admin/deepai/routing/clear'&&method==='POST'){await readJson(req);return json(res,200,clearDeepaiCleanProxies());}
     if(pathname==='/admin/deepai/settings'&&method==='POST'){
       const b=await readJson(req);
       const d=deepaiState();
@@ -539,7 +544,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   }
   if(pathname==='/admin/routes'&&method==='POST'){
     const b=await readJson(req);if(!['proxy','relay','warp'].includes(b.kind))throw new GatewayError('Choose proxy, relay, or WARP',400);
-    const old=settings.routes.find(r=>r.id===b.id);if(old&&(old.id==='direct'||old.id==='proxy-pool'||old.managed))throw new GatewayError('This route is managed by Polygate and cannot be edited',409);
+    const old=settings.routes.find(r=>r.id===b.id);if(old&&(old.id==='direct'||old.id==='proxy-pool'||old.id===DEEPAI_CLEAN_ROUTE_ID||old.managed))throw new GatewayError('This route is managed by Polygate and cannot be edited',409);
     if(old&&b.url===publicSettings().routes.find(r=>r.id===old.id)?.url)b.url=old.url;
     const route:Route={id:old?.id||'r-'+randomBytes(4).toString('hex'),name:String(b.name||'New route').slice(0,80),kind:b.kind,url:b.kind==='warp'?(b.url?url(b.url,['http:','https:','socks5:']):`socks5://127.0.0.1:${settings.warpProxyPort}`):url(b.url,b.kind==='proxy'?['http:','https:','socks4:','socks5:']:['https:','http:']),token:b.token===mask?old?.token:String(b.token||''),enabled:b.enabled!==false,models:Array.isArray(b.models)?b.models.map(String).slice(0,100):[],buffered:!!b.buffered};
     // A relay holds an access token that every request sends; over plain http it would cross the network readable, so http is only for a relay on this computer.

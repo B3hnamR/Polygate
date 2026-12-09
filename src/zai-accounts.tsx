@@ -209,7 +209,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
         </div>)}
       </div>}
 
-      {avail?.breaker?.open&&<div className="dialog-note error" style={{margin:'8px 0'}}>
+      {avail?.breaker?.open&&<div className="dialog-note error">
         <ShieldAlert size={16}/>
         <p style={{flex:1}}><strong>Edge circuit breaker open:</strong> {avail.breaker.reason||'Upstream WAF / edge block triggered'} (resets {when(avail.breaker.until)}).</p>
         <Button disabled={!!busy} onClick={()=>void run('brk',()=>api('/admin/zai/breaker/reset',{}))}>Reset Breaker</Button>
@@ -233,7 +233,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
         {qNorm&&<span className="subtle">{filteredAccounts.length} of {list.accounts.length}</span>}
       </div>}
 
-      {oauth&&oauth.state!=='idle'&&(isOAuthRunning||oauth.error||oauth.state==='done')&&<div className={`dialog-note ${oauth.error?'error':oauth.state==='done'?'good':'info'}`} style={{marginTop:8}}>
+      {oauth&&oauth.state!=='idle'&&(isOAuthRunning||oauth.error||oauth.state==='done')&&<div className={`dialog-note ${oauth.error?'error':oauth.state==='done'?'good':'info'}`}>
         {isOAuthRunning?<Loader2 size={15} className="spin"/>:oauth.error?<AlertCircle size={15}/>:<CheckCircle2 size={15}/>}
         <div style={{flex:1}}>
           {isOAuthRunning&&oauth.verificationUrl?<>
@@ -256,12 +256,12 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
         </div>
       </form>}
 
-      {note&&<div className={`dialog-note ${note.kind}`} style={{marginTop:8}} role="status">
+      {note&&<div className={`dialog-note ${note.kind}`} role="status">
         {note.kind==='good'?<CheckCircle2 size={15}/>:<AlertCircle size={15}/>}
         <p>{note.text}</p>
       </div>}
 
-      {error&&<div className="dialog-note error" style={{marginTop:8}}><AlertCircle size={15}/><p>{error}</p></div>}
+      {error&&<div className="dialog-note error"><AlertCircle size={15}/><p>{error}</p></div>}
 
       <div className="zai-cards">
         {list.accounts.length===0&&<Empty icon={Users} title="No Z.ai accounts yet">{enabled?'Sign in with Z.ai, import from the ZCode App, or run Auto Generate to add accounts.':'Enable Z.ai and add accounts to serve GLM models.'}</Empty>}

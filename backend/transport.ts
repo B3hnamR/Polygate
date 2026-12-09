@@ -8,6 +8,8 @@ import type { Route, Provider, ProviderRoutes } from './types';
 import { socksBridge, parseSocksUrl } from './socks-bridge';
 import { warpTarget, warpFailure, warpSuccess, warpTargetActive, pinWarpTarget, releaseWarpPin, warpPinnedTarget, warpVirtualRoute, warpSpent } from './warp';
 import { pickPoolProxy, poolReport, virtualPoolRoute, poolExhausted, hasCleanStandby, poolSummary } from './pool';
+import { DEEPAI_CLEAN_ROUTE_ID, deepaiCleanSummary, isDeepaiRouteAttached, pickDeepaiCleanProxy, reportDeepaiCleanProxy } from './deepai-proxies';
+import { looksLikeHtmlBody } from './deepai-pool';
 import { exitGroupOf, exitGroups, exitOfVirtual, scopeOfUrl, scopeOfKind, type ExitGroup } from './exit-group';
 // Loaded here so their exit groups are registered before the first request (backend/exit-group.ts).
 import './psiphon';
@@ -231,7 +233,7 @@ function whyNot(id: string, kind?: string): string {
   return `${r.name} is resting after errors${r.cooldownUntil && r.cooldownUntil > now() ? ` until ${new Date(r.cooldownUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}. Resume it on the Routes page if the connection is back` : ''}`;
 }
 // Z.ai supports AutoZCoder's pooled multi-exit rotation by default; when poolMode is explicitly 'single', it keeps one steady exit (Direct or one user proxy).
-export const steadyExit = (r: Route) => r.kind === 'direct' || (r.kind === 'proxy' && r.id !== 'proxy-pool' && !exitGroupOf(r.id) && !r.poolUrls?.length);
+export const steadyExit = (r: Route) => r.kind === 'direct' || (r.kind === 'proxy' && r.id !== 'proxy-pool' && r.id !== DEEPAI_CLEAN_ROUTE_ID && !exitGroupOf(r.id) && !r.poolUrls?.length);
 export const zaiSteadyOnly = () => settings.zai?.poolMode === 'single';
 export function routeForProvider(p: Provider, model: string, peek=false): Route {
   if (p.kind === 'zai' && zaiSteadyOnly()) {
@@ -288,12 +290,14 @@ export type RouteInfo = { role: 'active' | 'backup' | 'off'; label: string; tone
 export function describeRoutes(): Record<string, RouteInfo> {
   const out: Record<string, RouteInfo> = {}; const backupOn = settings.exhaustedFailover !== false;
   for (const r of settings.routes) {
-    const role: RouteInfo['role'] = !r.enabled ? 'off' : r.id === settings.routeId ? 'active' : backupOn && (r.id === 'proxy-pool' || r.kind !== 'direct' || settings.allowDirect === true) ? 'backup' : 'off';
+    const deepaiAttached = r.id === DEEPAI_CLEAN_ROUTE_ID && isDeepaiRouteAttached();
+    const role: RouteInfo['role'] = !r.enabled ? 'off' : r.only === 'deepai' ? (deepaiAttached ? 'active' : 'off') : r.id === settings.routeId ? 'active' : backupOn && (r.id === 'proxy-pool' || r.kind !== 'direct' || settings.allowDirect === true) ? 'backup' : 'off';
     let label = r.status || 'Not tested'; let tone: RouteInfo['tone'] = 'neutral'; let detail = '';
     if (!r.enabled) { label = 'Disabled'; }
     else if (isExhausted(r)) { const refused = !!r.status?.startsWith('Refused'); label = refused ? 'OpenCode refused; cause unconfirmed' : 'OpenCode limit/access error'; tone = 'cooldown'; detail = refused ? `Recheck after ${resetTime(r.exhaustedUntil!)}. This is not evidence of relay transport failure.` : rerolling.has(r.id) ? 'Rechecking the relay…' : `Provider retry time ${resetTime(r.exhaustedUntil!)}; reset not guaranteed` + (r.recheckedAt ? ` · checked ${new Date(r.recheckedAt).toISOString().slice(11, 16)} UTC` : ''); }
     else if (exitGroupOf(r.id)) { const g = exitGroupOf(r.id)!; const live = g.live(); const out = live - g.ready('opencode'); label = !r.enabled ? 'Not running' : live ? `${live} ${g.unit}${live > 1 ? 's' : ''} connected` : 'Connecting'; tone = !r.enabled ? 'neutral' : live && out < live ? 'healthy' : 'cooldown'; detail = live && out ? `${out} used up for OpenCode Free today` : `Managed under Routing → ${g.label}`; }
     else if (r.id === 'proxy-pool') { const s = poolSummary(); label = s.clean ? `${s.clean} clean exit${s.clean > 1 ? 's' : ''} ready` : s.ready ? `${s.ready} model-ready` : 'No clean proxy yet'; tone = s.clean || s.ready ? 'healthy' : 'cooldown'; detail = `${s.exhausted} used up today · keeps ${s.target} ready`; }
+    else if (r.id === DEEPAI_CLEAN_ROUTE_ID) { const s = deepaiCleanSummary(); label = s.healthy ? `${s.healthy} clean DeepAI ${s.healthy === 1 ? 'proxy' : 'proxies'} ready` : 'No clean DeepAI proxy yet'; tone = s.healthy ? 'healthy' : 'cooldown'; detail = 'Managed under DeepAI → Accounts (Fix Routing)'; }
     else if (r.kind === 'warp') { const up = !!warpTarget(); label = up ? 'Connected' : 'Not connected'; tone = up ? 'healthy' : 'neutral'; detail = up ? '' : 'Connect it in the WARP panel below'; }
     else if (coolingDown(r)) { label = 'Cooling down'; tone = 'cooldown'; detail = `Until ${new Date(r.cooldownUntil!).toISOString().slice(11, 16)} UTC`; }
     else if (r.status === 'healthy') { label = 'Healthy'; tone = 'healthy'; if (r.kind === 'relay') { const i = relayInfo(r.id); if (i.egress) detail = `Address ${i.egress}` + (i.spent ? ` · ${i.spent} used up today` : ''); } }
@@ -310,7 +314,7 @@ export function backupChain(): { id: string; name: string; usable: boolean; why:
   const add = (r: Route, usable: boolean, why: string) => chain.push({ id: r.id, name: r.name, usable, why });
   const pool = settings.routes.find(r => r.id === 'proxy-pool' && r.id !== current?.id);
   if (pool) { const s = poolSummary(); const ok = pool.enabled && !coolingDown(pool) && s.ready > 0; add(pool, ok, !pool.enabled ? 'disabled' : s.ready ? `${s.ready} model-ready` : 'no clean proxy yet'); }
-  const others = settings.routes.filter(r => r.id !== 'proxy-pool' && r.id !== current?.id && r.kind !== 'direct');
+  const others = settings.routes.filter(r => r.id !== 'proxy-pool' && r.id !== DEEPAI_CLEAN_ROUTE_ID && (!r.only || r.only === 'free') && r.id !== current?.id && r.kind !== 'direct');
   for (const r of [...others.filter(r => r.kind === 'warp'), ...others.filter(r => r.kind !== 'warp')]) { const g = exitGroupOf(r.id); add(r, r.enabled && !coolingDown(r) && (r.kind !== 'warp' || !!warpTarget()) && (!g || g.ready('opencode') > 0), !r.enabled ? 'disabled' : isExhausted(r) ? 'used up today' : coolingDown(r) ? 'cooling down' : r.kind === 'warp' && !warpTarget() ? 'not connected' : g && !g.live() ? 'not connected' : g && !g.ready('opencode') ? `every ${g.unit} used up` : g ? `${g.ready('opencode')} ${g.unit}${g.ready('opencode') > 1 ? 's' : ''} ready` : 'ready'); }
   const direct = settings.routes.find(r => r.kind === 'direct' && r.id !== current?.id); if (direct) add(direct, direct.enabled && settings.allowDirect === true && !coolingDown(direct), !direct.enabled ? 'switched off' : settings.allowDirect === true ? (isExhausted(direct) ? 'used up today' : 'allowed as last resort') : 'not a backup (see Your own address)');
   return chain;
@@ -447,6 +451,57 @@ async function viaPool(route:Route,url:string,init:any,quiet=false):Promise<Resp
   if(exhausted)return exhausted;
   throw last;
 }
+export async function viaDeepaiCleanPool(route:Route,url:string,init:any,quiet=false):Promise<Response>{
+  const tried=new Set<string>();
+  let last:unknown;
+  let wafFallback:Response|undefined;
+  for(let i=0;i<4;i++){
+    const picked=pickDeepaiCleanProxy(tried)||(()=>{
+      const raw=route.poolUrls?.find(u=>!tried.has(u));
+      return raw?{url:raw,proxy:raw}:undefined;
+    })();
+    if(!picked)break;
+    tried.add(picked.url);
+    const t0=now();
+    try{
+      const response=await fetch(url,{...init,proxy:await usableProxy(picked.proxy)});
+      const ms=Math.max(1,now()-t0);
+      if(response.status===400||response.status===404||response.status===429){
+        const ct=response.headers.get('content-type')||'';
+        let html=ct.toLowerCase().includes('text/html');
+        if(!html&&!ct.toLowerCase().includes('application/json')){
+          const snippet=await response.clone().text().catch(()=>'');
+          html=looksLikeHtmlBody(snippet,ct);
+        }
+        if(!html){
+          if(!quiet)reportDeepaiCleanProxy(picked.url,'non_proxy_error',ms);
+          await wafFallback?.body?.cancel().catch(()=>{});
+          return response;
+        }
+      }
+      if(response.status===403||response.status>=500){
+        const ct=response.headers.get('content-type')||'';
+        const snippet=ct.toLowerCase().includes('text/html')?'<!doctype html>':await response.clone().text().catch(()=>'');
+        if(looksLikeHtmlBody(snippet,ct)){
+          if(!quiet)reportDeepaiCleanProxy(picked.url,'dirty');
+          await wafFallback?.body?.cancel().catch(()=>{});
+          wafFallback=response;
+          continue;
+        }
+      }
+      if(!quiet)reportDeepaiCleanProxy(picked.url,'clean',ms);
+      await wafFallback?.body?.cancel().catch(()=>{});
+      return response;
+    }catch(e){
+      if(callerCancelled(init)){await wafFallback?.body?.cancel().catch(()=>{});throw e;}
+      if(!quiet)reportDeepaiCleanProxy(picked.url,'dirty');
+      last=e;
+    }
+  }
+  if(wafFallback)return wafFallback;
+  if(last)throw last;
+  throw new GatewayError('DeepAI Clean Proxies has no working proxy right now. Run Fix Routing on the DeepAI page to scan for clean proxies.',503,'route_unavailable');
+}
 // An exit group's route (Psiphon, Surfshark): one exit per request. A confirmed used-up exit is remembered by its address and the
 // request goes on through the next exit; with skipping off, the refusal is returned as it is.
 // OpenCode's daily allowance and Kilo's per-address limit are each judged for the service the request goes to: an exit used up for one
@@ -574,6 +629,7 @@ export async function networkFetch(raw: string|URL|Request, init: any = {}, expl
       // Only while Direct is on: switched off, nothing leaves from this computer's own address, not even a model list.
       if(route.id==='proxy-pool'&&settings.catalogDirect!==false&&directOn()&&isReadOnly(init))response=await fetch(url,init);
       else if(route.id==='proxy-pool')response=await viaPool(route,url,init,quiet);
+      else if(route.id===DEEPAI_CLEAN_ROUTE_ID)response=await viaDeepaiCleanPool(route,url,init,quiet);
       else if(exitGroupOf(route.id))response=await viaGroup(exitGroupOf(route.id)!,url,init,quiet);
       else {
         const proxyUrl=(route.url||'').trim();
@@ -586,7 +642,7 @@ export async function networkFetch(raw: string|URL|Request, init: any = {}, expl
     finishAttempt(attempt,response);
     // A 429 with a Retry-After that counts down to the daily reset is probably this exit's allowance, but is confirmed first (judgeExhaustion); the gateway learns of it by request id.
     let exhausted=false;const rid=routeContext.getStore()?.requestId;
-    if(response.status===429&&!quiet&&!isCanary(rid)&&route.id!=='proxy-pool'&&!exitGroupOf(route.id)){const seen=judged?judged.seen:await suspectExhaustion(response);const ex=judged?judged.ex:seen&&await judgeExhaustion(route.id,route.kind==='relay',response,seen,rid);if(ex&&route.kind==='relay')markSpent(route.id,liveEgress.get(route.id),ex.until);if(seen&&ex===undefined)noteRefused(rid);if(seen&&ex===null)noteInconclusive(rid);if(ex){exhausted=true;noteExhaustion(routeContext.getStore()?.requestId,ex);if(route.id.startsWith('pool:'))poolExhausted(route.id.slice(5),ex);else if(exitOfVirtual(route.id)){const v=exitOfVirtual(route.id)!;if(!ex.refused)v.group.spent(v.region,ex.until);}else if(route.id!=='proxy-pool'&&route.kind!=='warp'){routeExhausted(route,ex);if(!ex.refused)scheduleReroll(route);}}}
+    if(response.status===429&&!quiet&&!isCanary(rid)&&route.id!=='proxy-pool'&&route.id!==DEEPAI_CLEAN_ROUTE_ID&&!exitGroupOf(route.id)){const seen=judged?judged.seen:await suspectExhaustion(response);const ex=judged?judged.ex:seen&&await judgeExhaustion(route.id,route.kind==='relay',response,seen,rid);if(ex&&route.kind==='relay')markSpent(route.id,liveEgress.get(route.id),ex.until);if(seen&&ex===undefined)noteRefused(rid);if(seen&&ex===null)noteInconclusive(rid);if(ex){exhausted=true;noteExhaustion(routeContext.getStore()?.requestId,ex);if(route.id.startsWith('pool:'))poolExhausted(route.id.slice(5),ex);else if(exitOfVirtual(route.id)){const v=exitOfVirtual(route.id)!;if(!ex.refused)v.group.spent(v.region,ex.until);}else if(route.id!=='proxy-pool'&&route.id!==DEEPAI_CLEAN_ROUTE_ID&&route.kind!=='warp'){routeExhausted(route,ex);if(!ex.refused)scheduleReroll(route);}}}
     // Route health follows delivery, not the model's verdict: a 429 or 500 from the provider means the route worked.
     if(quiet||isCanary(rid)){/* diagnostic lookup or confirmation: leave route health alone */}
     else if(route.id.startsWith('pool:')){/* virtual route: the pool keeps its own health */}

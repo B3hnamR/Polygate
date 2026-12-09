@@ -30,4 +30,33 @@ export const PROXY_SOURCES: ['http' | 'https' | 'socks4' | 'socks5' | 'all', str
   ['socks5', 'https://api.proxyscrape.com/v2/?request=displayproxies&protocol=socks5&timeout=5000&country=all&ssl=all&anonymity=all'],
   ['socks4', 'https://api.proxyscrape.com/v2/?request=displayproxies&protocol=socks4&timeout=5000&country=all&ssl=all&anonymity=all'],
   ['http', 'https://api.proxyscrape.com/v2/?request=displayproxies&protocol=http&timeout=5000&country=all&ssl=all&anonymity=all'],
+  ['http', 'https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/http.txt'],
+  ['https', 'https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/https.txt'],
+  ['https', 'https://raw.githubusercontent.com/roosterkid/openproxylist/main/HTTPS_RAW.txt'],
+  ['socks5', 'https://raw.githubusercontent.com/roosterkid/openproxylist/main/SOCKS5_RAW.txt'],
+  ['http', 'https://raw.githubusercontent.com/sunny9577/proxy-scraper/master/generated/http_proxies.txt'],
+  ['http', 'https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/http.txt'],
+  ['https', 'https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/https.txt'],
+  ['socks5', 'https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/socks5.txt'],
+];
+
+// Curated proxy sources checked by DeepAI "Fix Routing" specifically for DeepAI traffic.
+export const DEEPAI_PROXY_SOURCES: ['http' | 'https' | 'socks5', string][] = [
+  ['http', 'https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/http.txt'],
+  ['https', 'https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/https.txt'],
+  ['socks5', 'https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/socks5.txt'],
+  ['http', 'https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt'],
+  ['socks5', 'https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt'],
+  ['socks5', 'https://raw.githubusercontent.com/hookzof/socks5_list/master/proxy.txt'],
+  ['http', 'https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt'],
+  ['socks5', 'https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks5.txt'],
+  ['http', 'https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/http/data.txt'],
+  ['https', 'https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/https/data.txt'],
+  ['socks5', 'https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/socks5/data.txt'],
+  ['https', 'https://raw.githubusercontent.com/roosterkid/openproxylist/main/HTTPS_RAW.txt'],
+  ['socks5', 'https://raw.githubusercontent.com/roosterkid/openproxylist/main/SOCKS5_RAW.txt'],
+  ['http', 'https://raw.githubusercontent.com/sunny9577/proxy-scraper/master/generated/http_proxies.txt'],
+  ['http', 'https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/http.txt'],
+  ['https', 'https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/https.txt'],
+  ['socks5', 'https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/socks5.txt'],
 ];
