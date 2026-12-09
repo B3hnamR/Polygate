@@ -33,6 +33,11 @@ import { autoGenerate } from './zai-autogen';
 import { importGeneratedResultFiles, setGeneratorGateway, stopGeneratorWorker } from './zai-generator';
 import { stopZaiProxyVerify } from './zai-proxies';
 const mimeTypes:Record<string,string>={'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.json':'application/json','.png':'image/png','.ico':'image/x-icon','.woff':'font/woff','.woff2':'font/woff2','.map':'application/json','.txt':'text/plain'};
+export function childGatewayOrigin(host:string,port:number):string{
+  const bare=host.replace(/^\[|\]$/g,'');
+  const target=bare==='::'||bare==='0:0:0:0:0:0:0:0'?'::1':bare==='0.0.0.0'?'127.0.0.1':bare;
+  return `http://${target.includes(':')?`[${target}]`:target}:${port}`;
+}
 export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),host=serverConfig().host){
   const token=process.env.POLYGATE_ADMIN_TOKEN||randomBytes(32).toString('hex');rememberAdminToken(token);
   if(!process.env.POLYGATE_ADMIN_TOKEN)writeFileSync(path.join(stateDir,'admin-token'),token,{mode:0o600});
@@ -119,9 +124,13 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
   catch(e){if(!desktop||!port)throw e;console.error(`[gateway] Port ${port} is not available (${redactError(String((e as any)?.message||e))}); using a free port instead.`);server=serve(handler,0,firstHost,secure.tls);}
   if(recoveryOnly)console.error('[https] Configured certificate is unavailable; HTTP recovery is loopback-only until issuance succeeds.');
   let actual=server.port as number;
-  // The agent engine sends its model requests to this gateway, on loopback, whatever address the listener has.
-  setEngineGateway(`http://127.0.0.1:${actual}`);
-  setGeneratorGateway(`http://127.0.0.1:${actual}`, settings.keys[0]?.value || '');
+  // Wildcard listeners advertise a connectable address in the same IP family.
+  const updateChildOrigins=(listenerHost:string)=>{
+    const origin=childGatewayOrigin(listenerHost,actual);
+    setEngineGateway(origin);
+    setGeneratorGateway(origin,settings.keys[0]?.value || '');
+  };
+  updateChildOrigins(firstHost);
   // Agent backup copies nothing needs any more (folder backups are off by default) are cleaned up a minute after the start.
   const backupPrune=desktop?setTimeout(()=>pruneAgentBackups(true),60000):undefined;backupPrune?.unref?.();
   let current:{port:number;host:string;tls?:{cert:string;key:string}}={port:actual,host:firstHost,tls:secure.tls};
@@ -139,9 +148,9 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
         catch(restore){console.error('[https] Could not restore the previous listener:',redactError(String(restore)));}
         throw e;
       }
-      server=next;actual=next.port as number;current={...o,port:actual};setEngineGateway(`http://127.0.0.1:${actual}`);return actual;
+      server=next;actual=next.port as number;current={...o,port:actual};updateChildOrigins(current.host);return actual;
     }
-    const old=server;server=next;actual=next.port as number;current={...o,port:actual};setEngineGateway(`http://127.0.0.1:${actual}`);old.stop();return actual;
+    const old=server;server=next;actual=next.port as number;current={...o,port:actual};updateChildOrigins(current.host);old.stop();return actual;
   };
   let closing:Promise<void>|undefined;
   const close=()=>closing??=(async()=>{clearInterval(timer);clearTimeout(backupPrune);clearTimeout(enginePrune);stopAutoChecks();stopZaiMaintenance();stopClaimScheduler();autoGenerate.stop();stopGeneratorWorker();stopZaiProxyVerify();captchaPool.stop();stopNotifier();stopRecheck();stopPool();logEvent('info','gateway','Polygate is stopping');stopMcp();flushKeys();server.stop(true);stopHttps();stopBridge();closeSocksBridges();stopAgent();await Promise.all([stopWarp(),stopPsiphon(),stopSurfshark(),stopEngine()]);})();

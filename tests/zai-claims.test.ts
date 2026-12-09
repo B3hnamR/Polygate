@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { settings } from '../backend/state';
 import { CaptchaTicketPool, findMintScript } from '../backend/zai-captcha';
@@ -7,6 +7,7 @@ import {
   claimBatchStatus,
   claimScheduleConfig,
   claimStartForAccount,
+  exchangeChatForZcodeJwt,
   parseDailyTime,
   startClaimAll,
   stopClaimBatch,
@@ -14,7 +15,7 @@ import {
   weekendWindow,
 } from '../backend/zai-claims';
 import { zaiAccounts } from '../backend/zai-pool';
-import { generatorOutputDir } from '../backend/zai-generator';
+import { generatorOutputDir, persistRotatedGeneratedRow } from '../backend/zai-generator';
 
 const realFetch = globalThis.fetch;
 
@@ -72,6 +73,33 @@ test('weekendWindow computes Beijing Saturday 00:00 -> Monday 00:00 accurately',
   const wWed = weekendWindow(wed, 8);
   expect(wWed.active).toBe(false);
   expect(wWed.nextStartsAt).toBeGreaterThan(wed);
+});
+
+test('consent renews a rejected web session and retains the rotated grant', async () => {
+  const email = 'renew@example.test';
+  const fresh = fakeJwt({ email, aud: 'web', exp: Math.floor(Date.now()/1000)+3600 });
+  const account = { id: 'renew', email, name: '', token: fakeJwt({ email }), refreshCookie: 'old-test-grant', deviceMid: 'mid', expiresAt: 0, enabled: true, addedAt: 1 };
+  let consent = 0;
+  globalThis.fetch = (async (raw: unknown, init: RequestInit) => {
+    const path = new URL(String(raw)).pathname;
+    if(path.endsWith('/oauth/cli/init'))return Response.json({code:0,data:{flow_id:'renew',authorize_url:'https://chat.z.ai/oauth?state=test&client_id=client-fixture&redirect_uri=https%3A%2F%2Fzcode.z.ai%2Fapp%2Foauth%2Flogin'}});
+    if(path.endsWith('/auths/refresh')){
+      expect(new Headers(init.headers).get('cookie')).toBe('__Secure-owui_refresh=old-test-grant');
+      return Response.json({data:{token:fresh}},{headers:{'set-cookie':'__Secure-owui_refresh=rotated-test-grant; Secure; Path=/api/v1/auths'}});
+    }
+    if(path.endsWith('/api/oauth/authorize')){
+      expect(new Headers(init.headers).get('x-webui-csrf')).toBe('1');
+      expect(new URLSearchParams(String(init.body)).get('client_id')).toBe('client-fixture');
+      return ++consent===1?Response.json({error:'unauthorized'}):Response.json({redirect_url:'https://zcode.z.ai/app/oauth/login?code=code-abc123&state=test'});
+    }
+    if(path.endsWith('/oauth/cli/callback/zai'))return Response.json({code:0});
+    if(path.endsWith('/oauth/cli/poll/renew'))return Response.json({data:{status:'ready',token:'coding-test-token'}});
+    throw new Error('Unexpected fixture URL');
+  }) as typeof fetch;
+  expect(await exchangeChatForZcodeJwt(account,'direct','')).toBe('coding-test-token');
+  expect(account.token).toBe(fresh);
+  expect(account.refreshCookie).toBe('rotated-test-grant');
+  expect(consent).toBe(2);
 });
 
 test('claimStartForAccount runs CLI OAuth exchange, telemetry, preview+marketing merge, captcha claim, and updates account plans', async () => {
@@ -354,4 +382,68 @@ test('batch proxy mode uses the pinned exit and direct mode explicitly bypasses 
     expect(exits.length).toBeGreaterThan(0);
     expect(exits.every(exit => exit === '')).toBe(true);
   } finally { settings.zai!.generator = previous; }
+});
+
+test('renewing a pooled account updates chatToken and refreshCookie without overwriting coding token', async () => {
+  const email = 'pooled-renew@example.test';
+  const codingToken = fakeJwt({ user_id: '55555555-5555-4555-8555-555555555555', iss: 'https://zcode.z.ai', exp: Math.floor(Date.now() / 1000) + 7200 });
+  const oldChat = fakeJwt({ email, aud: 'web', exp: Math.floor(Date.now() / 1000) + 60 });
+  const freshChat = fakeJwt({ email, aud: 'web', exp: Math.floor(Date.now() / 1000) + 3600 });
+  const account = {
+    id: '55555555-5555-4555-8555-555555555555',
+    email,
+    name: email,
+    token: codingToken,
+    chatToken: oldChat,
+    refreshCookie: 'old-pool-grant',
+    deviceMid: 'mid-pool',
+    expiresAt: 0,
+    enabled: true,
+    addedAt: 1,
+  };
+  zaiAccounts().push(account);
+  let consent = 0;
+  globalThis.fetch = (async (raw: unknown, init: RequestInit) => {
+    const path = new URL(String(raw)).pathname;
+    if (path.endsWith('/oauth/cli/init')) return Response.json({ code: 0, data: { flow_id: 'pooled', authorize_url: 'https://chat.z.ai/oauth?state=st' } });
+    if (path.endsWith('/auths/refresh')) {
+      expect(new Headers(init.headers).get('authorization')).toBe(`Bearer ${oldChat}`);
+      expect(new Headers(init.headers).get('cookie')).toBe('__Secure-owui_refresh=old-pool-grant');
+      return Response.json({ data: { token: freshChat } }, { headers: { 'set-cookie': '__Secure-owui_refresh=rotated-pool-grant; Secure; Path=/api/v1/auths' } });
+    }
+    if (path.endsWith('/api/oauth/authorize')) {
+      return ++consent === 1
+        ? Response.json({ error: 'unauthorized' })
+        : Response.json({ redirect_url: 'https://zcode.z.ai/app/oauth/login?code=code-deadbeef&state=st' });
+    }
+    if (path.endsWith('/oauth/cli/callback/zai')) return Response.json({ code: 0 });
+    if (path.endsWith('/oauth/cli/poll/pooled')) return Response.json({ data: { status: 'ready', token: codingToken } });
+    throw new Error(`Unexpected fixture URL: ${path}`);
+  }) as typeof fetch;
+
+  expect(await exchangeChatForZcodeJwt(account, 'direct', '')).toBe(codingToken);
+  expect(account.token).toBe(codingToken);
+  expect(account.chatToken).toBe(freshChat);
+  expect(account.refreshCookie).toBe('rotated-pool-grant');
+});
+
+test('persistRotatedGeneratedRow updates only matching rows, preserves CRLF, and skips unrelated files', () => {
+  const resultsDir = join(generatorOutputDir(), 'results');
+  const target = join(resultsDir, 'accounts-rotate-target.txt');
+  const unrelated = join(resultsDir, 'accounts-unrelated.txt');
+  const t1 = fakeJwt({ email: 'a@example.test', jti: 'old' });
+  const t2 = fakeJwt({ email: 'a@example.test', jti: 'new' });
+  const other = fakeJwt({ email: 'b@example.test', jti: 'other' });
+  writeFileSync(target, `a@example.test:pw1:grant1:${t1}\r\nb@example.test:pw2:grant2:${other}\r\n`);
+  writeFileSync(unrelated, `b@example.test:pw2:grant2:${other}\r\n`);
+  const beforeUnrelatedMtime = statSync(unrelated).mtimeMs;
+  try {
+    persistRotatedGeneratedRow('a@example.test', { token: t1, refreshCookie: 'grant1' }, { token: t2, refreshCookie: 'grant2-rot' });
+    expect(readFileSync(target, 'utf8')).toBe(`a@example.test:pw1:grant2-rot:${t2}\r\nb@example.test:pw2:grant2:${other}\r\n`);
+    expect(readFileSync(unrelated, 'utf8')).toBe(`b@example.test:pw2:grant2:${other}\r\n`);
+    expect(statSync(unrelated).mtimeMs).toBe(beforeUnrelatedMtime);
+  } finally {
+    rmSync(target, { force: true });
+    rmSync(unrelated, { force: true });
+  }
 });

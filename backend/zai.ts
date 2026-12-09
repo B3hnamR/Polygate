@@ -5,6 +5,7 @@ import { resetTime } from './exhaustion';
 import { networkFetch, routeAfter, routeForProvider } from './transport';
 import { GatewayError } from './queue';
 import { logEvent } from './logbook';
+import { applyReasoningPolicy, applyReasoningGuidance, type Glm54ReasoningPolicy } from './zai-reasoning';
 import { LIMIT_SCOPE, type Model, type Provider, type Route, type ZaiAccount } from './types';
 import {
   acquireZaiAccount,
@@ -24,6 +25,7 @@ import {
   MODEL_CAPS,
   parseBalance,
   recordAccountError,
+  suspendedAccount,
   unavailableReason,
   UPSTREAM_MODEL_IDS,
   ZAI_MODELS,
@@ -53,7 +55,7 @@ export {
 };
 export { freshZaiModels as freshModels } from './zai-pool';
 
-export const zaiRequestContext = new AsyncLocalStorage<{ nativeAnthropic?: any; affinityScope?: string; clientKeyId?: string }>();
+export const zaiRequestContext = new AsyncLocalStorage<{ nativeAnthropic?: any; affinityScope?: string; clientKeyId?: string; clientStream?: boolean; includeUsage?: boolean }>();
 
 // The ZCode 4.0.0 app's own three-block system envelope (zcode_bootstrap.py). Fingerprinted byte-for-byte upstream.
 export const ZCODE_IDENTITY = 'You are ZCode, an interactive agent';
@@ -104,7 +106,6 @@ Don't create planning, decision, or analysis documents unless the user asks for 
 
 export const OVERLOAD = { attempts: 11, baseMs: 2000, maxMs: 60000 };
 const UNKNOWN_RESET_MS = 60 * 60000;
-const SUSPENDED_PARK_MS = 2 * 3600_000;
 const MESSAGES = '/zcode-plan/anthropic/v1/messages';
 
 const fail = (status: number, message: string, retryAfter?: number) =>
@@ -210,6 +211,11 @@ export function zaiBody(chat: any, model: string, deviceMid: string, sessionId: 
   const wireModel = UPSTREAM_MODEL_IDS[model] ?? model;
   const harness = zaiState().bootstrapHarness !== false;
   const cap = MODEL_CAPS[model]?.maxOutput ?? DEFAULT_MAX_OUTPUT;
+  const source = nativeAnthropic || chat;
+  if (chat.n != null && (!Number.isInteger(chat.n) || chat.n !== 1)) throw new Error('Only n=1 is supported.');
+  if (chat.logprobs != null && chat.logprobs !== false) throw new Error('logprobs is not supported.');
+  if (chat.top_logprobs != null) throw new Error('top_logprobs is not supported.');
+  const policy: Glm54ReasoningPolicy = model.toLowerCase() === 'glm-5.4' ? zaiState().glm54Reasoning || {} : {};
   let out: any;
 
   if (nativeAnthropic && typeof nativeAnthropic === 'object') {
@@ -218,9 +224,10 @@ export function zaiBody(chat: any, model: string, deviceMid: string, sessionId: 
     delete out.account_id;
     out.model = wireModel;
     const requestedEffort = out.output_config?.effort ?? out.reasoning_effort ?? out.reasoningEffort ?? out.reasoning?.effort;
-    const disabledThinking = out.enable_thinking === false || out.reasoning?.enabled === false || out.thinking?.type === 'disabled' || ['none', 'off', 'disabled'].includes(requestedEffort);
-    if (disabledThinking) throw new Error('ZCode GLM models always use reasoning. Use reasoning_effort low, high, or max; disabling reasoning is not supported.');
-    if (!out.thinking) { out.thinking = { type: 'enabled' }; out.output_config = { effort: effort(out) }; }
+    const reqEff = typeof requestedEffort === 'string' ? requestedEffort.trim().toLowerCase() : requestedEffort;
+    const disabledThinking = out.enable_thinking === false || out.reasoning?.enabled === false || [false, 'off', 'disabled'].includes(out.thinking?.type) || ['none', 'off', 'disabled'].includes(reqEff);
+    if (disabledThinking && !policy.enabled) throw new Error('ZCode GLM models always use reasoning. Use reasoning_effort low, high, or max; disabling reasoning is not supported.');
+    if (!out.thinking && !policy.enabled) { out.thinking = { type: 'enabled' }; out.output_config = { effort: effort(out) }; }
     const choice = out.tool_choice;
     if (choice === 'none' || choice?.type === 'none') {
       const hasHistory = (out.messages || []).some((m: any) => Array.isArray(m?.content) && m.content.some((b: any) => b?.type === 'tool_use' || b?.type === 'tool_result'));
@@ -267,7 +274,8 @@ export function zaiBody(chat: any, model: string, deviceMid: string, sessionId: 
         if (t.type !== 'function') throw new Error('Only function tools are supported.');
         return { name: t.function.name, description: t.function.description || '', input_schema: t.function.parameters || { type: 'object' } };
       });
-      if (typeof choice === 'string' && choice !== 'auto') out.tool_choice = { type: choice === 'required' ? 'any' : choice };
+      if (choice == null || choice === 'auto') out.tool_choice = { type: 'auto' };
+      else if (typeof choice === 'string') out.tool_choice = { type: choice === 'required' ? 'any' : choice };
       else if (choice && typeof choice === 'object' && choice.function?.name) out.tool_choice = { type: 'tool', name: choice.function.name };
       if (chat.parallel_tool_calls === false) out.tool_choice = { ...(out.tool_choice || { type: 'auto' }), disable_parallel_tool_use: true };
     }
@@ -283,12 +291,21 @@ export function zaiBody(chat: any, model: string, deviceMid: string, sessionId: 
     if (!Number.isInteger(asked) || asked <= 0) throw new Error('max_tokens must be a positive integer');
     out.max_tokens = Math.min(asked, cap);
     const requestedEffort = chat.output_config?.effort ?? chat.reasoning_effort ?? chat.reasoningEffort ?? chat.reasoning?.effort;
-    const disabledThinking = chat.enable_thinking === false || chat.reasoning?.enabled === false || chat.thinking?.type === 'disabled' || ['none', 'off', 'disabled'].includes(requestedEffort);
-    if (disabledThinking) throw new Error('ZCode GLM models always use reasoning. Use reasoning_effort low, high, or max; disabling reasoning is not supported.');
+    const reqEff = typeof requestedEffort === 'string' ? requestedEffort.trim().toLowerCase() : requestedEffort;
+    const disabledThinking = chat.enable_thinking === false || chat.reasoning?.enabled === false || [false, 'off', 'disabled'].includes(chat.thinking?.type) || ['none', 'off', 'disabled'].includes(reqEff);
+    if (disabledThinking && !policy.enabled) throw new Error('ZCode GLM models always use reasoning. Use reasoning_effort low, high, or max; disabling reasoning is not supported.');
     out.thinking = { type: 'enabled' };
-    out.output_config = { effort: effort(chat) };
+    if (!policy.enabled) out.output_config = { effort: effort(chat) };
     out.system = bootstrapSystem(undefined, harness);
   }
+
+  if (out.tools?.length && out.tool_choice == null) out.tool_choice = { type: 'auto' };
+  if (source.thinking && typeof source.thinking === 'object' && 'clear_thinking' in source.thinking) {
+    if (typeof source.thinking.clear_thinking !== 'boolean') throw new Error('thinking.clear_thinking must be a boolean.');
+    out.thinking = { ...out.thinking, clear_thinking: source.thinking.clear_thinking };
+  }
+  applyReasoningPolicy(out, source, policy, effort);
+  applyReasoningGuidance(out, policy, harness);
 
   if (out.metadata == null || (typeof out.metadata === 'object' && !('user_id' in out.metadata))) {
     out.metadata = { ...(out.metadata || {}), user_id: JSON.stringify({ device_id: deviceMid, account_uuid: '', session_id: sessionId }) };
@@ -315,15 +332,17 @@ const SSE_BOUNDARY = /\r\n\r\n|\n\n|\r\r|\r\n\n|\n\r\n/;
 const sseData = (block: string) => block.split(/\r\n|\r|\n/)
   .filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n');
 
-export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string, onDone?: () => void): ReadableStream<Uint8Array> {
+export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string, onDone?: () => void, includeUsage = true): ReadableStream<Uint8Array> {
   const enc = new TextEncoder(), dec = new TextDecoder();
   let buf = '', stopped = false, settled = false;
   const finish = () => { if (!settled) { settled = true; onDone?.(); } };
   const tools = new Map<number, number>(), empty = new Set<number>();
   const usage: any = {};
+  const prelude: any[] = [];
+  let committed = false;
   let id = 'chatcmpl-' + randomUUID().replace(/-/g, '').slice(0, 24);
   const created = Math.floor(Date.now() / 1000);
-  const chunk = (delta: any, finishReason: string | null = null) => ({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta, finish_reason: finishReason }] });
+  const chunk = (delta: any, finishReason: string | null = null) => ({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta, finish_reason: finishReason }], ...(includeUsage ? { usage: null } : {}) });
   const frame = (o: any) => enc.encode(`data: ${JSON.stringify(o)}\n\n`);
   const mergeUsage = (u: any) => {
     if (!u || typeof u !== 'object') return;
@@ -363,19 +382,23 @@ export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string, on
       case 'message_stop': {
         stopped = true;
         const counters = zaiUsage(usage);
-        if (counters) out({ id, object: 'chat.completion.chunk', created, model, choices: [], usage: counters });
+        if (includeUsage && counters) out({ id, object: 'chat.completion.chunk', created, model, choices: [], usage: counters });
         break;
       }
-      case 'error': throw new Error(`Z.ai: ${e.error?.message || 'the stream reported an error'}${e.error?.code ? ` (code ${e.error.code})` : ''}`);
+      case 'error': throw streamFailure(e);
     }
   };
   const processBlock = (raw: string, ctrl: ReadableStreamDefaultController<Uint8Array>): boolean => {
     const data = sseData(raw);
     if (!data.trim() || data === '[DONE]') return false;
     let event: any;
-    try { event = JSON.parse(data); } catch { return false; }
+    try { event = JSON.parse(data); } catch { throw new Error('Z.ai returned malformed SSE data.'); }
+    if (event?.type === 'error' || (!event?.type && event?.error)) throw streamFailure(event);
+    if (!committed && ['message_start', 'ping'].includes(event?.type)) { prelude.push(event); return false; }
     let emitted = false;
-    feed(event, o => { ctrl.enqueue(frame(o)); emitted = true; });
+    const out = (o: any) => { ctrl.enqueue(frame(o)); emitted = true; };
+    if (!committed) { committed = true; for (const held of prelude) feed(held, out); prelude.length = 0; }
+    feed(event, out);
     return emitted;
   };
   const reader = upstream.getReader();
@@ -384,13 +407,13 @@ export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string, on
       for (;;) {
         let next: Awaited<ReturnType<typeof reader.read>>;
         try { next = await reader.read(); }
-        catch (error) { finish(); ctrl.error(error); return; }
+        catch (error) { finish(); ctrl.error(Object.assign(error instanceof Error ? error : new Error(String(error)), { retryable: true })); return; }
         const { value, done } = next;
         if (done) {
           buf += dec.decode();
           if (buf.trim()) { try { processBlock(buf, ctrl); } catch (e) { finish(); ctrl.error(e); return; } buf = ''; }
           finish();
-          if (!stopped) { ctrl.error(new Error("Z.ai's answer ended before it was complete.")); return; }
+          if (!stopped) { ctrl.error(Object.assign(new Error("Z.ai's answer ended before it was complete."), { retryable: true })); return; }
           ctrl.enqueue(enc.encode('data: [DONE]\n\n'));
           ctrl.close();
           return;
@@ -398,17 +421,67 @@ export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string, on
         buf += dec.decode(value, { stream: true });
         let sent = false;
         let match: RegExpExecArray | null;
-        while ((match = SSE_BOUNDARY.exec(buf))) {
+        while (!stopped && (match = SSE_BOUNDARY.exec(buf))) {
           const raw = buf.slice(0, match.index);
           buf = buf.slice(match.index + match[0].length);
           try { if (processBlock(raw, ctrl)) sent = true; }
           catch (e) { finish(); ctrl.error(e); reader.cancel().catch(() => {}); return; }
         }
+        if (stopped) { finish(); void reader.cancel().catch(() => {}); ctrl.enqueue(enc.encode('data: [DONE]\n\n')); ctrl.close(); return; }
         if (sent) return;
       }
     },
     cancel(reason) { finish(); return reader.cancel(reason); },
   });
+}
+
+function streamFailure(event: any) {
+  const error = event.error || event;
+  const code = String(error.code || error.type || 'api_error');
+  return Object.assign(new Error(`Z.ai: ${error.message || 'the stream reported an error'} (code ${code})`), {
+    retryable: isOverload(0, code) || ['api_error', 'server_error', 'internal_server_error'].includes(code),
+  });
+}
+
+// The timeout is reset for every upstream read, never a deadline for the entire answer.
+export function idleUpstream(upstream: ReadableStream<Uint8Array>, signal: AbortSignal, timeoutMs = 120000): ReadableStream<Uint8Array> {
+  const reader = upstream.getReader();
+  return new ReadableStream({
+    async pull(controller) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let stop = () => {};
+      try {
+        const next = await Promise.race([
+          reader.read(),
+          new Promise<never>((_, reject) => {
+            stop = () => reject(signal.reason);
+            if (signal.aborted) return stop();
+            signal.addEventListener('abort', stop, { once: true });
+            timer = setTimeout(() => reject(Object.assign(new Error('Z.ai upstream read timed out.'), { retryable: true })), timeoutMs);
+          }),
+        ]);
+        if (next.done) controller.close(); else controller.enqueue(next.value);
+      } catch (error) {
+        void reader.cancel(error).catch(() => {});
+        controller.error(error);
+      } finally { clearTimeout(timer); signal.removeEventListener('abort', stop); }
+    },
+    cancel(reason) { return reader.cancel(reason); },
+  }, { highWaterMark: 0 });
+}
+
+async function fetchZai(url: string, init: any, routeId: string) {
+  const timeoutMs = Math.max(1, Number(zaiState().upstreamReadTimeoutMs) || 120000);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(Object.assign(new Error('Z.ai upstream read timed out.'), { retryable: true })), timeoutMs);
+  try {
+    const response = await networkFetch(url, { ...init, signal: AbortSignal.any([init.signal, controller.signal]) }, routeId);
+    if (!response.body) return response;
+    return new Response(idleUpstream(response.body, init.signal, timeoutMs), { status: response.status, headers: response.headers });
+  } catch (error) {
+    if (init.signal.aborted) throw init.signal.reason;
+    throw Object.assign(error instanceof Error ? error : new Error(String(error)), { retryable: true });
+  } finally { clearTimeout(timer); }
 }
 
 // --- Errors & Timing ---
@@ -493,7 +566,7 @@ const isOverload = (status: number, code: string) => status === 529 || code === 
 const isQuota = (status: number, code: string) => status === 402 || code === '11113' || code === '1005';
 const isBlock = (status: number, code: string, message: string) => status === 405 || code.includes('3012') || /unusual activity/i.test(message);
 const isClientNotSupported = (message: string) => /official zcode client|client is not supported/i.test(message);
-const isSuspendedAccount = (message: string) => /suspended/i.test(message) && /start plan/i.test(message);
+const isSuspendedAccount = suspendedAccount;
 const isEntitlement = (code: string) => /ENTITLEMENT|SUBSCRIB|PLAN/i.test(code);
 
 function retryAfterMs(h: Headers) {
@@ -517,11 +590,11 @@ const wait = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, re
   signal.addEventListener('abort', stop, { once: true });
 });
 
-export const timing = { wait };
+export const timing = { wait, paceWait: wait };
 
-// Global randomized send spacing to avoid edge-block bursts across pooled accounts.
-let paceChain = Promise.resolve();
+// Reserve send times synchronously; each request waits outside the shared reservation.
 let lastSendAt = 0;
+export function resetZaiPacing() { lastSendAt = 0; }
 
 async function paceZai(signal: AbortSignal) {
   const pacing = zaiState().pacing ?? DEFAULT_POOL_SETTINGS.pacing;
@@ -530,20 +603,11 @@ async function paceZai(signal: AbortSignal) {
   const maxMs = Math.max(minMs, Number(pacing.maxGapMs) || minMs);
   if (maxMs <= 0) return;
 
-  const prev = paceChain;
-  let unlock!: () => void;
-  paceChain = new Promise<void>(r => { unlock = r; });
-  await prev;
-  try {
-    if (lastSendAt > 0) {
-      const gap = minMs + Math.random() * (maxMs - minMs);
-      const need = lastSendAt + gap - Date.now();
-      if (need > 0) await wait(need, signal);
-    }
-    lastSendAt = Date.now();
-  } finally {
-    unlock();
-  }
+  if (signal.aborted) throw signal.reason;
+  const gap = minMs + Math.random() * (maxMs - minMs);
+  const reserved = Math.max(Date.now(), lastSendAt > 0 ? lastSendAt + gap : 0);
+  lastSendAt = reserved;
+  if (reserved > Date.now()) await timing.paceWait(reserved - Date.now(), signal);
 }
 
 function quotaReset(a: ZaiAccount, model: string) {
@@ -562,12 +626,68 @@ const blockedText = (a: ZaiAccount, model: string, message: string) =>
   `Z.ai blocked account "${label(a)}" for ${model}${message ? `: ${message}` : ''}. Polygate stopped using this account for ${model} and does not switch to another account. Clear the block under Providers → Z.ai (ZCode) when you want to try again.`;
 
 // --- Chat Execution (Single Mode OR Pooled Auto-Rotation Mode) ---
-export async function zaiChat(
+export async function zaiChat(p: Provider, m: Model, chat: any, signal: AbortSignal, accounting?: import('./providers').GenerationAccounting): Promise<Response> {
+  const ctx = zaiRequestContext.getStore();
+  const streaming = ctx?.clientStream ?? chat.stream === true;
+  const controller = new AbortController();
+  const combined = AbortSignal.any([signal, controller.signal]);
+  const retries = streaming ? 2 : 1;
+  const retryAccounts = new Set<string>();
+  const lifecycle: { accountId?: string } = {};
+  for (let attempt = 0; ; attempt++) {
+    if (combined.aborted) throw combined.reason;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const response = await zaiRequestContext.run({ ...ctx, clientStream: streaming }, () => zaiChatOnce(p, m, chat, combined, accounting, retryAccounts, lifecycle));
+      if (!response.ok || !response.body) return response;
+      reader = response.body.getReader();
+      if (!streaming) {
+        const chunks: Uint8Array[] = [];
+        for (;;) {
+          if (combined.aborted) throw combined.reason;
+          const next = await reader.read();
+          if (next.done) break;
+          chunks.push(next.value);
+        }
+        return new Response(new Blob(chunks.map(chunk => new Uint8Array(chunk))), { status: response.status, headers: response.headers });
+      }
+      // Read through the held prelude before handing any bytes to the gateway.
+      const first = await reader.read();
+      if (combined.aborted) { await reader.cancel(combined.reason).catch(() => {}); throw combined.reason; }
+      const source = reader;
+      let pending: Awaited<ReturnType<typeof source.read>> | undefined = first;
+      const cancel = () => { void source.cancel(combined.reason).catch(() => {}); };
+      combined.addEventListener('abort', cancel, { once: true });
+      return new Response(new ReadableStream<Uint8Array>({
+        async pull(out) {
+          try {
+            const next = pending ?? await source.read();
+            pending = undefined;
+            if (combined.aborted) throw combined.reason;
+            if (next.done) { combined.removeEventListener('abort', cancel); out.close(); } else out.enqueue(next.value);
+          } catch (error) { combined.removeEventListener('abort', cancel); out.error(error); }
+        },
+        cancel(reason) { controller.abort(reason); return source.cancel(reason); },
+      }, { highWaterMark: 0 }), { status: response.status, headers: response.headers });
+    } catch (error: any) {
+      await reader?.cancel(error).catch(() => {});
+      if (combined.aborted) throw combined.reason;
+      if (attempt >= retries || error?.retryable !== true) throw error;
+      if (lifecycle.accountId) retryAccounts.add(lifecycle.accountId);
+      accounting?.failed();
+      await timing.wait(150, combined);
+    }
+  }
+}
+
+async function zaiChatOnce(
   p: Provider,
   m: Model,
   chat: any,
   signal: AbortSignal,
-  accounting?: import('./providers').GenerationAccounting
+  accounting?: import('./providers').GenerationAccounting,
+  retryAccounts = new Set<string>(),
+  lifecycle: { accountId?: string } = {}
 ): Promise<Response> {
   const model = m.upstreamId;
   const ctx = zaiRequestContext.getStore();
@@ -577,6 +697,7 @@ export async function zaiChat(
   if (mode === 'single') {
     const a = activeAccount();
     if (!a) return fail(503, 'No Z.ai account is active. Import an account under Providers → Z.ai (ZCode) and choose it as the active one.');
+    lifecycle.accountId = a.id;
     if (a.problem) return fail(503, `Z.ai account "${label(a)}" cannot be used: ${a.problem} Import a fresh copy of it, or choose another account under Providers → Z.ai (ZCode).`);
     if (a.expiresAt && a.expiresAt <= Date.now()) return fail(503, `The token of Z.ai account "${label(a)}" has expired. Import a fresh copy of it, or choose another account under Providers → Z.ai (ZCode).`);
     const blocked = a.blocked?.[model];
@@ -594,10 +715,10 @@ export async function zaiChat(
       const route = routeForProvider(p, model);
       const credentials = credentialKey(a);
       accounting?.before({ ...chat, max_tokens: body.max_tokens }, input, route.name, a.id);
-      const r = await inspectStreamStart(await networkFetch(url, { method: 'POST', headers: clientHeaders(a.token, a.deviceMid, false, { sessionId, anthropicBeta: ctx?.nativeAnthropic?.['anthropic-beta'] }), body: JSON.stringify(body), signal, polygateQuiet: true }, route.id));
+      const r = await inspectStreamStart(await fetchZai(url, { method: 'POST', headers: clientHeaders(a.token, a.deviceMid, false, { sessionId, anthropicBeta: ctx?.nativeAnthropic?.['anthropic-beta'] }), body: JSON.stringify(body), signal, polygateQuiet: true }, route.id));
       const isJson = /application\/json/i.test(r.headers.get('content-type') || '');
       if (r.ok && !isJson && r.body) {
-        return new Response(toOpenAI(r.body, model), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        return new Response(toOpenAI(r.body, model, undefined, ctx?.clientStream === false || (ctx?.includeUsage ?? chat.stream_options?.include_usage === true)), { status: 200, headers: { 'content-type': 'text/event-stream' } });
       }
       const text = await r.text().catch(() => '');
       const { code, message } = parseError(r.status, text);
@@ -643,7 +764,7 @@ export async function zaiChat(
 
   const z = zaiState();
   const affinityKey = affinityKeyFromPayload(ctx?.nativeAnthropic || chat, ctx?.clientKeyId || '', ctx?.affinityScope || '');
-  const excludeIds = new Set<string>();
+  const excludeIds = new Set<string>(retryAccounts);
   // service.py:479 walks max_attempts accounts, never a fixed 3: a bigger pool
   // with capped accounts must still be able to reach a healthy one.
   const maxAccounts = Math.max(1, Math.min(20, z.maxAttempts ?? DEFAULT_POOL_SETTINGS.maxAttempts));
@@ -652,9 +773,14 @@ export async function zaiChat(
   let lastFail: Response | undefined;
 
   for (let acctTry = 0; acctTry < maxAccounts; acctTry++) {
-    const slot = await acquireZaiAccount(model, { affinityKey, excludeIds, signal });
+    let slot = await acquireZaiAccount(model, { affinityKey, excludeIds, signal });
+    if (!slot && acctTry === 0 && retryAccounts.size) {
+      excludeIds.clear();
+      slot = await acquireZaiAccount(model, { affinityKey, excludeIds, signal });
+    }
     if (!slot) break;
     const { account: a, release } = slot;
+    lifecycle.accountId = a.id;
     let released = false;
     let streamOwned = false;
     const safeRelease = () => { if (!released) { released = true; release(); } };
@@ -680,7 +806,7 @@ export async function zaiChat(
 
         let r: Response;
         try {
-          r = await inspectStreamStart(await networkFetch(url, {
+          r = await inspectStreamStart(await fetchZai(url, {
             method: 'POST',
             headers: clientHeaders(a.token, a.deviceMid, false, { sessionId, anthropicBeta: ctx?.nativeAnthropic?.['anthropic-beta'] }),
             body: JSON.stringify(body),
@@ -714,7 +840,7 @@ export async function zaiChat(
             a.quotaStrikes = 0;
           }
           streamOwned = true;
-          return new Response(toOpenAI(r.body, model, safeRelease), {
+          return new Response(toOpenAI(r.body, model, safeRelease, ctx?.clientStream === false || (ctx?.includeUsage ?? chat.stream_options?.include_usage === true)), {
             status: 200,
             headers: { 'content-type': 'text/event-stream' },
           });
@@ -795,7 +921,7 @@ export async function zaiChat(
             break;
           }
           if (isSuspendedAccount(message)) {
-            a.suspendedUntil = Date.now() + SUSPENDED_PARK_MS;
+            a.problem = message.slice(0, 300);
             persist();
             excludeIds.add(a.id);
             lastFail = fail(503, `Z.ai suspended account "${label(a)}": ${message}`);

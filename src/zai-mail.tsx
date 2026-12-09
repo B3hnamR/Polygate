@@ -4,7 +4,9 @@ import { api } from './api';
 import { Badge, Button, Field, Select, Toggle, usePoll } from './ui';
 import type { Notice } from './panels';
 
-type MailDomain = { domain: string; enabled: boolean; routingStatus?: string; zoneId?: string; lastCheckedAt?: number };
+type Delivery = { ok: boolean; checkedAt: number; zoneOk: boolean; catchAllOk: boolean; error?: string; mx?: { ok: boolean | null; hosts: string[]; missing?: string[]; foreign?: string[]; error?: string } | null };
+type MailDomain = { domain: string; enabled: boolean; routingStatus?: string; zoneId?: string; lastCheckedAt?: number; delivery?: Delivery };
+type Preflight = { ok: boolean; checks: { name: string; title: string; status: string; detail: string; fix?: string }[]; accounts: { id: string; name: string }[]; caveat: string };
 type MailSnapshot = {
   cfAuthMode: 'token' | 'global';
   cfApiToken: string;
@@ -18,6 +20,7 @@ type MailSnapshot = {
   inboxUrl: string;
   inboxSecret: string;
   inboxSecretSet: boolean;
+  inboxOk: boolean;
   domains: MailDomain[];
   rotateDomains: boolean;
   activeDomain: string;
@@ -55,6 +58,20 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
   const [busy, setBusy] = useState('');
   const [conflict, setConflict] = useState<RoutingConflict | null>(null);
   const [probe, setProbe] = useState<{ ok: boolean; status?: number; count?: number; error?: string } | null>(null);
+  const [preflight, setPreflight] = useState<Preflight | null>(null);
+  const [accounts, setAccounts] = useState<Preflight['accounts']>([]);
+
+  useEffect(() => { setPreflight(null); }, [form.cfAuthMode, form.cfAccountId, form.cfEmail, form.cfApiToken, form.cfGlobalKey]);
+  useEffect(() => { setAccounts([]); }, [form.cfAuthMode, form.cfEmail, form.cfApiToken, form.cfGlobalKey]);
+  useEffect(() => { setProbe(null); }, [form.inboxUrl, form.inboxSecret]);
+
+  function credentials() {
+    return {
+      cfAuthMode: form.cfAuthMode, cfAccountId: form.cfAccountId.trim(), cfEmail: form.cfEmail.trim(),
+      ...(form.cfApiToken.trim() ? { cfApiToken: form.cfApiToken.trim() } : {}),
+      ...(form.cfGlobalKey.trim() ? { cfGlobalKey: form.cfGlobalKey.trim() } : {}),
+    };
+  }
 
   useEffect(() => {
     if (data && !dirty) {
@@ -122,15 +139,18 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
     if (res) {
       setProbe(res.probe || null);
       notice(res.ok ? `Mail Worker deployed at ${res.workerUrl}` : res.error || 'Worker deployed; waiting on propagation', res.ok ? 'ok' : 'error');
+      setForm(f => ({ ...f, cfApiToken: '', cfGlobalKey: '', inboxSecret: '',
+        cfAccountId: res.mail?.cfAccountId || f.cfAccountId, workerName: res.mail?.workerName || f.workerName,
+        inboxUrl: res.mail?.inboxUrl || f.inboxUrl }));
       setDirty(false);
     }
   }
 
   async function addDomain() {
-    const dom = newDomain.trim().toLowerCase().replace(/^@+/, '');
-    if (!dom || !data) return;
-    const next = [...data.domains, { domain: dom, enabled: true }];
-    const res = await run('add-dom', '/admin/zai/mail', { domains: next, activeDomain: data.activeDomain || dom }, `Added ${dom}`);
+    const domains = newDomain.trim().split(/[,\s]+/).filter(Boolean).map(d => d.toLowerCase().replace(/^@+/, ''));
+    if (!domains.length || !data) return;
+    const next = [...data.domains, ...domains.map(domain => ({ domain, enabled: true }))];
+    const res = await run('add-dom', '/admin/zai/mail', { domains: next, activeDomain: data.activeDomain || domains[0] }, 'Domains saved');
     if (res) setNewDomain('');
   }
 
@@ -171,6 +191,16 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
     }
   }
 
+  async function checkDelivery(domain: string) {
+    const res = await run<Delivery>('delivery:' + domain, '/admin/zai/mail/delivery', { domain });
+    if (res) notice(res.ok ? `Cloudflare delivery configuration verified for ${domain}` : res.error || 'Delivery configuration not verified', res.ok ? 'ok' : 'error');
+  }
+
+  async function checkPreflight() {
+    const res = await run<Preflight>('preflight', '/admin/zai/mail/preflight', credentials());
+    if (res) { setPreflight(res); setAccounts(res.accounts); }
+  }
+
   if (!data && error) {
     return (
       <div className="error-banner" role="alert">
@@ -189,24 +219,45 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
   }
 
   return (
-    <div className="stack-lg">
+    <fieldset className="stack-lg" disabled={!!busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+      <legend className="subtle">Email setup</legend>
+      <section className="section-block form-section">
+        <div className="section-top">
+          <div className="section-title"><Globe size={19} /><h2>1. Signup domains</h2></div>
+          <Badge state={data.domains.some(d => d.enabled) ? 'healthy' : 'cooldown'}>{data.domains.filter(d => d.enabled).length} enabled</Badge>
+        </div>
+        <p className="subtle">Add apex domains you manage in Cloudflare. Delivery is checked separately in step 4.</p>
+        <div className="inline-form">
+          <input aria-label="New signup domains" disabled={!!busy} value={newDomain} onChange={e => setNewDomain(e.target.value)} placeholder="example.com, another-domain.com"
+            onKeyDown={e => { if (e.key === 'Enter' && !busy) { e.preventDefault(); void addDomain(); } }} />
+          <Button variant="primary" disabled={!!busy || !newDomain.trim()} onClick={() => void addDomain()}><Plus size={14} /> Add domains</Button>
+        </div>
+        {data.domains.length > 0 && <p className="subtle">Saved: {data.domains.map(d => d.domain).join(', ')}</p>}
+        {(/\.ir(?:[,\s]|$)/i.test(newDomain) || data.domains.some(d => /\.ir$/i.test(d.domain))) &&
+          <p className="subtle" role="status">Z.ai does not accept .ir domains for signups. Keep this domain if needed, but use another for registration.</p>}
+        <Toggle checked={data.rotateDomains} disabled={!!busy} onChange={v => {
+          if (busy) return;
+          void run('rot', '/admin/zai/mail', { rotateDomains: v }, v ? 'Domain rotation enabled' : 'Using primary domain only');
+        }} label="Rotate across verified domains" detail="Only domains with verified delivery and no Z.ai block are usable. Choose the primary domain below for single-domain mode." />
+      </section>
       <section className="section-block form-section">
         <div className="section-top">
           <div className="section-title">
             <Cloud size={19} />
-            <h2>Cloudflare Mail Worker (Pure REST Deploy)</h2>
+            <h2>2. Cloudflare access</h2>
           </div>
           <Badge state={data.ready ? 'healthy' : 'cooldown'}>
             {data.ready ? `Ready (${data.usableDomains.length} domain${data.usableDomains.length === 1 ? '' : 's'})` : 'Setup incomplete'}
           </Badge>
         </div>
         <p className="subtle">
-          Polygate deploys AutoZCoder&apos;s catch-all Mail Worker + KV namespace + <code>INBOX_SECRET</code> directly through Cloudflare&apos;s REST API — no Node 22 or Wrangler CLI needed.
+          Polygate deploys the Mail Worker and KV storage through Cloudflare&apos;s REST API. No Node or Wrangler is required. Preflight checks access without changing Cloudflare.
         </p>
 
         <div className="form-grid">
           <Field label="Cloudflare Auth Mode">
             <Select
+              disabled={!!busy}
               value={form.cfAuthMode}
               onChange={v => {
                 setDirty(true);
@@ -217,18 +268,8 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
               <option value="global">Account Email + Global API Key</option>
             </Select>
           </Field>
-          <Field label="Worker Name" hint="Created/updated on your workers.dev subdomain">
-            <input
-              value={form.workerName}
-              onChange={e => {
-                setDirty(true);
-                setForm(f => ({ ...f, workerName: e.target.value }));
-              }}
-              placeholder="zai-mail"
-            />
-          </Field>
           {form.cfAuthMode === 'token' ? (
-            <Field label="Cloudflare API Token" hint={data.cfApiTokenSet ? 'Saved encrypted in vault. Enter new value to replace.' : 'Needs Workers Scripts:Edit, Workers KV:Edit, Zone:Read, DNS:Edit, Email Routing:Edit'}>
+            <Field label="Cloudflare API Token" hint={data.cfApiTokenSet ? 'Saved encrypted in vault. Enter new value to replace.' : 'Needs Workers Scripts:Edit, Workers KV:Edit, Account Settings:Read, Zone:Read, DNS:Edit, Email Routing:Edit, Zone Settings:Edit'}>
               <input
                 type="password"
                 autoComplete="new-password"
@@ -275,6 +316,34 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
               }}
               placeholder="0123456789abcdef0123456789abcdef"
             />
+          </Field>
+          {accounts.length > 0 && <Field label="Visible Cloudflare accounts" hint="Choose an account, save settings, then rerun preflight.">
+            <Select disabled={!!busy} value={form.cfAccountId} onChange={id => {
+              setDirty(true); setForm(f => ({ ...f, cfAccountId: id }));
+            }}><option value="">Choose an account</option>{accounts.map(a => <option key={a.id} value={a.id}>{a.name} ({a.id})</option>)}</Select>
+          </Field>}
+        </div>
+        <div className="form-actions">
+          <Button disabled={!!busy} onClick={() => void checkPreflight()}>{busy === 'preflight' ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />} Check preflight</Button>
+          <Button disabled={!!busy || !dirty} onClick={() => void saveCreds()}>Save settings</Button>
+        </div>
+        {preflight && <div className="stack" role="status">
+          {preflight.checks.map(c => <div className="dialog-note" key={c.name}>
+            {c.status === 'ok' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+            <p><strong>{c.title}: {c.status}</strong> {c.detail} {c.fix}</p>
+          </div>)}
+          <p className="subtle">{preflight.caveat}</p>
+        </div>}
+      </section>
+      <section className="section-block form-section">
+        <div className="section-top">
+          <div className="section-title"><Mail size={19} /><h2>3. Verification inbox</h2></div>
+          <Badge state={data.inboxOk ? 'healthy' : 'cooldown'}>{data.inboxOk ? 'Inbox verified' : 'Needs inbox test'}</Badge>
+        </div>
+        <p className="subtle">Deploy once, then retry the inbox test without redeploying. A working inbox does not yet prove domain delivery.</p>
+        <div className="form-grid">
+          <Field label="Worker name" hint="Created or updated on your workers.dev subdomain">
+            <input value={form.workerName} onChange={e => { setDirty(true); setForm(f => ({ ...f, workerName: e.target.value })); }} placeholder="zai-mail" />
           </Field>
           <Field label="Worker Inbox URL" hint="Set automatically when you deploy; must end with /inbox">
             <input
@@ -326,39 +395,14 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
         <div className="section-top">
           <div className="section-title">
             <Globe size={19} />
-            <h2>Catch-All Domains &amp; Email Routing</h2>
+            <h2>4. Mail routing and delivery</h2>
           </div>
         </div>
         <p className="subtle">
-          Add apex domains hosted in your Cloudflare account. Enabling routing points the zone&apos;s catch-all email rule at <code>{data.workerName}</code>.
+          Route catch-all mail to <code>{data.workerName}</code>, then check the active zone, catch-all destination, and all three Cloudflare MX hosts. This checks Cloudflare configuration, not an actual email round trip or public DNS propagation. Foreign MX records are never deleted automatically.
         </p>
 
-        <div className="inline-form" style={{ marginBottom: 12 }}>
-          <input
-            value={newDomain}
-            onChange={e => setNewDomain(e.target.value)}
-            placeholder="example.com"
-            onKeyDown={e => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                void addDomain();
-              }
-            }}
-          />
-          <Button variant="primary" disabled={!!busy || !newDomain.trim()} onClick={() => void addDomain()}>
-            <Plus size={14} /> Add Domain
-          </Button>
-        </div>
-
-        <Toggle
-          checked={form.rotateDomains}
-          onChange={v => {
-            setForm(f => ({ ...f, rotateDomains: v }));
-            void run('rot', '/admin/zai/mail', { rotateDomains: v }, v ? 'Domain rotation enabled' : 'Using active domain only');
-          }}
-          label="Rotate across all routed domains"
-          detail="Distributes signups evenly over routed domains not on Z.ai's block list."
-        />
+        {dirty && <p className="subtle" role="status">Save settings before checking delivery. The saved configuration, not unsaved fields, determines readiness.</p>}
 
         {data.domains.length > 0 ? (
           <div className="table-wrap" style={{ marginTop: 12 }}>
@@ -382,9 +426,13 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
                         {isActive && <span className="inline-label" style={{ marginLeft: 8 }}>Primary</span>}
                       </td>
                       <td>
-                        <Badge state={d.routingStatus === 'routed' ? 'healthy' : d.routingStatus === 'partial' ? 'cooldown' : 'neutral'}>
-                          {d.routingStatus === 'routed' ? 'Routed to worker' : d.routingStatus || 'Not routed'}
+                        <Badge state={d.delivery?.ok ? 'healthy' : d.delivery?.ok === false ? 'error' : d.routingStatus === 'routed' || d.routingStatus === 'partial' ? 'cooldown' : 'neutral'}>
+                          {d.delivery?.ok ? 'Delivery config verified' : d.routingStatus === 'routed' ? 'Routed; check delivery' : d.routingStatus || 'Not routed'}
                         </Badge>
+                        {d.delivery && <p className="subtle" role={d.delivery.ok ? 'status' : 'alert'}>
+                          {d.delivery.error || `Checked ${new Date(d.delivery.checkedAt).toLocaleString()}`}
+                          {d.delivery.mx?.error && d.delivery.mx.error !== d.delivery.error ? ` ${d.delivery.mx.error}` : ''}
+                        </p>}
                       </td>
                       <td>{isBlocked ? <Badge state="error">Blocked</Badge> : <span className="muted">Clean</span>}</td>
                       <td>
@@ -398,7 +446,10 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
                             {busy === 'route:' + d.domain ? <Loader2 size={13} className="spin" /> : <Mail size={13} />}
                             Configure Routing
                           </Button>
-                          <button className="icon-button danger" aria-label={`Remove ${d.domain}`} onClick={() => void removeDomain(d.domain)}>
+                          <Button disabled={!!busy || dirty} onClick={() => void checkDelivery(d.domain)}>
+                            {busy === 'delivery:' + d.domain ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />} Check delivery
+                          </Button>
+                          <button disabled={!!busy} className="icon-button danger" aria-label={`Remove ${d.domain}`} onClick={() => void removeDomain(d.domain)}>
                             <Trash2 size={14} />
                           </button>
                         </div>
@@ -420,6 +471,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
               <p>
                 <strong>Existing catch-all rule found on {conflict.domain}:</strong> {conflict.error}
               </p>
+              <p className="subtle">Replacing it stops your current destination from receiving unmatched mail. Named-address rules are unchanged.</p>
               <p className="mono muted" style={{ fontSize: 12, marginTop: 4 }}>
                 Current rule: {JSON.stringify(conflict.existingRule)}
               </p>
@@ -447,6 +499,6 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
           </div>
         )}
       </section>
-    </div>
+    </fieldset>
   );
 }

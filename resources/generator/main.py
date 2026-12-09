@@ -210,6 +210,53 @@ def is_guest_token(token: str) -> bool:
     return em.endswith('@guest.com') or em.startswith('guest-')
 
 
+LAST_REFRESH_COOKIE = ''
+
+
+def finish_signup_token(body) -> str:
+    """Read the token_v2 or legacy signup response without logging it."""
+    if not isinstance(body, dict):
+        return ''
+    data = body.get('data') if isinstance(body.get('data'), dict) else {}
+    user = body.get('user') if isinstance(body.get('user'), dict) else {}
+    token = data.get('token') or user.get('token')
+    return token if isinstance(token, str) else ''
+
+
+def credential_line(email: str, password: str, token: str) -> str:
+    """The optional renewable session grant precedes the JWT."""
+    from plan_check import current_chat_session
+    token, cookie = current_chat_session(token, LAST_REFRESH_COOKIE)
+    grant = f':{cookie}' if cookie else ''
+    return f'{email}:{password}{grant}:{token}\n'
+
+
+def _read_refresh_cookie(context) -> str:
+    # The cookie's /api/v1/auths path is missed by an origin-only lookup.
+    try:
+        for cookie in context.cookies():
+            domain = str(cookie.get('domain') or '').lstrip('.')
+            if cookie.get('name') == '__Secure-owui_refresh' and domain == 'chat.z.ai':
+                return cookie.get('value', '') or ''
+    except Exception:
+        pass
+    return ''
+
+
+def _replace_credential_line(path: str, old_line: str, new_line: str) -> None:
+    if not old_line or old_line == new_line:
+        return
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            text = f.read()
+        if old_line not in text:
+            return
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text.replace(old_line, new_line))
+    except Exception:
+        pass
+
+
 # The app sends a data: URI avatar in finish_signup (not "/user.png"); match it.
 AVATAR_DATA_URI = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC"
                    "AAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
@@ -676,6 +723,13 @@ def fetch_captcha_config():
         return {}
 
 
+def _signup_password(symbols: str) -> str:
+    rng = random.SystemRandom()
+    chars = rng.choices(string.ascii_letters + string.digits + symbols, k=15)
+    chars.insert(rng.randrange(16), rng.choice(string.digits))
+    return ''.join(chars)
+
+
 class MailTM:
 
     def __init__(self):
@@ -726,7 +780,7 @@ class MailTM:
 
         username = ''.join(random.choices(string.ascii_lowercase + string.digits, k=10))
         self.email = f"{username}@{domain}"
-        self.password = ''.join(random.choices(string.ascii_letters + string.digits + '!@#$%^&*', k=16))
+        self.password = _signup_password('!@#$%^&*')
 
         payload = {
             'address': self.email,
@@ -881,6 +935,8 @@ def _enter_signup_form(page, timeout=20000):
 
 
 def signup(email, password, mail=None):
+    global LAST_REFRESH_COOKIE
+    LAST_REFRESH_COOKIE = ''
     _secret_filter.remember(password)
     logger.info(f"Starting: {email}")
     timing.start('total_signup')
@@ -1382,17 +1438,21 @@ def signup(email, password, mail=None):
                     # finish_signup returns the session token in its body:
                     #   {"success":true,"user":{"token":"eyJ...","email":"..."}}
                     # The manual capture used a data: URI avatar, so match that.
-                    r = _page_post('/api/v1/auths/finish_signup',
-                                   {'username': username, 'email': email, 'token': verify_token,
-                                    'password': password,
-                                    'profile_image_url': AVATAR_DATA_URI,
-                                    'sso_redirect': None},
-                                   finish_headers)
+                    finish_body = {'username': username, 'email': email, 'token': verify_token,
+                                   'password': password, 'profile_image_url': AVATAR_DATA_URI,
+                                   'sso_redirect': None}
+                    finish_csrf = dict(finish_headers, **{'x-webui-csrf': '1'})
+                    r = _page_post('/api/v1/auths/finish_signup?session_mode=token_v2',
+                                   finish_body, finish_csrf)
+                    # Do not repeat a 5xx finalizer: it may already have created the account.
+                    if r['status'] in (400, 404, 405, 422):
+                        logger.info(f"finish_signup token_v2 {r['status']} - retrying legacy")
+                        r = _page_post('/api/v1/auths/finish_signup', finish_body, finish_headers)
                     finish_status = r['status']
-                    logger.info(f"finish_signup: status={r['status']} body={str(r['body'])[:200]}")
+                    logger.info('finish_signup: status=%s', finish_status)
                     try:
                         fj = json.loads(r['body'])
-                        finish_token = (fj.get('user') or {}).get('token')
+                        finish_token = finish_signup_token(fj)
                         if finish_token:
                             logger.info(f"finish_signup issued token "
                                         f"(email={token_email(finish_token)})")
@@ -1402,7 +1462,7 @@ def signup(email, password, mail=None):
                         # Captured live 2026-10-22: the worker retried the SAME direct
                         # route 5 times against a 10-HOUR IP lockout, burning an email
                         # + captcha + verify cycle per retry for nothing.
-                        det = (fj.get('detail') or {})
+                        det = (fj.get('detail') or (fj.get('data') or {}).get('detail') or {})
                         if r['status'] == 429 and det.get('code') == 'SIGNUP_RATE_LIMITED':
                             finish_rate_limited = (
                                 int(det.get('retry_after_seconds') or 0),
@@ -1437,6 +1497,9 @@ def signup(email, password, mail=None):
                         logger.debug('Could not read fallback browser session storage')
 
                 if token:
+                    LAST_REFRESH_COOKIE = _read_refresh_cookie(context)
+                    if LAST_REFRESH_COOKIE:
+                        _secret_filter.remember(LAST_REFRESH_COOKIE)
                     logger.info(f"Account token email={token_email(token)}")
                     browser.close()
                     _rm_profile(account_profile)
@@ -1570,8 +1633,7 @@ class CatchAllMail:
             return False
         local = 'zai' + ''.join(random.choices(string.ascii_lowercase + string.digits, k=10))
         self.email = f"{local}@{self._pick_domain()}"
-        self.password = ''.join(random.choices(
-            string.ascii_letters + string.digits + "!@#$%*", k=16))
+        self.password = _signup_password('!@#$%*')
         return True
 
     def get_token(self) -> bool:
@@ -1937,7 +1999,7 @@ def _main(auto_result=None):
                     try:
                         from plan_check import check_account_plan
                         try:
-                            plan = check_account_plan(token, log=logger.info)
+                            plan = check_account_plan(token, log=logger.info, refresh_cookie=LAST_REFRESH_COOKIE)
                         except Exception as e:
                             if auto or env_on('ZAI_REQUIRE_PROXY'):
                                 raise   # strict routes never retry directly
@@ -1947,7 +2009,7 @@ def _main(auto_result=None):
                                            f"— retrying direct")
                             saved = os.environ.pop('ZAI_PROXY', None)
                             try:
-                                plan = check_account_plan(token, log=logger.info)
+                                plan = check_account_plan(token, log=logger.info, refresh_cookie=LAST_REFRESH_COOKIE)
                             finally:
                                 if saved:
                                     os.environ['ZAI_PROXY'] = saved
@@ -1957,8 +2019,9 @@ def _main(auto_result=None):
                     except Exception as e:
                         logger.warning(f"plan check failed: {e}")
 
+                acc_line = credential_line(email, password, token)
                 with open(ACC_FILE, 'a') as f:
-                    f.write(f"{email}:{password}:{token}\n")
+                    f.write(acc_line)
 
                 # Start Plan claim (billing preview + marketing feed -> billing/claim).
                 # The signup grant was removed: a fresh account is NOT given a
@@ -1986,6 +2049,7 @@ def _main(auto_result=None):
                     try:
                         from claim_start import claim_start as run_claim_start
                         rc = run_claim_start(token, log=logger.info,
+                                             refresh_cookie=LAST_REFRESH_COOKIE,
                                              force_direct=auto and route_policy == 'direct',
                                              **({'proxy_fallback': False} if auto else {}))
                         start_plan = bool(rc.get('claimed'))
@@ -2020,7 +2084,8 @@ def _main(auto_result=None):
                     try:
                         from invite_claim import device_login, claim_invite
                         zjwt, _ = device_login(token, log=logger.info,
-                                               force_direct=False)
+                                               force_direct=False,
+                                               refresh_cookie=LAST_REFRESH_COOKIE)
                         if zjwt:
                             # claim from the SAME exit IP as signup — the whole
                             # 100M flow is risk-scored, and a direct-IP claim
@@ -2041,6 +2106,8 @@ def _main(auto_result=None):
                 # a claimed Start Plan makes the account poolable exactly like
                 # the old signup-granted Starter did
                 starter = starter or start_plan
+                latest_line = credential_line(email, password, token)
+                _replace_credential_line(ACC_FILE, acc_line, latest_line)
                 if auto:
                     auto_result.update(_auto_result('generated' if starter else 'no_plan', email))
 
@@ -2071,20 +2138,20 @@ def _main(auto_result=None):
                 if starter:
                     starter_count += 1
                     with open(STARTER_FILE, 'a', encoding='utf-8') as f:
-                        f.write(f"{email}:{password}:{token}\n")
+                        f.write(credential_line(email, password, token))
                     if start_plan:
                         with open(os.path.join(RESULTS_DIR, f'startplan{OUT_SUFFIX}.txt'),
                                   'a', encoding='utf-8') as f:
-                            f.write(f"{email}:{password}:{token}\n")
+                            f.write(credential_line(email, password, token))
                         logger.info(f"Account {i+1} Start Plan claimed -> "
                                     f"startplan{OUT_SUFFIX}.txt")
                 if global_build:
                     with open(os.path.join(OUTPUT_DIR, 'starter100m.txt'), 'a', encoding='utf-8') as f:
-                        f.write(f"{email}:{password}:{token}\n")
+                        f.write(credential_line(email, password, token))
                     logger.info(f"Account {i+1} 100M Global Build active -> {STARTER_FILE}100m")
                 if giveaway500:
                     with open(os.path.join(OUTPUT_DIR, 'accounts500m.txt'), 'a', encoding='utf-8') as f:
-                        f.write(f"{email}:{password}:{token}\n")
+                        f.write(credential_line(email, password, token))
                     logger.info(f"Account {i+1} 500M giveaway claimed -> accounts500m.txt")
 
                 logger.info(f"Account {i+1} created with an account token (not logged)")

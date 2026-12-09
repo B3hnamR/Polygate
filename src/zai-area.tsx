@@ -4,13 +4,15 @@ import { ZaiAccounts } from './zai-accounts';
 import { ZaiGeneratorPage } from './zai-generator';
 import { ZaiMailPage } from './zai-mail';
 import { ZaiClaimsPage } from './zai-claims';
+import { ZaiReasoningSettings } from './zai-reasoning';
 import { ZaiSignupProxyBar, type Notice } from './panels';
 import type { Snapshot } from './ui';
 
-export type ZaiTab = 'Accounts' | 'Manual signup' | 'Auto Generate' | 'Email setup' | 'Batch claims' | 'Proxy filter';
+export type ZaiTab = 'Accounts' | 'Manual signup' | 'Auto Generate' | 'Email setup' | 'Batch claims' | 'Proxy filter' | 'Inference';
 
 export const ZAI_TABS: { name: ZaiTab; icon: any; blurb: string }[] = [
   { name: 'Accounts', icon: Users, blurb: 'Your pooled Z.ai accounts, their plans, quotas, and routing.' },
+  { name: 'Inference', icon: Bot, blurb: 'GLM-5.4 reasoning policy, optional guidance, and upstream read timing.' },
   { name: 'Manual signup', icon: Wrench, blurb: 'Run a supervised signup with proxies, captcha mint, and AI Judge.' },
   { name: 'Auto Generate', icon: Bot, blurb: 'Goal-driven generation with concurrency, failure limits, and restart recovery.' },
   { name: 'Email setup', icon: Mail, blurb: 'Connect a Cloudflare domain to the verification inbox.' },
@@ -91,6 +93,7 @@ export function ZaiArea({
             <p className="subtle">The Z.ai provider is turned off. Generation and claims still run, but the pool will not serve requests.</p>
           )}
           {tab === 'Accounts' && <ZaiAccounts enabled={enabled} onImported={onDiscover} />}
+          {tab === 'Inference' && <ZaiReasoningSettings />}
           {tab === 'Manual signup' && (
             <ZaiGeneratorPage mode="manual" notice={notice} go={p => (p === 'Doctor' ? goDoctor() : p === 'Email setup' ? setTab('Email setup') : onBack())} />
           )}

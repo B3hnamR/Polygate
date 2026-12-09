@@ -221,10 +221,22 @@ export function releaseSlot(id: string) {
 }
 
 export function recordAccountError(a: ZaiAccount, status: number, code: string, message: string, model: string) {
+  if (suspendedAccount(message)) a.problem = message;
   a.errorCount = (a.errorCount || 0) + 1;
   const list = (a.errorHistory ||= []);
   list.push({ ts: Date.now(), status, code: String(code || ''), message: String(message || '').slice(0, 200), model });
   if (list.length > 50) list.splice(0, list.length - 50);
+}
+
+export function suspendedAccount(message: unknown): boolean {
+  if (typeof message !== 'string') return false;
+  const text = message.toLowerCase();
+  return text.includes('start plan has been disabled for misuse')
+    || text.includes('account has been suspended for misusing the start plan');
+}
+
+export function isAccountSuspended(a: ZaiAccount): boolean {
+  return suspendedAccount(a.problem) || !!a.errorHistory?.some(e => suspendedAccount(e.message));
 }
 
 export function isPlanActive(a: ZaiAccount, now = Date.now()): boolean {
@@ -281,6 +293,7 @@ export function clearQuotaCap(a: ZaiAccount, model: string) {
 export type PoolAccountStatus = 'ready' | 'cooling' | 'exhausted' | 'dead';
 
 export function accountPoolState(a: ZaiAccount, now = Date.now()): PoolAccountStatus {
+  if (isAccountSuspended(a)) return 'dead';
   if (!a.enabled) return 'dead';
   if (a.problem && /^Exhausted:/i.test(a.problem)) return 'exhausted';
   if (a.problem) return 'dead';
@@ -543,7 +556,7 @@ export async function acquireZaiAccount(
   const mode = zaiPoolMode();
   if (mode === 'single') {
     const a = activeAccount();
-    if (!a) return undefined;
+    if (!a || isAccountSuspended(a)) return undefined;
     a.lastUsed = Date.now();
     acquireSlot(a.id);
     return { account: a, release: () => releaseSlot(a.id) };
@@ -590,32 +603,49 @@ export async function acquireZaiAccount(
 }
 
 export function unavailableReason(model: string, now = Date.now()): { status: number; message: string; retryAfter?: number } {
-  const accounts = zaiAccounts();
+  const accounts = zaiPoolMode() === 'single' ? zaiAccounts().filter(a => a.id === zaiState().active) : zaiAccounts();
   if (!accounts.length) {
+    if (zaiPoolMode() === 'single' && zaiAccounts().length) return { status: 503, message: 'No active Z.ai account is selected. Select an account under Providers → Z.ai (ZCode).' };
     return { status: 503, message: 'No Z.ai accounts are configured. Import or sign in under Providers → Z.ai (ZCode).' };
   }
   const enabled = accounts.filter(a => a.enabled);
   if (!enabled.length) {
     return { status: 503, message: 'All Z.ai accounts are switched off.' };
   }
-  const releases: number[] = [];
-  for (const a of enabled) {
-    if (a.blocked?.[model]) continue;
-    const ex = a.exhausted?.[model];
-    if (ex && ex > now) releases.push(ex);
-    const cap = a.modelCaps?.[model];
-    if (cap && cap.releaseAt > now) releases.push(cap.releaseAt);
+  const ready = enabled.filter(a => isAccountReady(a, now));
+  const eligible = ready.filter(a => isModelEligible(a, model, now) && !isModelCapped(a, model, now));
+  if (eligible.length) {
+    const maxInFlight = Math.max(1, zaiState().maxInFlightPerAccount ?? DEFAULT_POOL_SETTINGS.maxInFlightPerAccount);
+    const busy = eligible.every(a => getInFlight(a.id) >= maxInFlight);
+    return { status: 503, message: busy
+      ? `All eligible Z.ai accounts for ${model} are at max in-flight capacity.`
+      : `Z.ai capacity for ${model} became available; retry the request.`, retryAfter: 1 };
+  }
+  const cooling = enabled.filter(a => !!a.token && accountPoolState(a, now) === 'cooling'
+    && isModelEligible(a, model, now) && !isModelCapped(a, model, now));
+  if (cooling.length) {
+    const releaseAt = Math.min(...cooling.map(a => Math.max(a.cooldownUntil || 0, a.suspendedUntil || 0)));
+    return { status: 503, message: `Eligible Z.ai accounts for ${model} are cooling down.`, retryAfter: Math.max(1, Math.ceil((releaseAt - now) / 1000)) };
+  }
+  const usable = enabled.filter(a => !!a.token && accountPoolState(a, now) !== 'dead');
+  const capped = usable.filter(a => isModelEligible(a, model, now) && isModelCapped(a, model, now));
+  if (capped.length) {
+    const releases = capped.filter(a => !a.blocked?.[model]).map(a => Math.max(a.exhausted?.[model] || 0, a.modelCaps?.[model]?.releaseAt || 0, a.cooldownUntil || 0, a.suspendedUntil || 0)).filter(t => t > now);
+    return { status: releases.length ? 429 : 403, message: `Z.ai accounts with ${model} quota are capped for this model.`,
+      ...(releases.length ? { retryAfter: Math.max(1, Math.ceil((Math.min(...releases) - now) / 1000)) } : {}) };
+  }
+  const releases = usable.flatMap(a => {
     const q = a.quotas?.[model];
-    if (q && q.remaining <= 0 && q.resetsAt > now) releases.push(q.resetsAt);
-    if (q && q.startsAt && q.startsAt > now) releases.push(q.startsAt);
-    if (a.cooldownUntil && a.cooldownUntil > now) releases.push(a.cooldownUntil);
-  }
+    if (!q) return [];
+    return [q.remaining <= 0 ? q.resetsAt : 0, (q.startsAt || 0) > now + WINDOW_GRACE_MS ? q.startsAt! : 0,
+      (q.pendingRemaining || 0) > 0 ? q.pendingStartsAt || 0 : 0].filter(t => t > now);
+  });
   if (releases.length) {
-    const soonest = Math.min(...releases);
-    const retryAfter = Math.max(1, Math.ceil((soonest - now) / 1000));
-    return { status: 429, message: `All Z.ai accounts have reached their ${model} limit or are cooling down until ${new Date(soonest).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`, retryAfter };
+    return { status: 429, message: `No Z.ai quota bucket for ${model} is open with remaining quota; waiting for a reset or grant window.`,
+      retryAfter: Math.max(1, Math.ceil((Math.min(...releases) - now) / 1000)) };
   }
-  return { status: 503, message: `No Z.ai account is currently usable for ${model}. Check account status under Providers → Z.ai (ZCode).` };
+  if (!ready.length) return { status: 503, message: 'No usable Z.ai account is currently available in the pool. Check account status under Providers → Z.ai (ZCode).' };
+  return { status: 503, message: `No usable Z.ai account has an available quota bucket for ${model}.` };
 }
 
 // --- Availability Matrix & Aggregate Pool Metrics (availability.py) ---
@@ -723,7 +753,7 @@ export function purgeDrainedAccounts(includeDead = false): { removed: number; id
   const removedIds: string[] = [];
   z.accounts = z.accounts.filter(a => {
     const st = accountPoolState(a, now);
-    const drop = st === 'exhausted' || (includeDead && st === 'dead');
+    const drop = isAccountSuspended(a) || st === 'exhausted' || (includeDead && st === 'dead');
     if (drop) {
       removedIds.push(a.id);
       if (z.active === a.id) z.active = '';

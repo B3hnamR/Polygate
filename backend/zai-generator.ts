@@ -22,7 +22,7 @@ const MASK = '••••••••';
 const MAX_LOGS = 500;
 // main.py:1639-1640 logs this for every non-200 inbox answer.
 const INBOX_REJECTED_RE = /inbox poll got HTTP (401|403|404|503)\b/;
-const JWT_LINE_RE = /([^\s:]+):([^:\s]*):(eyJ[A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+)/;
+const JWT_LINE_RE = /([^\s:]+@[^\s:]+):([^:\s]*):(?:([^:\s]+):)?(eyJ[A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+)/;
 
 function stopProcessTree(proc: ChildProcess): void {
   if (!proc.pid || proc.exitCode !== null || proc.signalCode !== null) return;
@@ -302,7 +302,7 @@ export async function getWorkerDetails(id: string, startedAt: unknown, action: '
       });
       return { opened: true };
     }
-    return { log: readFileSync(path, 'utf8') };
+    return { log: readFileSync(path, 'utf8').replace(new RegExp(JWT_LINE_RE.source, 'g'), '$1:[redacted]:[redacted]') };
   } catch {
     throw new GatewayError('Could not access the worker log file', 409);
   }
@@ -349,13 +349,13 @@ export async function resolveWorkerExit(
 
 const manualExitHistory = { last: '' };
 
-type GeneratedRow = { email: string; password: string; token: string };
+type GeneratedRow = { email: string; password: string; token: string; refreshCookie?: string };
 
 function accountRows(path: string): GeneratedRow[] {
   try {
     return readFileSync(path, 'utf8').split(/\r?\n/).flatMap(line => {
       const m = JWT_LINE_RE.exec(line.trim());
-      return m ? [{ email: m[1].toLowerCase(), password: m[2], token: m[3] }] : [];
+      return m && m[0] === line.trim() ? [{ email: m[1].toLowerCase(), password: m[2], refreshCookie: m[3], token: m[4] }] : [];
     });
   } catch { return []; }
 }
@@ -390,11 +390,56 @@ export function unclaimedGeneratedAccounts(): ZaiAccount[] {
     }
   }
   return [...accounts.values()].filter(row => !granted.has(row.email)).map(row => ({
-    id: row.email, email: row.email, name: row.email, token: row.token, deviceMid: randomUUID(), expiresAt: 0, enabled: true, addedAt: Date.now(),
+    id: row.email, email: row.email, name: row.email, token: row.token, refreshCookie: row.refreshCookie, deviceMid: randomUUID(), expiresAt: 0, enabled: true, addedAt: Date.now(),
   }));
 }
 
-export async function settleGeneratedClaim(email: string, signal?: AbortSignal): Promise<{ category: string; accountId?: string }> {
+export function persistRotatedGeneratedRow(
+  email: string,
+  before: { token: string; refreshCookie?: string },
+  after: { token: string; refreshCookie?: string }
+): void {
+  const targetEmail = email.toLowerCase();
+  const beforeGrant = before.refreshCookie || '';
+  const afterGrant = after.refreshCookie || '';
+  if (after.token === before.token && afterGrant === beforeGrant) return;
+  const activeFiles = new Set<string>();
+  for (const [id, entry] of workers) {
+    if (entry.info.status === 'running') {
+      activeFiles.add(`accounts${id}.txt`);
+      activeFiles.add(`starter${id}.txt`);
+      activeFiles.add(`startplan${id}.txt`);
+    }
+  }
+  const dir = generatorOutputDir();
+  for (const base of [join(dir, 'results'), dir]) {
+    let names: string[];
+    try { names = readdirSync(base); } catch { continue; }
+    for (const name of names.filter(n => /^(?:accounts|startplan|starter).*\.txt$/i.test(n) && !activeFiles.has(n))) {
+      const target = join(base, name);
+      let contents: string;
+      try { contents = readFileSync(target, 'utf8'); } catch { continue; }
+      const eol = contents.includes('\r\n') ? '\r\n' : '\n';
+      let changed = false;
+      const lines = contents.split(/\r?\n/).map(line => {
+        const trimmed = line.trim();
+        const m = JWT_LINE_RE.exec(trimmed);
+        if (m && m[0] === trimmed && m[1].toLowerCase() === targetEmail && m[4] === before.token && (m[3] || '') === beforeGrant) {
+          changed = true;
+          return `${m[1]}:${m[2]}:${afterGrant ? afterGrant + ':' : ''}${after.token}`;
+        }
+        return line;
+      });
+      if (changed) writeFileAtomic(target, lines.join(eol));
+    }
+  }
+}
+
+export async function settleGeneratedClaim(
+  email: string,
+  signal?: AbortSignal,
+  updated?: { token?: string; refreshCookie?: string }
+): Promise<{ category: string; accountId?: string }> {
   const dir = generatorOutputDir();
   for (const base of [join(dir, 'results'), dir]) {
     let names: string[];
@@ -402,12 +447,14 @@ export async function settleGeneratedClaim(email: string, signal?: AbortSignal):
     for (const name of names.filter(n => /^accounts.*\.txt$/i.test(n))) {
       const row = accountRows(join(base, name)).find(r => r.email === email.toLowerCase());
       if (!row) continue;
+      if (updated?.token) row.token = updated.token;
+      if (updated?.refreshCookie !== undefined) row.refreshCookie = updated.refreshCookie || undefined;
       // generator.py _claim_done writes the ledger first so startup recovery
       // can retry registration after a crash or transient failure.
       const target = join(dir, 'results', 'startplan_claimed.txt');
       let old = '';
       try { old = readFileSync(target, 'utf8'); } catch { /* first claimed account */ }
-      writeFileAtomic(target, `${old}${row.email}:${row.password}:${row.token}\n`);
+      writeFileAtomic(target, `${old}${row.email}:${row.password}:${row.refreshCookie ? row.refreshCookie + ':' : ''}${row.token}\n`);
       return await registerGeneratedAccount(row, { hinted: true, signal });
     }
   }
@@ -451,11 +498,16 @@ async function registerGeneratedAccountImpl(row: GeneratedRow, opts: Registratio
   // generator.py passes cancelled= into registration; the worker signal also
   // interrupts retry waits and active network requests.
   const pause = (ms: number) => abortableSleep(ms, signal).catch(() => {});
-  const draft: ZaiAccount = { id: row.email, email: row.email, name: row.email, token: row.token,
+  const draft: ZaiAccount = { id: row.email, email: row.email, name: row.email, token: row.token, refreshCookie: row.refreshCookie,
     deviceMid: randomUUID(), expiresAt: 0, enabled: true, addedAt: Date.now() };
   let token = '';
   for (let attempt = 0; attempt < 3 && !cancelled(); attempt++) {
     try { token = await exchangeChatForZcodeJwt(draft, 'direct', opts.proxy ?? '', signal); } catch { /* retry a transient mint failure */ }
+    if (draft.token !== row.token || draft.refreshCookie !== row.refreshCookie) {
+      persistRotatedGeneratedRow(row.email, { token: row.token, refreshCookie: row.refreshCookie }, { token: draft.token, refreshCookie: draft.refreshCookie });
+      row.token = draft.token;
+      row.refreshCookie = draft.refreshCookie;
+    }
     if (token) break;
     if (attempt < 2) await pause(3000);
   }
@@ -489,6 +541,9 @@ async function registerGeneratedAccountImpl(row: GeneratedRow, opts: Registratio
   }
   const saved = adoptGeneratedAccount(row.email, token, draft.deviceMid, raw ? parseBalance(raw) : undefined);
   const account = zaiAccounts().find(a => a.id === saved.account.id)!;
+  account.password = row.password;
+  account.refreshCookie = row.refreshCookie;
+  account.chatToken = row.token;
   account.hasPlan = !!opts.hinted || qualifiesStart(raw);
   account.planCheckedAt = Date.now();
   if (cancelled()) return { category: 'stopped' };
@@ -636,7 +691,7 @@ export async function launchManualWorkers(
 
 export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Promise<{ worker: WorkerInfo; done: Promise<WorkerInfo> }> {
   if (!isMailReady()) {
-    throw new GatewayError('Finish Email setup (deploy Mail Worker and configure domain routing) before generating accounts.', 400);
+    throw new GatewayError('Finish Email setup (deploy Mail Worker, configure domain routing, and check domain delivery) before generating accounts.', 400);
   }
   const domains = usableMailDomains();
   if (!domains.length) {

@@ -19,7 +19,7 @@ import {
   zaiState,
 } from './zai-pool';
 import { jwtClaims } from './zai-auth';
-import { generatorState, settleGeneratedClaim, unclaimedGeneratedAccounts } from './zai-generator';
+import { generatorState, persistRotatedGeneratedRow, settleGeneratedClaim, unclaimedGeneratedAccounts } from './zai-generator';
 import { pickZaiClaimProxy } from './zai-proxies';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { parseSocksUrl, socksBridge } from './socks-bridge';
@@ -200,24 +200,28 @@ export async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: stri
   // device_auth.py:55 clamps both ends: a malformed or changed poll_interval_sec
   // must not park the batch on one account for minutes.
   const intervalMs = Math.max(1, Math.min(30, Math.trunc(Number(initJson.data.poll_interval_sec || 2)))) * 1000;
-  const redirectUri = `${base.replace(/\/api\/v1$/, '')}/app/oauth/login?redirect=${encodeURIComponent('zcode://oauth/callback')}&app_version=${encodeURIComponent(ver)}`;
+  const query = new URL(authorizeUrl || 'https://chat.z.ai').searchParams;
+  const redirectUri = query.get('redirect_uri') || `${base.replace(/\/api\/v1$/, '')}/app/oauth/login?redirect=${encodeURIComponent('zcode://oauth/callback')}&app_version=${encodeURIComponent(ver)}`;
 
   const authBody = new URLSearchParams({
-    client_id: CLI_CLIENT_ID,
+    client_id: query.get('client_id') || CLI_CLIENT_ID,
     redirect_uri: redirectUri,
     state,
-    response_type: 'code',
+    response_type: query.get('response_type') || 'code',
     action: 'approve',
   });
-  const authResp = await request(
+  const inPool = zaiAccounts().includes(account);
+  let webToken = account.chatToken || account.token;
+  const authorize = () => request(
     CHAT_AUTHORIZE_URL,
     {
       method: 'POST',
       headers: {
-        authorization: `Bearer ${account.token}`,
+        authorization: `Bearer ${webToken}`,
         'content-type': 'application/x-www-form-urlencoded',
         'x-region': 'overseas',
         origin: 'https://chat.z.ai',
+        'x-webui-csrf': '1',
         'user-agent': 'Mozilla/5.0',
       },
       body: authBody.toString(),
@@ -226,8 +230,35 @@ export async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: stri
     },
     routeId
   );
-  const authJson: any = await authResp.json().catch(() => undefined);
-  const codeMatch = /code=(code-[0-9a-fA-F]+)/.exec(String(authJson?.redirect_url || ''));
+  let authResp = await authorize();
+  let authJson: any = await authResp.json().catch(() => undefined);
+  let codeMatch = /code=(code-[0-9a-fA-F]+)/.exec(String(authJson?.redirect_url || ''));
+  if (!codeMatch && account.refreshCookie) {
+    const credentials = webToken;
+    const grant = account.refreshCookie;
+    const refreshed = await request('https://chat.z.ai/api/v1/auths/refresh', {
+      method: 'POST', headers: {
+        authorization: `Bearer ${credentials}`, cookie: `__Secure-owui_refresh=${grant}`,
+        'x-webui-csrf': '1', 'content-type': 'application/json', origin: 'https://chat.z.ai',
+        'user-agent': 'Mozilla/5.0',
+      }, body: '{}', signal: AbortSignal.timeout(30_000), polygateQuiet: true,
+    }, routeId);
+    const fresh: any = await refreshed.json().catch(() => undefined);
+    if (refreshed.ok && typeof fresh?.data?.token === 'string' && fresh.data.token.split('.').length === 3
+      && (account.chatToken || account.token) === credentials && account.refreshCookie === grant) {
+      const claims = jwtClaims(fresh.data.token);
+      if (claims.email && String(claims.email).toLowerCase() !== account.email.toLowerCase()) throw new GatewayError('Renewed web session belongs to another account', 502);
+      webToken = fresh.data.token;
+      const cookie = refreshed.headers.getSetCookie().find(c => c.startsWith('__Secure-owui_refresh='));
+      if (cookie) account.refreshCookie = cookie.split(';', 1)[0].slice('__Secure-owui_refresh='.length);
+      account.chatToken = fresh.data.token;
+      if (inPool) persist();
+      else account.token = fresh.data.token;
+      authResp = await authorize();
+      authJson = await authResp.json().catch(() => undefined);
+      codeMatch = /code=(code-[0-9a-fA-F]+)/.exec(String(authJson?.redirect_url || ''));
+    }
+  }
   if (!authResp.ok || !codeMatch) {
     throw new GatewayError(
       authJson?.msg || `OAuth consent failed (HTTP ${authResp.status}) — account may require ZCode desktop login`,
@@ -818,12 +849,21 @@ export function startClaimAll(opts: ClaimOptions & { includeAlreadyClaimed?: boo
           const socks = parseSocksUrl(proxy);
           if (socks) proxy = await socksBridge(socks);
           signal.throwIfAborted();
-          const res = await claimRoute.run({ proxy }, () => claimStartForAccount(acc, { ...opts, forceDirect: !proxy, signal }));
-          if (res.claimed && pending.includes(acc) && !opts.dryRun) {
+          const isPending = pending.includes(acc);
+          const before = { token: acc.token, refreshCookie: acc.refreshCookie };
+          let res: ClaimResult;
+          try {
+            res = await claimRoute.run({ proxy }, () => claimStartForAccount(acc, { ...opts, forceDirect: !proxy, signal }));
+          } finally {
+            if (isPending && (acc.token !== before.token || acc.refreshCookie !== before.refreshCookie)) {
+              persistRotatedGeneratedRow(acc.email, before, { token: acc.token, refreshCookie: acc.refreshCookie });
+            }
+          }
+          if (res.claimed && isPending && !opts.dryRun) {
             // api_dash.py _claim_settle: a claim that lands but fails to join
             // the pool is not a success. The ledger row keeps it recoverable,
             // so report it instead of counting a claim the pool never got.
-            const settled = await settleGeneratedClaim(acc.email, signal);
+            const settled = await settleGeneratedClaim(acc.email, signal, { token: acc.token, refreshCookie: acc.refreshCookie });
             if (batchState.stopRequested && settled.category === 'stopped') break;
             if (settled.category !== 'qualified' && settled.category !== 'duplicate') {
               res.ok = false;

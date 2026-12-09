@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { zcodeDataDir } from './zai-paths';
 import { promisify } from 'node:util';
 import { GatewayError } from './queue';
 import { logEvent } from './logbook';
@@ -21,6 +22,7 @@ import {
   freshZaiModels,
   getCredentialGeneration,
   isPlanActive,
+  isAccountSuspended,
   label,
   parseBalance,
   WINDOW_GRACE_MS,
@@ -196,7 +198,7 @@ export async function refreshQuota(a: ZaiAccount) {
         return a;
       }
       if (getCredentialGeneration(a.id) !== generation) return a;
-      a.problem = 'Z.ai rejected its token.';
+      if (!isAccountSuspended(a)) a.problem = 'Z.ai rejected its token.';
     }
     a.checkedAt = Date.now();
     persist();
@@ -237,6 +239,7 @@ export const publicAccount = (a: ZaiAccount) => ({
   expiresAt: a.expiresAt,
   source: a.source || 'import',
   hasRefresh: !!a.refreshToken,
+  hasPassword: usableAccountPassword(a.password),
   lastUsed: a.lastUsed || 0,
   errorCount: a.errorCount || 0,
   cooldownUntil: a.cooldownUntil && a.cooldownUntil > Date.now() ? a.cooldownUntil : 0,
@@ -250,6 +253,17 @@ export const publicAccount = (a: ZaiAccount) => ({
   modelCaps: Object.fromEntries(Object.entries(a.modelCaps || {}).filter(([, c]) => c.releaseAt > Date.now())),
   active: a.id === zaiState().active,
 });
+
+function usableAccountPassword(value: unknown): value is string {
+  return typeof value === 'string' && !!value && !/[\s\x00-\x1f\x7f]/.test(value)
+    && !/^(?:manual[-_]invite|unknown|none|null|n\/a|na|unavailable|placeholder|<password>|-)$/i.test(value);
+}
+
+export function accountPassword(id: string): string {
+  const account = zaiAccounts().find(a => a.id === id);
+  if (!account || !usableAccountPassword(account.password)) throw new GatewayError('No signup password was saved for this account', 404);
+  return account.password;
+}
 
 export const publicAccounts = () => {
   const z = zaiState();
@@ -302,7 +316,7 @@ function saveImportedAccount(x: ReturnType<typeof parseImport>, source: ZaiAccou
     plans: b?.plans || old?.plans || [],
     quotas: b?.quotas || old?.quotas || {},
     checkedAt: b ? Date.now() : 0,
-    problem: undefined,
+    problem: old && isAccountSuspended(old) ? old.problem : undefined,
     authStrikes: 0,
     quotaStrikes: 0,
     cooldownUntil: 0,
@@ -449,7 +463,7 @@ export function decryptZcodeCredential(value: unknown, secretOverride?: string):
   }
 }
 
-export function readZcodeDeviceMid(telemetryPath = path.join(os.homedir(), '.zcode', 'v2', 'telemetry-state.json')): string | undefined {
+export function readZcodeDeviceMid(telemetryPath = path.join(zcodeDataDir(), 'v2', 'telemetry-state.json')): string | undefined {
   try {
     const raw = readFileSync(telemetryPath, 'utf8').replace(/^\ufeff/, '');
     const val = JSON.parse(raw)?.deviceMid;
@@ -459,7 +473,7 @@ export function readZcodeDeviceMid(telemetryPath = path.join(os.homedir(), '.zco
 }
 
 export function readLocalZcodeCredentials(
-  credPath = path.join(os.homedir(), '.zcode', 'v2', 'credentials.json'),
+  credPath = path.join(zcodeDataDir(), 'v2', 'credentials.json'),
   secretOverride?: string
 ) {
   const rawText = readFileSync(credPath, 'utf8').replace(/^\ufeff/, '');
@@ -526,7 +540,7 @@ export function readLocalZcodeCredentials(
 }
 
 export async function importLocalZcodeCredentials(credPath?: string, secretOverride?: string) {
-  const target = credPath || path.join(os.homedir(), '.zcode', 'v2', 'credentials.json');
+  const target = credPath || path.join(zcodeDataDir(), 'v2', 'credentials.json');
   if (!existsSync(target)) throw new GatewayError('ZCode desktop credentials were not found on this machine. Open ZCode and sign in, or use Login with ZCode.', 404);
   const found = readLocalZcodeCredentials(target, secretOverride);
   if (!found.length) throw new GatewayError('No ZCode coding-plan accounts were found in the local credentials file.', 404);
@@ -563,11 +577,11 @@ export async function importLocalZcodeCredentials(credPath?: string, secretOverr
 }
 
 export async function detectLocalZcode() {
-  const home = os.homedir();
-  const credPath = path.join(home, '.zcode', 'v2', 'credentials.json');
-  const globalPath = path.join(home, '.zcode', 'data', 'globalState.json');
+  const home = zcodeDataDir();
+  const credPath = path.join(home, 'v2', 'credentials.json');
+  const globalPath = path.join(home, 'data', 'globalState.json');
   const hasCreds = existsSync(credPath);
-  const installed = hasCreds || existsSync(globalPath) || existsSync(path.join(home, '.zcode'));
+  const installed = hasCreds || existsSync(globalPath) || existsSync(home);
   let running = false;
   try {
     if (process.platform === 'win32') {

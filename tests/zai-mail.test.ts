@@ -5,6 +5,7 @@ import {
   clearBlockedDomains,
   configureEmailRouting,
   deployMailWorker,
+  domainDeliveryStatus,
   isMailReady,
   markDomainBlocked,
   pollVerificationLink,
@@ -101,6 +102,9 @@ test('configureEmailRouting guards existing catch-all rules behind confirmationF
     if (u.endsWith('/email/routing')) {
       return Response.json({ success: true, result: { enabled: routingEnabled, status: 'ready' } });
     }
+    if (u.includes('/dns_records?')) {
+      return Response.json({ success: true, result: [1, 2, 3].map(i => ({ name: 'example.com', content: `route${i}.mx.cloudflare.net` })) });
+    }
     return Response.json({ success: false }, { status: 404 });
   }) as any;
 
@@ -124,6 +128,8 @@ test('configureEmailRouting guards existing catch-all rules behind confirmationF
   expect(applied.routingStatus).toBe('routed');
   expect(isMailReady()).toBe(false);
   expect((await testWorkerInbox()).ok).toBe(true);
+  expect(isMailReady()).toBe(false);
+  expect((await domainDeliveryStatus('example.com')).ok).toBe(true);
   expect(isMailReady()).toBe(true);
   expect(usableMailDomains()).toEqual(['example.com']);
 

@@ -313,6 +313,8 @@ export async function runEnvironmentRepair(action: 'venv' | 'deps' | 'chromium' 
       );
       logs.push('Installed Playwright Chromium');
       if (pwRes.stdout) logs.push(pwRes.stdout.slice(-1500));
+      const launched = await execQuiet(targetPy, ['-c', 'from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n b=p.chromium.launch(headless=True,timeout=15000)\n b.close()'], 25_000);
+      if (!launched.ok) throw new Error('Chromium was installed but could not start. Check system libraries or security software.');
     }
 
     const generator = zaiState().generator;

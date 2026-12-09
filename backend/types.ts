@@ -13,14 +13,14 @@ export type Route = { id: string; name: string; kind: 'direct' | 'proxy' | 'rela
 export type ZaiErrorEntry = { ts: number; status: number; code: string; message: string; model: string };
 export type ZaiModelCap = { code: string; message: string; releaseAt: number };
 export type ZaiAccount = { id: string; email: string; name: string; deviceMid: string; token: string; expiresAt: number; enabled: boolean; addedAt: number; checkedAt?: number;
-  refreshToken?: string; clientId?: string; issuer?: string; source?: 'oauth' | 'app' | 'generator' | 'import' | 'pool';
+  refreshToken?: string; refreshCookie?: string; chatToken?: string; password?: string; clientId?: string; issuer?: string; source?: 'oauth' | 'app' | 'generator' | 'import' | 'pool';
   lastUsed?: number; errorCount?: number; cooldownUntil?: number; authStrikes?: number; quotaStrikes?: number; suspendedUntil?: number;
   plans?: { name: string; planId?: string; status: string; startsAt?: number; endsAt: number }[]; quotas?: Record<string, { remaining: number; total: number; used: number; resetsAt: number; startsAt?: number; pendingRemaining?: number; pendingTotal?: number; pendingStartsAt?: number }>;
   problem?: string; exhausted?: Record<string, number>; blocked?: Record<string, { at: number; message: string }>;
   modelCaps?: Record<string, ZaiModelCap>; errorHistory?: ZaiErrorEntry[]; hasPlan?: boolean; planCheckedAt?: number;
   generatorRunId?: string; generatorAttemptId?: string; generatorRegisteredAt?: number };
 export type ZaiStrategy = 'drain_first' | 'quota_aware' | 'least_in_flight' | 'lru' | 'round_robin';
-export type ZaiMailDomain = { domain: string; enabled: boolean; routingStatus?: string; zoneId?: string; catchAllTag?: string; lastCheckedAt?: number };
+export type ZaiMailDomain = { domain: string; enabled: boolean; routingStatus?: string; zoneId?: string; catchAllTag?: string; lastCheckedAt?: number; delivery?: import('./zai-mail').MailDeliveryStatus; deliveryFingerprint?: string };
 export type ZaiMailSettings = {
   cfAuthMode?: 'token' | 'global'; cfApiToken?: string; cfEmail?: string; cfGlobalKey?: string; cfAccountId?: string;
   workerName?: string; workerUrl?: string; inboxUrl?: string; inboxSecret?: string; inboxOk?: boolean;
@@ -55,6 +55,8 @@ export type ZaiSettings = {
   balancePollSec?: number; refreshLeadSec?: number; allowTokenRefresh?: boolean;
   pacing?: { enabled: boolean; minGapMs: number; maxGapMs: number };
   affinityTtlMs?: number; bootstrapHarness?: boolean; clientVersion?: string;
+  upstreamReadTimeoutMs?: number;
+  glm54Reasoning?: { enabled: boolean; maxEffort: 'low' | 'high' | 'max'; thinkingHistory: 'follow_client' | 'clear' | 'preserve'; discussBeforeDiverging: boolean; executionPacing: boolean };
   autoFreeFallback?: { enabled: boolean; chain: string[] };
   mail?: ZaiMailSettings; claimSchedule?: ZaiClaimSchedule; generator?: ZaiGeneratorSettings; proxyFilter?: ZaiProxyFilterSettings;
 };

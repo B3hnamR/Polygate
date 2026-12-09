@@ -8,12 +8,48 @@ import { settings } from '../backend/state';
 import { AutoGenerateController, validateAutoGenConfig } from '../backend/zai-autogen';
 import { findGeneratorDir, findMailWorkerDir, runDoctor } from '../backend/zai-doctor';
 import { clearFinishedWorkers, getWorkerDetails, importGeneratedResultFiles, launchManualWorkers, listWorkers, publicGeneratorSettings, pruneGeneratorArtifacts, removeWorkerProfiles, resolveWorkerExit, spawnGeneratorWorker, updateGeneratorSettings } from '../backend/zai-generator';
-import { adoptGeneratedAccount, MAX_ZAI_ACCOUNTS } from '../backend/zai-auth';
+import { adoptGeneratedAccount, accountPassword, MAX_ZAI_ACCOUNTS, publicAccounts } from '../backend/zai-auth';
+import { domainDeliveryStatus, mailState, testWorkerInbox, updateMailSettings } from '../backend/zai-mail';
 import { zaiAccounts } from '../backend/zai-pool';
 import { preserveTestState } from './setup';
 import { clearZaiProxyLists, lookupProxyCountries, markZaiProxyOutcome, pickZaiSignupProxy, zaiProxyStatus } from '../backend/zai-proxies';
 
 const realFetch = globalThis.fetch;
+async function setupVerifiedFixtureMail() {
+  updateMailSettings({
+    cfApiToken: 'fixture-token',
+    cfAccountId: '0123456789abcdef0123456789abcdef',
+    inboxUrl: 'https://fixture.workers.dev/inbox',
+    inboxSecret: 'fixture-secret',
+    rotateDomains: true,
+    domains: ['example.com'],
+  });
+  mailState().domains![0].routingStatus = 'routed';
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any) => {
+    const url = new URL(String(input));
+    if (url.hostname === 'fixture.workers.dev') return Response.json([]);
+    if (url.pathname.endsWith('/zones')) {
+      return Response.json({ success: true, result: [{ id: 'zone-fixture', name: 'example.com', status: 'active', account: { id: '0123456789abcdef0123456789abcdef' } }] });
+    }
+    if (url.pathname.endsWith('/catch_all')) {
+      return Response.json({ success: true, result: { enabled: true, matchers: [{ type: 'all' }], actions: [{ type: 'worker', value: ['zai-mail'] }] } });
+    }
+    if (url.pathname.endsWith('/dns_records')) {
+      return Response.json({
+        success: true,
+        result: ['route1.mx.cloudflare.net', 'route2.mx.cloudflare.net', 'route3.mx.cloudflare.net'].map(content => ({ name: 'example.com', content })),
+      });
+    }
+    throw new Error(`Unexpected fixture URL: ${url}`);
+  }) as typeof fetch;
+  try {
+    expect((await testWorkerInbox()).ok).toBe(true);
+    expect((await domainDeliveryStatus('example.com')).ok).toBe(true);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+}
 let tempDir = '';
 let restore: () => void;
 beforeAll(() => { restore = preserveTestState(); });
@@ -196,11 +232,11 @@ test('zai-generator persists masked AI Judge settings, resolves direct exit, and
 test('worker completion reads only its own files and serves full private log and password after registration', async () => {
   const uid = '44444444-4444-4444-8444-444444444444';
   const chat = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ id: uid, email: 'worker@example.com', region: 'overseas', cli: false })).toString('base64url')}.sig`;
-  const api = generatedAccountApi(uid);
   const script = `import os, json\nfrom pathlib import Path\np=Path(os.environ['ZAI_OUTPUT_DIR'])\ns=os.environ['ZAI_OUT_SUFFIX']\n(p/'results'/('accounts'+s+'.txt')).write_text('worker@example.com:secret-password:${chat}\\n')\n(p/'results'/('plans'+s+'.jsonl')).write_text(json.dumps({'email':'worker@example.com','starter':True,'start_plan':True})+'\\n')\nPath(os.environ['ZAI_LOG_FILE']).write_text('FULL PRIVATE LOG\\n'+'older line\\n'*100)\nprint('1 fully created (1 with Starter plan)',flush=True)\nprint('AUTO_GENERATE_RESULT '+json.dumps({'category':'generated','email':'worker@example.com'}),flush=True)\nif os.environ['ZAI_AUTO_GENERATE']=='1':\n assert os.environ['ZAI_ROUTE_POLICY']=='direct'\n assert os.environ['ZAI_PROXY_RETRIES']=='0'\n assert os.environ['ZAI_CLAIM_START']=='1'\n Path(os.environ['ZAI_AUTO_ROUTE_FILE']).write_text(json.dumps({'proxy':''}))\n`;
   writeFileSync(join(tempDir, 'main.py'), script);
   updateGeneratorSettings({ zcodeautoDir: tempDir, options: { ipSources: ['direct'], captcha: 'classic', claimStart: false } });
-  settings.zai!.mail = { inboxUrl: 'https://fixture.workers.dev/inbox', inboxSecret: 'fixture-secret', inboxOk: true, rotateDomains: true, domains: [{ domain: 'example.com', enabled: true, routingStatus: 'routed' }] };
+  await setupVerifiedFixtureMail();
+  const api = generatedAccountApi(uid);
   const spawned = await spawnGeneratorWorker({ kind: 'autogen', attemptId: 'fixture-run-1', ipSources: ['direct'], captcha: 'classic' });
   await expect(getWorkerDetails(spawned.worker.id, spawned.worker.startedAt, 'password')).rejects.toMatchObject({ status: 409 });
   const worker = await spawned.done;
@@ -448,7 +484,7 @@ test('a multi-worker start that fails part way reports the workers that started 
 test('an inbox that rejects the poll stops the worker at once and withdraws email readiness', async () => {
   writeFileSync(join(tempDir, 'main.py'), "import time\nprint('inbox poll got HTTP 401: {\"error\":\"unauthorized\"}', flush=True)\ntime.sleep(60)\n");
   updateGeneratorSettings({ zcodeautoDir: tempDir, options: { ipSources: ['direct'], captcha: 'classic', claimStart: false } });
-  settings.zai!.mail = { inboxUrl: 'https://fixture.workers.dev/inbox', inboxSecret: 'fixture-secret', inboxOk: true, rotateDomains: true, domains: [{ domain: 'example.com', enabled: true, routingStatus: 'routed' }] };
+  await setupVerifiedFixtureMail();
   const began = Date.now();
   const spawned = await spawnGeneratorWorker({ kind: 'manual', ipSources: ['direct'], captcha: 'classic' });
   const worker = await spawned.done;
@@ -457,3 +493,29 @@ test('an inbox that rejects the poll stops the worker at once and withdraws emai
   expect(settings.zai!.mail!.inboxOk).toBe(false);
   expect(worker.logs.some(l => l.includes('open Email setup'))).toBe(true);
 }, 30_000);
+
+test('four-field token_v2 records are adopted with private password and renewable session grant', async () => {
+  const email = 'renewable@example.test';
+  const token = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ email, aud: 'web', exp: Math.floor(Date.now()/1000)+3600 })).toString('base64url')}.sig`;
+  const password = 'Test-password-123';
+  const grant = 'test-refresh-cookie';
+  updateGeneratorSettings({ zcodeautoDir: tempDir });
+  // generatorOutputDir is managed by the gateway, not the script directory.
+  const { generatorOutputDir } = await import('../backend/zai-generator');
+  const file = join(generatorOutputDir(), 'results', 'starter-session-test.txt');
+  writeFileSync(file, `${email}:${password}:${grant}:${token}\n`);
+  const uid = '12345678-1234-4234-8234-123456789abc';
+  generatedAccountApi(uid);
+  try {
+    const result = await importGeneratedResultFiles();
+    expect(result.imported).toBe(1);
+    const account = zaiAccounts().find(a => a.id === uid)!;
+    expect(account.refreshCookie).toBe(grant);
+    expect(account.chatToken).toBe(token);
+    expect(accountPassword(uid)).toBe(password);
+    expect(JSON.stringify(publicAccounts())).not.toContain(password);
+    expect(JSON.stringify(publicAccounts())).not.toContain(grant);
+    expect(JSON.stringify(publicAccounts())).not.toContain(token);
+    expect(publicAccounts().accounts[0].hasPassword).toBe(true);
+  } finally { rmSync(file, { force: true }); }
+});

@@ -15,10 +15,10 @@ import { createKey, updateKey } from './keys';
 import { KILO_ID, KILO_BASE } from './kilo';
 import { ZAI_BASE, ZAI_ID, exportAccount, importAccount, publicAccounts, refreshQuota, removeAccount, updateAccount, zaiAccounts } from './zai';
 import { availabilityMatrix, DEFAULT_POOL_SETTINGS, edgeBreaker, exportAllAccounts, purgeDrainedAccounts, zaiState } from './zai-pool';
-import { cancelDeviceLogin, detectLocalZcode, getDeviceLoginStatus, importBulkAccounts, importLocalZcodeCredentials, refreshAllQuotas, startDeviceLogin } from './zai-auth';
+import { accountPassword, cancelDeviceLogin, detectLocalZcode, getDeviceLoginStatus, importBulkAccounts, importLocalZcodeCredentials, refreshAllQuotas, startDeviceLogin } from './zai-auth';
 import { captchaPool, sidecarMint } from './zai-captcha';
 import { claimBatchStatus, claimScheduleConfig, claimStartForAccount, parseDailyTime, startClaimAll, stopClaimBatch, tickClaimScheduler, weekendWindow } from './zai-claims';
-import { clearBlockedDomains, configureEmailRouting, deployMailWorker, isMailReady, markDomainBlocked, publicMailSettings, testWorkerInbox, updateMailSettings, usableMailDomains } from './zai-mail';
+import { clearBlockedDomains, configureEmailRouting, deployMailWorker, domainDeliveryStatus, mailPreflight, isMailReady, markDomainBlocked, publicMailSettings, testWorkerInbox, updateMailSettings, usableMailDomains } from './zai-mail';
 import { inspectKiloConfig, syncKiloReasoning } from './client-sync';
 import { autoGenerate } from './zai-autogen';
 import { repairStatus, runDoctor, runEnvironmentRepair } from './zai-doctor';
@@ -36,6 +36,7 @@ import { toChat } from './protocols';
 import { GatewayError } from './queue';
 import { cleanChain, MAX_CHAINS } from './chains';
 import { version } from './version';
+import { DEFAULT_GLM54_REASONING } from './zai-reasoning';
 import { checkForUpdates } from './updates';
 import * as agentEngine from './agent-engine';
 import { agentApi, pruneAgentBackups } from './agent';
@@ -146,6 +147,8 @@ function zaiSettingsPublic() {
     clientVersion: z.clientVersion || DEFAULT_POOL_SETTINGS.clientVersion,
     affinityTtlMs: z.affinityTtlMs ?? DEFAULT_POOL_SETTINGS.affinityTtlMs,
     pacing: z.pacing || DEFAULT_POOL_SETTINGS.pacing,
+    upstreamReadTimeoutMs: z.upstreamReadTimeoutMs ?? 120000,
+    glm54Reasoning: { ...DEFAULT_GLM54_REASONING, ...z.glm54Reasoning },
   };
 }
 export async function admin(req:IncomingMessage,res:ServerResponse,pathname:string){
@@ -280,6 +283,14 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(pathname==='/admin/zai/purge-drained'&&method==='POST'){const b=await readJson(req);const r=purgeDrainedAccounts(!!b.includeDead);return json(res,200,{...r,...publicAccounts(),pool:availabilityMatrix()});}
     if(pathname==='/admin/zai/export'&&method==='POST'){const b=await readJson(req);res.setHeader('cache-control','no-store, private');return json(res,200,exportAccount(known(b.id)));}
     if(pathname==='/admin/zai/export-all'&&method==='POST'){await readJson(req);res.setHeader('cache-control','no-store, private');return json(res,200,exportAllAccounts());}
+    if(pathname==='/admin/zai/account/password'&&method==='POST'){
+      const forwarded=!!(req.headers['x-forwarded-for']||req.headers['forwarded']||req.headers['x-real-ip']);
+      if(forwarded||!/^(?:127\.0\.0\.1|::1|::ffff:127\.0\.0\.1|localhost)$/i.test(clientIp(req)))throw new GatewayError('Account passwords are available on the gateway computer only',403);
+      const b=await readJson(req);
+      res.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store, private',pragma:'no-cache'});
+      res.end(JSON.stringify({password:accountPassword(known(b.id))}));
+      return;
+    }
     if(pathname==='/admin/zai/breaker/reset'&&method==='POST'){await readJson(req);edgeBreaker.reset();return json(res,200,{ok:true,breaker:edgeBreaker.status()});}
     if(pathname==='/admin/zai/settings'&&method==='POST'){
       const b=await readJson(req);const z=zaiState();
@@ -296,6 +307,15 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
       if(b.bootstrapHarness!==undefined)z.bootstrapHarness=!!b.bootstrapHarness;
       if(b.clientVersion!==undefined&&typeof b.clientVersion==='string'&&b.clientVersion.trim())z.clientVersion=b.clientVersion.trim().slice(0,32);
       if(b.affinityTtlMs!==undefined)z.affinityTtlMs=bounded(b.affinityTtlMs,0,86400000);
+      if(b.upstreamReadTimeoutMs!==undefined)z.upstreamReadTimeoutMs=bounded(b.upstreamReadTimeoutMs,1,600000);
+      if(b.glm54Reasoning!==undefined){
+        const p=b.glm54Reasoning;if(!p||typeof p!=='object'||Array.isArray(p))throw new GatewayError('Invalid GLM-5.4 reasoning policy',400);
+        const cur=z.glm54Reasoning||{enabled:false,maxEffort:'high',thinkingHistory:'follow_client',discussBeforeDiverging:false,executionPacing:false};
+        if(p.maxEffort!==undefined&&!['low','high','max'].includes(p.maxEffort))throw new GatewayError('Maximum effort must be low, high or max',400);
+        if(p.thinkingHistory!==undefined&&!['follow_client','clear','preserve'].includes(p.thinkingHistory))throw new GatewayError('Unknown thinking history policy',400);
+        for(const k of ['enabled','discussBeforeDiverging','executionPacing'])if(p[k]!==undefined&&typeof p[k]!=='boolean')throw new GatewayError(`${k} must be a boolean`,400);
+        z.glm54Reasoning={...cur,...Object.fromEntries(['enabled','maxEffort','thinkingHistory','discussBeforeDiverging','executionPacing'].filter(k=>p[k]!==undefined).map(k=>[k,p[k]]))};
+      }
       if(b.pacing&&typeof b.pacing==='object'){const cur=z.pacing||DEFAULT_POOL_SETTINGS.pacing;z.pacing={enabled:b.pacing.enabled!==undefined?!!b.pacing.enabled:cur.enabled,minGapMs:b.pacing.minGapMs!==undefined?bounded(b.pacing.minGapMs,0,10000):cur.minGapMs,maxGapMs:b.pacing.maxGapMs!==undefined?bounded(b.pacing.maxGapMs,0,10000):cur.maxGapMs};}
       persist();return json(res,200,{ok:true,settings:zaiSettingsPublic(),pool:availabilityMatrix()});
     }
@@ -343,6 +363,8 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     }
     if(pathname==='/admin/zai/mail'&&method==='GET')return json(res,200,publicMailSettings());
     if(pathname==='/admin/zai/mail'&&method==='POST'){const b=await readJson(req);return json(res,200,updateMailSettings(b));}
+    if(pathname==='/admin/zai/mail/delivery'&&method==='POST'){const b=await readJson(req);return json(res,200,await domainDeliveryStatus(String(b.domain||''),b));}
+    if(pathname==='/admin/zai/mail/preflight'&&method==='POST'){const b=await readJson(req);return json(res,200,await mailPreflight(b));}
     if(pathname==='/admin/zai/mail/deploy'&&method==='POST'){const b=await readJson(req);return json(res,200,await deployMailWorker(b));}
     if(pathname==='/admin/zai/mail/route'&&method==='POST'){
       const b=await readJson(req);

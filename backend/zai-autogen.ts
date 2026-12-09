@@ -78,7 +78,7 @@ export const DEFAULT_AUTOGEN_CONFIG: ZaiAutoGenConfig = {
 };
 
 const ACTIVE_STATUSES = new Set<AutoGenStatus>(['preparing', 'running', 'paused', 'stopping']);
-const PAUSE_CATEGORIES = new Set(['pool_empty', 'proxy_unavailable', 'mail_error', 'mail_timeout', 'rate_limited', 'registration_error', 'finish_signup_failed', 'email_domain_blocked']);
+const PAUSE_CATEGORIES = new Set(['pool_empty', 'proxy_unavailable', 'mail_error', 'mail_timeout', 'rate_limited', 'registration_error', 'email_domain_blocked']);
 const CATEGORIES = new Set(['qualified', 'duplicate', 'failed', 'no_plan', 'signup_failed', 'registration_failed', 'launch_failed', 'timeout', 'stopped', 'interrupted', 'proxy_unavailable', 'captcha_failed', 'other', 'mail_error', 'pool_empty', 'rate_limited', 'generated', 'registration_error', 'finish_signup_failed', 'browser_failed', 'mail_timeout', 'email_domain_blocked']);
 
 export function validateAutoGenConfig(raw: Partial<ZaiAutoGenConfig> | undefined, base = DEFAULT_AUTOGEN_CONFIG): ZaiAutoGenConfig {
@@ -297,7 +297,7 @@ export class AutoGenerateController {
   private async runPreflight(): Promise<{ ok: boolean; error?: string }> {
     if (this.hooks.preflight) return await this.hooks.preflight();
     if (!isMailReady()) {
-      return { ok: false, error: 'Finish Email setup (deploy Mail Worker and route at least one domain) before starting.' };
+      return { ok: false, error: 'Finish Email setup (deploy Mail Worker, route at least one domain, and check domain delivery) before starting.' };
     }
     if (!usableMailDomains().length) {
       return { ok: false, error: 'Every configured email domain is currently marked blocked. Add another domain or clear blocked domains.' };

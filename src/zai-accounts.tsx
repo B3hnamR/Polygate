@@ -11,7 +11,7 @@ type Account={
   plans:{name:string;status:string;endsAt:number}[];quotas:Record<string,Quota>;
   exhausted:Record<string,number>;blocked:Record<string,{at:number;message:string}>;
   modelCaps?:Record<string,ZaiModelCap>;errorHistory?:ZaiErrorEntry[];
-  source?:string;hasPlan?:boolean;problem:string;active:boolean;
+  source?:string;hasPlan?:boolean;hasPassword?:boolean;problem:string;active:boolean;
 };
 type PoolAvail={
   total:number;ready:number;withPlan?:number;cooling?:number;blocked?:number;
@@ -86,6 +86,14 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
     setCopied('all');setTimeout(()=>setCopied(''),2500);
   }
 
+  async function copyPassword(id:string){
+    await run('password:'+id,async()=>{
+      const r=await api('/admin/zai/account/password',{id});
+      await navigator.clipboard.writeText(r.password);
+      setCopied('password:'+id);setTimeout(()=>setCopied(''),2500);
+    });
+  }
+
   async function startOAuth(){
     setError('');setBusy('oauth');
     try{const r=await api('/admin/zai/login/start',{});setOauth(r as OAuthFlow);}
@@ -129,7 +137,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
         {zcodeApp?.detected&&<Button disabled={!!busy} onClick={()=>void run('app',()=>api('/admin/zai/import-app',{}))} title={zcodeApp.path}><Laptop size={14}/>Import ZCode App ({zcodeApp.count??0})</Button>}
         <Button disabled={!!busy||!list.accounts.length} onClick={()=>void run('refall',()=>api('/admin/zai/refresh-all',{}))}><RefreshCw size={14} className={busy==='refall'?'spin':''}/>Refresh Quotas</Button>
         <Button disabled={!!busy||!list.accounts.length} onClick={()=>void run('clmall',()=>api('/admin/zai/claims/start',{}))}><Gift size={14}/>Claim Pending</Button>
-        <Button disabled={!!busy||!list.accounts.length} onClick={()=>void run('purge',()=>api('/admin/zai/purge-drained',{includeDead:false}))}><RotateCcw size={14}/>Purge Drained</Button>
+        <Button disabled={!!busy||!list.accounts.length} onClick={async()=>{if(await confirm('Remove confirmed suspended accounts and accounts with no remaining quota or pending refill? Their saved credentials will be removed.',{title:'Purge unusable accounts',confirm:'Purge'}))void run('purge',()=>api('/admin/zai/purge-drained',{includeDead:true}));}}><RotateCcw size={14}/>Purge Unusable</Button>
         <Button disabled={!!busy||!list.accounts.length} onClick={()=>void copyAllShares()}><Download size={14}/>{copied==='all'?'Copied All!':'Export All'}</Button>
       </div>
 
@@ -180,6 +188,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
                 <Button disabled={!!busy} title="Check & claim billing/drop plans" onClick={()=>void run('clm:'+a.id,()=>api(`/admin/zai/accounts/${encodeURIComponent(a.id)}/claim-start`,{}))}><Sparkles size={13}/>Claim</Button>
                 <Button disabled={!!busy} title="Refresh token quota" onClick={()=>void run('ref:'+a.id,()=>api('/admin/zai/refresh',{id:a.id}))}><RefreshCw size={13} className={busy==='ref:'+a.id?'spin':''}/></Button>
                 <Button disabled={!!busy} title="Copy autozcoder-account share bundle" onClick={()=>void copyShare(a.id)}>{copied===a.id?<Check size={13}/>:<Copy size={13}/>}</Button>
+                <Button disabled={!!busy||!a.hasPassword} title={a.hasPassword?'Copy saved signup password (gateway computer only)':'No signup password was saved'} onClick={()=>void copyPassword(a.id)}>{copied==='password:'+a.id?<Check size={13}/>:<KeyRound size={13}/>}</Button>
                 <Button disabled={!!busy} onClick={()=>void run('tog:'+a.id,()=>api('/admin/zai/account',{id:a.id,enabled:!a.enabled}))}>{a.enabled?'Disable':'Enable'}</Button>
                 <button className="icon-button danger" aria-label={`Remove ${accountLabel(a)}`} disabled={!!busy} onClick={async()=>{if(await confirm(<>Remove Z.ai account <strong>{accountLabel(a)}</strong>?</>,{title:'Remove account',confirm:'Remove'}))void run('rm:'+a.id,()=>api('/admin/zai/remove',{id:a.id}));}}><Trash2 size={14}/></button>
               </div>

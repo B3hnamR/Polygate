@@ -312,8 +312,53 @@ def build_headers(access_token=None, device_mid=None, include_api_key=True):
     return h
 
 
-def get_zcode_jwt(chat_token, log=print):
+_REFRESHED_SESSIONS = {}
+
+
+def current_chat_session(token, refresh_cookie=''):
+    return _REFRESHED_SESSIONS.get(token, (token, refresh_cookie))
+
+
+def refresh_chat_session(token, refresh_cookie, log=print):
+    """Renew a web session and return its rotated refresh grant."""
+    original = token
+    token, refresh_cookie = current_chat_session(token, refresh_cookie)
+    if not refresh_cookie:
+        return None, ''
+    response = _request('POST', 'https://chat.z.ai/api/v1/auths/refresh', headers={
+        'authorization': 'Bearer ' + str(token or ''),
+        'cookie': '__Secure-owui_refresh=' + refresh_cookie,
+        'x-webui-csrf': '1', 'content-type': 'application/json',
+        'origin': 'https://chat.z.ai', 'user-agent': 'Mozilla/5.0',
+    }, json={}, timeout=30, verify=_VERIFY, log=log)
+    if response.status_code != 200:
+        log(f'  chat: session refresh HTTP {response.status_code}')
+        return None, ''
+    try:
+        fresh = (response.json().get('data') or {}).get('token')
+    except Exception:
+        return None, ''
+    if not isinstance(fresh, str) or fresh.count('.') != 2:
+        return None, ''
+    rotated = response.cookies.get('__Secure-owui_refresh') or ''
+    if not rotated:
+        for part in (response.headers.get('set-cookie') or '').split(','):
+            part = part.strip()
+            if part.startswith('__Secure-owui_refresh='):
+                rotated = part.split(';', 1)[0].split('=', 1)[1]
+                break
+    rotated = rotated or refresh_cookie
+    for old, (saved, _grant) in list(_REFRESHED_SESSIONS.items()):
+        if saved == token:
+            _REFRESHED_SESSIONS[old] = (fresh, rotated)
+    _REFRESHED_SESSIONS[original] = (fresh, rotated)
+    _REFRESHED_SESSIONS[token] = (fresh, rotated)
+    return fresh, rotated
+
+
+def get_zcode_jwt(chat_token, log=print, refresh_cookie=''):
     """chat.z.ai token -> OAuth device flow -> zcodeJWT. Returns None on failure."""
+    chat_token, refresh_cookie = current_chat_session(chat_token, refresh_cookie)
     poll_token = secrets.token_hex(32)
 
     # init/poll carry the self-chosen poll token; x-api-key is dropped there.
@@ -339,18 +384,31 @@ def get_zcode_jwt(chat_token, log=print):
     state = m.group(1) if m else ""
     interval = int(d.get("poll_interval_sec") or 2)
 
-    # consent with the ACCOUNT's chat.z.ai bearer token
+    redirect_uri = BRIDGE_REDIRECT
+    client_id = CLIENT_ID
+    response_type = "code"
+    if '?' in authorize_url:
+        from urllib.parse import parse_qs
+        qs = parse_qs(authorize_url.split('?', 1)[1])
+        if qs.get('redirect_uri'):
+            redirect_uri = qs['redirect_uri'][0]
+        if qs.get('client_id'):
+            client_id = qs['client_id'][0]
+        if qs.get('response_type'):
+            response_type = qs['response_type'][0]
+    # Consent with the account's web session, renewing once on rejection.
     r = _request("POST", AUTHORIZE, headers={
         "authorization": "Bearer " + chat_token,
         "content-type": "application/x-www-form-urlencoded",
         "x-region": "overseas",
         "origin": "https://chat.z.ai",
+        "x-webui-csrf": "1",
         "user-agent": "Mozilla/5.0",
     }, data={
-        "client_id": CLIENT_ID,
-        "redirect_uri": BRIDGE_REDIRECT,
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
         "state": state,
-        "response_type": "code",
+        "response_type": response_type,
         "action": "approve",
     }, timeout=30, verify=_VERIFY, log=log)
     code = None
@@ -359,8 +417,24 @@ def get_zcode_jwt(chat_token, log=print):
         code = code.group(1) if code else None
     except Exception:
         pass
+    if not code and refresh_cookie:
+        fresh, rotated = refresh_chat_session(chat_token, refresh_cookie, log=log)
+        if fresh:
+            r = _request('POST', AUTHORIZE, headers={
+                'authorization': 'Bearer ' + fresh,
+                'content-type': 'application/x-www-form-urlencoded',
+                'x-region': 'overseas', 'origin': 'https://chat.z.ai',
+                'x-webui-csrf': '1', 'user-agent': 'Mozilla/5.0',
+            }, data={'client_id': client_id, 'redirect_uri': redirect_uri,
+                     'state': state, 'response_type': response_type, 'action': 'approve'},
+                timeout=30, verify=_VERIFY, log=log)
+            try:
+                match = re.search(r'code=(code-[0-9a-fA-F]+)', r.json().get('redirect_url', ''))
+                code = match.group(1) if match else None
+            except Exception:
+                code = None
     if not code:
-        log(f"  plan: authorize failed {r.status_code} {r.text[:180]}")
+        log(f"  plan: authorize failed HTTP {r.status_code}")
         return None
 
     _request("GET", CALLBACK + f"?code={code}&state={state}", headers=h_init,
@@ -762,8 +836,8 @@ def claim_plan(zcode_jwt, plan_id, verify_param="", region="", log=print) -> dic
     return j
 
 
-def check_account_plan(chat_token, log=print):
-    zjwt = get_zcode_jwt(chat_token, log=log)
+def check_account_plan(chat_token, log=print, refresh_cookie=''):
+    zjwt = get_zcode_jwt(chat_token, log=log, refresh_cookie=refresh_cookie)
     if not zjwt:
         return None
     return get_plan(zjwt, log=log)

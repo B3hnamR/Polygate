@@ -195,7 +195,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
             },
             failed:settleAttempt
           }:undefined);
-          upstream=await (p.kind==='zai'?zaiRequestContext.run({nativeAnthropic:protocol==='anthropic'&&!trimmed.length&&!imagesDropped?body:undefined,affinityScope:String(req.headers['x-zcode-affinity-scope']||''),clientKeyId:k.id},dispatch):dispatch());
+          upstream=await (p.kind==='zai'?zaiRequestContext.run({nativeAnthropic:protocol==='anthropic'&&!trimmed.length&&!imagesDropped?body:undefined,affinityScope:String(req.headers['x-zcode-affinity-scope']||''),clientKeyId:k.id,clientStream:body.stream===true,includeUsage:protocol==='anthropic'||protocol==='responses'||body.stream_options?.include_usage===true},dispatch):dispatch());
           status=upstream.status;region=exitGroupOf(r.id)?takeExitRegion(requestId)||'':'';
           if(upstream.ok){retained=true;break;}
           fault=true;const refusal=await upstream.text();message=refusal.slice(0,4000);const after=upstream.headers.get('retry-after');retryAfter=after||'';const parsed=after?(Number(after)*1000||Date.parse(after)-Date.now()):0;

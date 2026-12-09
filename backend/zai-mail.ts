@@ -10,15 +10,26 @@ import { zaiState } from './zai-pool';
 
 const CF_API = 'https://api.cloudflare.com/client/v4';
 const CF_PERM_HINT =
-  'Token needs Account -> Workers Scripts: Edit, Workers KV Storage: Edit, Zone -> Zone: Read, Zone -> DNS: Edit, Zone -> Email Routing Rules: Edit, and Zone -> Zone Settings: Edit.';
+  'Token needs Account -> Workers Scripts: Edit, Workers KV Storage: Edit, Account Settings: Read, Zone -> Zone: Read, Zone -> DNS: Edit, Zone -> Email Routing Rules: Edit, and Zone -> Zone Settings: Edit.';
 const DOMAIN_RE = /^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
 const MASK = '••••••••';
+const CF_MX_HOSTS = ['route1.mx.cloudflare.net', 'route2.mx.cloudflare.net', 'route3.mx.cloudflare.net'];
+
+export type MailDeliveryStatus = {
+  domain: string; ok: boolean; zoneOk: boolean; catchAllOk: boolean; checkedAt: number;
+  zone?: string; zoneStatus?: string; error?: string;
+  mx: { ok: boolean | null; hosts: string[]; missing?: string[]; foreign?: string[]; error?: string } | null;
+};
+type VerifiedMailDomain = ZaiMailDomain & { delivery?: MailDeliveryStatus; deliveryFingerprint?: string };
+type VerifiedMailSettings = ZaiMailSettings & { domains?: VerifiedMailDomain[] };
 
 const mailWorkerSource = mailWorkerModule as unknown as string;
+let mailRevision = 0;
+const deliveryRequests = new Map<string, number>();
 
 export const __mailTiming = { verifyDelayMs: 2500 };
 
-export function mailState(): ZaiMailSettings {
+export function mailState(): VerifiedMailSettings {
   const z = zaiState();
   if (!z.mail) {
     z.mail = {
@@ -32,7 +43,18 @@ export function mailState(): ZaiMailSettings {
   z.mail.domains ??= [];
   z.mail.blockedDomains ??= [];
   if (!z.mail.workerName) z.mail.workerName = 'zai-mail';
-  return z.mail;
+  return z.mail as VerifiedMailSettings;
+}
+
+function deliveryFingerprint(mail: VerifiedMailSettings, domain: VerifiedMailDomain): string {
+  return createHash('sha256').update(JSON.stringify([
+    domain.domain, domain.enabled, domain.zoneId, domain.catchAllTag, domain.routingStatus, mail.workerName, mail.cfAccountId,
+    mail.cfAuthMode, mail.cfEmail, mail.cfApiToken, mail.cfGlobalKey, mail.inboxUrl, mail.inboxSecret,
+  ])).digest('hex');
+}
+
+function deliveryVerified(mail: VerifiedMailSettings, domain: VerifiedMailDomain): boolean {
+  return domain.delivery?.ok === true && domain.deliveryFingerprint === deliveryFingerprint(mail, domain);
 }
 
 export function normalizeDomain(raw: unknown): string {
@@ -62,7 +84,8 @@ export function usableMailDomains(mail = mailState()): string[] {
       if (line.trim()) blocked.add(normalizeDomain(line.split('\t')[0]));
     }
   } catch { /* no worker block ledger yet */ }
-  return domainsInUse(mail).filter(d => !blocked.has(d));
+  return domainsInUse(mail).filter(d => !blocked.has(d) &&
+    (mail.domains || []).some(entry => normalizeDomain(entry.domain) === d && deliveryVerified(mail, entry)));
 }
 
 export function isMailReady(mail = mailState()): boolean {
@@ -77,7 +100,9 @@ export function isMailReady(mail = mailState()): boolean {
       mail.inboxUrl &&
       mail.inboxSecret &&
       mail.inboxOk &&
-      inUse.every(d => doneSet.has(d))
+      usableMailDomains(mail).length > 0 &&
+      inUse.every(d => doneSet.has(d) && (mail.domains || []).some(entry =>
+        normalizeDomain(entry.domain) === d && deliveryVerified(mail, entry)))
   );
 }
 
@@ -96,7 +121,11 @@ export function publicMailSettings(mail = mailState()) {
     inboxSecret: mail.inboxSecret ? MASK : '',
     inboxSecretSet: Boolean(mail.inboxSecret),
     inboxOk: !!mail.inboxOk,
-    domains: (mail.domains || []).map(d => ({ ...d })),
+    domains: (mail.domains || []).map(d => ({
+      domain: d.domain, enabled: d.enabled, routingStatus: d.routingStatus, zoneId: d.zoneId,
+      catchAllTag: d.catchAllTag, lastCheckedAt: d.lastCheckedAt,
+      delivery: d.deliveryFingerprint === deliveryFingerprint(mail, d) ? d.delivery : undefined,
+    })),
     rotateDomains: mail.rotateDomains !== false,
     activeDomain: mail.activeDomain || '',
     blockedDomains: (mail.blockedDomains || []).slice(),
@@ -115,7 +144,7 @@ export function invalidateInbox(reason: string): void {
   if (!mail.inboxOk) return;
   mail.inboxOk = false;
   persist();
-  logEvent('warn', 'zai-mail', `Inbox marked unverified: ${redactError(reason, 200)}`);
+  logEvent('warn', 'zai-mail', `Inbox marked unverified: ${scrub(reason, [])}`);
 }
 
 export function markDomainBlocked(rawDomain: string): string[] {
@@ -140,7 +169,8 @@ export function clearBlockedDomains(): string[] {
 }
 
 export function updateMailSettings(patch: Record<string, any>) {
-  const mail = mailState();
+  const previous = mailState();
+  const mail: VerifiedMailSettings = { ...previous, domains: (previous.domains || []).map(d => ({ ...d })) };
   if (patch.cfAuthMode === 'token' || patch.cfAuthMode === 'global') mail.cfAuthMode = patch.cfAuthMode;
   if (typeof patch.cfApiToken === 'string' && patch.cfApiToken !== MASK) {
     mail.cfApiToken = patch.cfApiToken.trim();
@@ -170,7 +200,7 @@ export function updateMailSettings(patch: Record<string, any>) {
       } catch {
         throw new GatewayError('Invalid Worker inbox URL', 400);
       }
-      if (!/^https?:$/.test(parsed.protocol) || parsed.pathname !== '/inbox' || parsed.search || parsed.hash) {
+      if (!/^https?:$/.test(parsed.protocol) || parsed.pathname !== '/inbox' || parsed.search || parsed.hash || parsed.username || parsed.password) {
         throw new GatewayError('Use the exact production /inbox URL without query parameters', 400);
       }
       mail.inboxUrl = u;
@@ -189,7 +219,7 @@ export function updateMailSettings(patch: Record<string, any>) {
 
   if (Array.isArray(patch.domains)) {
     const existingByName = new Map((mail.domains || []).map(d => [normalizeDomain(d.domain), d]));
-    const next: ZaiMailDomain[] = [];
+    const next: VerifiedMailDomain[] = [];
     const seen = new Set<string>();
     for (const item of patch.domains) {
       const dom = normalizeDomain(typeof item === 'string' ? item : item?.domain);
@@ -200,10 +230,12 @@ export function updateMailSettings(patch: Record<string, any>) {
       next.push({
         domain: dom,
         enabled: typeof item === 'object' ? item.enabled !== false : true,
-        routingStatus: (typeof item === 'object' ? item.routingStatus : undefined) ?? prev?.routingStatus,
-        zoneId: (typeof item === 'object' ? item.zoneId : undefined) ?? prev?.zoneId,
-        catchAllTag: (typeof item === 'object' ? item.catchAllTag : undefined) ?? prev?.catchAllTag,
-        lastCheckedAt: (typeof item === 'object' ? item.lastCheckedAt : undefined) ?? prev?.lastCheckedAt,
+        routingStatus: prev?.routingStatus,
+        zoneId: prev?.zoneId,
+        catchAllTag: prev?.catchAllTag,
+        lastCheckedAt: prev?.lastCheckedAt,
+        delivery: prev?.delivery,
+        deliveryFingerprint: prev?.deliveryFingerprint,
       });
     }
     mail.domains = next;
@@ -213,11 +245,19 @@ export function updateMailSettings(patch: Record<string, any>) {
       mail.activeDomain = next[0].domain;
     }
   }
+  for (const domain of mail.domains || []) {
+    if (domain.deliveryFingerprint !== deliveryFingerprint(mail, domain)) {
+      delete domain.delivery;
+      delete domain.deliveryFingerprint;
+    }
+  }
+  zaiState().mail = mail;
+  mailRevision++;
   persist();
   return publicMailSettings(mail);
 }
 
-type CfAuthOverride = {
+export type CfAuthOverride = {
   cfAuthMode?: 'token' | 'global';
   cfApiToken?: string;
   cfEmail?: string;
@@ -240,11 +280,15 @@ function cfHeaders(override?: CfAuthOverride): { headers: Record<string, string>
 }
 
 function scrub(msg: string, extraSecrets: string[]): string {
-  let out = redactError(msg, 500);
-  for (const s of extraSecrets) {
-    if (s && s.length > 4) out = out.split(s).join('[redacted]');
+  let out = msg;
+  const mail = mailState();
+  for (const s of [...extraSecrets, mail.cfApiToken, mail.cfGlobalKey, mail.inboxSecret]) {
+    if (!s) continue;
+    for (const value of [s, encodeURIComponent(s), encodeURIComponent(s).replace(/%20/g, '+')]) {
+      out = out.split(value).join('[redacted]');
+    }
   }
-  return out;
+  return redactError(out, 500);
 }
 
 async function cfCall<T = any>(
@@ -297,9 +341,9 @@ async function cfList<T = any>(path: string, override?: CfAuthOverride, perPage 
     out.push(...batch);
     const info = res?.result_info;
     const totalPages = Number(info?.total_pages) || 0;
-    if (totalPages ? page >= totalPages : batch.length < perPage) break;
+    if (totalPages ? page >= totalPages : batch.length < perPage) return out;
   }
-  return out;
+  throw new GatewayError('Cloudflare list exceeds the verification page limit; cannot verify a partial list.', 502);
 }
 
 async function findZoneForDomain(domain: string, override?: CfAuthOverride): Promise<{ id: string; name: string; status: string; accountId?: string }> {
@@ -343,8 +387,111 @@ async function resolveCfAccountId(override?: CfAuthOverride): Promise<string> {
       // Try next configured domain.
     }
   }
-  const listing = accts.map(a => `${a.name || 'account'}: ${a.id}`).join('; ');
-  throw new GatewayError(`Multiple Cloudflare accounts visible (${listing}). Paste the Account ID that owns your domain.`, 400);
+  throw new GatewayError('Multiple Cloudflare accounts visible. Run preflight and choose the account that owns your domain.', 400);
+}
+
+/** Read-only Cloudflare checks; this does not send a message or prove public DNS propagation. */
+export async function domainDeliveryStatus(rawDomain: string, override?: CfAuthOverride): Promise<MailDeliveryStatus> {
+  const mail = mailState();
+  const domain = normalizeDomain(rawDomain);
+  const entry = mail.domains?.find(d => normalizeDomain(d.domain) === domain);
+  const fingerprint = entry ? deliveryFingerprint(mail, entry) : '';
+  const revision = mailRevision;
+  const request = (deliveryRequests.get(domain) || 0) + 1;
+  deliveryRequests.set(domain, request);
+  const auth: CfAuthOverride = { cfAuthMode: mail.cfAuthMode, cfApiToken: mail.cfApiToken,
+    cfEmail: mail.cfEmail, cfGlobalKey: mail.cfGlobalKey, cfAccountId: mail.cfAccountId, ...override };
+  const out: MailDeliveryStatus = { domain, ok: false, zoneOk: false, catchAllOk: false, mx: null, checkedAt: Date.now() };
+  try {
+    if (!validDomain(domain)) throw new GatewayError('Enter a valid domain name', 400);
+    const zone = await findZoneForDomain(domain, auth);
+    out.zone = zone.name;
+    out.zoneStatus = zone.status;
+    if (domain !== zone.name) throw new GatewayError(`Automatic delivery checks require the zone apex (${zone.name}); configure subdomains manually.`, 400);
+    if (zone.status !== 'active') throw new GatewayError(`Cloudflare zone for ${domain} is "${zone.status || 'unknown'}". Finish nameserver delegation first.`, 400);
+    const account = (override?.cfAccountId ?? mail.cfAccountId ?? '').trim().toLowerCase();
+    if (account && zone.accountId !== account) throw new GatewayError('This zone does not belong to the selected Cloudflare account.', 400);
+    out.zoneOk = true;
+    const rule = (await cfCall<any>('GET', `/zones/${zone.id}/email/routing/rules/catch_all`, { override: auth }))?.result;
+    const sem = ruleSemantics(rule);
+    out.catchAllOk = sem.enabled && sem.actions.length === 1 &&
+      sem.actions[0].type === 'worker' && sem.actions[0].value.length === 1 &&
+      sem.actions[0].value[0] === (mail.workerName || 'zai-mail') &&
+      sem.matchers.length === 1 && sem.matchers[0].type === 'all';
+    try {
+      const records = await cfList<any>(`/zones/${zone.id}/dns_records?type=MX&name=${encodeURIComponent(domain)}`, auth, 100);
+      const hosts = [...new Set(records.filter(r => normalizeDomain(String(r.name || '').replace(/\.$/, '')) === domain)
+        .map(r => String(r.content || '').trim().replace(/\.$/, '').toLowerCase()))].sort();
+      const missing = CF_MX_HOSTS.filter(h => !hosts.includes(h));
+      const foreign = hosts.filter(h => !CF_MX_HOSTS.includes(h));
+      const error = missing.length ? `Missing Cloudflare MX hosts: ${missing.join(', ')}. Enable Email Routing in Cloudflare.`
+        : foreign.length ? `Foreign MX hosts remain: ${foreign.join(', ')}. Review them in Cloudflare; this tool will not delete existing mail destinations.` : undefined;
+      out.mx = { ok: !missing.length && !foreign.length, hosts, missing, foreign, ...(error ? { error } : {}) };
+    } catch (e: any) {
+      out.mx = { ok: null, hosts: [], error: scrub(String(e?.message || e), []) };
+    }
+    out.ok = out.zoneOk && out.catchAllOk && out.mx.ok === true;
+    if (!out.catchAllOk) out.error = `Catch-all is not exclusively routed to worker ${mail.workerName || 'zai-mail'}. Configure routing for this domain.`;
+    else if (!out.ok) out.error = out.mx.error || 'Could not verify MX records.';
+  } catch (e: any) {
+    out.error = scrub(String(e?.message || e), []);
+  }
+  // Do not apply a late response to newer settings, or proof obtained with unsaved credentials.
+  const current = mailState();
+  const live = current.domains?.find(d => normalizeDomain(d.domain) === domain);
+  const sameAuth = !override || (['cfAuthMode', 'cfApiToken', 'cfEmail', 'cfGlobalKey', 'cfAccountId'] as const).every(key => {
+    const value = override[key];
+    return value === undefined || value === MASK || value === current[key] || (!value && !current[key]);
+  });
+  if (live && revision === mailRevision && request === deliveryRequests.get(domain) && fingerprint === deliveryFingerprint(current, live) && sameAuth) {
+    live.delivery = out;
+    live.deliveryFingerprint = fingerprint;
+    live.lastCheckedAt = out.checkedAt;
+    persist();
+  }
+  return out;
+}
+
+export async function mailPreflight(override?: CfAuthOverride) {
+  const mail = mailState();
+  const checks: { name: string; title: string; status: 'ok' | 'warn' | 'fail' | 'pending'; detail: string; fix?: string }[] = [];
+  const domains = (mail.domains || []).filter(d => d.enabled !== false);
+  checks.push({ name: 'domains', title: 'Signup domains', status: domains.length ? 'ok' : 'fail',
+    detail: domains.length ? domains.map(d => d.domain).join(', ') : 'No enabled domain saved.', fix: domains.length ? undefined : 'Add an apex domain hosted in Cloudflare.' });
+  const risky = domains.filter(d => /\.ir$/i.test(d.domain) || (mail.blockedDomains || []).includes(d.domain));
+  if (risky.length) checks.push({ name: 'domain-support', title: 'Z.ai domain acceptance', status: 'warn', detail: `${risky.map(d => d.domain).join(', ')} may be refused by Z.ai.`, fix: 'Use another domain for signups.' });
+  let accounts: { id: string; name: string }[] = [];
+  let accountId = (override?.cfAccountId ?? mail.cfAccountId ?? '').trim().toLowerCase();
+  try {
+    accounts = (await cfList<any>('/accounts', override)).filter(a => /^[a-f0-9]{32}$/i.test(String(a?.id)))
+      .map(a => ({ id: String(a.id).toLowerCase(), name: scrub(String(a.name || 'Account'), [override?.cfApiToken || '', override?.cfGlobalKey || '']) }));
+    if (!accounts.length) throw new GatewayError('No accounts visible. Include Account Settings: Read in the token.', 400);
+    if (!accountId && accounts.length === 1) accountId = accounts[0].id;
+    if (accountId && !accounts.some(a => a.id === accountId)) throw new GatewayError('The selected account is not visible with this credential.', 400);
+    checks.push({ name: 'cloudflare', title: 'Cloudflare access', status: accountId ? 'ok' : 'fail',
+      detail: accountId ? 'Account visible with this credential.' : 'Multiple accounts visible.', fix: accountId ? undefined : 'Choose an account below.' });
+    if (accountId) {
+      const subdomain = await cfCall<any>('GET', `/accounts/${accountId}/workers/subdomain`, { override });
+      checks.push({ name: 'deployment', title: 'REST deployment', status: subdomain?.result?.subdomain ? 'ok' : 'fail',
+        detail: subdomain?.result?.subdomain ? 'workers.dev is activated. No Node or Wrangler required.' : 'workers.dev is not activated.',
+        fix: subdomain?.result?.subdomain ? undefined : 'Open Workers & Pages in Cloudflare once.' });
+    }
+  } catch (e: any) {
+    checks.push({ name: 'cloudflare', title: 'Cloudflare access', status: 'fail', detail: scrub(String(e?.message || e), []), fix: 'Check the saved credential and its permissions.' });
+  }
+  for (const d of domains) {
+    try {
+      const zone = await findZoneForDomain(d.domain, override);
+      const ok = zone.status === 'active' && zone.name === d.domain && (!accountId || zone.accountId === accountId);
+      checks.push({ name: `zone:${d.domain}`, title: d.domain, status: ok ? 'ok' : 'fail',
+        detail: ok ? 'Active apex zone in the selected account.' : 'Zone must be active, at its apex, and owned by the selected account.', fix: ok ? undefined : 'Check nameservers and account selection.' });
+    } catch (e: any) { checks.push({ name: `zone:${d.domain}`, title: d.domain, status: 'fail', detail: scrub(String(e?.message || e), []) }); }
+  }
+  checks.push({ name: 'inbox', title: 'Verification inbox', status: mail.inboxOk ? 'ok' : mail.inboxUrl ? 'warn' : 'pending',
+    detail: mail.inboxOk ? 'Saved inbox passed its last check.' : 'Deploy or test the inbox. This is separate from domain delivery.' });
+  const blocking = checks.some(c => c.status === 'fail');
+  return { ok: !blocking, blocking, checks, accounts, accountId, ready: isMailReady(mail),
+    caveat: 'Read-only checks do not prove write permissions, public DNS propagation, or end-to-end email receipt.' };
 }
 
 async function ensureMailKvNamespace(accountId: string, title = 'MAIL', override?: CfAuthOverride): Promise<string> {
@@ -366,14 +513,15 @@ export async function testWorkerInbox(rawUrl?: string, rawSecret?: string): Prom
   const inboxUrl = (rawUrl || mail.inboxUrl || '').trim();
   const secret = (rawSecret && rawSecret !== MASK ? rawSecret : mail.inboxSecret || '').trim();
   const result = (value: { ok: boolean; status?: number; count?: number; error?: string }) => {
-    if (inboxUrl === mail.inboxUrl && secret === mail.inboxSecret) { mail.inboxOk = value.ok; persist(); }
+    const current = mailState();
+    if (inboxUrl === current.inboxUrl && secret === current.inboxSecret) { current.inboxOk = value.ok; persist(); }
     return value;
   };
   if (!inboxUrl) return result({ ok: false, error: 'Worker inbox URL is not configured' });
   let parsed: URL;
   try {
     parsed = new URL(inboxUrl);
-    if (!/^https?:$/.test(parsed.protocol) || parsed.pathname !== '/inbox' || parsed.search || parsed.hash) {
+    if (!/^https?:$/.test(parsed.protocol) || parsed.pathname !== '/inbox' || parsed.search || parsed.hash || parsed.username || parsed.password) {
       return result({ ok: false, error: 'Use the production /inbox URL without query parameters' });
     }
   } catch {
@@ -403,7 +551,7 @@ export async function testWorkerInbox(rawUrl?: string, rawSecret?: string): Prom
       else if (r.status === 503) lastError = 'HTTP 503: worker unavailable or INBOX_SECRET unset';
       else lastError = `HTTP ${r.status}: inbox verification failed`;
     } catch (e: any) {
-      lastError = `Inbox request failed: ${redactError(String(e?.message || e))}`;
+      lastError = `Inbox request failed: ${scrub(String(e?.message || e), [secret])}`;
     }
     if (attempt < 3 && __mailTiming.verifyDelayMs > 0) {
       await new Promise(resolve => setTimeout(resolve, __mailTiming.verifyDelayMs));
@@ -414,6 +562,7 @@ export async function testWorkerInbox(rawUrl?: string, rawSecret?: string): Prom
 
 export async function deployMailWorker(opts: CfAuthOverride & { workerName?: string; inboxSecret?: string } = {}) {
   const mail = mailState();
+  const initialRevision = mailRevision;
   const workerName = (opts.workerName || mail.workerName || 'zai-mail')
     .trim()
     .toLowerCase()
@@ -455,6 +604,15 @@ export async function deployMailWorker(opts: CfAuthOverride & { workerName?: str
   );
   form.append('index.js', new Blob([mailWorkerSource], { type: 'application/javascript+module' }), 'index.js');
 
+  if (initialRevision !== mailRevision) throw new GatewayError('Mail settings changed while preparing deployment. Review settings and retry.', 409);
+
+  // A failed or partially propagated redeploy must not retain an old inbox/delivery verdict.
+  mail.inboxOk = false;
+  for (const d of mail.domains || []) { delete d.delivery; delete d.deliveryFingerprint; }
+  mailRevision++;
+  const deployRevision = mailRevision;
+  persist();
+
   await cfCall('PUT', `/accounts/${accountId}/workers/scripts/${encodeURIComponent(workerName)}`, {
     rawBody: form,
     override: opts,
@@ -468,11 +626,15 @@ export async function deployMailWorker(opts: CfAuthOverride & { workerName?: str
   const workerUrl = `https://${workerName}.${subdomain}.workers.dev`;
   const inboxUrl = `${workerUrl}/inbox`;
 
+  if (deployRevision !== mailRevision) throw new GatewayError('Worker deployed, but mail settings changed during deployment. Saved settings were not replaced; review and test the inbox.', 409);
+
   mail.cfAccountId = accountId;
   mail.workerName = workerName;
   mail.workerUrl = workerUrl;
   mail.inboxUrl = inboxUrl;
   mail.inboxSecret = secret;
+  mail.inboxOk = false;
+  for (const d of mail.domains || []) { delete d.delivery; delete d.deliveryFingerprint; }
   if (opts.cfAuthMode) mail.cfAuthMode = opts.cfAuthMode;
   if (opts.cfApiToken && opts.cfApiToken !== MASK) mail.cfApiToken = opts.cfApiToken.trim();
   if (opts.cfEmail) mail.cfEmail = opts.cfEmail.trim();
@@ -531,15 +693,22 @@ export async function configureEmailRouting(
   const domain = normalizeDomain(rawDomain);
   if (!validDomain(domain)) throw new GatewayError('Enter a valid domain name (for example, example.com)', 400);
 
+  mailRevision++;
+  const routingRevision = mailRevision;
+  const prior = mail.domains?.find(d => normalizeDomain(d.domain) === domain);
+  if (prior) { delete prior.delivery; delete prior.deliveryFingerprint; persist(); }
+
   const zone = await findZoneForDomain(domain, opts);
   if (domain !== zone.name) {
     throw new GatewayError(`Automatic subdomain routing is unsupported (zone apex is ${zone.name}). Route subdomains manually in Cloudflare.`, 400);
   }
-  if (zone.status && zone.status !== 'active') {
+  if (zone.status !== 'active') {
     throw new GatewayError(`Cloudflare zone for ${zone.name} is "${zone.status}". Complete nameserver delegation at your registrar first.`, 400);
   }
 
   const worker = mail.workerName || 'zai-mail';
+  const accountId = (opts.cfAccountId ?? mail.cfAccountId ?? '').trim().toLowerCase();
+  if (accountId && zone.accountId !== accountId) throw new GatewayError('This zone does not belong to the selected Cloudflare account.', 400);
   const catchAllPath = `/zones/${zone.id}/email/routing/rules/catch_all`;
   const existing = (await cfCall<any>('GET', catchAllPath, { override: opts }))?.result || {};
   const desiredRule = {
@@ -613,6 +782,7 @@ export async function configureEmailRouting(
   if (JSON.stringify(ruleSemantics(readBack)) !== JSON.stringify(expected)) {
     throw new GatewayError('Cloudflare catch-all rule did not read back pointing at the worker', 502);
   }
+  if (routingRevision !== mailRevision) throw new GatewayError('Mail settings changed during routing. Review and check delivery again.', 409);
 
   mail.domains ??= [];
   let entry = mail.domains.find(d => normalizeDomain(d.domain) === domain);
