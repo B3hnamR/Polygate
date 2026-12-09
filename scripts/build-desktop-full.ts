@@ -6,9 +6,11 @@ import { ENGINE_PACKAGES, ENGINE_VERSION } from '../backend/agent-engine';
 import { resourceManifest } from './build-desktop';
 
 const PYTHON_VERSION = 'cpython-3.12.16+20261208';
+const PYTHON_ARCHIVE_NAME = 'cpython-3.12.16+20261208-x86_64-pc-windows-msvc-install_only_stripped.tar.gz';
 const PYTHON_ASSET = 'cpython-3.12.16%2B20261208-x86_64-pc-windows-msvc-install_only_stripped.tar.gz';
 const PYTHON_URL = `https://github.com/astral-sh/python-build-standalone/releases/download/20261208/${PYTHON_ASSET}`;
-const PYTHON_SHA_URL = `${PYTHON_URL}.sha256`;
+const PYTHON_SHA_URL = 'https://github.com/astral-sh/python-build-standalone/releases/download/20261208/SHA256SUMS';
+const PYTHON_SHA256 = '82436afd216d3c0b6475bca0a89303805e1f06078403daee00704f702759c7d8';
 const REQUIRED_PY_MODULES = ['playwright', 'ddddocr', 'cv2', 'PIL', 'numpy', 'requests', 'urllib3', 'certifi', 'socks'];
 
 const hashFile = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
@@ -180,10 +182,11 @@ async function preparePython(root: string, stageDir: string): Promise<string> {
   const archive = path.join(stageDir, 'python.tar.gz');
   console.log(`[full] Downloading ${PYTHON_VERSION} standalone runtime...`);
   const [shaResp, tgzResp] = await Promise.all([fetch(PYTHON_SHA_URL), fetch(PYTHON_URL)]);
-  if (!shaResp.ok) throw new Error(`Failed to fetch Python SHA-256: ${shaResp.status}`);
+  if (!shaResp.ok) throw new Error(`Failed to fetch Python SHA256SUMS: ${shaResp.status}`);
   if (!tgzResp.ok) throw new Error(`Failed to fetch Python archive: ${tgzResp.status}`);
-  const expectedSha = (await shaResp.text()).trim().split(/\s+/)[0].toLowerCase();
-  if (!/^[a-f0-9]{64}$/.test(expectedSha)) throw new Error(`Unexpected Python sha256 content: ${expectedSha}`);
+  const shaLine = (await shaResp.text()).split(/\r?\n/).find(l => l.trim().endsWith(` ${PYTHON_ARCHIVE_NAME}`) || l.trim().endsWith(`*${PYTHON_ARCHIVE_NAME}`));
+  const expectedSha = (shaLine ? shaLine.trim().split(/\s+/)[0] : '').toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(expectedSha) || expectedSha !== PYTHON_SHA256) throw new Error(`Unexpected Python sha256 entry: ${expectedSha}`);
   const tgzBytes = Buffer.from(await tgzResp.arrayBuffer());
   const actualSha = createHash('sha256').update(tgzBytes).digest('hex');
   if (actualSha !== expectedSha) throw new Error(`Python archive checksum mismatch: expected ${expectedSha}, got ${actualSha}`);
