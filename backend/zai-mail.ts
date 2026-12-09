@@ -168,6 +168,33 @@ export function clearBlockedDomains(): string[] {
   return [];
 }
 
+export function normalizeInboxUrl(raw: string): string {
+  const u = raw.trim().replace(/\/+$/, '');
+  if (!u) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(u);
+  } catch {
+    throw new GatewayError('Invalid Worker inbox URL', 400);
+  }
+  if (!/^https?:$/.test(parsed.protocol) || parsed.search || parsed.hash || parsed.username || parsed.password) {
+    throw new GatewayError('Use the exact production /inbox URL without query parameters', 400);
+  }
+  if (!['', '/', '/inbox', '/inbox/'].includes(parsed.pathname)) {
+    throw new GatewayError('Use the exact production /inbox URL without query parameters', 400);
+  }
+  return `${parsed.origin}/inbox`;
+}
+
+export function isCustomInboxUrl(raw?: string): boolean {
+  try {
+    const norm = normalizeInboxUrl(raw || '');
+    return !!norm && !new URL(norm).hostname.toLowerCase().endsWith('.workers.dev');
+  } catch {
+    return false;
+  }
+}
+
 export function updateMailSettings(patch: Record<string, any>) {
   const previous = mailState();
   const mail: VerifiedMailSettings = { ...previous, domains: (previous.domains || []).map(d => ({ ...d })) };
@@ -191,20 +218,11 @@ export function updateMailSettings(patch: Record<string, any>) {
     if (clean) mail.workerName = clean;
   }
   if (typeof patch.inboxUrl === 'string') {
-    const u = patch.inboxUrl.trim().replace(/\/+$/, '');
+    const u = normalizeInboxUrl(patch.inboxUrl);
     if (u !== mail.inboxUrl) mail.inboxOk = false;
     if (u) {
-      let parsed: URL;
-      try {
-        parsed = new URL(u);
-      } catch {
-        throw new GatewayError('Invalid Worker inbox URL', 400);
-      }
-      if (!/^https?:$/.test(parsed.protocol) || parsed.pathname !== '/inbox' || parsed.search || parsed.hash || parsed.username || parsed.password) {
-        throw new GatewayError('Use the exact production /inbox URL without query parameters', 400);
-      }
       mail.inboxUrl = u;
-      mail.workerUrl = parsed.origin;
+      mail.workerUrl = new URL(u).origin;
     } else {
       mail.inboxUrl = '';
       mail.workerUrl = '';
@@ -508,11 +526,11 @@ async function ensureMailKvNamespace(accountId: string, title = 'MAIL', override
   return String(id);
 }
 
-export async function testWorkerInbox(rawUrl?: string, rawSecret?: string): Promise<{ ok: boolean; status?: number; count?: number; error?: string }> {
+export async function testWorkerInbox(rawUrl?: string, rawSecret?: string): Promise<{ ok: boolean; status?: number; count?: number; error?: string; workersDevBlocked?: boolean }> {
   const mail = mailState();
-  const inboxUrl = (rawUrl || mail.inboxUrl || '').trim();
+  let inboxUrl = (rawUrl || mail.inboxUrl || '').trim();
   const secret = (rawSecret && rawSecret !== MASK ? rawSecret : mail.inboxSecret || '').trim();
-  const result = (value: { ok: boolean; status?: number; count?: number; error?: string }) => {
+  const result = (value: { ok: boolean; status?: number; count?: number; error?: string; workersDevBlocked?: boolean }) => {
     const current = mailState();
     if (inboxUrl === current.inboxUrl && secret === current.inboxSecret) { current.inboxOk = value.ok; persist(); }
     return value;
@@ -520,23 +538,23 @@ export async function testWorkerInbox(rawUrl?: string, rawSecret?: string): Prom
   if (!inboxUrl) return result({ ok: false, error: 'Worker inbox URL is not configured' });
   let parsed: URL;
   try {
+    inboxUrl = normalizeInboxUrl(inboxUrl);
     parsed = new URL(inboxUrl);
-    if (!/^https?:$/.test(parsed.protocol) || parsed.pathname !== '/inbox' || parsed.search || parsed.hash || parsed.username || parsed.password) {
-      return result({ ok: false, error: 'Use the production /inbox URL without query parameters' });
-    }
-  } catch {
-    return result({ ok: false, error: 'Worker inbox URL is invalid' });
+  } catch (e: any) {
+    return result({ ok: false, error: e instanceof GatewayError ? e.message : 'Worker inbox URL is invalid' });
   }
   if (!secret) return result({ ok: false, error: 'INBOX_SECRET is not configured - deploy the worker first' });
 
   let lastStatus = 0;
   let lastError = 'Inbox check failed';
+  let workersDevBlocked = false;
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
       const r = await fetch(`${inboxUrl}?k=${encodeURIComponent(secret)}`, {
         signal: AbortSignal.timeout(8_000),
         redirect: 'manual',
       });
+      workersDevBlocked = false;
       lastStatus = r.status;
       if (r.status === 200) {
         const body: any = await r.json().catch(() => null);
@@ -551,13 +569,20 @@ export async function testWorkerInbox(rawUrl?: string, rawSecret?: string): Prom
       else if (r.status === 503) lastError = 'HTTP 503: worker unavailable or INBOX_SECRET unset';
       else lastError = `HTTP ${r.status}: inbox verification failed`;
     } catch (e: any) {
-      lastError = `Inbox request failed: ${scrub(String(e?.message || e), [secret])}`;
+      const detail = scrub(String(e?.message || e), [secret]);
+      if (parsed.hostname.toLowerCase().endsWith('.workers.dev')) {
+        workersDevBlocked = true;
+        lastError = `Inbox request failed (${detail}); workers.dev is often blocked or TLS-interrupted on this network. Attach a Custom Domain (e.g. mail.yourdomain.com) to the zai-mail worker in Cloudflare, then enter https://<subdomain>/inbox under Custom domain below and test again.`;
+      } else {
+        workersDevBlocked = false;
+        lastError = `Inbox request failed (${detail}); check that the custom domain DNS and SSL certificate are active in Cloudflare and reachable from this machine.`;
+      }
     }
     if (attempt < 3 && __mailTiming.verifyDelayMs > 0) {
       await new Promise(resolve => setTimeout(resolve, __mailTiming.verifyDelayMs));
     }
   }
-  return result({ ok: false, status: lastStatus || undefined, error: lastError });
+  return result({ ok: false, status: lastStatus || undefined, error: lastError, ...(workersDevBlocked ? { workersDevBlocked: true } : {}) });
 }
 
 export async function deployMailWorker(opts: CfAuthOverride & { workerName?: string; inboxSecret?: string } = {}) {
@@ -624,7 +649,8 @@ export async function deployMailWorker(opts: CfAuthOverride & { workerName?: str
   });
 
   const workerUrl = `https://${workerName}.${subdomain}.workers.dev`;
-  const inboxUrl = `${workerUrl}/inbox`;
+  const savedCustom = isCustomInboxUrl(mail.inboxUrl) ? normalizeInboxUrl(mail.inboxUrl!) : '';
+  const inboxUrl = savedCustom || `${workerUrl}/inbox`;
 
   if (deployRevision !== mailRevision) throw new GatewayError('Worker deployed, but mail settings changed during deployment. Saved settings were not replaced; review and test the inbox.', 409);
 
@@ -651,6 +677,7 @@ export async function deployMailWorker(opts: CfAuthOverride & { workerName?: str
     kvId,
     accountId,
     probe,
+    ...(probe.workersDevBlocked ? { workersDevBlocked: true } : {}),
     mail: publicMailSettings(mail),
     ...(probe.ok ? {} : { error: probe.error || 'Worker deployed, waiting for edge propagation' }),
   };

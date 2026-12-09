@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { settings, stateDir } from '../backend/state';
 import { preserveTestState } from './setup';
-import { __mailTiming, configureEmailRouting, domainDeliveryStatus, isMailReady, mailPreflight, mailState, publicMailSettings, testWorkerInbox, updateMailSettings, usableMailDomains } from '../backend/zai-mail';
+import { __mailTiming, configureEmailRouting, deployMailWorker, domainDeliveryStatus, isCustomInboxUrl, isMailReady, mailPreflight, mailState, normalizeInboxUrl, publicMailSettings, testWorkerInbox, updateMailSettings, usableMailDomains } from '../backend/zai-mail';
+import { chromiumInstallArgs } from '../backend/zai-doctor';
 
 const ACCOUNT = '0123456789abcdef0123456789abcdef';
 const SECOND = '1123456789abcdef0123456789abcdef';
@@ -223,4 +224,56 @@ test('UI exposes four steps, preflight account picker and saved delivery action 
   expect(source).toContain('/admin/zai/mail/delivery');
   expect(source).toContain('Visible Cloudflare accounts');
   expect(source).not.toContain('deploy-progress');
+  expect(source).toContain('Use a custom domain (recommended if workers.dev is blocked)');
+});
+
+test('normalizeInboxUrl normalizes bare custom domains, preserves them across redeploy, and flags workers.dev blocks', async () => {
+  expect(normalizeInboxUrl('https://mail.example.com')).toBe('https://mail.example.com/inbox');
+  expect(normalizeInboxUrl('https://mail.example.com/')).toBe('https://mail.example.com/inbox');
+  expect(normalizeInboxUrl('https://mail.example.com/inbox/')).toBe('https://mail.example.com/inbox');
+  expect(isCustomInboxUrl('https://mail.example.com/inbox')).toBe(true);
+  expect(isCustomInboxUrl('https://zai-mail.acme.workers.dev/inbox')).toBe(false);
+  expect(() => normalizeInboxUrl('https://mail.example.com/other')).toThrow();
+  expect(() => normalizeInboxUrl('https://mail.example.com/inbox?a=1')).toThrow();
+
+  updateMailSettings({ inboxUrl: 'https://mail.example.com' });
+  expect(mailState().inboxUrl).toBe('https://mail.example.com/inbox');
+
+  const probedUrls: string[] = [];
+  globalThis.fetch = (async (input: any, init: any = {}) => {
+    const rawUrl = String(input);
+    const u = new URL(rawUrl);
+    if (u.hostname === 'mail.example.com') {
+      probedUrls.push(rawUrl);
+      return Response.json([]);
+    }
+    if (u.pathname.endsWith('/workers/subdomain')) return success({ subdomain: 'acme' });
+    if (u.pathname.endsWith('/storage/kv/namespaces') && (!init.method || init.method === 'GET')) {
+      return Response.json({ success: true, result: [{ id: 'kv1', title: 'MAIL' }] });
+    }
+    if (u.pathname.includes('/workers/scripts/')) return success({});
+    return success({});
+  }) as typeof fetch;
+
+  const deployed = await deployMailWorker();
+  expect(deployed.ok).toBe(true);
+  expect(deployed.inboxUrl).toBe('https://mail.example.com/inbox');
+  expect(mailState().inboxUrl).toBe('https://mail.example.com/inbox');
+  expect(probedUrls.some(u => u.startsWith('https://mail.example.com/inbox?k='))).toBe(true);
+
+  globalThis.fetch = (async () => { throw new Error('TLS handshake EOF'); }) as unknown as typeof fetch;
+  const blockedWorkersDev = await testWorkerInbox('https://zai-mail.acme.workers.dev/inbox', 'sec');
+  expect(blockedWorkersDev.ok).toBe(false);
+  expect(blockedWorkersDev.workersDevBlocked).toBe(true);
+  expect(blockedWorkersDev.error).toContain('Custom Domain');
+
+  const failedCustom = await testWorkerInbox('https://mail.example.com/inbox', 'sec');
+  expect(failedCustom.ok).toBe(false);
+  expect(failedCustom.workersDevBlocked).toBeUndefined();
+  expect(failedCustom.error).toContain('custom domain DNS');
+});
+
+test('Doctor Chromium repair supports --force reinstall fallback args', () => {
+  expect(chromiumInstallArgs(false)).toEqual(['-m', 'playwright', 'install', 'chromium']);
+  expect(chromiumInstallArgs(true)).toEqual(['-m', 'playwright', 'install', '--force', 'chromium']);
 });

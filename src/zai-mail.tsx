@@ -57,7 +57,9 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
   const [newDomain, setNewDomain] = useState('');
   const [busy, setBusy] = useState('');
   const [conflict, setConflict] = useState<RoutingConflict | null>(null);
-  const [probe, setProbe] = useState<{ ok: boolean; status?: number; count?: number; error?: string } | null>(null);
+  const [probe, setProbe] = useState<{ ok: boolean; status?: number; count?: number; error?: string; workersDevBlocked?: boolean } | null>(null);
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customUserToggled, setCustomUserToggled] = useState(false);
   const [preflight, setPreflight] = useState<Preflight | null>(null);
   const [accounts, setAccounts] = useState<Preflight['accounts']>([]);
 
@@ -185,6 +187,31 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
       ...(form.inboxUrl.trim() ? { inboxUrl: form.inboxUrl.trim() } : {}),
       ...(form.inboxSecret.trim() ? { inboxSecret: form.inboxSecret.trim() } : {}),
     });
+    if (res) {
+      setProbe(res);
+      if (res.workersDevBlocked && !customUserToggled) setCustomOpen(true);
+      notice(res.ok ? `Inbox answered cleanly (${res.count ?? 0} queued messages)` : res.error || 'Inbox test failed', res.ok ? 'ok' : 'error');
+    }
+  }
+
+  async function saveAndTestInbox() {
+    const payload: Record<string, any> = {
+      cfAuthMode: form.cfAuthMode,
+      cfAccountId: form.cfAccountId.trim(),
+      cfEmail: form.cfEmail.trim(),
+      workerName: form.workerName.trim() || 'zai-mail',
+      inboxUrl: form.inboxUrl.trim(),
+      rotateDomains: form.rotateDomains,
+      activeDomain: form.activeDomain,
+    };
+    if (form.cfApiToken.trim()) payload.cfApiToken = form.cfApiToken.trim();
+    if (form.cfGlobalKey.trim()) payload.cfGlobalKey = form.cfGlobalKey.trim();
+    if (form.inboxSecret.trim()) payload.inboxSecret = form.inboxSecret.trim();
+    const saved = await run<MailSnapshot>('save', '/admin/zai/mail', payload, 'Inbox URL saved');
+    if (!saved) return;
+    setDirty(false);
+    setForm(f => ({ ...f, cfApiToken: '', cfGlobalKey: '', inboxSecret: '', inboxUrl: saved.inboxUrl || f.inboxUrl }));
+    const res = await run<any>('test', '/admin/zai/mail/test', {});
     if (res) {
       setProbe(res);
       notice(res.ok ? `Inbox answered cleanly (${res.count ?? 0} queued messages)` : res.error || 'Inbox test failed', res.ok ? 'ok' : 'error');
@@ -345,14 +372,14 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
           <Field label="Worker name" hint="Created or updated on your workers.dev subdomain">
             <input value={form.workerName} onChange={e => { setDirty(true); setForm(f => ({ ...f, workerName: e.target.value })); }} placeholder="zai-mail" />
           </Field>
-          <Field label="Worker Inbox URL" hint="Set automatically when you deploy; must end with /inbox">
+          <Field label="Worker Inbox URL" hint="Set automatically when you deploy; bare domains normalize to /inbox">
             <input
               value={form.inboxUrl}
               onChange={e => {
                 setDirty(true);
                 setForm(f => ({ ...f, inboxUrl: e.target.value }));
               }}
-              placeholder="https://zai-mail.your-sub.workers.dev/inbox"
+              placeholder="https://mail.yourdomain.com/inbox"
             />
           </Field>
           <Field label="Inbox Secret" hint={data.inboxSecretSet ? 'Saved encrypted; generated automatically on deploy if empty' : 'Generated automatically on deploy'}>
@@ -389,6 +416,41 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
             <p>{probe.ok ? `Worker inbox reachable (HTTP ${probe.status}, ${probe.count ?? 0} messages stored).` : probe.error}</p>
           </div>
         )}
+
+        <details
+          className="disclosure"
+          open={customOpen}
+          onToggle={e => {
+            const isOpen = (e.currentTarget as HTMLDetailsElement).open;
+            if (isOpen !== customOpen) {
+              setCustomOpen(isOpen);
+              setCustomUserToggled(true);
+            }
+          }}
+        >
+          <summary>Use a custom domain (recommended if workers.dev is blocked)</summary>
+          <div className="stack" style={{ marginTop: 10 }}>
+            <ol style={{ margin: '0 0 8px', paddingLeft: 18 }}>
+              <li>In Cloudflare Dashboard &rarr; Workers &amp; Pages &rarr; <code>{data.workerName}</code> &rarr; Settings &rarr; Domains &amp; Routes, add a Custom Domain (for example <code>mail.yourdomain.com</code>).</li>
+              <li>Enter <code>https://mail.yourdomain.com/inbox</code> (or <code>https://mail.yourdomain.com</code>) below and click <strong>Save &amp; test inbox</strong>. Redeploying later keeps your custom URL.</li>
+            </ol>
+            <div className="inline-form">
+              <input
+                aria-label="Custom inbox URL"
+                placeholder="https://mail.yourdomain.com/inbox"
+                value={form.inboxUrl}
+                onChange={e => {
+                  setDirty(true);
+                  setForm(f => ({ ...f, inboxUrl: e.target.value }));
+                }}
+              />
+              <Button disabled={!!busy} onClick={() => void saveAndTestInbox()}>
+                {busy === 'save' || busy === 'test' ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+                Save &amp; test inbox
+              </Button>
+            </div>
+          </div>
+        </details>
       </section>
 
       <section className="section-block form-section">

@@ -263,6 +263,10 @@ export function repairStatus(): RepairJob {
   return { ...repairJob };
 }
 
+export function chromiumInstallArgs(force = false): string[] {
+  return force ? ['-m', 'playwright', 'install', '--force', 'chromium'] : ['-m', 'playwright', 'install', 'chromium'];
+}
+
 export async function runEnvironmentRepair(action: 'venv' | 'deps' | 'chromium' | 'all' = 'all'): Promise<RepairJob> {
   if (repairJob.running) return repairStatus();
 
@@ -308,12 +312,23 @@ export async function runEnvironmentRepair(action: 'venv' | 'deps' | 'chromium' 
     if (action === 'chromium' || action === 'all') {
       const pwRes = await execFileAsync(
         targetPy,
-        ['-m', 'playwright', 'install', 'chromium'],
+        chromiumInstallArgs(false),
         { timeout: 300_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }
       );
       logs.push('Installed Playwright Chromium');
       if (pwRes.stdout) logs.push(pwRes.stdout.slice(-1500));
-      const launched = await execQuiet(targetPy, ['-c', 'from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n b=p.chromium.launch(headless=True,timeout=15000)\n b.close()'], 25_000);
+      const probeScript = 'from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n b=p.chromium.launch(headless=True,timeout=15000)\n b.close()';
+      let launched = await execQuiet(targetPy, ['-c', probeScript], 25_000);
+      if (!launched.ok) {
+        logs.push('Chromium is installed but failed to launch — reinstalling with --force…');
+        const forceRes = await execFileAsync(
+          targetPy,
+          chromiumInstallArgs(true),
+          { timeout: 300_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }
+        );
+        if (forceRes.stdout) logs.push(forceRes.stdout.slice(-1500));
+        launched = await execQuiet(targetPy, ['-c', probeScript], 25_000);
+      }
       if (!launched.ok) throw new Error('Chromium was installed but could not start. Check system libraries or security software.');
     }
 
