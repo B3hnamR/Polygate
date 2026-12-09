@@ -2,7 +2,7 @@ import {useState,useEffect,useCallback} from 'react';
 import {AlertCircle,Check,CheckCircle2,Copy,Download,Gift,KeyRound,Laptop,Loader2,Plus,RefreshCw,RotateCcw,Search,ShieldAlert,Sparkles,Trash2,Users} from 'lucide-react';
 import {api} from './api';
 import {useConfirm} from './confirm';
-import {Badge,Button,Empty,Field,Select,when} from './ui';
+import {Badge,Button,Empty,Field,QuotaRing,Select,when} from './ui';
 import type {ZaiErrorEntry,ZaiModelCap,ZaiStrategy} from '../backend/types';
 
 type Quota={remaining:number;total:number;used:number;resetsAt:number;startsAt?:number;pendingRemaining?:number;pendingTotal?:number;pendingStartsAt?:number};
@@ -232,16 +232,22 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
         {modelTotals.map(ms=>{
           const knownAccounts=ms.knownAccounts??ms.availableOn;
           const pct=ms.knownTotal>0?Math.max(0,Math.min(100,Math.round((ms.knownRemaining/ms.knownTotal)*100))):0;
+          const tone:'ok'|'low'|'warn'=pct===0?'warn':pct<=15?'low':'ok';
           return <div key={ms.model} className="pool-quota-card">
-            <span className="pool-kpi-label">{ms.model.toUpperCase()} TOKENS REMAINING</span>
-            <strong className="pool-quota-value">{Math.max(0,Math.round(ms.knownRemaining)).toLocaleString()}</strong>
+            <div className="pool-quota-head">
+              <div>
+                <span className="pool-kpi-label">{ms.model.toUpperCase()} TOKENS REMAINING</span>
+                <strong className="pool-quota-value">{Math.max(0,Math.round(ms.knownRemaining)).toLocaleString()}</strong>
+              </div>
+              {ms.knownTotal>0&&<div className="pool-quota-meter">
+                <QuotaRing pct={pct} tone={tone} size={36} label={`${ms.model} ${pct}% remaining`}/>
+                <span className={`quota-pct ${tone}`}>{pct}%</span>
+              </div>}
+            </div>
             <span className="pool-quota-sub">
               {knownAccounts}/{ms.totalAccounts} accounts with known quota | {Math.max(0,Math.round(ms.quotaEligibleEstimate)).toLocaleString()} quota-eligible estimate
               {ms.nextReleaseAt>Date.now()?` · next reset ${when(ms.nextReleaseAt)}`:''}
             </span>
-            {ms.knownTotal>0&&<div className="zai-bar" style={{marginTop:4}}>
-              <span className={pct===0?'warn':pct<=15?'low':''} style={{width:`${pct}%`}}/>
-            </div>}
           </div>;
         })}
       </div>
@@ -351,24 +357,31 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
               {a.problem||a.quotaCheckError}
             </p>}
 
-            {qEntries.length>0&&<div className="zai-quotas">
+            {qEntries.length>0&&<div className="quota-strip">
               {qEntries.map(([model,q])=>{
                 const pct=q.total>0?Math.max(0,Math.min(100,Math.round((q.remaining/q.total)*100))):0;
                 const cap=a.modelCaps?.[model];
                 const blk=a.blocked?.[model];
                 const capActive=cap&&cap.releaseAt>now;
                 const hasPending=(q.pendingRemaining||0)>0&&(q.pendingStartsAt||0)>now;
-                return <div key={model} className="zai-quota-row">
-                  <div className="zai-q-label">
-                    <span className="mono">{model}</span>
-                    <span className="mono muted">
-                      {fmtTokens(q.remaining)} / {fmtTokens(q.total)}
-                      {q.resetsAt>now?` · resets ${when(q.resetsAt)}`:''}
-                      {hasPending?` · +${fmtTokens(q.pendingRemaining!)} opens ${when(q.pendingStartsAt!)}`:''}
-                    </span>
+                const tone:'ok'|'low'|'warn'=capActive||blk||pct===0?'warn':pct<15?'low':'ok';
+                return <div key={model} className={`quota-tile ${tone}`}>
+                  <QuotaRing pct={pct} tone={tone} size={28} label={`${model} ${pct}% remaining`}/>
+                  <div className="quota-tile-main">
+                    <div className="quota-tile-top">
+                      <span className="mono quota-tile-name">{model}</span>
+                      <span className="mono quota-tile-nums">
+                        <strong>{fmtTokens(q.remaining)}</strong>
+                        <span className="muted">/ {fmtTokens(q.total)}</span>
+                        <span className={`quota-pct ${tone}`}>{pct}%</span>
+                      </span>
+                    </div>
+                    {(q.resetsAt>now||hasPending||capActive||blk)&&<div className="quota-tile-sub muted">
+                      {q.resetsAt>now&&<span>Resets {when(q.resetsAt)}</span>}
+                      {hasPending&&<span>+{fmtTokens(q.pendingRemaining!)} opens {when(q.pendingStartsAt!)}</span>}
+                      {(capActive||blk)&&<span className="amber">{blk?blk.message:cap?.message}</span>}
+                    </div>}
                   </div>
-                  <div className="zai-bar"><span style={{width:`${pct}%`}} className={capActive||blk?'warn':pct<15?'low':'ok'}/></div>
-                  {(capActive||blk)&&<small className="amber">{blk?blk.message:cap?.message}</small>}
                 </div>;
               })}
             </div>}

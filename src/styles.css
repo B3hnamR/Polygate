@@ -1202,7 +1202,8 @@ nav.ag-q-tabs{flex-direction:row;align-items:center}.agent-folder-trust>p.subtle
 .zai-quota-row{display:flex;flex-direction:column;gap:4px}
 .zai-q-label{display:flex;justify-content:space-between;gap:10px;font-size:var(--fs-xs)}
 .zai-bar{height:5px;border-radius:var(--r-pill);background:var(--line);overflow:hidden}
-.zai-bar>span{display:block;height:100%;border-radius:var(--r-pill);background:var(--accent)}
+.zai-bar>span{display:block;height:100%;border-radius:var(--r-pill);background:var(--accent-dim)}
+.zai-bar>span.ok{background:var(--green)}
 .zai-bar>span.low{background:var(--amber)}
 .zai-bar>span.warn{background:var(--red)}
 .zai-err-foot{margin-top:8px}
@@ -1326,3 +1327,28 @@ a.button{text-decoration:none}
 .faint{color:var(--placeholder)}
 .cell-wrap{white-space:normal;overflow-wrap:anywhere}
 .deepai-endpoints{line-height:1.8;margin:8px 0 0;padding-left:18px}
+
+/* Compact radial-ring quota tiles for Z.ai & DeepAI */
+.quota-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.quota-tile{display:flex;align-items:center;gap:10px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface);min-width:0}
+.quota-tile.low{border-color:color-mix(in srgb,var(--amber) 40%,var(--line));background:color-mix(in srgb,var(--amber-soft) 45%,var(--surface))}
+.quota-tile.warn{border-color:color-mix(in srgb,var(--red) 40%,var(--line));background:color-mix(in srgb,var(--red-soft) 45%,var(--surface))}
+.quota-tile-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.quota-tile-top{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.quota-tile-name{font-size:var(--fs-xs);font-weight:650;color:var(--text)}
+.quota-tile-nums{display:inline-flex;align-items:baseline;gap:4px;font-size:var(--fs-xs);font-variant-numeric:tabular-nums;color:var(--text)}
+.quota-tile-sub{display:flex;flex-wrap:wrap;gap:4px 8px;font-size:var(--fs-2xs);line-height:1.35}
+.quota-pct{display:inline-flex;align-items:center;padding:1px 6px;border-radius:var(--r-pill);font-size:var(--fs-2xs);font-weight:650;font-variant-numeric:tabular-nums;margin-left:4px}
+.quota-pct.ok{color:var(--green);background:var(--green-soft)}
+.quota-pct.low{color:var(--amber);background:var(--amber-soft)}
+.quota-pct.warn{color:var(--red);background:var(--red-soft)}
+.quota-ring{display:inline-flex;align-items:center;justify-content:center;flex:none}
+.quota-ring svg{display:block}
+.quota-ring-track{fill:none;stroke:var(--line-strong)}
+.quota-ring-fill{fill:none;transition:stroke-dashoffset 220ms ease}
+.quota-ring.ok .quota-ring-fill{stroke:var(--green)}
+.quota-ring.low .quota-ring-fill{stroke:var(--amber)}
+.quota-ring.warn .quota-ring-fill{stroke:var(--red)}
+.pool-quota-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.pool-quota-head>div{display:flex;flex-direction:column;gap:4px;min-width:0}
+.pool-quota-meter{display:inline-flex;align-items:center;gap:8px;flex:none}

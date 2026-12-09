@@ -68,6 +68,19 @@ export function useCancel(onLeave=true){
   return {start:()=>{ref.current?.abort();const c=new AbortController();ref.current=c;return c.signal;},cancel:()=>{ref.current?.abort();ref.current=null;}};
 }
 export function Progress({value,label}:{value:number;label?:string}){return <div className="progress" role="progressbar" aria-valuenow={Math.round(value)} aria-valuemin={0} aria-valuemax={100} aria-label={label}><i style={{width:Math.max(2,Math.min(100,value))+'%'}}/></div>;}
+export function QuotaRing({pct,tone='ok',size=28,label}:{pct:number;tone?:'ok'|'low'|'warn';size?:number;label?:string}){
+  const clamped=Math.max(0,Math.min(100,Math.round(pct)));
+  const stroke=size>=34?3.5:3;
+  const r=(size-stroke)/2;
+  const c=2*Math.PI*r;
+  const offset=c*(1-clamped/100);
+  return <span className={`quota-ring ${tone}`} style={{width:size,height:size}} role="meter" aria-valuenow={clamped} aria-valuemin={0} aria-valuemax={100} aria-label={label||`${clamped}% remaining`}>
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
+      <circle className="quota-ring-track" cx={size/2} cy={size/2} r={r} strokeWidth={stroke}/>
+      {clamped>0&&<circle className="quota-ring-fill" cx={size/2} cy={size/2} r={r} strokeWidth={stroke} strokeDasharray={c} strokeDashoffset={offset} strokeLinecap="round" transform={`rotate(-90 ${size/2} ${size/2})`}/>}
+    </svg>
+  </span>;
+}
 // Arrows wrap; Home/End select the first/last enabled tab. Only the selected tab is a tab stop.
 export const tabKeys=(e:KeyboardEvent<HTMLElement>)=>{if(e.defaultPrevented||!['ArrowRight','ArrowLeft','Home','End'].includes(e.key))return;const tabs=[...e.currentTarget.querySelectorAll<HTMLElement>('[role=tab]')].filter(t=>!t.matches(':disabled,[aria-disabled="true"]'));const i=tabs.indexOf(e.target as HTMLElement);if(i<0)return;e.preventDefault();const t=tabs[e.key==='Home'?0:e.key==='End'?tabs.length-1:(i+(e.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length];t.focus();t.click();};
 // A dropdown in the app's own style (the browser's native list ignores the theme). It reads plain <option> children, so a

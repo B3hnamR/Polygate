@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { api } from './api';
 import { useConfirm } from './confirm';
-import { Badge, Button, Empty, Field, when } from './ui';
+import { Badge, Button, Empty, Field, QuotaRing, when } from './ui';
 import type { Notice } from './panels';
 import type { DeepaiAllowance } from '../backend/types';
 
@@ -434,26 +434,33 @@ export function DeepaiAccounts({
             </div>
           </div>
 
-          <div className="pool-quota-grid">
-            <div className="pool-quota-card">
-              <span className="pool-kpi-label">Total Theos Available</span>
-              <strong className="pool-quota-value">{fmtTheos(availableTheos)}</strong>
-              <span className="pool-quota-sub">
-                {knownTheos}/{data.accounts.length} accounts with known balance | {withTheos} with balance
-                {totalGranted > 0 ? ` | ${fmtTheos(totalGranted)} total granted` : ''}
-                {totalTheos > availableTheos ? ` | ${fmtTheos(totalTheos)} total incl. paused` : ''}
-                {nextRefreshAt > Date.now() ? ` · next reset ${when(nextRefreshAt)}` : ''}
-              </span>
-              {totalGranted > 0 && (
-                <div className="zai-bar" style={{ marginTop: 4 }}>
-                  <span
-                    className={theosPct === 0 ? 'warn' : theosPct <= 15 ? 'low' : ''}
-                    style={{ width: `${theosPct}%` }}
-                  />
+          {(() => {
+            const theosTone: 'ok' | 'low' | 'warn' = theosPct === 0 ? 'warn' : theosPct <= 15 ? 'low' : 'ok';
+            return (
+              <div className="pool-quota-grid">
+                <div className="pool-quota-card">
+                  <div className="pool-quota-head">
+                    <div>
+                      <span className="pool-kpi-label">Total Theos Available</span>
+                      <strong className="pool-quota-value">{fmtTheos(availableTheos)}</strong>
+                    </div>
+                    {totalGranted > 0 && (
+                      <div className="pool-quota-meter">
+                        <QuotaRing pct={theosPct} tone={theosTone} size={36} label={`Theos ${theosPct}% remaining`} />
+                        <span className={`quota-pct ${theosTone}`}>{theosPct}%</span>
+                      </div>
+                    )}
+                  </div>
+                  <span className="pool-quota-sub">
+                    {knownTheos}/{data.accounts.length} accounts with known balance | {withTheos} with balance
+                    {totalGranted > 0 ? ` | ${fmtTheos(totalGranted)} total granted` : ''}
+                    {totalTheos > availableTheos ? ` | ${fmtTheos(totalTheos)} total incl. paused` : ''}
+                    {nextRefreshAt > Date.now() ? ` · next reset ${when(nextRefreshAt)}` : ''}
+                  </span>
                 </div>
-              )}
-            </div>
-          </div>
+              </div>
+            );
+          })()}
 
           <div className="zai-actions-bar">
             <Button variant="primary" disabled={!!busy || !!login?.running} onClick={() => void startLogin()}>
@@ -885,18 +892,20 @@ export function DeepaiAccounts({
                       : NaN;
                     if (!Number.isFinite(rawBal) || !Number.isFinite(rawGranted) || rawGranted <= 0) return null;
                     const pct = Math.max(0, Math.min(100, Math.round((rawBal / rawGranted) * 100)));
+                    const tone: 'ok' | 'low' | 'warn' = pct === 0 ? 'warn' : pct <= 15 ? 'low' : 'ok';
                     return (
-                      <div className="zai-quotas">
-                        <div className="zai-quota-row">
-                          <div className="zai-q-label">
-                            <span className="mono">Theos allowance</span>
-                            <span className="muted mono">{fmtTheos(rawBal)} / {fmtTheos(rawGranted)}</span>
-                          </div>
-                          <div className="zai-bar">
-                            <span
-                              className={pct === 0 ? 'warn' : pct <= 15 ? 'low' : ''}
-                              style={{ width: `${pct}%` }}
-                            />
+                      <div className="quota-strip">
+                        <div className={`quota-tile ${tone}`}>
+                          <QuotaRing pct={pct} tone={tone} size={28} label={`Theos allowance ${pct}% remaining`} />
+                          <div className="quota-tile-main">
+                            <div className="quota-tile-top">
+                              <span className="mono quota-tile-name">Theos allowance</span>
+                              <span className="mono quota-tile-nums">
+                                <strong>{fmtTheos(rawBal)}</strong>
+                                <span className="muted">/ {fmtTheos(rawGranted)}</span>
+                                <span className={`quota-pct ${tone}`}>{pct}%</span>
+                              </span>
+                            </div>
                           </div>
                         </div>
                       </div>
