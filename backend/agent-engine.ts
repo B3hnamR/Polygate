@@ -162,7 +162,7 @@ export function installEngine(o: InstallOptions = {}) {
   return installing;
 }
 async function doInstall(o: InstallOptions) {
-  const p = enginePaths(); if (activeEngineSource(p, o.arch || process.arch)) return;
+  const p = enginePaths(); const active = activeEngineSource(p, o.arch || process.arch); if (active && isVerifiedSource(active)) return;
   if (!o.source && process.platform !== 'win32') throw new GatewayError('The agent runs in the Windows desktop app.', 404, 'agent_desktop_only');
   const arch = o.arch || process.arch; const pkg = ENGINE_PACKAGES[arch];
   if (!pkg) throw new GatewayError(`The agent engine is not available for Windows on ${arch}.`, 501, 'agent_engine_unsupported');
@@ -234,11 +234,16 @@ export function pruneOldEngines(p: Paths = enginePaths(), afterInstall = false) 
   return removed;
 }
 // The installed program is checked against the hash recorded at install before every start.
+function isVerifiedSource(src: { exe: string; manifest: Manifest }): boolean {
+  try {
+    const h = createHash('sha256'); const fd = openSync(src.exe, 'r'); const chunk = Buffer.alloc(4 * 1024 * 1024);
+    try { let n; while ((n = readSync(fd, chunk, 0, chunk.length, null)) > 0) h.update(chunk.subarray(0, n)); } finally { closeSync(fd); }
+    return h.digest('hex') === src.manifest.exeSha256;
+  } catch { return false; }
+}
 function verifiedExe(p: Paths) {
-  const src = activeEngineSource(p); if (!src) throw new GatewayError('Install the agent engine first.', 409, 'agent_engine_not_installed'); const m = src.manifest;
-  const h = createHash('sha256'); const fd = openSync(src.exe, 'r'); const chunk = Buffer.alloc(4 * 1024 * 1024);
-  try { let n; while ((n = readSync(fd, chunk, 0, chunk.length, null)) > 0) h.update(chunk.subarray(0, n)); } finally { closeSync(fd); }
-  if (h.digest('hex') !== m.exeSha256) throw new GatewayError('The agent engine program has changed since it was installed. Remove it and install it again.', 409, 'agent_engine_changed');
+  const src = activeEngineSource(p); if (!src) throw new GatewayError('Install the agent engine first.', 409, 'agent_engine_not_installed');
+  if (!isVerifiedSource(src)) throw new GatewayError('The agent engine program has changed since it was installed. Remove it and install it again.', 409, 'agent_engine_changed');
   return src.exe;
 }
 
@@ -334,7 +339,11 @@ const sha256 = (data: string | Buffer) => createHash('sha256').update(data).dige
 // Writes the engine's configuration and returns it, with the hash of every file written (the configuration watch compares against them).
 function writeEngineFiles(p: Paths, gatewayUrl: string) {
   for (const dir of [p.configDir, path.join(p.configDir, PLUGIN), p.cache, p.state, p.userhome, p.data, p.skills]) mkdirSync(dir, { recursive: true });
-  const cfg = engineConfig({ gatewayUrl, models: agentModels(), protect: [stateDir, p.root, p.data], shell: process.platform === 'win32' ? chooseShell() : undefined, mcp: !!settings.mcp?.agentTools?.length, skills: p.skills });
+  const active = activeEngineSource(p);
+  const bundledProtect = active?.bundled
+    ? [path.dirname(active.exe), path.resolve(import.meta.dir), ...(typeof (process as any).resourcesPath === 'string' ? [path.resolve((process as any).resourcesPath)] : [])]
+    : [];
+  const cfg = engineConfig({ gatewayUrl, models: agentModels(), protect: [stateDir, p.root, p.data, ...bundledProtect], shell: process.platform === 'win32' ? chooseShell() : undefined, mcp: !!settings.mcp?.agentTools?.length, skills: p.skills });
   const files: [string, string][] = [
     [path.join(p.configDir, 'opencode.json'), JSON.stringify(cfg, null, 1)],
     [path.join(p.configDir, PLUGIN, 'package.json'), JSON.stringify({ name: PLUGIN, version: '1.0.0', type: 'module', main: 'index.js', exports: { '.': './index.js' } }, null, 1)],

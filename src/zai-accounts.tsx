@@ -1,4 +1,4 @@
-import {useState,useEffect,useCallback} from 'react';
+import {useState,useEffect,useCallback,useRef} from 'react';
 import {AlertCircle,Check,CheckCircle2,Copy,Download,Gift,KeyRound,Laptop,Loader2,Plus,RefreshCw,RotateCcw,Search,ShieldAlert,Sparkles,Trash2,Users} from 'lucide-react';
 import {api} from './api';
 import {useConfirm} from './confirm';
@@ -76,17 +76,26 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
   const load=useCallback(()=>api('/admin/zai').then(d=>setList(d as List)).catch(e=>setError(e.message)),[]);
   useEffect(()=>{void load();void api('/admin/zai/zcode-status').then(d=>setZcodeApp(d as ZcodeAppInfo)).catch(()=>{});},[load]);
 
+  const onImportedRef=useRef(onImported);onImportedRef.current=onImported;
+  const copiedTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
+  const markCopied=(tag:string)=>{
+    setCopied(tag);
+    if(copiedTimer.current)clearTimeout(copiedTimer.current);
+    copiedTimer.current=setTimeout(()=>setCopied(''),2500);
+  };
+  useEffect(()=>()=>{if(copiedTimer.current)clearTimeout(copiedTimer.current);},[]);
+
   const isOAuthRunning=oauthActive(oauth);
   useEffect(()=>{
     if(!isOAuthRunning)return;
     const t=setInterval(()=>{
       void api('/admin/zai/login/status').then((s:OAuthFlow)=>{
         setOauth(s);
-        if(s.state==='done'){void load();onImported();}
+        if(s.state==='done'){void load();onImportedRef.current();}
       }).catch(()=>{});
     },1800);
     return()=>clearInterval(t);
-  },[isOAuthRunning,load,onImported]);
+  },[isOAuthRunning,load]);
 
   async function run<T=any>(tag:string,fn:()=>Promise<T>){
     setBusy(tag);setError('');setNote(null);
@@ -113,7 +122,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
     try{
       const r=await api('/admin/zai/export',{id});
       await navigator.clipboard.writeText(JSON.stringify(r,null,2));
-      setCopied(id);setTimeout(()=>setCopied(''),2500);
+      markCopied(id);
     }catch(e:any){setError(e?.message||'Could not copy share bundle.');}
   }
 
@@ -121,16 +130,18 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
     try{
       const r=await api('/admin/zai/export-all',{});
       await navigator.clipboard.writeText(JSON.stringify(r,null,2));
-      setCopied('all');setTimeout(()=>setCopied(''),2500);
+      markCopied('all');
     }catch(e:any){setError(e?.message||'Could not copy share bundles.');}
   }
 
   async function copyPassword(id:string){
-    await run('password:'+id,async()=>{
+    setBusy('password:'+id);setError('');setNote(null);
+    try{
       const r=await api('/admin/zai/account/password',{id});
       await navigator.clipboard.writeText(r.password);
-      setCopied('password:'+id);setTimeout(()=>setCopied(''),2500);
-    });
+      markCopied('password:'+id);
+    }catch(e:any){setError(e?.message||'Could not copy signup password.');}
+    finally{setBusy('');}
   }
 
   async function startOAuth(){
@@ -186,6 +197,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
   });
 
   return <div className="zai-box">{dialog}
+    {!list&&error&&<div className="error-banner" role="alert"><AlertCircle size={15}/><span>{error}</span></div>}
     {!list&&error&&<Button disabled={!!busy} onClick={()=>void run('load',()=>api('/admin/zai'))}>Try again</Button>}
     {!list&&!error&&<div className="loading"><Loader2 className="spin"/> Loading Z.ai accounts…</div>}
     {list&&<>
@@ -224,7 +236,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
         </div>
         <div className="pool-kpi">
           <span className="pool-kpi-label">Strategy</span>
-          <strong className="pool-kpi-value mono">{poolMode==='single'?'single':strategy}</strong>
+          <strong className="pool-kpi-value compact mono" title={poolMode==='single'?'single':strategy}>{poolMode==='single'?'single':strategy}</strong>
         </div>
       </div>
 
@@ -336,9 +348,9 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
                 {poolMode==='single'&&!a.active&&a.enabled&&!isDead&&<Button disabled={!!busy} onClick={()=>void run('act:'+a.id,()=>api('/admin/zai/account',{id:a.id,active:true}))}>Use</Button>}
                 {hasRecoverableIssue&&<Button disabled={!!busy} title="Clear recorded problem and model caps" onClick={()=>void run('clr:'+a.id,()=>api('/admin/zai/account',{id:a.id,clearProblem:true,clearBlock:true}))}>Clear</Button>}
                 <Button disabled={!!busy} title="Check & claim billing/drop plans" onClick={()=>void run('clm:'+a.id,()=>api(`/admin/zai/accounts/${encodeURIComponent(a.id)}/claim-start`,{}))}><Sparkles size={13}/>Claim</Button>
-                <Button disabled={!!busy} title="Refresh token quota" onClick={()=>void run('ref:'+a.id,()=>api('/admin/zai/refresh',{id:a.id}))}><RefreshCw size={13} className={busy==='ref:'+a.id?'spin':''}/></Button>
-                <Button disabled={!!busy} title="Copy autozcoder-account share bundle" onClick={()=>void copyShare(a.id)}>{copied===a.id?<Check size={13}/>:<Copy size={13}/>}</Button>
-                <Button disabled={!!busy||!a.hasPassword} title={a.hasPassword?'Copy saved signup password (gateway computer only)':'No signup password was saved'} onClick={()=>void copyPassword(a.id)}>{copied==='password:'+a.id?<Check size={13}/>:<KeyRound size={13}/>}</Button>
+                <Button disabled={!!busy} aria-label={`Refresh quota for ${accountLabel(a)}`} title="Refresh token quota" onClick={()=>void run('ref:'+a.id,()=>api('/admin/zai/refresh',{id:a.id}))}><RefreshCw size={13} className={busy==='ref:'+a.id?'spin':''}/></Button>
+                <Button disabled={!!busy} aria-label={`Copy share bundle for ${accountLabel(a)}`} title="Copy autozcoder-account share bundle" onClick={()=>void copyShare(a.id)}>{copied===a.id?<Check size={13}/>:<Copy size={13}/>}</Button>
+                <Button disabled={!!busy||!a.hasPassword} aria-label={`Copy saved password for ${accountLabel(a)}`} title={a.hasPassword?'Copy saved signup password (gateway computer only)':'No signup password was saved'} onClick={()=>void copyPassword(a.id)}>{copied==='password:'+a.id?<Check size={13}/>:<KeyRound size={13}/>}</Button>
                 <Button disabled={!!busy} onClick={()=>void run('tog:'+a.id,()=>api('/admin/zai/account',{id:a.id,enabled:!a.enabled})).then(r=>{if(r)onImported();})}>{a.enabled?'Disable':'Enable'}</Button>
                 <button className="icon-button danger" aria-label={`Remove ${accountLabel(a)}`} disabled={!!busy} onClick={async()=>{if(await confirm(<>Remove Z.ai account <strong>{accountLabel(a)}</strong>?</>,{title:'Remove account',confirm:'Remove'}))void run('rm:'+a.id,()=>api('/admin/zai/remove',{id:a.id})).then(r=>{if(r)onImported();});}}><Trash2 size={14}/></button>
               </div>
@@ -364,7 +376,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
                 const blk=a.blocked?.[model];
                 const capActive=cap&&cap.releaseAt>now;
                 const hasPending=(q.pendingRemaining||0)>0&&(q.pendingStartsAt||0)>now;
-                const tone:'ok'|'low'|'warn'=capActive||blk||pct===0?'warn':pct<15?'low':'ok';
+                const tone:'ok'|'low'|'warn'=capActive||blk||pct===0?'warn':pct<=15?'low':'ok';
                 return <div key={model} className={`quota-tile ${tone}`}>
                   <QuotaRing pct={pct} tone={tone} size={28} label={`${model} ${pct}% remaining`}/>
                   <div className="quota-tile-main">
@@ -379,7 +391,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
                     {(q.resetsAt>now||hasPending||capActive||blk)&&<div className="quota-tile-sub muted">
                       {q.resetsAt>now&&<span>Resets {when(q.resetsAt)}</span>}
                       {hasPending&&<span>+{fmtTokens(q.pendingRemaining!)} opens {when(q.pendingStartsAt!)}</span>}
-                      {(capActive||blk)&&<span className="amber">{blk?blk.message:cap?.message}</span>}
+                      {(capActive||blk)&&<span className="red">{blk?blk.message:cap?.message}</span>}
                     </div>}
                   </div>
                 </div>;

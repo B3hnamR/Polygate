@@ -267,6 +267,25 @@ describe('portable cache ownership', () => {
     relative.start(); relative.prune();
     expect(relative.launches).toEqual([]); expect(relative.removed).toEqual([]);
   });
+
+  test('full bundle cache stays isolated from standard copies and prunes old full copies', () => {
+    const f = fixture();
+    f.put(win.join(win.dirname(temporaryExe), 'resources', 'python', 'python.exe'), 'python');
+    const standard = f.copy(version);
+    f.start();
+    expect(f.launches).toHaveLength(1);
+    expect(f.launches[0][0]).toBe(win.join(base, `${version}-full`, 'Polygate.exe'));
+    expect(String(f.ofs.readFileSync(win.join(base, `${version}-full`, '.polygate-copy')))).toStartWith(`${version}-full `);
+    expect(f.ofs.existsSync(standard)).toBe(true);
+
+    const runningFull = fixture({ exe: win.join(base, `${version}-full`, 'Polygate.exe'), inherited: false });
+    runningFull.put(win.join(base, `${version}-full`, 'resources', 'python', 'python.exe'), 'python');
+    runningFull.copy(`${version}-full`);
+    const oldFull = runningFull.copy('0.6.5-full');
+    runningFull.start(); runningFull.prune();
+    expect(runningFull.launches).toEqual([]);
+    expect(runningFull.removed).toEqual([oldFull]);
+  });
 });
 
 test('the update acknowledgement requires a rendered workspace and a session that can read this desktop version', async () => {

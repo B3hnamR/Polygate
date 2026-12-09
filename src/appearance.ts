@@ -23,7 +23,7 @@ export const FONTS: { id: string; label: string; note: string; family: string }[
   { id: 'instrument', label: 'Instrument Sans', note: 'Calm, soft curves', family: "'Agent Instrument Sans',sans-serif" },
   { id: 'dm-sans', label: 'DM Sans', note: 'Rounder and friendly', family: "'Agent DM Sans',sans-serif" },
   { id: 'figtree', label: 'Figtree', note: 'Light and friendly', family: "'Agent Figtree',sans-serif" },
-  { id: 'system', label: 'System', note: 'Segoe UI, as Windows draws it', family: "'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif" },
+  { id: 'system', label: 'System', note: 'System UI font', family: "system-ui,-apple-system,'Segoe UI Variable Text','Segoe UI',sans-serif" },
 ];
 
 export const TEXT_SIZES: { id: string; label: string }[] = [

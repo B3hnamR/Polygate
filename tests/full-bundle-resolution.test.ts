@@ -8,7 +8,9 @@ import { preserveTestState } from './setup';
 const restore = preserveTestState();
 
 const { activeEngineSource, ENGINE_PACKAGES, ENGINE_VERSION, enginePaths, findBundledEngine } = await import('../backend/agent-engine');
-const { findBundledPlaywrightBrowsersDir, findBundledPythonExe } = await import('../backend/zai-doctor');
+const { CaptchaTicketPool, findMintScript, tokenizeCommand } = await import('../backend/zai-captcha');
+const { stateDir } = await import('../backend/state');
+const { findBundledPlaywrightBrowsersDir, findBundledPythonExe, writablePlaywrightBrowsersDir } = await import('../backend/zai-doctor');
 
 test('bundled Agent engine discovery validates pinned version, package integrity, and sha256 digest', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'pg-bundle-engine-'));
@@ -91,7 +93,66 @@ test('bundled Python and Playwright Chromium helpers find only populated directo
     expect(findBundledPythonExe([emptyDir])).toBe('');
     expect(findBundledPlaywrightBrowsersDir([emptyDir, pwEmpty, pwValid])).toBe(pwValid);
     expect(findBundledPlaywrightBrowsersDir([emptyDir, pwEmpty])).toBe('');
+    expect(writablePlaywrightBrowsersDir()).toBe(path.join(stateDir, 'ms-playwright'));
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('captcha helpers resolve cwd mint scripts, tokenize quoted commands, and schedule pool refills cleanly', async () => {
+  expect(tokenizeCommand('"C:\\Program Files\\Bun\\bun.exe" run "C:\\My Scripts\\mint.js" --flag')).toEqual([
+    'C:\\Program Files\\Bun\\bun.exe',
+    'run',
+    'C:\\My Scripts\\mint.js',
+    '--flag',
+  ]);
+
+  const root = mkdtempSync(path.join(tmpdir(), 'pg-mint-cwd-'));
+  const prevCwd = process.cwd();
+  try {
+    mkdirSync(path.join(root, 'captcha-mint'), { recursive: true });
+    const mintPath = path.join(root, 'captcha-mint', 'mint.js');
+    writeFileSync(mintPath, '// test mint');
+    process.chdir(root);
+    const resolved = findMintScript();
+    expect(resolved.toLowerCase()).toBe(mintPath.toLowerCase());
+  } finally {
+    process.chdir(prevCwd);
+    rmSync(root, { recursive: true, force: true });
+  }
+
+  const calls: string[] = [];
+  let seq = 0;
+  const pool = new CaptchaTicketPool({
+    size: 2,
+    ttlSeconds: 75,
+    mint: async opts => {
+      calls.push(opts?.proxyUrl || 'direct');
+      seq++;
+      if (seq === 2) throw new Error('transient mint error');
+      return {
+        param: `token-${seq}`,
+        region: 'sgp',
+        mintedAt: Date.now(),
+      };
+    },
+  });
+  pool.start();
+  try {
+    // Allow initial background topUp: first succeeds, second fails and should keep targetSize=2 refills scheduled.
+    await new Promise(r => setTimeout(r, 90));
+    expect(calls.filter(c => c === 'direct').length).toBeGreaterThanOrEqual(2);
+    expect(Boolean((pool as any).timer)).toBe(true);
+
+    const directCallsBeforeProxy = calls.length;
+    const proxied = await pool.takeOrMint({ proxyUrl: 'http://127.0.0.1:8080' });
+    expect(proxied?.param).toStartWith('token-');
+    expect(calls.slice(directCallsBeforeProxy)).toContain('http://127.0.0.1:8080');
+
+    // Unproxied prefetched ticket should still be served without minting another proxied call.
+    const directTicket = await pool.takeOrMint();
+    expect(directTicket?.param).toStartWith('token-');
+  } finally {
+    pool.stop();
   }
 });

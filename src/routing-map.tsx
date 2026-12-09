@@ -21,15 +21,13 @@ type Line={id:string;from:string;to:string;state:LineState;why:string;order?:num
 type Picked={type:'node'|'line';id:string}|null;
 // A line being dragged. from: where it starts. replace: the node an existing line ended on, when its end was picked up. reverse: dragged from an exit back to a provider.
 type Wire={from:string;at:Point;replace?:string;reverse?:boolean};
-const ZAI_NOT_SHARED='Z.ai does not follow the shared route. It keeps its own exit: Direct or a proxy of your own.';
-
 const NODE_W=236,NODE_H=116,ROW_GAP=18,COLS={requests:0,providers:292,gate:584,routes:876};
 const LAYOUT_KEY='polygate-map-layout';
 const providerNode=(id:string)=>'p:'+id,routeNode=(id:string)=>'r:'+id;
 const readLayout=():Record<string,Point>=>{try{return JSON.parse(localStorage.getItem(LAYOUT_KEY)||'{}')||{};}catch{return {};}};
 const writeLayout=(l:Record<string,Point>)=>{try{localStorage.setItem(LAYOUT_KEY,JSON.stringify(l));}catch{/* storage can be disabled; the layout then lasts until the page closes */}};
 const kindName=(r:Route)=>r.id==='proxy-pool'?'Proxy pool':r.id==='psiphon'?'Psiphon':r.id==='surfshark'?'Surfshark':r.kind==='direct'?'Direct':r.kind==='warp'?'WARP':r.kind==='relay'?(r.deployed?.platform?`Relay · ${r.deployed.platform[0].toUpperCase()+r.deployed.platform.slice(1)}`:'Relay'):'Proxy';
-const providerKind=(p:Provider)=>p.kind==='free'?'Built in · OpenCode Free':p.kind==='kilo'?'Built in · Kilo':p.kind==='zai'?'Built in · Z.ai':p.kind==='opencode'?'OpenCode server':'OpenAI compatible';
+const providerKind=(p:Provider)=>p.kind==='free'?'Built in · OpenCode Free':p.kind==='kilo'?'Built in · Kilo':p.kind==='zai'?'Built in · Z.ai':p.kind==='deepai'?'Built in · DeepAI':p.kind==='opencode'?'OpenCode server':'OpenAI compatible';
 const resting=(r:Route)=>(r.cooldownUntil||0)>Date.now();
 
 function defaults(providers:Provider[],routes:Route[]){
@@ -103,7 +101,6 @@ export function RoutingMap({data,act,pending,notice,go,onTest,onManage,onDelete,
   const connect=(p:Provider,r:Route)=>{
     const why=routeRefusal(p,r);if(why){notice(why,'error');return;}
     const set=routesOf(p);if(set?.ids.includes(r.id))return;
-    if(p.kind==='zai'){saveRoutes(p,r.id==='direct'?null:{ids:[r.id]},`${p.name} now uses ${shortName(r.name)}`);return;}
     saveRoutes(p,{ids:[...(set?.ids||[]),r.id],spread:set?.spread,backups:set?.backups,paused:set?.paused},`${p.name} can now use ${shortName(r.name)}`);
   };
   const disconnect=(p:Provider,id:string)=>{
@@ -126,24 +123,24 @@ export function RoutingMap({data,act,pending,notice,go,onTest,onManage,onDelete,
     const set=routesOf(p);if(!set)return;
     if(await confirm(<><strong>{p.name}</strong> will use the route in use, with its spreading and failover, instead of its {set.ids.length===1?'own line':`${set.ids.length} own lines`}.</>,{title:'Follow the route in use',confirm:'Follow it',icon:<Unlink size={18}/>}))saveRoutes(p,null,`${p.name} now follows the route in use`);
   };
-  const toggleProvider=(p:Provider)=>act('provider','/admin/providers',{...p,enabled:!p.enabled},p.enabled?`${p.name} paused`:`${p.name} resumed`).then((ok:boolean)=>{if(ok&&!p.enabled&&p.kind==='zai')void act('discover','/admin/discover',{},'Model catalog refreshed');});
+  const toggleProvider=(p:Provider)=>act('provider','/admin/providers',{...p,enabled:!p.enabled},p.enabled?`${p.name} paused`:`${p.name} resumed`).then((ok:boolean)=>{if(ok&&!p.enabled&&(p.kind==='zai'||p.kind==='deepai'))void act('discover','/admin/discover',{providerId:p.id},'Model catalog refreshed');});
   const toggleRoute=(r:Route)=>act('toggle:'+r.id,'/admin/routes/toggle',{id:r.id,enabled:!r.enabled},r.enabled?`${shortName(r.name)} paused`:`${shortName(r.name)} resumed`);
   const toggleGateway=()=>act('pause','/admin/settings',{enabled:!s.enabled},s.enabled?'Gateway paused':'Gateway resumed');
   const useExit=(r:Route)=>act('route','/admin/settings',{routeId:r.id},`${shortName(r.name)} is now the route in use`);
 
   // ---- what a dragged line may join
-  const joined=(p:Provider,r:Route)=>p.kind==='zai'?(routesOf(p)?.ids[0]||'direct')===r.id:!!routesOf(p)?.ids.includes(r.id);
+  const joined=(p:Provider,r:Route)=>!!routesOf(p)?.ids.includes(r.id);
   const wireProblem=(w:Wire,to:string):string=>{
     if(w.replace===to)return 'Same place';
     if(w.reverse){
       const p=s.providers.find(x=>providerNode(x.id)===to);if(!p)return 'Join it to a provider';
-      if(w.from==='gate')return p.kind==='zai'?ZAI_NOT_SHARED:routesOf(p)?'':`${p.name} already follows the route in use`;
+      if(w.from==='gate')return routesOf(p)?'':`${p.name} already follows the route in use`;
       const r=s.routes.find(x=>routeNode(x.id)===w.from)!;
       return joined(p,r)?'Already joined':routeRefusal(p,r);
     }
     if(w.from==='gate'){const r=s.routes.find(x=>routeNode(x.id)===to);if(!r)return 'Join it to an exit';if(s.rotate)return 'Spreading is on, so requests use every exit. Turn spreading off to pick one.';return r.enabled?'':`${r.name} is switched off`;}
     const p=s.providers.find(x=>providerNode(x.id)===w.from);if(!p)return 'Start from a provider';
-    if(to==='gate')return p.kind==='zai'?ZAI_NOT_SHARED:routesOf(p)?'':`${p.name} already follows the route in use`;
+    if(to==='gate')return routesOf(p)?'':`${p.name} already follows the route in use`;
     const r=s.routes.find(x=>routeNode(x.id)===to);if(!r)return 'Join it to an exit';
     if(joined(p,r))return 'Already joined';
     return routeRefusal(p,r);
@@ -156,7 +153,7 @@ export function RoutingMap({data,act,pending,notice,go,onTest,onManage,onDelete,
     const p=s.providers.find(x=>providerNode(x.id)===w.from)!;
     if(to==='gate'){void follow(p);return;}
     const r=s.routes.find(x=>routeNode(x.id)===to)!;
-    if(w.replace?.startsWith('r:')&&p.kind!=='zai'){moveLine(p,s.routes.find(x=>routeNode(x.id)===w.replace)!.id,r);return;}
+    if(w.replace?.startsWith('r:')){moveLine(p,s.routes.find(x=>routeNode(x.id)===w.replace)!.id,r);return;}
     connect(p,r);
   };
 
@@ -193,12 +190,18 @@ export function RoutingMap({data,act,pending,notice,go,onTest,onManage,onDelete,
     const onUp=()=>{el.removeEventListener('pointermove',onMove);el.removeEventListener('pointerup',onUp);if(moved.current){setLayout(l=>{writeLayout(l);return l;});setTimeout(()=>{moved.current=false;},60);}};
     el.addEventListener('pointermove',onMove);el.addEventListener('pointerup',onUp);
   };
+  const wireCleanup=useRef<(()=>void)|null>(null);
+  useEffect(()=>()=>{wireCleanup.current?.();},[]);
   // Dropped on empty canvas, nothing changes. A line's end pressed and let go without moving just selects the line.
   const startWire=(e:ReactPointerEvent<Element>,from:string,opts:{replace?:string;reverse?:boolean;line?:string}={})=>{
-    e.preventDefault();e.stopPropagation();const {line,...shape}=opts;const start={x:e.clientX,y:e.clientY};let dragged=false;setWire({from,at:world(e),...shape});
+    e.preventDefault();e.stopPropagation();wireCleanup.current?.();
+    const {line,...shape}=opts;const start={x:e.clientX,y:e.clientY};let dragged=false;setWire({from,at:world(e),...shape});
     const onMove=(ev:PointerEvent)=>{if(Math.abs(ev.clientX-start.x)+Math.abs(ev.clientY-start.y)>3)dragged=true;setWire({from,at:world(ev),...shape});};
-    const onUp=(ev:PointerEvent)=>{window.removeEventListener('pointermove',onMove);window.removeEventListener('pointerup',onUp);setWire(null);if(!dragged&&line){setPicked({type:'line',id:line});return;}const to=document.elementFromPoint(ev.clientX,ev.clientY)?.closest('[data-node]')?.getAttribute('data-node');if(to&&to!==from)drop({from,at:world(ev),...shape},to);};
-    window.addEventListener('pointermove',onMove);window.addEventListener('pointerup',onUp);
+    const cleanup=()=>{window.removeEventListener('pointermove',onMove);window.removeEventListener('pointerup',onUp);window.removeEventListener('pointercancel',onCancel);wireCleanup.current=null;};
+    const onCancel=()=>{cleanup();setWire(null);};
+    const onUp=(ev:PointerEvent)=>{cleanup();setWire(null);if(!dragged&&line){setPicked({type:'line',id:line});return;}const to=document.elementFromPoint(ev.clientX,ev.clientY)?.closest('[data-node]')?.getAttribute('data-node');if(to&&to!==from)drop({from,at:world(ev),...shape},to);};
+    wireCleanup.current=()=>{cleanup();setWire(null);};
+    window.addEventListener('pointermove',onMove);window.addEventListener('pointerup',onUp);window.addEventListener('pointercancel',onCancel);
   };
   const tidy=()=>{const fresh=defaults(s.providers,s.routes);setLayout({});writeLayout({});fit(fresh);};
   const pickNode=(id:string)=>{if(moved.current){moved.current=false;return;}setPicked({type:'node',id});};

@@ -1,6 +1,6 @@
 {
   "name": "polygate",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "private": true,
   "license": "AGPL-3.0-only",
   "description": "A free model gateway for Windows and Linux with WARP and a proxy pool",

@@ -850,8 +850,10 @@ async function zaiChatOnce(
         const text = await r.text().catch(() => '');
         if (looksLikeEdgeBlock(text, r.status)) {
           edgeBreaker.noteEdgeBlock(text, r.status, async () => {
-            const probeUrl = (p.baseUrl || zaiBaseUrl()).replace(/\/$/, '') + '/zcode-plan/billing/balance';
-            const pr = await networkFetch(probeUrl, { signal: AbortSignal.timeout(10000), polygateQuiet: true }, route.id).catch(() => null);
+            const curProvider = settings.providers.find(x => x.id === p.id) || p;
+            const probeRoute = routeForProvider(curProvider, model);
+            const probeUrl = (curProvider.baseUrl || zaiBaseUrl()).replace(/\/$/, '') + '/zcode-plan/billing/balance';
+            const pr = await networkFetch(probeUrl, { signal: AbortSignal.timeout(10000), polygateQuiet: true }, probeRoute.id).catch(() => null);
             if (!pr) return false;
             const bodyText = await pr.text().catch(() => '');
             return !looksLikeEdgeBlock(bodyText, pr.status);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -177,6 +177,9 @@ export function DeepaiAccounts({
       .catch(() => {});
   }, [load, loadRouting]);
 
+  const onImportedRef = useRef(onImported);
+  onImportedRef.current = onImported;
+
   useEffect(() => {
     if (!routing?.running) return;
     const t = setInterval(() => {
@@ -185,13 +188,13 @@ export function DeepaiAccounts({
           setRouting(s);
           if (!s.running) {
             void load();
-            if (s.routeAttached || s.cleanCount > 0) onImported();
+            if (s.routeAttached || s.cleanCount > 0) onImportedRef.current();
           }
         })
         .catch(() => {});
     }, 1000);
     return () => clearInterval(t);
-  }, [routing?.running, load, onImported]);
+  }, [routing?.running, load]);
 
   useEffect(() => {
     if (!login?.running) return;
@@ -202,13 +205,13 @@ export function DeepaiAccounts({
           if (!s.running && s.status === 'succeeded') {
             setCallbackInput('');
             void load();
-            onImported();
+            onImportedRef.current();
           }
         })
         .catch(() => {});
     }, 1500);
     return () => clearInterval(t);
-  }, [login?.running, load, onImported]);
+  }, [login?.running, load]);
 
   useEffect(() => {
     if (login?.running && !login.callbackListening && !cbUserToggled) {
@@ -279,6 +282,14 @@ export function DeepaiAccounts({
   }
 
   async function loadUsage(id: string) {
+    if (usageInfo[id]) {
+      setUsageInfo(prev => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      return;
+    }
     setBusy(`usage:${id}`);
     setError('');
     try {
@@ -390,9 +401,13 @@ export function DeepaiAccounts({
     <div className="zai-box">
       {dialog}
       {!data && error && (
-        <Button disabled={!!busy} onClick={() => void load()}>
-          Try again
-        </Button>
+        <div className="dialog-note error" role="alert">
+          <AlertCircle size={15} />
+          <span style={{ flex: 1 }}>{error}</span>
+          <Button disabled={!!busy} onClick={() => void load()}>
+            Try again
+          </Button>
+        </div>
       )}
       {!data && !error && (
         <div className="loading">
@@ -533,11 +548,15 @@ export function DeepaiAccounts({
                       ? 'Scanning…'
                       : routing.phase === 'error'
                         ? 'Failed'
-                        : routing.routeAttached && routing.cleanCount > 0
-                          ? `Active · ${routing.cleanCount} clean`
-                          : routing.cleanCount > 0
-                            ? `${routing.cleanCount} clean`
-                            : 'Idle'}
+                        : routing.phase === 'stopped'
+                          ? `Stopped · ${routing.cleanCount} clean`
+                          : routing.routeAttached && routing.cleanCount > 0
+                            ? `Active · ${routing.cleanCount} clean`
+                            : routing.cleanCount > 0
+                              ? `${routing.cleanCount} clean`
+                              : routing.phase === 'done'
+                                ? '0 clean'
+                                : 'Idle'}
                   </Badge>
                 </div>
                 <div className="row-actions">
@@ -547,22 +566,30 @@ export function DeepaiAccounts({
                       Stop
                     </Button>
                   ) : (
-                    (routing.cleanCount > 0 || routing.routeAttached) && (
-                      <>
-                        <Button disabled={!!busy} onClick={() => void retestRouting()}>
-                          <RefreshCw size={13} className={busy === 'retestroute' ? 'spin' : ''} />
-                          {busy === 'retestroute' ? 'Re-testing…' : 'Re-test (Chat)'}
+                    <>
+                      {routing.cleanCount === 0 && (routing.phase === 'done' || routing.phase === 'stopped' || routing.phase === 'error') && (
+                        <Button disabled={!!busy || !hasEnabledAccount} onClick={() => void fixRouting()}>
+                          <RefreshCw size={13} className={busy === 'fixroute' ? 'spin' : ''} />
+                          Retry scan
                         </Button>
-                        <Button disabled={!!busy} onClick={() => void testDeepseekViaProxy()}>
-                          <Terminal size={13} />
-                          {busy === 'testproxy' ? 'Testing DeepSeek…' : 'Test DeepSeek'}
-                        </Button>
-                        <Button disabled={!!busy} onClick={() => void clearRouting()}>
-                          <RotateCcw size={13} />
-                          Reset routing
-                        </Button>
-                      </>
-                    )
+                      )}
+                      {(routing.cleanCount > 0 || routing.routeAttached) && (
+                        <>
+                          <Button disabled={!!busy} onClick={() => void retestRouting()}>
+                            <RefreshCw size={13} className={busy === 'retestroute' ? 'spin' : ''} />
+                            {busy === 'retestroute' ? 'Re-testing…' : 'Re-test (Chat)'}
+                          </Button>
+                          <Button disabled={!!busy} onClick={() => void testDeepseekViaProxy()}>
+                            <Terminal size={13} />
+                            {busy === 'testproxy' ? 'Testing DeepSeek…' : 'Test DeepSeek'}
+                          </Button>
+                          <Button disabled={!!busy} onClick={() => void clearRouting()}>
+                            <RotateCcw size={13} />
+                            Reset routing
+                          </Button>
+                        </>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
@@ -573,7 +600,7 @@ export function DeepaiAccounts({
                 </div>
               )}
               <div className="deepai-routing-stats mono">
-                <span>Clean: {routing.cleanCount || routing.clean}</span>
+                <span>Clean: {routing.running ? routing.clean : routing.cleanCount}</span>
                 <span>Chat-verified: {routing.chatVerified ?? 0}</span>
                 <span>Checked: {routing.tested}{routing.candidatesTotal ? `/${routing.candidatesTotal}` : ''}</span>
                 <span>Non-proxy errors: {routing.nonProxyErrors}</span>
@@ -805,9 +832,11 @@ export function DeepaiAccounts({
                       <Button
                         disabled={!!busy}
                         title="Query /get_usage_summary"
+                        aria-expanded={!!u}
                         onClick={() => void loadUsage(a.id)}
                       >
-                        Usage
+                        {busy === `usage:${a.id}` ? <Loader2 size={13} className="spin" /> : null}
+                        {u ? 'Hide usage' : 'Usage'}
                       </Button>
                       <Button
                         disabled={!!busy}
@@ -838,7 +867,9 @@ export function DeepaiAccounts({
                         onClick={() =>
                           void run(`tog:${a.id}`, () =>
                             api('/admin/deepai/account', { id: a.id, enabled: !a.enabled }),
-                          )
+                          ).then(r => {
+                            if (r) onImported();
+                          })
                         }
                       >
                         {a.enabled ? 'Disable' : 'Enable'}
@@ -856,29 +887,15 @@ export function DeepaiAccounts({
                               { title: 'Remove account', confirm: 'Remove' },
                             )
                           ) {
-                            void run(`rm:${a.id}`, () => api('/admin/deepai/remove', { id: a.id }));
+                            void run(`rm:${a.id}`, () => api('/admin/deepai/remove', { id: a.id })).then(r => {
+                              if (r) onImported();
+                            });
                           }
                         }}
                       >
                         <Trash2 size={14} />
                       </button>
                     </div>
-                  </div>
-
-                  <div className="provider-meta" style={{ marginTop: 6 }}>
-                    <span>
-                      Theos balance:{' '}
-                      <strong className="mono">
-                        {a.theos?.balance ?? (a.theos?.remaining !== undefined ? String(a.theos.remaining) : 'Unknown')}
-                      </strong>
-                      {a.theos?.granted ? ` (granted ${a.theos.granted})` : ''}
-                    </span>
-                    {a.theos?.refreshAt && <span>Resets: {a.theos.refreshAt}</span>}
-                    {a.machineFp && <span className="mono">Machine: {a.machineFp}…</span>}
-                    {a.ackedAt > 0 && <span>Check-in: {when(a.ackedAt)}</span>}
-                    {a.checkInLockedUntil > Date.now() && (
-                      <span className="amber">Check-in paused until {when(a.checkInLockedUntil)}</span>
-                    )}
                   </div>
 
                   {(() => {
@@ -890,25 +907,53 @@ export function DeepaiAccounts({
                     const rawGranted = a.theos?.granted !== undefined && a.theos.granted !== ''
                       ? Number(String(a.theos.granted).trim())
                       : NaN;
-                    if (!Number.isFinite(rawBal) || !Number.isFinite(rawGranted) || rawGranted <= 0) return null;
-                    const pct = Math.max(0, Math.min(100, Math.round((rawBal / rawGranted) * 100)));
+                    const hasTile = Number.isFinite(rawBal) && Number.isFinite(rawGranted) && rawGranted > 0;
+                    const pct = hasTile ? Math.max(0, Math.min(100, Math.round((rawBal / rawGranted) * 100))) : 0;
                     const tone: 'ok' | 'low' | 'warn' = pct === 0 ? 'warn' : pct <= 15 ? 'low' : 'ok';
                     return (
-                      <div className="quota-strip">
-                        <div className={`quota-tile ${tone}`}>
-                          <QuotaRing pct={pct} tone={tone} size={28} label={`Theos allowance ${pct}% remaining`} />
-                          <div className="quota-tile-main">
-                            <div className="quota-tile-top">
-                              <span className="mono quota-tile-name">Theos allowance</span>
-                              <span className="mono quota-tile-nums">
-                                <strong>{fmtTheos(rawBal)}</strong>
-                                <span className="muted">/ {fmtTheos(rawGranted)}</span>
-                                <span className={`quota-pct ${tone}`}>{pct}%</span>
+                      <>
+                        <div className="provider-meta" style={{ marginTop: 6 }}>
+                          {!hasTile && (
+                            <>
+                              <span>
+                                Theos balance:{' '}
+                                <strong className="mono">
+                                  {a.theos?.balance ?? (a.theos?.remaining !== undefined ? String(a.theos.remaining) : 'Unknown')}
+                                </strong>
+                                {a.theos?.granted ? ` (granted ${a.theos.granted})` : ''}
                               </span>
+                              {a.theos?.refreshAt && <span>Resets: {a.theos.refreshAt}</span>}
+                            </>
+                          )}
+                          {a.machineFp && <span className="mono">Machine: {a.machineFp}…</span>}
+                          {a.ackedAt > 0 && <span>Check-in: {when(a.ackedAt)}</span>}
+                          {a.checkInLockedUntil > Date.now() && (
+                            <span className="amber">Check-in paused until {when(a.checkInLockedUntil)}</span>
+                          )}
+                        </div>
+                        {hasTile && (
+                          <div className="quota-strip">
+                            <div className={`quota-tile ${tone}`}>
+                              <QuotaRing pct={pct} tone={tone} size={28} label={`Theos allowance ${pct}% remaining`} />
+                              <div className="quota-tile-main">
+                                <div className="quota-tile-top">
+                                  <span className="mono quota-tile-name">Theos allowance</span>
+                                  <span className="mono quota-tile-nums">
+                                    <strong>{fmtTheos(rawBal)}</strong>
+                                    <span className="muted">/ {fmtTheos(rawGranted)}</span>
+                                    <span className={`quota-pct ${tone}`}>{pct}%</span>
+                                  </span>
+                                </div>
+                                {a.theos?.refreshAt && (
+                                  <div className="quota-tile-sub muted">
+                                    <span>Resets {a.theos.refreshAt}</span>
+                                  </div>
+                                )}
+                              </div>
                             </div>
                           </div>
-                        </div>
-                      </div>
+                        )}
+                      </>
                     );
                   })()}
 

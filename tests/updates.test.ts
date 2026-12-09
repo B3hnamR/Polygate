@@ -150,6 +150,38 @@ describe('Windows portable downloads', () => {
   });
 });
 
+test('full bundle updates select the -Full executable and accept >512 MiB assets', async () => {
+  const fullName = 'Polygate-0.3.0-Windows-x64-Full.exe';
+  const fullBytes = Buffer.from('MZ harmless full bundle fixture');
+  const fullSha = createHash('sha256').update(fullBytes).digest('hex');
+  const bigData = releaseData();
+  bigData.assets.push(
+    { name: fullName, browser_download_url: `https://github.com/B3hnamR/Polygate/releases/download/v0.3.0/${fullName}`, size: 700 * 1024 * 1024, digest: 'sha256:' + fullSha },
+    { name: fullName + '.sha256', browser_download_url: `https://github.com/B3hnamR/Polygate/releases/download/v0.3.0/${fullName}.sha256`, size: 102 },
+  );
+  expect(releaseInfo(bigData).assets.find(a => a.name === fullName)?.size).toBe(700 * 1024 * 1024);
+
+  const data = releaseData();
+  data.assets.push(
+    { name: fullName, browser_download_url: `https://github.com/B3hnamR/Polygate/releases/download/v0.3.0/${fullName}`, size: fullBytes.length, digest: 'sha256:' + fullSha },
+    { name: fullName + '.sha256', browser_download_url: `https://github.com/B3hnamR/Polygate/releases/download/v0.3.0/${fullName}.sha256`, size: 102 },
+  );
+  const parsed = releaseInfo(data);
+  const fetcher = (async (url: string | URL | Request) => {
+    const target = String(url);
+    if (target === API_URL) return Response.json(data);
+    if (target.endsWith(`${fullName}.sha256`)) return new Response(`${fullSha} *${fullName}\n`);
+    if (target.endsWith(fullName)) return new Response(fullBytes);
+    throw new Error('Unexpected standard asset fetch: ' + target);
+  }) as typeof fetch;
+  const directory = temporary('polygate-update-full-');
+  try {
+    const result = await downloadRelease(parsed, directory, fetcher, undefined, undefined, true);
+    expect(readFileSync(result.staged)).toEqual(fullBytes);
+    expect(result.expectedHash).toBe(fullSha);
+  } finally { cleanup(directory); }
+});
+
 const windowsTest = process.platform === 'win32' ? test : test.skip;
 const rollbackName = /^\.polygate-backup-\d{13}-[0-9a-f]{32}\.exe$/;
 for (const failure of ['result', 'ack', 'launch', 'pre-ready'] as const) windowsTest(`helper ${failure} failure preserves replacement boundaries without duplicate launches`, () => {
@@ -214,6 +246,8 @@ windowsTest('a portable executable named after its version is renamed to the new
   try { expect(renamed.files).toEqual(['Polygate-0.5.2-Windows-x64.exe']); expect(renamed.content('Polygate-0.5.2-Windows-x64.exe')).toEqual(bytes); expect(path.basename(renamed.result.path)).toBe('Polygate-0.5.2-Windows-x64.exe'); } finally { cleanup(renamed.directory); }
   const other = run('My Polygate.exe', '0.5.2');
   try { expect(other.files).toEqual(['My Polygate.exe']); expect(path.basename(other.result.path)).toBe('My Polygate.exe'); } finally { cleanup(other.directory); }
+  const renamedFull = run('Polygate-0.5.0-Windows-x64-Full.exe', '0.5.2');
+  try { expect(renamedFull.files).toEqual(['Polygate-0.5.2-Windows-x64-Full.exe']); expect(path.basename(renamedFull.result.path)).toBe('Polygate-0.5.2-Windows-x64-Full.exe'); } finally { cleanup(renamedFull.directory); }
   const taken = run('Polygate-0.5.0-Windows-x64.exe', '0.5.2', 'Polygate-0.5.2-Windows-x64.exe');
   try { expect(taken.files).toEqual(['Polygate-0.5.0-Windows-x64.exe', 'Polygate-0.5.2-Windows-x64.exe']); expect(taken.content('Polygate-0.5.2-Windows-x64.exe').toString()).toBe('someone else'); } finally { cleanup(taken.directory); }
 }, 90000);

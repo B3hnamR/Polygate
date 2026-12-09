@@ -172,6 +172,13 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
           )}
         </div>
 
+        {(batch.batchError || batch.lastError) && (
+          <div className="dialog-note error" role="alert" style={{ marginTop: 12 }}>
+            <AlertCircle size={15} />
+            <p>{batch.batchError || batch.lastError}</p>
+          </div>
+        )}
+
         {(batch.running || batch.done > 0) && (
           <div style={{ marginTop: 14 }}>
             <div className="progress-block">
@@ -197,7 +204,7 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
                       <tr key={r.accountId}>
                         <td className="mono">{r.email}</td>
                         <td>
-                          <Badge state={r.claimed ? 'healthy' : r.needsCaptcha ? 'cooldown' : 'error'}>
+                          <Badge state={r.claimed ? 'healthy' : r.alreadyClaimed ? 'neutral' : r.needsCaptcha ? 'cooldown' : 'error'}>
                             {r.alreadyClaimed ? 'Already active' : r.claimed ? 'Claimed' : r.needsCaptcha ? 'Captcha needed' : 'Failed'}
                           </Badge>
                         </td>
@@ -224,6 +231,12 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
             <Badge state={schedule.enabled ? 'healthy' : 'neutral'}>{schedule.enabled ? 'Active' : 'Disabled'}</Badge>
           </div>
           <p className="subtle">Runs a daily claim pass after the configured time (UTC+8 tracks Beijing drops automatically).</p>
+          {schedule.lastError && (
+            <div className="dialog-note error" role="alert" style={{ marginBottom: 10 }}>
+              <AlertCircle size={15} />
+              <p>{schedule.lastError}</p>
+            </div>
+          )}
           <div className="form-grid">
             <Field label="Daily Time (HH:MM)">
               <input

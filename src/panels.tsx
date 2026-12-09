@@ -95,32 +95,52 @@ export function PoolPanel({notice,action,refresh,go,backup}:{notice:Notice;actio
   // Rows that are no longer on screen must not stay selected: a bulk action would still act on them.
   useEffect(()=>setPicked(new Set()),[tab,q,proto,page,pageSize]);
   const [adding,setAdding]=useState(false);
-  const [cfg,setCfg]=useState<PoolConfig|null>(null);useEffect(()=>{if(data&&!cfg)setCfg(data.config);},[data,cfg]);
+  const [cfg,setCfg]=useState<PoolConfig|null>(null);const [cfgDrafts,setCfgDrafts]=useState<Record<string,string>>({});const [cfgDirty,setCfgDirty]=useState(false);
+  useEffect(()=>{if(data&&!cfgDirty){setCfg(data.config);setCfgDrafts({});}},[data,cfgDirty]);
+  const numCfg=(k:keyof PoolConfig,def:number)=>cfgDrafts[k]??String(cfg?.[k]??def);
+  const setNumCfg=(k:keyof PoolConfig,raw:string)=>{
+    setCfgDrafts(d=>({...d,[k]:raw}));
+    setCfgDirty(true);
+    if(cfg&&raw!==''&&Number.isFinite(Number(raw)))setCfg({...cfg,[k]:Number(raw)});
+  };
+  const deepaiPoll=usePoll<DeepaiRoutingInfo>('/admin/deepai/routing',2500);
+  const zaiProxyPoll=usePoll<any>('/admin/zai/proxies',3500);
   const rows=data?.entries||[];const counts=data?.counts;
   const toggle=(url:string)=>setPicked(s=>{const n=new Set(s);n.has(url)?n.delete(url):n.add(url);return n;});
   async function call(name:string,path:string,body:unknown={},ok=''){setBusy(name);try{await api(path,body);if(ok)notice(ok);await reload();return true;}catch(e){notice(errorOf(e),'error');return false;}finally{setBusy('');}}
   async function testAlivePool(){
-    if(testProvider==='deepai'){if(await call('testpool','/admin/deepai/routing/fix',{fromPool:true},'Testing alive pool against DeepAI Code')){setRefreshTick(t=>t+1);refresh();}}
+    if(testProvider==='deepai'){if(await call('testpool','/admin/deepai/routing/fix',{fromPool:true},'Testing alive pool against DeepAI Code')){setRefreshTick(t=>t+1);void deepaiPoll.reload();refresh();}}
     else if(testProvider==='opencode')await call('testpool','/admin/pool/find',{select:asMain},'Testing alive pool against OpenCode Free');
-    else{if(await call('testpool','/admin/zai/proxies/verify',{preset:'balanced'},'Testing alive pool against Z.ai'))setRefreshTick(t=>t+1);}
+    else{if(await call('testpool','/admin/zai/proxies/verify',{preset:'balanced'},'Testing alive pool against Z.ai')){setRefreshTick(t=>t+1);void zaiProxyPoll.reload();}}
   }
   async function use(urls:string[]|null,select=true){setBusy('attach');try{await action('proxy','/admin/proxy/attach',{...(urls?{urls}:{}),select},!select?'Pool attached as standby. Your current route is unchanged.':urls?`Gateway now rotates ${urls.length} selected prox${urls.length===1?'y':'ies'}`:'Gateway now rotates every model-ready proxy');setPicked(new Set());await reload();refresh();}catch{/* action() already showed the reason */}finally{setBusy('');}}
   // One truth with the Routing page: whether the pool is the active route comes from the gateway, not from this page.
   const route=data?.route;const asMain=route?.attached?route.active:pendingMain;
   async function setRole(select:boolean){setPendingMain(select);if(!route?.attached)return;setBusy('role');try{await api('/admin/pool/role',{select});notice(select?'The pool is now used for every request':`Standby only. Requests go back to ${route.previous}.`);await reload();refresh();}catch(e){notice(errorOf(e),'error');}finally{setBusy('');}}
-  const job=data?.job;const list=data?.list;const working=!!job?.running||!!list?.running;const gate=data?.api.gate||2500;
+  const job=data?.job;const list=data?.list;
+  const deepaiRunning=!!deepaiPoll.data?.running;
+  const zaiRunning=!!zaiProxyPoll.data?.verifyJob?.running;
+  const providerTesting=testProvider==='deepai'?deepaiRunning:testProvider==='zai'?zaiRunning:!!job?.running;
+  const working=!!job?.running||!!list?.running;
+  const gate=data?.api.gate||2500;
   const strip=(running:boolean,label:string,message:string,done:number,total:number,finished:boolean)=>(running||finished)?<div className="scan-strip pool-job"><span>{running?<Loader2 size={15} className="spin"/>:<CheckCircle2 size={15}/>} {label}</span><span className="grow">{message}</span>{running&&total>0&&<><span>{done.toLocaleString()}/{total.toLocaleString()}</span><Progress value={Math.round(done/total*100)} label={`${label} progress`}/></>}</div>:null;
   const phaseName:Record<string,string>={api:'OpenCode API check',quick:'Reachability',deep:'OpenCode model test'};
-  const strips=<>{list&&strip(list.running,list.phase==='download'?'Downloading lists':'Checking HTTPS',list.message,list.done,list.total,!!list.finishedAt)}{job&&strip(job.running,job.running?(phaseName[job.phase]||'Testing'):'Last OpenCode test',job.message,job.done,job.total,!!job.finishedAt)}</>;
-  const standbyStrip=data?.standby&&<div className="scan-strip pool-job"><span>{data.standby.testing?<Loader2 size={15} className="spin"/>:data.standby.clean>=data.standby.target?<CheckCircle2 size={15}/>:<AlertCircle size={15}/>} Standby</span><span className="grow">{data.standby.enabled?`${data.standby.clean} of ${data.standby.target} clean exits ready (passed a real model request recently)${data.standby.warm?` · ${data.standby.warm} connection${data.standby.warm>1?'s':''} warm`:''}${data.standby.exhausted>0?` · ${data.standby.exhausted} used up until 00:00 UTC`:''}`:'Off. Turn it on in the settings below to keep verified proxies ready for when an exit is used up.'}</span></div>;
-  const steps:[string,string,number|string][]=[['1','Alive HTTPS proxies',counts?counts.all.toLocaleString():'-'],['2',`Fast enough (under ${gate} ms)`,list?.finishedAt&&!list.running?`${list.passed.toLocaleString()} of ${list.total.toLocaleString()}`:(counts?counts.all.toLocaleString():'-')],['3','OpenCode model-ready',counts?String(counts.ready):'-'],['4','OpenCode standby / working',data?.standby?`${data.standby.clean}/${data.standby.target}`:(counts?String(counts.ready):'-')]];
+  const deepaiData=deepaiPoll.data;const zaiJob=zaiProxyPoll.data?.verifyJob;
+  const strips=<>
+    {list&&strip(list.running,list.phase==='download'?'Downloading lists':'Checking HTTPS',list.message,list.done,list.total,!!list.finishedAt)}
+    {job&&strip(job.running,job.running?(phaseName[job.phase]||'Testing'):'Last OpenCode test',job.message,job.done,job.total,!!job.finishedAt)}
+    {deepaiData?.running&&strip(true,'Testing DeepAI Clean Proxies',deepaiData.message,deepaiData.tested,deepaiData.candidatesTotal,false)}
+    {zaiJob?.running&&strip(true,'Testing Z.ai Signup Proxies',`${zaiJob.done}/${zaiJob.total} checked · ${zaiProxyPoll.data?.verifiedCount??0} verified`,zaiJob.done,zaiJob.total,false)}
+  </>;
+  const standbyStrip=data?.standby&&<div className="scan-strip pool-job"><span>{data.standby.testing?<Loader2 size={15} className="spin"/>:data.standby.clean>=data.standby.target?<CheckCircle2 size={15}/>:<AlertCircle size={15}/>} OpenCode Standby</span><span className="grow">{data.standby.enabled?`${data.standby.clean} of ${data.standby.target} clean exits ready (passed an OpenCode model request recently)${data.standby.warm?` · ${data.standby.warm} connection${data.standby.warm>1?'s':''} warm`:''}${data.standby.exhausted>0?` · ${data.standby.exhausted} used up until 00:00 UTC`:''}`:'Off. Turn it on in the settings below to keep verified OpenCode proxies ready when an exit is used up.'}</span></div>;
+  const steps:[string,string,number|string][]=[['1','Alive HTTPS proxies',counts?counts.all.toLocaleString():'-'],['2',`Fast enough (under ${gate} ms)`,list?.finishedAt&&!list.running?`${list.passed.toLocaleString()} of ${list.total.toLocaleString()}`:(counts?counts.all.toLocaleString():'-')],['3','OpenCode Free ready',counts?String(counts.ready):'-'],['4','OpenCode standby / working',data?.standby?`${data.standby.clean}/${data.standby.target}`:(counts?String(counts.ready):'-')]];
   return <section className="section-block pool-panel simple-pool">{dialog}
     <div className="section-top"><div><h2>Find alive proxies</h2><p className="subtle">Downloads public or custom proxy lists, keeps the ones that pass a general HTTPS connectivity check, and lets you test the alive pool on the provider you choose (DeepAI Code, OpenCode Free, or Z.ai).</p></div></div>
     <div className="simple-body">
     <ol className="funnel-steps">{steps.map(([n,label,value])=><li key={n}><span className="step-n">{n}</span><span className="step-label">{label}</span><strong className="mono">{value}</strong></li>)}</ol>
     {strips}{standbyStrip}
-    <div className="pool-choice" role="radiogroup" aria-label="How the pool is used"><label><input type="radio" name="pool-use" checked={!asMain} disabled={busy==='role'} onChange={()=>setRole(false)}/><span>Use them only when my own IP is used up <small className="muted">Recommended. Your current route stays the active one.</small></span></label><label><input type="radio" name="pool-use" checked={asMain} disabled={busy==='role'} onChange={()=>setRole(true)}/><span>Use them for every request <small className="muted">The pool becomes the active route.</small></span></label></div>
-    <p className="route-status subtle">{!route?.attached?'The pool is not attached yet. It is attached as soon as a run finds working proxies.':asMain?'Right now the pool is the active route.':`Right now the pool is standby only; the active route is ${route.previous}.`} {backup.length>0&&<>Backup order: {backup.filter(x=>x.usable).map(x=>x.name).join(' → ')||'none ready'}. </>}<button className="link-button" onClick={()=>go('Routing')}>Open Routing</button></p>
+    <div className="pool-choice" role="radiogroup" aria-label="How the OpenCode pool route is used"><label><input type="radio" name="pool-use" checked={!asMain} disabled={busy==='role'} onChange={()=>setRole(false)}/><span>Use OpenCode Free pool only when my own IP is used up <small className="muted">Recommended. Your current route stays active; applies to OpenCode / shared pool route.</small></span></label><label><input type="radio" name="pool-use" checked={asMain} disabled={busy==='role'} onChange={()=>setRole(true)}/><span>Use OpenCode Free pool for every request <small className="muted">The pool becomes the active route.</small></span></label></div>
+    <p className="route-status subtle">{!route?.attached?'The OpenCode pool is not attached yet. It is attached as soon as an OpenCode test finds working proxies.':asMain?'Right now the pool is the active route.':`Right now the pool is standby only; the active route is ${route.previous}.`} {backup.length>0&&<>Backup order: {backup.filter(x=>x.usable).map(x=>x.name).join(' → ')||'none ready'}. </>}<button className="link-button" onClick={()=>go('Routing')}>Open Routing</button></p>
     <div className="form-actions left" style={{flexWrap:'wrap',gap:8}}>{working?<Button onClick={()=>call('stop','/admin/proxies/stop',{})}><Square size={14}/>Stop</Button>:<Button variant="primary" disabled={!!busy} onClick={()=>call('find','/admin/proxies/scan',{provider:'none',select:asMain},'Checking public lists for alive HTTPS proxies')}><Radar size={15}/>Find alive proxies</Button>}
       <Button disabled={!!busy} aria-expanded={adding} onClick={()=>setAdding(!adding)}><Plus size={15}/>My proxies and lists</Button>
       <Select aria-label="Target provider to test alive pool" value={testProvider} onChange={v=>setTestProvider(v as 'deepai'|'opencode'|'zai')}>
@@ -128,8 +148,12 @@ export function PoolPanel({notice,action,refresh,go,backup}:{notice:Notice;actio
         <option value="opencode">OpenCode Free</option>
         <option value="zai">Z.ai</option>
       </Select>
-      <Button disabled={working||!!busy||!counts?.all} title="Tests the saved alive proxies against the selected provider." onClick={()=>void testAlivePool()}><RefreshCw size={15} className={busy==='testpool'?'spin':''}/>Test alive pool</Button>
-      <span className="subtle">{counts?<><strong>{counts.all.toLocaleString()}</strong> alive saved · <strong>{counts.ready}</strong> OpenCode-ready. {working?'Runs in the background; you can leave this page.':''}</>:'Loading…'}</span></div>
+      {testProvider==='deepai'&&deepaiRunning
+        ?<Button disabled={!!busy} onClick={()=>void call('stop-deepai','/admin/deepai/routing/stop',{},'Stopped DeepAI proxy scan').then(()=>deepaiPoll.reload())}><Square size={14}/>Stop DeepAI test</Button>
+        :testProvider==='zai'&&zaiRunning
+          ?<Button disabled={!!busy} onClick={()=>void call('stop-zai','/admin/zai/proxies/stop',{},'Stopped Z.ai proxy test').then(()=>zaiProxyPoll.reload())}><Square size={14}/>Stop Z.ai test</Button>
+          :<Button disabled={working||providerTesting||!!busy||!counts?.all} title="Tests the saved alive proxies against the selected provider." onClick={()=>void testAlivePool()}><RefreshCw size={15} className={busy==='testpool'?'spin':''}/>Test alive pool</Button>}
+      <span className="subtle">{counts?<><strong>{counts.all.toLocaleString()}</strong> alive · <strong>{counts.ready}</strong> OpenCode-ready{deepaiData?.cleanCount?<> · <strong>{deepaiData.cleanCount}</strong> DeepAI clean</>:null}{zaiProxyPoll.data?.verifiedCount?<> · <strong>{zaiProxyPoll.data.verifiedCount}</strong> Z.ai verified</>:null}. {(working||providerTesting)?'Runs in the background; you can leave this page.':''}</>:'Loading…'}</span></div>
     {adding&&<ProxyLists select={asMain} disabled={working} notice={notice} onStarted={()=>{setAdding(false);void reload();}}/>}
     {counts&&counts.ready>0&&<p className="subtle fine-print"><Info size={14}/> Working proxies are re-verified in the background. When your own IP has used up its daily allowance, requests move to one of them automatically.</p>}
     </div>
@@ -150,21 +174,22 @@ export function PoolPanel({notice,action,refresh,go,backup}:{notice:Notice;actio
     <div className="table-footnote"><AlertCircle size={14}/> Find alive proxies runs a general HTTPS check and saves working exits into the shared pool. Use Test alive pool (or the provider panels below) to verify those saved proxies against DeepAI Code, OpenCode Free, or Z.ai.</div>
     {cfg&&<details className="disclosure pool-settings"><summary>Settings</summary>
       <div className="form-grid">
-      <Field label="Speed limit for the alive check (ms)" hint="Slower proxies are not kept or tested on providers."><input type="number" min={200} max={30000} value={cfg.apiMaxLatencyMs??2500} onChange={e=>setCfg({...cfg,apiMaxLatencyMs:+e.target.value})}/></Field>
-      <Field label="Alive check timeout (seconds)"><input type="number" min={2} max={30} value={cfg.apiTimeoutSec??8} onChange={e=>setCfg({...cfg,apiTimeoutSec:+e.target.value})}/></Field>
-      <Field label="Re-test every (minutes)" hint="The pool is re-tested in the background while its route exists."><input type="number" min={5} max={1440} value={cfg.recheckMinutes} onChange={e=>setCfg({...cfg,recheckMinutes:+e.target.value})}/></Field>
-      <Field label="Proxies to model-test" hint="Fastest answers first, up to this many per run."><input type="number" min={1} max={500} value={cfg.maxTested} onChange={e=>setCfg({...cfg,maxTested:+e.target.value})}/></Field>
-      <Field label="Tests in parallel"><input type="number" min={1} max={32} value={cfg.concurrency} onChange={e=>setCfg({...cfg,concurrency:+e.target.value})}/></Field>
-      <Field label="Switch proxy up to (tries per request)" hint="When a proxy is refused or unreachable the request moves to the next one."><input type="number" min={1} max={8} value={cfg.retries} onChange={e=>setCfg({...cfg,retries:+e.target.value})}/></Field></div>
-      <Toggle checked={cfg.deepTest} onChange={v=>setCfg({...cfg,deepTest:v})} label="Send a real model request when testing" detail="Proves a proxy works for models, not just for opening a connection."/>
-      <Toggle checked={cfg.keepWarm!==false} onChange={v=>setCfg({...cfg,keepWarm:v})} label="Keep proxy connections warm" detail="Every 20 seconds, reads the model catalog (no allowance used) through the three proxies most likely to be used next, so the first chat request after a pause skips the time a slow proxy needs to connect, and a proxy that stops answering is taken out before a real request finds it dead."/>
-      <Toggle checked={cfg.standby!==false} onChange={v=>setCfg({...cfg,standby:v})} label="Keep clean proxies on standby" detail="In the background, runs the same funnel on a few proxies at a time to find exits that still have Free allowance. When your exit is used up, requests move to one of these immediately."/>
-      <div className="form-grid"><Field label="Clean exits to keep ready" hint="Different exit addresses only: proxies sharing an address share one allowance."><input type="number" min={1} max={20} value={cfg.standbyTarget??5} onChange={e=>setCfg({...cfg,standbyTarget:+e.target.value})}/></Field></div>
-      <div className="form-actions"><Button variant="primary" disabled={!!busy} onClick={()=>call('cfg','/admin/pool/settings',cfg,'Pool settings saved')}>Save settings</Button></div></details>}
-    <DeepaiProxyBar notice={notice} refresh={refresh} aliveCount={counts?.all??0} refreshTick={refreshTick}/>
-    <ZaiSignupProxyBar notice={notice} refreshTick={refreshTick}/>
+      <Field label="Speed limit for the alive check (ms)" hint="Slower proxies are not kept or tested on providers."><input type="number" min={200} max={30000} value={numCfg('apiMaxLatencyMs',2500)} onChange={e=>setNumCfg('apiMaxLatencyMs',e.target.value)}/></Field>
+      <Field label="Alive check timeout (seconds)"><input type="number" min={2} max={30} value={numCfg('apiTimeoutSec',8)} onChange={e=>setNumCfg('apiTimeoutSec',e.target.value)}/></Field>
+      <Field label="Re-test every (minutes)" hint="The pool is re-tested in the background while its route exists."><input type="number" min={5} max={1440} value={numCfg('recheckMinutes',15)} onChange={e=>setNumCfg('recheckMinutes',e.target.value)}/></Field>
+      <Field label="Proxies to model-test" hint="Fastest answers first, up to this many per run."><input type="number" min={1} max={500} value={numCfg('maxTested',50)} onChange={e=>setNumCfg('maxTested',e.target.value)}/></Field>
+      <Field label="Tests in parallel"><input type="number" min={1} max={32} value={numCfg('concurrency',8)} onChange={e=>setNumCfg('concurrency',e.target.value)}/></Field>
+      <Field label="Switch proxy up to (tries per request)" hint="When a proxy is refused or unreachable the request moves to the next one."><input type="number" min={1} max={8} value={numCfg('retries',3)} onChange={e=>setNumCfg('retries',e.target.value)}/></Field></div>
+      <Toggle checked={cfg.deepTest} onChange={v=>{setCfg({...cfg,deepTest:v});setCfgDirty(true);}} label="Send a real model request when testing" detail="Proves a proxy works for models, not just for opening a connection."/>
+      <Toggle checked={cfg.keepWarm!==false} onChange={v=>{setCfg({...cfg,keepWarm:v});setCfgDirty(true);}} label="Keep proxy connections warm" detail="Every 20 seconds, reads the model catalog (no allowance used) through the three proxies most likely to be used next, so the first chat request after a pause skips the time a slow proxy needs to connect, and a proxy that stops answering is taken out before a real request finds it dead."/>
+      <Toggle checked={cfg.standby!==false} onChange={v=>{setCfg({...cfg,standby:v});setCfgDirty(true);}} label="Keep clean proxies on standby" detail="In the background, runs the same funnel on a few proxies at a time to find exits that still have Free allowance. When your exit is used up, requests move to one of these immediately."/>
+      <div className="form-grid"><Field label="Clean exits to keep ready" hint="Different exit addresses only: proxies sharing an address share one allowance."><input type="number" min={1} max={20} value={numCfg('standbyTarget',5)} onChange={e=>setNumCfg('standbyTarget',e.target.value)}/></Field></div>
+      <div className="form-actions">{cfgDirty&&<span className="apply-tag dirty" role="status">Unsaved changes</span>}<Button variant="primary" disabled={!!busy} onClick={()=>{void call('cfg','/admin/pool/settings',cfg,'Pool settings saved').then(ok=>{if(ok){setCfgDirty(false);setCfgDrafts({});}});}}>Save settings</Button></div></details>}
+    <DeepaiProxyBar notice={notice} refresh={refresh} aliveCount={counts?.all??0} refreshTick={refreshTick} shared={deepaiPoll}/>
+    <ZaiSignupProxyBar notice={notice} refreshTick={refreshTick} shared={zaiProxyPoll}/>
   </section>;
 }
+type SharedPoll<T>={data:T|null|undefined;reload:()=>Promise<any>;error:string};
 type DeepaiRoutingInfo={
   running:boolean;phase:string;sourcesTotal:number;sourcesDone:number;candidatesTotal:number;tested:number;
   clean:number;chatVerified:number;nonProxyErrors:number;dirty:number;message:string;error?:string;
@@ -178,8 +203,9 @@ const DEEPAI_TEST_MODELS:[string,string][]=[
   ['deepseek-v4.1-flash-fast','DeepSeek V4.1 Flash 1017 Fast'],
   ['qwen-3.8-flash','Qwen 3.8 Flash'],
 ];
-export function DeepaiProxyBar({notice,refresh,aliveCount=0,refreshTick=0}:{notice:Notice;refresh:()=>void;aliveCount?:number;refreshTick?:number}){
-  const {data,reload,error}=usePoll<DeepaiRoutingInfo>('/admin/deepai/routing',2500);
+export function DeepaiProxyBar({notice,refresh,aliveCount=0,refreshTick=0,shared}:{notice:Notice;refresh:()=>void;aliveCount?:number;refreshTick?:number;shared?:SharedPoll<DeepaiRoutingInfo>}){
+  const ownPoll=usePoll<DeepaiRoutingInfo>('/admin/deepai/routing',2500,!shared);
+  const {data,reload,error}=shared||ownPoll;
   const {confirm,dialog}=useConfirm();
   const [busy,setBusy]=useState('');
   const [model,setModel]=useState('deepseek-v4.1-flash');
@@ -220,8 +246,8 @@ export function DeepaiProxyBar({notice,refresh,aliveCount=0,refreshTick=0}:{noti
   };
   const pct=!data?0:data.candidatesTotal>0?Math.min(100,Math.round(data.tested/data.candidatesTotal*100)):data.sourcesTotal>0?Math.min(100,Math.round(data.sourcesDone/data.sourcesTotal*100)):0;
   const fastest=data?.proxies?.[0]?(data.proxies[0].chatOk&&data.proxies[0].chatLatencyMs?data.proxies[0].chatLatencyMs:data.proxies[0].latencyMs):0;
-  return <details className="disclosure pool-settings" open={open} onToggle={e=>{const isOpen=(e.currentTarget as HTMLDetailsElement).open;if(isOpen!==open){setOpen(isOpen);setUserToggled(true);}}}>
-    {dialog}
+  const modelLabel=DEEPAI_TEST_MODELS.find(([id])=>id===model)?.[1]||model;
+  return <>{dialog}<details className="disclosure pool-settings" open={open} onToggle={e=>{const isOpen=(e.currentTarget as HTMLDetailsElement).open;if(isOpen!==open){setOpen(isOpen);setUserToggled(true);}}}>
     <summary>DeepAI Clean Proxies ({data?.cleanCount??0} clean · {data?.chatVerified??0} chat-verified · {data?.routeAttached?'attached to DeepAI':'not attached'})</summary>
     <p className="subtle" style={{marginTop:6}}>Dedicated proxy pool for DeepAI Code (<code>/deepai_code/theos</code> check-in + real chat completion). Runs when you click Test alive pool / Full scan here, or Fix Routing on DeepAI → Accounts.</p>
     {error&&!data&&<div className="dialog-note error" role="alert" style={{margin:'8px 0'}}><AlertCircle size={15}/><span style={{flex:1}}>{error}</span><Button onClick={()=>void reload()}>Retry</Button></div>}
@@ -247,7 +273,7 @@ export function DeepaiProxyBar({notice,refresh,aliveCount=0,refreshTick=0}:{noti
         {DEEPAI_TEST_MODELS.map(([id,lbl])=><option key={id} value={id}>{lbl}</option>)}
       </Select>
       <Button disabled={!!busy||!data?.cleanCount} onClick={()=>void testModel()}>
-        <Terminal size={14}/>{busy==='test'?'Testing…':`Test ${model}`}
+        {busy==='test'?<Loader2 size={14} className="spin"/>:<Terminal size={14}/>}{busy==='test'?'Testing…':`Test ${modelLabel}`}
       </Button>
       {!!data?.cleanCount&&<Button disabled={!!busy||data?.running} onClick={async()=>{if(await confirm('Reset the DeepAI clean proxy pool and detach routing?',{title:'Reset DeepAI routing',confirm:'Reset'}))void act('dclear','/admin/deepai/routing/clear',{},'Cleared DeepAI clean proxies');}}><RotateCcw size={13}/>Reset</Button>}
     </div>
@@ -283,10 +309,11 @@ export function DeepaiProxyBar({notice,refresh,aliveCount=0,refreshTick=0}:{noti
         </tbody>
       </table>
     </div>}
-  </details>;
+  </details></>;
 }
-export function ZaiSignupProxyBar({notice,standalone=false,refreshTick=0}:{notice:Notice;standalone?:boolean;refreshTick?:number}){
-  const {data,reload,error}=usePoll<any>('/admin/zai/proxies',3500);
+export function ZaiSignupProxyBar({notice,standalone=false,refreshTick=0,shared}:{notice:Notice;standalone?:boolean;refreshTick?:number;shared?:SharedPoll<any>}){
+  const ownPoll=usePoll<any>('/admin/zai/proxies',3500,!shared);
+  const {data,reload,error}=shared||ownPoll;
   const {confirm,dialog}=useConfirm();
   const [busy,setBusy]=useState('');
   useEffect(()=>{if(refreshTick)void reload();},[refreshTick,reload]);
@@ -301,7 +328,6 @@ export function ZaiSignupProxyBar({notice,standalone=false,refreshTick=0}:{notic
   }
   const v=data.verifyJob;
   const body=<>
-    {dialog}
     {!standalone&&<p className="subtle" style={{marginTop:6}}>Verifies saved pool proxies against <code>chat.z.ai</code> and resolves GeoIP country codes for the account generator.</p>}
     <div className="warp-stats" style={{margin:'8px 0'}}>
       <div><span>Z.ai verified</span><strong>{data.verifiedCount}</strong></div>
@@ -320,11 +346,12 @@ export function ZaiSignupProxyBar({notice,standalone=false,refreshTick=0}:{notic
     {v?.error&&<p className="subtle" role="alert">{v.error}</p>}
   </>;
   if(standalone)return <>
+    {dialog}
     <div className="section-top"><div className="section-title"><h2>Z.ai Signup Proxy Filter &amp; GeoIP</h2></div><Badge state={data.verifiedCount>0?'healthy':'neutral'}>{data.verifiedCount} verified</Badge></div>
     <p className="subtle">Verifies saved pool proxies against <code>chat.z.ai</code> and resolves GeoIP country codes for the account generator.</p>
     {body}
   </>;
-  return <details className="disclosure pool-settings"><summary>Z.ai Signup Proxy Filter &amp; GeoIP ({data.verifiedCount} verified · {data.usedCount} used · {data.badCount} bad · {data.deadCount} dead)</summary>{body}</details>;
+  return <>{dialog}<details className="disclosure pool-settings"><summary>Z.ai Signup Proxy Filter &amp; GeoIP ({data.verifiedCount} verified · {data.usedCount} used · {data.badCount} bad · {data.deadCount} dead)</summary>{body}</details></>;
 }
 // ---------- scoped API keys ----------
 type KeyInfo=Snapshot['settings']['keys'][number];

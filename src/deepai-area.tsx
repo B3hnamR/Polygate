@@ -45,16 +45,26 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
     proofHelper: '',
     requestTimeoutMs: 120000,
   });
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
 
+  const numVal = (k: keyof DeepaiRuntimeSettings) => drafts[k] ?? String(form[k] ?? '');
+  const setNumDraft = (k: keyof DeepaiRuntimeSettings, raw: string) => {
+    setDrafts(d => ({ ...d, [k]: raw }));
+    if (raw !== '' && Number.isFinite(Number(raw))) {
+      setForm(f => ({ ...f, [k]: Number(raw) }));
+    }
+    setSaved(false);
+  };
+
   const load = useCallback(async () => {
     setError('');
     try {
       const d = await api('/admin/deepai');
-      if (d?.settings) setForm(prev => ({ ...prev, ...d.settings }));
+      if (d?.settings) { setForm(prev => ({ ...prev, ...d.settings })); setDrafts({}); }
       setLoaded(true);
     } catch (e: any) {
       setError(e.message || String(e));
@@ -67,6 +77,7 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
+    const n = (k: keyof DeepaiRuntimeSettings) => Number(drafts[k] ?? form[k]);
     setBusy(true);
     setError('');
     setSaved(false);
@@ -74,17 +85,17 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
       const res = await api('/admin/deepai/settings', {
         origin: form.origin.trim(),
         lane: form.lane.trim(),
-        checkInBudgetMs: Number(form.checkInBudgetMs),
-        maxRetries: Number(form.maxRetries),
-        maxInFlightPerAccount: Number(form.maxInFlightPerAccount),
-        contextBodyBytes: Number(form.contextBodyBytes),
+        checkInBudgetMs: n('checkInBudgetMs'),
+        maxRetries: n('maxRetries'),
+        maxInFlightPerAccount: n('maxInFlightPerAccount'),
+        contextBodyBytes: n('contextBodyBytes'),
         bodyCapMode: form.bodyCapMode,
         presetDesktopShape: !!form.presetDesktopShape,
         proofMode: form.proofMode,
         proofHelper: form.proofHelper.trim(),
-        requestTimeoutMs: Number(form.requestTimeoutMs),
+        requestTimeoutMs: n('requestTimeoutMs'),
       });
-      if (res?.settings) setForm(prev => ({ ...prev, ...res.settings }));
+      if (res?.settings) { setForm(prev => ({ ...prev, ...res.settings })); setDrafts({}); }
       setSaved(true);
       notice('DeepAI settings saved');
     } catch (e: any) {
@@ -170,11 +181,8 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
                   type="number"
                   min={500}
                   max={60000}
-                  value={form.checkInBudgetMs}
-                  onChange={e => {
-                    setForm({ ...form, checkInBudgetMs: Number(e.target.value) });
-                    setSaved(false);
-                  }}
+                  value={numVal('checkInBudgetMs')}
+                  onChange={e => setNumDraft('checkInBudgetMs', e.target.value)}
                 />
               </Field>
               <Field label="Max account failover retries" hint="Default: 2. Maximum account switches per request.">
@@ -182,11 +190,8 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
                   type="number"
                   min={0}
                   max={10}
-                  value={form.maxRetries}
-                  onChange={e => {
-                    setForm({ ...form, maxRetries: Number(e.target.value) });
-                    setSaved(false);
-                  }}
+                  value={numVal('maxRetries')}
+                  onChange={e => setNumDraft('maxRetries', e.target.value)}
                 />
               </Field>
               <Field label="Max concurrent requests per account" hint="0 = unlimited.">
@@ -194,11 +199,8 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
                   type="number"
                   min={0}
                   max={64}
-                  value={form.maxInFlightPerAccount}
-                  onChange={e => {
-                    setForm({ ...form, maxInFlightPerAccount: Number(e.target.value) });
-                    setSaved(false);
-                  }}
+                  value={numVal('maxInFlightPerAccount')}
+                  onChange={e => setNumDraft('maxInFlightPerAccount', e.target.value)}
                 />
               </Field>
               <Field label="Compaction body limit (bytes)" hint="Default: 196608 (192 KiB). Keeps system + first turn + newest turns under DeepAI's silent truncation cliff.">
@@ -206,11 +208,8 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
                   type="number"
                   min={16384}
                   max={2097152}
-                  value={form.contextBodyBytes}
-                  onChange={e => {
-                    setForm({ ...form, contextBodyBytes: Number(e.target.value) });
-                    setSaved(false);
-                  }}
+                  value={numVal('contextBodyBytes')}
+                  onChange={e => setNumDraft('contextBodyBytes', e.target.value)}
                 />
               </Field>
               <Field label="Request timeout (ms)" hint="Upper limit per DeepAI request (1000–600000 ms).">
@@ -218,11 +217,8 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
                   type="number"
                   min={1000}
                   max={600000}
-                  value={form.requestTimeoutMs}
-                  onChange={e => {
-                    setForm({ ...form, requestTimeoutMs: Number(e.target.value) });
-                    setSaved(false);
-                  }}
+                  value={numVal('requestTimeoutMs')}
+                  onChange={e => setNumDraft('requestTimeoutMs', e.target.value)}
                 />
               </Field>
               <Field label="When still over body limit after compaction">

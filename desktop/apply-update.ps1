@@ -68,7 +68,7 @@ try {
   # A portable build is named after its version (Polygate-0.5.1-Windows-x64.exe). After an update the file carries the new version, so its name does not
   # claim an old one. Any other name is left alone, and so is a file that already has the new name; a failed rename keeps the old name.
   $final = $target
-  $named = [regex]::Match([IO.Path]::GetFileName($target), '^(Polygate-)\d+\.\d+\.\d+(-Windows-x64\.exe)$', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+  $named = [regex]::Match([IO.Path]::GetFileName($target), '^(Polygate-)\d+\.\d+\.\d+(-Windows-x64(?:-Full)?\.exe)$', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
   if ($named.Success -and $config.version -match '^\d+\.\d+\.\d+$') {
     $renamed = Join-Path $targetDir ($named.Groups[1].Value + $config.version + $named.Groups[2].Value)
     if ($renamed -ne $target -and !(Test-Path -LiteralPath $renamed)) { try { Move-Item -LiteralPath $target -Destination $renamed; $final = $renamed } catch { $final = $target } }

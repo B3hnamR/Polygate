@@ -489,6 +489,8 @@ export async function deepaiChat(
       accounting?.failed(parsedErrUsage);
 
       let parsedErr = parseDeepaiErrorResponse(res.status, rawText, res.headers.get('content-type') || '');
+      let activeStatus = res.status;
+      let activeHeaders = res.headers;
       let activeRaw = rawText;
 
       // HTML WAF response belongs to the exit route, not the account.
@@ -510,7 +512,7 @@ export async function deepaiChat(
         continue;
       }
 
-      const action = classifyUpstreamError(parsedErr, activeRaw, endpointPath);
+      let action = classifyUpstreamError(parsedErr, activeRaw, endpointPath);
       if (action === 'shape_fallback') {
         if (clientKeyId) shapeMemory.mark(clientKeyId);
         const fallbackPayload = chatBodyFallback(outbound);
@@ -534,13 +536,12 @@ export async function deepaiChat(
             let usage2: unknown;
             try { usage2 = JSON.parse(raw2)?.usage; } catch { /* ignore */ }
             accounting?.failed(usage2);
+            activeStatus = res2.status;
+            activeHeaders = res2.headers;
             activeRaw = raw2 || activeRaw;
             parsedErr = parseDeepaiErrorResponse(res2.status, activeRaw, res2.headers.get('content-type') || '');
-            releaseOnce();
-            return new Response(activeRaw, {
-              status: res2.status,
-              headers: { 'content-type': res2.headers.get('content-type') || 'application/json' },
-            });
+            action = classifyUpstreamError(parsedErr, activeRaw, endpointPath);
+            if (action === 'shape_fallback') action = 'return';
           } catch (e2: any) {
             releaseOnce();
             accounting?.failed();
@@ -556,10 +557,10 @@ export async function deepaiChat(
 
       releaseOnce();
       lastResponse = new Response(activeRaw, {
-        status: res.status,
+        status: activeStatus,
         headers: {
-          'content-type': res.headers.get('content-type') || 'application/json',
-          ...(res.headers.get('retry-after') ? { 'retry-after': res.headers.get('retry-after')! } : {}),
+          'content-type': activeHeaders.get('content-type') || 'application/json',
+          ...(activeHeaders.get('retry-after') ? { 'retry-after': activeHeaders.get('retry-after')! } : {}),
         },
       });
 
@@ -845,7 +846,18 @@ async function handleDeepaiJsonExtension(req: IncomingMessage, res: ServerRespon
   }
 
   res.writeHead(lastStatus, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-  res.end(lastBody || JSON.stringify({ error: { type: 'upstream_error', message: 'DeepAI extension request failed' } }));
+  let errJson = '';
+  if (lastBody) {
+    try {
+      JSON.parse(lastBody);
+      errJson = redactError(lastBody, 4096);
+      JSON.parse(errJson);
+    } catch {
+      const parsed = parseDeepaiErrorResponse(lastStatus, lastBody, 'text/plain');
+      errJson = JSON.stringify({ error: { type: 'upstream_error', message: redactError(parsed.message || 'DeepAI extension request failed', 500) } });
+    }
+  }
+  res.end(errJson || JSON.stringify({ error: { type: 'upstream_error', message: 'DeepAI extension request failed' } }));
 }
 
 export const handleDeepaiWebSearch = (req: IncomingMessage, res: ServerResponse) =>

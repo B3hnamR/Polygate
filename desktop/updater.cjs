@@ -19,8 +19,8 @@ async function fetchAsset(url, fetcher, signal) {
   if (!response.ok) { await response.body?.cancel().catch(() => {}); throw new Error(`The update download failed (${response.status}). Try again.`); }
   return response;
 }
-async function downloadRelease(release, directory, fetcher, onProgress = () => {}, cancel) {
-  const name = `Polygate-${release.version}-Windows-x64.exe`;
+async function downloadRelease(release, directory, fetcher, onProgress = () => {}, cancel, full = false) {
+  const name = `Polygate-${release.version}-Windows-x64${full ? '-Full' : ''}.exe`;
   const asset = release.assets.find(item => item.name === name);
   const checksum = release.assets.find(item => item.name === name + '.sha256');
   if (!asset || !checksum) throw new Error('This release has no Windows executable and checksum yet. Try again later.');
@@ -71,7 +71,7 @@ function removeStaleStaging(tempDir) {
     }
   } catch { /* temp folder unreadable: nothing to clean */ }
 }
-function createPortableUpdater({ version, target, tempDir, resultPath, fetcher = fetch, onState = () => {}, onReady = () => {}, launchHelper = startHelper }) {
+function createPortableUpdater({ version, target, tempDir, resultPath, full = false, fetcher = fetch, onState = () => {}, onReady = () => {}, launchHelper = startHelper }) {
   let state, busy = false, cancelling;
   const canInstall = !!target;
   if (canInstall) removeStaleStaging(tempDir);
@@ -99,7 +99,7 @@ function createPortableUpdater({ version, target, tempDir, resultPath, fetcher =
         removeStaleStaging(tempDir);
         directory = fs.mkdtempSync(path.join(tempDir, 'polygate-update-'));
         cancelling = new AbortController();
-        const downloaded = await downloadRelease(checker.getRelease(), directory, fetcher, progress => emit({ progress }), cancelling.signal);
+        const downloaded = await downloadRelease(checker.getRelease(), directory, fetcher, progress => emit({ progress }), cancelling.signal, full);
         cancelling = undefined;
         const script = path.join(directory, 'apply-update.ps1'), configPath = path.join(directory, 'update.json');
         fs.writeFileSync(script, fs.readFileSync(path.join(__dirname, 'apply-update.ps1')));

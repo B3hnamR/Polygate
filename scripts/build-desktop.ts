@@ -16,13 +16,14 @@ type Resource = { from: string; to: string; filter?: string[] };
 // A folder's local link to a hosting account (the Vercel CLI writes .vercel/ beside a relay it deployed) never ships: package.json filters
 // it out of the relays, and it is left out of the expected list here, so verifyResources refuses a build that still carries it.
 export const LOCAL_ONLY = /(^|\/)\.vercel(\/|$)/;
+export const IGNORE_PACKAGED = /(^|\/)\.vercel(\/|$)|(^|\/)__pycache__(\/|$)|\.pyc$/;
 export function resourceManifest(root: string, resources: Resource[]) {
   const manifest = new Map<string, string>();
   for (const { from, to } of resources) {
     if ([from, to].some(p => path.isAbsolute(p) || p.split(/[\\/]/).includes('..'))) throw new Error('Resource paths must remain inside the build');
     const source = path.join(root, from), entry = lstatSync(source);
     if (entry.isSymbolicLink() || (!entry.isFile() && !entry.isDirectory())) throw new Error(`Untrusted resource entry: ${source}`);
-    for (const file of (entry.isDirectory() ? files(source) : ['']).filter(f => !LOCAL_ONLY.test(f))) {
+    for (const file of (entry.isDirectory() ? files(source) : ['']).filter(f => !IGNORE_PACKAGED.test(f))) {
       const target = path.posix.join(to.replace(/\\/g, '/'), file);
       if (manifest.has(target)) throw new Error(`Duplicate resource: ${target}`);
       manifest.set(target, hash(file ? path.join(source, file) : source));
@@ -56,6 +57,7 @@ function buildDesktop() {
   const env = { ...process.env, ...(existsSync(runtime) && !process.env.POLYGATE_BUN_RUNTIME ? { POLYGATE_BUN_RUNTIME: runtime } : {}) };
   // Never package stale UI, gateway, or runtime files from an earlier invocation.
   for (const file of ['dist', 'build/gateway.js', 'build/bin']) rmSync(path.join(root, file), { recursive: true, force: true });
+  rmSync(path.join(root, 'build/captcha-mint.js'), { force: true });
   const built = Bun.spawnSync([process.execPath, 'run', 'build'], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });
   if (built.exitCode !== 0) process.exit(built.exitCode || 1);
   const manifest = resourceManifest(root, build.extraResources);

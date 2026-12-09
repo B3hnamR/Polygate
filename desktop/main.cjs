@@ -39,11 +39,14 @@ function plainCopyPath(ofs,file,allowMissing=false){
 // Every file of the extraction with its size, written beside the copy: a copy that lost any of them (a dashboard script, a WARP or Psiphon
 // helper, one of Electron's own files) is made again instead of being chosen on every start. A copy from before this list keeps the check below.
 const FILE_LIST='.polygate-files';
+const fullFlavor=(ofs,dir)=>ofs.existsSync(path.join(dir,'resources','python','python.exe'));
+const cacheId=(ofs,dir,version)=>fullFlavor(ofs,dir)?`${version}-full`:version;
+let verifiedCache=false;
 function listFiles(ofs,root,dir=root,out=[]){for(const name of ofs.readdirSync(dir)){const file=path.join(dir,name),st=ofs.lstatSync(file);if(st.isDirectory())listFiles(ofs,root,file,out);else if(st.isFile())out.push([path.relative(root,file),st.size]);}return out;}
 function listedFilesPresent(ofs,folder){
   const list=path.join(folder,FILE_LIST);if(!ofs.existsSync(list))return true;
   const files=JSON.parse(ofs.readFileSync(list,'utf8'));if(!Array.isArray(files)||!files.length)return false;
-  return files.every(([rel,size])=>{if(typeof rel!=='string'||path.isAbsolute(rel)||rel.split(/[\\/]/).includes('..'))return false;const file=path.join(folder,rel);return ofs.existsSync(file)&&ofs.lstatSync(file).isFile()&&ofs.lstatSync(file).size===size;});
+  return files.every(([rel,size])=>{if(typeof rel!=='string'||path.isAbsolute(rel)||rel.split(/[\\/]/).includes('..'))return false;try{const st=ofs.lstatSync(path.join(folder,rel));return st.isFile()&&st.size===size;}catch{return false;}});
 }
 // complete=false proves only that Polygate made the folder (to replace or prune it); true also that it has everything a start needs.
 function ownedCopy(ofs,base,version,complete=true){
@@ -75,40 +78,40 @@ function ownedCopy(ofs,base,version,complete=true){
   }catch{return false;}
 }
 function runningCopy(ofs){
-  const base=copyBase(),version=app.getVersion();
-  return COPY_VERSION.test(version)&&samePath(process.execPath,path.join(base,version,'Polygate.exe'))&&ownedCopy(ofs,base,version);
+  const base=copyBase(),version=app.getVersion(),id=cacheId(ofs,path.dirname(process.execPath),version);
+  return COPY_VERSION.test(id)&&samePath(process.execPath,path.join(base,id,'Polygate.exe'))&&ownedCopy(ofs,base,id);
 }
 function relocate(){
   if(!app.isPackaged||process.platform!=='win32'||!process.env.PORTABLE_EXECUTABLE_DIR)return '';
   // Electron's fs reads app.asar as a folder; original-fs copies it as the file it is.
   const ofs=require('original-fs');
-  if(runningCopy(ofs))return '';
+  if(runningCopy(ofs)){verifiedCache=true;return '';}
   // Older update helpers pass this flag into a fresh temp extraction. It is not proof of relocation.
   delete process.env[RELOCATED];
-  const source=path.dirname(process.execPath),base=copyBase(),version=app.getVersion();let staging='';
+  const source=path.dirname(process.execPath),base=copyBase(),version=app.getVersion(),id=cacheId(ofs,source,version);let staging='';
   try{
-    if(!COPY_VERSION.test(version)||!plainCopyPath(ofs,base,true))throw new Error('Unsafe portable cache path');
-    const target=path.join(base,version),marker=path.join(target,'.polygate-copy');
+    if(!COPY_VERSION.test(id)||!plainCopyPath(ofs,base,true))throw new Error('Unsafe portable cache path');
+    const target=path.join(base,id),marker=path.join(target,'.polygate-copy');
     if(samePath(source,target))throw new Error('The running cache copy is not valid');
     const asar=ofs.statSync(path.join(process.resourcesPath,'app.asar')),gw=ofs.statSync(path.join(process.resourcesPath,'gateway.js'));
-    const stamp=`${version} ${asar.size} ${gw.size} ${Math.round(gw.mtimeMs)}`;
+    const stamp=`${id} ${asar.size} ${gw.size} ${Math.round(gw.mtimeMs)}`;
     if(!plainCopyPath(ofs,target,true))throw new Error('Unsafe portable copy path');
-    const exists=ofs.existsSync(target),owned=ownedCopy(ofs,base,version,false);
+    const exists=ofs.existsSync(target),owned=ownedCopy(ofs,base,id,false);
     if(exists&&!owned)throw new Error('The portable cache folder is not an owned copy');
     // An owned copy that lost a file it needs (the runtime, the dashboard) is made again rather than chosen on every start.
-    const ready=owned&&ofs.readFileSync(marker,'utf8')===stamp&&ownedCopy(ofs,base,version);
+    const ready=owned&&ofs.readFileSync(marker,'utf8')===stamp&&ownedCopy(ofs,base,id);
     if(!ready){
       ofs.mkdirSync(base,{recursive:true});
       if(!plainCopyPath(ofs,base))throw new Error('Unsafe portable cache path');
-      staging=ofs.mkdtempSync(path.join(base,`${version}.copy-`));
+      staging=ofs.mkdtempSync(path.join(base,`${id}.copy-`));
       ofs.cpSync(source,staging,{recursive:true});ofs.writeFileSync(path.join(staging,FILE_LIST),JSON.stringify(listFiles(ofs,source)));ofs.writeFileSync(path.join(staging,'.polygate-copy'),stamp);
       if(exists){
-        if(!ownedCopy(ofs,base,version,false))throw new Error('The portable copy changed during relocation');
+        if(!ownedCopy(ofs,base,id,false))throw new Error('The portable copy changed during relocation');
         ofs.rmSync(target,{recursive:true,force:true});
       }
       ofs.renameSync(staging,target);staging='';
     }
-    if(!ownedCopy(ofs,base,version))throw new Error('The portable copy could not be verified');
+    if(!ownedCopy(ofs,base,id))throw new Error('The portable copy could not be verified');
     return path.join(target,'Polygate.exe');
   }catch(e){
     // Only this invocation's freshly allocated staging directory can be removed on failure.
@@ -152,7 +155,7 @@ function cleanLook(value){return value&&['system','light','dark'].includes(value
 function pruneCopies(log){
   if(!app.isPackaged||process.platform!=='win32'||!process.env.PORTABLE_EXECUTABLE_DIR)return;
   const ofs=require('original-fs'),base=copyBase();
-  if(!runningCopy(ofs))return;
+  if(!verifiedCache&&!runningCopy(ofs))return;
   try{for(const name of ofs.readdirSync(base))if(!samePath(path.join(base,name),path.dirname(process.execPath))&&ownedCopy(ofs,base,name,false))try{ofs.rmSync(path.join(base,name),{recursive:true,force:true});}catch{/* in use */}}catch{/* nothing to prune */}
   try{fs.writeSync(log,`[desktop] running from ${path.dirname(process.execPath)}\n`);}catch{/* logging never blocks the start */}
 }
@@ -193,10 +196,11 @@ app.whenReady().then(async()=>{
     const first=defaultFull(screen.getPrimaryDisplay().workArea);
     win=new BrowserWindow({x:first.x,y:first.y,width:first.width,height:first.height,minWidth:Math.min(FULL_MIN.width,first.width),minHeight:Math.min(FULL_MIN.height,first.height),title:'Polygate',icon:iconPath,backgroundColor:look.background,show:false,autoHideMenuBar:true,webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true}});
     const resultPath=path.join(logDir,'update-result.json');
-    ipcMain.handle('polygate:desktop:appearance',(event,value)=>{if(event.sender!==win.webContents)throw new Error('This action is not allowed from this page');const next=cleanLook(value);if(!next)throw new Error('Expected a mode and a background colour');look=next;nativeTheme.themeSource=look.mode;if(!win.isDestroyed())win.setBackgroundColor(look.background);savePrefs({appearance:look});return look;});
-    const updater=createPortableUpdater({version:app.getVersion(),target:portableTarget(process.env.PORTABLE_EXECUTABLE_FILE,app.isPackaged),tempDir:app.getPath('temp'),resultPath,fetcher:(...args)=>net.fetch(...args),onState:state=>{if(win&&!win.isDestroyed())win.webContents.send('polygate:updates:changed',state);},onReady:()=>setTimeout(()=>app.quit(),500)});
+    const isFull=fs.existsSync(path.join(root,'python','python.exe'));
+    const updater=createPortableUpdater({version:app.getVersion(),full:isFull,target:portableTarget(process.env.PORTABLE_EXECUTABLE_FILE,app.isPackaged),tempDir:app.getPath('temp'),resultPath,fetcher:(...args)=>net.fetch(...args),onState:state=>{if(win&&!win.isDestroyed())win.webContents.send('polygate:updates:changed',state);},onReady:()=>setTimeout(()=>app.quit(),500)});
     // IPC is available only to this window's own top-level dashboard, never another frame or remote page.
     const fromDashboard=fn=>async(event,...args)=>{if(event.sender!==win.webContents||event.senderFrame!==win.webContents.mainFrame||new URL(event.senderFrame.url).origin!==`http://127.0.0.1:${port}`)throw new Error('This action is not allowed from this page');return fn(...args);};
+    ipcMain.handle('polygate:desktop:appearance',fromDashboard(value=>{const next=cleanLook(value);if(!next)throw new Error('Expected a mode and a background colour');look=next;nativeTheme.themeSource=look.mode;if(!win.isDestroyed())win.setBackgroundColor(look.background);savePrefs({appearance:look});return look;}));
     ipcMain.handle('polygate:updates:state',fromDashboard(()=>updater.getState()));
     ipcMain.handle('polygate:updates:check',fromDashboard(()=>updater.check(true)));
     ipcMain.handle('polygate:updates:install',fromDashboard(()=>updater.install()));

@@ -140,17 +140,11 @@ Pick your platform — everything binds locally by default on **`http://127.0.0.
   - `/var/lib/polygate` — encrypted vault, logs, `admin-password.txt`, and persistent Playwright Chromium cache (`ms-playwright`)
   - `/var/log/polygate-install.log` — installer diagnostics (with sensitive tokens redacted)
 
-**Upgrading from v0.6.5?** The `update` command in v0.6.5 had a tarball extraction mismatch. Upgrade from v0.6.5 once manually, then `sudo polygate update` works normally afterwards:
+**Upgrading from v0.6.5?** The `update` command in v0.6.5 had a tarball extraction mismatch. Upgrade once using the installer (`--update`), which preserves all data, settings, and certificates, and `sudo polygate update` works normally afterwards:
 
 ```bash
-TAG=$(curl -fsSL https://api.github.com/repos/B3hnamR/Polygate/releases/latest | grep -oE '"tag_name":\s*"[^"]+"' | head -n1 | cut -d'"' -f4)
-ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-curl -fsSLO "https://github.com/B3hnamR/Polygate/releases/download/${TAG}/polygate-${TAG#v}-linux-${ARCH}.tar.gz"
-tar -xzf "polygate-${TAG#v}-linux-${ARCH}.tar.gz"
-sudo cp -a "polygate-${TAG#v}-linux-${ARCH}/." /opt/polygate/
-sudo chmod +x /opt/polygate/polygate-gateway /opt/polygate/install/polygate
-sudo cp /opt/polygate/install/polygate /usr/local/bin/polygate
-sudo systemctl restart polygate && rm -rf "polygate-${TAG#v}-linux-${ARCH}" "polygate-${TAG#v}-linux-${ARCH}.tar.gz"
+curl -fsSL https://raw.githubusercontent.com/B3hnamR/Polygate/main/install.sh -o install.sh
+sudo bash install.sh --update
 ```
 
 </details>
@@ -352,12 +346,12 @@ sudo polygate status          # service state & health
 sudo polygate info            # URLs, admin password path, HTTPS status
 sudo polygate doctor          # full Linux / runtime / Playwright / exit diagnostics
 sudo polygate password        # rotate dashboard admin password
-sudo polygate https <mode>    # caddy domain, IP TLS, reverse proxy, or reset to HTTP
+sudo polygate https <mode>    # domain, IP TLS, custom cert, reverse proxy, or local HTTP
 sudo polygate update          # upgrade to the latest GitHub Release safely
 sudo polygate uninstall --yes [--purge]
 ```
 
-Supported HTTPS modes include DuckDNS, Cloudflare DNS-01, public IP certificates, custom certificates, and existing reverse-proxy forwarding (`POLYGATE_TRUST_PROXY=true`).
+Supported HTTPS modes: `domain` (automatic Let's Encrypt certificate for a domain name), `ip` (public IP certificate), `custom` (`--cert` and `--key`), `proxy` (reverse-proxy forwarding with `POLYGATE_TRUST_PROXY=1`), and `local` / `http`.
 
 </details>
 
@@ -371,7 +365,7 @@ Supported HTTPS modes include DuckDNS, Cloudflare DNS-01, public IP certificates
 | `POLYGATE_STATE` | State directory (`settings.vault`, SQLite DB) | OS app data / `/var/lib/polygate` |
 | `POLYGATE_ADMIN_PASSWORD` | Override initial / container admin password | Auto-generated |
 | `POLYGATE_ALLOWED_HOSTS` | Comma-separated hostnames allowed via reverse proxy | Local hosts |
-| `POLYGATE_TRUST_PROXY` | Honor `X-Forwarded-*` headers behind Caddy/Nginx | `false` |
+| `POLYGATE_TRUST_PROXY` | Number of trusted proxy hops (`1`, `2`, …) behind Nginx/Caddy | `0` *(off)* |
 | `POLYGATE_COOKIE_SECURE` | Require HTTPS for admin session cookies | `false` *(auto under HTTPS)* |
 | `POLYGATE_HTTP_PORT` / `POLYGATE_HTTPS_PORT` | Reverse-proxy public ports | `80` / `443` |
 | `POLYGATE_HTTPS_STAGING` | Use Let's Encrypt staging CA while testing | `false` |

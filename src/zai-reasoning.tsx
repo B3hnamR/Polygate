@@ -5,23 +5,23 @@ import { ApplyTag, Button, Field, Select, Toggle } from './ui';
 import { DEFAULT_GLM54_REASONING, DISCUSS_BEFORE_DIVERGING, EXECUTION_PACING, type Glm54ReasoningPolicy } from '../backend/zai-reasoning';
 
 type PoolPrefs = {
-  maxInFlightPerAccount: number;
-  maxAttempts: number;
-  cooldownSec: number;
-  blockedModelCooldownSec: number;
-  balancePollSec: number;
+  maxInFlightPerAccount: string;
+  maxAttempts: string;
+  cooldownSec: string;
+  blockedModelCooldownSec: string;
+  balancePollSec: string;
   allowTokenRefresh: boolean;
-  pacing: { enabled: boolean; minGapMs: number; maxGapMs: number };
+  pacing: { enabled: boolean; minGapMs: string; maxGapMs: string };
 };
 
 const DEFAULT_POOL_PREFS: PoolPrefs = {
-  maxInFlightPerAccount: 4,
-  maxAttempts: 3,
-  cooldownSec: 30,
-  blockedModelCooldownSec: 900,
-  balancePollSec: 60,
+  maxInFlightPerAccount: '4',
+  maxAttempts: '3',
+  cooldownSec: '30',
+  blockedModelCooldownSec: '900',
+  balancePollSec: '60',
   allowTokenRefresh: true,
-  pacing: { enabled: true, minGapMs: 150, maxGapMs: 400 },
+  pacing: { enabled: true, minGapMs: '150', maxGapMs: '400' },
 };
 
 export function ZaiReasoningSettings() {
@@ -41,16 +41,16 @@ export function ZaiReasoningSettings() {
       setPolicy({ ...DEFAULT_GLM54_REASONING, ...s.glm54Reasoning });
       setTimeout(String(s.upstreamReadTimeoutMs ?? 120000));
       setPool({
-        maxInFlightPerAccount: Number(s.maxInFlightPerAccount ?? DEFAULT_POOL_PREFS.maxInFlightPerAccount),
-        maxAttempts: Number(s.maxAttempts ?? DEFAULT_POOL_PREFS.maxAttempts),
-        cooldownSec: Number(s.cooldownSec ?? DEFAULT_POOL_PREFS.cooldownSec),
-        blockedModelCooldownSec: Number(s.blockedModelCooldownSec ?? DEFAULT_POOL_PREFS.blockedModelCooldownSec),
-        balancePollSec: Number(s.balancePollSec ?? DEFAULT_POOL_PREFS.balancePollSec),
+        maxInFlightPerAccount: String(s.maxInFlightPerAccount ?? DEFAULT_POOL_PREFS.maxInFlightPerAccount),
+        maxAttempts: String(s.maxAttempts ?? DEFAULT_POOL_PREFS.maxAttempts),
+        cooldownSec: String(s.cooldownSec ?? DEFAULT_POOL_PREFS.cooldownSec),
+        blockedModelCooldownSec: String(s.blockedModelCooldownSec ?? DEFAULT_POOL_PREFS.blockedModelCooldownSec),
+        balancePollSec: String(s.balancePollSec ?? DEFAULT_POOL_PREFS.balancePollSec),
         allowTokenRefresh: s.allowTokenRefresh ?? DEFAULT_POOL_PREFS.allowTokenRefresh,
         pacing: {
           enabled: s.pacing?.enabled ?? DEFAULT_POOL_PREFS.pacing.enabled,
-          minGapMs: Number(s.pacing?.minGapMs ?? DEFAULT_POOL_PREFS.pacing.minGapMs),
-          maxGapMs: Number(s.pacing?.maxGapMs ?? DEFAULT_POOL_PREFS.pacing.maxGapMs),
+          minGapMs: String(s.pacing?.minGapMs ?? DEFAULT_POOL_PREFS.pacing.minGapMs),
+          maxGapMs: String(s.pacing?.maxGapMs ?? DEFAULT_POOL_PREFS.pacing.maxGapMs),
         },
       });
       setLoaded(true);
@@ -66,21 +66,27 @@ export function ZaiReasoningSettings() {
       setError('Read timeout must be a whole number between 1 and 600000 milliseconds.');
       return;
     }
+    const minGapMs = Number(pool.pacing.minGapMs);
+    const maxGapMs = Number(pool.pacing.maxGapMs);
+    if (!Number.isFinite(minGapMs) || !Number.isFinite(maxGapMs) || minGapMs < 0 || maxGapMs < 0 || minGapMs > maxGapMs) {
+      setError('Minimum pacing gap cannot be greater than maximum pacing gap.');
+      return;
+    }
     setBusy(true); setError(''); setSaved(false);
     try {
       await api('/admin/zai/settings', {
         glm54Reasoning: policy,
         upstreamReadTimeoutMs,
-        maxInFlightPerAccount: Number(pool.maxInFlightPerAccount),
-        maxAttempts: Number(pool.maxAttempts),
-        cooldownSec: Number(pool.cooldownSec),
-        blockedModelCooldownSec: Number(pool.blockedModelCooldownSec),
-        balancePollSec: Number(pool.balancePollSec),
+        maxInFlightPerAccount: Number(pool.maxInFlightPerAccount || DEFAULT_POOL_PREFS.maxInFlightPerAccount),
+        maxAttempts: Number(pool.maxAttempts || DEFAULT_POOL_PREFS.maxAttempts),
+        cooldownSec: Number(pool.cooldownSec || 0),
+        blockedModelCooldownSec: Number(pool.blockedModelCooldownSec || DEFAULT_POOL_PREFS.blockedModelCooldownSec),
+        balancePollSec: Number(pool.balancePollSec || DEFAULT_POOL_PREFS.balancePollSec),
         allowTokenRefresh: !!pool.allowTokenRefresh,
         pacing: {
           enabled: !!pool.pacing.enabled,
-          minGapMs: Number(pool.pacing.minGapMs),
-          maxGapMs: Number(pool.pacing.maxGapMs),
+          minGapMs,
+          maxGapMs,
         },
       });
       setSaved(true);
@@ -118,24 +124,24 @@ export function ZaiReasoningSettings() {
         <p className="subtle">Controls how pooled Z.ai requests space sends, rotate accounts on errors, and refresh credentials.</p>
         <div className="form-grid three">
           <Field label="Max concurrent per account" hint="0 = unlimited (default 4)">
-            <input type="number" min={0} max={64} step={1} value={pool.maxInFlightPerAccount} onChange={e => updatePool({ maxInFlightPerAccount: Number(e.target.value) })} />
+            <input type="number" min={0} max={64} step={1} value={pool.maxInFlightPerAccount} onChange={e => updatePool({ maxInFlightPerAccount: e.target.value })} />
           </Field>
           <Field label="Accounts tried per request" hint="Failover limit across pool (1–20)">
-            <input type="number" min={1} max={20} step={1} value={pool.maxAttempts} onChange={e => updatePool({ maxAttempts: Number(e.target.value) })} />
+            <input type="number" min={1} max={20} step={1} value={pool.maxAttempts} onChange={e => updatePool({ maxAttempts: e.target.value })} />
           </Field>
           <Field label="Error cooldown (sec)" hint="Rest after transient error (0–3600)">
-            <input type="number" min={0} max={3600} step={1} value={pool.cooldownSec} onChange={e => updatePool({ cooldownSec: Number(e.target.value) })} />
+            <input type="number" min={0} max={3600} step={1} value={pool.cooldownSec} onChange={e => updatePool({ cooldownSec: e.target.value })} />
           </Field>
           <Field label="Blocked model cooldown (sec)" hint="Pause for 405/3012 model park (10–86400)">
-            <input type="number" min={10} max={86400} step={1} value={pool.blockedModelCooldownSec} onChange={e => updatePool({ blockedModelCooldownSec: Number(e.target.value) })} />
+            <input type="number" min={10} max={86400} step={1} value={pool.blockedModelCooldownSec} onChange={e => updatePool({ blockedModelCooldownSec: e.target.value })} />
           </Field>
           <Field label="Quota poll interval (sec)" hint="Background balance refresh (10–3600)">
-            <input type="number" min={10} max={3600} step={1} value={pool.balancePollSec} onChange={e => updatePool({ balancePollSec: Number(e.target.value) })} />
+            <input type="number" min={10} max={3600} step={1} value={pool.balancePollSec} onChange={e => updatePool({ balancePollSec: e.target.value })} />
           </Field>
           <Field label="Min / Max pacing gap (ms)" hint="Random spacing window between pooled sends">
             <div className="inline-form">
-              <input type="number" min={0} max={10000} step={10} aria-label="Minimum pacing gap ms" value={pool.pacing.minGapMs} disabled={!pool.pacing.enabled} onChange={e => updatePool({ pacing: { ...pool.pacing, minGapMs: Number(e.target.value) } })} />
-              <input type="number" min={0} max={10000} step={10} aria-label="Maximum pacing gap ms" value={pool.pacing.maxGapMs} disabled={!pool.pacing.enabled} onChange={e => updatePool({ pacing: { ...pool.pacing, maxGapMs: Number(e.target.value) } })} />
+              <input type="number" min={0} max={10000} step={10} aria-label="Minimum pacing gap ms" value={pool.pacing.minGapMs} disabled={!pool.pacing.enabled} onChange={e => updatePool({ pacing: { ...pool.pacing, minGapMs: e.target.value } })} />
+              <input type="number" min={0} max={10000} step={10} aria-label="Maximum pacing gap ms" value={pool.pacing.maxGapMs} disabled={!pool.pacing.enabled} onChange={e => updatePool({ pacing: { ...pool.pacing, maxGapMs: e.target.value } })} />
             </div>
           </Field>
         </div>

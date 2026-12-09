@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { logEvent } from './logbook';
@@ -73,6 +73,18 @@ export function findBundledPythonExe(roots?: string[]): string {
   return '';
 }
 
+export function writablePlaywrightBrowsersDir(): string {
+  return join(stateDir, 'ms-playwright');
+}
+
+function hasPlaywrightChromium(dir: string): boolean {
+  try {
+    return existsSync(dir) && readdirSync(dir).some(name => /^chromium/i.test(name));
+  } catch {
+    return false;
+  }
+}
+
 export function findBundledPlaywrightBrowsersDir(roots?: string[]): string {
   const candidates = roots || [
     resolve(import.meta.dir, 'ms-playwright'),
@@ -82,9 +94,7 @@ export function findBundledPlaywrightBrowsersDir(roots?: string[]): string {
       : []),
   ];
   for (const dir of candidates) {
-    try {
-      if (existsSync(dir) && readdirSync(dir).some(name => /^chromium/i.test(name))) return dir;
-    } catch { /* ignore unreadable candidate */ }
+    if (hasPlaywrightChromium(dir)) return dir;
   }
   return '';
 }
@@ -92,9 +102,11 @@ export function findBundledPlaywrightBrowsersDir(roots?: string[]): string {
 export function playwrightBrowsersDir(): string {
   const custom = (process.env.PLAYWRIGHT_BROWSERS_PATH || '').trim();
   if (custom) return custom;
+  const writable = writablePlaywrightBrowsersDir();
+  if (hasPlaywrightChromium(writable)) return writable;
   const bundled = findBundledPlaywrightBrowsersDir();
   if (bundled) return bundled;
-  return process.platform === 'linux' ? join(stateDir, 'ms-playwright') : '';
+  return process.platform === 'linux' ? writable : '';
 }
 
 export function playwrightEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -165,7 +177,10 @@ export async function resolvePythonExe(): Promise<string> {
   if (configured && existsSync(configured)) return configured;
 
   const venvPy = genenvPythonPath();
-  if (existsSync(venvPy)) return venvPy;
+  if (existsSync(venvPy)) {
+    const probe = await execQuiet(venvPy, ['--version'], 4_000);
+    if (probe.ok) return venvPy;
+  }
 
   const bundledPy = findBundledPythonExe();
   if (bundledPy) return bundledPy;
@@ -338,42 +353,70 @@ export async function runEnvironmentRepair(action: 'venv' | 'deps' | 'chromium' 
   try {
     const logs: string[] = [];
     const configuredPython = zaiState().generator?.pythonExe;
-    const basePython = (await resolvePythonExe()) || (process.platform === 'win32' ? 'python' : 'python3');
+    const bundledPy = findBundledPythonExe();
+    const systemCandidates = process.platform === 'win32' ? ['python', 'py', 'python3'] : ['python3', 'python'];
+    let systemPy = '';
+    for (const cand of systemCandidates) {
+      if ((await execQuiet(cand, ['--version'], 4_000)).ok) { systemPy = cand; break; }
+    }
+    const basePython = (configuredPython && existsSync(configuredPython) ? configuredPython : '') || systemPy || bundledPy || systemCandidates[0];
     const venvDir = genenvDir();
     const venvPy = genenvPythonPath(venvDir);
     const generatorDir = findGeneratorDir();
     const reqPath = generatorDir ? join(generatorDir, 'requirements.txt') : '';
 
-    if ((action === 'venv' || action === 'deps' || action === 'all') && !existsSync(venvPy)) {
+    if (existsSync(venvPy) && !(await execQuiet(venvPy, ['--version'], 4_000)).ok) {
+      rmSync(venvDir, { recursive: true, force: true });
+      logs.push(`Removed broken genenv at ${venvDir}`);
+    }
+
+    const useBundledDirectly = Boolean(bundledPy && !systemPy && !configuredPython && !existsSync(venvPy));
+    let bundledReady = false;
+    if (useBundledDirectly && bundledPy) {
+      const modProbe = await execQuiet(
+        bundledPy,
+        ['-c', 'import importlib\nfor m in ["playwright","ddddocr","cv2","PIL","numpy","requests","urllib3","certifi","socks"]: importlib.import_module(m)\nprint("ok")'],
+        20_000
+      );
+      bundledReady = modProbe.ok && modProbe.stdout.includes('ok');
+    }
+
+    if ((action === 'venv' || action === 'deps' || action === 'all') && !useBundledDirectly && !existsSync(venvPy)) {
       mkdirSync(dirname(venvDir), { recursive: true });
       const res = await execFileAsync(basePython, ['-m', 'venv', venvDir], { timeout: 120_000, windowsHide: true });
       logs.push(`Created isolated genenv at ${venvDir}`);
       if (res.stdout) logs.push(res.stdout.trim());
     }
 
-    const targetPy = action === 'chromium' ? basePython : venvPy;
-    if (action !== 'chromium' && !existsSync(venvPy)) throw new Error('Could not find the isolated Python environment after creating it');
+    const targetPy = action === 'chromium'
+      ? (await resolvePythonExe()) || basePython
+      : (useBundledDirectly ? bundledPy : venvPy);
+    if (action !== 'chromium' && !useBundledDirectly && !existsSync(venvPy)) throw new Error('Could not find the isolated Python environment after creating it');
     if (action === 'deps' || action === 'all') {
-      if (!reqPath || !existsSync(reqPath)) throw new Error('generator/requirements.txt not found');
-      const pipRes = await execFileAsync(
-        targetPy,
-        ['-m', 'pip', 'install', '-r', reqPath],
-        { timeout: 300_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }
-      );
-      logs.push('Installed generator Python dependencies');
-      if (pipRes.stdout) logs.push(pipRes.stdout.slice(-1500));
+      if (useBundledDirectly && bundledReady) {
+        logs.push('Bundled Python already includes all generator dependencies');
+      } else {
+        if (!reqPath || !existsSync(reqPath)) throw new Error('generator/requirements.txt not found');
+        const pipRes = await execFileAsync(
+          targetPy,
+          ['-m', 'pip', 'install', '-r', reqPath],
+          { timeout: 300_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }
+        );
+        logs.push('Installed generator Python dependencies');
+        if (pipRes.stdout) logs.push(pipRes.stdout.slice(-1500));
+      }
     }
 
     if (action === 'chromium' || action === 'all') {
-      const bwDir = playwrightBrowsersDir();
-      if (bwDir) mkdirSync(bwDir, { recursive: true });
-      const pwEnv = playwrightEnv();
+      const bwDir = (process.env.PLAYWRIGHT_BROWSERS_PATH || '').trim() || writablePlaywrightBrowsersDir();
+      mkdirSync(bwDir, { recursive: true });
+      const pwEnv = { ...process.env, PLAYWRIGHT_BROWSERS_PATH: bwDir };
       const pwRes = await execFileAsync(
         targetPy,
         chromiumInstallArgs(false),
         { timeout: 300_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, env: pwEnv }
       );
-      logs.push('Installed Playwright Chromium');
+      logs.push(`Installed Playwright Chromium to ${bwDir}`);
       if (pwRes.stdout) logs.push(pwRes.stdout.slice(-1500));
       const probeScript = 'from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n b=p.chromium.launch(headless=True,timeout=15000)\n b.close()';
       let launched = await execQuiet(targetPy, ['-c', probeScript], 25_000, pwEnv);

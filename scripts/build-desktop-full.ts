@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { ENGINE_PACKAGES, ENGINE_VERSION } from '../backend/agent-engine';
-import { resourceManifest } from './build-desktop';
+import { IGNORE_PACKAGED, resourceManifest, verifyResources } from './build-desktop';
 
 const PYTHON_VERSION = 'cpython-3.12.16+20261208';
 const PYTHON_ARCHIVE_NAME = 'cpython-3.12.16+20261208-x86_64-pc-windows-msvc-install_only_stripped.tar.gz';
@@ -29,10 +29,10 @@ function extractTarEntries(tgzBytes: Buffer, wanted: Record<string, string>, out
     const type = String.fromCharCode(h[156] || 48);
     const prefix = text(257, 263).startsWith('ustar') ? text(345, 500) : '';
     let name = prefix ? `${prefix}/${text(0, 100)}` : text(0, 100);
-    const padded = Math.ceil(size / 512) * 512;
-    const body = tar.subarray(offset, offset + size);
-    offset += padded;
     if (type === 'x' || type === 'g') {
+      const padded = Math.ceil(size / 512) * 512;
+      const body = tar.subarray(offset, offset + size);
+      offset += padded;
       if (type === 'x') {
         for (const line of body.toString('utf8').split('\n')) {
           const m = /^\d+ ([^=]+)=(.*)$/.exec(line);
@@ -44,6 +44,9 @@ function extractTarEntries(tgzBytes: Buffer, wanted: Record<string, string>, out
     if (pax.path) name = pax.path;
     if (pax.size) size = Number(pax.size);
     pax = {};
+    const padded = Math.ceil(size / 512) * 512;
+    const body = tar.subarray(offset, offset + size);
+    offset += padded;
     const destName = (type === '0' || type === '\0') ? wanted[name] : undefined;
     if (destName && !found.has(destName)) {
       const data = Buffer.from(body);
@@ -134,10 +137,11 @@ function checkPythonModules(pythonExe: string) {
   const probe = Bun.spawnSync(
     [
       pythonExe,
+      '-B',
       '-c',
       `import importlib\nfor m in ${JSON.stringify(REQUIRED_PY_MODULES)}:\n  importlib.import_module(m)\nprint('py-ok')`,
     ],
-    { stdout: 'pipe', stderr: 'pipe' }
+    { env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }, stdout: 'pipe', stderr: 'pipe' }
   );
   if (probe.exitCode !== 0 || !probe.stdout.toString().includes('py-ok')) {
     throw new Error(`Bundled Python module verification failed:\n${probe.stderr.toString()}`);
@@ -148,11 +152,12 @@ function checkPlaywrightChromium(pythonExe: string, browsersDir: string) {
   const probe = Bun.spawnSync(
     [
       pythonExe,
+      '-B',
       '-c',
       'from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n  b=p.chromium.launch(headless=True, timeout=20000)\n  b.close()\nprint("chromium-ok")',
     ],
     {
-      env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsersDir },
+      env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsersDir, PYTHONDONTWRITEBYTECODE: '1' },
       stdout: 'pipe',
       stderr: 'pipe',
     }
@@ -301,17 +306,12 @@ async function buildDesktopFull() {
   if (result.exitCode !== 0) process.exit(result.exitCode || 1);
 
   const resDir = path.join(output, 'win-unpacked/resources');
-  for (const required of [
-    'ui/index.html',
-    'bin/bun.exe',
-    'gateway.js',
-    `agent/${ENGINE_VERSION}/opencode.exe`,
-    `agent/${ENGINE_VERSION}/manifest.json`,
-    'python/python.exe',
-    'LICENSE',
-    'THIRD_PARTY_NOTICES.md',
-  ]) {
-    if (!existsSync(path.join(resDir, required))) throw new Error(`Full bundle missing resource: ${required}`);
+  const fullManifest = resourceManifest(root, fullConfig.extraResources);
+  verifyResources(resDir, fullManifest);
+  for (const [source, packaged] of [['LICENSE', 'LICENSE.electron.txt'], ['LICENSES.chromium.html', 'LICENSES.chromium.html']]) {
+    if (hashFile(path.join(root, 'node_modules/electron/dist', source)) !== hashFile(path.join(output, 'win-unpacked', packaged))) {
+      throw new Error(`Packaged Electron license differs: ${packaged}`);
+    }
   }
   const packagedPw = path.join(resDir, 'ms-playwright');
   if (!existsSync(packagedPw) || !readdirSync(packagedPw).some(n => /^chromium/i.test(n))) {

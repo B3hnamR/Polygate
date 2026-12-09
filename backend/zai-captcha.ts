@@ -37,6 +37,10 @@ export function findMintScript(): string {
           join((process as any).resourcesPath, 'captcha-mint', 'mint.ts'),
         ]
       : []),
+    resolve(import.meta.dir, 'captcha-mint', 'mint.js'),
+    resolve(import.meta.dir, 'captcha-mint', 'mint.ts'),
+    resolve(process.cwd(), 'captcha-mint', 'mint.js'),
+    resolve(process.cwd(), 'captcha-mint', 'mint.ts'),
     resolve(import.meta.dir, 'captcha-mint.js'),
     resolve(dirname(import.meta.dir), 'vendor', 'captcha-mint', 'mint.ts'),
     resolve(process.cwd(), 'vendor', 'captcha-mint', 'mint.ts'),
@@ -68,7 +72,10 @@ export async function resolveCaptchaProxy(proxyUrl?: string): Promise<string> {
   return raw;
 }
 
-export async function fetchCaptchaConfig(routeId?: string): Promise<CaptchaConfig> {
+export async function fetchCaptchaConfig(
+  routeId?: string,
+  customFetch?: (url: string, init: any) => Promise<Response>
+): Promise<CaptchaConfig> {
   const base = (zaiBaseUrl() || ZAI_BASE).replace(/\/$/, '');
   const ver = zaiClientVersion() || APP_VERSION;
   const platform = `${process.platform === 'win32' ? 'win32' : process.platform}-x64`;
@@ -79,11 +86,8 @@ export async function fetchCaptchaConfig(routeId?: string): Promise<CaptchaConfi
       const p = settings.providers.find(x => x.id === ZAI_ID);
       rid = p ? routeForProvider(p, '').id : 'direct';
     }
-    const r = await networkFetch(
-      url,
-      { headers: { 'accept-encoding': 'identity' }, signal: AbortSignal.timeout(15_000), polygateQuiet: true },
-      rid
-    );
+    const reqInit = { headers: { 'accept-encoding': 'identity' }, signal: AbortSignal.timeout(15_000), polygateQuiet: true };
+    const r = customFetch ? await customFetch(url, reqInit) : await networkFetch(url, reqInit, rid);
     if (!r.ok) {
       await r.body?.cancel().catch(() => {});
       return { enabled: true, scene: DEFAULT_SCENE, region: DEFAULT_REGION, prefix: DEFAULT_PREFIX };
@@ -104,6 +108,30 @@ export async function fetchCaptchaConfig(routeId?: string): Promise<CaptchaConfi
   return { enabled: true, scene: DEFAULT_SCENE, region: DEFAULT_REGION, prefix: DEFAULT_PREFIX };
 }
 
+export function tokenizeCommand(raw: string): string[] {
+  const tokens: string[] = [];
+  let cur = '';
+  let quote: '"' | "'" | '' = '';
+  let hasToken = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === quote) { quote = ''; hasToken = true; }
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      hasToken = true;
+    } else if (/\s/.test(ch)) {
+      if (hasToken) { tokens.push(cur); cur = ''; hasToken = false; }
+    } else {
+      cur += ch;
+      hasToken = true;
+    }
+  }
+  if (hasToken) tokens.push(cur);
+  return tokens;
+}
+
 export async function sidecarMint(opts: MintOptions = {}): Promise<CaptchaTicket | null> {
   const forcedParam = (process.env.ZAI_CAPTCHA_PARAM || '').trim();
   if (forcedParam) {
@@ -119,8 +147,7 @@ export async function sidecarMint(opts: MintOptions = {}): Promise<CaptchaTicket
   let args: string[] = [];
   const envCmd = (process.env.ZAI_CAPTCHA_CMD || '').trim();
   if (envCmd) {
-    const clean = envCmd.replace(/^"(.+)"$/, '$1');
-    const parts = clean.split(/\s+/).filter(Boolean);
+    const parts = tokenizeCommand(envCmd);
     cmd = parts[0] || '';
     args = parts.slice(1);
   } else {
@@ -254,9 +281,11 @@ export class CaptchaTicketPool {
   }
 
   async takeOrMint(opts?: MintOptions): Promise<CaptchaTicket | null> {
-    const prefetched = this.take();
-    if (prefetched && (!opts?.scene || !prefetched.scene || prefetched.scene === opts.scene)) {
-      return prefetched;
+    if (!opts?.proxyUrl) {
+      const prefetched = this.take();
+      if (prefetched && (!opts?.scene || !prefetched.scene || prefetched.scene === opts.scene)) {
+        return prefetched;
+      }
     }
     return await this.mintFn(opts);
   }
@@ -274,18 +303,19 @@ export class CaptchaTicketPool {
   private async topUp(): Promise<void> {
     if (!this.running || !this.enabled || this.filling) return;
     this.filling = true;
+    let nextDelay: number | undefined;
     try {
       while (this.running && this.enabled) {
         this.prune();
         if (this.tickets.length >= this.size) {
-          this.scheduleSoon(Math.max(5_000, Math.floor(this.ttlMs / 2)));
+          nextDelay = Math.max(5_000, Math.floor(this.ttlMs / 2));
           return;
         }
         const ticket = await this.mintFn().catch(() => null);
         if (!this.running || !this.enabled) return;
         if (!ticket) {
           this.failed++;
-          this.scheduleSoon(5_000);
+          nextDelay = 5_000;
           return;
         }
         this.minted++;
@@ -295,6 +325,7 @@ export class CaptchaTicketPool {
       }
     } finally {
       this.filling = false;
+      if (nextDelay !== undefined) this.scheduleSoon(nextDelay);
     }
   }
 }

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowLeft, Bot, ChevronRight, Gift, Globe, Mail, Stethoscope, Users, Wrench } from 'lucide-react';
+import { ArrowLeft, Bot, ChevronRight, Gift, Globe, Mail, SlidersHorizontal, Stethoscope, Users, Wrench } from 'lucide-react';
 import { ZaiAccounts } from './zai-accounts';
 import { ZaiGeneratorPage } from './zai-generator';
 import { ZaiMailPage } from './zai-mail';
@@ -12,7 +12,7 @@ export type ZaiTab = 'Accounts' | 'Manual signup' | 'Auto Generate' | 'Email set
 
 export const ZAI_TABS: { name: ZaiTab; icon: any; blurb: string }[] = [
   { name: 'Accounts', icon: Users, blurb: 'Your pooled Z.ai accounts, their plans, quotas, and routing.' },
-  { name: 'Inference', icon: Bot, blurb: 'GLM-5.4 reasoning policy, optional guidance, and upstream read timing.' },
+  { name: 'Inference', icon: SlidersHorizontal, blurb: 'GLM-5.4 reasoning policy, optional guidance, and upstream read timing.' },
   { name: 'Manual signup', icon: Wrench, blurb: 'Run a supervised signup with proxies, captcha mint, and AI Judge.' },
   { name: 'Auto Generate', icon: Bot, blurb: 'Goal-driven generation with concurrency, failure limits, and restart recovery.' },
   { name: 'Email setup', icon: Mail, blurb: 'Connect a Cloudflare domain to the verification inbox.' },

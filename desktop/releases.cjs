@@ -2,7 +2,7 @@
 const REPO = 'B3hnamR/Polygate';
 const RELEASES_URL = `https://github.com/${REPO}/releases/latest`;
 const API_URL = `https://api.github.com/repos/${REPO}/releases/latest`;
-const MAX_DOWNLOAD = 512 * 1024 * 1024;
+const MAX_DOWNLOAD = 1536 * 1024 * 1024;
 
 function versionParts(value) {
   const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(value));

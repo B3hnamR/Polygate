@@ -9,23 +9,45 @@ const MODES: { id: Mode; label: string; icon: typeof Sun }[] = [
   { id: 'dark', label: 'Dark', icon: Moon },
 ];
 
-// One choice out of a few, as a row of buttons. Arrow keys move the choice, as in a native radio group.
+// One choice out of a few, as a row of buttons. Arrow keys move the choice and DOM focus, as in a native radio group.
 function Segmented<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { id: T; label: string; icon?: typeof Sun }[]; onChange: (id: T) => void }) {
-  const move = (step: number) => { const i = options.findIndex(o => o.id === value); onChange(options[(i + step + options.length) % options.length].id); };
+  const btns = useRef<(HTMLButtonElement | null)[]>([]);
+  const move = (step: number) => {
+    const i = (options.findIndex(o => o.id === value) + step + options.length) % options.length;
+    onChange(options[i].id);
+    btns.current[i]?.focus();
+  };
   return <div className="ap-seg" role="radiogroup" aria-label={label} onKeyDown={e => {
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); move(1); }
     if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); move(-1); }
   }}>
-    {options.map(o => <button type="button" key={o.id} role="radio" aria-checked={o.id === value} tabIndex={o.id === value ? 0 : -1} className={o.id === value ? 'chosen' : ''} onClick={() => onChange(o.id)}>
+    {options.map((o, i) => <button type="button" ref={el => { btns.current[i] = el; }} key={o.id} role="radio" aria-checked={o.id === value} tabIndex={o.id === value ? 0 : -1} className={o.id === value ? 'chosen' : ''} onClick={() => onChange(o.id)}>
       {o.icon && <o.icon size={15} aria-hidden="true" />}{o.label}
     </button>)}
   </div>;
+}
+
+function moveRadio<T extends { id: string }>(
+  e: React.KeyboardEvent,
+  items: T[],
+  currentId: string,
+  refs: React.MutableRefObject<(HTMLButtonElement | null)[]>,
+  onPick: (id: string) => void,
+) {
+  if (!['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(e.key)) return;
+  e.preventDefault();
+  const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
+  const idx = (items.findIndex(x => x.id === currentId) + step + items.length) % items.length;
+  onPick(items[idx].id);
+  refs.current[idx]?.focus();
 }
 
 // Settings > Appearance. Every change applies at once and is kept on this computer.
 export function AppearancePanel() {
   const [look, setLook] = useState<Appearance>(readAppearance);
   const [systemDark, setSystemDark] = useState(() => { try { return matchMedia('(prefers-color-scheme: dark)').matches; } catch { return false; } });
+  const themeRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const fontRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const current = useRef(look); current.current = look;
   useEffect(() => {
     let query: MediaQueryList | undefined;
@@ -44,17 +66,17 @@ export function AppearancePanel() {
     <p className="muted">Kept on this computer. Another browser or computer keeps its own choice.</p>
 
     <div className="ap-row">
-      <div className="ap-label"><h3>Mode</h3><p className="subtle">{look.mode === 'system' ? `Follows Windows, which is ${shown} now.` : `Always ${look.mode}.`}</p></div>
+      <div className="ap-label"><h3>Mode</h3><p className="subtle">{look.mode === 'system' ? `Follows your system, which is ${shown} now.` : `Always ${look.mode}.`}</p></div>
       <Segmented label="Mode" value={look.mode} options={MODES} onChange={mode => change({ mode })} />
     </div>
 
     <div className="ap-block">
       <div className="ap-label"><h3>Theme</h3><p className="subtle">Each theme has a light and a dark version. Status colours stay green, amber and red in all of them.</p></div>
-      <div className="ap-themes" role="radiogroup" aria-label="Theme">
-        {THEMES.map(t => {
+      <div className="ap-themes" role="radiogroup" aria-label="Theme" onKeyDown={e => moveRadio(e, THEMES, look.theme, themeRefs, theme => change({ theme }))}>
+        {THEMES.map((t, i) => {
           const [canvas, rail, surface, accent] = t.swatch[shown];
           const chosen = t.id === look.theme;
-          return <button type="button" key={t.id} role="radio" aria-checked={chosen} className={`ap-theme${chosen ? ' chosen' : ''}`} onClick={() => change({ theme: t.id })}>
+          return <button type="button" ref={el => { themeRefs.current[i] = el; }} key={t.id} role="radio" aria-checked={chosen} tabIndex={chosen ? 0 : -1} className={`ap-theme${chosen ? ' chosen' : ''}`} onClick={() => change({ theme: t.id })}>
             <span className="ap-swatch" style={{ background: canvas }} aria-hidden="true">
               <i style={{ background: rail }} />
               <b style={{ background: surface }}><u style={{ background: accent }} /></b>
@@ -67,10 +89,10 @@ export function AppearancePanel() {
 
     <div className="ap-block">
       <div className="ap-label"><h3>Font</h3><p className="subtle">For the whole app. Persian text keeps Vazirmatn in every choice. The Agent can use its own font (Agent settings).</p></div>
-      <div className="ag-fonts" role="radiogroup" aria-label="Interface font">
-        {FONTS.map(f => {
+      <div className="ag-fonts" role="radiogroup" aria-label="Interface font" onKeyDown={e => moveRadio(e, FONTS, look.font, fontRefs, font => change({ font }))}>
+        {FONTS.map((f, i) => {
           const chosen = f.id === look.font;
-          return <button type="button" key={f.id} role="radio" aria-checked={chosen} className={`ag-font${chosen ? ' chosen' : ''}`} onClick={() => change({ font: f.id })}>
+          return <button type="button" ref={el => { fontRefs.current[i] = el; }} key={f.id} role="radio" aria-checked={chosen} tabIndex={chosen ? 0 : -1} className={`ag-font${chosen ? ' chosen' : ''}`} onClick={() => change({ font: f.id })}>
             <span className="ag-font-name" style={{ fontFamily: f.family }}>{chosen && <Check size={14} aria-hidden="true" />}{f.label}</span>
             <span className="ag-font-sample" style={{ fontFamily: f.family }}>Routes, chains and 1,284 requests</span>
             <small>{f.note}</small>

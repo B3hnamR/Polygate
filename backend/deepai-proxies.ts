@@ -96,7 +96,8 @@ const IDLE_JOB: Omit<DeepaiRoutingJob, 'routeAttached' | 'cleanCount' | 'proxies
 };
 
 const proxyHealth = new Map<string, { fails: number; cooldownUntil: number }>();
-let stopFlag = false;
+type RunToken = { stopped: boolean };
+let activeRun: RunToken | undefined;
 let clearGen = 0;
 let activePromise: Promise<DeepaiRoutingJob> | undefined;
 let jobState = { ...IDLE_JOB };
@@ -591,7 +592,7 @@ export async function probeDeepaiProxyChat(
 }
 
 export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): DeepaiRoutingJob {
-  if (jobState.running) return deepaiFixRoutingStatus();
+  if (jobState.running || activePromise) return deepaiFixRoutingStatus();
   const account = pickScanAccount();
   if (!account) {
     throw new GatewayError('Add or enable at least one DeepAI account before running Fix Routing.', 400);
@@ -618,7 +619,8 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
   const concurrency = Math.max(1, opts.concurrency ?? DEFAULT_CONCURRENCY);
   const timeoutMs = Math.max(200, opts.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS);
 
-  stopFlag = false;
+  const token: RunToken = { stopped: false };
+  activeRun = token;
   const scanGen = clearGen;
   const initialCandidates = opts.candidates ? opts.candidates.length : opts.fromPool ? poolCandidates.length : 0;
   jobState = {
@@ -641,7 +643,8 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
     finishedAt: 0,
   };
 
-  activePromise = (async () => {
+  let runPromise: Promise<DeepaiRoutingJob> | undefined;
+  runPromise = (async () => {
     try {
       let candidates: Candidate[];
       if (opts.candidates) {
@@ -653,7 +656,7 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
         let nextSrc = 0;
         await Promise.all(
           Array.from({ length: Math.min(DOWNLOAD_CONCURRENCY, sources.length) }, async () => {
-            while (nextSrc < sources.length && !stopFlag) {
+            while (nextSrc < sources.length && !token.stopped) {
               const [hint, url] = sources[nextSrc++];
               const res = await fetchList(url, hint).catch(() => ({ found: [] as Candidate[] }));
               for (const c of res.found) {
@@ -689,7 +692,7 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
         candidates = [...priorClean, ...remaining].slice(0, maxCandidates);
       }
 
-      if (stopFlag) {
+      if (token.stopped) {
         jobState.running = false;
         jobState.phase = 'stopped';
         jobState.finishedAt = Date.now();
@@ -726,7 +729,7 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
 
       await Promise.all(
         Array.from({ length: Math.min(concurrency, candidates.length) }, async () => {
-          while (cursor < candidates.length && !stopFlag && found.length < targetClean) {
+          while (cursor < candidates.length && !token.stopped && found.length < targetClean) {
             const c = candidates[cursor++];
             const result = await probeDeepaiProxy(c, account, {
               targetUrl: opts.targetUrl,
@@ -758,7 +761,7 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
             } else {
               jobState.dirty++;
             }
-            if (found.length < targetClean && !stopFlag) {
+            if (found.length < targetClean && !token.stopped) {
               jobState.message = `Checked ${jobState.tested.toLocaleString()} / ${candidates.length.toLocaleString()} · ${found.length} clean (${jobState.nonProxyErrors} non-proxy)…`;
             }
           }
@@ -767,7 +770,7 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
 
       const proxyFailedUrls = new Set<string>();
       let chatPassed = 0;
-      if (found.length > 0 && !opts.skipChatTest && !stopFlag) {
+      if (found.length > 0 && !opts.skipChatTest && !token.stopped) {
         const toTest = sortCleanProxies(found).slice(0, DEFAULT_CHAT_VERIFY_LIMIT);
         const chatOrigin = opts.targetUrl ? new URL(opts.targetUrl).origin : undefined;
         const stage2Accounts = pickScanAccounts();
@@ -776,7 +779,7 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
         await Promise.all(
           Array.from({ length: Math.min(Math.max(1, stage2Accounts.length), 3, toTest.length) }, async (_v, workerIdx) => {
             const workerAcct = stage2Accounts[workerIdx] || account;
-            while (chatCursor < toTest.length && !stopFlag) {
+            while (chatCursor < toTest.length && !token.stopped) {
               const entry = toTest[chatCursor++];
               const r = await probeDeepaiProxyChat(entry.proxy, workerAcct, {
                 model: opts.chatModel || 'glm-5.3-flash',
@@ -810,7 +813,7 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
         return deepaiFixRoutingStatus();
       }
       if (savedList.length > 0) {
-        if (stopFlag || opts.candidates) {
+        if (token.stopped || opts.candidates) {
           const merged = new Map<string, DeepaiCleanProxy>();
           for (const p of storedClean) merged.set(p.url, p);
           for (const p of savedList) merged.set(p.url, p);
@@ -823,14 +826,14 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
       }
 
       jobState.running = false;
-      jobState.phase = stopFlag ? 'stopped' : 'done';
+      jobState.phase = token.stopped ? 'stopped' : 'done';
       jobState.clean = storedClean.length;
       jobState.finishedAt = Date.now();
       const verifiedCount = storedClean.filter(p => p.chatOk === true).length;
       if (savedList.length > 0) {
-        jobState.message = `${stopFlag ? 'Stopped. ' : ''}Found ${savedList.length} clean DeepAI ${savedList.length === 1 ? 'proxy' : 'proxies'}${verifiedCount > 0 ? ` (${verifiedCount} chat-verified)` : ''} (${jobState.tested.toLocaleString()} checked) and attached DeepAI Clean Proxies.`;
+        jobState.message = `${token.stopped ? 'Stopped. ' : ''}Found ${savedList.length} clean DeepAI ${savedList.length === 1 ? 'proxy' : 'proxies'}${verifiedCount > 0 ? ` (${verifiedCount} chat-verified)` : ''} (${jobState.tested.toLocaleString()} checked) and attached DeepAI Clean Proxies.`;
       } else {
-        jobState.message = `${stopFlag ? 'Stopped. ' : ''}No clean DeepAI proxy responded from ${jobState.tested.toLocaleString()} checked candidates.`;
+        jobState.message = `${token.stopped ? 'Stopped. ' : ''}No clean DeepAI proxy responded from ${jobState.tested.toLocaleString()} checked candidates.`;
       }
       return deepaiFixRoutingStatus();
     } catch (e: any) {
@@ -841,15 +844,17 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
       jobState.message = jobState.error;
       return deepaiFixRoutingStatus();
     } finally {
-      activePromise = undefined;
+      if (activeRun === token) activeRun = undefined;
+      if (activePromise === runPromise) activePromise = undefined;
     }
   })();
+  activePromise = runPromise;
 
   return deepaiFixRoutingStatus();
 }
 
 export function stopDeepaiFixRouting(): void {
-  stopFlag = true;
+  if (activeRun) activeRun.stopped = true;
 }
 
 export function waitForDeepaiFixRouting(): Promise<DeepaiRoutingJob> {
@@ -857,7 +862,7 @@ export function waitForDeepaiFixRouting(): Promise<DeepaiRoutingJob> {
 }
 
 export async function retestDeepaiCleanProxies(opts: { model?: string; pruneDead?: boolean; targetOrigin?: string } = {}): Promise<DeepaiRoutingJob> {
-  if (jobState.running) {
+  if (jobState.running || activePromise) {
     throw new GatewayError('A DeepAI proxy scan is currently running. Wait for it to finish or stop it first.', 409);
   }
   const accounts = pickScanAccounts();
@@ -868,49 +873,70 @@ export async function retestDeepaiCleanProxies(opts: { model?: string; pruneDead
   if (!storedClean.length) {
     throw new GatewayError('No saved DeepAI proxies to re-test. Run Fix Routing first.', 400);
   }
-  const snapshot = [...storedClean];
-  const pruneDead = opts.pruneDead !== false;
-  const keep: DeepaiCleanProxy[] = [];
-  let cursor = 0;
-  let passed = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(Math.max(1, accounts.length), 3, snapshot.length) }, async (_v, workerIdx) => {
-      const workerAcct = accounts[workerIdx] || account;
-      while (cursor < snapshot.length) {
-        const entry = snapshot[cursor++];
-        const r = await probeDeepaiProxyChat(entry.proxy, workerAcct, {
-          model: opts.model || 'glm-5.3-flash',
-          targetOrigin: opts.targetOrigin,
-        });
-        entry.chatOk = r.ok;
-        entry.chatLatencyMs = r.latencyMs;
-        entry.chatModel = r.model;
-        entry.chatCheckedAt = Date.now();
-        if (r.ok) {
-          delete entry.chatError;
-          proxyHealth.delete(entry.url);
-          passed++;
-          keep.push(entry);
-        } else {
-          entry.chatError = r.error || `HTTP ${r.status || 0}`;
-          if (r.isProxyFailure) reportDeepaiCleanProxy(entry.url, 'dirty');
-          if (!pruneDead || !r.isProxyFailure) keep.push(entry);
-        }
-      }
-    }),
-  );
-  storedClean = sortCleanProxies(keep);
-  saveCleanProxies();
-  syncDeepaiCleanRoute(storedClean.length > 0);
-  jobState = {
-    ...jobState,
-    phase: 'done',
-    clean: storedClean.length,
-    chatVerified: passed,
-    finishedAt: Date.now(),
-    message: `Re-tested ${snapshot.length} DeepAI ${snapshot.length === 1 ? 'proxy' : 'proxies'}: ${passed} answered ${opts.model || 'glm-5.3-flash'}${snapshot.length > storedClean.length ? ` (${snapshot.length - storedClean.length} dead removed)` : ''}.`,
-  };
-  return deepaiFixRoutingStatus();
+  jobState = { ...jobState, running: true, phase: 'check', error: undefined, message: `Re-testing ${storedClean.length} DeepAI proxies…` };
+  let runPromise: Promise<DeepaiRoutingJob> | undefined;
+  runPromise = (async () => {
+    try {
+      const snapshot = [...storedClean];
+      const pruneDead = opts.pruneDead !== false;
+      const keep: DeepaiCleanProxy[] = [];
+      let cursor = 0;
+      let passed = 0;
+      await Promise.all(
+        Array.from({ length: Math.min(Math.max(1, accounts.length), 3, snapshot.length) }, async (_v, workerIdx) => {
+          const workerAcct = accounts[workerIdx] || account;
+          while (cursor < snapshot.length) {
+            const entry = snapshot[cursor++];
+            const r = await probeDeepaiProxyChat(entry.proxy, workerAcct, {
+              model: opts.model || 'glm-5.3-flash',
+              targetOrigin: opts.targetOrigin,
+            });
+            entry.chatOk = r.ok;
+            entry.chatLatencyMs = r.latencyMs;
+            entry.chatModel = r.model;
+            entry.chatCheckedAt = Date.now();
+            if (r.ok) {
+              delete entry.chatError;
+              proxyHealth.delete(entry.url);
+              passed++;
+              keep.push(entry);
+            } else {
+              entry.chatError = r.error || `HTTP ${r.status || 0}`;
+              if (r.isProxyFailure) reportDeepaiCleanProxy(entry.url, 'dirty');
+              if (!pruneDead || !r.isProxyFailure) keep.push(entry);
+            }
+          }
+        }),
+      );
+      storedClean = sortCleanProxies(keep);
+      saveCleanProxies();
+      syncDeepaiCleanRoute(storedClean.length > 0);
+      jobState = {
+        ...jobState,
+        running: false,
+        phase: 'done',
+        clean: storedClean.length,
+        chatVerified: passed,
+        finishedAt: Date.now(),
+        message: `Re-tested ${snapshot.length} DeepAI ${snapshot.length === 1 ? 'proxy' : 'proxies'}: ${passed} answered ${opts.model || 'glm-5.3-flash'}${snapshot.length > storedClean.length ? ` (${snapshot.length - storedClean.length} dead removed)` : ''}.`,
+      };
+      return deepaiFixRoutingStatus();
+    } catch (e: any) {
+      jobState = {
+        ...jobState,
+        running: false,
+        phase: 'error',
+        finishedAt: Date.now(),
+        error: redactError(String(e?.message || e), 240),
+        message: redactError(String(e?.message || e), 240),
+      };
+      throw e;
+    } finally {
+      if (activePromise === runPromise) activePromise = undefined;
+    }
+  })();
+  activePromise = runPromise;
+  return runPromise;
 }
 
 export async function testDeepaiProxyModel(opts: { model?: string; proxyUrl?: string; targetOrigin?: string } = {}): Promise<DeepaiProxyChatResult> {
@@ -984,7 +1010,7 @@ export function removeDeepaiCleanProxy(rawUrl: string): DeepaiRoutingJob {
 }
 
 export function clearDeepaiCleanProxies(): DeepaiRoutingJob {
-  stopFlag = true;
+  if (activeRun) activeRun.stopped = true;
   clearGen++;
   storedClean = [];
   proxyHealth.clear();
@@ -1019,7 +1045,8 @@ export function clearDeepaiCleanProxies(): DeepaiRoutingJob {
 }
 
 export function __resetDeepaiProxiesForTest(opts: { clearFile?: boolean } = {}) {
-  stopFlag = true;
+  if (activeRun) activeRun.stopped = true;
+  activeRun = undefined;
   storedClean = [];
   proxyHealth.clear();
   jobState = { ...IDLE_JOB };

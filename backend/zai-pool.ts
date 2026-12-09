@@ -500,6 +500,7 @@ export class EdgeBlockBreaker {
   }
 
   private scheduleProbe(probeFn: () => Promise<boolean>) {
+    if (this.probeTimer) { clearTimeout(this.probeTimer); this.probeTimer = undefined; }
     const exp = Math.min(this.PROBE_MAX_MS, this.PROBE_MIN_MS * (2 ** Math.max(0, this.consecutive - 1)));
     const waitMs = Math.round(exp * (0.75 + Math.random() * 0.5));
     this.nextProbeAt = Date.now() + waitMs;

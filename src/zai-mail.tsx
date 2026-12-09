@@ -65,9 +65,13 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
   const [preflight, setPreflight] = useState<Preflight | null>(null);
   const [accounts, setAccounts] = useState<Preflight['accounts']>([]);
 
-  useEffect(() => { setPreflight(null); }, [form.cfAuthMode, form.cfAccountId, form.cfEmail, form.cfApiToken, form.cfGlobalKey]);
-  useEffect(() => { setAccounts([]); }, [form.cfAuthMode, form.cfEmail, form.cfApiToken, form.cfGlobalKey]);
-  useEffect(() => { setProbe(null); }, [form.inboxUrl, form.inboxSecret]);
+  function clearPreflightOnly() {
+    setPreflight(null);
+  }
+  function clearCloudflareSession() {
+    setPreflight(null);
+    setAccounts([]);
+  }
 
   function credentials() {
     return {
@@ -151,10 +155,16 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
   }
 
   async function addDomain() {
-    const domains = newDomain.trim().split(/[,\s]+/).filter(Boolean).map(d => d.toLowerCase().replace(/^@+/, ''));
-    if (!domains.length || !data) return;
-    const next = [...data.domains, ...domains.map(domain => ({ domain, enabled: true }))];
-    const res = await run('add-dom', '/admin/zai/mail', { domains: next, activeDomain: data.activeDomain || domains[0] }, 'Domains saved');
+    const parsed = [...new Set(newDomain.trim().split(/[,\s]+/).filter(Boolean).map(d => d.toLowerCase().replace(/^@+/, '')))];
+    if (!parsed.length || !data) return;
+    const existing = new Set(data.domains.map(d => d.domain.toLowerCase()));
+    const fresh = parsed.filter(domain => !existing.has(domain));
+    if (!fresh.length) {
+      notice('All entered domains are already saved.', 'error');
+      return;
+    }
+    const next = [...data.domains, ...fresh.map(domain => ({ domain, enabled: true }))];
+    const res = await run('add-dom', '/admin/zai/mail', { domains: next, activeDomain: data.activeDomain || fresh[0] }, 'Domains saved');
     if (res) setNewDomain('');
   }
 
@@ -255,7 +265,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
     <>
       {dialog}
       <fieldset className="stack-lg" disabled={!!busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
-      <legend className="subtle">Email setup</legend>
+      <legend className="sr-only">Email setup</legend>
       <section className="section-block form-section">
         <div className="section-top">
           <div className="section-title"><Globe size={19} /><h2>1. Signup domains</h2></div>
@@ -295,6 +305,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
               disabled={!!busy}
               value={form.cfAuthMode}
               onChange={v => {
+                clearCloudflareSession();
                 setDirty(true);
                 setForm(f => ({ ...f, cfAuthMode: v as 'token' | 'global' }));
               }}
@@ -310,6 +321,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
                 autoComplete="new-password"
                 value={form.cfApiToken}
                 onChange={e => {
+                  clearCloudflareSession();
                   setDirty(true);
                   setForm(f => ({ ...f, cfApiToken: e.target.value }));
                 }}
@@ -322,6 +334,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
                 <input
                   value={form.cfEmail}
                   onChange={e => {
+                    clearCloudflareSession();
                     setDirty(true);
                     setForm(f => ({ ...f, cfEmail: e.target.value }));
                   }}
@@ -334,6 +347,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
                   autoComplete="new-password"
                   value={form.cfGlobalKey}
                   onChange={e => {
+                    clearCloudflareSession();
                     setDirty(true);
                     setForm(f => ({ ...f, cfGlobalKey: e.target.value }));
                   }}
@@ -346,6 +360,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
             <input
               value={form.cfAccountId}
               onChange={e => {
+                clearPreflightOnly();
                 setDirty(true);
                 setForm(f => ({ ...f, cfAccountId: e.target.value }));
               }}
@@ -359,7 +374,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
               : 'Choose an account, save settings, then rerun preflight.'}
           >
             <Select disabled={!!busy} value={form.cfAccountId} onChange={id => {
-              setDirty(true); setForm(f => ({ ...f, cfAccountId: id }));
+              clearPreflightOnly(); setDirty(true); setForm(f => ({ ...f, cfAccountId: id }));
             }}><option value="">Choose an account</option>{accounts.map(a => <option key={a.id} value={a.id}>{a.name} ({a.id})</option>)}</Select>
           </Field>}
         </div>
@@ -392,6 +407,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
             <input
               value={form.inboxUrl}
               onChange={e => {
+                setProbe(null);
                 setDirty(true);
                 setForm(f => ({ ...f, inboxUrl: e.target.value }));
               }}
@@ -404,6 +420,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
               autoComplete="new-password"
               value={form.inboxSecret}
               onChange={e => {
+                setProbe(null);
                 setDirty(true);
                 setForm(f => ({ ...f, inboxSecret: e.target.value }));
               }}
@@ -480,7 +497,10 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
           Route catch-all mail to <code>{data.workerName}</code>, then check the active zone, catch-all destination, and all three Cloudflare MX hosts. This checks Cloudflare configuration, not an actual email round trip or public DNS propagation. Foreign MX records are never deleted automatically.
         </p>
 
-        {dirty && <p className="subtle" role="status">Save settings before checking delivery. The saved configuration, not unsaved fields, determines readiness.</p>}
+        {dirty && <div className="inline-form" style={{ marginTop: 8 }}>
+          <p className="subtle" role="status">Save settings before checking delivery. The saved configuration, not unsaved fields, determines readiness.</p>
+          <Button disabled={!!busy} onClick={() => void saveCreds()}>Save settings</Button>
+        </div>}
 
         {data.domains.length > 0 ? (
           <div className="table-wrap" style={{ marginTop: 12 }}>
@@ -550,9 +570,9 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
                 <strong>Existing catch-all rule found on {conflict.domain}:</strong> {conflict.error}
               </p>
               <p className="subtle">Replacing it stops your current destination from receiving unmatched mail. Named-address rules are unchanged.</p>
-              <p className="mono muted text-xs" style={{ marginTop: 4 }}>
-                Current rule: {JSON.stringify(conflict.existingRule)}
-              </p>
+              <pre className="code-block text-xs" style={{ marginTop: 6 }}>
+                {JSON.stringify(conflict.existingRule, null, 2)}
+              </pre>
               <div className="row-actions" style={{ marginTop: 8 }}>
                 <Button variant="primary" disabled={!!busy} onClick={() => void routeDomain(conflict.domain, true, conflict.confirmationFingerprint)}>
                   Replace Catch-All Rule
