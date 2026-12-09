@@ -22,6 +22,7 @@ import { LIMIT_SCOPE, type Model, type ApiKey, type Chain, type Provider } from 
 import { freeIdentityProblem } from './agent-engine';
 import { presentedOpenCodeVersion } from './providers';
 import { zaiRequestContext } from './zai';
+import { DEFAULT_MAX_OUTPUT, MODEL_CAPS } from './zai-pool';
 import { deepaiRequestContext } from './deepai';
 export const queue=new AdmissionQueue(settings.maxConcurrent,settings.maxQueue);
 export async function readJson(req:IncomingMessage,limit=8*1024*1024){let size=0;const chunks:Buffer[]=[];for await(const c of req){size+=c.length;if(size>limit)throw new GatewayError(limit>=1024*1024?`Request exceeds ${limit/1024/1024} MiB`:`Request exceeds ${Math.round(limit/1024)} KiB`,413,'request_too_large');chunks.push(Buffer.from(c));}try{const b=JSON.parse(Buffer.concat(chunks).toString()||'{}');if(!b||typeof b!=='object'||Array.isArray(b))throw new Error();return b;}catch{throw new GatewayError('Request body must be a JSON object',400,'invalid_json');}}
@@ -82,7 +83,7 @@ function outputAllowance(p:Provider,m:Model,chat:any){
   if(!Number.isSafeInteger(n)||n<1)throw new GatewayError('n must be a positive integer for a token-limited API key',400,'invalid_request_error');
   if(chat.best_of!=null&&(!Number.isSafeInteger(chat.best_of)||chat.best_of<n))throw new GatewayError('best_of must be an integer at least n for a token-limited API key',400,'invalid_request_error');
   let output:number;
-  if(p.kind==='zai'){const ceil=m.output>0?m.output:128000;output=Math.min(chat.max_tokens??chat.max_completion_tokens??ceil,ceil);}
+  if(p.kind==='zai'){const ceil=MODEL_CAPS[m.upstreamId]?.maxOutput??DEFAULT_MAX_OUTPUT;output=Math.min(chat.max_tokens??chat.max_completion_tokens??ceil,ceil);}
   else if(p.kind==='deepai'){
     const requested=fields.map(field=>chat[field]).filter((value):value is number=>typeof value==='number');
     const ceil=m.output>0?m.output:131072;
