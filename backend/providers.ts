@@ -47,10 +47,10 @@ const ABSENT='Absent from latest provider catalog';
 // Providers whose catalog could not be read on the last refresh, with the reason; a successful refresh clears the entry.
 const catalogErrors=new Map<string,string>();
 export const catalogProblems=()=>[...catalogErrors].map(([providerId,error])=>({providerId,error}));
-export async function discover(){
-  if(discovery)return discovery;
-  discovery=(async()=>{await initBridge();const errors:string[]=[];
-    for(const p of settings.providers.filter(p=>p.enabled)){
+export async function discover(providerId?: string){
+  if(!providerId&&discovery)return discovery;
+  const run=async()=>{await initBridge();const errors:string[]=[];
+    for(const p of settings.providers.filter(p=>p.enabled&&(!providerId||p.id===providerId))){
       try{
         let found:any[]=[];let authoritative=true;
         if(p.kind==='free'){await routeContext.run({routeId:catalogRoute(p),providerKind:'free'},()=>bridge.discoverModels({strict:true}));found=bridge.__getDiscoveryState().activeModels.map((x:any)=>typeof x==='string'?{id:x}:x);}
@@ -97,7 +97,9 @@ export async function discover(){
     const listed=[...models.values()].filter(m=>m.state!=='unavailable'&&settings.providers.some(p=>p.id===m.providerId&&p.enabled)).length;
     logEvent('info','models',`Model catalog refreshed: ${listed} model(s) listed`,{providers:settings.providers.filter(p=>p.enabled).map(p=>p.name),errors:errors.length||undefined});
     if(errors.length)throw new GatewayError(errors.join('; '),502,'catalog_error');
-  })().finally(()=>{discovery=undefined;});return discovery;
+  };
+  if(providerId)return run();
+  discovery=run().finally(()=>{discovery=undefined;});return discovery;
 }
 // The model IDs a compatible server lists at /models, for choosing which ones to show before (or after) the provider is saved.
 export async function detectProviderModels(input:{baseUrl:string;apiKey:string;routeId:string}):Promise<string[]>{

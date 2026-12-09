@@ -361,3 +361,18 @@ test('password and open-log refuse forwarded requests even from loopback; a fail
   expect(start.status).toBeGreaterThanOrEqual(400);
   expect(String(start.body.error?.message || start.body.error || start.text)).not.toBe('');
 });
+
+test('discover succeeds cleanly with empty Z.ai accounts and supports scoped providerId refresh', async () => {
+  await admin('/admin/zai/import', { text: copyA });
+  await admin('/admin/zai/account', { id: A, enabled: true });
+  const withAcct = await admin('/admin/discover', { providerId: ZAI_ID });
+  expect(withAcct.status).toBe(200);
+  expect(['zai/GLM-5.4', 'zai/GLM-5.3-Flash'].every(id => models.has(id))).toBe(true);
+
+  await admin('/admin/zai/remove', { id: A });
+  expect(settings.zai!.accounts.length).toBe(0);
+
+  const emptyDiscover = await admin('/admin/discover', {});
+  expect(emptyDiscover.status).toBe(200);
+  expect(['zai/GLM-5.4', 'zai/GLM-5.3-Flash'].some(id => models.has(id))).toBe(false);
+});

@@ -237,7 +237,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(b.request&&typeof b.request==='object'){try{needs=needsOf(toChat(b.request,['chat','responses','anthropic'].includes(b.protocol)?b.protocol:'chat'));}catch(e:any){throw new GatewayError('That request cannot be previewed: '+(e?.message||e),400);}}
     return json(res,200,previewRouting(String(b.model||'auto'),key,needs));
   }
-  if(pathname==='/admin/discover'&&method==='POST'){await discover();return json(res,200,{ok:true,count:models.size});}
+  if(pathname==='/admin/discover'&&method==='POST'){const b=await readJson(req);await discover(typeof b.providerId==='string'&&b.providerId?b.providerId:undefined);return json(res,200,{ok:true,count:models.size});}
   if(pathname==='/admin/identity/refresh'&&method==='POST')return json(res,200,await syncIdentity());
   if(pathname==='/admin/probe/provider'&&method==='POST'){const b=await readJson(req);if(b.stop){stopCheck(String(b.id));return json(res,200,{ok:true});}return json(res,200,startCheck(String(b.id)));}
   if(pathname==='/admin/probe'&&method==='POST'){const b=await readJson(req);const r=await probeResult(String(b.id));return json(res,200,{...r.model,summary:probeSummary(r.model,r.status)});}

@@ -989,7 +989,7 @@ async function zaiChatOnce(
 }
 
 export function zaiCatalog() {
-  if (!zaiAccounts().some(a => a.enabled)) throw new Error('Import a Z.ai account first (Providers → Z.ai (ZCode)).');
+  if (!zaiAccounts().some(a => a.enabled)) return [];
   return ZAI_MODELS.map(id => {
     const caps = MODEL_CAPS[id] || { context: 1_048_576, maxOutput: DEFAULT_MAX_OUTPUT, vision: true };
     return { id, name: id, context_length: caps.context, maxOutput: caps.maxOutput, reasoning: true, tool_call: true, modalities: { input: caps.vision ? ['text', 'image'] : ['text'] } };
