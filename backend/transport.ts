@@ -446,7 +446,7 @@ async function viaPool(route:Route,url:string,init:any,quiet=false):Promise<Resp
       if(exhausted){exhausted.body?.cancel().catch(()=>{});exhausted=undefined;takeExhaustion(rid);}
       // 403 is how the free tier answers an IP it dislikes; the proxy is rotated out instead of blamed on the model.
       if(!quiet)poolReport(pick.url,response.status===403?'blocked':response.status<500?'ok':'bad',now()-started,false);return response;
-    }catch(e){if(callerCancelled(init)){exhausted?.body?.cancel().catch(()=>{});takeExhaustion(rid);throw e;}if(!quiet)poolReport(pick.url,'unreachable',0);failedProxies.add(pick.url);last=e;}
+    }catch(e){if(callerCancelled(init)){exhausted?.body?.cancel().catch(()=>{});takeExhaustion(rid);throw e;}if(!quiet)poolReport(pick.url,'unreachable',0);if(init?.signal?.aborted){exhausted?.body?.cancel().catch(()=>{});takeExhaustion(rid);throw e;}failedProxies.add(pick.url);last=e;}
   }
   if(exhausted)return exhausted;
   throw last;
@@ -498,7 +498,6 @@ export async function viaDeepaiCleanPool(route:Route,url:string,init:any,quiet=f
           if(!quiet)reportDeepaiCleanProxy(picked.url,'dirty');
           await wafFallback?.body?.cancel().catch(()=>{});
           wafFallback=response;
-          upstreamSignal?.removeEventListener('abort',onCallerAbort);
           continue;
         }
       }
@@ -506,11 +505,13 @@ export async function viaDeepaiCleanPool(route:Route,url:string,init:any,quiet=f
       await wafFallback?.body?.cancel().catch(()=>{});
       return response;
     }catch(e){
-      clearTimeout(headerTimer);
-      upstreamSignal?.removeEventListener('abort',onCallerAbort);
       if(callerCancelled(init)){await wafFallback?.body?.cancel().catch(()=>{});throw e;}
       if(!quiet)reportDeepaiCleanProxy(picked.url,'dirty');
+      if(upstreamSignal?.aborted){await wafFallback?.body?.cancel().catch(()=>{});throw e;}
       last=e;
+    }finally{
+      clearTimeout(headerTimer);
+      upstreamSignal?.removeEventListener('abort',onCallerAbort);
     }
   }
   if(wafFallback)return wafFallback;
@@ -553,7 +554,7 @@ async function viaGroup(g:ExitGroup,url:string,init:any,quiet=false):Promise<Res
       if(exhausted){exhausted.body?.cancel().catch(()=>{});exhausted=undefined;takeExhaustion(rid);}
       if(refused){refused.body?.cancel().catch(()=>{});refused=undefined;}
       if(!quiet)g.ok(pick.region);return via(response,pick.region);
-    }catch(e){if(callerCancelled(init)){exhausted?.body?.cancel().catch(()=>{});refused?.body?.cancel().catch(()=>{});takeExhaustion(rid);throw e;}if(!quiet)g.failed(pick.region);last=e;moved={from:pick.region,why:'it could not connect'};}
+    }catch(e){if(callerCancelled(init)){exhausted?.body?.cancel().catch(()=>{});refused?.body?.cancel().catch(()=>{});takeExhaustion(rid);throw e;}if(!quiet)g.failed(pick.region);if(init?.signal?.aborted){exhausted?.body?.cancel().catch(()=>{});refused?.body?.cancel().catch(()=>{});takeExhaustion(rid);throw e;}last=e;moved={from:pick.region,why:'it could not connect'};}
   }
   const r=giveUp();if(r)return r;
   throw last;
@@ -617,7 +618,7 @@ export async function networkFetch(raw: string|URL|Request, init: any = {}, expl
         const r=relayRequest(url,init,route);const avoid=spentList(route.id);if(avoid.length&&bunRelays.has(route.id))(r.init.headers as Headers).set('x-relay-avoid',avoid.join(','));
         // A relay that is known to run Bun is a pool of instances: when one cannot be reached, take another before giving the route up.
         try{response=await fetch(r.url,r.init);const moved=relayRedirect(response);if(moved){await response.body?.cancel().catch(()=>{});throw moved;}}
-        catch(e){if(callerCancelled(init)||!bunRelays.has(route.id)||isCanary(rid0)||spin>=max||!await rotateRelay(route))throw e;continue;}
+        catch(e){if(callerCancelled(init)||init?.signal?.aborted||!bunRelays.has(route.id)||isCanary(rid0)||spin>=max||!await rotateRelay(route))throw e;continue;}
         const egress=response.headers.get('x-relay-egress');// A relay that reports its egress address can be rotated (relays/vercel-bun); the Netlify relay trusts the same handshake but has no instances.
       const bun=!!response.headers.get('x-relay-egress')&&trustedRuntime(response.headers.get('x-relay-runtime'));
         if(egress)liveEgress.set(route.id,egress);if(bun)bunRelays.add(route.id);
@@ -754,8 +755,8 @@ async function testRouteOnce(id:string,providerId?:string):Promise<RouteTest>{
   const start=now();
   try{
     // Reachability: OpenCode's catalog (not counted against any allowance), or the chosen provider's own catalog.
-    const catalog=other&&other.kind!=='opencode'&&other.kind!=='zai'?other.baseUrl.replace(/\/$/,'')+'/models':'https://opencode.ai/inference/v1/models';
-    const r=(other?.kind==='opencode'||other?.kind==='zai')?undefined:await networkFetch(catalog,{headers:other?.apiKey?{authorization:`Bearer ${other.apiKey}`}:{},signal:cancellable(15000)},id);await r?.body?.cancel();
+    const catalog=other&&other.kind!=='opencode'&&other.kind!=='zai'&&other.kind!=='deepai'?other.baseUrl.replace(/\/$/,'')+'/models':'https://opencode.ai/inference/v1/models';
+    const r=(other?.kind==='opencode'||other?.kind==='zai'||other?.kind==='deepai')?undefined:await networkFetch(catalog,{headers:other?.apiKey?{authorization:`Bearer ${other.apiKey}`}:{},signal:cancellable(15000)},id);await r?.body?.cancel();
     const reached=r?r.ok:true;const code=r?.status??200;
     route.status=reached?'healthy':`HTTP ${code}`;route.latency=now()-start;if(code<500){route.failures=0;route.opened=0;route.cooldownUntil=0;}persist();
     if(other){

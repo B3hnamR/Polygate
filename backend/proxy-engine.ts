@@ -185,7 +185,7 @@ function httpConnect(c: Candidate, host: string, port: number, timeoutMs: number
       if (end < 0) { if (buffer.length > 8192) fail(new Error('Proxy answer too large')); return; }
       const status = /^HTTP\/1\.[01] (\d{3})/.exec(buffer.subarray(0, end).toString('latin1'))?.[1];
       if (status !== '200') return fail(new Error(`CONNECT refused (${status || 'no status'})`));
-      done = true; clearTimeout(timer); socket.removeAllListeners('data'); socket.removeAllListeners('error');
+      done = true; clearTimeout(timer); socket.removeAllListeners('data'); socket.off('error', fail); socket.on('error', () => {});
       const rest = buffer.subarray(end + 4); if (rest.length) socket.unshift(rest); resolve(socket);
     });
     socket.once('error', fail); socket.once('close', () => fail(new Error('Proxy closed the connection')));

@@ -76,3 +76,32 @@ test('a route test cancelled from the dashboard stops at once and leaves the rou
   expect(route.status).toBe('healthy');expect(route.failures||0).toBe(0);expect(route.cooldownUntil||0).toBe(0);
   reset();
 });
+
+test('route test with DeepAI provider skips /models and succeeds without HTTP 404', async()=>{
+  reset();
+  const prevProviders=[...settings.providers];
+  const prevDeepai=settings.deepai;
+  const deepaiServer=Bun.serve({
+    port:0,
+    fetch:req=>{
+      const p=new URL(req.url).pathname;
+      if(p==='/deepai_code/chat/completions'){
+        return new Response('data: {"choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+      }
+      return new Response('not found',{status:404});
+    },
+  });
+  try{
+    settings.deepai={accounts:[{id:'rt-d1',name:'d1',apiKey:'dak_rt',source:'manual',enabled:true,status:'ok',addedAt:Date.now(),machineId:'11111111-1111-4111-8111-111111111111',checkInNonce:'a'.repeat(32)}]};
+    settings.providers=[{id:'deepai',name:'DeepAI Code',kind:'deepai',enabled:true,baseUrl:`http://127.0.0.1:${deepaiServer.port}`,apiKey:'',models:[],routeId:'direct'}];
+    saveModel({id:'deepai/glm-5.3-flash',upstreamId:'glm-5.3-flash',providerId:'deepai',name:'GLM 5.3 Flash',context:128000,output:8192,tools:false,reasoning:false,state:'available',latency:10,score:50,priority:100,failCount:0,cooldownUntil:0,checkedAt:0,error:''});
+    const r=await testRoute('direct','deepai');
+    expect(r.ok).toBe(true);
+    expect(r.chat).toBe('ok');
+  }finally{
+    removeModels('deepai');
+    settings.providers=prevProviders;
+    settings.deepai=prevDeepai;
+    deepaiServer.stop(true);
+  }
+});

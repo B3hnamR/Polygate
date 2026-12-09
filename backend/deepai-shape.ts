@@ -445,8 +445,12 @@ export async function responsesToChatSse(upstream: Response, modelId: string): P
   const baseHead = { id, object: 'chat.completion.chunk', created, model: modelId };
 
   if (!ctype.includes('text/event-stream')) {
-    const data: any = await upstream.json().catch(() => null);
-    if (!data || typeof data !== 'object') return upstream;
+    const rawText = await upstream.text().catch(() => '');
+    let data: any = null;
+    try { data = JSON.parse(rawText); } catch { data = null; }
+    if (!data || typeof data !== 'object') {
+      return new Response(rawText, { status: upstream.status, headers: new Headers(upstream.headers) });
+    }
     const chunks: any[] = [];
     const output: any[] = Array.isArray(data.output) ? data.output : [];
     let toolIdx = 0;
@@ -489,12 +493,18 @@ export async function responsesToChatSse(upstream: Response, modelId: string): P
     return new Response(text, { status: upstream.status, headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
   }
 
+  if (!upstream.body) {
+    return upstream;
+  }
+
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   let scan = '';
   let sentRole = false;
   let sawTool = false;
   let finished = false;
+  let sentDone = false;
+  let sawError = false;
   let toolIdxByItem = new Map<string, number>();
   let nextToolIdx = 0;
 
@@ -508,7 +518,10 @@ export async function responsesToChatSse(upstream: Response, modelId: string): P
         finished = true;
         emitChunk(controller, { ...baseHead, choices: [{ index: 0, delta: {}, finish_reason: sawTool ? 'tool_calls' : 'stop' }] });
       }
-      controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      if (!sentDone) {
+        sentDone = true;
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      }
       return;
     }
     let obj: any;
@@ -546,12 +559,19 @@ export async function responsesToChatSse(upstream: Response, modelId: string): P
     } else if (type === 'response.completed' || type === 'response.incomplete') {
       if (!finished) {
         finished = true;
-        emitChunk(controller, { ...baseHead, choices: [{ index: 0, delta: {}, finish_reason: sawTool ? 'tool_calls' : 'stop' }] });
+        const finishReason = sawTool ? 'tool_calls' : (type === 'response.incomplete' ? 'length' : 'stop');
+        emitChunk(controller, { ...baseHead, choices: [{ index: 0, delta: {}, finish_reason: finishReason }] });
       }
       const usage = responsesUsageToChatUsage(obj.response?.usage);
       if (usage) emitChunk(controller, { ...baseHead, choices: [], usage });
-    } else if (type === 'error' || obj?.error) {
-      emitChunk(controller, { error: obj.error || { message: obj.message || 'Upstream responses error' } });
+      if (!sentDone) {
+        sentDone = true;
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      }
+    } else if (type === 'response.failed' || type === 'error' || obj?.error) {
+      sawError = true;
+      finished = true;
+      emitChunk(controller, { error: obj.response?.error || obj.error || { message: obj.message || 'Upstream responses error' } });
     }
   };
 
@@ -576,9 +596,8 @@ export async function responsesToChatSse(upstream: Response, modelId: string): P
           handleEvent(controller, dataLines.map(l => l.slice(5).replace(/^ /, '')).join('\n'));
         }
       }
-      if (!finished) {
-        finished = true;
-        emitChunk(controller, { ...baseHead, choices: [{ index: 0, delta: {}, finish_reason: sawTool ? 'tool_calls' : 'stop' }] });
+      if (finished && !sentDone && !sawError) {
+        sentDone = true;
         controller.enqueue(encoder.encode('data: [DONE]\n\n'));
       }
     },
@@ -586,5 +605,5 @@ export async function responsesToChatSse(upstream: Response, modelId: string): P
 
   const headers = new Headers(upstream.headers);
   headers.set('content-type', 'text/event-stream; charset=utf-8');
-  return new Response(upstream.body!.pipeThrough(ts), { status: upstream.status, headers });
+  return new Response(upstream.body.pipeThrough(ts), { status: upstream.status, headers });
 }

@@ -549,3 +549,91 @@ test('startDeepaiFixRouting({ fromPool: true }) tests shared alive pool proxies 
     server.stop(true);
   }
 });
+
+test('viaDeepaiCleanPool stops on TimeoutError abort without poisoning subsequent clean proxies', async () => {
+  settings.deepai = {
+    accounts: [{
+      id: 'to-acct',
+      name: 'Timeout Tester',
+      apiKey: 'dp-to-test-001',
+      source: 'manual',
+      enabled: true,
+      status: 'ok',
+      addedAt: Date.now(),
+      machineId: '44444444-4444-4444-8444-444444444444',
+    }],
+  };
+  let p2ChatHits = 0;
+  let stallP1 = false;
+  const server = Bun.serve({
+    port: 0,
+    fetch: req => {
+      const p = new URL(req.url).pathname;
+      if (p === '/deepai_code/theos') return Response.json({ ok: true, check_in: { nonce: 'n', seconds: 300 } });
+      if (p === '/p2') { p2ChatHits++; return Response.json({ ok: true }); }
+      return Response.json({ ok: true });
+    },
+  });
+  const p1Proxy = net.createServer(client => {
+    if (stallP1) return; // hold open on subsequent request to trigger TimeoutError
+    let buf = Buffer.alloc(0);
+    const onData = (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk]);
+      const end = buf.indexOf('\r\n\r\n');
+      if (end < 0) return;
+      client.off('data', onData);
+      const upstream = net.connect({ host: '127.0.0.1', port: server.port! }, () => {
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        const rest = buf.subarray(end + 4);
+        if (rest.length) upstream.write(rest);
+        client.pipe(upstream);
+        upstream.pipe(client);
+      });
+      upstream.on('error', () => client.destroy());
+      client.on('error', () => upstream.destroy());
+    };
+    client.on('data', onData);
+  });
+  await new Promise<void>(r => p1Proxy.listen(0, '127.0.0.1', () => r()));
+  cleanServers.push(p1Proxy);
+  const p1Port = (p1Proxy.address() as net.AddressInfo).port;
+  try {
+    const p2Port = await listenConnectProxy('127.0.0.1', server.port!, 'tunnel');
+    const c1: Candidate = { url: `http://127.0.0.1:${p1Port}`, proxy: `http://127.0.0.1:${p1Port}`, proto: 'http', host: '127.0.0.1', port: p1Port };
+    const c2: Candidate = { url: `http://127.0.0.1:${p2Port}`, proxy: `http://127.0.0.1:${p2Port}`, proto: 'http', host: '127.0.0.1', port: p2Port };
+    startDeepaiFixRouting({
+      candidates: [c1, c2],
+      targetUrl: `http://127.0.0.1:${server.port}/deepai_code/theos`,
+      concurrency: 2,
+      timeoutMs: 3000,
+      skipChatTest: true,
+    });
+    const scanJob = await waitForDeepaiFixRouting();
+    expect(scanJob.cleanCount).toBe(2);
+
+    stallP1 = true;
+    const route = settings.routes.find(r => r.id === DEEPAI_CLEAN_ROUTE_ID)!;
+    let err: any;
+    try {
+      await viaDeepaiCleanPool(route, `http://127.0.0.1:${server.port}/p2`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(120),
+      }, false, 5000);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeTruthy();
+    expect(p2ChatHits).toBe(0);
+    // p2 must remain un-cooled and immediately answer on the next request
+    expect(pickDeepaiCleanProxy(new Set([c1.url]))?.url).toBe(c2.url);
+    const okRes = await viaDeepaiCleanPool(route, `http://127.0.0.1:${server.port}/p2`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(3000),
+    }, false, 5000);
+    expect(okRes.status).toBe(200);
+    expect(p2ChatHits).toBe(1);
+    await okRes.body?.cancel();
+  } finally {
+    server.stop(true);
+  }
+});

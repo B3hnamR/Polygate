@@ -48,7 +48,7 @@ export function socksConnect(up: SocksUpstream, host: string, port: number, time
       if (buffer[1] !== 0x00) return fail(new Error(`SOCKS5 connect to ${host}:${port} failed: ${socksReply[buffer[1]] || 'code ' + buffer[1]}`));
       const atyp = buffer[3]; const length = atyp === 0x01 ? 10 : atyp === 0x04 ? 22 : atyp === 0x03 ? (buffer.length > 4 ? 7 + buffer[4] : 99) : 0;
       if (!length) return fail(new Error('SOCKS5 reply has an unknown address type')); if (buffer.length < length) return;
-      done = true; clearTimeout(timer); socket.removeAllListeners('data'); socket.removeAllListeners('error');
+      done = true; clearTimeout(timer); socket.removeAllListeners('data'); socket.off('error', fail); socket.on('error', () => {});
       const rest = buffer.subarray(length); if (rest.length) socket.unshift(rest); resolve(socket);
     });
     socket.once('error', fail); socket.once('close', () => fail(new Error('SOCKS5 connection closed during handshake')));
@@ -71,7 +71,7 @@ async function socks4Connect(up: SocksUpstream, host: string, port: number, time
     socket.on('data', (chunk: Buffer) => {
       if (done) return; buffer = Buffer.concat([buffer, chunk]); if (buffer.length < 8) return;
       if (buffer[1] !== 0x5a) return fail(new Error(`SOCKS4 connect to ${host}:${port} was refused (code ${buffer[1]})`));
-      done = true; clearTimeout(timer); socket.removeAllListeners('data'); socket.removeAllListeners('error');
+      done = true; clearTimeout(timer); socket.removeAllListeners('data'); socket.off('error', fail); socket.on('error', () => {});
       const rest = buffer.subarray(8); if (rest.length) socket.unshift(rest); resolve(socket);
     });
     socket.once('error', fail); socket.once('close', () => fail(new Error('SOCKS4 connection closed during handshake')));
@@ -104,14 +104,16 @@ function handle(client: net.Socket, up: SocksUpstream) {
         const i = target.lastIndexOf(':'); const host = target.slice(0, i).replace(/^\[|\]$/g, ''); const port = Number(target.slice(i + 1));
         if (!host || !(port > 0)) return refuse('400 Bad Request');
         upstream = await socksConnect(up, host, port);
-        if (client.destroyed) { upstream.destroy(); return; } // the client left while the tunnel was being made
+        if (client.destroyed) { upstream.destroy(); return; }
+      upstream.on('error', () => client.destroy()); // the client left while the tunnel was being made
         client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-        if (rest.length) upstream.write(rest); link(client, upstream); return;
+        link(client, upstream); if (rest.length) upstream.write(rest); return;
       }
       const url = new URL(target); const port = Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
       if (url.protocol !== 'http:') return refuse('400 Bad Request');
       upstream = await socksConnect(up, url.hostname.replace(/^\[|\]$/g, ''), port);
       if (client.destroyed) { upstream.destroy(); return; }
+      upstream.on('error', () => client.destroy());
       // One request per connection: a kept-alive client connection could otherwise send its next request (to another host) down this tunnel.
       const headers = [...lines.slice(1).filter(l => !/^(proxy-|connection:|keep-alive:)/i.test(l)), 'Connection: close'];
       upstream.write(Buffer.concat([Buffer.from(`${method} ${url.pathname}${url.search} ${version}\r\n${headers.join('\r\n')}\r\n\r\n`, 'latin1'), rest])); link(client, upstream);

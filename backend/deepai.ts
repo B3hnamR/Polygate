@@ -330,6 +330,9 @@ export async function deepaiChat(
   const endpointPath = isResponses ? '/responses' : '/chat/completions';
   const requireQuota = modelRequiresQuota(model.upstreamId);
   const cfg = deepaiState();
+  const reqSignal = (cfg.requestTimeoutMs && cfg.requestTimeoutMs > 0)
+    ? AbortSignal.any([signal, AbortSignal.timeout(cfg.requestTimeoutMs)])
+    : signal;
 
   let outbound: Record<string, any> = isResponses
     ? chatToResponsesPayload(body, model.upstreamId)
@@ -367,7 +370,8 @@ export async function deepaiChat(
 
   const accts = deepaiAccounts();
   if (!accts.length) {
-    throw noAccountError(group, requireQuota);
+    const err = noAccountError(group, requireQuota);
+    return jsonErrorResponse(err.status, err.type || 'models_unavailable', err.message);
   }
 
   let currentRoute: Route | undefined = settings.routes.find(r => r.id === routeId) || (() => {
@@ -375,7 +379,7 @@ export async function deepaiChat(
   })();
   const triedRoutes: string[] = currentRoute ? [currentRoute.id] : [];
 
-  const maxTries = Math.max(1, Math.min(accts.length + 2, cfg.maxRetries ?? 2));
+  const maxTries = Math.max(1, Math.min(accts.length + 3, (cfg.maxRetries ?? 2) + 1));
   const exclude = new Set<string>();
   const sameRetried = new Set<string>();
   const waitedBusy = new Set<string>();
@@ -386,7 +390,7 @@ export async function deepaiChat(
   const deadline = Date.now() + ADMISSION_WAIT_MS;
 
   for (let i = 0; i < maxTries; i++) {
-    if (signal.aborted) throw signal.reason || new GatewayError('Client disconnected', 499, 'client_closed_request');
+    if (reqSignal.aborted) throw reqSignal.reason || new GatewayError('Client disconnected', 499, 'client_closed_request');
 
     const preferAccountId = retrySameId || undefined;
     retrySameId = '';
@@ -396,7 +400,7 @@ export async function deepaiChat(
       if (Date.now() >= deadline) {
         return jsonErrorResponse(429, 'rate_limited', 'All DeepAI accounts are currently at concurrency capacity', 2);
       }
-      await sleepAbortable(ADMISSION_POLL_MS, signal);
+      await sleepAbortable(ADMISSION_POLL_MS, reqSignal);
       i--;
       continue;
     }
@@ -406,7 +410,7 @@ export async function deepaiChat(
       if (Date.now() >= deadline) {
         return jsonErrorResponse(429, 'rate_limited', 'All DeepAI accounts are currently at concurrency capacity', 2);
       }
-      await sleepAbortable(ADMISSION_POLL_MS, signal);
+      await sleepAbortable(ADMISSION_POLL_MS, reqSignal);
       i--;
       continue;
     }
@@ -423,12 +427,12 @@ export async function deepaiChat(
       const activeRouteId = currentRoute?.id || routeId;
       const activeRouteName = currentRoute?.name || activeRouteId;
 
-      await ensureCheckIn(acct, { routeId: activeRouteId, signal });
-      if (signal.aborted) throw signal.reason || new GatewayError('Client disconnected', 499, 'client_closed_request');
+      await ensureCheckIn(acct, { routeId: activeRouteId, signal: reqSignal });
+      if (reqSignal.aborted) throw reqSignal.reason || new GatewayError('Client disconnected', 499, 'client_closed_request');
 
       noteDeepaiRelay(acct.id);
 
-      const sendRequest = async (reqPayload: Record<string, any>): Promise<Response> => {
+      const prepareRequest = async (reqPayload: Record<string, any>) => {
         const serialized = JSON.stringify(reqPayload);
         const bodyBuf = Buffer.from(serialized, 'utf8');
         const inputEst = Math.ceil(serialized.length / 4);
@@ -441,22 +445,24 @@ export async function deepaiChat(
           ...(callProof ? { proof: callProof } : {}),
         });
         accounting?.before(reqPayload, inputEst, activeRouteName, acct.id);
-        return await deepaiFetch(deepaiModelUrl(endpointPath), {
-          method: 'POST',
-          headers,
-          body: serialized,
-          signal,
-        }, activeRouteId);
+        return { serialized, headers };
       };
 
+      const prepared = await prepareRequest(outbound);
       let res: Response;
       try {
-        res = await sendRequest(outbound);
+        res = await deepaiFetch(deepaiModelUrl(endpointPath), {
+          method: 'POST',
+          headers: prepared.headers,
+          body: prepared.serialized,
+          signal: reqSignal,
+        }, activeRouteId);
       } catch (e: any) {
         releaseOnce();
         accounting?.failed();
+        if (e instanceof GatewayError) throw e;
         lastError = e;
-        if (signal.aborted) throw signal.reason || e;
+        if (reqSignal.aborted) throw reqSignal.reason || e;
         acct.failures = (acct.failures || 0) + 1;
         persist();
         if (!sameRetried.has(acct.id)) {
@@ -464,6 +470,7 @@ export async function deepaiChat(
           retrySameId = acct.id;
           continue;
         }
+        dropStickyAccount(affinity, acct.id);
         exclude.add(acct.id);
         continue;
       }
@@ -509,8 +516,14 @@ export async function deepaiChat(
         const fallbackPayload = chatBodyFallback(outbound);
         if (fallbackPayload) {
           logEvent('info', 'requests', `DeepAI rejected body shape; retrying on ${acct.name} with desktop shape`, { model: model.id });
+          const fbPrepared = await prepareRequest(fallbackPayload);
           try {
-            const res2 = await sendRequest(fallbackPayload);
+            const res2 = await deepaiFetch(deepaiModelUrl(endpointPath), {
+              method: 'POST',
+              headers: fbPrepared.headers,
+              body: fbPrepared.serialized,
+              signal: reqSignal,
+            }, activeRouteId);
             if (res2.ok) {
               recordAccountSuccess(acct);
               bindStickyAccount(affinity, acct.id);
@@ -531,8 +544,10 @@ export async function deepaiChat(
           } catch (e2: any) {
             releaseOnce();
             accounting?.failed();
+            if (e2 instanceof GatewayError) throw e2;
             lastError = e2;
-            if (signal.aborted) throw signal.reason || e2;
+            if (reqSignal.aborted) throw reqSignal.reason || e2;
+            dropStickyAccount(affinity, acct.id);
             exclude.add(acct.id);
             continue;
           }
@@ -579,7 +594,7 @@ export async function deepaiChat(
         if (!laneProbed) {
           laneProbed = true;
           const before = deepaiLane();
-          const detected = await detectLane(acct, activeRouteId, signal);
+          const detected = await detectLane(acct, activeRouteId, reqSignal);
           if (detected.lane && detected.lane !== before) {
             logEvent('info', 'providers', `DeepAI updated lane ${before} -> ${detected.lane}`, { lane: detected.lane });
             retrySameId = acct.id;
@@ -608,7 +623,7 @@ export async function deepaiChat(
         if (!waitedBusy.has(acct.id)) {
           waitedBusy.add(acct.id);
           const waitMs = parseRetryAfterMs(res.headers, 2000);
-          await sleepAbortable(waitMs, signal);
+          await sleepAbortable(waitMs, reqSignal);
           retrySameId = acct.id;
           continue;
         }
@@ -617,6 +632,7 @@ export async function deepaiChat(
       }
 
       recordAccountFailure(acct, parsedErr.status, activeRaw, parsedErr);
+      dropStickyAccount(affinity, acct.id);
       exclude.add(acct.id);
     } finally {
       releaseOnce();
@@ -624,8 +640,9 @@ export async function deepaiChat(
   }
 
   if (lastResponse) return lastResponse;
-  if (lastError) throw new GatewayError(redactError(lastError.message, 300), 502, 'upstream_error');
-  throw noAccountError(group, requireQuota);
+  if (lastError) return jsonErrorResponse(502, 'upstream_error', redactError(lastError.message, 300));
+  const noAcct = noAccountError(group, requireQuota);
+  return jsonErrorResponse(noAcct.status, noAcct.type || 'models_unavailable', noAcct.message);
 }
 
 // ---- Extension endpoints (/v1/audio/transcriptions, /v1/deepai/*) ----
@@ -719,7 +736,7 @@ export async function handleDeepaiTranscribe(req: IncomingMessage, res: ServerRe
   const responseFormat = String(form.get('response_format') || 'json').trim().toLowerCase();
 
   const exclude = new Set<string>();
-  const route = deepaiRouteId(p.routes?.ids?.[0] || p.routeId);
+  const route = deepaiRouteId();
   let lastErr: Error | undefined;
 
   for (let i = 0; i < Math.max(1, Math.min(3, deepaiAccounts().length)); i++) {
@@ -736,7 +753,7 @@ export async function handleDeepaiTranscribe(req: IncomingMessage, res: ServerRe
         method: 'POST',
         headers: { 'api-key': acct.apiKey, 'content-type': packed.contentType },
         body: packed.body,
-        signal: cancellable(60_000),
+        signal: cancellable(deepaiState().requestTimeoutMs || 60_000),
       }, route);
     } catch (e: any) {
       lastErr = e;
@@ -782,7 +799,7 @@ async function handleDeepaiJsonExtension(req: IncomingMessage, res: ServerRespon
     throw new GatewayError('Request body must be a JSON object', 400, 'invalid_request_error');
   }
 
-  const route = deepaiRouteId(p.routes?.ids?.[0] || p.routeId);
+  const route = deepaiRouteId();
   const exclude = new Set<string>();
   let lastStatus = 502;
   let lastBody = '';
@@ -800,7 +817,7 @@ async function handleDeepaiJsonExtension(req: IncomingMessage, res: ServerRespon
         method: 'POST',
         headers,
         body: new Uint8Array(raw),
-        signal: cancellable(60_000),
+        signal: cancellable(deepaiState().requestTimeoutMs || 60_000),
       }, route);
     } catch (e: any) {
       lastStatus = 502;
@@ -849,10 +866,10 @@ export async function handleDeepaiTheosExtension(req: IncomingMessage, res: Serv
   }
 
   const pick = pickDeepaiAccount({ group });
-  const target = pick.account || deepaiAccounts().find(a => a.enabled);
+  const target = pick.account || deepaiAccounts().find(a => a.enabled && (!group || (a.group || 'default').toLowerCase() === group.toLowerCase()));
   if (!target) throw noAccountError(group, false);
 
-  const route = deepaiRouteId(p.routes?.ids?.[0] || p.routeId);
+  const route = deepaiRouteId();
   if (force || !target.theos || !target.theos.checkedAt || (now - target.theos.checkedAt) >= THEOS_CACHE_TTL_MS) {
     const probe = await probeAccountTheos(target, { routeId: route, strict: false, timeoutMs: 30_000 });
     if (!probe.ok && !target.theos) {
@@ -879,11 +896,11 @@ export async function handleDeepaiUsageExtension(req: IncomingMessage, res: Serv
   const group = (url.searchParams.get('group') || String(req.headers['x-deepai-group'] || '')).trim();
   const requestedAccount = (url.searchParams.get('account') || '').trim();
   const p = requireEnabledDeepai(group);
-  const route = deepaiRouteId(p.routes?.ids?.[0] || p.routeId);
+  const route = deepaiRouteId();
 
   const acct = requestedAccount
-    ? deepaiAccounts().find(a => a.id === requestedAccount && a.enabled)
-    : pickDeepaiAccount({ group }).account || deepaiAccounts().find(a => a.enabled);
+    ? deepaiAccounts().find(a => a.id === requestedAccount && a.enabled && (!group || (a.group || 'default').toLowerCase() === group.toLowerCase()))
+    : pickDeepaiAccount({ group }).account || deepaiAccounts().find(a => a.enabled && (!group || (a.group || 'default').toLowerCase() === group.toLowerCase()));
   if (!acct) {
     throw requestedAccount
       ? new GatewayError(`DeepAI account "${requestedAccount}" not found or disabled`, 404, 'invalid_request_error')

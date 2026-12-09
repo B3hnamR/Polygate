@@ -15,8 +15,10 @@ import {
   chatBodyFallback,
   compactChatBody,
   ensureSystemMessage,
+  responsesToChatSse,
   sanitizeChatToolPairs,
 } from '../backend/deepai-shape';
+import { GatewayError } from '../backend/queue';
 import type { Model, Provider } from '../backend/types';
 
 let mockUpstream: ReturnType<typeof Bun.serve>;
@@ -358,4 +360,81 @@ test('Desktop-shape 400 fallback adds system prompt, remembers caller, and 409 s
   expect(acquireAccountSlot(a1.id)).toBe(true);
   expect(deepaiAccounts().length).toBe(2);
   releaseAccountSlot(a1.id);
+});
+
+test('deepaiChat propagates accounting GatewayError, fails over across accounts on repeated 502, and returns error Response when exhausted', async () => {
+  const p = makeProvider();
+  resetPool(2);
+  const a1 = enrollDeepaiAccount({ apiKey: 'dak_f1', name: 'f1', source: 'manual' }).account;
+  const a2 = enrollDeepaiAccount({ apiKey: 'dak_f2', name: 'f2', source: 'manual' }).account;
+  a1.checkInNonce = '6'.repeat(32);
+  a2.checkInNonce = '7'.repeat(32);
+
+  // 1) GatewayError thrown by accounting.before must propagate intact without penalizing account failures
+  await expect(
+    deepaiChat(p, makeModel(), { messages: [{ role: 'user', content: 'hi' }], stream: true }, new AbortController().signal, 'direct', 'sess-acct-err', {
+      before: () => { throw new GatewayError('Budget reached', 429, 'rate_limited'); },
+      failed: () => {},
+    } as any),
+  ).rejects.toMatchObject({ status: 429, message: 'Budget reached' });
+  expect(a1.failures).toBe(0);
+
+  // 2) Repeated 502 on the first account fails over to the second account with default maxRetries=2
+  hits.length = 0;
+  let failedKey = '';
+  mockHandler = (req, url) => {
+    if (url.pathname === '/deepai_code/theos') return Response.json({ enabled: true, balance: '10' });
+    const k = req.headers.get('api-key') || '';
+    if (!failedKey) failedKey = k;
+    if (k === failedKey) return new Response('bad gateway', { status: 502 });
+    return new Response('data: {"choices":[{"index":0,"delta":{"content":"a2-rescued"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  };
+  const rescued = await deepaiChat(p, makeModel(), { messages: [{ role: 'user', content: 'hi' }], stream: true }, new AbortController().signal, 'direct', 'sess-502');
+  expect(rescued.ok).toBe(true);
+  expect(await rescued.text()).toContain('a2-rescued');
+  const seenKeys = hits.filter(h => h.path === '/deepai_code/chat/completions').map(h => h.apiKey);
+  const otherKey = failedKey === 'dak_f1' ? 'dak_f2' : 'dak_f1';
+  expect(seenKeys).toEqual([failedKey, failedKey, otherKey]);
+
+  // 3) Exhausted pool returns an error Response (not throwing GatewayError) so gateway chains can fall back
+  a1.quotaUntil = Date.now() + 60_000;
+  a2.quotaUntil = Date.now() + 60_000;
+  const exhaustedRes = await deepaiChat(p, makeModel(), { messages: [{ role: 'user', content: 'hi' }], stream: true }, new AbortController().signal, 'direct', 'sess-exhausted');
+  expect(exhaustedRes.status).toBe(429);
+  const exhaustedJson = (await exhaustedRes.json()) as any;
+  expect(exhaustedJson.error.type).toBe('insufficient_quota');
+});
+
+test('responsesToChatSse emits [DONE] on response.completed, forwards response.failed, and does not fabricate stop on cut streams', async () => {
+  const sseHeaders = { 'content-type': 'text/event-stream' };
+  const completedSrc = new Response(
+    [
+      'data: {"type":"response.output_text.delta","delta":"hello"}',
+      'data: {"type":"response.completed","response":{"usage":{"input_tokens":3,"output_tokens":1}}}',
+    ].join('\n\n') + '\n\n',
+    { headers: sseHeaders },
+  );
+  const completedText = await (await responsesToChatSse(completedSrc, 'gpt-test')).text();
+  expect(completedText).toContain('"content":"hello"');
+  expect(completedText).toContain('"finish_reason":"stop"');
+  expect(completedText).toContain('data: [DONE]');
+
+  const failedSrc = new Response(
+    'data: {"type":"response.failed","response":{"error":{"message":"provider failed"}}}\n\n',
+    { headers: sseHeaders },
+  );
+  const failedText = await (await responsesToChatSse(failedSrc, 'gpt-test')).text();
+  expect(failedText).toContain('provider failed');
+  expect(failedText).not.toContain('data: [DONE]');
+
+  const cutSrc = new Response(
+    'data: {"type":"response.output_text.delta","delta":"partial"}\n\n',
+    { headers: sseHeaders },
+  );
+  const cutText = await (await responsesToChatSse(cutSrc, 'gpt-test')).text();
+  expect(cutText).toContain('"content":"partial"');
+  expect(cutText).not.toContain('"finish_reason":"stop"');
+  expect(cutText).not.toContain('data: [DONE]');
 });
