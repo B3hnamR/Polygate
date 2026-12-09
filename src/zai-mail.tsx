@@ -503,7 +503,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
                         <strong className="mono">{d.domain}</strong>
                         {isActive && <span className="inline-label" style={{ marginLeft: 8 }}>Primary</span>}
                       </td>
-                      <td>
+                      <td className="cell-wrap">
                         <Badge state={d.delivery?.ok ? 'healthy' : d.delivery?.ok === false ? 'error' : d.routingStatus === 'routed' || d.routingStatus === 'partial' ? 'cooldown' : 'neutral'}>
                           {d.delivery?.ok ? 'Delivery config verified' : d.routingStatus === 'routed' ? 'Routed; check delivery' : d.routingStatus || 'Not routed'}
                         </Badge>
@@ -550,7 +550,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
                 <strong>Existing catch-all rule found on {conflict.domain}:</strong> {conflict.error}
               </p>
               <p className="subtle">Replacing it stops your current destination from receiving unmatched mail. Named-address rules are unchanged.</p>
-              <p className="mono muted" style={{ fontSize: 12, marginTop: 4 }}>
+              <p className="mono muted text-xs" style={{ marginTop: 4 }}>
                 Current rule: {JSON.stringify(conflict.existingRule)}
               </p>
               <div className="row-actions" style={{ marginTop: 8 }}>
@@ -570,7 +570,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
               <p>
                 <strong>Z.ai blocked domains (EMAIL_DOMAIN_BLOCKED):</strong> {data.blockedDomains.join(', ')}
               </p>
-              <Button style={{ marginTop: 6 }} disabled={!!busy} onClick={() => void run('clear-blk', '/admin/zai/mail/blocked/clear', {}, 'Cleared blocked domain list')}>
+              <Button style={{ marginTop: 6 }} disabled={!!busy} onClick={async () => { if (await confirm('Clear the list of Z.ai blocked domains?', { title: 'Clear blocked domains', confirm: 'Clear' })) void run('clear-blk', '/admin/zai/mail/blocked/clear', {}, 'Cleared blocked domain list'); }}>
                 Clear Block List
               </Button>
             </div>

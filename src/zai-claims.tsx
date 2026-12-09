@@ -149,10 +149,10 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
           </div>
         </div>
         <Field label="Batch Claim Connection">
-          <select value={forceDirect ? 'direct' : 'proxy'} disabled={batch.running || !!busy} onChange={e => setForceDirect(e.target.value === 'direct')}>
+          <Select aria-label="Batch Claim Connection" value={forceDirect ? 'direct' : 'proxy'} disabled={batch.running || !!busy} onChange={v => setForceDirect(v === 'direct')}>
             <option value="direct">Direct (no proxy)</option>
             <option value="proxy">Proxy pool, then direct</option>
-          </select>
+          </Select>
         </Field>
 
         <div className="form-actions">
@@ -203,7 +203,7 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
                         </td>
                         <td className="mono">{r.granted.join(', ') || '-'}</td>
                         <td>{r.route || '-'}</td>
-                        <td className="muted">{r.error || (r.ok ? 'OK' : '-')}</td>
+                        <td className="muted cell-wrap">{r.error || (r.ok ? 'OK' : '-')}</td>
                       </tr>
                     ))}
                   </tbody>

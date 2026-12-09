@@ -58,13 +58,13 @@ export function ProxyLists({ select, disabled, notice, onStarted }: { select: bo
         <Button onClick={() => files.current?.click()}><Download size={15} />Load file(s)</Button>
         <input ref={files} hidden type="file" multiple accept=".txt,.csv,.list,.json,.html,.htm" onChange={async e => { const picked = [...(e.target.files || [])]; e.target.value = ''; if (picked.length) setText([text, ...(await Promise.all(picked.map(f => f.text())))].filter(Boolean).join('\n')); }} />
         <span className="toolbar-spacer" />
-        {links.length > 0 && <Button disabled={!!busy || !lists} onClick={() => void keepLinks()} title="Keep these links: every Find working proxies run downloads them"><Save size={15} />Save {links.length} link{links.length > 1 ? 's' : ''} for every search</Button>}
+        {links.length > 0 && <Button disabled={!!busy || !lists} onClick={() => void keepLinks()} title="Keep these links: every Find alive proxies run downloads them"><Save size={15} />Save {links.length} link{links.length > 1 ? 's' : ''} for every search</Button>}
         <Button variant="primary" disabled={!text.trim() || !!busy || disabled} onClick={() => void check()}>{busy === 'check' ? <Loader2 size={15} className="spin" /> : <Activity size={15} />}Check these now</Button>
       </div>
     </div>
     <div className="section-block form-section">
       <h3>List links for every search</h3>
-      <p className="muted">"Find working proxies" downloads these lists, then the built-in public ones. Yours are checked first.</p>
+      <p className="muted">"Find alive proxies" downloads these lists, then the built-in public ones. Yours are checked first.</p>
       {lists ? <>
         <Toggle checked={lists.builtin} onChange={v => void save({ builtin: v }, v ? 'Public lists on' : 'Public lists off: only your links are searched')} label={`Also search the ${lists.builtinCount} built-in public lists`} detail={lists.builtin ? 'Free lists published on GitHub and by proxy sites.' : 'Off: only your own links are downloaded.'} />
         {lists.sources.length > 0 && <ul className="source-list">{lists.sources.map(s => <li key={s.id} className={s.enabled ? '' : 'off'}>
@@ -73,7 +73,7 @@ export function ProxyLists({ select, disabled, notice, onStarted }: { select: bo
             <small className="subtle"><span className="protocol">{protoLabel(s.proto)}</span> {s.lastAt ? s.lastError && !s.lastCount ? <span className="bad-text"><AlertCircle size={12} /> {s.lastError} · {when(s.lastAt)}</span> : <span><CheckCircle2 size={12} /> {s.lastCount?.toLocaleString()} addresses · {when(s.lastAt)}</span> : 'Not downloaded yet'}</small></div>
           <Select aria-label={`Type of ${s.url}`} value={s.proto} onChange={v => update(s.id, { proto: v as Proto }, 'Type changed')}>{PROTOS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
           <Button disabled={!!busy} onClick={() => void test(s.url, s.proto)} title="Download it now and count what is inside">{busy === 'test:' + s.url ? <Loader2 size={13} className="spin" /> : <Link2 size={13} />}Test</Button>
-          <button className="icon-button" aria-label={`Remove ${s.url}`} disabled={!!busy} onClick={async () => { if (await confirm(<>Remove the list <strong>{s.url}</strong>?</>, { title: 'Remove proxy list', confirm: 'Remove' })) void save({ sources: lists.sources.filter(x => x.id !== s.id) }, 'Link removed'); }}><Trash2 size={14} /></button>
+          <button className="icon-button danger" aria-label={`Remove ${s.url}`} disabled={!!busy} onClick={async () => { if (await confirm(<>Remove the list <strong>{s.url}</strong>?</>, { title: 'Remove proxy list', confirm: 'Remove' })) void save({ sources: lists.sources.filter(x => x.id !== s.id) }, 'Link removed'); }}><Trash2 size={14} /></button>
         </li>)}</ul>}
         <div className="source-add">
           <Select aria-label="Type of the new list" value={newProto} onChange={v => setNewProto(v as Proto)}>{PROTOS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>

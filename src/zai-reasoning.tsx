@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import { api } from './api';
 import { ApplyTag, Button, Field, Select, Toggle } from './ui';
 import { DEFAULT_GLM54_REASONING, DISCUSS_BEFORE_DIVERGING, EXECUTION_PACING, type Glm54ReasoningPolicy } from '../backend/zai-reasoning';
@@ -89,7 +90,8 @@ export function ZaiReasoningSettings() {
 
   return <form onSubmit={event => void save(event)}>
     {error && <p className="dialog-note error" role="alert">{error}</p>}
-    {!loaded && <Button onClick={() => void load()}>Reload settings</Button>}
+    {!loaded && !error && <div className="loading"><Loader2 className="spin" /> Loading Z.ai inference settings…</div>}
+    {!loaded && error && <Button onClick={() => void load()}>Reload settings</Button>}
     <fieldset className="plain-fieldset" disabled={!loaded || busy}>
       <section className="section-block form-section">
         <h2>GLM-5.4 reasoning</h2>
@@ -146,7 +148,7 @@ export function ZaiReasoningSettings() {
           <input type="number" inputMode="numeric" min="1" max="600000" step="1" value={timeout} onChange={event => { setTimeout(event.target.value); setSaved(false); }} required />
         </Field>
       </section>
-      <div className="row-actions"><Button variant="primary" type="submit">{busy ? 'Saving...' : 'Save inference settings'}</Button><ApplyTag when="save" />{saved && <span className="green" role="status">Settings saved. Applies to new requests.</span>}</div>
+      <div className="form-actions left"><Button variant="primary" type="submit">{busy ? 'Saving...' : 'Save inference settings'}</Button><ApplyTag when="save" />{saved && <span className="green" role="status">Settings saved. Applies to new requests.</span>}</div>
     </fieldset>
   </form>;
 }

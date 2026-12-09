@@ -91,7 +91,7 @@ export function PoolPanel({notice,action,refresh,go,backup}:{notice:Notice;actio
   useEffect(()=>{const t=setTimeout(()=>{setQ(query);setPage(1);},300);return()=>clearTimeout(t);},[query]);
   const params=new URLSearchParams({tab,sort:'best',page:String(page),pageSize:String(pageSize)});if(q)params.set('q',q);if(proto)params.set('proto',proto);
   const {data,reload,error}=usePoll<PoolInfo>('/admin/pool?'+params,3500);
-  const [picked,setPicked]=useState<Set<string>>(new Set());const [busy,setBusy]=useState('');const [pendingMain,setPendingMain]=useState(false);const [testProvider,setTestProvider]=useState<'deepai'|'opencode'|'zai'>('deepai');
+  const [picked,setPicked]=useState<Set<string>>(new Set());const [busy,setBusy]=useState('');const [pendingMain,setPendingMain]=useState(false);const [testProvider,setTestProvider]=useState<'deepai'|'opencode'|'zai'>('deepai');const [refreshTick,setRefreshTick]=useState(0);
   // Rows that are no longer on screen must not stay selected: a bulk action would still act on them.
   useEffect(()=>setPicked(new Set()),[tab,q,proto,page,pageSize]);
   const [adding,setAdding]=useState(false);
@@ -100,9 +100,9 @@ export function PoolPanel({notice,action,refresh,go,backup}:{notice:Notice;actio
   const toggle=(url:string)=>setPicked(s=>{const n=new Set(s);n.has(url)?n.delete(url):n.add(url);return n;});
   async function call(name:string,path:string,body:unknown={},ok=''){setBusy(name);try{await api(path,body);if(ok)notice(ok);await reload();return true;}catch(e){notice(errorOf(e),'error');return false;}finally{setBusy('');}}
   async function testAlivePool(){
-    if(testProvider==='deepai'){if(await call('testpool','/admin/deepai/routing/fix',{fromPool:true},'Testing alive pool against DeepAI Code'))refresh();}
+    if(testProvider==='deepai'){if(await call('testpool','/admin/deepai/routing/fix',{fromPool:true},'Testing alive pool against DeepAI Code')){setRefreshTick(t=>t+1);refresh();}}
     else if(testProvider==='opencode')await call('testpool','/admin/pool/find',{select:asMain},'Testing alive pool against OpenCode Free');
-    else await call('testpool','/admin/zai/proxies/verify',{preset:'balanced'},'Testing alive pool against Z.ai');
+    else{if(await call('testpool','/admin/zai/proxies/verify',{preset:'balanced'},'Testing alive pool against Z.ai'))setRefreshTick(t=>t+1);}
   }
   async function use(urls:string[]|null,select=true){setBusy('attach');try{await action('proxy','/admin/proxy/attach',{...(urls?{urls}:{}),select},!select?'Pool attached as standby. Your current route is unchanged.':urls?`Gateway now rotates ${urls.length} selected prox${urls.length===1?'y':'ies'}`:'Gateway now rotates every model-ready proxy');setPicked(new Set());await reload();refresh();}catch{/* action() already showed the reason */}finally{setBusy('');}}
   // One truth with the Routing page: whether the pool is the active route comes from the gateway, not from this page.
@@ -160,9 +160,9 @@ export function PoolPanel({notice,action,refresh,go,backup}:{notice:Notice;actio
       <Toggle checked={cfg.keepWarm!==false} onChange={v=>setCfg({...cfg,keepWarm:v})} label="Keep proxy connections warm" detail="Every 20 seconds, reads the model catalog (no allowance used) through the three proxies most likely to be used next, so the first chat request after a pause skips the time a slow proxy needs to connect, and a proxy that stops answering is taken out before a real request finds it dead."/>
       <Toggle checked={cfg.standby!==false} onChange={v=>setCfg({...cfg,standby:v})} label="Keep clean proxies on standby" detail="In the background, runs the same funnel on a few proxies at a time to find exits that still have Free allowance. When your exit is used up, requests move to one of these immediately."/>
       <div className="form-grid"><Field label="Clean exits to keep ready" hint="Different exit addresses only: proxies sharing an address share one allowance."><input type="number" min={1} max={20} value={cfg.standbyTarget??5} onChange={e=>setCfg({...cfg,standbyTarget:+e.target.value})}/></Field></div>
-      <div className="form-actions"><Button variant="primary" onClick={()=>call('cfg','/admin/pool/settings',cfg,'Pool settings saved')}>Save settings</Button></div></details>}
-    <DeepaiProxyBar notice={notice} refresh={refresh} aliveCount={counts?.all??0}/>
-    <ZaiSignupProxyBar notice={notice}/>
+      <div className="form-actions"><Button variant="primary" disabled={!!busy} onClick={()=>call('cfg','/admin/pool/settings',cfg,'Pool settings saved')}>Save settings</Button></div></details>}
+    <DeepaiProxyBar notice={notice} refresh={refresh} aliveCount={counts?.all??0} refreshTick={refreshTick}/>
+    <ZaiSignupProxyBar notice={notice} refreshTick={refreshTick}/>
   </section>;
 }
 type DeepaiRoutingInfo={
@@ -178,24 +178,28 @@ const DEEPAI_TEST_MODELS:[string,string][]=[
   ['deepseek-v4.1-flash-fast','DeepSeek V4.1 Flash 1017 Fast'],
   ['qwen-3.8-flash','Qwen 3.8 Flash'],
 ];
-export function DeepaiProxyBar({notice,refresh,aliveCount=0}:{notice:Notice;refresh:()=>void;aliveCount?:number}){
-  const [data,setData]=useState<DeepaiRoutingInfo|null>(null);
+export function DeepaiProxyBar({notice,refresh,aliveCount=0,refreshTick=0}:{notice:Notice;refresh:()=>void;aliveCount?:number;refreshTick?:number}){
+  const {data,reload,error}=usePoll<DeepaiRoutingInfo>('/admin/deepai/routing',2500);
+  const {confirm,dialog}=useConfirm();
   const [busy,setBusy]=useState('');
   const [model,setModel]=useState('deepseek-v4.1-flash');
   const [testResult,setTestResult]=useState<DeepaiModelTest|null>(null);
-  const load=async()=>{try{const r=await api('/admin/deepai/routing');setData(r as DeepaiRoutingInfo);}catch{/* ignore */}};
-  useEffect(()=>{void load();},[]);
+  const [open,setOpen]=useState(false);
+  const [userToggled,setUserToggled]=useState(false);
+  const wasRunning=useRef(false);
   useEffect(()=>{
-    const ms=data?.running?1000:4000;
-    const t=setInterval(()=>{void load();},ms);
-    return()=>clearInterval(t);
-  },[data?.running]);
+    if(!userToggled&&data&&(data.running||data.cleanCount>0))setOpen(true);
+  },[data?.running,data?.cleanCount,userToggled]);
+  useEffect(()=>{
+    if(wasRunning.current&&!data?.running)refresh();
+    wasRunning.current=!!data?.running;
+  },[data?.running,refresh]);
+  useEffect(()=>{if(refreshTick)void reload();},[refreshTick,reload]);
   const act=async(name:string,path:string,body:unknown,ok:string)=>{
     setBusy(name);
     try{
       const r=await api(path,body);
-      if(r&&typeof (r as any).cleanCount==='number')setData(r as DeepaiRoutingInfo);
-      else await load();
+      await reload();
       if(ok)notice(ok);
       refresh();
       return r;
@@ -208,7 +212,7 @@ export function DeepaiProxyBar({notice,refresh,aliveCount=0}:{notice:Notice;refr
     try{
       const r=await api('/admin/deepai/routing/test',{model,...(proxyUrl?{proxyUrl}:{})}) as DeepaiModelTest;
       setTestResult(r);
-      await load();
+      await reload();
       refresh();
       notice(r.ok?`${r.model} answered via ${r.proxy} (${r.latencyMs} ms)`:`${r.model} failed: ${r.error||`HTTP ${r.status}`}`,r.ok?'ok':'error');
     }catch(e){notice(errorOf(e),'error');}
@@ -216,9 +220,11 @@ export function DeepaiProxyBar({notice,refresh,aliveCount=0}:{notice:Notice;refr
   };
   const pct=!data?0:data.candidatesTotal>0?Math.min(100,Math.round(data.tested/data.candidatesTotal*100)):data.sourcesTotal>0?Math.min(100,Math.round(data.sourcesDone/data.sourcesTotal*100)):0;
   const fastest=data?.proxies?.[0]?(data.proxies[0].chatOk&&data.proxies[0].chatLatencyMs?data.proxies[0].chatLatencyMs:data.proxies[0].latencyMs):0;
-  return <details className="disclosure pool-settings" open={!!data&&(data.running||data.cleanCount>0)}>
+  return <details className="disclosure pool-settings" open={open} onToggle={e=>{const isOpen=(e.currentTarget as HTMLDetailsElement).open;if(isOpen!==open){setOpen(isOpen);setUserToggled(true);}}}>
+    {dialog}
     <summary>DeepAI Clean Proxies ({data?.cleanCount??0} clean · {data?.chatVerified??0} chat-verified · {data?.routeAttached?'attached to DeepAI':'not attached'})</summary>
-    <p className="subtle" style={{marginTop:6}}>Dedicated proxy pool for DeepAI Code (<code>/deepai_code/theos</code> check-in + real chat completion). Runs automatically when you click Fix Routing on DeepAI → Accounts or here.</p>
+    <p className="subtle" style={{marginTop:6}}>Dedicated proxy pool for DeepAI Code (<code>/deepai_code/theos</code> check-in + real chat completion). Runs when you click Test alive pool / Full scan here, or Fix Routing on DeepAI → Accounts.</p>
+    {error&&!data&&<div className="dialog-note error" role="alert" style={{margin:'8px 0'}}><AlertCircle size={15}/><span style={{flex:1}}>{error}</span><Button onClick={()=>void reload()}>Retry</Button></div>}
     <div className="warp-stats" style={{margin:'8px 0'}}>
       <div><span>Clean proxies</span><strong>{data?.cleanCount??0}</strong></div>
       <div><span>Chat-verified</span><strong>{data?.chatVerified??0}</strong></div>
@@ -243,7 +249,7 @@ export function DeepaiProxyBar({notice,refresh,aliveCount=0}:{notice:Notice;refr
       <Button disabled={!!busy||!data?.cleanCount} onClick={()=>void testModel()}>
         <Terminal size={14}/>{busy==='test'?'Testing…':`Test ${model}`}
       </Button>
-      {!!data?.cleanCount&&<Button disabled={!!busy||data?.running} onClick={()=>void act('dclear','/admin/deepai/routing/clear',{},'Cleared DeepAI clean proxies')}><RotateCcw size={13}/>Reset</Button>}
+      {!!data?.cleanCount&&<Button disabled={!!busy||data?.running} onClick={async()=>{if(await confirm('Reset the DeepAI clean proxy pool and detach routing?',{title:'Reset DeepAI routing',confirm:'Reset'}))void act('dclear','/admin/deepai/routing/clear',{},'Cleared DeepAI clean proxies');}}><RotateCcw size={13}/>Reset</Button>}
     </div>
     {testResult&&<div className={`dialog-note ${testResult.ok?'good':'error'}`} style={{marginTop:10}}>
       {testResult.ok?<CheckCircle2 size={15}/>:<AlertCircle size={15}/>}
@@ -279,30 +285,46 @@ export function DeepaiProxyBar({notice,refresh,aliveCount=0}:{notice:Notice;refr
     </div>}
   </details>;
 }
-export function ZaiSignupProxyBar({notice}:{notice:Notice}){
-  const {data,reload}=usePoll<any>('/admin/zai/proxies',3500);
+export function ZaiSignupProxyBar({notice,standalone=false,refreshTick=0}:{notice:Notice;standalone?:boolean;refreshTick?:number}){
+  const {data,reload,error}=usePoll<any>('/admin/zai/proxies',3500);
+  const {confirm,dialog}=useConfirm();
   const [busy,setBusy]=useState('');
+  useEffect(()=>{if(refreshTick)void reload();},[refreshTick,reload]);
   const act=async(name:string,path:string,body:unknown,ok:string)=>{setBusy(name);try{await api(path,body);if(ok)notice(ok);await reload();}catch(e){notice(errorOf(e),'error');}finally{setBusy('');}};
-  if(!data)return null;
+  if(!data){
+    if(error){
+      const errView=<div className="dialog-note error" role="alert"><AlertCircle size={15}/><span style={{flex:1}}>{error}</span><Button onClick={()=>void reload()}>Retry</Button></div>;
+      return standalone?errView:<details className="disclosure pool-settings"><summary>Z.ai Signup Proxy Filter &amp; GeoIP (unavailable)</summary>{errView}</details>;
+    }
+    const loadView=<div className={standalone?'loading':'subtle'} style={standalone?undefined:{marginTop:8}}><Loader2 size={14} className="spin"/> Loading Z.ai proxy filter…</div>;
+    return standalone?loadView:<details className="disclosure pool-settings"><summary>Z.ai Signup Proxy Filter &amp; GeoIP</summary>{loadView}</details>;
+  }
   const v=data.verifyJob;
-  return <details className="disclosure pool-settings"><summary>Z.ai Signup Proxy Filter &amp; GeoIP ({data.verifiedCount} verified · {data.usedCount} used · {data.badCount} bad · {data.deadCount} dead)</summary>
-    <p className="subtle" style={{marginTop:6}}>Verifies saved pool proxies against <code>chat.z.ai</code> and resolves GeoIP country codes for the account generator.</p>
+  const body=<>
+    {dialog}
+    {!standalone&&<p className="subtle" style={{marginTop:6}}>Verifies saved pool proxies against <code>chat.z.ai</code> and resolves GeoIP country codes for the account generator.</p>}
     <div className="warp-stats" style={{margin:'8px 0'}}>
       <div><span>Z.ai verified</span><strong>{data.verifiedCount}</strong></div>
       <div><span>Used / Bad / Dead</span><strong>{data.usedCount} / {data.badCount} / {data.deadCount}</strong></div>
       <div><span>GeoIP countries</span><strong>{data.countryCount}</strong></div>
     </div>
-    <div className="form-actions left">
+    <div className="form-actions left" style={{flexWrap:'wrap',gap:8}}>
       {v?.running?<Button disabled={!!busy} onClick={()=>void act('zstop','/admin/zai/proxies/stop',{},'Stopped Z.ai verification')}><Square size={13}/>Stop ({v.done}/{v.total})</Button>
         :<Button variant="primary" disabled={!!busy} onClick={()=>void act('zver','/admin/zai/proxies/verify',{preset:data.config?.preset||'balanced'},'Started Z.ai proxy verification')}><Radar size={14}/>Verify Pool for Z.ai</Button>}
       <Button disabled={!!busy||v?.running} onClick={()=>void act('zall','/admin/zai/proxies/verify',{action:'all',preset:data.config?.preset||'balanced'},'Started Z.ai proxy fetch and verification')}>Fetch &amp; Verify</Button>
       <Button disabled={!!busy||v?.running} onClick={()=>void act('zrecheck','/admin/zai/proxies/verify',{action:'recheck',preset:data.config?.preset||'balanced'},'Started Z.ai pool recheck')}>Recheck</Button>
       <Button disabled={!!busy||v?.running} onClick={()=>void act('zcountries','/admin/zai/proxies/verify',{action:'countries'},'Started country lookup')}>Lookup Countries</Button>
-      <Button disabled={!!busy} onClick={()=>void act('zcused','/admin/zai/proxies/clear',{which:'used'},'Cleared used signup proxies')}>Clear Used</Button>
-      <Button disabled={!!busy} onClick={()=>void act('zcall','/admin/zai/proxies/clear',{which:'all'},'Cleared used/bad/dead signup lists')}>Clear All Lists</Button>
+      <Button disabled={!!busy} onClick={async()=>{if(await confirm('Clear the list of proxies already used for Z.ai signups?',{title:'Clear used proxies',confirm:'Clear Used'}))void act('zcused','/admin/zai/proxies/clear',{which:'used'},'Cleared used signup proxies');}}>Clear Used</Button>
+      <Button disabled={!!busy} onClick={async()=>{if(await confirm('Clear used, bad, and dead Z.ai signup proxy lists?',{title:'Clear all signup proxy lists',confirm:'Clear All'}))void act('zcall','/admin/zai/proxies/clear',{which:'all'},'Cleared used/bad/dead signup lists');}}>Clear All Lists</Button>
     </div>
     {v?.error&&<p className="subtle" role="alert">{v.error}</p>}
-  </details>;
+  </>;
+  if(standalone)return <>
+    <div className="section-top"><div className="section-title"><h2>Z.ai Signup Proxy Filter &amp; GeoIP</h2></div><Badge state={data.verifiedCount>0?'healthy':'neutral'}>{data.verifiedCount} verified</Badge></div>
+    <p className="subtle">Verifies saved pool proxies against <code>chat.z.ai</code> and resolves GeoIP country codes for the account generator.</p>
+    {body}
+  </>;
+  return <details className="disclosure pool-settings"><summary>Z.ai Signup Proxy Filter &amp; GeoIP ({data.verifiedCount} verified · {data.usedCount} used · {data.badCount} bad · {data.deadCount} dead)</summary>{body}</details>;
 }
 // ---------- scoped API keys ----------
 type KeyInfo=Snapshot['settings']['keys'][number];
@@ -404,7 +426,7 @@ export function RequestDetail({id,onClose}:{id:string;onClose:()=>void}){
   const d=row?.detail;const attempt=d?.attempts?.[0];
   async function copy(){try{await navigator.clipboard.writeText(JSON.stringify(row,null,2));setCopied(true);setTimeout(()=>setCopied(false),1500);}catch{}}
   return <section className="section-block form-section request-detail"><div className="section-top"><h2>Request shape</h2><span className="toolbar-spacer"/>{row&&<Button onClick={copy}>{copied?<Check size={14}/>:<Copy size={14}/>}{copied?'Copied':'Copy JSON'}</Button>}<Button onClick={onClose}><X size={14}/>Close</Button></div>
-    {error&&<p className="field-error">{error}</p>}{!row&&!error&&<p className="subtle">Loading…</p>}
+    {error&&<div className="dialog-note error" role="alert"><AlertCircle size={15}/><span>{error}</span></div>}{!row&&!error&&<p className="subtle">Loading…</p>}
     {row&&!d&&<p className="subtle">No shape was recorded for this request. Requests rejected before reaching a provider are not recorded.</p>}
     {d&&<>
       <div className="detail-grid">

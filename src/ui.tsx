@@ -33,7 +33,7 @@ export function gatewayState(d?:{settings:{enabled:boolean};ready?:Snapshot['rea
   if(s==='starting')return {state:s,label:'Starting',badge:'cooldown',dot:'attention',sentence:'Gateway is starting'};
   return {state:s,label:'Needs attention',badge:'cooldown',dot:'attention',sentence:'Gateway needs attention'};
 }
-export function Badge({state,children}:{state:string;children?:ReactNode}){return <span className={`badge ${['available','healthy','running','200'].includes(state)?'good':['cooldown','429','buffered'].includes(state)?'warn':['unavailable','error','502','403'].includes(state)?'bad':'neutral'}`}><i/>{sentence(children||state)}</span>;}
+export function Badge({state,children}:{state:string;children?:ReactNode}){return <span className={`badge ${['available','healthy','running','200','good'].includes(state)?'good':['cooldown','429','buffered','warn'].includes(state)?'warn':['unavailable','error','502','403','bad'].includes(state)?'bad':'neutral'}`}><i/>{sentence(children||state)}</span>;}
 // Only the first letter is capitalized, so a label such as "No clean proxy yet" reads as a sentence.
 const sentence=(node:ReactNode):ReactNode=>{if(typeof node==='string')return node.charAt(0).toUpperCase()+node.slice(1);if(Array.isArray(node)){const i=node.findIndex(x=>typeof x==='string'&&x);return i<0?node:node.map((x,j)=>j===i?sentence(x):x);}return node;};
 export function Empty({icon:Icon=Box,title,children,action}:{icon?:any;title:string;children:ReactNode;action?:ReactNode}){return <div className="empty"><Icon size={28}/><h3>{title}</h3><p>{children}</p>{action}</div>;}

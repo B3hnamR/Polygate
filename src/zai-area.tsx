@@ -6,7 +6,7 @@ import { ZaiMailPage } from './zai-mail';
 import { ZaiClaimsPage } from './zai-claims';
 import { ZaiReasoningSettings } from './zai-reasoning';
 import { ZaiSignupProxyBar, type Notice } from './panels';
-import type { Snapshot } from './ui';
+import { Button, type Snapshot } from './ui';
 
 export type ZaiTab = 'Accounts' | 'Manual signup' | 'Auto Generate' | 'Email setup' | 'Batch claims' | 'Proxy filter' | 'Inference';
 
@@ -31,7 +31,9 @@ export function ZaiArea({
   notice,
   onBack,
   onDiscover,
+  onRefresh,
   onEnable,
+  enablePending = false,
   goDoctor,
   initialTab = 'Accounts',
 }: {
@@ -39,7 +41,9 @@ export function ZaiArea({
   notice: Notice;
   onBack: () => void;
   onDiscover: () => void;
+  onRefresh?: () => void;
   onEnable?: () => void;
+  enablePending?: boolean;
   goDoctor: () => void;
   initialTab?: ZaiTab;
 }) {
@@ -74,9 +78,9 @@ export function ZaiArea({
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <button type="button" className="nav-item" onClick={goDoctor}><Stethoscope size={18} />Doctor</button>
+          <button type="button" className="nav-item" title="Doctor" aria-label="Doctor" onClick={goDoctor}><Stethoscope size={18} />Doctor</button>
           <div className="local-status">
-            <span className={`status-dot ${enabled ? 'good' : 'idle'}`} />
+            <span className={`status-dot ${enabled ? 'online' : ''}`} />
             <span>{enabled ? 'Provider enabled' : 'Provider off'}<small>{data.settings.providers.find(p => p.kind === 'zai')?.name || 'Z.ai (ZCode)'}</small></span>
           </div>
         </div>
@@ -95,10 +99,10 @@ export function ZaiArea({
             <div className="dialog-note info" style={{ marginBottom: 14 }}>
               <Bot size={16} />
               <p style={{ flex: 1 }}>The Z.ai provider is turned off. Generation and claims still run, but the pool will not serve gateway requests until enabled.</p>
-              {onEnable && <button type="button" className="button primary" onClick={onEnable}>Enable Z.ai</button>}
+              {onEnable && <Button variant="primary" disabled={enablePending} onClick={onEnable}>{enablePending ? 'Enabling…' : 'Enable Z.ai'}</Button>}
             </div>
           )}
-          {tab === 'Accounts' && <ZaiAccounts enabled={enabled} onImported={onDiscover} />}
+          {tab === 'Accounts' && <ZaiAccounts enabled={enabled} onImported={onRefresh || onDiscover} />}
           {tab === 'Inference' && <ZaiReasoningSettings />}
           {tab === 'Manual signup' && (
             <ZaiGeneratorPage mode="manual" notice={notice} go={p => (p === 'Doctor' ? goDoctor() : p === 'Email setup' ? setTab('Email setup') : onBack())} />
@@ -107,7 +111,7 @@ export function ZaiArea({
             <ZaiGeneratorPage mode="autogen" notice={notice} go={p => (p === 'Doctor' ? goDoctor() : p === 'Email setup' ? setTab('Email setup') : onBack())} />
           )}
           {tab === 'Email setup' && <ZaiMailPage notice={notice} />}
-          {tab === 'Proxy filter' && <section className="section-block form-section"><ZaiSignupProxyBar notice={notice} /></section>}
+          {tab === 'Proxy filter' && <section className="section-block form-section"><ZaiSignupProxyBar notice={notice} standalone /></section>}
           {tab === 'Batch claims' && <ZaiClaimsPage notice={notice} />}
         </div>
       </main>

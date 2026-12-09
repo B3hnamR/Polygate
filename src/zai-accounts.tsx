@@ -110,15 +110,19 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
   }
 
   async function copyShare(id:string){
-    const r=await api('/admin/zai/export',{id});
-    await navigator.clipboard.writeText(JSON.stringify(r,null,2)).catch(()=>{});
-    setCopied(id);setTimeout(()=>setCopied(''),2500);
+    try{
+      const r=await api('/admin/zai/export',{id});
+      await navigator.clipboard.writeText(JSON.stringify(r,null,2));
+      setCopied(id);setTimeout(()=>setCopied(''),2500);
+    }catch(e:any){setError(e?.message||'Could not copy share bundle.');}
   }
 
   async function copyAllShares(){
-    const r=await api('/admin/zai/export-all',{});
-    await navigator.clipboard.writeText(JSON.stringify(r,null,2)).catch(()=>{});
-    setCopied('all');setTimeout(()=>setCopied(''),2500);
+    try{
+      const r=await api('/admin/zai/export-all',{});
+      await navigator.clipboard.writeText(JSON.stringify(r,null,2));
+      setCopied('all');setTimeout(()=>setCopied(''),2500);
+    }catch(e:any){setError(e?.message||'Could not copy share bundles.');}
   }
 
   async function copyPassword(id:string){
@@ -139,6 +143,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
   async function refreshAll(){
     const r=await run('refall',()=>api('/admin/zai/refresh-all',{}));
     if(r){
+      onImported();
       setNote({
         kind:r.failed?'info':'good',
         text:!r.accounts?.length?'No enabled accounts to refresh.':r.failed?`Refreshed ${r.ok} account(s); ${r.failed} failed (last known values kept).`:`Refreshed quotas for ${r.ok} account(s).`,
@@ -153,6 +158,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
       const removed=Number(r.removed??r.count??0);
       const kept=Number(r.unknownStateKept??0);
       if(removed>0){
+        onImported();
         setNote({kind:'good',text:`Purged ${removed} unusable account${removed===1?'':'s'}${kept?` · ${kept} unchecked kept (click Refresh Quotas to inspect them)`:''}.`});
       }else{
         setNote({kind:'info',text:kept?`0 accounts purged · ${kept} account${kept===1?' is':'s are'} unchecked — click Refresh Quotas first so Polygate can verify their plan and quota state.`:'0 unusable accounts found to purge.'});
@@ -181,6 +187,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
 
   return <div className="zai-box">{dialog}
     {!list&&error&&<Button disabled={!!busy} onClick={()=>void run('load',()=>api('/admin/zai'))}>Try again</Button>}
+    {!list&&!error&&<div className="loading"><Loader2 className="spin"/> Loading Z.ai accounts…</div>}
     {list&&<>
       <div className="zai-pool-bar">
         <div className="zai-metrics">
@@ -270,7 +277,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
             <p><strong>Complete sign-in in your browser:</strong> open the Z.ai authorization link below, approve, and Polygate will import the account automatically.</p>
             <div className="row-actions" style={{marginTop:6}}>
               <a className="button primary" href={oauth.verificationUrl} target="_blank" rel="noreferrer noopener">Open Z.ai Sign-in</a>
-              <Button onClick={()=>void api('/admin/zai/login/cancel',{}).then(()=>setOauth(null))}>Cancel</Button>
+              <Button onClick={()=>void api('/admin/zai/login/cancel',{}).then(()=>setOauth(null)).catch((e:any)=>setError(e?.message||String(e)))}>Cancel</Button>
             </div>
           </>:<p>{oauth.error||(oauth.state==='done'?`Signed in and imported ${oauth.email||'Z.ai account'} cleanly.`:'Processing OAuth flow…')}</p>}
         </div>
@@ -326,8 +333,8 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
                 <Button disabled={!!busy} title="Refresh token quota" onClick={()=>void run('ref:'+a.id,()=>api('/admin/zai/refresh',{id:a.id}))}><RefreshCw size={13} className={busy==='ref:'+a.id?'spin':''}/></Button>
                 <Button disabled={!!busy} title="Copy autozcoder-account share bundle" onClick={()=>void copyShare(a.id)}>{copied===a.id?<Check size={13}/>:<Copy size={13}/>}</Button>
                 <Button disabled={!!busy||!a.hasPassword} title={a.hasPassword?'Copy saved signup password (gateway computer only)':'No signup password was saved'} onClick={()=>void copyPassword(a.id)}>{copied==='password:'+a.id?<Check size={13}/>:<KeyRound size={13}/>}</Button>
-                <Button disabled={!!busy} onClick={()=>void run('tog:'+a.id,()=>api('/admin/zai/account',{id:a.id,enabled:!a.enabled}))}>{a.enabled?'Disable':'Enable'}</Button>
-                <button className="icon-button danger" aria-label={`Remove ${accountLabel(a)}`} disabled={!!busy} onClick={async()=>{if(await confirm(<>Remove Z.ai account <strong>{accountLabel(a)}</strong>?</>,{title:'Remove account',confirm:'Remove'}))void run('rm:'+a.id,()=>api('/admin/zai/remove',{id:a.id}));}}><Trash2 size={14}/></button>
+                <Button disabled={!!busy} onClick={()=>void run('tog:'+a.id,()=>api('/admin/zai/account',{id:a.id,enabled:!a.enabled})).then(r=>{if(r)onImported();})}>{a.enabled?'Disable':'Enable'}</Button>
+                <button className="icon-button danger" aria-label={`Remove ${accountLabel(a)}`} disabled={!!busy} onClick={async()=>{if(await confirm(<>Remove Z.ai account <strong>{accountLabel(a)}</strong>?</>,{title:'Remove account',confirm:'Remove'}))void run('rm:'+a.id,()=>api('/admin/zai/remove',{id:a.id})).then(r=>{if(r)onImported();});}}><Trash2 size={14}/></button>
               </div>
             </div>
 
@@ -340,7 +347,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
               {!!a.cooldownUntil&&a.cooldownUntil>now&&<span className="amber">Cooling until {when(a.cooldownUntil)}</span>}
             </div>
 
-            {(a.problem||a.quotaCheckError)&&<p className={isDead?'red':'amber'} style={{marginTop:6,fontSize:12}}>
+            {(a.problem||a.quotaCheckError)&&<p className={`${isDead?'red':'amber'} text-xs`} style={{marginTop:6}}>
               {a.problem||a.quotaCheckError}
             </p>}
 

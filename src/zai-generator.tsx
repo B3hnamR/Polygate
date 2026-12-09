@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AlertCircle, Bot, ChevronRight, Clipboard, Cpu, FileText, KeyRound, Loader2, Pause, Play, RefreshCw, RotateCcw, Square, Terminal, Trash2, Wrench } from 'lucide-react';
 import { api } from './api';
+import { useConfirm } from './confirm';
 import { Badge, Button, Field, Progress, Select, Toggle, usePoll, when } from './ui';
 import type { Notice } from './panels';
 
@@ -219,7 +220,8 @@ export function ZaiGeneratorPage({
 }) {
   const [settingsReady, setSettingsReady] = useState(false);
   const { data, reload, error } = usePoll<GenSnapshot>('/admin/zai/generator', 2000, settingsReady);
-  const { data: autoData, reload: reloadAuto } = usePoll<{ status: AutoGenSnap; savedConfig: AutoGenSnap['config'] }>('/admin/zai/autogen', 2000);
+  const { data: autoData, reload: reloadAuto, error: autoError } = usePoll<{ status: AutoGenSnap; savedConfig: AutoGenSnap['config'] }>('/admin/zai/autogen', 2000);
+  const { confirm, dialog } = useConfirm();
   const [busy, setBusy] = useState('');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
@@ -294,16 +296,17 @@ export function ZaiGeneratorPage({
     }
   }
 
-  if (!data && error) {
+  const activeError = mode === 'autogen' ? (autoError || error) : error;
+  if ((!data && error) || (mode === 'autogen' && !autoData && autoError)) {
     return (
       <div className="error-banner" role="alert">
         <AlertCircle size={16} />
-        <span>{error}</span>
-        <Button onClick={() => void reload()}>Try again</Button>
+        <span>{activeError}</span>
+        <Button onClick={() => { void reload(); void reloadAuto(); }}>Try again</Button>
       </div>
     );
   }
-  if (!data || !manualForm || !autoForm) {
+  if (!data || !manualForm) {
     return (
       <div className="loading">
         <Loader2 className="spin" /> Loading Z.ai Generator…
@@ -345,6 +348,13 @@ export function ZaiGeneratorPage({
   </section>;
 
   if (mode === 'autogen') {
+    if (!autoForm) {
+      return (
+        <div className="loading">
+          <Loader2 className="spin" /> Loading Auto Generate…
+        </div>
+      );
+    }
     const active = ['preparing', 'running', 'stopping'].includes(ag.status);
     const goalTotal = ag.config.mode === 'goal' ? ag.config.target : ag.config.attemptLimit;
     const goalCurrent = ag.config.mode === 'goal' ? ag.counts.qualified : ag.counts.completedAttempts;
@@ -352,6 +362,7 @@ export function ZaiGeneratorPage({
 
     return (
       <div className="stack-lg">
+        {dialog}
         {mailBanner}
         <section className="section-block form-section">
           <div className="section-top">
@@ -541,7 +552,7 @@ export function ZaiGeneratorPage({
               </Button>
             )}
             {!active && ag.status !== 'paused' && (
-              <Button disabled={!!busy} onClick={() => void run('ag-reset', '/admin/zai/autogen/reset', {}, 'Reset progress')}>
+              <Button disabled={!!busy} onClick={async () => { if (await confirm('Reset Auto Generate counters and event log?', { title: 'Reset Auto Generate progress', confirm: 'Reset' })) void run('ag-reset', '/admin/zai/autogen/reset', {}, 'Reset progress'); }}>
                 <RotateCcw size={14} /> Reset Progress
               </Button>
             )}
@@ -567,7 +578,7 @@ export function ZaiGeneratorPage({
               ))}
             </div>
           )}
-          <div className="code-block" style={{ maxHeight: 240, overflow: 'auto', fontSize: 12 }}>
+          <div className="code-block text-xs" style={{ maxHeight: 240, overflow: 'auto' }}>
             {ag.events.length ? ag.events.slice(-40).map(ev => `[${when(ev.ts)}] ${ev.message}`).join('\n') : 'No Auto Generate events yet.'}
           </div>
         </section>
@@ -578,6 +589,7 @@ export function ZaiGeneratorPage({
 
   return (
     <div className="stack-lg">
+      {dialog}
       {mailBanner}
       <section className="section-block form-section">
         <div className="section-top">

@@ -19,6 +19,7 @@ import {
 import { api } from './api';
 import { useConfirm } from './confirm';
 import { Badge, Button, Empty, Field, when } from './ui';
+import type { Notice } from './panels';
 import type { DeepaiAllowance } from '../backend/types';
 
 type PublicDeepaiAccount = {
@@ -124,9 +125,11 @@ type DeepaiRoutingStatus = {
 export function DeepaiAccounts({
   enabled,
   onImported,
+  notice,
 }: {
   enabled: boolean;
   onImported: () => void;
+  notice?: Notice;
 }) {
   const [data, setData] = useState<DeepaiListResponse | null>(null);
   const [appStatus, setAppStatus] = useState<AppStatus | null>(null);
@@ -139,6 +142,8 @@ export function DeepaiAccounts({
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [cbOpen, setCbOpen] = useState(false);
+  const [cbUserToggled, setCbUserToggled] = useState(false);
   const [usageInfo, setUsageInfo] = useState<Record<string, any>>({});
   const [routing, setRouting] = useState<DeepaiRoutingStatus | null>(null);
   const [proxyTest, setProxyTest] = useState<{ ok: boolean; status: number; latencyMs: number; model: string; proxy: string; reply?: string; error?: string } | null>(null);
@@ -204,6 +209,14 @@ export function DeepaiAccounts({
     }, 1500);
     return () => clearInterval(t);
   }, [login?.running, load, onImported]);
+
+  useEffect(() => {
+    if (login?.running && !login.callbackListening && !cbUserToggled) {
+      setCbOpen(true);
+    } else if (!login?.running) {
+      setCbUserToggled(false);
+    }
+  }, [login?.running, login?.callbackListening, cbUserToggled]);
 
   async function run<T = any>(tag: string, fn: () => Promise<T>) {
     setBusy(tag);
@@ -304,6 +317,14 @@ export function DeepaiAccounts({
   }
 
   async function clearRouting() {
+    if (
+      !(await confirm('Reset the DeepAI clean proxy pool and detach routing?', {
+        title: 'Reset DeepAI routing',
+        confirm: 'Reset',
+      }))
+    ) {
+      return;
+    }
     setBusy('clearroute');
     setError('');
     setProxyTest(null);
@@ -372,6 +393,11 @@ export function DeepaiAccounts({
         <Button disabled={!!busy} onClick={() => void load()}>
           Try again
         </Button>
+      )}
+      {!data && !error && (
+        <div className="loading">
+          <Loader2 className="spin" /> Loading DeepAI accounts…
+        </div>
       )}
       {data && (() => {
         const availableTheos = avail?.availableTheos ?? avail?.totalTheos ?? 0;
@@ -609,10 +635,16 @@ export function DeepaiAccounts({
                         Open DeepAI Sign-in
                       </a>
                       <Button
-                        onClick={() => {
-                          void navigator.clipboard.writeText(login.authUrl!).catch(() => {});
-                          setCopiedUrl(true);
-                          setTimeout(() => setCopiedUrl(false), 2000);
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(login.authUrl!);
+                            setCopiedUrl(true);
+                            setTimeout(() => setCopiedUrl(false), 2000);
+                          } catch {
+                            const msg = 'Clipboard unavailable. Select and copy the link.';
+                            if (notice) notice(msg, 'error');
+                            else setError(msg);
+                          }
                         }}
                       >
                         {copiedUrl ? <Check size={13} /> : <Copy size={13} />}
@@ -620,13 +652,26 @@ export function DeepaiAccounts({
                       </Button>
                       <Button
                         onClick={() =>
-                          void api('/admin/deepai/login/cancel', {}).then(s => setLogin(s as LoginStatus))
+                          void api('/admin/deepai/login/cancel', {})
+                            .then(s => setLogin(s as LoginStatus))
+                            .catch((e: any) => setError(e?.message || String(e)))
                         }
                       >
                         Cancel
                       </Button>
                     </div>
-                    <details className="disclosure" open={!login.callbackListening} style={{ marginTop: 10 }}>
+                    <details
+                      className="disclosure"
+                      open={cbOpen}
+                      onToggle={e => {
+                        const isOpen = (e.currentTarget as HTMLDetailsElement).open;
+                        if (isOpen !== cbOpen) {
+                          setCbOpen(isOpen);
+                          setCbUserToggled(true);
+                        }
+                      }}
+                      style={{ marginTop: 10 }}
+                    >
                       <summary>Remote / Docker? Paste redirected callback URL manually</summary>
                       <form className="inline-form" style={{ marginTop: 8 }} onSubmit={e => void submitCallback(e)}>
                         <input
@@ -859,13 +904,13 @@ export function DeepaiAccounts({
                   })()}
 
                   {a.lastError && (
-                    <p className="red mono" style={{ marginTop: 6, fontSize: 12 }}>
+                    <p className="red mono text-xs" style={{ marginTop: 6 }}>
                       {a.lastError}
                     </p>
                   )}
 
                   {u && (
-                    <pre className="code-block" style={{ marginTop: 8, fontSize: 12 }}>
+                    <pre className="code-block text-xs" style={{ marginTop: 8 }}>
                       {JSON.stringify(u, null, 2)}
                     </pre>
                   )}

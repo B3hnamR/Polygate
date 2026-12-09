@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, RefreshCw, Sparkles, Stethoscope, Wrench } from 'lucide-react';
 import { api } from './api';
 import { Badge, Button, usePoll } from './ui';
@@ -36,6 +36,11 @@ export function DoctorPage({ notice }: { notice: Notice }) {
   const { data: repair, reload: reloadRepair } = usePoll<RepairStatus>('/admin/zai/doctor/repair', 2000);
   const { data: kilo, reload: reloadKilo } = usePoll<KiloSyncStatus>('/admin/zai/client-sync', 10000);
   const [busy, setBusy] = useState('');
+  const wasRepairing = useRef(false);
+  useEffect(() => {
+    if (wasRepairing.current && !repair?.running) void reload();
+    wasRepairing.current = !!repair?.running;
+  }, [repair?.running, reload]);
 
   async function triggerRepair(action: 'venv' | 'deps' | 'chromium' | 'all') {
     setBusy(action);
@@ -90,6 +95,11 @@ export function DoctorPage({ notice }: { notice: Notice }) {
             <Button onClick={() => void reload()}>Try again</Button>
           </div>
         )}
+        {!doc && !error && (
+          <div className="loading">
+            <Loader2 className="spin" /> Running environment checks…
+          </div>
+        )}
 
         {doc && (
           <>
@@ -107,14 +117,14 @@ export function DoctorPage({ notice }: { notice: Notice }) {
                     <tr key={c.id}>
                       <td>
                         <strong>{c.label}</strong>
-                        {c.optional && <span className="muted" style={{ marginLeft: 6, fontSize: 12 }}>(optional)</span>}
+                        {c.optional && <span className="muted text-xs" style={{ marginLeft: 6 }}>(optional)</span>}
                       </td>
                       <td>
                         <Badge state={c.ok ? 'healthy' : c.optional ? 'neutral' : 'error'}>
                           {c.ok ? 'Ready' : c.optional ? 'Optional' : 'Missing'}
                         </Badge>
                       </td>
-                      <td>
+                      <td className="cell-wrap">
                         <div>{c.detail}</div>
                         {!c.ok && c.fixHint && <small className="muted">{c.fixHint}</small>}
                       </td>
