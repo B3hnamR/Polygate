@@ -34,15 +34,15 @@ test('a stored look that is no longer offered falls back to the default, value b
   expect(normalizeAppearance({ mode: 'light', theme: 'gone' })).toEqual({ ...DEFAULT_APPEARANCE, mode: 'light' });
 });
 
-test('the page attributes: System resolves to one mode, and defaults need no attribute', () => {
+test('the page attributes: System resolves to one mode, and CSS root bases need no attribute', () => {
   expect(resolveMode('system', true)).toBe('dark'); expect(resolveMode('system', false)).toBe('light'); expect(resolveMode('light', true)).toBe('light');
-  expect(appearanceAttributes(DEFAULT_APPEARANCE, true)).toEqual({ 'data-mode': 'dark', 'data-theme': null, 'data-font': null, 'data-text': null });
-  expect(appearanceAttributes({ mode: 'light', theme: 'mono', font: 'geist', text: 'small' }, true)).toEqual({ 'data-mode': 'light', 'data-theme': 'mono', 'data-font': 'geist', 'data-text': 'small' });
+  expect(appearanceAttributes(DEFAULT_APPEARANCE, true)).toEqual({ 'data-mode': 'dark', 'data-theme': 'mono', 'data-font': 'inter', 'data-text': null });
+  expect(appearanceAttributes({ mode: 'light', theme: 'sea', font: 'barlow', text: 'default' }, true)).toEqual({ 'data-mode': 'light', 'data-theme': null, 'data-font': null, 'data-text': null });
 });
 
 test('every theme, font and text size offered in Settings exists in tokens.css, and the boot script reads the same keys', () => {
   for (const t of THEMES.filter(t => t.id !== 'sea')) { block(`:root[data-theme="${t.id}"]`); block(`:root[data-theme="${t.id}"][data-mode="dark"]`); }
-  for (const f of FONTS.filter(f => f.id !== DEFAULT_APPEARANCE.font)) expect(css).toContain(`:root[data-font="${f.id}"]{`);
+  for (const f of FONTS.filter(f => f.id !== 'barlow')) expect(css).toContain(`:root[data-font="${f.id}"]{`);
   for (const s of TEXT_SIZES.filter(s => s.id !== DEFAULT_APPEARANCE.text)) expect(css).toContain(`:root[data-text="${s.id}"]{`);
   const boot = read('public/theme-boot.js');
   for (const key of ['polygate-mode', 'polygate-theme', 'polygate-font', 'polygate-text']) expect(boot).toContain(`'${key}'`);

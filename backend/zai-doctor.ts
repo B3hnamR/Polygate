@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { logEvent } from './logbook';
@@ -57,9 +57,43 @@ export function genenvDir(): string {
   return join(stateDir, 'genenv');
 }
 
+export function findBundledPythonExe(roots?: string[]): string {
+  const candidates = roots || [
+    resolve(import.meta.dir, 'python'),
+    resolve(process.cwd(), 'python'),
+    ...(typeof (process as any).resourcesPath === 'string'
+      ? [join((process as any).resourcesPath, 'python')]
+      : []),
+  ];
+  const rel = process.platform === 'win32' ? 'python.exe' : join('bin', 'python3');
+  for (const dir of candidates) {
+    const exe = join(dir, rel);
+    if (existsSync(exe)) return exe;
+  }
+  return '';
+}
+
+export function findBundledPlaywrightBrowsersDir(roots?: string[]): string {
+  const candidates = roots || [
+    resolve(import.meta.dir, 'ms-playwright'),
+    resolve(process.cwd(), 'ms-playwright'),
+    ...(typeof (process as any).resourcesPath === 'string'
+      ? [join((process as any).resourcesPath, 'ms-playwright')]
+      : []),
+  ];
+  for (const dir of candidates) {
+    try {
+      if (existsSync(dir) && readdirSync(dir).some(name => /^chromium/i.test(name))) return dir;
+    } catch { /* ignore unreadable candidate */ }
+  }
+  return '';
+}
+
 export function playwrightBrowsersDir(): string {
   const custom = (process.env.PLAYWRIGHT_BROWSERS_PATH || '').trim();
   if (custom) return custom;
+  const bundled = findBundledPlaywrightBrowsersDir();
+  if (bundled) return bundled;
   return process.platform === 'linux' ? join(stateDir, 'ms-playwright') : '';
 }
 
@@ -132,6 +166,9 @@ export async function resolvePythonExe(): Promise<string> {
 
   const venvPy = genenvPythonPath();
   if (existsSync(venvPy)) return venvPy;
+
+  const bundledPy = findBundledPythonExe();
+  if (bundledPy) return bundledPy;
 
   const candidates = process.platform === 'win32' ? ['python', 'py', 'python3'] : ['python3', 'python'];
   for (const cand of candidates) {

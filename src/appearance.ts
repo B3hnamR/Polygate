@@ -7,8 +7,8 @@ export type Appearance = { mode: Mode; theme: string; font: string; text: string
 
 // `swatch` is what the picker shows for a theme, in each mode: canvas, rail, surface, accent (the same values as in tokens.css).
 export const THEMES: { id: string; label: string; note: string; swatch: { light: [string, string, string, string]; dark: [string, string, string, string] } }[] = [
-  { id: 'sea', label: 'Night sea', note: 'The Polygate teal', swatch: { light: ['#eef3f1', '#183d3d', '#f8fbfa', '#183d3d'], dark: ['#040d12', '#183d3d', '#0a1a1f', '#93b1a6'] } },
-  { id: 'mono', label: 'Mono', note: 'Black and white', swatch: { light: ['#f4f4f4', '#0a0a0a', '#ffffff', '#0a0a0a'], dark: ['#000000', '#141414', '#0c0c0c', '#f5f5f5'] } },
+  { id: 'mono', label: 'Mono', note: 'The Polygate default, black and white', swatch: { light: ['#f4f4f4', '#0a0a0a', '#ffffff', '#0a0a0a'], dark: ['#000000', '#141414', '#0c0c0c', '#f5f5f5'] } },
+  { id: 'sea', label: 'Night sea', note: 'Polygate teal', swatch: { light: ['#eef3f1', '#183d3d', '#f8fbfa', '#183d3d'], dark: ['#040d12', '#183d3d', '#0a1a1f', '#93b1a6'] } },
   { id: 'graphite', label: 'Graphite', note: 'Cool grey, blue accent', swatch: { light: ['#f1f3f5', '#1b2028', '#fbfcfd', '#2450b8'], dark: ['#0d0f12', '#171b21', '#14171c', '#8fb0f5'] } },
   { id: 'sand', label: 'Sand', note: 'Warm paper, espresso ink', swatch: { light: ['#f6f1ea', '#2a1d14', '#fdfaf6', '#3b2a20'], dark: ['#120d09', '#21160f', '#1b1410', '#e9d8c3'] } },
   { id: 'violet', label: 'Violet', note: 'Deep indigo', swatch: { light: ['#f3f1f8', '#1d1633', '#fbfaff', '#4a2fa3'], dark: ['#0c0a14', '#171329', '#14111f', '#b4a2f2'] } },
@@ -17,8 +17,8 @@ export const THEMES: { id: string; label: string; note: string; swatch: { light:
 
 // `family` is the CSS stack used to draw the font's own name in the picker; the app-wide stacks are in tokens.css.
 export const FONTS: { id: string; label: string; note: string; family: string }[] = [
-  { id: 'barlow', label: 'Barlow', note: 'The Polygate default, slightly narrow', family: "'Barlow',sans-serif" },
-  { id: 'inter', label: 'Inter', note: 'The common interface font', family: "'Agent Inter',sans-serif" },
+  { id: 'inter', label: 'Inter', note: 'The Polygate default, clean interface font', family: "'Agent Inter',sans-serif" },
+  { id: 'barlow', label: 'Barlow', note: 'Slightly narrow', family: "'Barlow',sans-serif" },
   { id: 'geist', label: 'Geist', note: 'Modern and neutral', family: "'Agent Geist',sans-serif" },
   { id: 'instrument', label: 'Instrument Sans', note: 'Calm, soft curves', family: "'Agent Instrument Sans',sans-serif" },
   { id: 'dm-sans', label: 'DM Sans', note: 'Rounder and friendly', family: "'Agent DM Sans',sans-serif" },
@@ -33,7 +33,7 @@ export const TEXT_SIZES: { id: string; label: string }[] = [
   { id: 'larger', label: 'Larger' },
 ];
 
-export const DEFAULT_APPEARANCE: Appearance = { mode: 'system', theme: 'sea', font: 'barlow', text: 'default' };
+export const DEFAULT_APPEARANCE: Appearance = { mode: 'system', theme: 'mono', font: 'inter', text: 'default' };
 const KEYS = { mode: 'polygate-mode', theme: 'polygate-theme', font: 'polygate-font', text: 'polygate-text' } as const;
 
 // A stored value that is no longer offered (an older build, a typo) falls back to the default, never to a half-applied look.
@@ -49,13 +49,13 @@ export function normalizeAppearance(raw: Partial<Record<keyof Appearance, unknow
 
 export const resolveMode = (mode: Mode, systemDark: boolean): 'light' | 'dark' => mode === 'system' ? (systemDark ? 'dark' : 'light') : mode;
 
-// The attributes <html> carries for a choice; null removes one (the default needs no attribute).
+// The attributes <html> carries for a choice; null omits the base CSS defaults (`sea` / `barlow` / `default`).
 export function appearanceAttributes(a: Appearance, systemDark: boolean): Record<'data-mode' | 'data-theme' | 'data-font' | 'data-text', string | null> {
   return {
     'data-mode': resolveMode(a.mode, systemDark),
-    'data-theme': a.theme === DEFAULT_APPEARANCE.theme ? null : a.theme,
-    'data-font': a.font === DEFAULT_APPEARANCE.font ? null : a.font,
-    'data-text': a.text === DEFAULT_APPEARANCE.text ? null : a.text,
+    'data-theme': a.theme === 'sea' ? null : a.theme,
+    'data-font': a.font === 'barlow' ? null : a.font,
+    'data-text': a.text === 'default' ? null : a.text,
   };
 }
 

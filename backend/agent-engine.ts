@@ -52,7 +52,41 @@ export function enginePaths(root = process.env.POLYGATE_AGENT_DIR || path.join(s
 type Paths = ReturnType<typeof enginePaths>;
 type Manifest = { version: string; package: string; integrity: string; exeSha256: string; installedAt: number };
 function readManifest(p: Paths): Manifest | undefined {
-  try { const m = JSON.parse(readFileSync(p.manifest, 'utf8')); return m?.version === ENGINE_VERSION && existsSync(p.exe) ? m : undefined; } catch { return undefined; }
+  try { const m = JSON.parse(readFileSync(p.manifest, 'utf8')); return validManifest(m, p.exe) ? m : undefined; } catch { return undefined; }
+}
+function validManifest(m: any, exe: string, arch: string = process.arch, checkPackage = false): m is Manifest {
+  if (!m || m.version !== ENGINE_VERSION || !existsSync(exe)) return false;
+  if (typeof m.exeSha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(m.exeSha256)) return false;
+  if (checkPackage) {
+    const pkg = ENGINE_PACKAGES[arch];
+    if (!pkg || m.package !== pkg.name || m.integrity !== pkg.integrity) return false;
+  }
+  return true;
+}
+export function findBundledEngine(arch: string = process.arch, roots?: string[]): { exe: string; manifest: Manifest } | undefined {
+  const candidates = roots || [
+    path.join(import.meta.dir, 'agent', ENGINE_VERSION),
+    path.join(process.cwd(), 'agent', ENGINE_VERSION),
+    ...(typeof (process as any).resourcesPath === 'string'
+      ? [path.join((process as any).resourcesPath, 'agent', ENGINE_VERSION)]
+      : []),
+  ];
+  for (const dir of candidates) {
+    const exe = path.join(dir, 'opencode.exe');
+    const mf = path.join(dir, 'manifest.json');
+    try {
+      const m = JSON.parse(readFileSync(mf, 'utf8'));
+      if (validManifest(m, exe, arch, true)) return { exe, manifest: m };
+    } catch { /* no valid bundled engine here */ }
+  }
+  return undefined;
+}
+export function activeEngineSource(p: Paths, arch: string = process.arch, bundledRoots?: string[]): { exe: string; manifest: Manifest; bundled: boolean } | undefined {
+  const user = readManifest(p);
+  if (user) return { exe: p.exe, manifest: user, bundled: false };
+  const bundled = findBundledEngine(arch, bundledRoots);
+  if (bundled) return { ...bundled, bundled: true };
+  return undefined;
 }
 
 // --- Status ---
@@ -62,7 +96,7 @@ let status: Status = { state: 'idle', message: '', problems: [], restarts: 0 };
 const setStatus = (next: Partial<Status>) => { status = { ...status, ...next }; };
 // What the dashboard sees. The engine's password never leaves this module except through engineConnection().
 export function engineStatus() {
-  const installed = !!readManifest(enginePaths());
+  const installed = !!activeEngineSource(enginePaths());
   const { state, ...rest } = status;
   return { ...rest, state: (state === 'idle' ? (installed ? 'installed' : 'not_installed') : state) as EngineState, installed, version: ENGINE_VERSION };
 }
@@ -128,7 +162,7 @@ export function installEngine(o: InstallOptions = {}) {
   return installing;
 }
 async function doInstall(o: InstallOptions) {
-  const p = enginePaths(); if (readManifest(p)) return;
+  const p = enginePaths(); if (activeEngineSource(p, o.arch || process.arch)) return;
   if (!o.source && process.platform !== 'win32') throw new GatewayError('The agent runs in the Windows desktop app.', 404, 'agent_desktop_only');
   const arch = o.arch || process.arch; const pkg = ENGINE_PACKAGES[arch];
   if (!pkg) throw new GatewayError(`The agent engine is not available for Windows on ${arch}.`, 501, 'agent_engine_unsupported');
@@ -201,11 +235,11 @@ export function pruneOldEngines(p: Paths = enginePaths(), afterInstall = false) 
 }
 // The installed program is checked against the hash recorded at install before every start.
 function verifiedExe(p: Paths) {
-  const m = readManifest(p); if (!m) throw new GatewayError('Install the agent engine first.', 409, 'agent_engine_not_installed');
-  const h = createHash('sha256'); const fd = openSync(p.exe, 'r'); const chunk = Buffer.alloc(4 * 1024 * 1024);
+  const src = activeEngineSource(p); if (!src) throw new GatewayError('Install the agent engine first.', 409, 'agent_engine_not_installed'); const m = src.manifest;
+  const h = createHash('sha256'); const fd = openSync(src.exe, 'r'); const chunk = Buffer.alloc(4 * 1024 * 1024);
   try { let n; while ((n = readSync(fd, chunk, 0, chunk.length, null)) > 0) h.update(chunk.subarray(0, n)); } finally { closeSync(fd); }
   if (h.digest('hex') !== m.exeSha256) throw new GatewayError('The agent engine program has changed since it was installed. Remove it and install it again.', 409, 'agent_engine_changed');
-  return p.exe;
+  return src.exe;
 }
 
 // --- Configuration ---

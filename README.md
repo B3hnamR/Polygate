@@ -5,7 +5,7 @@
 <p>
   <a href="https://github.com/B3hnamR/Polygate/releases/latest"><img src="https://img.shields.io/github/v/release/B3hnamR/Polygate?color=5c8374&label=release" alt="Latest release"></a>
   <a href="https://github.com/B3hnamR/Polygate/releases"><img src="https://img.shields.io/github/downloads/B3hnamR/Polygate/total?color=183d3d&label=downloads" alt="Downloads"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-183d3d" alt="MIT license"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-183d3d" alt="AGPL-3.0 license"></a>
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20Docker-94a3b8" alt="Platforms: Windows, Linux, Docker">
 </p>
 
@@ -114,15 +114,15 @@ Pick your platform — everything binds locally by default on **`http://127.0.0.
 
 | Platform | Install / Run | Notes |
 | :--- | :--- | :--- |
-| **Windows** | Download `Polygate-<version>-Windows-x64.exe` from [Releases](https://github.com/B3hnamR/Polygate/releases/latest) | Portable desktop app + system tray + Compact view (`Ctrl+Shift+M`) |
+| **Windows** | Download `Polygate-<version>-Windows-x64.exe` (or **`-Full.exe`**) from [Releases](https://github.com/B3hnamR/Polygate/releases/latest) | Portable desktop app + tray + Compact view (`Ctrl+Shift+M`); **Full** bundles Agent, Python &amp; Chromium |
 | **Linux** | `curl -fsSL https://raw.githubusercontent.com/B3hnamR/Polygate/main/install.sh -o install.sh && sudo bash install.sh` | systemd service, interactive `polygate` CLI manager, HTTPS setup |
 | **Docker** | `git clone https://github.com/B3hnamR/Polygate.git && cd Polygate && docker compose up -d --build` | Persistent `/data` volume, Chromium + Playwright ready |
 
 <details>
-<summary><b>Windows: Portable exe details, SmartScreen note &amp; data paths</b></summary>
+<summary><b>Windows: Portable exe variants, SmartScreen note &amp; data paths</b></summary>
 
-1. Download the portable `Polygate-<version>-Windows-x64.exe` from [Releases](https://github.com/B3hnamR/Polygate/releases/latest) and run it (no installer required).
-2. The first run sets up the bundled runtime (~15 s), opens the dashboard, and keeps a tray icon (toggle **Compact view** via the tray or `Ctrl+Shift+M`).
+1. Choose **Standard** (`Polygate-<version>-Windows-x64.exe`, lightweight) or **Full Bundled** (`Polygate-<version>-Windows-x64-Full.exe`, includes OpenCode 2.3.0 Agent engine, portable Python 3.12 with all 9 generator packages, and Playwright Chromium ready offline) from [Releases](https://github.com/B3hnamR/Polygate/releases/latest).
+2. The first run sets up the bundled runtime, opens the dashboard, and keeps a tray icon (toggle **Compact view** via the tray or `Ctrl+Shift+M`).
 3. Your settings and keys live in `%APPDATA%\Polygate\state` (`vault.key` + `settings.vault`); `%LOCALAPPDATA%\Polygate\app` holds a replaceable copy of the app.
 
 > **Unsigned executable:** Windows SmartScreen may prompt before running. Every release publishes a `.sha256` file so you can verify the download checksum before running it.
@@ -441,7 +441,7 @@ bun run dev            # Backend + Vite dashboard dev server
 | :--- | :--- |
 | `backend/` | Bun HTTP gateway, protocol translators, Z.ai / DeepAI / OpenCode / Kilo adapters, routers, WARP/Psiphon/Surfshark managers |
 | `src/` | React + Vite dashboard UI (`Overview`, `Z.ai`, `DeepAI`, `Routing`, `Proxies`, `Agent`, `MCP`, `Keys`, `Settings`) |
-| `electron/` | Windows portable Electron wrapper, tray controller, single-instance guard |
+| `desktop/` | Windows portable Electron wrapper, tray controller, single-instance guard |
 | `resources/generator/` | Vendored Python Z.ai generator, claim, invite, proxy-pool, and GeoIP scripts |
 | `install/` &amp; `scripts/` | Linux systemd setup, `polygate` CLI manager, binary/runtime fetchers, build scripts |
 | `relays/` | Deployable edge relay templates for Vercel, Netlify, and Cloudflare Workers |
@@ -449,7 +449,7 @@ bun run dev            # Backend + Vite dashboard dev server
 
 **Building executables locally:**
 
-- **Windows portable `.exe`:** Fetch pinned Bun (`python scripts/fetch-bun.py`), set `POLYGATE_BUN_RUNTIME` to `build/runtime/1.4.4/windows-x64/bun.exe`, set `CSC_IDENTITY_AUTO_DISCOVERY=false`, and run `bun run dist` -> outputs to `release\Polygate-<version>-<timestamp>\`.
+- **Windows portable `.exe`:** Fetch pinned Bun (`python scripts/fetch-bun.py`), set `POLYGATE_BUN_RUNTIME` to `build/runtime/1.4.4/windows-x64/bun.exe`, set `CSC_IDENTITY_AUTO_DISCOVERY=false`, and run `bun run dist` (or `bun run dist:full` for the Full Bundled executable) -> outputs to `release\Polygate-<version>-<timestamp>\`.
 - **Linux release tarball:** Run `bash scripts/build-linux.sh amd64` (or `arm64`).
 
 </details>
@@ -462,4 +462,4 @@ bun run dev            # Backend + Vite dashboard dev server
 - **DeepAI Code workspace, Clean Proxy Routing &amp; protocol bridge:** ported from [**AutoDeepAI**](https://github.com/B3hnamR/AutoDeepAI).
 - **Bundled third-party runtimes &amp; tools:** Bun, OpenCode 2.3.0, Electron, usque (Cloudflare WARP), Psiphon, wireproxy (Surfshark WireGuard), Playwright — see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-Licensed under the [**MIT License**](LICENSE).
+Licensed under the [**GNU AGPL-3.0 License**](LICENSE).

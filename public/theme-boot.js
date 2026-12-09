@@ -10,7 +10,7 @@
   var set = function (attribute, value, standard) {
     if (value && value !== standard && /^[a-z-]{1,24}$/.test(value)) root.setAttribute(attribute, value);
   };
-  set('data-theme', read('polygate-theme'), 'sea');
-  set('data-font', read('polygate-font'), 'barlow');
+  set('data-theme', read('polygate-theme') || 'mono', 'sea');
+  set('data-font', read('polygate-font') || 'inter', 'barlow');
   set('data-text', read('polygate-text'), 'default');
 })();

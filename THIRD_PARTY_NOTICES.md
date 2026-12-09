@@ -14,7 +14,7 @@ The relay templates were supplied locally by the user from 9router Proxy Pool Da
 
 # Polygate's own license, and components that are not copied into the source
 
-Polygate's own code is under the MIT license in LICENSE (copyright (c) 2026 B3hnAM). The third-party source listed above keeps the licenses named there.
+Polygate's own code is under the GNU AGPL-3.0 license in LICENSE (copyright (c) 2026 B3hnAM). The third-party source listed above keeps the licenses named there.
 
 Packages and downloads keep their own licenses and are not relicensed by Polygate:
 - Bun (the runtime that runs the gateway, bundled in the Windows app and Linux packages and used by Docker) is pinned to 1.4.4. Official tag `bun-v1.4.4` resolves to `38afee6c84fcf48c0edb2466aa4b27d287a59c30`. The upstream `LICENSE.md` is retained at `vendor/licenses/bun-1.4.4/LICENSE.md`; it identifies Bun itself as MIT and enumerates separately licensed static libraries, embedded polyfills and other incorporated code. This is the release's upstream license overview, not a consolidated full-text license collection. No terms have been substituted from `@types/bun`, `bun-types` or npm license metadata. See the exact-source evidence and remaining redistribution requirements below.
@@ -673,3 +673,12 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+
+# Windows Full Bundled Release Components
+
+When packaged with `bun run dist:full` (`Polygate-<version>-Windows-x64-Full.exe`), Polygate additionally bundles the following standalone third-party runtimes and tools under their own upstream licenses:
+
+- **OpenCode CLI (`@opencode/cli-windows-x64`, v2.3.0):** Official npm package verified by SHA-512 integrity (`backend/agent-engine.ts`), run as a separate local child process under its upstream license.
+- **Portable Python 3.12 (`python-build-standalone`, `cpython-3.12.16+20261208`):** Built by Astral (`astral-sh/python-build-standalone`), Python Software Foundation License v2 and embedded dependency licenses.
+- **Generator Python Packages (`resources/generator/requirements.txt`):** `playwright`, `ddddocr`, `opencv-python`, `Pillow`, `numpy`, `requests`, `urllib3`, `certifi`, and `PySocks`, installed into the bundled portable Python environment under their respective upstream open-source licenses.
+- **Playwright Chromium:** Browser runtime downloaded via `playwright install chromium` for Z.ai CAPTCHA and verification workflows under Chromium / Playwright third-party terms.

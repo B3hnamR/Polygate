@@ -189,7 +189,7 @@ app.whenReady().then(async()=>{
     savePrefs({port});
     // The look chosen in Settings > Appearance, remembered so the window opens in its colours (no flash of another theme) and the
     // Windows title bar follows the chosen mode.
-    let look=cleanLook(prefs.appearance)||{mode:'system',background:'#14171c'};nativeTheme.themeSource=look.mode;
+    let look=cleanLook(prefs.appearance)||{mode:'system',background:nativeTheme.shouldUseDarkColors?'#000000':'#f4f4f4'};nativeTheme.themeSource=look.mode;
     const first=defaultFull(screen.getPrimaryDisplay().workArea);
     win=new BrowserWindow({x:first.x,y:first.y,width:first.width,height:first.height,minWidth:Math.min(FULL_MIN.width,first.width),minHeight:Math.min(FULL_MIN.height,first.height),title:'Polygate',icon:iconPath,backgroundColor:look.background,show:false,autoHideMenuBar:true,webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true}});
     const resultPath=path.join(logDir,'update-result.json');
