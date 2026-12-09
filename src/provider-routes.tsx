@@ -14,7 +14,7 @@ const names=(ids:string[],routes:Route[])=>ids.map(id=>routes.find(r=>r.id===id)
 // OpenCode Free still enforces TLS cipher checks for Cloudflare/Deno relays marked `only`.
 export const ZAI_EXITS='Z.ai Pooled Auto-Rotation spreads across any enabled route, relay, proxy pool, WARP, Psiphon, or Surfshark exit.';
 export const steadyExit=(_r:Route)=>true;
-export const routeRefusal=(p:Provider,r:Route)=>r.only&&r.only!==p.kind&&!(r.only==='kilo'&&(p.kind==='openai'||p.kind==='zai'))?'This relay cannot carry OpenCode':'';
+export const routeRefusal=(p:Provider,r:Route)=>r.only&&r.only!==p.kind&&!(r.only==='kilo'&&(p.kind==='openai'||p.kind==='zai'||p.kind==='deepai'))?'This relay cannot carry OpenCode':'';
 
 // The line under a provider on the Providers page.
 export function providerRouteText(p:Provider,data:Snapshot){

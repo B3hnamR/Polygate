@@ -32,6 +32,10 @@ import { startClaimScheduler, stopClaimScheduler } from './zai-claims';
 import { autoGenerate } from './zai-autogen';
 import { importGeneratedResultFiles, setGeneratorGateway, stopGeneratorWorker } from './zai-generator';
 import { stopZaiProxyVerify } from './zai-proxies';
+import { startDeepaiMaintenance } from './deepai-pool';
+import { closeDeepaiLogins } from './deepai-auth';
+import { closeDeepaiProofHelpers } from './deepai-proof';
+import { handleDeepaiFindService, handleDeepaiTheosExtension, handleDeepaiTranscribe, handleDeepaiUsageExtension, handleDeepaiWebSearch } from './deepai';
 const mimeTypes:Record<string,string>={'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.json':'application/json','.png':'image/png','.ico':'image/x-icon','.woff':'font/woff','.woff2':'font/woff2','.map':'application/json','.txt':'text/plain'};
 export function childGatewayOrigin(host:string,port:number):string{
   const bare=host.replace(/^\[|\]$/g,'');
@@ -65,7 +69,7 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
       // The MCP hub: client API keys, like the model API, and callable from browser-based MCP clients.
       if(p==='/mcp'||p.startsWith('/mcp/'))return await handleMcp(req,res,p);
       // The OpenAI/Anthropic surface is protected by API keys and must be callable from browser clients; everything else is same-origin only.
-      if(p.startsWith('/v1/')){res.setHeader('access-control-allow-origin','*');res.setHeader('access-control-allow-headers','authorization, content-type, x-api-key, anthropic-version, anthropic-beta, x-session-id, x-zcode-affinity-scope');res.setHeader('access-control-allow-methods','GET, POST, OPTIONS');res.setHeader('access-control-expose-headers','x-polygate-model, x-polygate-route, x-polygate-chain, x-polygate-skipped, retry-after');res.setHeader('access-control-max-age','600');if(req.method==='OPTIONS'){res.writeHead(204);res.end();return;}}
+      if(p.startsWith('/v1/')){res.setHeader('access-control-allow-origin','*');res.setHeader('access-control-allow-headers','authorization, content-type, x-api-key, anthropic-version, anthropic-beta, x-session-id, x-session-affinity, x-zcode-affinity-scope, x-deepai-group');res.setHeader('access-control-allow-methods','GET, POST, OPTIONS');res.setHeader('access-control-expose-headers','x-polygate-model, x-polygate-route, x-polygate-chain, x-polygate-skipped, retry-after');res.setHeader('access-control-max-age','600');if(req.method==='OPTIONS'){res.writeHead(204);res.end();return;}}
       else if(req.headers.origin){let sameOrigin=false;try{const scheme=isHttps(req)?'https:':'http:';sameOrigin=new URL(String(req.headers.origin)).origin===new URL(scheme+'//'+hostHeader).origin;}catch{/* malformed origin is refused below */}
         if(!sameOrigin&&!(process.env.POLYGATE_DEV==='1'&&req.headers.origin==='http://127.0.0.1:5173'))throw new GatewayError('Cross-origin request refused',403);}
       if(isHttps(req))res.setHeader('strict-transport-security','max-age=31536000');
@@ -100,6 +104,11 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
       if(p==='/v1/models'&&req.method==='GET'){const k=clientKey(req);return json(res,200,{object:'list',data:[{id:'auto',object:'model',owned_by:'polygate'},...(settings.chains||[]).filter(c=>c.enabled).map(c=>({id:c.name,object:'model',owned_by:'polygate-chain'})),...[...models.values()].filter(m=>settings.providers.some(x=>x.id===m.providerId&&x.enabled)&&m.state!=='unavailable'&&modelAllowed(k,m.id)).map(m=>({id:m.id,object:'model',owned_by:m.providerId}))]});}
       if(req.method==='POST'&&['/v1/chat/completions','/v1/completions','/v1/responses','/v1/messages'].includes(p))return await inference(req,res,p.endsWith('/responses')?'responses':p.endsWith('/messages')?'anthropic':p.endsWith('/completions')&&!p.includes('/chat/')?'completions':'chat');
       if(p==='/v1/messages/count_tokens'&&req.method==='POST'){clientKey(req);const b=await readJson(req);return json(res,200,{input_tokens:Math.ceil(JSON.stringify(b).length/4),estimated:true});}
+      if(p==='/v1/audio/transcriptions'&&req.method==='POST'){clientKey(req);return await handleDeepaiTranscribe(req,res);}
+      if(p==='/v1/deepai/web_search'&&req.method==='POST'){clientKey(req);return await handleDeepaiWebSearch(req,res);}
+      if(p==='/v1/deepai/find_service'&&req.method==='POST'){clientKey(req);return await handleDeepaiFindService(req,res);}
+      if(p==='/v1/deepai/theos'&&req.method==='GET'){clientKey(req);return await handleDeepaiTheosExtension(req,res,url);}
+      if(p==='/v1/deepai/usage'&&req.method==='GET'){clientKey(req);return await handleDeepaiUsageExtension(req,res,url);}
       if(req.method==='GET'&&!p.startsWith('/v1/')){
         const root=process.env.POLYGATE_UI_DIST||path.resolve('dist');let decoded:string;try{decoded=decodeURIComponent(p);}catch{throw new GatewayError('Invalid asset path',400);}
         const target=path.resolve(root,'.'+decoded);if(!target.startsWith(path.resolve(root)+path.sep)&&target!==path.resolve(root))throw new GatewayError('Invalid asset path',400);
@@ -153,7 +162,7 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
     const old=server;server=next;actual=next.port as number;current={...o,port:actual};updateChildOrigins(current.host);old.stop();return actual;
   };
   let closing:Promise<void>|undefined;
-  const close=()=>closing??=(async()=>{clearInterval(timer);clearTimeout(backupPrune);clearTimeout(enginePrune);stopAutoChecks();stopZaiMaintenance();stopClaimScheduler();autoGenerate.stop();stopGeneratorWorker();stopZaiProxyVerify();captchaPool.stop();stopNotifier();stopRecheck();stopPool();logEvent('info','gateway','Polygate is stopping');stopMcp();flushKeys();server.stop(true);stopHttps();stopBridge();closeSocksBridges();stopAgent();await Promise.all([stopWarp(),stopPsiphon(),stopSurfshark(),stopEngine()]);})();
+  const close=()=>closing??=(async()=>{clearInterval(timer);clearTimeout(backupPrune);clearTimeout(enginePrune);stopAutoChecks();stopZaiMaintenance();stopDeepaiMaintenance();closeDeepaiLogins();closeDeepaiProofHelpers();stopClaimScheduler();autoGenerate.stop();stopGeneratorWorker();stopZaiProxyVerify();captchaPool.stop();stopNotifier();stopRecheck();stopPool();logEvent('info','gateway','Polygate is stopping');stopMcp();flushKeys();server.stop(true);stopHttps();stopBridge();closeSocksBridges();stopAgent();await Promise.all([stopWarp(),stopPsiphon(),stopSurfshark(),stopEngine()]);})();
   if(process.env.POLYGATE_NO_DISCOVERY!=='1')discover().catch(e=>console.error('[catalog]',redactError(String(e))));
   startWarp().catch(e=>console.error('[warp]',redactError(String(e))));
   startPsiphon().catch(e=>console.error('[psiphon]',redactError(String(e))));
@@ -163,6 +172,7 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
   syncMcp();
   const stopPool=startPoolMaintenance();
   const stopZaiMaintenance=startZaiMaintenance();
+  const stopDeepaiMaintenance=startDeepaiMaintenance();
   if(process.env.POLYGATE_TEST_MODE!=='1')void importGeneratedResultFiles().catch(e=>logEvent('warn','zai-generator',`Saved account recovery failed: ${redactError(String(e?.message||e))}`));
   startClaimScheduler();
   if(!desktop)startHttps(rebind,{port:secure.tls?port:actual,host}).catch(e=>console.error('[https]',redactError(String(e))));

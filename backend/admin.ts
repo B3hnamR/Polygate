@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { settings, publicSettings, persist, models, logs, stats, saveModel, removeModels, redactError, requestDetail, recentFailureDetails, recentBaselineDetails } from './state';
+import path from 'node:path';
+import { settings, publicSettings, persist, models, logs, stats, saveModel, removeModels, redactError, requestDetail, recentFailureDetails, recentBaselineDetails, DEEPAI_ID, DEEPAI_BASE } from './state';
 import { json, readJson, queue, probeResult, probeSummary, readiness } from './gateway';
 import { AUTO_CHECK_CHOICES, checkRuns, startCheck, stopCheck } from './model-checks';
 import { discover, identityState, syncIdentity, rankedModels, presentedOpenCodeVersion, detectProviderModels } from './providers';
@@ -24,6 +25,9 @@ import { autoGenerate } from './zai-autogen';
 import { repairStatus, runDoctor, runEnvironmentRepair } from './zai-doctor';
 import { clearFinishedWorkers, getWorkerDetails, getWorkerLogs, importGeneratedResultFiles, launchManualWorkers, listWorkers, publicGeneratorSettings, removeGeneratorWorker, stopGeneratorWorker, updateGeneratorSettings } from './zai-generator';
 import { clearZaiProxyLists, markZaiProxyOutcome, proxyFilterState, stopZaiProxyVerify, verifyPoolForZaiSignup, zaiProxyStatus } from './zai-proxies';
+import { availabilityMatrix as deepaiAvailability, deepaiAccounts, deepaiState, detectLane as detectDeepaiLane, probeAccountTheos, publicDeepaiAccount, publicDeepaiSettings } from './deepai-pool';
+import { addManualDeepaiAccount, cancelDeepaiLogin, detectLocalDeepai, fetchDeepaiUsageSummary, getDeepaiLoginStatus, importLocalDeepaiCredentials, probeAllDeepaiAccounts, removeDeepaiAccount, startDeepaiLogin, submitDeepaiLoginCallback, updateDeepaiAccount } from './deepai-auth';
+import { closeDeepaiProofHelpers, isValidProofHelperPath } from './deepai-proof';
 import { deployRelay, inspectVercel, removeFromPlatform } from './relay-deploy';
 import { relayReport } from './metrics';
 import { metrics, usage } from './metrics';
@@ -108,7 +112,7 @@ function chosenRoutes(b: any, old?: Provider): ProviderRoutes | undefined {
   for (const id of ids) {
     const route = settings.routes.find(r => r.id === id);
     if (!route) throw new GatewayError('Provider route does not exist', 400);
-    if (route.only && route.only !== b.kind && !(route.only === 'kilo' && (b.kind === 'openai' || b.kind === 'zai'))) throw new GatewayError('This relay cannot carry that provider: OpenCode refuses a Cloudflare Worker. Choose a Vercel or Netlify relay, Direct, a proxy or WARP.', 400);
+    if (route.only && route.only !== b.kind && !(route.only === 'kilo' && (b.kind === 'openai' || b.kind === 'zai' || b.kind === 'deepai'))) throw new GatewayError('This relay cannot carry that provider: OpenCode refuses a Cloudflare Worker. Choose a Vercel or Netlify relay, Direct, a proxy or WARP.', 400);
   }
   const paused = Array.isArray(raw.paused) ? [...new Set<string>(raw.paused.map(String))].filter(id => ids.includes(id)) : [];
   return { ids, spread: raw.spread === true, backups: (b.kind === 'free' || b.kind === 'kilo') && raw.backups === true, ...(paused.length ? { paused } : {}) };
@@ -118,7 +122,7 @@ function chosenRoutes(b: any, old?: Provider): ProviderRoutes | undefined {
 // deleting the last one would otherwise leave no list at all, which means "follow the main route".
 const soleRouteOf = (routeId: string) => settings.providers.filter(p => { const ids = p.routes?.ids?.length ? p.routes.ids : p.routeId ? [p.routeId] : []; const paused = p.routes?.paused || []; return ids.includes(routeId) && !ids.some(id => id !== routeId && !paused.includes(id) && settings.routes.some(r => r.id === id && r.enabled)); });
 // The text before the slash in every model of a provider ("test1/gpt-4"). The user picks it; without one it comes from the provider's name.
-const PREFIX_RESERVED = new Set(['opencode', 'kilo', 'zai', 'free', 'auto', 'chain']);
+const PREFIX_RESERVED = new Set(['opencode', 'kilo', 'zai', 'deepai', 'free', 'auto', 'chain']);
 function providerPrefix(b: any): string {
   const typed = String(b.idPrefix ?? '').trim().toLowerCase();
   if (typed) {
@@ -239,15 +243,16 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   if(pathname==='/admin/model'&&method==='POST'){const b=await readJson(req);const m=models.get(b.id);if(!m)throw new GatewayError('Model not found',404);const priority=b.priority!==undefined?bounded(b.priority,0,1000):m.priority;const score=b.score!==undefined?bounded(b.score,0,100):m.score;m.priority=priority;m.score=score;saveModel(m);return json(res,200,{ok:true});}
   if(pathname==='/admin/providers'&&method==='POST'){
     const b=await readJson(req);const old=settings.providers.find(p=>p.id===b.id);
-    if(!['free','openai','opencode','kilo','zai'].includes(b.kind))throw new GatewayError('Unknown provider type',400);
+    if(!['free','openai','opencode','kilo','zai','deepai'].includes(b.kind))throw new GatewayError('Unknown provider type',400);
     if(b.kind==='zai'&&!old)throw new GatewayError('Z.ai (ZCode) is built in: switch it on and import accounts there',400);
+    if(b.kind==='deepai'&&!old)throw new GatewayError('DeepAI Code is built in: switch it on and add accounts there',400);
     if(old&&b.kind!==old.kind)throw new GatewayError("A provider's type cannot be changed. Add a new provider instead.",400);
     const routes=chosenRoutes(b,old);
     // The chosen models: left as they are when the request says nothing, cleared (every model) by an empty list.
     const selected:string[]|undefined=b.selected===undefined?old?.selected:Array.isArray(b.selected)?[...new Set<string>(b.selected.filter((x:any)=>typeof x==='string'&&x.length<200))].slice(0,2000):undefined;
     if(b.autoCheckMinutes!==undefined&&!AUTO_CHECK_CHOICES.includes(Number(b.autoCheckMinutes)))throw new GatewayError('Choose how often to check from the list',400);
     if(b.kind==='kilo'&&!old&&settings.providers.some(x=>x.kind==='kilo'))throw new GatewayError('Only one Kilo provider is supported',400);
-    const p:Provider={id:old?.id||(b.kind==='kilo'?KILO_ID:b.kind==='zai'?ZAI_ID:providerPrefix(b)),name:String(b.name||(b.kind==='kilo'?'Kilo Free':'New provider')).slice(0,80),kind:b.kind,enabled:b.enabled!==false,baseUrl:b.kind==='free'?'':b.kind==='zai'?ZAI_BASE:b.kind==='kilo'&&!b.baseUrl?KILO_BASE:url(b.baseUrl),apiKey:b.apiKey===mask?(old?.apiKey||''):String(b.apiKey||''),models:Array.isArray(b.models)?b.models.filter((x:any)=>typeof x==='string'&&x.length<200).slice(0,500):[],routeId:routes?.ids[0]||'',...(routes?{routes}:{}),...(b.autoCheckMinutes!==undefined?{autoCheckMinutes:Number(b.autoCheckMinutes)}:{}),...(selected?.length?{selected}:{})};
+    const p:Provider={id:old?.id||(b.kind==='kilo'?KILO_ID:b.kind==='zai'?ZAI_ID:b.kind==='deepai'?DEEPAI_ID:providerPrefix(b)),name:String(b.name||(b.kind==='kilo'?'Kilo Free':b.kind==='deepai'?'DeepAI Code':'New provider')).slice(0,80),kind:b.kind,enabled:b.enabled!==false,baseUrl:b.kind==='free'?'':b.kind==='zai'?ZAI_BASE:b.kind==='deepai'?(b.baseUrl?url(b.baseUrl):(old?.baseUrl||DEEPAI_BASE)):b.kind==='kilo'&&!b.baseUrl?KILO_BASE:url(b.baseUrl),apiKey:b.apiKey===mask?(old?.apiKey||''):String(b.apiKey||''),models:Array.isArray(b.models)?b.models.filter((x:any)=>typeof x==='string'&&x.length<200).slice(0,500):[],routeId:routes?.ids[0]||'',...(routes?{routes}:{}),...(b.autoCheckMinutes!==undefined?{autoCheckMinutes:Number(b.autoCheckMinutes)}:{}),...(selected?.length?{selected}:{})};
     if(p.kind==='free'&&settings.providers.some(x=>x.kind==='free'&&x.id!==p.id))throw new GatewayError('Only one adaptive Free provider is supported',400);
     if(old&&b.apiKey===mask&&old.apiKey&&p.baseUrl&&old.baseUrl&&!sameServer(p.baseUrl,old.baseUrl))throw new GatewayError('You changed the server address. Enter the API key again so the saved key is not sent to the new server.',400);
     if(old){if(!routes)delete old.routes;if(!selected?.length)delete old.selected;Object.assign(old,p);}else settings.providers.push(p);persist();return json(res,200,{ok:true,id:p.id});
@@ -262,7 +267,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(!settings.routes.some(r=>r.id===routeId&&r.enabled))throw new GatewayError('The network route chosen for this provider is switched off. Choose another.',400);
     return json(res,200,{models:await detectProviderModels({baseUrl,apiKey,routeId})});
   }
-  if(pathname==='/admin/providers/delete'&&method==='POST'){const b=await readJson(req);if(b.id==='opencode'||b.id===KILO_ID||b.id===ZAI_ID)throw new GatewayError('Disable the built-in provider instead of deleting it',400);settings.providers=settings.providers.filter(p=>p.id!==b.id);removeModels(String(b.id));persist();return json(res,200,{ok:true});}
+  if(pathname==='/admin/providers/delete'&&method==='POST'){const b=await readJson(req);if(b.id==='opencode'||b.id===KILO_ID||b.id===ZAI_ID||b.id===DEEPAI_ID)throw new GatewayError('Disable the built-in provider instead of deleting it',400);settings.providers=settings.providers.filter(p=>p.id!==b.id);removeModels(String(b.id));persist();return json(res,200,{ok:true});}
   // Z.ai (ZCode) accounts & pool management: tokens stay in vault unless explicitly exported.
   if(pathname.startsWith('/admin/zai')){
     const run=async<T>(f:()=>T|Promise<T>)=>{try{return await f();}catch(e:any){if(e instanceof GatewayError)throw e;throw new GatewayError(e.message||String(e),e.status||400,'zai_account');}};
@@ -436,6 +441,101 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(pathname==='/admin/zai/proxies/stop'&&method==='POST'){await readJson(req);stopZaiProxyVerify();return json(res,200,zaiProxyStatus());}
     if(pathname==='/admin/zai/proxies/clear'&&method==='POST'){const b=await readJson(req);const w=['used','bad','dead','all'].includes(b.which)?b.which:'all';await clearZaiProxyLists(w);return json(res,200,zaiProxyStatus());}
     if(pathname==='/admin/zai/proxies/mark'&&method==='POST'){const b=await readJson(req);if(typeof b.url==='string'&&['used','bad','dead'].includes(b.outcome))await markZaiProxyOutcome(b.url,b.outcome);return json(res,200,zaiProxyStatus());}
+  }
+  // DeepAI Code accounts & pool management: API keys stay in vault and are masked in all admin responses.
+  if(pathname==='/admin/deepai'||pathname.startsWith('/admin/deepai/')){
+    const statePayload=()=>({accounts:deepaiAccounts().map(a=>publicDeepaiAccount(a)),pool:deepaiAvailability(),settings:publicDeepaiSettings()});
+    const knownDeepai=(id:unknown)=>{if(!deepaiAccounts().some(a=>a.id===id))throw new GatewayError('That DeepAI account is not in the list',404);return String(id);};
+    if(pathname==='/admin/deepai'&&method==='GET')return json(res,200,statePayload());
+    if(pathname==='/admin/deepai/availability'&&method==='GET')return json(res,200,deepaiAvailability());
+    if(pathname==='/admin/deepai/app-status'&&method==='GET')return json(res,200,detectLocalDeepai());
+    if(pathname==='/admin/deepai/login/status'&&method==='GET')return json(res,200,getDeepaiLoginStatus());
+    if(pathname==='/admin/deepai/login/start'&&method==='POST'){await readJson(req);return json(res,200,await startDeepaiLogin());}
+    if(pathname==='/admin/deepai/login/cancel'&&method==='POST'){await readJson(req);return json(res,200,cancelDeepaiLogin());}
+    if(pathname==='/admin/deepai/login/callback'&&method==='POST'){
+      const b=await readJson(req);
+      const r=await submitDeepaiLoginCallback({url:typeof b.url==='string'?b.url:undefined,code:typeof b.code==='string'?b.code:undefined,state:typeof b.state==='string'?b.state:undefined});
+      return json(res,200,{...r,...statePayload()});
+    }
+    if(pathname==='/admin/deepai/import-app'&&method==='POST'){
+      if(!canManageLocal(req))throw new GatewayError('Importing local DeepAI desktop credentials requires desktop or local manager access',403);
+      const b=await readJson(req);
+      const r=await importLocalDeepaiCredentials(typeof b.path==='string'&&b.path?b.path:undefined);
+      return json(res,200,{...r,...statePayload()});
+    }
+    if(pathname==='/admin/deepai/add'&&method==='POST'){
+      const b=await readJson(req);
+      const r=addManualDeepaiAccount({apiKey:b.apiKey,name:b.name,group:b.group,isPro:b.isPro});
+      return json(res,200,{...r,...statePayload()});
+    }
+    if(pathname==='/admin/deepai/account'&&method==='POST'){
+      const b=await readJson(req);
+      const updated=updateDeepaiAccount(knownDeepai(b.id),b);
+      return json(res,200,{account:updated,...statePayload()});
+    }
+    if(pathname==='/admin/deepai/remove'&&method==='POST'){
+      const b=await readJson(req);
+      removeDeepaiAccount(knownDeepai(b.id));
+      return json(res,200,statePayload());
+    }
+    if(pathname==='/admin/deepai/probe'&&method==='POST'){
+      const b=await readJson(req);
+      const acct=deepaiAccounts().find(x=>x.id===knownDeepai(b.id))!;
+      const resProbe=await probeAccountTheos(acct,{strict:true,timeoutMs:20_000});
+      return json(res,200,{probe:resProbe,...statePayload()});
+    }
+    if(pathname==='/admin/deepai/probe-all'&&method==='POST'){
+      const b=await readJson(req);
+      const resAll=await probeAllDeepaiAccounts({staleOnly:!!b.staleOnly,group:typeof b.group==='string'?b.group:undefined});
+      return json(res,200,{summary:resAll,...statePayload()});
+    }
+    if(pathname==='/admin/deepai/usage'&&method==='POST'){
+      const b=await readJson(req);
+      const acct=deepaiAccounts().find(x=>x.id===knownDeepai(b.id))!;
+      const usageData=await fetchDeepaiUsageSummary(acct);
+      return json(res,200,{account:acct.id,username:acct.name,usage:usageData});
+    }
+    if(pathname==='/admin/deepai/detect-lane'&&method==='POST'){
+      const b=await readJson(req);
+      const acct=(typeof b.id==='string'&&b.id)?deepaiAccounts().find(x=>x.id===b.id):deepaiAccounts().find(x=>x.enabled);
+      if(!acct)throw new GatewayError('Add or enable a DeepAI account first to probe the lane version',400);
+      const resLane=await detectDeepaiLane(acct);
+      if(resLane.error&&!resLane.lane)throw new GatewayError(resLane.error,502,'upstream_error');
+      return json(res,200,{ok:true,lane:resLane.lane,...statePayload()});
+    }
+    if(pathname==='/admin/deepai/settings'&&method==='POST'){
+      const b=await readJson(req);
+      const d=deepaiState();
+      if(b.origin!==undefined){d.origin=b.origin?url(b.origin):'';}
+      if(b.lane!==undefined){
+        const laneStr=String(b.lane||'').trim();
+        if(laneStr&&!/^[a-zA-Z0-9]{1,16}$/.test(laneStr))throw new GatewayError('DeepAI lane must be 1 to 16 alphanumeric characters',400);
+        d.lane=laneStr;
+      }
+      if(b.checkInBudgetMs!==undefined)d.checkInBudgetMs=bounded(b.checkInBudgetMs,500,60000);
+      if(b.maxRetries!==undefined)d.maxRetries=bounded(b.maxRetries,0,10);
+      if(b.maxInFlightPerAccount!==undefined)d.maxInFlightPerAccount=bounded(b.maxInFlightPerAccount,0,64);
+      if(b.contextBodyBytes!==undefined)d.contextBodyBytes=bounded(b.contextBodyBytes,16384,2097152);
+      if(b.bodyCapMode!==undefined){if(!['warn','reject'].includes(b.bodyCapMode))throw new GatewayError('bodyCapMode must be warn or reject',400);d.bodyCapMode=b.bodyCapMode;}
+      if(b.presetDesktopShape!==undefined){if(typeof b.presetDesktopShape!=='boolean')throw new GatewayError('presetDesktopShape must be a boolean',400);d.presetDesktopShape=b.presetDesktopShape;}
+      if(b.requestTimeoutMs!==undefined)d.requestTimeoutMs=bounded(b.requestTimeoutMs,1000,600000);
+      let proofChanged=false;
+      if(b.proofHelper!==undefined){
+        if(!canManageLocal(req))throw new GatewayError('Configuring local proof helper requires desktop or local manager access',403);
+        const hp=String(b.proofHelper||'').trim();
+        if(hp&&(!isValidProofHelperPath(hp)||!path.isAbsolute(hp)))throw new GatewayError('Proof helper path must be an absolute path',400);
+        if(d.proofHelper!==hp){d.proofHelper=hp;proofChanged=true;}
+      }
+      if(b.proofMode!==undefined){
+        if(!['off','random','helper'].includes(b.proofMode))throw new GatewayError('proofMode must be off, random, or helper',400);
+        if(b.proofMode==='helper'&&!canManageLocal(req))throw new GatewayError('Enabling local proof helper requires desktop or local manager access',403);
+        if(d.proofMode!==b.proofMode){d.proofMode=b.proofMode;proofChanged=true;}
+      }
+      if(proofChanged)closeDeepaiProofHelpers();
+      persist();
+      return json(res,200,{ok:true,...statePayload()});
+    }
+    throw new GatewayError('Endpoint not found',404);
   }
   if(pathname==='/admin/routes'&&method==='POST'){
     const b=await readJson(req);if(!['proxy','relay','warp'].includes(b.kind))throw new GatewayError('Choose proxy, relay, or WARP',400);

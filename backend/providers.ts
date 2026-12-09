@@ -6,6 +6,7 @@ import { GatewayError } from './queue';
 import { serve } from './serve';
 import { kiloCatalog, kiloChat } from './kilo';
 import { zaiCatalog, zaiChat } from './zai';
+import { deepaiCatalog, deepaiChat } from './deepai';
 import { logEvent } from './logbook';
 import type { Provider, Model } from './types';
 process.env.AUTO_UPDATE='0';
@@ -63,11 +64,12 @@ export async function discover(){
         // A failed fetch leaves the catalog and the models already listed untouched (the error is reported below).
         else if(p.kind==='kilo')found=await kiloCatalog(p,catalogRoute(p));
         else if(p.kind==='zai')found=zaiCatalog();
+        else if(p.kind==='deepai')found=await deepaiCatalog(p,catalogRoute(p));
         else found=p.models.map(id=>({id}));
         // Catalogs that fully enumerate their models: anything missing is gone,
         // not merely unlisted, so a retired model is dropped instead of being
         // kept forever as an "unavailable" row the user cannot act on.
-        const freeCatalog=p.kind==='free'||p.kind==='kilo'||p.kind==='zai';
+        const freeCatalog=p.kind==='free'||p.kind==='kilo'||p.kind==='zai'||p.kind==='deepai';
         if(!found.length&&p.models.length&&!freeCatalog)found=p.models.map(id=>({id}));
         if(!found.length&&!freeCatalog)throw new Error(p.kind==='opencode'?'List this OpenCode server\'s provider/model IDs in Model IDs':'Provider returned an empty catalog; existing models were kept');
         // A malformed response must not partially replace a previously usable free catalog.
@@ -122,6 +124,7 @@ export async function providerChat(p:Provider,model:Model,body:any,signal:AbortS
   if(p.kind==='opencode')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>realOpenCode(p,model,body,signal,routeId));
   if(p.kind==='kilo')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>kiloChat(p,model,body,signal,routeId,accounting));
   if(p.kind==='zai')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>zaiChat(p,model,body,signal,accounting));
+  if(p.kind==='deepai')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>deepaiChat(p,model,body,signal,routeId,session,accounting));
   const send=(b:any)=>{accounting?.before(b);return networkFetch(p.baseUrl.replace(/\/$/,'')+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',...(p.apiKey?{authorization:`Bearer ${p.apiKey}`}:{})},body:JSON.stringify({...b,model:model.upstreamId,stream:true}),signal},routeId);};
   return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>withOutputLimit(model,body,send,accounting));
 }

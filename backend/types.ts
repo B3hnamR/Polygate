@@ -2,7 +2,7 @@
 // backups: OpenCode Free only, also use the backup exits when every route in the list is used up. No list means the provider follows the route in use.
 // paused: routes kept in the list, in their place, but not used until they are resumed.
 export type ProviderRoutes = { ids: string[]; spread?: boolean; backups?: boolean; paused?: string[] };
-export type Provider = { id: string; name: string; kind: 'free' | 'openai' | 'opencode' | 'kilo' | 'zai'; enabled: boolean; baseUrl: string; apiKey: string; models: string[]; routeId: string; routes?: ProviderRoutes; autoCheckMinutes?: number;
+export type Provider = { id: string; name: string; kind: 'free' | 'openai' | 'opencode' | 'kilo' | 'zai' | 'deepai'; enabled: boolean; baseUrl: string; apiKey: string; models: string[]; routeId: string; routes?: ProviderRoutes; autoCheckMinutes?: number;
   // The models of the server's own list that the user chose to show. Absent: every model it reports, including new ones.
   selected?: string[] };
 // Set when Polygate deployed a relay itself: what the platform calls it, so it can be updated or removed there later.
@@ -60,6 +60,26 @@ export type ZaiSettings = {
   autoFreeFallback?: { enabled: boolean; chain: string[] };
   mail?: ZaiMailSettings; claimSchedule?: ZaiClaimSchedule; generator?: ZaiGeneratorSettings; proxyFilter?: ZaiProxyFilterSettings;
 };
+export type DeepaiAllowance = {
+  enabled: boolean; balance?: string; granted?: string; remaining?: number; refreshAt?: string;
+  laneVersion?: number; checkedAt: number; pro?: boolean; checkInNonce?: string; checkInSeconds?: number;
+};
+export type DeepaiAccount = {
+  id: string; name: string; apiKey: string; isPro?: boolean; enabled: boolean; group?: string;
+  addedAt: number; lastUsed?: number; status?: 'ok' | 'error' | 'blocked' | 'unknown';
+  lastError?: string; lastErrAt?: number; failures?: number; quotaUntil?: number;
+  probeAfter?: number; probeFailures?: number; machineId?: string;
+  theos?: DeepaiAllowance; checkInNonce?: string; checkInSeconds?: number; checkInAt?: number;
+  ackedNonce?: string; ackedAt?: number; checkInLockedUntil?: number;
+  source?: 'oauth' | 'app' | 'manual';
+};
+export type DeepaiProofMode = 'off' | 'random' | 'helper';
+export type DeepaiSettings = {
+  accounts: DeepaiAccount[]; origin?: string; lane?: string; detectedLane?: string;
+  checkInBudgetMs?: number; maxRetries?: number; maxInFlightPerAccount?: number;
+  contextBodyBytes?: number; bodyCapMode?: 'warn' | 'reject'; presetDesktopShape?: boolean;
+  proofMode?: DeepaiProofMode; proofHelper?: string; requestTimeoutMs?: number;
+};
 export type Model = { id: string; upstreamId: string; providerId: string; name: string; context: number; output: number; reasoning: boolean; tools: boolean; images?: boolean; state: 'unchecked' | 'available' | 'cooldown' | 'unavailable'; latency: number; score: number; priority: number; failCount: number; cooldownUntil: number; checkedAt: number; error: string; lastStatus?: number; okAt?: number };
 // Set by a provider adapter on a refusal that is known to belong to one model's own allowance, so a run over the provider goes on to the next model.
 export const LIMIT_SCOPE = 'x-polygate-limit-scope';
@@ -88,7 +108,7 @@ export type McpSettings = { enabled: boolean; builtin: boolean; builtinKeys?: st
 // A named list of models, tried in order: asking for `name` as the model uses the first one that is ready and moves on when one fails.
 // A step is a model id, or one of the auto aliases (auto, auto:smart, auto:fast).
 export type Chain = { id: string; name: string; description?: string; enabled: boolean; models: string[]; created?: number };
-export type Settings = { chains?: Chain[]; enabled: boolean; maxConcurrent: number; noLimitDefaults?: boolean; maxQueue: number; timeoutMs: number; retries: number; fallback: boolean; strategy: 'single' | 'round_robin' | 'random' | 'fastest'; routeId: string; rotate: boolean; spreadDirect?: boolean; deployTokens?: { vercel?: string; netlify?: string; cloudflare?: string; deno?: string }; deployAccounts?: { cloudflare?: string; deno?: string }; refreshMinutes: number; autoProbe: boolean; warpProxyPort: number; warp?: WarpSettings; psiphon?: PsiphonSettings; surfshark?: SurfsharkSettings; pool?: PoolSettings; failover?: boolean; cooldowns?: boolean; trimTools?: boolean; agentBackups?: boolean; checklistAck?: Record<string, string>; exhaustedFailover?: boolean; relayRecheck?: boolean; relayRotations?: number; catalogDirect?: boolean; previousRouteId?: string; defaultKeyId?: string; managedChoice?: string; allowDirect?: boolean; queueWaitMs?: number; notify?: { webhookUrl?: string; minLevel?: 'info' | 'success' | 'warning' | 'error' }; https?: HttpsSettings; mcp?: McpSettings; zai?: ZaiSettings; proxyLists?: { builtin: boolean; sources: ProxySource[] }; providers: Provider[]; routes: Route[]; admin?: { password?: { salt: string; hash: string }; epoch?: number }; keys: ApiKey[] };
+export type Settings = { chains?: Chain[]; enabled: boolean; maxConcurrent: number; noLimitDefaults?: boolean; maxQueue: number; timeoutMs: number; retries: number; fallback: boolean; strategy: 'single' | 'round_robin' | 'random' | 'fastest'; routeId: string; rotate: boolean; spreadDirect?: boolean; deployTokens?: { vercel?: string; netlify?: string; cloudflare?: string; deno?: string }; deployAccounts?: { cloudflare?: string; deno?: string }; refreshMinutes: number; autoProbe: boolean; warpProxyPort: number; warp?: WarpSettings; psiphon?: PsiphonSettings; surfshark?: SurfsharkSettings; pool?: PoolSettings; failover?: boolean; cooldowns?: boolean; trimTools?: boolean; agentBackups?: boolean; checklistAck?: Record<string, string>; exhaustedFailover?: boolean; relayRecheck?: boolean; relayRotations?: number; catalogDirect?: boolean; previousRouteId?: string; defaultKeyId?: string; managedChoice?: string; allowDirect?: boolean; queueWaitMs?: number; notify?: { webhookUrl?: string; minLevel?: 'info' | 'success' | 'warning' | 'error' }; https?: HttpsSettings; mcp?: McpSettings; zai?: ZaiSettings; deepai?: DeepaiSettings; proxyLists?: { builtin: boolean; sources: ProxySource[] }; providers: Provider[]; routes: Route[]; admin?: { password?: { salt: string; hash: string }; epoch?: number }; keys: ApiKey[] };
 export type LogRow = { id: string; time: number; model: string; provider: string; protocol: string; route: string; status: number; ms: number; input: number; output: number; error: string; keyId: string; fault?: boolean; detail?: string; hasDetail?: number; session?: string; accountId?: string;
   // Tokens by the attempt that used them (a failed model or exit before the one that answered); only for usage totals, not the log row.
   spent?: { model: string; route: string; input: number; output: number }[] };

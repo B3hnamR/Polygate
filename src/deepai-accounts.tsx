@@ -1,0 +1,544 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Copy,
+  Cpu,
+  KeyRound,
+  Laptop,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react';
+import { api } from './api';
+import { useConfirm } from './confirm';
+import { Badge, Button, Field, when } from './ui';
+import type { DeepaiAllowance } from '../backend/types';
+
+type PublicDeepaiAccount = {
+  id: string;
+  name: string;
+  keyHint: string;
+  isPro: boolean;
+  enabled: boolean;
+  group: string;
+  addedAt: number;
+  lastUsed: number;
+  status: string;
+  ready: boolean;
+  degraded: boolean;
+  inFlight: number;
+  lastError: string;
+  lastErrAt: number;
+  failures: number;
+  quotaUntil: number;
+  machineId: string;
+  machineFp: string;
+  theos?: DeepaiAllowance;
+  checkInAt: number;
+  ackedAt: number;
+  checkInLockedUntil: number;
+  source: string;
+};
+
+type PoolAvail = {
+  total: number;
+  enabled: number;
+  ready: number;
+  degraded: number;
+  blocked: number;
+  quotaExhausted: number;
+  totalTheos: number;
+  inFlightTotal: number;
+  lane: string;
+};
+
+type DeepaiListResponse = {
+  accounts: PublicDeepaiAccount[];
+  pool: PoolAvail;
+  settings?: any;
+};
+
+type LoginStatus = {
+  id: string;
+  running: boolean;
+  status: 'idle' | 'pending' | 'succeeded' | 'failed' | 'cancelled' | 'expired';
+  authUrl?: string;
+  redirectUri?: string;
+  callbackListening?: boolean;
+  error?: string;
+};
+
+type AppStatus = {
+  found: boolean;
+  path?: string;
+  username?: string;
+  isPro?: boolean;
+};
+
+export function DeepaiAccounts({
+  enabled,
+  onImported,
+}: {
+  enabled: boolean;
+  onImported: () => void;
+}) {
+  const [data, setData] = useState<DeepaiListResponse | null>(null);
+  const [appStatus, setAppStatus] = useState<AppStatus | null>(null);
+  const [login, setLogin] = useState<LoginStatus | null>(null);
+  const [callbackInput, setCallbackInput] = useState('');
+  const [addingManual, setAddingManual] = useState(false);
+  const [manualName, setManualName] = useState('');
+  const [manualKey, setManualKey] = useState('');
+  const [manualGroup, setManualGroup] = useState('default');
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [usageInfo, setUsageInfo] = useState<Record<string, any>>({});
+  const { confirm, dialog } = useConfirm();
+
+  const load = useCallback(async () => {
+    try {
+      const next = (await api('/admin/deepai')) as DeepaiListResponse;
+      setData(next);
+      setError('');
+    } catch (e: any) {
+      setError(e.message || String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    void api('/admin/deepai/app-status')
+      .then(d => setAppStatus(d as AppStatus))
+      .catch(() => {});
+  }, [load]);
+
+  useEffect(() => {
+    if (!login?.running) return;
+    const t = setInterval(() => {
+      void api('/admin/deepai/login/status')
+        .then((s: LoginStatus) => {
+          setLogin(s);
+          if (!s.running && s.status === 'succeeded') {
+            setCallbackInput('');
+            void load();
+            onImported();
+          }
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => clearInterval(t);
+  }, [login?.running, load, onImported]);
+
+  async function run<T = any>(tag: string, fn: () => Promise<T>) {
+    setBusy(tag);
+    setError('');
+    try {
+      const res = await fn();
+      if ((res as any)?.accounts) setData(res as DeepaiListResponse);
+      else await load();
+      return res;
+    } catch (e: any) {
+      setError(e.message || String(e));
+      return null;
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function startLogin() {
+    setError('');
+    setBusy('login');
+    try {
+      const res = (await api('/admin/deepai/login/start', {})) as LoginStatus;
+      setLogin(res);
+    } catch (e: any) {
+      setError(e.message || String(e));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function submitCallback(e: React.FormEvent) {
+    e.preventDefault();
+    if (!callbackInput.trim()) return;
+    const trimmed = callbackInput.trim();
+    const payload = /^https?:\/\//i.test(trimmed) ? { url: trimmed } : { code: trimmed };
+    const r = await run('cb', () => api('/admin/deepai/login/callback', payload));
+    if (r) {
+      setLogin(r as LoginStatus);
+      setCallbackInput('');
+      onImported();
+    }
+  }
+
+  async function submitManual(e: React.FormEvent) {
+    e.preventDefault();
+    if (!manualKey.trim()) return;
+    const r = await run('add', () =>
+      api('/admin/deepai/add', {
+        name: manualName.trim() || undefined,
+        apiKey: manualKey.trim(),
+        group: manualGroup.trim() || 'default',
+      }),
+    );
+    if (r) {
+      setManualKey('');
+      setManualName('');
+      setAddingManual(false);
+      onImported();
+    }
+  }
+
+  async function loadUsage(id: string) {
+    setBusy(`usage:${id}`);
+    setError('');
+    try {
+      const r = await api('/admin/deepai/usage', { id });
+      setUsageInfo(prev => ({ ...prev, [id]: r.usage }));
+    } catch (e: any) {
+      setError(e.message || String(e));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  const avail = data?.pool;
+
+  return (
+    <div className="zai-box">
+      {dialog}
+      {!data && error && (
+        <Button disabled={!!busy} onClick={() => void load()}>
+          Try again
+        </Button>
+      )}
+      {data && (
+        <>
+          <div className="zai-pool-bar">
+            <div className="zai-metrics">
+              <span>
+                <strong>{avail?.ready ?? 0}</strong>/{data.accounts.length} ready
+              </span>
+              {!!avail?.degraded && (
+                <span className="amber">
+                  <strong>{avail.degraded}</strong> degraded
+                </span>
+              )}
+              {!!avail?.blocked && (
+                <span className="red">
+                  <strong>{avail.blocked}</strong> blocked
+                </span>
+              )}
+              {!!avail?.quotaExhausted && (
+                <span className="amber">
+                  <strong>{avail.quotaExhausted}</strong> quota wait
+                </span>
+              )}
+              <span>
+                <strong>{avail?.totalTheos ?? 0}</strong> Theos
+              </span>
+              <span>
+                Lane <strong>{avail?.lane || '8'}</strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="zai-actions-bar">
+            <Button variant="primary" disabled={!!busy || !!login?.running} onClick={() => void startLogin()}>
+              <KeyRound size={14} />
+              {login?.running ? 'Waiting for Sign-in…' : 'Sign in with DeepAI'}
+            </Button>
+            {appStatus?.found && (
+              <Button
+                disabled={!!busy}
+                title={appStatus.path}
+                onClick={() =>
+                  void run('app', () => api('/admin/deepai/import-app', {})).then(r => {
+                    if (r) onImported();
+                  })
+                }
+              >
+                <Laptop size={14} />
+                Import DeepAI Code App
+              </Button>
+            )}
+            <Button disabled={!!busy} onClick={() => setAddingManual(!addingManual)}>
+              <Plus size={14} />
+              {addingManual ? 'Close' : 'Add API key'}
+            </Button>
+            <Button
+              disabled={!!busy || !data.accounts.length}
+              onClick={() => void run('probeall', () => api('/admin/deepai/probe-all', {}))}
+            >
+              <RefreshCw size={14} className={busy === 'probeall' ? 'spin' : ''} />
+              Refresh Theos
+            </Button>
+          </div>
+
+          {login && (login.running || login.error || login.status === 'succeeded') && (
+            <div
+              className={`dialog-note ${login.error ? 'error' : login.status === 'succeeded' ? 'good' : 'info'}`}
+              style={{ marginTop: 8 }}
+            >
+              {login.running ? (
+                <Loader2 size={15} className="spin" />
+              ) : login.error ? (
+                <AlertCircle size={15} />
+              ) : (
+                <CheckCircle2 size={15} />
+              )}
+              <div style={{ flex: 1 }}>
+                {login.running && login.authUrl ? (
+                  <>
+                    <p>
+                      <strong>Complete PKCE sign-in in your browser:</strong> open the link below.{' '}
+                      {login.callbackListening
+                        ? 'Your local callback listener will capture it automatically.'
+                        : 'Loopback port unavailable here — paste the redirected URL below.'}
+                    </p>
+                    <div className="row-actions" style={{ marginTop: 6 }}>
+                      <a className="button primary" href={login.authUrl} target="_blank" rel="noreferrer noopener">
+                        Open DeepAI Sign-in
+                      </a>
+                      <Button
+                        onClick={() => {
+                          void navigator.clipboard.writeText(login.authUrl!).catch(() => {});
+                          setCopiedUrl(true);
+                          setTimeout(() => setCopiedUrl(false), 2000);
+                        }}
+                      >
+                        {copiedUrl ? <Check size={13} /> : <Copy size={13} />}
+                        {copiedUrl ? 'Copied' : 'Copy link'}
+                      </Button>
+                      <Button
+                        onClick={() =>
+                          void api('/admin/deepai/login/cancel', {}).then(s => setLogin(s as LoginStatus))
+                        }
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                    <form className="inline-form" style={{ marginTop: 8 }} onSubmit={e => void submitCallback(e)}>
+                      <input
+                        aria-label="Paste DeepAI callback URL or code"
+                        placeholder="Remote / Docker? Paste http://127.0.0.1:.../auth-callback?code=... here"
+                        value={callbackInput}
+                        onChange={e => setCallbackInput(e.target.value)}
+                      />
+                      <Button type="submit" disabled={!!busy || !callbackInput.trim()}>
+                        Complete sign-in
+                      </Button>
+                    </form>
+                  </>
+                ) : (
+                  <p>{login.error || (login.status === 'succeeded' ? 'Signed in and imported DeepAI account.' : 'Processing…')}</p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {addingManual && (
+            <form className="zai-import-form" onSubmit={e => void submitManual(e)}>
+              <div className="form-grid">
+                <Field label="DeepAI API Key" hint="Stored encrypted in Polygate's settings vault; masked in UI and logs.">
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    required
+                    value={manualKey}
+                    onChange={e => setManualKey(e.target.value)}
+                    placeholder="Enter DeepAI API key"
+                  />
+                </Field>
+                <Field label="Label (optional)">
+                  <input
+                    value={manualName}
+                    onChange={e => setManualName(e.target.value)}
+                    placeholder="My DeepAI account"
+                  />
+                </Field>
+                <Field label="Group">
+                  <input
+                    value={manualGroup}
+                    onChange={e => setManualGroup(e.target.value)}
+                    placeholder="default"
+                  />
+                </Field>
+              </div>
+              <div className="form-actions left">
+                <Button type="submit" variant="primary" disabled={!!busy || !manualKey.trim()}>
+                  {busy === 'add' ? 'Saving…' : 'Save account'}
+                </Button>
+                <Button onClick={() => setAddingManual(false)}>Cancel</Button>
+              </div>
+            </form>
+          )}
+
+          {error && (
+            <div className="dialog-note error" style={{ marginTop: 8 }}>
+              <AlertCircle size={15} />
+              <p>{error}</p>
+            </div>
+          )}
+
+          <div className="zai-cards">
+            {data.accounts.length === 0 && (
+              <p className="muted" style={{ marginTop: 8 }}>
+                {enabled
+                  ? 'No DeepAI accounts yet. Sign in with PKCE, import from the DeepAI Code app, or add an API key.'
+                  : 'Enable DeepAI Code in Providers and add accounts to serve DeepAI models.'}
+              </p>
+            )}
+            {data.accounts.map(a => {
+              const quotaActive = a.quotaUntil > Date.now();
+              const badgeState =
+                !a.enabled
+                  ? 'neutral'
+                  : a.status === 'blocked'
+                    ? 'error'
+                    : quotaActive
+                      ? 'cooldown'
+                      : a.degraded
+                        ? 'cooldown'
+                        : a.ready
+                          ? 'healthy'
+                          : 'neutral';
+              const badgeLabel = !a.enabled
+                ? 'Paused'
+                : a.status === 'blocked'
+                  ? 'Blocked'
+                  : quotaActive
+                    ? `Quota wait until ${when(a.quotaUntil)}`
+                    : a.degraded
+                      ? 'Degraded'
+                      : a.status === 'ok'
+                        ? 'Ready'
+                        : 'Unchecked';
+              const u = usageInfo[a.id];
+
+              return (
+                <div key={a.id} className={`zai-card ${a.ready && a.enabled ? 'active' : ''} ${!a.enabled ? 'off' : ''}`}>
+                  <div className="zai-card-head">
+                    <div className="zai-id">
+                      <strong className="mono">{a.name}</strong>
+                      <div className="zai-badges">
+                        <span className="protocol mono">{a.keyHint}</span>
+                        <span className="protocol">{a.source}</span>
+                        <span className="protocol">group:{a.group || 'default'}</span>
+                        {a.isPro && <Badge state="healthy">Pro</Badge>}
+                        <Badge state={badgeState}>{badgeLabel}</Badge>
+                        {a.inFlight > 0 && <span className="protocol">{a.inFlight} active</span>}
+                      </div>
+                    </div>
+                    <div className="row-actions">
+                      <Button
+                        disabled={!!busy}
+                        title="Check Theos quota and echo check-in"
+                        onClick={() => void run(`probe:${a.id}`, () => api('/admin/deepai/probe', { id: a.id }))}
+                      >
+                        <RefreshCw size={13} className={busy === `probe:${a.id}` ? 'spin' : ''} />
+                        Theos
+                      </Button>
+                      <Button
+                        disabled={!!busy}
+                        title="Query /get_usage_summary"
+                        onClick={() => void loadUsage(a.id)}
+                      >
+                        Usage
+                      </Button>
+                      <Button
+                        disabled={!!busy}
+                        title="Assign a fresh per-account machine ID (isolates free daily Theos grants)"
+                        onClick={() =>
+                          void run(`mach:${a.id}`, () =>
+                            api('/admin/deepai/account', { id: a.id, assignMachine: true }),
+                          )
+                        }
+                      >
+                        <Cpu size={13} />
+                        New Machine ID
+                      </Button>
+                      {(a.status === 'error' || a.status === 'blocked' || quotaActive) && (
+                        <Button
+                          disabled={!!busy}
+                          onClick={() =>
+                            void run(`clr:${a.id}`, () =>
+                              api('/admin/deepai/account', { id: a.id, clearErrors: true }),
+                            )
+                          }
+                        >
+                          Clear errors
+                        </Button>
+                      )}
+                      <Button
+                        disabled={!!busy}
+                        onClick={() =>
+                          void run(`tog:${a.id}`, () =>
+                            api('/admin/deepai/account', { id: a.id, enabled: !a.enabled }),
+                          )
+                        }
+                      >
+                        {a.enabled ? 'Disable' : 'Enable'}
+                      </Button>
+                      <button
+                        className="icon-button danger"
+                        aria-label={`Remove ${a.name}`}
+                        disabled={!!busy}
+                        onClick={async () => {
+                          if (
+                            await confirm(
+                              <>
+                                Remove DeepAI account <strong>{a.name}</strong>?
+                              </>,
+                              { title: 'Remove account', confirm: 'Remove' },
+                            )
+                          ) {
+                            void run(`rm:${a.id}`, () => api('/admin/deepai/remove', { id: a.id }));
+                          }
+                        }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="provider-meta" style={{ marginTop: 6 }}>
+                    <span>
+                      Theos balance:{' '}
+                      <strong className="mono">
+                        {a.theos?.balance ?? (a.theos?.remaining !== undefined ? String(a.theos.remaining) : 'Unknown')}
+                      </strong>
+                      {a.theos?.granted ? ` (granted ${a.theos.granted})` : ''}
+                    </span>
+                    {a.theos?.refreshAt && <span>Resets: {a.theos.refreshAt}</span>}
+                    {a.machineFp && <span className="mono">Machine: {a.machineFp}…</span>}
+                    {a.ackedAt > 0 && <span>Check-in: {when(a.ackedAt)}</span>}
+                    {a.checkInLockedUntil > Date.now() && (
+                      <span className="amber">Check-in paused until {when(a.checkInLockedUntil)}</span>
+                    )}
+                  </div>
+
+                  {a.lastError && (
+                    <p className="red mono" style={{ marginTop: 6, fontSize: 12 }}>
+                      {a.lastError}
+                    </p>
+                  )}
+
+                  {u && (
+                    <pre className="code-block" style={{ marginTop: 8, fontSize: 12 }}>
+                      {JSON.stringify(u, null, 2)}
+                    </pre>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

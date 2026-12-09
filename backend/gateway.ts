@@ -22,6 +22,7 @@ import { LIMIT_SCOPE, type Model, type ApiKey, type Chain, type Provider } from 
 import { freeIdentityProblem } from './agent-engine';
 import { presentedOpenCodeVersion } from './providers';
 import { zaiRequestContext } from './zai';
+import { deepaiRequestContext } from './deepai';
 export const queue=new AdmissionQueue(settings.maxConcurrent,settings.maxQueue);
 export async function readJson(req:IncomingMessage,limit=8*1024*1024){let size=0;const chunks:Buffer[]=[];for await(const c of req){size+=c.length;if(size>limit)throw new GatewayError(limit>=1024*1024?`Request exceeds ${limit/1024/1024} MiB`:`Request exceeds ${Math.round(limit/1024)} KiB`,413,'request_too_large');chunks.push(Buffer.from(c));}try{const b=JSON.parse(Buffer.concat(chunks).toString()||'{}');if(!b||typeof b!=='object'||Array.isArray(b))throw new Error();return b;}catch{throw new GatewayError('Request body must be a JSON object',400,'invalid_json');}}
 export function json(res:ServerResponse,status:number,data:any){res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify(data));}
@@ -82,6 +83,11 @@ function outputAllowance(p:Provider,m:Model,chat:any){
   if(chat.best_of!=null&&(!Number.isSafeInteger(chat.best_of)||chat.best_of<n))throw new GatewayError('best_of must be an integer at least n for a token-limited API key',400,'invalid_request_error');
   let output:number;
   if(p.kind==='zai')output=Math.min(chat.max_tokens??chat.max_completion_tokens??128000,128000);
+  else if(p.kind==='deepai'){
+    const requested=fields.map(field=>chat[field]).filter((value):value is number=>typeof value==='number');
+    const ceil=m.output>0?m.output:131072;
+    output=requested.length?Math.min(Math.max(...requested),ceil):ceil;
+  }
   else{
     const requested=fields.map(field=>chat[field]).filter((value):value is number=>typeof value==='number');
     output=requested.length?Math.max(...requested):m.output;
@@ -177,25 +183,29 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           // Revalidation and reservation are synchronous, immediately before each upstream dispatch.
           // Every failed dispatch is settled before a retry, so fallback cannot reset its allowance.
           k=authenticate(req,false);if(!modelAllowed(k,m.id))throw new GatewayError('This API key is not allowed to use that model',403,'permission_error');
-          const tracked=p.kind==='zai'||(!!(k.budget||k.tpm)&&['openai','kilo'].includes(p.kind));
+          const tracked=p.kind==='zai'||p.kind==='deepai'||(!!(k.budget||k.tpm)&&['openai','kilo'].includes(p.kind));
           const attemptInput=Math.ceil(JSON.stringify(chat).length/4);
-          // Validate output before adapter preflight. Z.ai can only estimate input after translation.
+          // Validate output before adapter preflight. Z.ai and DeepAI estimate input after translation/compaction.
           const allowance=k.budget||k.tpm?outputAllowance(p,m,chat):0;
-          startAttempt(m,route,tracked?0:attemptInput,allowance?allowance+(p.kind==='zai'?0:attemptInput):0);
+          startAttempt(m,route,tracked?0:attemptInput,allowance?(p.kind==='zai'||p.kind==='deepai'?allowance:allowance+attemptInput):0);
           const dispatch=() => providerChat(p,m,chat,controller.signal,r.id,sessionFor(k.id,chat.messages,req.headers),requestId,tracked?{
-            before(payload,input=Math.ceil(JSON.stringify(payload).length/4),routeName=r.name,zaiAccountId=''){
+            before(payload,input=Math.ceil(JSON.stringify(payload).length/4),routeName=r.name,acctId=''){
               settleAttempt();
               if(controller.signal.aborted)throw controller.signal.reason;
               k=authenticate(req,false);if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
               if(!modelAllowed(k,m.id))throw new GatewayError('This API key is not allowed to use that model',403,'permission_error');
               // The first hold covered preflight without consumption. Each generation owns a hold;
               // a failed internal generation is debited before the next callback can reserve.
-              route=routeName;if(zaiAccountId)accountId=zaiAccountId;
+              route=routeName;if(acctId)accountId=acctId;
               startAttempt(m,routeName,input,k.budget||k.tpm?input+outputAllowance(p,m,payload):0);
             },
             failed:settleAttempt
           }:undefined);
-          upstream=await (p.kind==='zai'?zaiRequestContext.run({nativeAnthropic:protocol==='anthropic'&&!trimmed.length&&!imagesDropped?body:undefined,affinityScope:String(req.headers['x-zcode-affinity-scope']||''),clientKeyId:k.id,clientStream:body.stream===true,includeUsage:protocol==='anthropic'||protocol==='responses'||body.stream_options?.include_usage===true},dispatch):dispatch());
+          upstream=await (p.kind==='zai'
+            ?zaiRequestContext.run({nativeAnthropic:protocol==='anthropic'&&!trimmed.length&&!imagesDropped?body:undefined,affinityScope:String(req.headers['x-zcode-affinity-scope']||''),clientKeyId:k.id,clientStream:body.stream===true,includeUsage:protocol==='anthropic'||protocol==='responses'||body.stream_options?.include_usage===true},dispatch)
+            :p.kind==='deepai'
+              ?deepaiRequestContext.run({protocol,clientKeyId:k.id,sessionAffinity:String(req.headers['x-session-affinity']||req.headers['x-session-id']||''),group:String(req.headers['x-deepai-group']||'')},dispatch)
+              :dispatch());
           status=upstream.status;region=exitGroupOf(r.id)?takeExitRegion(requestId)||'':'';
           if(upstream.ok){retained=true;break;}
           fault=true;const refusal=await upstream.text();message=refusal.slice(0,4000);const after=upstream.headers.get('retry-after');retryAfter=after||'';const parsed=after?(Number(after)*1000||Date.parse(after)-Date.now()):0;

@@ -69,6 +69,10 @@ export function restoreBackup(raw: unknown, passphrase: unknown, canRunLocal: bo
   if (!canRunLocal && next.zai?.generator) {
     next.zai = { ...next.zai, generator: { ...next.zai.generator, pythonExe: settings.zai?.generator?.pythonExe || '', zcodeautoDir: settings.zai?.generator?.zcodeautoDir || '' } };
   }
+  if (!canRunLocal && next.deepai) {
+    const keepHelper = settings.deepai?.proofHelper || '';
+    next.deepai = { ...next.deepai, proofHelper: keepHelper, ...(next.deepai.proofMode === 'helper' && !keepHelper ? { proofMode: 'off' } : {}) };
+  }
   if (!canRunLocal) {
     const local = (settings.mcp?.servers || []).filter(s => s.transport === 'stdio');
     if (next.mcp || local.length) next.mcp = { ...(next.mcp || settings.mcp!), servers: [...(next.mcp?.servers || []).filter(s => s.transport !== 'stdio' && !local.some(l => l.id === s.id || l.name === s.name)), ...local] };
