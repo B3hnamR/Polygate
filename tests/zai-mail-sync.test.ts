@@ -225,6 +225,8 @@ test('UI exposes four steps, preflight account picker and saved delivery action 
   expect(source).toContain('Visible Cloudflare accounts');
   expect(source).not.toContain('deploy-progress');
   expect(source).toContain('Use a custom domain (recommended if workers.dev is blocked)');
+  expect(source).toContain('useConfirm');
+  expect(source).toContain("title: 'Remove domain'");
 });
 
 test('normalizeInboxUrl normalizes bare custom domains, preserves them across redeploy, and flags workers.dev blocks', async () => {

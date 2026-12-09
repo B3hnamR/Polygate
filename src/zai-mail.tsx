@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Cloud, Globe, Loader2, Mail, Plus, RefreshCw, ShieldAlert, Trash2, Wrench } from 'lucide-react';
 import { api } from './api';
+import { useConfirm } from './confirm';
 import { Badge, Button, Field, Select, Toggle, usePoll } from './ui';
 import type { Notice } from './panels';
 
@@ -60,6 +61,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
   const [probe, setProbe] = useState<{ ok: boolean; status?: number; count?: number; error?: string; workersDevBlocked?: boolean } | null>(null);
   const [customOpen, setCustomOpen] = useState(false);
   const [customUserToggled, setCustomUserToggled] = useState(false);
+  const { confirm, dialog } = useConfirm();
   const [preflight, setPreflight] = useState<Preflight | null>(null);
   const [accounts, setAccounts] = useState<Preflight['accounts']>([]);
 
@@ -158,6 +160,10 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
 
   async function removeDomain(domain: string) {
     if (!data) return;
+    if (!await confirm(
+      <>Remove <strong>{domain}</strong> from Z.ai email setup? Its saved routing and delivery verification status will be cleared (Cloudflare DNS and routing rules are not deleted).</>,
+      { title: 'Remove domain', confirm: 'Remove' },
+    )) return;
     const next = data.domains.filter(d => d.domain !== domain);
     await run('rm-dom', '/admin/zai/mail', { domains: next }, `Removed ${domain}`);
   }
@@ -246,7 +252,9 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
   }
 
   return (
-    <fieldset className="stack-lg" disabled={!!busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+    <>
+      {dialog}
+      <fieldset className="stack-lg" disabled={!!busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <legend className="subtle">Email setup</legend>
       <section className="section-block form-section">
         <div className="section-top">
@@ -562,5 +570,6 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
         )}
       </section>
     </fieldset>
+    </>
   );
 }
