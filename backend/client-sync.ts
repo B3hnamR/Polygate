@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { dirname, join } from 'node:path';
+import { settings } from './state';
 
 export type KiloSyncStatus = {
   found: boolean;
@@ -18,9 +19,20 @@ const VARIANT_LADDERS: [string, Record<string, any>][] = [
   ['glm-5.3-flash', { low: { reasoning_effort: 'low' }, high: { reasoning_effort: 'high' }, max: { reasoning_effort: 'max' } }],
 ];
 
+// Mirrors client_sync.py: everything is reasoning-capable EXCEPT models that
+// are clearly non-reasoning (embeddings, speech, moderation, image/vision, the
+// retired glm-5.3). Flagging text-embed-3 or whisper as reasoning adds a
+// thinking selector that the provider does not support, so Kilo renders a
+// broken control for every non-Z.ai provider that PolyGate fronts.
+const NON_REASONING_MARKERS = [
+  'embed', 'rerank', 'tts', 'whisper', 'speech', 'audio',
+  'moderation', 'guard', 'dall-e', 'imagen',
+];
+
 function shouldFlagReasoning(modelId: string): boolean {
-  const low = modelId.toLowerCase();
-  return low.trim() !== 'glm-5.3';
+  const low = modelId.toLowerCase().trim();
+  if (low === 'glm-5.3') return false;
+  return !NON_REASONING_MARKERS.some(marker => low.includes(marker));
 }
 
 function ladderForModel(modelId: string): Record<string, any> | undefined {
@@ -84,7 +96,22 @@ export function stripJsonComments(text: string): string {
 function isGatewayBaseUrl(rawUrl: string): boolean {
   try {
     const url = new URL(rawUrl.includes('://') ? rawUrl : `http://${rawUrl}`);
-    return ['127.0.0.1', 'localhost', '0.0.0.0'].includes(url.hostname.toLowerCase());
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    // Loopback (including IPv6 ::1) is always the gateway.
+    if (['127.0.0.1', 'localhost', '0.0.0.0', '::1'].includes(host)) return true;
+    if (host.startsWith('127.')) return true;
+    // A Polygate install also serves HTTPS on its configured domain / IP, plus
+    // any extra names the operator trusts. Without this, Kilo sync silently
+    // skips reasoning flags on every remote install (the README's own setup).
+    const https = settings.https;
+    const names = new Set<string>();
+    if (https?.domain) names.add(String(https.domain).toLowerCase());
+    if (https?.ip) names.add(String(https.ip).toLowerCase());
+    for (const extra of String(process.env.POLYGATE_ALLOWED_HOSTS || '').split(/[,\s]+/)) {
+      const name = extra.trim().toLowerCase();
+      if (name) names.add(name);
+    }
+    return names.has(host);
   } catch { return false; }
 }
 

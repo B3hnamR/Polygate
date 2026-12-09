@@ -428,7 +428,7 @@ export const splitRecommended=(label:string)=>{const m=label.match(/^(.*?)\s*\((
 // --- Appearance ---
 // Fonts the Agent view can use (src/agent-fonts.css). Persian text always keeps Vazirmatn ('Agent Persian' covers only its script).
 export const AGENT_FONTS: { id: string; label: string; family?: string; note: string }[] = [
-  { id: 'default', label: 'Polygate default', note: 'Barlow for the interface, Segoe UI for messages' },
+  { id: 'default', label: 'Same as the app', note: 'The font chosen in Settings, with Segoe UI for messages' },
   { id: 'instrument', label: 'Instrument Sans', family: 'Agent Instrument Sans', note: 'Calm and slightly narrow, soft curves' },
   { id: 'geist', label: 'Geist', family: 'Agent Geist', note: 'Modern and neutral, clear at small sizes' },
   { id: 'dm-sans', label: 'DM Sans', family: 'Agent DM Sans', note: 'Rounder and friendly' },

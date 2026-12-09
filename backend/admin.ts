@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { settings, publicSettings, persist, models, logs, stats, saveModel, removeModels, redactError, requestDetail, recentFailureDetails, recentBaselineDetails } from './state';
 import { json, readJson, queue, probeResult, probeSummary, readiness } from './gateway';
 import { AUTO_CHECK_CHOICES, checkRuns, startCheck, stopCheck } from './model-checks';
-import { discover, identityState, syncIdentity, rankedModels, presentedOpenCodeVersion } from './providers';
+import { discover, identityState, syncIdentity, rankedModels, presentedOpenCodeVersion, detectProviderModels } from './providers';
 import { startScan, startImport, stopEngine, removeProxies, proxyLists, fetchList } from './proxy-engine';
 import { PROXY_SOURCES } from './proxy-sources';
 import { testRoute, describeRoutes, backupChain, providerRoutes, steadyExit, spreadRoutes, zaiSteadyOnly } from './transport';
@@ -22,7 +22,7 @@ import { clearBlockedDomains, configureEmailRouting, deployMailWorker, isMailRea
 import { inspectKiloConfig, syncKiloReasoning } from './client-sync';
 import { autoGenerate } from './zai-autogen';
 import { repairStatus, runDoctor, runEnvironmentRepair } from './zai-doctor';
-import { clearFinishedWorkers, getWorkerDetails, getWorkerLogs, importGeneratedResultFiles, listWorkers, publicGeneratorSettings, removeGeneratorWorker, spawnGeneratorWorker, stopGeneratorWorker, updateGeneratorSettings } from './zai-generator';
+import { clearFinishedWorkers, getWorkerDetails, getWorkerLogs, importGeneratedResultFiles, launchManualWorkers, listWorkers, publicGeneratorSettings, removeGeneratorWorker, stopGeneratorWorker, updateGeneratorSettings } from './zai-generator';
 import { clearZaiProxyLists, markZaiProxyOutcome, proxyFilterState, stopZaiProxyVerify, verifyPoolForZaiSignup, zaiProxyStatus } from './zai-proxies';
 import { deployRelay, inspectVercel, removeFromPlatform } from './relay-deploy';
 import { relayReport } from './metrics';
@@ -135,6 +135,7 @@ function zaiSettingsPublic() {
     poolMode: z.poolMode || 'pool',
     strategy: z.strategy || 'round_robin',
     maxInFlightPerAccount: z.maxInFlightPerAccount ?? DEFAULT_POOL_SETTINGS.maxInFlightPerAccount,
+    maxAttempts: z.maxAttempts ?? DEFAULT_POOL_SETTINGS.maxAttempts,
     acquireWaitMs: z.acquireWaitMs ?? DEFAULT_POOL_SETTINGS.acquireWaitMs,
     cooldownSec: z.cooldownSec ?? DEFAULT_POOL_SETTINGS.cooldownSec,
     blockedModelCooldownSec: z.blockedModelCooldownSec ?? DEFAULT_POOL_SETTINGS.blockedModelCooldownSec,
@@ -239,12 +240,24 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(b.kind==='zai'&&!old)throw new GatewayError('Z.ai (ZCode) is built in: switch it on and import accounts there',400);
     if(old&&b.kind!==old.kind)throw new GatewayError("A provider's type cannot be changed. Add a new provider instead.",400);
     const routes=chosenRoutes(b,old);
+    // The chosen models: left as they are when the request says nothing, cleared (every model) by an empty list.
+    const selected:string[]|undefined=b.selected===undefined?old?.selected:Array.isArray(b.selected)?[...new Set<string>(b.selected.filter((x:any)=>typeof x==='string'&&x.length<200))].slice(0,2000):undefined;
     if(b.autoCheckMinutes!==undefined&&!AUTO_CHECK_CHOICES.includes(Number(b.autoCheckMinutes)))throw new GatewayError('Choose how often to check from the list',400);
     if(b.kind==='kilo'&&!old&&settings.providers.some(x=>x.kind==='kilo'))throw new GatewayError('Only one Kilo provider is supported',400);
-    const p:Provider={id:old?.id||(b.kind==='kilo'?KILO_ID:b.kind==='zai'?ZAI_ID:providerPrefix(b)),name:String(b.name||(b.kind==='kilo'?'Kilo Free':'New provider')).slice(0,80),kind:b.kind,enabled:b.enabled!==false,baseUrl:b.kind==='free'?'':b.kind==='zai'?ZAI_BASE:b.kind==='kilo'&&!b.baseUrl?KILO_BASE:url(b.baseUrl),apiKey:b.apiKey===mask?(old?.apiKey||''):String(b.apiKey||''),models:Array.isArray(b.models)?b.models.filter((x:any)=>typeof x==='string'&&x.length<200).slice(0,500):[],routeId:routes?.ids[0]||'',...(routes?{routes}:{}),...(b.autoCheckMinutes!==undefined?{autoCheckMinutes:Number(b.autoCheckMinutes)}:{})};
+    const p:Provider={id:old?.id||(b.kind==='kilo'?KILO_ID:b.kind==='zai'?ZAI_ID:providerPrefix(b)),name:String(b.name||(b.kind==='kilo'?'Kilo Free':'New provider')).slice(0,80),kind:b.kind,enabled:b.enabled!==false,baseUrl:b.kind==='free'?'':b.kind==='zai'?ZAI_BASE:b.kind==='kilo'&&!b.baseUrl?KILO_BASE:url(b.baseUrl),apiKey:b.apiKey===mask?(old?.apiKey||''):String(b.apiKey||''),models:Array.isArray(b.models)?b.models.filter((x:any)=>typeof x==='string'&&x.length<200).slice(0,500):[],routeId:routes?.ids[0]||'',...(routes?{routes}:{}),...(b.autoCheckMinutes!==undefined?{autoCheckMinutes:Number(b.autoCheckMinutes)}:{}),...(selected?.length?{selected}:{})};
     if(p.kind==='free'&&settings.providers.some(x=>x.kind==='free'&&x.id!==p.id))throw new GatewayError('Only one adaptive Free provider is supported',400);
     if(old&&b.apiKey===mask&&old.apiKey&&p.baseUrl&&old.baseUrl&&!sameServer(p.baseUrl,old.baseUrl))throw new GatewayError('You changed the server address. Enter the API key again so the saved key is not sent to the new server.',400);
-    if(old){if(!routes)delete old.routes;Object.assign(old,p);}else settings.providers.push(p);persist();return json(res,200,{ok:true,id:p.id});
+    if(old){if(!routes)delete old.routes;if(!selected?.length)delete old.selected;Object.assign(old,p);}else settings.providers.push(p);persist();return json(res,200,{ok:true,id:p.id});
+  }
+  // What a compatible server lists, read with the details in the form (a provider being added) or the saved key (one being edited).
+  if(pathname==='/admin/providers/detect'&&method==='POST'){
+    const b=await readJson(req);const old=settings.providers.find(p=>p.id===b.id);
+    if((old?.kind||b.kind)!=='openai')throw new GatewayError('Only an OpenAI-compatible server lists its models. For other types, type the model IDs.',400);
+    const baseUrl=url(b.baseUrl);let apiKey=String(b.apiKey||'');
+    if(b.apiKey===mask){if(!old||!sameServer(baseUrl,old.baseUrl))throw new GatewayError('You changed the server address. Enter the API key again so the saved key is not sent to the new server.',400);apiKey=old.apiKey;}
+    const asked=typeof b.routeId==='string'?b.routeId:'direct';const routeId=old?(old.routes?.ids?.[0]||old.routeId||settings.routeId):(asked||settings.routeId);
+    if(!settings.routes.some(r=>r.id===routeId&&r.enabled))throw new GatewayError('The network route chosen for this provider is switched off. Choose another.',400);
+    return json(res,200,{models:await detectProviderModels({baseUrl,apiKey,routeId})});
   }
   if(pathname==='/admin/providers/delete'&&method==='POST'){const b=await readJson(req);if(b.id==='opencode'||b.id===KILO_ID||b.id===ZAI_ID)throw new GatewayError('Disable the built-in provider instead of deleting it',400);settings.providers=settings.providers.filter(p=>p.id!==b.id);removeModels(String(b.id));persist();return json(res,200,{ok:true});}
   // Z.ai (ZCode) accounts & pool management: tokens stay in vault unless explicitly exported.
@@ -273,6 +286,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
       if(b.poolMode!==undefined){if(!['pool','single'].includes(b.poolMode))throw new GatewayError('poolMode must be pool or single',400);z.poolMode=b.poolMode;}
       if(b.strategy!==undefined){if(!['drain_first','quota_aware','least_in_flight','lru','round_robin'].includes(b.strategy))throw new GatewayError('Unknown Z.ai pool strategy',400);z.strategy=b.strategy;}
       if(b.maxInFlightPerAccount!==undefined)z.maxInFlightPerAccount=bounded(b.maxInFlightPerAccount,0,64);
+      if(b.maxAttempts!==undefined)z.maxAttempts=bounded(b.maxAttempts,1,20);
       if(b.acquireWaitMs!==undefined)z.acquireWaitMs=bounded(b.acquireWaitMs,0,60000);
       if(b.cooldownSec!==undefined)z.cooldownSec=bounded(b.cooldownSec,0,3600);
       if(b.blockedModelCooldownSec!==undefined)z.blockedModelCooldownSec=bounded(b.blockedModelCooldownSec,10,86400);
@@ -344,11 +358,8 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(pathname==='/admin/zai/generator/start'&&method==='POST'){
       const b=await readJson(req);
       if(['preparing','running','paused','stopping'].includes(autoGenerate.snapshot().status))throw new GatewayError('Finish or stop Auto Generate first',409);
-      const started=[];
       const count=b.count?bounded(b.count,1,8):1;
-      for(let i=0;i<count;i++){
-      const {worker}=await spawnGeneratorWorker({
-        kind:'manual',
+      const {started,error:launchError}=await launchManualWorkers(count,{
         ipSources:Array.isArray(b.ipSources)?b.ipSources:undefined,
         proxyTypes:typeof b.proxyTypes==='string'?b.proxyTypes:undefined,
         countryFilter:typeof b.countryFilter==='string'?b.countryFilter:undefined,
@@ -359,9 +370,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
         browserDisplay:['auto','desktop','virtual','headless'].includes(b.browserDisplay)?b.browserDisplay:undefined,
         claimStart:typeof b.claimStart==='boolean'?b.claimStart:undefined,
       });
-      started.push(worker.id);
-      }
-      return json(res,200,{ok:true,started,workers:listWorkers()});
+      return json(res,200,{ok:true,started,...(launchError?{error:launchError}:{}),workers:listWorkers()});
     }
     if(pathname==='/admin/zai/generator/stop'&&method==='POST'){const b=await readJson(req);if(typeof b.id!=='string')autoGenerate.stop();return json(res,200,{...stopGeneratorWorker(typeof b.id==='string'?b.id:undefined),workers:listWorkers()});}
     if(pathname==='/admin/zai/generator/workers/remove'&&method==='POST'){const b=await readJson(req);return json(res,200,{...removeGeneratorWorker(typeof b.id==='string'?b.id:''),workers:listWorkers()});}
@@ -369,7 +378,10 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(pathname==='/admin/zai/generator/logs'&&method==='GET'){const id=new URL(req.url||'/','http://x').searchParams.get('id')||'';return json(res,200,{id,logs:getWorkerLogs(id)});}
     if(['/admin/zai/generator/workers/password','/admin/zai/generator/workers/log','/admin/zai/generator/workers/open-log'].includes(pathname)&&method==='POST'){
       const action=pathname.split('/').pop() as 'password'|'log'|'open-log';
-      if(action!=='log'&&!/^(?:127\.0\.0\.1|::1|::ffff:127\.0\.0\.1|localhost)$/i.test(clientIp(req)))throw new GatewayError('This action is available on the gateway computer only',403);
+      // A same-host reverse proxy makes every request look local, so a request
+      // that carries forwarding headers is never treated as the local desktop.
+      const forwarded=!!(req.headers['x-forwarded-for']||req.headers['forwarded']||req.headers['x-real-ip']);
+      if(action!=='log'&&(forwarded||!/^(?:127\.0\.0\.1|::1|::ffff:127\.0\.0\.1|localhost)$/i.test(clientIp(req))))throw new GatewayError('This action is available on the gateway computer only',403);
       const b=await readJson(req);
       const r=await getWorkerDetails(typeof b.id==='string'?b.id:'',b.startedAt,action);
       res.setHeader('Cache-Control','no-store');

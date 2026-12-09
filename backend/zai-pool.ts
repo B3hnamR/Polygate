@@ -20,6 +20,9 @@ export const DEFAULT_POOL_SETTINGS = {
   poolMode: 'pool' as const,
   strategy: 'round_robin' as ZaiStrategy,
   maxInFlightPerAccount: 4,
+  // upstream.max_attempts (config.py:237): how many accounts one request may
+  // walk before giving up. Configurable there, so it is configurable here.
+  maxAttempts: 3,
   acquireWaitMs: 5000,
   cooldownSec: 30,
   blockedModelCooldownSec: 900,
@@ -257,8 +260,12 @@ export function isModelCapped(a: ZaiAccount, model: string, now = Date.now()): b
   return !!(cap && cap.releaseAt > now);
 }
 
+const isQuotaCap = (code: string) => ['WINDOW_CLOSED', 'MODEL_CAPPED', '11113', '1005', 'http_402'].includes(code);
+
 export function capModel(a: ZaiAccount, model: string, durationMs: number, code: string, message: string, quotaOnly = false) {
   const releaseAt = Date.now() + Math.max(1000, durationMs);
+  const existing = a.modelCaps?.[model];
+  if (quotaOnly && existing && existing.releaseAt > Date.now() && !isQuotaCap(existing.code)) return;
   (a.modelCaps ||= {})[model] = { code, message: message.slice(0, 240), releaseAt };
   if (quotaOnly) (a.exhausted ||= {})[model] = releaseAt;
 }
@@ -266,7 +273,7 @@ export function capModel(a: ZaiAccount, model: string, durationMs: number, code:
 export function clearQuotaCap(a: ZaiAccount, model: string) {
   if (a.exhausted?.[model]) delete a.exhausted[model];
   const cap = a.modelCaps?.[model];
-  if (cap && ['WINDOW_CLOSED', 'MODEL_CAPPED', '11113', '1005'].includes(cap.code)) {
+  if (cap && isQuotaCap(cap.code)) {
     delete a.modelCaps![model];
   }
 }
@@ -281,12 +288,16 @@ export function accountPoolState(a: ZaiAccount, now = Date.now()): PoolAccountSt
   if (a.plans?.length && !isPlanActive(a, now)) return 'dead';
   const quotas = a.quotas;
   if (quotas && Object.keys(quotas).length > 0) {
-    const vals = Object.values(quotas);
-    const anyUsable = vals.some(q => (q.remaining || 0) > 0 || ((q.startsAt || q.pendingStartsAt || 0) > 0) || ((q.resetsAt || 0) > 0));
+    // Same test as routing (pool.py model_eligible), so purge and selection
+    // agree. A future reset or a grant window that has not opened yet keeps
+    // the account; timestamps already in the past do not.
+    const anyUsable = Object.entries(quotas).some(([model, q]) =>
+      isModelEligible(a, model, now)
+      || (q.resetsAt || 0) > now
+      || (q.startsAt || 0) > now
+      || ((q.pendingStartsAt || 0) > now && (q.pendingRemaining || 0) > 0)
+    );
     if (!anyUsable) return 'exhausted';
-    if (vals.every(q => (q.remaining || 0) <= 0) && !vals.some(q => ((q.startsAt || q.pendingStartsAt || 0) > 0) || (q.resetsAt > 0 && q.resetsAt <= now))) {
-      return 'exhausted';
-    }
   }
   if ((a.cooldownUntil && a.cooldownUntil > now) || (a.suspendedUntil && a.suspendedUntil > now)) return 'cooling';
   return 'ready';

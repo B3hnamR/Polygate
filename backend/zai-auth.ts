@@ -19,6 +19,7 @@ import {
   credentialKey,
   DEFAULT_POOL_SETTINGS,
   freshZaiModels,
+  getCredentialGeneration,
   isPlanActive,
   label,
   parseBalance,
@@ -132,8 +133,7 @@ export async function balance(token: string, deviceMid: string, base = ZAI_BASE)
   return parseBalance(envelope.data);
 }
 
-function commitBalance(a: ZaiAccount, b: ReturnType<typeof parseBalance>, expectedKey?: string) {
-  if (expectedKey && credentialKey(a) !== expectedKey) return;
+function commitBalance(a: ZaiAccount, b: ReturnType<typeof parseBalance>) {
   const now = Date.now();
   a.plans = b.plans;
   a.quotas = b.quotas;
@@ -169,20 +169,33 @@ function commitBalance(a: ZaiAccount, b: ReturnType<typeof parseBalance>, expect
   }
 }
 
+const quotaChecks = new WeakMap<ZaiAccount, number>();
+
 export async function refreshQuota(a: ZaiAccount) {
-  const key = credentialKey(a);
+  const revision = (quotaChecks.get(a) || 0) + 1;
+  quotaChecks.set(a, revision);
+  let key = credentialKey(a);
+  const currentCheck = () => quotaChecks.get(a) === revision && zaiAccounts().includes(a);
+  const currentCredentials = () => currentCheck() && credentialKey(a) === key;
   try {
     const b = await balance(a.token, a.deviceMid, zaiBaseUrl());
-    commitBalance(a, b, key);
+    if (!currentCredentials()) return a;
+    commitBalance(a, b);
   } catch (e: any) {
+    if (!currentCredentials()) return a;
     if (e.status === 401) {
-      const refreshed = await refreshAccountToken(a, true).catch(() => false);
+      const generation = getCredentialGeneration(a.id);
+      const refreshed = await refreshAccountToken(a, true, key).catch(() => false);
+      if (!currentCheck()) return a;
       if (refreshed) {
+        key = credentialKey(a);
         const b2 = await balance(a.token, a.deviceMid, zaiBaseUrl());
+        if (!currentCredentials()) return a;
         commitBalance(a, b2);
         persist();
         return a;
       }
+      if (getCredentialGeneration(a.id) !== generation) return a;
       a.problem = 'Z.ai rejected its token.';
     }
     a.checkedAt = Date.now();
@@ -265,9 +278,14 @@ export function adoptGeneratedAccount(email: string, token: string, deviceMid: s
   return saveImportedAccount({ id, token, email, name: email, deviceMid, expiresAt: Number(c.exp || 0) * 1000 }, 'generator', checked);
 }
 
+// AutoZCoder keeps accounts in SQLite; PolyGate rewrites them with every
+// persist(), so the pool needs a ceiling sized for Auto Generate runs.
+export const MAX_ZAI_ACCOUNTS = 2000;
+
 function saveImportedAccount(x: ReturnType<typeof parseImport>, source: ZaiAccount['source'], b?: ReturnType<typeof parseBalance>) {
   const z = zaiState();
   const old = z.accounts.find(a => a.id === x.id);
+  if (!old && z.accounts.length >= MAX_ZAI_ACCOUNTS) throw new GatewayError(`Keep at most ${MAX_ZAI_ACCOUNTS} Z.ai accounts. Purge drained accounts first.`, 409);
   const claims = jwtClaims(x.token);
   const a: ZaiAccount = {
     ...(old || { enabled: true, addedAt: Date.now() }),
@@ -285,8 +303,6 @@ function saveImportedAccount(x: ReturnType<typeof parseImport>, source: ZaiAccou
     quotas: b?.quotas || old?.quotas || {},
     checkedAt: b ? Date.now() : 0,
     problem: undefined,
-    exhausted: {},
-    modelCaps: {},
     authStrikes: 0,
     quotaStrikes: 0,
     cooldownUntil: 0,
@@ -766,6 +782,7 @@ export async function refreshAccountToken(
   // refresh, otherwise a 401 retry reuses the very token that was rejected.
   const existing = refreshLocks.get(a.id);
   const run = async (): Promise<boolean> => {
+    if (!zaiAccounts().includes(a)) return false;
     if (expectedCredentials !== undefined && credentialKey(a) !== expectedCredentials) {
       return !!a.token;
     }
@@ -785,6 +802,8 @@ async function doRefreshAccountToken(a: ZaiAccount, force: boolean): Promise<boo
   if (!force && valid && (!a.expiresAt || a.expiresAt - Date.now() > leadMs)) return true;
 
   const refresh = (a.refreshToken || '').trim().replace(/^workos:/i, '');
+  const credentials = credentialKey(a);
+  const current = () => zaiAccounts().includes(a) && credentialKey(a) === credentials;
   let claims: Record<string, any> = {};
   try { claims = jwtClaims(a.token); } catch { /* ignore */ }
   const clientId = (a.clientId || (typeof claims.client_id === 'string' ? claims.client_id : '')).trim();
@@ -808,7 +827,9 @@ async function doRefreshAccountToken(a: ZaiAccount, force: boolean): Promise<boo
         body: JSON.stringify({ client_id: clientId, grant_type: 'refresh_token', refresh_token: refresh }),
         signal: AbortSignal.timeout(20000),
       });
+      if (!current()) { void resp.body?.cancel().catch(() => {}); return false; }
       if (resp.status !== 404) break;
+      void resp.body?.cancel().catch(() => {});
     } catch {
       return false;
     }
@@ -818,10 +839,12 @@ async function doRefreshAccountToken(a: ZaiAccount, force: boolean): Promise<boo
     // Spent or revoked grant: drop it so we stop retrying endlessly.
     a.refreshToken = undefined;
     persist();
+    void resp.body?.cancel().catch(() => {});
     return false;
   }
-  if (!resp.ok) return false;
+  if (!resp.ok) { void resp.body?.cancel().catch(() => {}); return false; }
   const data: any = await resp.json().catch(() => null);
+  if (!current()) return false;
   const newToken = data?.access_token;
   if (typeof newToken !== 'string' || newToken.split('.').length !== 3) return false;
   let freshClaims: Record<string, any> = {};

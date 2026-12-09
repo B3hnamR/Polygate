@@ -1,4 +1,4 @@
-const {app,BrowserWindow,dialog,shell,Menu,Tray,nativeImage,ipcMain,net,screen}=require('electron');
+const {app,BrowserWindow,dialog,shell,Menu,Tray,nativeImage,ipcMain,net,screen,nativeTheme}=require('electron');
 const {createPortableUpdater,portableTarget}=require('./updater.cjs');
 const {COMPACT,FULL_MIN,placeCompact,placeFull,defaultFull}=require('./window-mode.cjs');
 const {spawn,spawnSync}=require('node:child_process');
@@ -147,6 +147,8 @@ async function confirmDashboardStartup(win,resultPath){
   }
 }
 // Copies made for other versions are no longer needed. One that is still in use is left for the next start.
+// A mode and a window background from the dashboard, or null when either is not exactly what is expected.
+function cleanLook(value){return value&&['system','light','dark'].includes(value.mode)&&typeof value.background==='string'&&/^#[0-9a-f]{6}$/i.test(value.background)?{mode:value.mode,background:value.background}:null;}
 function pruneCopies(log){
   if(!app.isPackaged||process.platform!=='win32'||!process.env.PORTABLE_EXECUTABLE_DIR)return;
   const ofs=require('original-fs'),base=copyBase();
@@ -184,9 +186,13 @@ app.whenReady().then(async()=>{
     port=await new Promise((resolve,reject)=>{let buffer='';const timeout=setTimeout(()=>reject(new Error('Gateway startup timed out. See gateway.log in '+logDir)),25000);child.once('error',e=>{clearTimeout(timeout);reject(e);});child.stdout.on('data',chunk=>{fs.writeSync(log,chunk);buffer+=chunk.toString();let i;while((i=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,i);buffer=buffer.slice(i+1);try{const x=JSON.parse(line);if(x.polygateReady){clearTimeout(timeout);resolve(x.port);}}catch{}}});child.once('exit',code=>{clearTimeout(timeout);reject(new Error('Gateway exited before startup (code '+code+'). See '+logDir));});});
     // When the saved port was taken, the gateway picked another; that one is kept from now on.
     savePrefs({port});
+    // The look chosen in Settings > Appearance, remembered so the window opens in its colours (no flash of another theme) and the
+    // Windows title bar follows the chosen mode.
+    let look=cleanLook(prefs.appearance)||{mode:'system',background:'#14171c'};nativeTheme.themeSource=look.mode;
     const first=defaultFull(screen.getPrimaryDisplay().workArea);
-    win=new BrowserWindow({x:first.x,y:first.y,width:first.width,height:first.height,minWidth:Math.min(FULL_MIN.width,first.width),minHeight:Math.min(FULL_MIN.height,first.height),title:'Polygate',icon:iconPath,backgroundColor:'#14171c',show:false,autoHideMenuBar:true,webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true}});
+    win=new BrowserWindow({x:first.x,y:first.y,width:first.width,height:first.height,minWidth:Math.min(FULL_MIN.width,first.width),minHeight:Math.min(FULL_MIN.height,first.height),title:'Polygate',icon:iconPath,backgroundColor:look.background,show:false,autoHideMenuBar:true,webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true}});
     const resultPath=path.join(logDir,'update-result.json');
+    ipcMain.handle('polygate:desktop:appearance',(event,value)=>{if(event.sender!==win.webContents)throw new Error('This action is not allowed from this page');const next=cleanLook(value);if(!next)throw new Error('Expected a mode and a background colour');look=next;nativeTheme.themeSource=look.mode;if(!win.isDestroyed())win.setBackgroundColor(look.background);savePrefs({appearance:look});return look;});
     const updater=createPortableUpdater({version:app.getVersion(),target:portableTarget(process.env.PORTABLE_EXECUTABLE_FILE,app.isPackaged),tempDir:app.getPath('temp'),resultPath,fetcher:(...args)=>net.fetch(...args),onState:state=>{if(win&&!win.isDestroyed())win.webContents.send('polygate:updates:changed',state);},onReady:()=>setTimeout(()=>app.quit(),500)});
     // IPC is available only to this window's own top-level dashboard, never another frame or remote page.
     const fromDashboard=fn=>async(event,...args)=>{if(event.sender!==win.webContents||event.senderFrame!==win.webContents.mainFrame||new URL(event.senderFrame.url).origin!==`http://127.0.0.1:${port}`)throw new Error('This action is not allowed from this page');return fn(...args);};
@@ -204,7 +210,9 @@ app.whenReady().then(async()=>{
     const viewState=()=>({compact,pinned});
     const areas=()=>screen.getAllDisplays().map(d=>d.workArea);
     const sendView=()=>{if(!win.isDestroyed())win.webContents.send('polygate:desktop:view',viewState());};
-    const refreshTray=()=>{if(tray&&!tray.isDestroyed())tray.setContextMenu(Menu.buildFromTemplate([{label:'Open Polygate',click:showWindow},{label:'Compact view',type:'checkbox',checked:compact,click:()=>{setCompact(!compact);showWindow();}},{type:'separator'},{label:'Exit',click:()=>app.quit()}]));};
+    // Plain items only: a checkbox item makes Windows reserve a tick column, which pushes every label to the right. The item names the
+    // view it switches to instead.
+    const refreshTray=()=>{if(tray&&!tray.isDestroyed())tray.setContextMenu(Menu.buildFromTemplate([{label:'Open Polygate',click:showWindow},{label:compact?'Full view':'Compact view',click:()=>{setCompact(!compact);showWindow();}},{type:'separator'},{label:'Exit',click:()=>app.quit()}]));};
     // Where the window is now is remembered for the view it is in; a maximized full window is remembered as maximized, with its normal size.
     const rememberBounds=()=>{if(win.isDestroyed()||win.isMinimized()||!win.isVisible())return;if(compact)savePrefs({compactBounds:win.getBounds()});else if(!win.isFullScreen())savePrefs({fullMaximized:win.isMaximized(),fullBounds:win.getNormalBounds()});};
     let remember;const rememberSoon=()=>{clearTimeout(remember);remember=setTimeout(rememberBounds,600);};

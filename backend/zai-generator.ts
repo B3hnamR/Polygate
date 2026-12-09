@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { logEvent } from './logbook';
 import { notify } from './notifications';
@@ -11,15 +11,17 @@ import { persist, redactError, settings, stateDir, writeFileAtomic } from './sta
 import { surfsharkRegionsReady, surfsharkVirtualRoute } from './surfshark';
 import type { ZaiAccount, ZaiGeneratorOptions, ZaiGeneratorSettings } from './types';
 import { adoptGeneratedAccount, jwtClaims } from './zai-auth';
-import { exchangeChatForZcodeJwt, isStartPlanId } from './zai-claims';
+import { abortableSleep, exchangeChatForZcodeJwt, isStartPlanId } from './zai-claims';
 import { findBunExecutable, findMintScript } from './zai-captcha';
 import { findGeneratorDir, resolvePythonExe } from './zai-doctor';
-import { isMailReady, mailState, markDomainBlocked, usableMailDomains } from './zai-mail';
+import { invalidateInbox, isMailReady, mailState, markDomainBlocked, usableMailDomains } from './zai-mail';
 import { clientHeaders, parseBalance, zaiAccounts, zaiBaseUrl, zaiClientVersion, zaiState } from './zai-pool';
 import { zaiProxyStatus } from './zai-proxies';
 
 const MASK = '••••••••';
 const MAX_LOGS = 500;
+// main.py:1639-1640 logs this for every non-200 inbox answer.
+const INBOX_REJECTED_RE = /inbox poll got HTTP (401|403|404|503)\b/;
 const JWT_LINE_RE = /([^\s:]+):([^:\s]*):(eyJ[A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+)/;
 
 function stopProcessTree(proc: ChildProcess): void {
@@ -138,6 +140,45 @@ export function generatorOutputDir(): string {
   return dir;
 }
 
+/**
+ * Disposable per-worker artifacts. The child makes a chromium profile per
+ * worker and per account (main.py:252 and :361-371) and never removes the
+ * worker-scoped one. Results, plan records, the registered ledger and the
+ * claimed ledger are recovery data and are deliberately left alone.
+ */
+export function removeWorkerProfiles(outDir: string, workerId: string): void {
+  const profiles = join(outDir, 'profiles');
+  let names: string[];
+  try { names = readdirSync(profiles); } catch { return; }
+  const prefix = workerId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
+  for (const name of names) {
+    if (name !== `.pw-profile${workerId}` && !name.startsWith(`.pw-profile-${prefix}-`)) continue;
+    try { rmSync(join(profiles, name), { recursive: true, force: true }); } catch { /* still locked by a dying child */ }
+  }
+}
+
+/**
+ * Cap the debug artifacts that otherwise grow for the life of the install.
+ * The board keeps at most 25 workers (trimWorkerHistory), so these ceilings
+ * never remove a log that a visible card can still ask for.
+ */
+export function pruneGeneratorArtifacts(outDir: string, keepLogs = 200, keepShots = 200): void {
+  for (const [dir, keep] of [[join(outDir, 'logs', 'workers'), keepLogs], [join(outDir, 'screenshots'), keepShots]] as const) {
+    let entries: { path: string; mtimeMs: number }[];
+    try {
+      entries = readdirSync(dir).map(name => {
+        const p = join(dir, name);
+        return { path: p, mtimeMs: statSync(p).mtimeMs };
+      });
+    } catch { continue; }
+    if (entries.length <= keep) continue;
+    entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const old of entries.slice(keep)) {
+      try { rmSync(old.path, { recursive: true, force: true }); } catch { /* in use */ }
+    }
+  }
+}
+
 /** HHMMSS, matching the per-worker log name in generator.py:4229. */
 function stamp(): string {
   const d = new Date();
@@ -199,7 +240,7 @@ export function updateGeneratorSettings(patch: Record<string, any>) {
   return publicGeneratorSettings();
 }
 
-const workers = new Map<string, { info: WorkerInfo; logFile: string; proc?: ChildProcess; timer?: ReturnType<typeof setTimeout>; stopRequested: boolean }>();
+const workers = new Map<string, { info: WorkerInfo; logFile: string; proc?: ChildProcess; timer?: ReturnType<typeof setTimeout>; stopRequested: boolean; abort: AbortController }>();
 let workerSeq = 0;
 
 function trimWorkerHistory(): void {
@@ -353,7 +394,7 @@ export function unclaimedGeneratedAccounts(): ZaiAccount[] {
   }));
 }
 
-export async function settleGeneratedClaim(email: string): Promise<void> {
+export async function settleGeneratedClaim(email: string, signal?: AbortSignal): Promise<{ category: string; accountId?: string }> {
   const dir = generatorOutputDir();
   for (const base of [join(dir, 'results'), dir]) {
     let names: string[];
@@ -361,14 +402,16 @@ export async function settleGeneratedClaim(email: string): Promise<void> {
     for (const name of names.filter(n => /^accounts.*\.txt$/i.test(n))) {
       const row = accountRows(join(base, name)).find(r => r.email === email.toLowerCase());
       if (!row) continue;
+      // generator.py _claim_done writes the ledger first so startup recovery
+      // can retry registration after a crash or transient failure.
       const target = join(dir, 'results', 'startplan_claimed.txt');
       let old = '';
       try { old = readFileSync(target, 'utf8'); } catch { /* first claimed account */ }
       writeFileAtomic(target, `${old}${row.email}:${row.password}:${row.token}\n`);
-      await registerGeneratedAccount(row, { hinted: true });
-      return;
+      return await registerGeneratedAccount(row, { hinted: true, signal });
     }
   }
+  return { category: 'not_found' };
 }
 
 function registeredEmails(): Set<string> {
@@ -379,7 +422,7 @@ function registeredEmails(): Set<string> {
 let registrationQueue: Promise<unknown> = Promise.resolve();
 
 type RegistrationOptions = { auto?: boolean; hinted?: boolean; proxy?: string; cancelled?: () => boolean;
-  attemptId?: string; onRegistered?: (accountId: string) => void };
+  signal?: AbortSignal; attemptId?: string; onRegistered?: (accountId: string) => void };
 
 function registerGeneratedAccount(row: GeneratedRow, opts: RegistrationOptions = {}) {
   const pending = registrationQueue.catch(() => {}).then(() => registerGeneratedAccountImpl(row, opts));
@@ -403,14 +446,18 @@ function qualifiesStart(raw: any, nowMs = Date.now()): boolean {
 }
 
 async function registerGeneratedAccountImpl(row: GeneratedRow, opts: RegistrationOptions = {}) {
-  const cancelled = opts.cancelled || (() => false);
+  const signal = opts.signal;
+  const cancelled = () => !!signal?.aborted || !!opts.cancelled?.();
+  // generator.py passes cancelled= into registration; the worker signal also
+  // interrupts retry waits and active network requests.
+  const pause = (ms: number) => abortableSleep(ms, signal).catch(() => {});
   const draft: ZaiAccount = { id: row.email, email: row.email, name: row.email, token: row.token,
     deviceMid: randomUUID(), expiresAt: 0, enabled: true, addedAt: Date.now() };
   let token = '';
   for (let attempt = 0; attempt < 3 && !cancelled(); attempt++) {
-    try { token = await exchangeChatForZcodeJwt(draft, 'direct', opts.proxy ?? ''); } catch { /* retry a transient mint failure */ }
+    try { token = await exchangeChatForZcodeJwt(draft, 'direct', opts.proxy ?? '', signal); } catch { /* retry a transient mint failure */ }
     if (token) break;
-    if (attempt < 2) await new Promise(r => setTimeout(r, 3000));
+    if (attempt < 2) await pause(3000);
   }
   if (cancelled()) return { category: 'stopped' };
   if (!token) return { category: 'registration_error' };
@@ -419,7 +466,8 @@ async function registerGeneratedAccountImpl(row: GeneratedRow, opts: Registratio
   for (let attempt = 0; attempt < 3 && !cancelled(); attempt++) {
     try {
       const response = await fetch(`${zaiBaseUrl()}/zcode-plan/billing/balance?app_version=${encodeURIComponent(zaiClientVersion())}`, {
-        headers: clientHeaders(token, draft.deviceMid, true), proxy: opts.proxy || undefined, signal: AbortSignal.timeout(30000),
+        headers: clientHeaders(token, draft.deviceMid, true), proxy: opts.proxy || undefined,
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000),
       });
       const body: any = await response.json();
       if (response.ok && body?.code === 0 && body.data && Array.isArray(body.data.plans)) {
@@ -428,7 +476,7 @@ async function registerGeneratedAccountImpl(row: GeneratedRow, opts: Registratio
       }
     } catch { /* the worker's verified plan survives an unavailable balance read */ }
     if (plans.length) break;
-    if (attempt < 2) await new Promise(r => setTimeout(r, 3000));
+    if (attempt < 2) await pause(3000);
   }
   if (cancelled()) return { category: 'stopped' };
   const claims = jwtClaims(token);
@@ -563,6 +611,28 @@ export type LaunchWorkerOptions = {
   exitHistory?: { last: string };
   onRegistered?: (accountId: string) => void;
 };
+
+/**
+ * Start up to `count` manual workers. Workers that already launched keep
+ * running when a later one fails, so the caller learns what started plus the
+ * error instead of a bare failure for the whole batch.
+ */
+export async function launchManualWorkers(
+  count: number,
+  opts: LaunchWorkerOptions,
+  spawn: (o: LaunchWorkerOptions) => Promise<{ worker: { id: string } }> = spawnGeneratorWorker,
+): Promise<{ started: string[]; error: string }> {
+  const started: string[] = [];
+  for (let i = 0; i < count; i++) {
+    try { started.push((await spawn({ ...opts, kind: 'manual' })).worker.id); }
+    catch (e: any) {
+      const error = e?.message || String(e);
+      if (!started.length) throw e instanceof GatewayError ? e : new GatewayError(error || 'Could not start a signup worker', 400);
+      return { started, error };
+    }
+  }
+  return { started, error: '' };
+}
 
 export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Promise<{ worker: WorkerInfo; done: Promise<WorkerInfo> }> {
   if (!isMailReady()) {
@@ -708,7 +778,7 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
     logs: [],
   };
 
-  const entry = { info, logFile: env.ZAI_LOG_FILE, proc: undefined as ChildProcess | undefined, timer: undefined as ReturnType<typeof setTimeout> | undefined, stopRequested: false };
+  const entry = { info, logFile: env.ZAI_LOG_FILE, proc: undefined as ChildProcess | undefined, timer: undefined as ReturnType<typeof setTimeout> | undefined, stopRequested: false, abort: new AbortController() };
   workers.set(workerId, entry);
   trimWorkerHistory();
 
@@ -716,6 +786,7 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
   const proc = spawn(cmd, args, { cwd: genDir, env, windowsHide: true, detached: process.platform !== 'win32' });
   entry.proc = proc;
   let scriptResult: { category?: string; email?: string } = {};
+  let inboxRejected = false;
   const pushLine = (raw: string) => {
     const line = raw.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').trimEnd();
     if (line.startsWith('AUTO_GENERATE_RESULT ')) {
@@ -734,6 +805,19 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
     if (clean.includes('EMAIL_DOMAIN_BLOCKED')) {
       const domain = /@([A-Za-z0-9.-]+)/.exec(line)?.[1] || info.email?.split('@')[1];
       if (domain) markDomainBlocked(domain);
+    }
+    // The inbox answered 401/403/404/503: the secret is wrong or the Mail
+    // Worker was removed from Cloudflare. The child would poll for 90 s and
+    // then give up; stop it now and send the user back to Email setup.
+    const inbox = INBOX_REJECTED_RE.exec(clean);
+    if (inbox && !inboxRejected) {
+      inboxRejected = true;
+      invalidateInbox(`worker ${workerId} got HTTP ${inbox[1]} from the inbox`);
+      info.logs.push(`Inbox rejected the request (HTTP ${inbox[1]}). Your Mail Worker was removed or its secret changed. Stopped this worker; open Email setup, redeploy or re-test the inbox, then start again.`);
+      notify('Email setup needs attention', `The signup inbox answered HTTP ${inbox[1]}. Redeploy or re-test the Mail Worker in Email setup before generating again.`, 'error');
+      entry.abort.abort(new Error('Signup inbox rejected the request'));
+      if (entry.timer) clearTimeout(entry.timer);
+      stopProcessTree(proc);
     }
     readWorkerLine(info, clean);
   };
@@ -756,6 +840,7 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
   if (opts.timeoutSeconds && opts.timeoutSeconds > 0) {
     entry.timer = setTimeout(() => {
       timedOut = true;
+      entry.abort.abort(new Error('Generator worker timed out'));
       stopProcessTree(proc);
     }, opts.timeoutSeconds * 1000);
     entry.timer.unref?.();
@@ -782,7 +867,8 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
         if (rec.giveaway500) info.giveaway500 = true;
       }
       const cancelled = () => entry.stopRequested || timedOut;
-      if (cancelled()) info.category = timedOut ? 'timeout' : 'stopped';
+      if (inboxRejected) info.category = 'mail_error';
+      else if (cancelled()) info.category = timedOut ? 'timeout' : 'stopped';
       else if (launchError) info.category = 'launch_failed';
       else if (code !== 0) info.category = 'failed';
       else if (opts.kind === 'autogen' && scriptResult.category !== 'generated') info.category = scriptResult.category || 'failed';
@@ -795,7 +881,7 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
           proxy = metadata.proxy;
         }
         const result = await registerGeneratedAccount(row, { auto: opts.kind === 'autogen', hinted: !!(info.starter || info.startPlan), proxy, cancelled,
-          attemptId: workerId, onRegistered: opts.onRegistered });
+          signal: entry.abort.signal, attemptId: workerId, onRegistered: opts.onRegistered });
         info.category = result.category;
         if (result.category === 'qualified') { info.imported = 1; info.accountId = result.accountId; }
       } else info.category = opts.kind === 'autogen' ? 'no_plan' : classifyFailure(info.logs, false, false);
@@ -809,6 +895,11 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
       } finally {
         if (entry.timer) clearTimeout(entry.timer);
         if (routeFile) try { unlinkSync(routeFile); } catch { /* already absent */ }
+        // main.py removes per-account profiles on normal exits. Clean the
+        // process profile and any worker-scoped profiles left by a killed run.
+        removeWorkerProfiles(outDir, workerId);
+        // Keep debug screenshots and full worker logs bounded across long runs.
+        pruneGeneratorArtifacts(outDir);
         try {
           for (const line of readFileSync(join(outDir, 'blocked_domains.txt'), 'utf8').split(/\r?\n/)) {
             if (line.trim()) markDomainBlocked(line.split('\t')[0]);
@@ -831,6 +922,7 @@ export function stopGeneratorWorker(workerId?: string): { stopped: number } {
     if (workerId && id !== workerId) continue;
     if (entry.info.status === 'running' && entry.proc) {
       entry.stopRequested = true;
+      entry.abort.abort(new Error('Generator worker stopped'));
       if (entry.timer) clearTimeout(entry.timer);
       stopProcessTree(entry.proc);
       stopped++;

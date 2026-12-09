@@ -54,7 +54,9 @@ export async function discover(){
         let found:any[]=[];let authoritative=true;
         if(p.kind==='free'){await routeContext.run({routeId:catalogRoute(p),providerKind:'free'},()=>bridge.discoverModels({strict:true}));found=bridge.__getDiscoveryState().activeModels.map((x:any)=>typeof x==='string'?{id:x}:x);}
         else if(p.kind==='openai'){
-          try{const r=await networkFetch(p.baseUrl.replace(/\/$/,'')+'/models',{headers:p.apiKey?{authorization:`Bearer ${p.apiKey}`}:{},signal:cancellable(15000)},catalogRoute(p));if(!r.ok)throw new Error(`Catalog HTTP ${r.status}`);const data:any=await r.json();const list=data.data||data.models;if(!Array.isArray(list))throw new Error('Catalog response has no model list');found=list;}
+          try{const r=await networkFetch(p.baseUrl.replace(/\/$/,'')+'/models',{headers:p.apiKey?{authorization:`Bearer ${p.apiKey}`}:{},signal:cancellable(15000)},catalogRoute(p));if(!r.ok)throw new Error(`Catalog HTTP ${r.status}`);const data:any=await r.json();const list=data.data||data.models;if(!Array.isArray(list))throw new Error('Catalog response has no model list');found=list;
+            // Only the models the user chose from the server's list; the ones typed under Model IDs are added below either way.
+            if(p.selected?.length){const keep=new Set(p.selected);found=found.filter((x:any)=>keep.has(x?.id??x));}}
           catch(e){if(!p.models.length)throw e;authoritative=false;}
           const listed=new Set(found.map(x=>x?.id??x));found=[...found,...p.models.filter(id=>!listed.has(id)).map(id=>({id}))];
         }
@@ -81,7 +83,8 @@ export async function discover(){
           saveModel({...prior,...info,context:info.context||prior.context,output:info.output||prior.output,reasoning:info.reasoning||prior.reasoning,...(returned?{state:'unchecked' as const,error:''}:{})});
         }
         if(authoritative)for(const m of models.values())if(m.providerId===p.id&&!seen.has(m.id)){
-          if(freeCatalog){removeModel(m.id);continue;}
+          // A model the user left out of this provider's list is removed, not shown as unavailable.
+          if(freeCatalog||p.selected?.length){removeModel(m.id);continue;}
           // OpenAI-compatible catalogs can be partial. Don't let an omission override a recent successful chat/check.
           if(p.kind==='openai'&&m.state==='available'&&m.checkedAt>Date.now()-7*86400000)continue;
           m.state='unavailable';m.error=ABSENT;saveModel(m);
@@ -93,6 +96,16 @@ export async function discover(){
     logEvent('info','models',`Model catalog refreshed: ${listed} model(s) listed`,{providers:settings.providers.filter(p=>p.enabled).map(p=>p.name),errors:errors.length||undefined});
     if(errors.length)throw new GatewayError(errors.join('; '),502,'catalog_error');
   })().finally(()=>{discovery=undefined;});return discovery;
+}
+// The model IDs a compatible server lists at /models, for choosing which ones to show before (or after) the provider is saved.
+export async function detectProviderModels(input:{baseUrl:string;apiKey:string;routeId:string}):Promise<string[]>{
+  let r:Response;
+  try{r=await networkFetch(input.baseUrl.replace(/\/$/,'')+'/models',{headers:input.apiKey?{authorization:`Bearer ${input.apiKey}`}:{},signal:cancellable(15000)},input.routeId);}
+  catch(e:any){if(e instanceof GatewayError)throw e;throw new GatewayError(`The server could not be reached: ${redactError(String(e?.message||e)).slice(0,200)}`,502);}
+  if(!r.ok){await r.body?.cancel().catch(()=>{});throw new GatewayError(`The server answered HTTP ${r.status} for its model list${r.status===401||r.status===403?'. Check the API key.':'. Check the address (it usually ends in /v1).'}`,502);}
+  const data:any=await r.json().catch(()=>null);const list=data?.data||data?.models;
+  if(!Array.isArray(list))throw new GatewayError('The server answered, but not with a model list. Check the address (it usually ends in /v1).',502);
+  return [...new Set<string>(list.map((x:any)=>x?.id??x).filter((x:unknown):x is string=>typeof x==='string'&&!!x.trim()&&x.length<200))].sort((a,b)=>a.localeCompare(b));
 }
 // Catalog and identity reads obey the same enabled/paused route policy as chat.
 // Every route of the provider paused is the user's choice: then nothing is sent at all, not even a model list through the global route.

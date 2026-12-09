@@ -10,6 +10,7 @@ import { runDoctor } from './zai-doctor';
 import { generatorState, listWorkers, resolveWorkerExit, spawnGeneratorWorker, stopGeneratorWorker, type GeneratorIpSource } from './zai-generator';
 import { isMailReady, testWorkerInbox, usableMailDomains } from './zai-mail';
 import { availabilityMatrix, zaiAccounts } from './zai-pool';
+import { MAX_ZAI_ACCOUNTS } from './zai-auth';
 import { findMintScript } from './zai-captcha';
 
 export type AutoGenStatus =
@@ -302,6 +303,7 @@ export class AutoGenerateController {
       return { ok: false, error: 'Every configured email domain is currently marked blocked. Add another domain or clear blocked domains.' };
     }
     if (listWorkers().some(w => w.kind !== 'autogen' && w.status === 'running')) return { ok: false, error: 'Finish or stop existing signup workers first' };
+    if (zaiAccounts().length >= MAX_ZAI_ACCOUNTS) return { ok: false, error: `The Z.ai pool is full (${MAX_ZAI_ACCOUNTS} accounts). Purge drained accounts before generating more.` };
     const doctor = await runDoctor(true);
     if (!doctor.ok) {
       const missing = doctor.checks.filter(c => !c.ok && !c.optional).map(c => c.label).join(', ');
@@ -510,11 +512,23 @@ export class AutoGenerateController {
       return;
     }
 
+    // A full pool cannot adopt another account; stop rather than launch workers
+    // whose registration will be rejected by the cap (F4).
+    if (zaiAccounts().length >= MAX_ZAI_ACCOUNTS) {
+      if (this.active.size > 0) return;
+      this.status = 'failed';
+      this.reason = 'pool_full';
+      this.finishedAt = Date.now();
+      this.pushEvent(`Z.ai pool is full (${MAX_ZAI_ACCOUNTS}); stopped before launching more workers. Purge drained accounts to continue.`, 'error');
+      this.saveJournal();
+      return;
+    }
+
     const now = Date.now();
     let soonestDelay = 5_000;
 
     for (let slotIndex = 0; slotIndex < this.runConfig.concurrency; slotIndex++) {
-      if (this.status !== 'running' || this.targetReached()
+      if (this.status !== 'running' || this.targetReached() || zaiAccounts().length >= MAX_ZAI_ACCOUNTS
         || (this.runConfig.mode === 'goal' && this.counts.qualified + this.active.size >= this.runConfig.target)) break;
       const inUse = [...this.active.values()].some(s => s.slotIndex === slotIndex);
       if (inUse) continue;

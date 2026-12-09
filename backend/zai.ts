@@ -18,6 +18,7 @@ import {
   DEFAULT_POOL_SETTINGS,
   credentialKey,
   edgeBreaker,
+  getCredentialGeneration,
   label,
   looksLikeEdgeBlock,
   MODEL_CAPS,
@@ -310,6 +311,10 @@ function zaiUsage(usage: any) {
   }
 }
 
+const SSE_BOUNDARY = /\r\n\r\n|\n\n|\r\r|\r\n\n|\n\r\n/;
+const sseData = (block: string) => block.split(/\r\n|\r|\n/)
+  .filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n');
+
 export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string, onDone?: () => void): ReadableStream<Uint8Array> {
   const enc = new TextEncoder(), dec = new TextDecoder();
   let buf = '', stopped = false, settled = false;
@@ -365,7 +370,7 @@ export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string, on
     }
   };
   const processBlock = (raw: string, ctrl: ReadableStreamDefaultController<Uint8Array>): boolean => {
-    const data = raw.split(/\r\n|\r|\n/).filter(l => l.startsWith('data:')).map(l => l.slice(5).replace(/^ /, '')).join('\n');
+    const data = sseData(raw);
     if (!data.trim() || data === '[DONE]') return false;
     let event: any;
     try { event = JSON.parse(data); } catch { return false; }
@@ -374,11 +379,13 @@ export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string, on
     return emitted;
   };
   const reader = upstream.getReader();
-  const BOUNDARY = /\r\n\r\n|\n\n|\r\r|\r\n\n|\n\r\n/;
   return new ReadableStream<Uint8Array>({
     async pull(ctrl) {
       for (;;) {
-        const { value, done } = await reader.read();
+        let next: Awaited<ReturnType<typeof reader.read>>;
+        try { next = await reader.read(); }
+        catch (error) { finish(); ctrl.error(error); return; }
+        const { value, done } = next;
         if (done) {
           buf += dec.decode();
           if (buf.trim()) { try { processBlock(buf, ctrl); } catch (e) { finish(); ctrl.error(e); return; } buf = ''; }
@@ -391,7 +398,7 @@ export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string, on
         buf += dec.decode(value, { stream: true });
         let sent = false;
         let match: RegExpExecArray | null;
-        while ((match = BOUNDARY.exec(buf))) {
+        while ((match = SSE_BOUNDARY.exec(buf))) {
           const raw = buf.slice(0, match.index);
           buf = buf.slice(match.index + match[0].length);
           try { if (processBlock(raw, ctrl)) sent = true; }
@@ -405,6 +412,69 @@ export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string, on
 }
 
 // --- Errors & Timing ---
+async function inspectStreamStart(response: Response): Promise<Response> {
+  if (!response.ok || !response.body || !/text\/event-stream/i.test(response.headers.get('content-type') || '')) return response;
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const buffered: Uint8Array[] = [];
+  let bytes = 0, text = '';
+  const reject = (status: number, body: any) => {
+    void reader.cancel().catch(() => {});
+    const headers = new Headers(response.headers);
+    headers.delete('content-length');
+    headers.set('content-type', 'application/json');
+    return new Response(JSON.stringify(body), { status, headers });
+  };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) text += decoder.decode();
+      else {
+        buffered.push(value);
+        bytes += value.byteLength;
+        text += decoder.decode(value, { stream: true });
+      }
+      let boundary: RegExpExecArray | null;
+      while ((boundary = SSE_BOUNDARY.exec(text)) || (done && text.trim())) {
+        const block = boundary ? text.slice(0, boundary.index) : text;
+        text = boundary ? text.slice(boundary.index + boundary[0].length) : '';
+        const data = sseData(block);
+        if (!data.trim()) continue;
+        let event: any;
+        try { event = JSON.parse(data); }
+        catch { return reject(502, { error: { message: 'Z.ai returned an invalid first stream event.' } }); }
+        if (event?.type === 'ping') continue;
+        if (event?.type === 'error' || (!event?.type && event?.error)) {
+          const { code, message } = parseError(200, data);
+          // A block keeps its own code and message, so the callers' block handling (park a suspended account, mark the model
+          // blocked, move on to another pool account) runs exactly as it does for the same block sent as an HTTP error.
+          if (isBlock(0, code, message)) return reject(403, event);
+          const status = isQuota(0, code) ? 402 : isOverload(0, code) ? 529
+            : code === 'authentication_error' ? 401 : code === 'permission_error' || isEntitlement(code) ? 403
+            : code === 'rate_limit_error' ? 429 : ['invalid_request_error', 'validation_error'].includes(code) ? 400 : 502;
+          return reject(status, event);
+        }
+        if (event?.type !== 'message_start') return reject(502, { error: { message: 'Z.ai did not begin with a message_start event.' } });
+        let index = 0;
+        const body = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            if (index < buffered.length) { controller.enqueue(buffered[index++]); return; }
+            buffered.length = 0;
+            const next = await reader.read();
+            if (next.done) controller.close(); else controller.enqueue(next.value);
+          },
+          cancel(reason) { return reader.cancel(reason); },
+        }, { highWaterMark: 0 });
+        return new Response(body, { status: response.status, headers: response.headers });
+      }
+      if (done || bytes > 1024 * 1024) return reject(502, { error: { message: 'Z.ai returned no message_start event.' } });
+    }
+  } catch (error) {
+    void reader.cancel().catch(() => {});
+    throw error;
+  }
+}
+
 const parseError = (status: number, text: string) => {
   try {
     const d = JSON.parse(text);
@@ -476,7 +546,7 @@ async function paceZai(signal: AbortSignal) {
   }
 }
 
-async function quotaReset(a: ZaiAccount, model: string) {
+function quotaReset(a: ZaiAccount, model: string) {
   if ((a.quotas?.[model]?.remaining || 0) > 0) return Date.now() + 600_000;
   const at = a.quotas?.[model]?.resetsAt || 0;
   return at > Date.now() ? at : Date.now() + 900_000;
@@ -522,8 +592,9 @@ export async function zaiChat(
 
     for (let attempt = 1; ; attempt++) {
       const route = routeForProvider(p, model);
+      const credentials = credentialKey(a);
       accounting?.before({ ...chat, max_tokens: body.max_tokens }, input, route.name, a.id);
-      const r = await networkFetch(url, { method: 'POST', headers: clientHeaders(a.token, a.deviceMid, false, { sessionId, anthropicBeta: ctx?.nativeAnthropic?.['anthropic-beta'] }), body: JSON.stringify(body), signal, polygateQuiet: true }, route.id);
+      const r = await inspectStreamStart(await networkFetch(url, { method: 'POST', headers: clientHeaders(a.token, a.deviceMid, false, { sessionId, anthropicBeta: ctx?.nativeAnthropic?.['anthropic-beta'] }), body: JSON.stringify(body), signal, polygateQuiet: true }, route.id));
       const isJson = /application\/json/i.test(r.headers.get('content-type') || '');
       if (r.ok && !isJson && r.body) {
         return new Response(toOpenAI(r.body, model), { status: 200, headers: { 'content-type': 'text/event-stream' } });
@@ -537,13 +608,14 @@ export async function zaiChat(
         continue;
       }
       if (isOverload(status, code)) return fail(503, `Z.ai's ${model} is overloaded and did not answer after ${OVERLOAD.attempts} tries. Try again in a minute.`);
+      if (credentialKey(a) !== credentials || !zaiAccounts().includes(a)) return fail(status, message);
       if (status === 401) {
         a.problem = 'Z.ai rejected its token (HTTP 401).';
         persist();
         return fail(503, `Z.ai rejected the token of account "${label(a)}". Import a fresh copy of it, or choose another account under Providers → Z.ai (ZCode).`);
       }
       if (isQuota(status, code)) {
-        const at = await quotaReset(a, model);
+        const at = quotaReset(a, model);
         (a.exhausted ||= {})[model] = at;
         persist();
         return quotaFail(a, model, at);
@@ -572,7 +644,9 @@ export async function zaiChat(
   const z = zaiState();
   const affinityKey = affinityKeyFromPayload(ctx?.nativeAnthropic || chat, ctx?.clientKeyId || '', ctx?.affinityScope || '');
   const excludeIds = new Set<string>();
-  const maxAccounts = 3;
+  // service.py:479 walks max_attempts accounts, never a fixed 3: a bigger pool
+  // with capped accounts must still be able to reach a healthy one.
+  const maxAccounts = Math.max(1, Math.min(20, z.maxAttempts ?? DEFAULT_POOL_SETTINGS.maxAttempts));
   const cooldownMs = Math.max(1000, (z.cooldownSec ?? DEFAULT_POOL_SETTINGS.cooldownSec) * 1000);
   const blockedCooldownMs = Math.max(5000, (z.blockedModelCooldownSec ?? DEFAULT_POOL_SETTINGS.blockedModelCooldownSec) * 1000);
   let lastFail: Response | undefined;
@@ -606,13 +680,13 @@ export async function zaiChat(
 
         let r: Response;
         try {
-          r = await networkFetch(url, {
+          r = await inspectStreamStart(await networkFetch(url, {
             method: 'POST',
             headers: clientHeaders(a.token, a.deviceMid, false, { sessionId, anthropicBeta: ctx?.nativeAnthropic?.['anthropic-beta'] }),
             body: JSON.stringify(body),
             signal,
             polygateQuiet: true,
-          }, route.id);
+          }, route.id));
         } catch (err: any) {
           if (signal.aborted) throw err;
           const alt = routeAfter(p, route, triedRoutes);
@@ -622,9 +696,11 @@ export async function zaiChat(
             overloadTry--;
             continue;
           }
-          a.cooldownUntil = Date.now() + cooldownMs;
-          recordAccountError(a, 502, 'transport_error', String(err?.message || err), model);
-          persist();
+          if (credentialKey(a) === credentials && zaiAccounts().includes(a)) {
+            a.cooldownUntil = Date.now() + cooldownMs;
+            recordAccountError(a, 502, 'transport_error', String(err?.message || err), model);
+            persist();
+          }
           excludeIds.add(a.id);
           lastFail = fail(502, `Z.ai transport failed via ${route.name}: ${redactError(String(err?.message || err))}`);
           break;
@@ -633,8 +709,10 @@ export async function zaiChat(
         const isJson = /application\/json/i.test(r.headers.get('content-type') || '');
         if (r.ok && !isJson && r.body) {
           edgeBreaker.noteSuccess();
-          a.authStrikes = 0;
-          a.quotaStrikes = 0;
+          if (credentialKey(a) === credentials && zaiAccounts().includes(a)) {
+            a.authStrikes = 0;
+            a.quotaStrikes = 0;
+          }
           streamOwned = true;
           return new Response(toOpenAI(r.body, model, safeRelease), {
             status: 200,
@@ -675,24 +753,27 @@ export async function zaiChat(
         recordAccountError(a, status, code, message, model);
 
         if (status === 401) {
+          const generation = getCredentialGeneration(a.id);
           if (!authRefreshed && await refreshAccountToken(a, true, credentials).catch(() => false)) {
             authRefreshed = true;
             credentials = credentialKey(a);
             overloadTry--;
             continue;
           }
-          a.authStrikes = (a.authStrikes || 0) + 1;
-          if (a.authStrikes >= 3) a.problem = 'Z.ai rejected its token (HTTP 401).';
-          else a.cooldownUntil = Date.now() + cooldownMs;
-          persist();
+          if (getCredentialGeneration(a.id) === generation && zaiAccounts().includes(a)) {
+            a.authStrikes = (a.authStrikes || 0) + 1;
+            if (a.authStrikes >= 3) a.problem = 'Z.ai rejected its token (HTTP 401).';
+            else a.cooldownUntil = Date.now() + cooldownMs;
+            persist();
+          }
           excludeIds.add(a.id);
           lastFail = fail(503, `Z.ai rejected the token of account "${label(a)}".`);
           break;
         }
 
         if (isQuota(status, code)) {
-          const at = await quotaReset(a, model);
-          capModel(a, model, at - Date.now(), code, message, true);
+          const at = quotaReset(a, model);
+          capModel(a, model, at - Date.now(), isQuota(0, code) ? code : 'MODEL_CAPPED', message, true);
           const quota = a.quotas?.[model];
           if (!(quota?.remaining && quota.remaining > 0) && !(quota?.resetsAt && quota.resetsAt > Date.now() + 1000)) {
             a.quotaStrikes = (a.quotaStrikes || 0) + 1;

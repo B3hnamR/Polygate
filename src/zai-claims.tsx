@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Calendar, CheckCircle2, Gift, Loader2, Play, ShieldCheck, Square, Ticket } from 'lucide-react';
 import { api } from './api';
 import { Badge, Button, Field, Progress, Select, Toggle, usePoll, when } from './ui';
@@ -18,6 +18,7 @@ type ClaimsSnapshot = {
     finishedAt: number;
     currentEmail: string;
     lastError: string;
+    batchError?: string;
     results: {
       accountId: string;
       email: string;
@@ -66,6 +67,8 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
   const [schedDirty, setSchedDirty] = useState(false);
   const [poolCfg, setPoolCfg] = useState({ size: 0, ttlSeconds: 75 });
   const [poolDirty, setPoolDirty] = useState(false);
+  const scheduleRevision = useRef(0);
+  const poolRevision = useRef(0);
 
   useEffect(() => {
     if (data && !schedDirty) {
@@ -226,6 +229,7 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
               <input
                 value={sched.dailyTime}
                 onChange={e => {
+                  scheduleRevision.current++;
                   setSchedDirty(true);
                   setSched(s => ({ ...s, dailyTime: e.target.value }));
                 }}
@@ -236,6 +240,7 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
               <Select
                 value={String(sched.utcOffsetHours)}
                 onChange={v => {
+                  scheduleRevision.current++;
                   setSchedDirty(true);
                   setSched(s => ({ ...s, utcOffsetHours: Number(v) }));
                 }}
@@ -249,6 +254,7 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
           <Toggle
             checked={sched.enabled}
             onChange={v => {
+              scheduleRevision.current++;
               setSchedDirty(true);
               setSched(s => ({ ...s, enabled: v }));
             }}
@@ -260,7 +266,10 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
             </p>
           )}
           <div className="form-actions">
-            <Button variant="primary" disabled={!!busy} onClick={async () => { if (await run('sched', '/admin/zai/claims/schedule', sched, 'Claim schedule saved')) setSchedDirty(false); }}>
+            <Button variant="primary" disabled={!!busy} onClick={async () => {
+              const revision = scheduleRevision.current;
+              if (await run('sched', '/admin/zai/claims/schedule', sched, 'Claim schedule saved') && scheduleRevision.current === revision) setSchedDirty(false);
+            }}>
               Save Schedule
             </Button>
             <Button disabled={!!busy} onClick={() => void run('run-now', '/admin/zai/claims/schedule', { runNow: true }, 'Triggered scheduled claim pass')}>
@@ -293,6 +302,7 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
                 max={10}
                 value={poolCfg.size}
                 onChange={e => {
+                  poolRevision.current++;
                   setPoolDirty(true);
                   setPoolCfg(c => ({ ...c, size: Number(e.target.value) }));
                 }}
@@ -305,6 +315,7 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
                 max={90}
                 value={poolCfg.ttlSeconds}
                 onChange={e => {
+                  poolRevision.current++;
                   setPoolDirty(true);
                   setPoolCfg(c => ({ ...c, ttlSeconds: Number(e.target.value) }));
                 }}
@@ -312,7 +323,10 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
             </Field>
           </div>
           <div className="form-actions">
-            <Button variant="primary" disabled={!!busy} onClick={async () => { if (await run('cap-cfg', '/admin/zai/captcha/config', poolCfg, 'Captcha pool updated')) setPoolDirty(false); }}>
+            <Button variant="primary" disabled={!!busy} onClick={async () => {
+              const revision = poolRevision.current;
+              if (await run('cap-cfg', '/admin/zai/captcha/config', poolCfg, 'Captcha pool updated') && poolRevision.current === revision) setPoolDirty(false);
+            }}>
               Save Pool Config
             </Button>
             <Button disabled={!!busy} onClick={async () => {

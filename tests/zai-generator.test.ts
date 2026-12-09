@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspectKiloConfig, stripJsonComments, syncKiloReasoning } from '../backend/client-sync';
@@ -7,7 +7,8 @@ import { addVerified, storedProxies } from '../backend/proxy-engine';
 import { settings } from '../backend/state';
 import { AutoGenerateController, validateAutoGenConfig } from '../backend/zai-autogen';
 import { findGeneratorDir, findMailWorkerDir, runDoctor } from '../backend/zai-doctor';
-import { clearFinishedWorkers, getWorkerDetails, importGeneratedResultFiles, listWorkers, publicGeneratorSettings, resolveWorkerExit, spawnGeneratorWorker, updateGeneratorSettings } from '../backend/zai-generator';
+import { clearFinishedWorkers, getWorkerDetails, importGeneratedResultFiles, launchManualWorkers, listWorkers, publicGeneratorSettings, pruneGeneratorArtifacts, removeWorkerProfiles, resolveWorkerExit, spawnGeneratorWorker, updateGeneratorSettings } from '../backend/zai-generator';
+import { adoptGeneratedAccount, MAX_ZAI_ACCOUNTS } from '../backend/zai-auth';
 import { zaiAccounts } from '../backend/zai-pool';
 import { preserveTestState } from './setup';
 import { clearZaiProxyLists, lookupProxyCountries, markZaiProxyOutcome, pickZaiSignupProxy, zaiProxyStatus } from '../backend/zai-proxies';
@@ -77,23 +78,56 @@ test('client-sync strips JSONC comments, inspects Kilo models, and patches reaso
   const inspected = inspectKiloConfig(kiloPath);
   expect(inspected.found).toBe(true);
   expect(inspected.gatewayProviders).toEqual(['polygate']);
-  expect(inspected.modelsMissingFlag).toEqual(['glm-5.4', 'text-embed-3']);
+  // client_sync.py flags reasoning models only: an embedding model under a
+  // Polygate provider must never get a thinking selector.
+  expect(inspected.modelsMissingFlag).toEqual(['glm-5.4']);
   expect(inspected.needsSync).toBe(true);
 
   const dry = syncKiloReasoning({ path: kiloPath, dryRun: true });
-  expect(dry.models).toEqual(['glm-5.4', 'text-embed-3']);
+  expect(dry.models).toEqual(['glm-5.4']);
 
   const res = syncKiloReasoning({ path: kiloPath });
   expect(res.ok).toBe(true);
-  expect(res.changed).toBe(2);
+  expect(res.changed).toBe(1);
   expect(existsSync(res.backup)).toBe(true);
 
   const updated = JSON.parse(stripJsonComments(readFileSync(kiloPath, 'utf8')));
   expect(updated.provider.polygate.models['glm-5.4'].reasoning).toBe(true);
   expect(updated.provider.polygate.models['glm-5.4'].variants.high.reasoning_effort).toBe('high');
   expect(updated.provider.polygate.models['glm-5.4'].variants.max.reasoning_effort).toBe('max');
-  expect(updated.provider.polygate.models['text-embed-3'].reasoning).toBe(true);
+  expect(updated.provider.polygate.models['text-embed-3'].reasoning).toBeUndefined();
   expect(inspectKiloConfig(kiloPath).needsSync).toBe(false);
+});
+
+test('client-sync recognises a remote Polygate server, not just loopback', () => {
+  const kiloPath = join(tempDir, 'kilo-remote.jsonc');
+  writeFileSync(
+    kiloPath,
+    `{
+      "provider": {
+        "remote": {
+          "options": { "baseURL": "https://polygate.example/v1" },
+          "models": { "glm-5.4": { "name": "GLM-5.4" } }
+        },
+        "stranger": {
+          "options": { "baseURL": "https://localhost.evil.test/v1" },
+          "models": { "glm-5.4": { "name": "GLM-5.4" } }
+        }
+      }
+    }`,
+    'utf8'
+  );
+
+  expect(inspectKiloConfig(kiloPath).gatewayProviders).toEqual([]);
+
+  const previous = settings.https;
+  settings.https = { mode: 'domain', domain: 'polygate.example', httpPort: 80, redirect: true };
+  try {
+    // A remote install is still this gateway; a lookalike host is not.
+    expect(inspectKiloConfig(kiloPath).gatewayProviders).toEqual(['remote']);
+  } finally {
+    settings.https = previous;
+  }
 });
 
 test('zai-doctor locates bundled generator/mail-worker/captcha-mint resources cleanly', async () => {
@@ -321,3 +355,105 @@ test('a durable registration survives restart and late Stop without double-count
   expect(controller.snapshot().counts.qualified).toBe(1);
   expect(new AutoGenerateController({ journalPath: journal }).snapshot().counts.qualified).toBe(1);
 });
+
+test('a full pool refuses new accounts and Auto Generate stops with pool_full instead of launching', async () => {
+  const pool = zaiAccounts();
+  for (let i = 0; i < MAX_ZAI_ACCOUNTS; i++) pool.push({ id: `full-${i}`, email: `full${i}@example.test`, name: '', token: 't', deviceMid: 'd', expiresAt: 0, enabled: true, addedAt: 1 });
+  expect(() => adoptGeneratedAccount('new@example.test', fakeJwt('77777777-7777-4777-8777-777777777777'), 'mid')).toThrow(/at most 2000/);
+  // An existing account can still be refreshed at the cap.
+  expect(() => adoptGeneratedAccount('full0@example.test', fakeJwt('full-0'), 'mid')).not.toThrow();
+  let launched = 0;
+  const controller = new AutoGenerateController({ journalPath: join(tempDir, 'full.json'), hooks: {
+    preflight: async () => ({ ok: true }),
+    launchAttempt: async () => { launched++; return { stop: () => {}, done: new Promise(() => {}) }; },
+  } });
+  await controller.start({ target: 1, attemptLimit: 1, cooldownSeconds: 0 });
+  await Bun.sleep(30);
+  expect(launched).toBe(0);
+  expect(controller.snapshot().status).toBe('failed');
+  expect(controller.snapshot().reason).toBe('pool_full');
+});
+
+test('filling the account pool while a sibling is active prevents replacement workers', async () => {
+  const pool = zaiAccounts();
+  for (let i = 0; i < MAX_ZAI_ACCOUNTS - 1; i++) {
+    pool.push({ id: `near-full-${i}`, email: '', name: '', token: 't', deviceMid: 'd', expiresAt: 0, enabled: true, addedAt: 1 });
+  }
+  const finish: Array<(result: { category: string }) => void> = [];
+  const controller = new AutoGenerateController({ journalPath: join(tempDir, 'fills-during-run.json'), hooks: {
+    preflight: async () => ({ ok: true }),
+    launchAttempt: async attemptId => {
+      const attempt = Promise.withResolvers<{ category: string }>();
+      finish.push(attempt.resolve);
+      return { stop: () => attempt.resolve({ category: 'stopped' }), done: attempt.promise.then(result => ({ ...result, attemptId })) };
+    },
+  } });
+  await controller.start({ target: 3, attemptLimit: 5, concurrency: 2, cooldownSeconds: 0 });
+  try {
+    await Bun.sleep(30);
+    expect(finish).toHaveLength(2);
+    pool.push({ ...pool[0], id: 'last-slot' });
+    finish[0]({ category: 'no_plan' });
+    await Bun.sleep(100);
+    expect(finish).toHaveLength(2);
+    finish[1]({ category: 'no_plan' });
+    await Bun.sleep(100);
+    expect(controller.snapshot().reason).toBe('pool_full');
+  } finally {
+    controller.stop();
+  }
+});
+
+test("worker cleanup removes only that worker's profiles and caps logs and screenshots, never recovery files", () => {
+  const out = join(tempDir, 'artifacts');
+  for (const d of ['profiles', 'results', 'screenshots', join('logs', 'workers')]) mkdirSync(join(out, d), { recursive: true });
+  const mine = ['.pw-profileauto-run-1', '.pw-profile-auto-run-1-abc-user'];
+  const other = ['.pw-profileauto-run-2', '.pw-profile-auto-run-2-def-user'];
+  for (const p of [...mine, ...other]) mkdirSync(join(out, 'profiles', p, 'Default'), { recursive: true });
+  const recovery = ['accountsauto-run-1.txt', 'plansauto-run-1.jsonl', 'startplan_claimed.txt', 'starterauto-run-1.txt'];
+  for (const f of recovery) writeFileSync(join(out, 'results', f), 'keep');
+  writeFileSync(join(out, 'registered.json'), '{"emails":[]}');
+  removeWorkerProfiles(out, 'auto-run-1');
+  expect(readdirSync(join(out, 'profiles')).sort()).toEqual(other.sort());
+
+  const base = Date.now() / 1000;
+  for (let i = 0; i < 5; i++) {
+    const log = join(out, 'logs', 'workers', `w${i}.log`);
+    const shot = join(out, 'screenshots', `s${i}.png`);
+    writeFileSync(log, 'x'); writeFileSync(shot, 'x');
+    utimesSync(log, base - 100 + i, base - 100 + i); utimesSync(shot, base - 100 + i, base - 100 + i);
+  }
+  pruneGeneratorArtifacts(out, 2, 3);
+  expect(readdirSync(join(out, 'logs', 'workers')).sort()).toEqual(['w3.log', 'w4.log']);
+  expect(readdirSync(join(out, 'screenshots')).sort()).toEqual(['s2.png', 's3.png', 's4.png']);
+  expect(readdirSync(join(out, 'results')).sort()).toEqual(recovery.sort());
+  expect(existsSync(join(out, 'registered.json'))).toBe(true);
+});
+
+test('a multi-worker start that fails part way reports the workers that started plus the error', async () => {
+  let calls = 0;
+  const kinds: (string | undefined)[] = [];
+  const spawn = async (o: any) => {
+    kinds.push(o.kind);
+    if (++calls === 2) throw new Error('No proxy or exit route available');
+    return { worker: { id: `w-${calls}` } };
+  };
+  expect(await launchManualWorkers(3, {}, spawn)).toEqual({ started: ['w-1'], error: 'No proxy or exit route available' });
+  expect(calls).toBe(2);
+  expect(kinds).toEqual(['manual', 'manual']);
+  expect(await launchManualWorkers(2, {}, async () => ({ worker: { id: 'ok' } }))).toEqual({ started: ['ok', 'ok'], error: '' });
+  await expect(launchManualWorkers(2, {}, async () => { throw new Error('mail not ready'); })).rejects.toMatchObject({ status: 400, message: 'mail not ready' });
+});
+
+test('an inbox that rejects the poll stops the worker at once and withdraws email readiness', async () => {
+  writeFileSync(join(tempDir, 'main.py'), "import time\nprint('inbox poll got HTTP 401: {\"error\":\"unauthorized\"}', flush=True)\ntime.sleep(60)\n");
+  updateGeneratorSettings({ zcodeautoDir: tempDir, options: { ipSources: ['direct'], captcha: 'classic', claimStart: false } });
+  settings.zai!.mail = { inboxUrl: 'https://fixture.workers.dev/inbox', inboxSecret: 'fixture-secret', inboxOk: true, rotateDomains: true, domains: [{ domain: 'example.com', enabled: true, routingStatus: 'routed' }] };
+  const began = Date.now();
+  const spawned = await spawnGeneratorWorker({ kind: 'manual', ipSources: ['direct'], captcha: 'classic' });
+  const worker = await spawned.done;
+  expect(Date.now() - began).toBeLessThan(20_000);
+  expect(worker.category).toBe('mail_error');
+  expect(settings.zai!.mail!.inboxOk).toBe(false);
+  expect(worker.logs.some(l => l.includes('open Email setup'))).toBe(true);
+}, 30_000);

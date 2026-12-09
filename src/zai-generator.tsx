@@ -97,6 +97,26 @@ const ALL_IP_SOURCES: { id: 'pool' | 'direct' | 'psiphon' | 'surfshark' | 'pin';
 ];
 
 /**
+ * A saved config from before ipSources existed carries only the legacy
+ * ipSource. Lift it into the list on load, so the chip the UI already shows as
+ * selected can actually be toggled off.
+ */
+function normalizeAutoConfig(cfg: AutoGenSnap['config']): AutoGenSnap['config'] {
+  if (cfg.ipSources?.length) return cfg;
+  return { ...cfg, ipSources: [cfg.ipSource] as AutoGenSnap['config']['ipSources'] };
+}
+
+/**
+ * Numeric inputs keep the last valid value while a field is mid-edit: an empty
+ * box yields 0 and a partial entry yields NaN, both of which the backend
+ * rejects (validateAutoGenConfig) if a save lands at that moment.
+ */
+const numberOr = (raw: string, previous: number): number => {
+  const n = Number(raw);
+  return raw.trim() === '' || !Number.isFinite(n) ? previous : n;
+};
+
+/**
  * Worker log tail. Follows new output, but stops following the moment the
  * reader scrolls up, so a log that is being read does not yank itself away.
  * Switching worker always jumps to the newest line.
@@ -186,6 +206,8 @@ function WorkerCard({ w, platform, open, onToggle, onStop, onRemove, busy, notic
   );
 }
 
+let saveQueue = Promise.resolve();
+
 export function ZaiGeneratorPage({
   mode,
   notice,
@@ -195,7 +217,8 @@ export function ZaiGeneratorPage({
   notice: Notice;
   go: (p: 'Email setup' | 'Doctor' | 'Providers') => void;
 }) {
-  const { data, reload, error } = usePoll<GenSnapshot>('/admin/zai/generator', 2000);
+  const [settingsReady, setSettingsReady] = useState(false);
+  const { data, reload, error } = usePoll<GenSnapshot>('/admin/zai/generator', 2000, settingsReady);
   const { data: autoData, reload: reloadAuto } = usePoll<{ status: AutoGenSnap; savedConfig: AutoGenSnap['config'] }>('/admin/zai/autogen', 2000);
   const [busy, setBusy] = useState('');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -212,30 +235,49 @@ export function ZaiGeneratorPage({
 
   useEffect(() => {
     if (data && !manualDirty) setManualForm(data.settings);
-    if (autoData && !autoDirty) setAutoForm(autoData.savedConfig);
+    if (autoData && !autoDirty) setAutoForm(normalizeAutoConfig(autoData.savedConfig));
   }, [data, autoData]);
 
-  // Every selection is a preference, not a draft: persist edits shortly after
-  // they stop changing, so a reload never silently reverts what was picked.
-  // The API key is excluded; it is only sent by the explicit save.
-  const saveQueue = useRef(Promise.resolve());
+  // Debounce edits, but flush the last pending save when leaving the page.
+  const pendingSave = useRef<{ timer: ReturnType<typeof setTimeout>; save: () => void } | null>(null);
+  const starting = useRef(false);
   const currentForm = useRef(manualForm);
   currentForm.current = manualForm;
-  function persistOptions(form: GenSnapshot['settings']) {
-    const saved = saveQueue.current.catch(() => {}).then(async () => {
-      await api('/admin/zai/generator/settings', form);
+  function persistOptions(form: GenSnapshot['settings'], apiKey?: string) {
+    if (pendingSave.current) {
+      clearTimeout(pendingSave.current.timer);
+      pendingSave.current = null;
+    }
+    const payload = { ...form, aiJudge: { url: form.aiJudge.url, model: form.aiJudge.model, apiKey } };
+    const saved = saveQueue.catch(() => {}).then(async () => {
+      await api('/admin/zai/generator/settings', payload);
+      await reload();
       if (currentForm.current === form) setManualDirty(false);
     });
-    saveQueue.current = saved;
+    saveQueue = saved;
     return saved;
   }
   useEffect(() => {
-    if (!manualDirty || !manualForm) return;
-    let queued = false;
-    const save = () => { queued = true; void persistOptions(manualForm).catch(() => {}); };
-    const t = setTimeout(save, 600);
-    return () => { clearTimeout(t); if (!queued) save(); };
+    if (!manualDirty || !manualForm) {
+      pendingSave.current = null;
+      return;
+    }
+    const save = () => {
+      pendingSave.current = null;
+      void persistOptions(manualForm).catch(e => notice(e?.message || 'Could not save signup options', 'error'));
+    };
+    const timer = setTimeout(save, 600);
+    pendingSave.current = { timer, save };
+    return () => clearTimeout(timer);
   }, [manualForm, manualDirty]);
+  useEffect(() => {
+    let mounted = true;
+    void saveQueue.catch(() => {}).then(() => { if (mounted) setSettingsReady(true); });
+    return () => {
+      mounted = false;
+      pendingSave.current?.save();
+    };
+  }, []);
 
   async function run<T = any>(name: string, path: string, body: unknown, okMsg = ''): Promise<T | null> {
     setBusy(name);
@@ -360,7 +402,7 @@ export function ZaiGeneratorPage({
                 value={autoForm.target}
                 onChange={e => {
                   setAutoDirty(true);
-                  setAutoForm(f => f && ({ ...f, target: Number(e.target.value) }));
+                  setAutoForm(f => f && ({ ...f, target: numberOr(e.target.value, f.target) }));
                 }}
               />
             </Field>
@@ -372,7 +414,7 @@ export function ZaiGeneratorPage({
                 value={autoForm.attemptLimit}
                 onChange={e => {
                   setAutoDirty(true);
-                  setAutoForm(f => f && ({ ...f, attemptLimit: Number(e.target.value) }));
+                  setAutoForm(f => f && ({ ...f, attemptLimit: numberOr(e.target.value, f.attemptLimit) }));
                 }}
               />
             </Field>
@@ -384,7 +426,7 @@ export function ZaiGeneratorPage({
                 value={autoForm.concurrency}
                 onChange={e => {
                   setAutoDirty(true);
-                  setAutoForm(f => f && ({ ...f, concurrency: Number(e.target.value) }));
+                  setAutoForm(f => f && ({ ...f, concurrency: numberOr(e.target.value, f.concurrency) }));
                 }}
               />
             </Field>
@@ -396,7 +438,7 @@ export function ZaiGeneratorPage({
                 value={autoForm.cooldownSeconds}
                 onChange={e => {
                   setAutoDirty(true);
-                  setAutoForm(f => f && ({ ...f, cooldownSeconds: Number(e.target.value) }));
+                  setAutoForm(f => f && ({ ...f, cooldownSeconds: numberOr(e.target.value, f.cooldownSeconds) }));
                 }}
               />
             </Field>
@@ -408,7 +450,7 @@ export function ZaiGeneratorPage({
                 value={autoForm.failureLimit}
                 onChange={e => {
                   setAutoDirty(true);
-                  setAutoForm(f => f && ({ ...f, failureLimit: Number(e.target.value) }));
+                  setAutoForm(f => f && ({ ...f, failureLimit: numberOr(e.target.value, f.failureLimit) }));
                 }}
               />
             </Field>
@@ -420,7 +462,7 @@ export function ZaiGeneratorPage({
                 value={autoForm.timeoutSeconds}
                 onChange={e => {
                   setAutoDirty(true);
-                  setAutoForm(f => f && ({ ...f, timeoutSeconds: Number(e.target.value) }));
+                  setAutoForm(f => f && ({ ...f, timeoutSeconds: numberOr(e.target.value, f.timeoutSeconds) }));
                 }}
               />
             </Field>
@@ -708,25 +750,39 @@ export function ZaiGeneratorPage({
             variant="primary"
             disabled={!!busy}
             onClick={async () => {
-              try { await persistOptions(manualForm); }
-              catch (e: any) { notice(e.message || 'Could not save signup options', 'error'); return; }
-              await run(
-                'man-start',
-                '/admin/zai/generator/start',
-                {
-                  count: manualCount,
-                  ipSources: manualForm.options.ipSources,
-                  proxyTypes: manualForm.options.proxyTypes,
-                  countryFilter: manualForm.options.countryFilter,
-                  pinnedProxy: manualForm.options.pinnedProxy,
-                  vpnMode: manualForm.options.vpnMode,
-                  vpnPick: manualForm.options.vpnPick,
-                  captcha: manualForm.options.captcha,
-                  browserDisplay: manualForm.options.browserDisplay,
-                  claimStart: manualForm.options.claimStart,
-                },
-                'Launched signup worker'
-              );
+              if (starting.current) return;
+              starting.current = true;
+              setBusy('man-start');
+              try {
+                await persistOptions(manualForm);
+                const launched = await run<{ started?: string[]; error?: string }>(
+                  'man-start',
+                  '/admin/zai/generator/start',
+                  {
+                    count: manualCount,
+                    ipSources: manualForm.options.ipSources,
+                    proxyTypes: manualForm.options.proxyTypes,
+                    countryFilter: manualForm.options.countryFilter,
+                    pinnedProxy: manualForm.options.pinnedProxy,
+                    vpnMode: manualForm.options.vpnMode,
+                    vpnPick: manualForm.options.vpnPick,
+                    captcha: manualForm.options.captcha,
+                    browserDisplay: manualForm.options.browserDisplay,
+                    claimStart: manualForm.options.claimStart,
+                  },
+                );
+                // Some workers may have started before a later one failed: say how many run, and why the rest did not.
+                if (launched) {
+                  const n = launched.started?.length || 0;
+                  if (launched.error) notice(`Started ${n} of ${manualCount} signup workers. The rest did not start: ${launched.error}`, 'error');
+                  else notice(n === 1 ? 'Launched signup worker' : `Launched ${n} signup workers`);
+                }
+              } catch (e: any) {
+                notice(e.message || 'Could not save signup options', 'error');
+              } finally {
+                starting.current = false;
+                setBusy('');
+              }
             }}
           >
             <Play size={14} /> Start Manual Signup ({manualCount})
@@ -743,13 +799,16 @@ export function ZaiGeneratorPage({
           <Button
             disabled={!!busy || (!manualDirty && !judgeKey)}
             onClick={async () => {
-              const payload = {
-                ...manualForm,
-                ...(judgeKey.trim() ? { aiJudge: { ...manualForm.aiJudge, apiKey: judgeKey.trim() } } : {}),
-              };
-              if (await run('save-gen', '/admin/zai/generator/settings', payload, 'Generator settings saved')) {
-                setManualDirty(false);
-                setJudgeKey('');
+              setBusy('save-gen');
+              try {
+                // An empty box means "keep the saved key": an empty string would be stored and wipe it.
+                await persistOptions(manualForm, judgeKey.trim() || undefined);
+                setJudgeKey(current => current === judgeKey ? '' : current);
+                notice('Generator settings saved');
+              } catch (e: any) {
+                notice(e.message || 'Could not save signup options', 'error');
+              } finally {
+                setBusy('');
               }
             }}
           >

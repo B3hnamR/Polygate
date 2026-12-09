@@ -1,9 +1,15 @@
-/* Night sea. Two groups of colour:
-   - Brand: one teal family (canvas, surfaces, text, accents, rail). Everything that is not a signal uses it.
+/* Colour, type and shape tokens. Two groups of colour:
+   - Brand: one family per theme (canvas, surfaces, text, accents, rail). Everything that is not a signal uses it.
    - Signals: status (green / amber / red) and the Agent's kinds of work (--kind-*). These are categorical, used only to tell
-     things apart, always next to an icon or a word, and each one keeps 4.5:1 on every surface in both themes.
-   Light by default, dark when Windows (or the Settings choice) asks for it. Light text tokens (--muted, --accent-2,
-   --placeholder) are dark enough for 4.5:1 on the deepest light surface they sit on (--stock-1). */
+     things apart, always next to an icon or a word, and each one keeps 4.5:1 on every surface in both modes.
+   What the page is told through <html> (public/theme-boot.js before the first paint, src/appearance.ts afterwards):
+   - data-mode="light" | "dark": the mode in use. "System" is resolved to one of the two, so no theme is written twice.
+   - data-theme: absent for Night sea (the default below), else the theme's id.
+   - data-font and data-text: the interface font and the text size.
+   Light text tokens (--muted, --accent-2, --placeholder) are dark enough for 4.5:1 on the deepest light surface they sit on
+   (--stock-1); tests/appearance.test.ts checks every theme. */
+
+/* --- Night sea (default): one teal family --- */
 :root{color-scheme:light;
 --canvas:#eef3f1;--sidebar:#183d3d;--surface:#f8fbfa;--surface-raised:#e3ece8;--table-head:transparent;--hover:#183d3d0f;--selection:#c6d8d1;
 --text:#040d12;--text-secondary:#2c4545;--muted:#425b55;--placeholder:#536a64;
@@ -17,21 +23,15 @@
 --rail:#183d3d;--rail-ink:#e7f0ec;--rail-ink2:#a9c3b9;
 --stock-1:#c6d8d1;--stock-2:#dfe9e4;--stock-3:#b2c8bf;--stamp:#183d3d;
 --lift:0 12px 26px -12px #040d1259,0 2px 4px #040d121a;--rest:0 1px 0 #040d121f;
---font:'Barlow','Vazirmatn Variable','Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;--display:'Barlow Condensed','Barlow','Vazirmatn Variable',sans-serif;--stamp-font:'Doto','Cascadia Code',monospace;--mono:'Cascadia Code',Consolas,'Vazirmatn Variable',monospace}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;
---canvas:#040d12;--sidebar:#183d3d;--surface:#0a1a1f;--surface-raised:#12262a;--hover:#93b1a612;--selection:#264a42;
---text:#e4eeea;--text-secondary:#c3d4cd;--muted:#93aba2;--placeholder:#7b938b;
---line:#e4eeea1c;--line-strong:#e4eeea3d;
---accent:#93b1a6;--accent-hover:#b5cdc4;--accent-dim:#5c8374;--accent-2:#93b1a6;--accent-2-dim:#5c8374;--on-accent:#040d12;
---accent-soft:#93b1a61a;--accent-line:#93b1a657;--accent-2-soft:#93b1a614;--accent-2-line:#93b1a64d;
---brand-gradient:#93b1a6;--bar-gradient:#5c8374;
---green:#6bd39c;--green-soft:#6bd39c1a;--amber:#f0a35d;--amber-soft:#f0a35d1a;--red:#ff8d92;--red-soft:#ff8d921a;--red-dim:#b2454c;--red-surface:#2a1316;
---kind-think:#b79cf0;--kind-read:#8fb8f2;--kind-search:#7fd0d6;--kind-edit:#6bd39c;--kind-run:#f0a35d;--kind-web:#e8cf6a;--kind-agent:#f29ccc;--kind-todo:#a9b8c2;
---shadow:#0009;
---rail:#183d3d;--rail-ink:#e7f0ec;--rail-ink2:#93b1a6;
---stock-1:#14302f;--stock-2:#1d3b37;--stock-3:#264a42;--stamp:#93b1a6;
---lift:0 14px 30px -12px #000c,0 2px 6px #0007;--rest:0 1px 0 #0006}}
-:root[data-theme="dark"]{color-scheme:dark;
+--font:'Barlow','Vazirmatn Variable','Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;--display:'Barlow Condensed','Barlow','Vazirmatn Variable',sans-serif;--stamp-font:'Doto','Cascadia Code',monospace;--mono:'Cascadia Code',Consolas,'Vazirmatn Variable',monospace;
+/* Type scale: seven text sizes and three display sizes, all multiplied by the text size chosen in Settings. */
+--text-scale:1;
+--fs-2xs:calc(11.5px*var(--text-scale));--fs-xs:calc(12.5px*var(--text-scale));--fs-sm:calc(13.5px*var(--text-scale));--fs-md:calc(14.5px*var(--text-scale));
+--fs-base:calc(15px*var(--text-scale));--fs-lg:calc(16.5px*var(--text-scale));--fs-xl:calc(18px*var(--text-scale));
+--fs-d1:calc(24px*var(--text-scale));--fs-d2:calc(32px*var(--text-scale));--fs-d3:calc(40px*var(--text-scale));
+/* Corners: small marks, controls, panels, large surfaces, and full pills for chips. */
+--r-xs:4px;--r-sm:6px;--r-md:8px;--r-lg:12px;--r-pill:999px}
+:root[data-mode="dark"]{color-scheme:dark;
 --canvas:#040d12;--sidebar:#183d3d;--surface:#0a1a1f;--surface-raised:#12262a;--hover:#93b1a612;--selection:#264a42;
 --text:#e4eeea;--text-secondary:#c3d4cd;--muted:#93aba2;--placeholder:#7b938b;
 --line:#e4eeea1c;--line-strong:#e4eeea3d;
@@ -44,3 +44,102 @@
 --rail:#183d3d;--rail-ink:#e7f0ec;--rail-ink2:#93b1a6;
 --stock-1:#14302f;--stock-2:#1d3b37;--stock-3:#264a42;--stamp:#93b1a6;
 --lift:0 14px 30px -12px #000c,0 2px 6px #0007;--rest:0 1px 0 #0006}
+
+/* --- Other themes ---
+   Each names its own brand colours for light and for dark. The tints and lines below are worked out from those, so a theme is one
+   short list and cannot drift from the rest. Signals and shadows come from the mode (above), shared by every theme. */
+:root[data-theme]{
+--sidebar:var(--rail);--stamp:var(--accent);--logo:var(--rail-ink2);--logo-gate:var(--rail);--logo-light:var(--rail-ink);--brand-gradient:var(--accent);--bar-gradient:var(--accent-dim);
+--hover:color-mix(in srgb,var(--text) 6%,transparent);
+--line:color-mix(in srgb,var(--text) 13%,transparent);--line-strong:color-mix(in srgb,var(--text) 28%,transparent);
+--accent-soft:color-mix(in srgb,var(--accent) 8%,transparent);--accent-line:color-mix(in srgb,var(--accent) 32%,transparent);
+--accent-2-soft:color-mix(in srgb,var(--accent-2) 10%,transparent);--accent-2-line:color-mix(in srgb,var(--accent-2) 40%,transparent);
+--green-soft:color-mix(in srgb,var(--green) 10%,transparent);--amber-soft:color-mix(in srgb,var(--amber) 10%,transparent);--red-soft:color-mix(in srgb,var(--red) 9%,transparent)}
+
+/* Mono: black and white. Greys carry the structure; colour appears only for status and the Agent's kinds of work. */
+:root[data-theme="mono"]{
+--canvas:#f4f4f4;--surface:#ffffff;--surface-raised:#ebebeb;--selection:#d9d9d9;
+--text:#0a0a0a;--text-secondary:#2b2b2b;--muted:#555555;--placeholder:#5e5e5e;
+--accent:#0a0a0a;--accent-hover:#2e2e2e;--accent-dim:#6b6b6b;--accent-2:#3d3d3d;--accent-2-dim:#555555;--on-accent:#ffffff;
+--rail:#0a0a0a;--rail-ink:#f4f4f4;--rail-ink2:#a8a8a8;
+--stock-1:#dcdcdc;--stock-2:#e8e8e8;--stock-3:#cfcfcf}
+:root[data-theme="mono"][data-mode="dark"]{
+--canvas:#000000;--surface:#0c0c0c;--surface-raised:#171717;--selection:#333333;
+--text:#f5f5f5;--text-secondary:#d4d4d4;--muted:#a3a3a3;--placeholder:#8a8a8a;
+--accent:#f5f5f5;--accent-hover:#ffffff;--accent-dim:#8a8a8a;--accent-2:#c4c4c4;--accent-2-dim:#8a8a8a;--on-accent:#000000;
+--rail:#141414;--rail-ink:#f5f5f5;--rail-ink2:#a3a3a3;
+--stock-1:#1c1c1c;--stock-2:#242424;--stock-3:#303030}
+
+/* Graphite: cool neutral greys with one blue accent. */
+:root[data-theme="graphite"]{
+--canvas:#f1f3f5;--surface:#fbfcfd;--surface-raised:#e4e8ec;--selection:#c9d6ea;
+--text:#0e1116;--text-secondary:#2f3742;--muted:#4b5563;--placeholder:#525c6b;
+--accent:#2450b8;--accent-hover:#1b3f94;--accent-dim:#6f8fd6;--accent-2:#36508f;--accent-2-dim:#4a64a3;--on-accent:#ffffff;
+--rail:#1b2028;--rail-ink:#e8ecf1;--rail-ink2:#a3adba;
+--stock-1:#d3dae3;--stock-2:#e2e7ed;--stock-3:#c1cad6}
+:root[data-theme="graphite"][data-mode="dark"]{
+--canvas:#0d0f12;--surface:#14171c;--surface-raised:#1d2128;--selection:#26344f;
+--text:#e6e9ee;--text-secondary:#c5cad3;--muted:#98a1ae;--placeholder:#808a98;
+--accent:#8fb0f5;--accent-hover:#b3caf9;--accent-dim:#5c7fc9;--accent-2:#8fb0f5;--accent-2-dim:#5c7fc9;--on-accent:#0d0f12;
+--rail:#171b21;--rail-ink:#e6e9ee;--rail-ink2:#98a1ae;
+--stock-1:#1b2029;--stock-2:#232a35;--stock-3:#2d3644}
+
+/* Sand: warm paper and espresso ink. The accent stays brown so it never reads as the amber or red status colours. */
+:root[data-theme="sand"]{
+--canvas:#f6f1ea;--surface:#fdfaf6;--surface-raised:#ece3d6;--selection:#e3d2b8;
+--text:#1a120b;--text-secondary:#3d3128;--muted:#5f4f42;--placeholder:#6a594b;
+--accent:#3b2a20;--accent-hover:#24180f;--accent-dim:#8c7461;--accent-2:#5f4a3a;--accent-2-dim:#6f5848;--on-accent:#fdf6ec;
+--rail:#2a1d14;--rail-ink:#f4e9dc;--rail-ink2:#c4ab94;
+--stock-1:#e3d4bf;--stock-2:#ede2d2;--stock-3:#d6c3a9}
+:root[data-theme="sand"][data-mode="dark"]{
+--canvas:#120d09;--surface:#1b1410;--surface-raised:#261c16;--selection:#4a3724;
+--text:#f3e9df;--text-secondary:#d9c9b9;--muted:#b09c8a;--placeholder:#9c8878;
+--accent:#e9d8c3;--accent-hover:#f6eadb;--accent-dim:#a08a74;--accent-2:#d4bfa6;--accent-2-dim:#a08a74;--on-accent:#120d09;
+--rail:#21160f;--rail-ink:#f3e9df;--rail-ink2:#b09c8a;
+--stock-1:#2a1e16;--stock-2:#33251b;--stock-3:#402e21}
+
+/* Violet: deep indigo. */
+:root[data-theme="violet"]{
+--canvas:#f3f1f8;--surface:#fbfaff;--surface-raised:#e7e3f1;--selection:#d5cdec;
+--text:#110d1c;--text-secondary:#332c47;--muted:#51496a;--placeholder:#5b5375;
+--accent:#4a2fa3;--accent-hover:#38227f;--accent-dim:#8f7bd0;--accent-2:#56418f;--accent-2-dim:#65509f;--on-accent:#f6f3ff;
+--rail:#1d1633;--rail-ink:#ece8f7;--rail-ink2:#aea4cc;
+--stock-1:#d7d0ea;--stock-2:#e4dff1;--stock-3:#c6bde0}
+:root[data-theme="violet"][data-mode="dark"]{
+--canvas:#0c0a14;--surface:#14111f;--surface-raised:#1e1a2d;--selection:#352b5c;
+--text:#ebe7f5;--text-secondary:#cdc6de;--muted:#a199b8;--placeholder:#887fa1;
+--accent:#b4a2f2;--accent-hover:#cdc0f7;--accent-dim:#7a66c4;--accent-2:#b4a2f2;--accent-2-dim:#7a66c4;--on-accent:#0c0a14;
+--rail:#171329;--rail-ink:#ebe7f5;--rail-ink2:#a199b8;
+--stock-1:#1e1932;--stock-2:#272040;--stock-3:#332a52}
+
+/* High contrast: pure black and white, heavier lines, and stronger status colours. */
+:root[data-theme="contrast"]{
+--canvas:#ffffff;--surface:#ffffff;--surface-raised:#f0f0f0;--selection:#b8ccff;
+--text:#000000;--text-secondary:#111111;--muted:#333333;--placeholder:#444444;
+--accent:#002fa7;--accent-hover:#001f70;--accent-dim:#3355bb;--accent-2:#002fa7;--accent-2-dim:#3355bb;--on-accent:#ffffff;
+--rail:#000000;--rail-ink:#ffffff;--rail-ink2:#d6d6d6;
+--stock-1:#e0e0e0;--stock-2:#ebebeb;--stock-3:#d0d0d0;
+--line:color-mix(in srgb,var(--text) 45%,transparent);--line-strong:color-mix(in srgb,var(--text) 80%,transparent);
+--green:#0b5a2e;--amber:#7a3400;--red:#9b0010;--red-dim:#6b000b}
+:root[data-theme="contrast"][data-mode="dark"]{
+--canvas:#000000;--surface:#000000;--surface-raised:#1a1a1a;--selection:#4d4400;
+--text:#ffffff;--text-secondary:#f0f0f0;--muted:#d0d0d0;--placeholder:#b8b8b8;
+--accent:#ffe14d;--accent-hover:#fff09a;--accent-dim:#c9ac1e;--accent-2:#ffe14d;--accent-2-dim:#c9ac1e;--on-accent:#000000;
+--rail:#000000;--rail-ink:#ffffff;--rail-ink2:#d0d0d0;
+--stock-1:#1a1a1a;--stock-2:#222222;--stock-3:#2e2e2e;
+--green:#7dffb0;--amber:#ffc27a;--red:#ffa0a5;--red-dim:#d0666c}
+
+/* --- Interface font (Settings > Appearance) ---
+   The faces are the bundled ones in agent-fonts.css, loaded only when chosen. Persian keeps Vazirmatn in every choice:
+   'Agent Persian' covers only its script. Without Barlow Condensed, titles and big numbers use the chosen face itself. */
+:root[data-font="inter"]{--font:'Agent Persian','Agent Inter','Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;--display:var(--font)}
+:root[data-font="geist"]{--font:'Agent Persian','Agent Geist','Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;--display:var(--font)}
+:root[data-font="instrument"]{--font:'Agent Persian','Agent Instrument Sans','Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;--display:var(--font)}
+:root[data-font="dm-sans"]{--font:'Agent Persian','Agent DM Sans','Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;--display:var(--font)}
+:root[data-font="figtree"]{--font:'Agent Persian','Agent Figtree','Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;--display:var(--font)}
+:root[data-font="system"]{--font:'Agent Persian','Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;--display:var(--font)}
+
+/* --- Text size --- */
+:root[data-text="small"]{--text-scale:.93}
+:root[data-text="large"]{--text-scale:1.1}
+:root[data-text="larger"]{--text-scale:1.2}

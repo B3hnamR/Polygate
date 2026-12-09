@@ -70,6 +70,7 @@ export type ClaimBatchStatus = {
   finishedAt: number;
   currentEmail: string;
   lastError: string;
+  batchError: string;
   results: ClaimResult[];
 };
 
@@ -92,7 +93,14 @@ export type ClaimOptions = {
   cachedZcodeJwt?: string;
 };
 
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => { clearTimeout(t); reject(signal.reason); }, { once: true });
+  });
+}
+const sleep = abortableSleep;
 const claimRoute = new AsyncLocalStorage<{ proxy: string }>();
 
 function claimFetch(url: string, init: RequestInit & { polygateQuiet?: boolean }, route: string): Promise<Response> {
@@ -189,7 +197,9 @@ export async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: stri
   const authorizeUrl = String(initJson.data.authorize_url || '');
   const stateMatch = /[?&]state=([^&]+)/.exec(authorizeUrl);
   const state = stateMatch ? decodeURIComponent(stateMatch[1]) : '';
-  const intervalMs = Math.max(1, Math.trunc(Number(initJson.data.poll_interval_sec || 2))) * 1000;
+  // device_auth.py:55 clamps both ends: a malformed or changed poll_interval_sec
+  // must not park the batch on one account for minutes.
+  const intervalMs = Math.max(1, Math.min(30, Math.trunc(Number(initJson.data.poll_interval_sec || 2)))) * 1000;
   const redirectUri = `${base.replace(/\/api\/v1$/, '')}/app/oauth/login?redirect=${encodeURIComponent('zcode://oauth/callback')}&app_version=${encodeURIComponent(ver)}`;
 
   const authBody = new URLSearchParams({
@@ -246,7 +256,7 @@ export async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: stri
     if (data?.status === 'expired' || data?.status === 'denied' || data?.status === 'cancelled') {
       throw new GatewayError(`OAuth CLI flow ${data.status}`, 400);
     }
-    if (i < 14) await sleep(intervalMs);
+    if (i < 14) await sleep(intervalMs, signal);
   }
   throw new GatewayError('OAuth CLI poll timed out waiting for ZCode token', 504);
 }
@@ -254,29 +264,24 @@ export async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: stri
 async function resolveZcodeJwtForClaim(account: ZaiAccount, routeId: string, cached?: string, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
   if (cached) return cached;
+  if (/^workos:/i.test(account.token)) return account.token;
   // Direct ZCode JWTs (whose issuer/client matches ZCode CLI/WorkOS or whose balance succeeds directly) work immediately;
   // chat.z.ai tokens are exchanged via the CLI OAuth flow when needed.
   const base = rootZaiApi();
   const ver = zaiClientVersion() || APP_VERSION;
   const mid = perAccountDeviceMid(account);
-  if (!/^workos:/i.test(account.token)) {
-    try {
-      const claims = jwtClaims(account.token);
-      if (claims.iss && /zcode|workos/i.test(String(claims.iss))) {
-        return account.token;
-      }
-      const probe = await claimFetch(
-        `${base}/zcode-plan/billing/balance?app_version=${encodeURIComponent(ver)}`,
-        { headers: clientHeaders(account.token, mid, true), signal: claimSignal(15_000, signal), polygateQuiet: true },
-        routeId
-      );
-      const env: any = await probe.json().catch(() => undefined);
-      if (probe.ok && env?.code === 0 && env.data) {
-        return account.token;
-      }
-    } catch {
-      // Try chat->zcode OAuth exchange below.
-    }
+  try {
+    const claims = jwtClaims(account.token);
+    if (claims.iss && /zcode|workos/i.test(String(claims.iss))) return account.token;
+    const probe = await claimFetch(
+      `${base}/zcode-plan/billing/balance?app_version=${encodeURIComponent(ver)}`,
+      { headers: clientHeaders(account.token, mid, true), signal: claimSignal(15_000, signal), polygateQuiet: true },
+      routeId
+    );
+    const env: any = await probe.json().catch(() => undefined);
+    if (probe.ok && env?.code === 0 && env.data) return account.token;
+  } catch {
+    // Try chat->zcode OAuth exchange below.
   }
   return await exchangeChatForZcodeJwt(account, routeId, undefined, signal);
 }
@@ -696,7 +701,7 @@ export async function claimStartForAccount(
       if (resp.code === 1001 || resp.code === 1005) {
         break;
       }
-      if (attempt === 0) await sleep(2000);
+      if (attempt === 0) await sleep(2000, opts.signal);
     }
     terminalCodes.push(lastCode);
   }
@@ -755,6 +760,7 @@ let batchState: ClaimBatchStatus = {
   finishedAt: 0,
   currentEmail: '',
   lastError: '',
+  batchError: '',
   results: [],
 };
 let batchPromise: Promise<ClaimBatchStatus> | null = null;
@@ -791,6 +797,7 @@ export function startClaimAll(opts: ClaimOptions & { includeAlreadyClaimed?: boo
     finishedAt: 0,
     currentEmail: '',
     lastError: '',
+    batchError: '',
     results: [],
   };
 
@@ -812,8 +819,20 @@ export function startClaimAll(opts: ClaimOptions & { includeAlreadyClaimed?: boo
           if (socks) proxy = await socksBridge(socks);
           signal.throwIfAborted();
           const res = await claimRoute.run({ proxy }, () => claimStartForAccount(acc, { ...opts, forceDirect: !proxy, signal }));
-          if (batchState.stopRequested) break;
-          if (res.claimed && pending.includes(acc) && !opts.dryRun) await settleGeneratedClaim(acc.email);
+          if (res.claimed && pending.includes(acc) && !opts.dryRun) {
+            // api_dash.py _claim_settle: a claim that lands but fails to join
+            // the pool is not a success. The ledger row keeps it recoverable,
+            // so report it instead of counting a claim the pool never got.
+            const settled = await settleGeneratedClaim(acc.email, signal);
+            if (batchState.stopRequested && settled.category === 'stopped') break;
+            if (settled.category !== 'qualified' && settled.category !== 'duplicate') {
+              res.ok = false;
+              res.claimed = false;
+              res.alreadyClaimed = false;
+              res.error = `Claim landed but pool registration failed (${settled.category})`;
+              logEvent('warn', 'zai-claims', `${label(acc)}: ${res.error}`);
+            }
+          } else if (batchState.stopRequested) break;
           batchState.results.push(res);
           batchState.done++;
           if (res.alreadyClaimed) batchState.alreadyClaimed++;
@@ -844,7 +863,7 @@ export function startClaimAll(opts: ClaimOptions & { includeAlreadyClaimed?: boo
           });
         }
         if (i < accounts.length - 1 && !batchState.stopRequested) {
-          await sleep(Math.max(0, opts.delayMs ?? 400));
+          await sleep(Math.max(0, opts.delayMs ?? 400), batchAbort?.signal);
         }
       }
       logEvent(
@@ -854,6 +873,13 @@ export function startClaimAll(opts: ClaimOptions & { includeAlreadyClaimed?: boo
       );
       if (batchState.succeeded > 0) {
         notify('Z.ai batch claim completed', `${batchState.succeeded} account(s) received new plans.`, 'success');
+      }
+    } catch (e: any) {
+      // generator.py start_claim_all: only a failure of the batch itself is a
+      // batch error; per-account failures stay in lastError for display.
+      if (!batchState.stopRequested) {
+        batchState.batchError = redactError(String(e?.message || e)) || 'Batch failed; inspect gateway logs';
+        logEvent('error', 'zai-claims', `Batch claim failed: ${batchState.batchError}`);
       }
     } finally {
       batchState.running = false;
@@ -912,16 +938,18 @@ export async function tickClaimScheduler(nowMs = Date.now(), force = false): Pro
   schedulerAttemptAt = nowMs;
   try {
     const res = await startClaimAll({ forceDirect: cfg.mode !== 'proxy' });
-    if (res.lastError) {
-      // "claim-all already running" and similar: leave the day pending so the
-      // next retry window tries again (claim_schedule.py:142-148).
-      cfg.lastError = res.lastError;
+    if (res.batchError) {
+      // Only a batch-level refusal ("claim-all already running", the batch
+      // itself threw) leaves the day pending so the next retry window tries
+      // again (claim_schedule.py:142-148). A single account that fails its
+      // claim must not requeue the whole batch for the rest of the day.
+      cfg.lastError = res.batchError;
       persist();
       return false;
     }
     cfg.lastRunDate = local.date;
     cfg.lastRunAt = nowMs;
-    cfg.lastError = '';
+    cfg.lastError = res.lastError || '';
     persist();
     return true;
   } catch (e: any) {

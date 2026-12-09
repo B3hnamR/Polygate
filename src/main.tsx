@@ -10,6 +10,9 @@ import '@fontsource/barlow-condensed/latin-600.css';
 import '@fontsource/barlow-condensed/latin-700.css';
 import '@fontsource/doto/latin-900.css';
 import './styles.css';
+import {applyAppearance,followSystem,readAppearance} from './appearance';
+// public/theme-boot.js set the look before the first paint; from here the app keeps it in step with Windows and the window.
+applyAppearance(readAppearance());followSystem(readAppearance);
 // A render error (for example a snapshot shape from a newer gateway) used to unmount the whole dashboard and leave a blank window.
 class Boundary extends React.Component<{children:React.ReactNode},{error:string}>{
   state={error:''};

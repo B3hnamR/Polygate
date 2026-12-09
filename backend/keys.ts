@@ -130,7 +130,7 @@ export function keyFields(b: any, saved?: ApiKey): Partial<ApiKey> {
 }
 export function createKey(b: any): ApiKey {
   const key: ApiKey = { id: crypto.randomUUID(), name: 'Coding client', value: 'pg_' + randomBytes(24).toString('hex'), enabled: true, limit: 0, created: Date.now(), used: 0, requests: 0, ...keyFields(b) };
-  settings.keys.push(key); persist(); return key;
+  settings.keys.push(key); if (b.default === true) settings.defaultKeyId = key.id; persist(); return key;
 }
 export function updateKey(id: string, b: any) {
   const key = settings.keys.find(k => k.id === id); if (!key) throw new GatewayError('Key not found', 404);
@@ -138,5 +138,7 @@ export function updateKey(id: string, b: any) {
   for (const field of ['rpm', 'tpm', 'budget', 'expiresAt'] as const) if (field in patch && patch[field] === undefined) delete key[field];
   if (b.resetUsage) { key.used = 0; key.requests = 0; }
   if (b.regenerate) key.value = 'pg_' + randomBytes(24).toString('hex');
+  // The key the dashboard itself uses (Overview, Try a request, Playground) and offers to copy first.
+  if (b.default === true) settings.defaultKeyId = key.id;
   persist(); return key;
 }

@@ -1,8 +1,9 @@
 import {useState,useEffect,useRef,type FormEvent} from 'react';
-import {AlertCircle,Bell,Check,CheckCircle2,ChevronLeft,ChevronRight,Cloud,Copy,ExternalLink,Gauge,Globe,Info,KeyRound,Loader2,Lock,LogOut,Play,Plus,Power,RefreshCw,Search,Shield,ShieldCheck,Square,Trash2,X,Radar} from 'lucide-react';
+import {AlertCircle,Bell,Check,CheckCircle2,ChevronLeft,ChevronRight,Cloud,Copy,ExternalLink,Eye,EyeOff,Gauge,Globe,Info,KeyRound,Loader2,Lock,LogOut,Play,Plus,Power,RefreshCw,Search,Shield,ShieldCheck,Square,Trash2,X,Radar} from 'lucide-react';
 import {api,at,BASE,isCancelled} from './api';
 import {ProxyLists} from './proxy-lists';
 import {useConfirm} from './confirm';
+import {KeyDialog} from './key-dialog';
 import {Logo,Badge,Button,Empty,Field,Toggle,Select,Progress,usePoll,tabKeys,ms,time,when,compact,ApplyTag,useCancel,type Snapshot} from './ui';
 export type Notice=(message:string,kind?:'ok'|'error')=>void;
 const errorOf=(e:unknown)=>String((e as Error)?.message||e);
@@ -180,38 +181,29 @@ export function ZaiSignupProxyBar({notice}:{notice:Notice}){
 }
 // ---------- scoped API keys ----------
 type KeyInfo=Snapshot['settings']['keys'][number];
-type Draft={name:string;limit:string;rpm:string;tpm:string;budget:string;expires:string;models:string};
-// The expiry is saved as the end of a local day, so it is read back as a local day too (the UTC date can be the next day west of Greenwich).
-const localDate=(t:number)=>{const d=new Date(t);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
-const toDraft=(k?:KeyInfo):Draft=>({name:k?.name||'',limit:k?.limit?String(k.limit):'',rpm:k?.rpm?String(k.rpm):'',tpm:k?.tpm?String(k.tpm):'',budget:k?.budget?String(k.budget):'',expires:k?.expiresAt?localDate(k.expiresAt):'',models:(k?.models||[]).join(', ')});
-const draftBody=(d:Draft)=>({name:d.name,limit:d.limit||0,rpm:d.rpm||0,tpm:d.tpm||0,budget:d.budget||0,expiresAt:d.expires?new Date(d.expires+'T23:59:59').getTime():0,models:d.models.split(',').map(x=>x.trim()).filter(Boolean)});
-function KeyForm({initial,models,onSave,onCancel,saving,submit}:{initial?:KeyInfo;models:string[];onSave:(d:Draft)=>void;onCancel:()=>void;saving:boolean;submit:string}){
-  const [d,setD]=useState(toDraft(initial));const set=(p:Partial<Draft>)=>setD(x=>({...x,...p}));const listId='key-models-'+(initial?.id||'new');
-  return <form className="key-form" onSubmit={e=>{e.preventDefault();onSave(d);}}>
-    <div className="form-grid three"><Field label="Name"><input required value={d.name} onChange={e=>set({name:e.target.value})} placeholder="Coding client"/></Field><Field label="Concurrent requests" hint="Empty = no limit"><input type="number" min={1} max={64} value={d.limit} placeholder="No limit" onChange={e=>set({limit:e.target.value})}/></Field><Field label="Expires" hint="Empty = never"><input type="date" value={d.expires} onChange={e=>set({expires:e.target.value})}/></Field>
-      <Field label="Requests / minute" hint="Empty = unlimited"><input type="number" min={1} value={d.rpm} onChange={e=>set({rpm:e.target.value})}/></Field><Field label="Tokens / minute"><input type="number" min={1} value={d.tpm} onChange={e=>set({tpm:e.target.value})}/></Field><Field label="Total token budget"><input type="number" min={1} value={d.budget} onChange={e=>set({budget:e.target.value})}/></Field></div>
-    <Field label="Allowed models" hint="Comma-separated model IDs. Empty allows every model (and auto)."><input list={listId} value={d.models} onChange={e=>set({models:e.target.value})} placeholder="opencode/big-pickle, opencode/glm-5.3-flash-free"/></Field><datalist id={listId}>{models.map(m=><option key={m} value={m}/>)}</datalist>
-    <div className="form-actions"><Button onClick={onCancel}>Cancel</Button><Button type="submit" variant="primary" disabled={saving||!d.name.trim()}>{submit}</Button></div></form>;
-}
 export function KeysPanel({data,copy,notice,refresh}:{data:Snapshot;copy:(s:string)=>void;notice:Notice;refresh:()=>void}){
   const {confirm,dialog}=useConfirm();const [editing,setEditing]=useState<string|null>(null);const [adding,setAdding]=useState(false);const [busy,setBusy]=useState(false);const [shown,setShown]=useState<string|null>(null);
-  const modelIds=data.models.map(m=>m.id);
   async function send(path:string,body:unknown,ok:string){setBusy(true);try{const r=await api(path,body);notice(ok);refresh();return r;}catch(e){notice(errorOf(e),'error');}finally{setBusy(false);}}
-  const limits=(k:KeyInfo)=>[k.limit?`${k.limit} concurrent`:'',k.rpm?`${compact(k.rpm)}/min`:'',k.tpm?`${compact(k.tpm)} tokens/min`:'',k.expiresAt?`expires ${new Date(k.expiresAt).toLocaleDateString()}`:'',k.models?.length?`${k.models.length} model${k.models.length===1?'':'s'}`:''].filter(Boolean);
-  return <section className="section-block form-section">{dialog}<div className="section-top"><h2>Client API keys</h2><span className="subtle">Give each client its own key, limits and expiry</span></div>
+  const limits=(k:KeyInfo)=>[k.limit?`${k.limit} concurrent`:'',k.rpm?`${compact(k.rpm)}/min`:'',k.tpm?`${compact(k.tpm)} tokens/min`:'',k.expiresAt?`expires ${new Date(k.expiresAt).toLocaleDateString()}`:'',k.models?.length?`${k.models.length} model${k.models.length===1?'':'s'}`:'every model'].filter(Boolean);
+  // The default key is the one the dashboard itself uses; until one is chosen it is the first key.
+  const defaultId=data.settings.keys.some(k=>k.id===data.settings.defaultKeyId)?data.settings.defaultKeyId:data.settings.keys[0]?.id;
+  const edited=data.settings.keys.find(k=>k.id===editing);
+  const saved=(message:string)=>{notice(message);refresh();};
+  return <section className="section-block form-section">{dialog}
+    {adding&&<KeyDialog data={data} copy={copy} onClose={()=>setAdding(false)} onSaved={saved}/>}
+    {edited&&<KeyDialog key={edited.id} data={{...data,settings:{...data.settings,defaultKeyId:defaultId}}} initial={edited} copy={copy} onClose={()=>setEditing(null)} onSaved={saved} tools={<>
+      <Button disabled={busy} onClick={async()=>{if(await confirm('Reset the usage counters of this key? A key that reached its budget can spend it again.',{title:'Reset usage',confirm:'Reset usage',icon:<Gauge size={18}/>}))void send('/admin/keys/update',{id:edited.id,resetUsage:true},'Usage reset');}}>Reset usage</Button>
+      <Button disabled={busy} onClick={async()=>{if(await confirm('Create a new secret for this key? Clients using the old one stop working.',{title:'New secret',confirm:'Create new secret',icon:<KeyRound size={18}/>}))void send('/admin/keys/update',{id:edited.id,regenerate:true},'New secret created');}}><RefreshCw size={14}/>New secret</Button>
+      <Button disabled={busy||data.settings.keys.length===1} onClick={async()=>{if(await confirm(<>Delete the key <strong>{edited.name}</strong>? Clients using it stop working.</>,{title:'Delete key',confirm:'Delete key'})){if(await send('/admin/keys/delete',{id:edited.id},'Key deleted'))setEditing(null);}}}><Trash2 size={14}/>Delete</Button>
+    </>}/>}
+    <div className="section-top"><h2>Client API keys</h2><span className="subtle">Give each client its own key, limits, models and expiry</span><span className="toolbar-spacer"/><Button variant="primary" onClick={()=>setAdding(true)}><Plus size={15}/>Create API key</Button></div>
     <div className="key-cards">{data.settings.keys.map(k=>{const spent=k.budget?Math.min(100,Math.round((k.used||0)/k.budget*100)):0;const expired=!!k.expiresAt&&k.expiresAt<Date.now();return <div key={k.id} className={`key-card ${k.enabled&&!expired?'':'off'}`}>
-      <div className="key-head"><KeyRound size={18}/><div className="grow"><strong>{k.name}</strong><small>{limits(k).join(' · ')}</small></div>{!k.enabled&&<Badge state="neutral">Disabled</Badge>}{expired&&<Badge state="error">Expired</Badge>}
+      <div className="key-head"><KeyRound size={18}/><div className="grow"><strong>{k.name}</strong><small>{limits(k).join(' · ')}</small></div>{k.id===defaultId&&<Badge state="neutral">Default</Badge>}{!k.enabled&&<Badge state="neutral">Disabled</Badge>}{expired&&<Badge state="error">Expired</Badge>}
         <code>{shown===k.id?k.value:k.value.slice(0,10)+'••••••••'}</code>
-        <button className="icon-button" aria-label={shown===k.id?'Hide key':'Show key'} onClick={()=>setShown(shown===k.id?null:k.id)}>{shown===k.id?<X size={14}/>:<Search size={14}/>}</button>
-        <Button onClick={()=>copy(k.value)}><Copy size={14}/>Copy</Button><Button onClick={()=>setEditing(editing===k.id?null:k.id)}>{editing===k.id?'Close':'Edit'}</Button></div>
+        <button className="icon-button" aria-label={shown===k.id?'Hide key':'Show key'} onClick={()=>setShown(shown===k.id?null:k.id)}>{shown===k.id?<EyeOff size={14}/>:<Eye size={14}/>}</button>
+        <Button onClick={()=>copy(k.value)}><Copy size={14}/>Copy</Button><Button onClick={()=>setEditing(k.id)}>Edit</Button></div>
       <div className="key-usage"><span><strong>{compact(k.requests||0)}</strong> requests</span><span><strong>{compact(k.used||0)}</strong> tokens{k.budget?` of ${compact(k.budget)}`:''}</span><span>last used {when(k.lastUsed||0)}</span>{k.budget?<Progress value={spent} label={`${k.name} budget used`}/>:null}</div>
-      {editing===k.id&&<>
-        <KeyForm initial={k} models={modelIds} saving={busy} submit="Save changes" onCancel={()=>setEditing(null)} onSave={async d=>{if(await send('/admin/keys/update',{id:k.id,...draftBody(d)},'Key saved'))setEditing(null);}}/>
-        <div className="key-tools"><Toggle checked={k.enabled} onChange={v=>send('/admin/keys/update',{id:k.id,enabled:v},v?'Key enabled':'Key disabled')} label="Key enabled"/>
-          <Button onClick={async()=>{if(await confirm('Reset the usage counters of this key? A key that reached its budget can spend it again.',{title:'Reset usage',confirm:'Reset usage',icon:<Gauge size={18}/>}))void send('/admin/keys/update',{id:k.id,resetUsage:true},'Usage reset');}}>Reset usage</Button><Button onClick={async()=>{if(await confirm('Create a new secret for this key? Clients using the old one stop working.',{title:'New secret',confirm:'Create new secret',icon:<KeyRound size={18}/>}))void send('/admin/keys/update',{id:k.id,regenerate:true},'New secret created');}}><RefreshCw size={14}/>New secret</Button>
-          <Button disabled={data.settings.keys.length===1} onClick={async()=>{if(await confirm(<>Delete the key <strong>{k.name}</strong>? Clients using it stop working.</>,{title:'Delete key',confirm:'Delete key'}))void send('/admin/keys/delete',{id:k.id},'Key deleted');}}><Trash2 size={14}/>Delete</Button></div></>}
     </div>;})}</div>
-    {adding?<><h3 className="subhead">New key</h3><KeyForm models={modelIds} saving={busy} submit="Create key" onCancel={()=>setAdding(false)} onSave={async d=>{if(await send('/admin/keys',draftBody(d),'API key created'))setAdding(false);}}/></>:<div className="form-actions left"><Button onClick={()=>setAdding(true)}><Plus size={15}/>New key</Button></div>}
   </section>;
 }
 // ---------- dashboard security + notifications settings ----------

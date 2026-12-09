@@ -3,7 +3,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { logEvent } from './logbook';
-import { redactError, stateDir } from './state';
+import { persist, redactError, stateDir } from './state';
 import { findBunExecutable, findMintScript } from './zai-captcha';
 import { zaiState } from './zai-pool';
 
@@ -278,6 +278,7 @@ export async function runEnvironmentRepair(action: 'venv' | 'deps' | 'chromium' 
 
   try {
     const logs: string[] = [];
+    const configuredPython = zaiState().generator?.pythonExe;
     const basePython = (await resolvePythonExe()) || (process.platform === 'win32' ? 'python' : 'python3');
     const venvDir = genenvDir();
     const venvPy = genenvPythonPath(venvDir);
@@ -291,7 +292,8 @@ export async function runEnvironmentRepair(action: 'venv' | 'deps' | 'chromium' 
       if (res.stdout) logs.push(res.stdout.trim());
     }
 
-    const targetPy = existsSync(venvPy) ? venvPy : basePython;
+    const targetPy = action === 'chromium' ? basePython : venvPy;
+    if (action !== 'chromium' && !existsSync(venvPy)) throw new Error('Could not find the isolated Python environment after creating it');
     if (action === 'deps' || action === 'all') {
       if (!reqPath || !existsSync(reqPath)) throw new Error('generator/requirements.txt not found');
       const pipRes = await execFileAsync(
@@ -313,6 +315,13 @@ export async function runEnvironmentRepair(action: 'venv' | 'deps' | 'chromium' 
       if (pwRes.stdout) logs.push(pwRes.stdout.slice(-1500));
     }
 
+    const generator = zaiState().generator;
+    if ((action === 'deps' || action === 'all') && configuredPython && generator?.pythonExe === configuredPython && configuredPython !== targetPy) {
+      // Use the isolated interpreter for subsequent checks and workers. Keep
+      // automatic discovery when there is no explicit interpreter override.
+      generator.pythonExe = targetPy;
+      persist();
+    }
     repairJob.ok = true;
     repairJob.output = redactError(logs.join('\n'), 4000);
     logEvent('info', 'zai-doctor', `Environment repair "${action}" succeeded`);

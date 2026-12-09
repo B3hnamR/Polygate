@@ -43,6 +43,16 @@ const zcode = Bun.serve({
     const mode = modes.get(token) || 'ok';
     if (mode === 'dead') return new Response('{"error":{"message":"invalid token"}}', { status: 401, headers: { 'content-type': 'application/json' } });
     if (mode === 'quota') return Response.json({ error: { code: '11113', message: 'Insufficient balance' } });
+    if (mode === 'stream-quota') {
+      const parts = [': keepalive\r\n\r\ndata: {"type":"ping"}\r\n\r\ndata: {"error":{"code":"11', '113","message":"Insufficient balance"}}\r\n\r\n'];
+      return new Response(new ReadableStream({ async start(controller) {
+        controller.enqueue(new TextEncoder().encode(parts[0]));
+        await Bun.sleep(10);
+        controller.enqueue(new TextEncoder().encode(parts[1]));
+        controller.close();
+      } }), { headers: { 'content-type': 'text/event-stream' } });
+    }
+    if (mode === 'stream-block') return new Response('data: {"type":"ping"}\n\ndata: {"type":"error","error":{"code":"3012","message":"request has been blocked due to unusual activity."}}\n\n', { headers: { 'content-type': 'text/event-stream' } });
     if (mode === 'block') return Response.json({ error: { code: '3012', message: 'request has been blocked due to unusual activity.' } }, { status: 405 });
     if (mode === 'unsupported') return Response.json({ error: { code: '3012', message: 'This client is not supported. Please use the official ZCode client.' } }, { status: 405 });
     if (mode === 'suspended') return Response.json({ error: { code: '3012', message: 'Your account has been suspended for misusing the Start Plan.' } }, { status: 405 });
@@ -244,6 +254,52 @@ test('pooled auto-rotation rotates around quota exhaustion and 405/3012 blocks s
   settings.zai!.strategy = 'round_robin';
 });
 
+test('a fragmented quota error before message_start is handled before streaming begins', async () => {
+  const { affinityMap } = await import('../backend/zai-pool');
+  const [first, second] = settings.zai!.accounts;
+  settings.zai!.strategy = 'lru';
+  first.lastUsed = 1;
+  second.lastUsed = 2;
+  affinityMap.clear();
+  modes.set(tokenA, 'stream-quota');
+  const before = sent.length;
+  try {
+    const response = await chat('zai/GLM-5.4', { stream: true });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('[DONE]');
+    expect(sent.slice(before).map(r => r.token)).toEqual([tokenA, tokenB]);
+    expect(first.modelCaps?.['GLM-5.4']?.code).toBe('11113');
+  } finally {
+    delete first.exhausted?.['GLM-5.4'];
+    delete first.modelCaps?.['GLM-5.4'];
+    affinityMap.clear();
+    settings.zai!.strategy = 'round_robin';
+  }
+});
+
+test('a block sent as the first stream event parks the model on that account and moves on, like the same block sent as an HTTP error', async () => {
+  const { affinityMap } = await import('../backend/zai-pool');
+  const [first, second] = settings.zai!.accounts;
+  settings.zai!.strategy = 'lru';
+  first.lastUsed = 1;
+  second.lastUsed = 2;
+  affinityMap.clear();
+  modes.set(tokenA, 'stream-block');
+  const before = sent.length;
+  try {
+    const response = await chat('zai/GLM-5.4', { stream: true });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('[DONE]');
+    expect(sent.slice(before).map(r => r.token)).toEqual([tokenA, tokenB]);
+    expect(first.modelCaps?.['GLM-5.4']?.code).toBe('3012');
+  } finally {
+    modes.delete(tokenA);
+    delete first.modelCaps?.['GLM-5.4'];
+    affinityMap.clear();
+    settings.zai!.strategy = 'round_robin';
+  }
+});
+
 test('single steady mode pauses without switching accounts; overload retries 529; cut stream errors', async () => {
   await admin('/admin/zai/settings', { poolMode: 'single' });
   await admin('/admin/zai/account', { id: A, active: true });
@@ -281,4 +337,27 @@ test('switching an account off takes it out of use, and removing it deletes its 
   expect((await chat()).status).toBe(503);
   expect(settings.zai!.accounts.map(a => a.id)).toEqual([A]);
   expect(JSON.stringify(settings.zai)).not.toContain(tokenB);
+});
+
+test('pool failover attempts are configurable with the AutoZCoder default of 3, bounded 1 to 20', async () => {
+  expect((await admin('/admin/zai/settings', {})).body.settings.maxAttempts).toBe(3);
+  expect((await admin('/admin/zai/settings', { maxAttempts: 50 })).status).toBe(400);
+  expect((await admin('/admin/zai/settings', { maxAttempts: 0 })).status).toBe(400);
+  expect((await admin('/admin/zai/settings', { maxAttempts: 6 })).body.settings.maxAttempts).toBe(6);
+  expect(settings.zai!.maxAttempts).toBe(6);
+  expect((await admin('/admin/zai/settings', { maxAttempts: 3 })).body.settings.maxAttempts).toBe(3);
+});
+
+test('password and open-log refuse forwarded requests even from loopback; a failed start reports its error', async () => {
+  const post = (p: string, headers: Record<string, string> = {}) => fetch(base + p, { method: 'POST', headers: { authorization: 'Bearer test-admin-secret', 'content-type': 'application/json', ...headers }, body: JSON.stringify({ id: 'missing', startedAt: 1 }) });
+  for (const action of ['password', 'open-log']) {
+    expect((await post(`/admin/zai/generator/workers/${action}`, { 'x-forwarded-for': '203.0.113.9' })).status).toBe(403);
+    expect((await post(`/admin/zai/generator/workers/${action}`, { forwarded: 'for=203.0.113.9' })).status).toBe(403);
+    expect((await post(`/admin/zai/generator/workers/${action}`)).status).not.toBe(403);
+  }
+  // Copy log stays available to an authenticated remote admin.
+  expect((await post('/admin/zai/generator/workers/log', { 'x-forwarded-for': '203.0.113.9' })).status).not.toBe(403);
+  const start = await admin('/admin/zai/generator/start', { count: 2, ipSources: ['direct'] });
+  expect(start.status).toBeGreaterThanOrEqual(400);
+  expect(String(start.body.error?.message || start.body.error || start.text)).not.toBe('');
 });

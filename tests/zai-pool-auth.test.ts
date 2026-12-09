@@ -19,8 +19,10 @@ const {
 const {
   decryptZcodeCredential,
   importBulkAccounts,
+  importAccount,
   importLocalZcodeCredentials,
   refreshAccountToken,
+  refreshQuota,
   startDeviceLogin,
   getDeviceLoginStatus,
 } = await import('../backend/zai-auth');
@@ -140,6 +142,23 @@ test('availabilityMatrix and purgeDrainedAccounts classify and clean up drained 
   const bundle = exportAllAccounts();
   expect(bundle.format).toBe('autozcoder-accounts');
   expect(bundle.accounts).toHaveLength(2);
+});
+
+test('drained accounts with past window timestamps become exhausted and purgeable', () => {
+  const past = Date.now() - 60_000;
+  const future = Date.now() + 60_000;
+  settings.zai = {
+    active: ID1,
+    poolMode: 'pool',
+    accounts: [
+      { id: ID1, email: 'stale@test', name: 'Stale', deviceMid: 'd1', token: 't1', expiresAt: 0, enabled: true, addedAt: 1, quotas: { 'GLM-5.4': { remaining: 0, total: 1000, used: 1000, resetsAt: 0, startsAt: past } } },
+      { id: ID2, email: 'waiting@test', name: 'Waiting', deviceMid: 'd2', token: 't2', expiresAt: 0, enabled: true, addedAt: 2, quotas: { 'GLM-5.4': { remaining: 0, total: 1000, used: 1000, resetsAt: future } } },
+      { id: ID3, email: 'pending@test', name: 'Pending', deviceMid: 'd3', token: 't3', expiresAt: 0, enabled: true, addedAt: 3, quotas: { 'GLM-5.4': { remaining: 0, total: 0, used: 0, resetsAt: 0, pendingStartsAt: future, pendingRemaining: 500 } } },
+    ],
+  };
+  const purged = purgeDrainedAccounts(false);
+  expect(purged.ids).toEqual([ID1]);
+  expect(settings.zai.accounts.map(a => a.id)).toEqual([ID2, ID3]);
 });
 
 test('EdgeBlockBreaker trips only on HTML edge blocks and clears on success', () => {
@@ -278,5 +297,66 @@ test('refreshAccountToken redeems WorkOS grant and drops spent grants on 401; OA
     expect(bulk.imported).toBe(1);
   } finally {
     workosSrv.stop(true);
+  }
+});
+
+test.each([200, 400])('a late refresh response (%i) leaves a newly imported credential intact', async status => {
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const oldToken = jwt({ user_id: ID1, exp, client_id: 'client_1' });
+  const importedToken = jwt({ user_id: ID1, exp: exp + 60, client_id: 'client_1' });
+  const staleToken = jwt({ user_id: ID1, exp: exp + 120, client_id: 'client_1' });
+  const account = { id: ID1, email: '', name: '', deviceMid: 'mid', token: oldToken, expiresAt: exp * 1000,
+    enabled: true, addedAt: 1, refreshToken: 'old-grant', clientId: 'client_1', issuer: 'http://127.0.0.1:9/user_management/client_1' };
+  settings.zai!.accounts = [account];
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
+  const nativeFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => {
+    if (url.endsWith('/authenticate')) { started.resolve(); return response.promise; }
+    return Response.json({ code: 0, data: { plans: [], balances: [] } });
+  }) as typeof fetch;
+  const refresh = refreshAccountToken(account, true);
+  try {
+    await started.promise;
+    await importAccount(JSON.stringify({ format: 'autozcoder-account', version: 1, access_token: importedToken, refresh_token: 'new-grant' }));
+    response.resolve(Response.json({ access_token: staleToken, refresh_token: 'stale-grant' }, { status }));
+    expect(await refresh).toBe(false);
+    expect(account.token).toBe(importedToken);
+    expect(account.refreshToken).toBe('new-grant');
+  } finally {
+    response.resolve(new Response(null, { status: 500 }));
+    await refresh;
+    globalThis.fetch = nativeFetch;
+  }
+});
+
+test('quota polling ignores stale responses and preserves unrelated model restrictions', async () => {
+  const account = { id: ID1, email: '', name: '', deviceMid: 'mid', token: jwt({ user_id: ID1 }), expiresAt: 0,
+    enabled: true, addedAt: 1, quotas: {} as NonNullable<import('../backend/types').ZaiAccount['quotas']>, modelCaps: {} as NonNullable<import('../backend/types').ZaiAccount['modelCaps']> };
+  settings.zai!.accounts = [account];
+  const model = 'GLM-5.4';
+  capModel(account, model, 900_000, 'RATE_LIMITED', 'Temporary restriction');
+  const cap = account.modelCaps[model];
+  const balance = (remaining: number) => Response.json({ code: 0, data: {
+    plans: [{ user_plan_id: 'p1', name: 'Start Plan', status: 'active', starts_at: 1, ends_at: Date.now() / 1000 + 3600 }],
+    balances: [{ user_plan_id: 'p1', show_name: model, available_units: remaining, total_units: 100, period_end: Date.now() / 1000 + 60 }],
+  } });
+  const delayed = Promise.withResolvers<Response>();
+  const nativeFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (async () => ++calls === 1 ? delayed.promise : balance(calls === 2 ? 0 : 10)) as unknown as typeof fetch;
+  const stale = refreshQuota(account);
+  try {
+    await refreshQuota(account);
+    expect(account.modelCaps[model]).toEqual(cap);
+    await refreshQuota(account);
+    delayed.resolve(balance(100));
+    await stale;
+    expect(account.quotas[model].remaining).toBe(10);
+    expect(account.modelCaps[model]).toEqual(cap);
+  } finally {
+    delayed.resolve(balance(100));
+    await stale;
+    globalThis.fetch = nativeFetch;
   }
 });

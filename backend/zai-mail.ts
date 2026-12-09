@@ -105,6 +105,19 @@ export function publicMailSettings(mail = mailState()) {
   };
 }
 
+/**
+ * The Mail Worker refused the inbox secret or is gone (deleted from
+ * Cloudflare, secret rotated, URL changed). Polling longer never fixes that
+ * (main.py:1636-1638), so readiness is withdrawn until the inbox is re-tested.
+ */
+export function invalidateInbox(reason: string): void {
+  const mail = mailState();
+  if (!mail.inboxOk) return;
+  mail.inboxOk = false;
+  persist();
+  logEvent('warn', 'zai-mail', `Inbox marked unverified: ${redactError(reason, 200)}`);
+}
+
 export function markDomainBlocked(rawDomain: string): string[] {
   const domain = normalizeDomain(rawDomain);
   if (!domain) return mailState().blockedDomains || [];

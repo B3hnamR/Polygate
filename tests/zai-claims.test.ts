@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { settings } from '../backend/state';
 import { CaptchaTicketPool, findMintScript } from '../backend/zai-captcha';
 import {
@@ -12,6 +14,7 @@ import {
   weekendWindow,
 } from '../backend/zai-claims';
 import { zaiAccounts } from '../backend/zai-pool';
+import { generatorOutputDir } from '../backend/zai-generator';
 
 const realFetch = globalThis.fetch;
 
@@ -213,6 +216,26 @@ test('batch claim runner and daily ClaimScheduler honor schedule and run once pe
   expect(batch.done).toBe(1);
 });
 
+test('a prefixed WorkOS coding token is used directly for claim checks', async () => {
+  const token = `workos:${fakeJwt({ iss: 'https://api.workos.com/user_management/client_fixture' })}`;
+  zaiAccounts().push({ id: 'workos', email: 'workos@example.test', name: '', token,
+    deviceMid: 'mid', expiresAt: 0, enabled: true, addedAt: 1 });
+  const requests: string[] = [];
+  globalThis.fetch = (async (url: unknown, init: RequestInit) => {
+    const path = new URL(String(url)).pathname;
+    requests.push(path);
+    if (path.endsWith('/billing/balance')) {
+      expect(new Headers(init.headers).get('authorization')).toBe(`Bearer ${token}`);
+      return Response.json({ code: 0, data: { plans: [{ plan_id: 'zcode-v3-start-plan-0817', status: 'active' }] } });
+    }
+    return Response.json({ code: 0, data: { deliveries: [] } });
+  }) as typeof fetch;
+  const result = await claimStartForAccount('workos', { dryRun: true, forceDirect: true });
+  expect(result.alreadyClaimed).toBe(true);
+  expect(requests[0]).toEndWith('/billing/balance');
+  expect(requests.some(path => path.includes('/oauth/'))).toBe(false);
+});
+
 test('Stop batch aborts the active balance request and leaves it uncounted', async () => {
   zaiAccounts().push({ id: 'cancel-me', email: 'cancel@example.test', name: 'Cancel', token: fakeJwt({ iss: 'https://zcode.z.ai' }), deviceMid: 'mid', expiresAt: 0, enabled: true, addedAt: 1 });
   let ready!: () => void;
@@ -231,6 +254,83 @@ test('Stop batch aborts the active balance request and leaves it uncounted', asy
   expect(status.stopRequested).toBe(true);
   expect(status.done).toBe(0);
   expect(status.failed).toBe(0);
+});
+
+test('Stop batch aborts pending account settlement and preserves the recovery record', async () => {
+  const email = 'pending-stop@example.test';
+  const token = fakeJwt({ email, iss: 'https://zcode.z.ai' });
+  const results = join(generatorOutputDir(), 'results');
+  const pendingFile = join(results, 'accounts-pending-stop.txt');
+  const recoveryFile = join(results, 'startplan_claimed.txt');
+  writeFileSync(pendingFile, `${email}:fixture-password:${token}\n`);
+  const settlement = Promise.withResolvers<AbortSignal>();
+  globalThis.fetch = (async (url: unknown, init: RequestInit) => {
+    if (String(url).endsWith('/oauth/cli/init')) {
+      const signal = init.signal!;
+      settlement.resolve(signal);
+      return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    }
+    if (String(url).includes('/billing/balance')) return Response.json({ code: 0, data: { plans: [{ plan_id: 'zcode-v3-start-plan-0817', status: 'active' }] } });
+    return Response.json({ code: 0, data: { deliveries: [] } });
+  }) as typeof fetch;
+  const done = startClaimAll({ forceDirect: true, delayMs: 0 });
+  try {
+    const signal = await settlement.promise;
+    stopClaimBatch();
+    expect(signal.aborted).toBe(true);
+    const status = await done;
+    expect(status.stopRequested).toBe(true);
+    expect(status.done).toBe(0);
+    expect(status.batchError).toBe('');
+    expect(zaiAccounts()).toHaveLength(0);
+    expect(await Bun.file(recoveryFile).text()).toContain(email);
+  } finally {
+    stopClaimBatch();
+    rmSync(pendingFile, { force: true });
+    rmSync(recoveryFile, { force: true });
+  }
+});
+
+test('one failing account completes the scheduled day instead of requeueing the whole batch', async () => {
+  // claim_schedule.py:142-155 only leaves the day pending when the BATCH call
+  // returns an error. A single account that cannot claim must still finish the
+  // day, otherwise every retry window reruns the whole batch until midnight.
+  zaiAccounts().push({
+    id: 'fail-1', email: 'fail@example.test', name: 'Fail',
+    token: fakeJwt({ user_id: '55555555-5555-4555-8555-555555555555', iss: 'https://zcode.z.ai' }),
+    deviceMid: 'mid-f', expiresAt: 0, enabled: true, addedAt: 1,
+  });
+
+  globalThis.fetch = (async (url: any) => {
+    const u = String(url);
+    if (u.includes('/zcode-plan/billing/balance')) return Response.json({ code: 0, data: { plans: [] } });
+    if (u.includes('/event/report')) return Response.json({ code: 0 });
+    if (u.includes('/zcode-plan/billing/preview')) {
+      return Response.json({ code: 0, data: { plans: [{ plan_id: 'zcode-v3-start-plan-0817', name: 'Start Plan' }] } });
+    }
+    if (u.includes('/marketing/touch')) return Response.json({ code: 0, data: { deliveries: [] } });
+    // 1005 = quota/limit reached: a per-account terminal failure.
+    if (u.includes('/zcode-plan/billing/claim')) return Response.json({ code: 1005, msg: 'limit reached' });
+    return Response.json({ code: 0, data: null });
+  }) as any;
+
+  const batch = await startClaimAll({
+    includeAlreadyClaimed: true, forceDirect: true, delayMs: 0,
+    mintCaptcha: async () => null,
+  });
+  expect(batch.failed).toBe(1);
+  expect(batch.lastError).toBeTruthy();
+  expect(batch.batchError).toBe('');
+
+  const sched = claimScheduleConfig();
+  sched.enabled = true;
+  sched.dailyTime = '10:00';
+  sched.utcOffsetHours = 0;
+
+  expect(await tickClaimScheduler(Date.UTC(2026, 11, 4, 10, 5))).toBe(true);
+  expect(sched.lastRunDate).toBe('2026-12-04');
+  // Second window on the same day does nothing, despite the failed account.
+  expect(await tickClaimScheduler(Date.UTC(2026, 11, 4, 23, 0))).toBe(false);
 });
 
 test('batch proxy mode uses the pinned exit and direct mode explicitly bypasses application proxies', async () => {
