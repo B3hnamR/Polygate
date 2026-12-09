@@ -106,12 +106,12 @@ function checkLoginExpiry(s: LoginSession | null) {
 
 export function buildDeepaiSignInUrl(state: string, port: number, challenge: string): string {
   const u = new URL(`${deepaiOAuthOrigin()}${DEEPAI_PATH_PREFIX}/desktop_auth/`);
-  u.searchParams.set('state', state);
-  u.searchParams.set('port', String(port));
   if (challenge) {
     u.searchParams.set('code_challenge', challenge);
     u.searchParams.set('code_challenge_method', 'S256');
   }
+  u.searchParams.set('port', String(port));
+  u.searchParams.set('state', state);
   return u.toString();
 }
 
@@ -285,7 +285,7 @@ export async function startDeepaiLogin(): Promise<DeepaiLoginStatus> {
   }
 
   const id = randomBytes(12).toString('hex');
-  const state = randomBytes(24).toString('base64url');
+  const state = randomBytes(32).toString('hex');
   const pkce = generatePkce();
   const createdAt = Date.now();
   const session: LoginSession = {

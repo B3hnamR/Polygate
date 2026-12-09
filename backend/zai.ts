@@ -745,6 +745,7 @@ async function zaiChatOnce(
         if (isClientNotSupported(message)) return fail(503, `Z.ai rejected the ZCode client version or request shape: ${message}`);
         if (isSuspendedAccount(message)) {
           a.problem = message.slice(0, 300);
+          a.deathReason = 'account_suspended';
           persist();
           return fail(503, `Z.ai suspended account "${label(a)}": ${message}`);
         }
@@ -888,8 +889,10 @@ async function zaiChatOnce(
           }
           if (getCredentialGeneration(a.id) === generation && zaiAccounts().includes(a)) {
             a.authStrikes = (a.authStrikes || 0) + 1;
-            if (a.authStrikes >= 3) a.problem = 'Z.ai rejected its token (HTTP 401).';
-            else a.cooldownUntil = Date.now() + cooldownMs;
+            if (a.authStrikes >= 3) {
+              a.problem = 'Z.ai rejected its token (HTTP 401).';
+              a.deathReason = 'authentication_error';
+            } else a.cooldownUntil = Date.now() + cooldownMs;
             persist();
           }
           excludeIds.add(a.id);
@@ -922,6 +925,7 @@ async function zaiChatOnce(
           }
           if (isSuspendedAccount(message)) {
             a.problem = message.slice(0, 300);
+            a.deathReason = 'account_suspended';
             persist();
             excludeIds.add(a.id);
             lastFail = fail(503, `Z.ai suspended account "${label(a)}": ${message}`);

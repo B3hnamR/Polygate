@@ -17,7 +17,7 @@ import {SkillChips,SkillMenu} from './agent-skills';
 // window: the sessions of every folder on the left, one conversation in the middle, and the model and mode beside the message box.
 // Everything goes through the agent controller (backend/agent.ts); the page never talks to the engine itself. Desktop app only.
 
-type Engine={state:string;installed:boolean;version:string;message:string;problems:string[];progress?:number;backups?:boolean;snapshots?:{ok:boolean;reason?:string};freeIdentity?:{presented:string;engine:string;usable:boolean}};
+type Engine={state:string;installed:boolean;version:string;message:string;problems:string[];progress?:number;backups?:boolean;snapshots?:{ok:boolean;reason?:string};freeIdentity?:{presented:string;engine:string;usable:boolean;allowDrift?:boolean}};
 type AgentModel={id:string;name:string;provider:string;context:number;output:number;reasoning:boolean;efforts:string[];usable:boolean;reason?:string;members?:string[];description?:string};
 type Models={models:AgentModel[];modes:Record<string,string>};
 type RouteUsage={requests:number;errors:number;input:number;output:number;last:number;routes:{route:string;requests:number}[]};
@@ -83,8 +83,8 @@ export function AgentApp({onBack}:{onBack:()=>void}){
     if(!await confirm(<>Delete <strong>{s.title}</strong>? Its conversation and Polygate's records of what it changed (and its undo) are removed. The files in <code>{s.folder}</code> are not changed.</>,{title:'Delete session',confirm:'Delete session'}))return;
     setProblem('');try{await api('/admin/agent/session/delete',{id:s.id});if(s.id===open)choose('');reloadList();}catch(e:any){setProblem(e.message);}
   };
-  const main=!engine?<div className="ag-center">{engineError?<div className="pg-error">{engineError}</div>:<p className="subtle ag-loading"><Loader2 className="spin" size={15}/> Checking the agent engine…</p>}</div>
-    :!running?<div className="ag-center"><div className="ag-column">{busy==='start'||['starting','restarting'].includes(engine.state)?<p className="subtle ag-loading" role="status"><Loader2 className="spin" size={15}/> Starting the agent engine…</p>:<div className="ag-card"><EngineCard engine={engine} busy={busy} act={act}/></div>}</div></div>
+    const main=!engine?<div className="ag-center">{engineError?<div className="pg-error">{engineError}</div>:<p className="subtle ag-loading"><Loader2 className="spin" size={15}/> Checking the agent engine…</p>}</div>
+    :!running?<div className="ag-center"><div className="ag-column">{busy==='start'||['starting','restarting'].includes(engine.state)?<p className="subtle ag-loading" role="status"><Loader2 className="spin" size={15}/> Starting the agent engine…</p>:<div className="ag-card"><EngineCard engine={engine} busy={busy} act={act} reloadEngine={reloadEngine} reloadModels={reloadModels}/></div>}</div></div>
     :!list&&!listError&&open&&!info?<div className="ag-center"><p className="subtle ag-loading"><Loader2 className="spin" size={15}/> Loading sessions…</p></div>
     :info?<SessionView key={info.id} start={info} opening={fresh?.info.id===info.id?fresh.opening:undefined} scratch={scratch} models={models} onResync={resync} onChanged={reloadList} onDeleted={()=>{lastInfo.current=undefined;choose('');reloadList();}}/>
     :<NewSession key={start.seq} startFolder={start.folder} models={models} folders={folderList?.folders||[]} reloadFolders={reloadFolders} onResync={resync} onCreated={(s,opening)=>{setFresh({info:s,opening});setOpen(s.id);store('polygate-agent-open',s.id);reloadList();reloadFolders();}}/>;
@@ -114,14 +114,17 @@ export function AgentApp({onBack}:{onBack:()=>void}){
       {problem&&<div className="pg-error ag-problem" role="alert"><span>{problem}</span><button className="icon-button" aria-label="Dismiss" onClick={()=>setProblem('')}><X size={14}/></button></div>}
       {main}
     </main>
-    {settings&&<AgentSettings section={settings} font={font} onFont={pickFont} engine={engine||null} busy={busy} act={act} folders={folderList?.folders||[]} reloadEngine={reloadEngine} reloadFolders={reloadFolders} onClose={()=>setSettings(null)}/>}
+    {settings&&<AgentSettings section={settings} font={font} onFont={pickFont} engine={engine||null} busy={busy} act={act} folders={folderList?.folders||[]} reloadEngine={reloadEngine} reloadModels={reloadModels} reloadFolders={reloadFolders} onClose={()=>setSettings(null)}/>}
     {dialog}
   </div>;
 }
 
 // The engine's state with the one action it needs now: install, start or stop.
-function EngineCard({engine,busy,act}:{engine:Engine;busy:string;act:(path:string,label:string)=>void}){
+function EngineCard({engine,busy,act,reloadEngine,reloadModels}:{engine:Engine;busy:string;act:(path:string,label:string)=>void;reloadEngine:()=>void;reloadModels:()=>void}){
   const s=engine.state;const running=s==='running';const working=['installing','starting','restarting','stopping'].includes(s)||!!busy;
+  const [compatBusy,setCompatBusy]=useState('');
+  const syncIdentityNow=async()=>{setCompatBusy('sync');try{await api('/admin/identity/refresh',{});reloadEngine();reloadModels();}finally{setCompatBusy('');}};
+  const allowDriftNow=async()=>{setCompatBusy('allow');try{await api('/admin/settings',{agentFreeAllowDrift:true});reloadEngine();reloadModels();}finally{setCompatBusy('');}};
   return <div className="ag-engine">
     <div className="ag-engine-head">
       <span className={`ag-dot ${engineTone(s)}`}/><div><strong>Agent engine</strong> <span className="subtle">OpenCode {engine.version}</span><small className="subtle">{s==='installing'?`Downloading ${engine.progress??0}%`:ENGINE_LABEL[s]||s}</small></div>
@@ -138,7 +141,7 @@ function EngineCard({engine,busy,act}:{engine:Engine;busy:string;act:(path:strin
     {engine.message&&!running&&<p className={s==='failed'?'agent-error-text':'subtle'}>{engine.message}</p>}
     {engine.problems?.length>0&&<ul className="agent-problems">{engine.problems.map(p=><li key={p}>{p}</li>)}</ul>}
     {running&&engine.snapshots&&!engine.snapshots.ok&&<p className="agent-warn"><TriangleAlert size={15}/>Engine snapshots are unavailable: {engine.snapshots.reason} Polygate uses its own exact file backups for recorded turns.</p>}
-    {running&&engine.freeIdentity&&!engine.freeIdentity.usable&&<p className="agent-warn"><TriangleAlert size={15}/>Polygate's Agent compatibility check blocks OpenCode Free: the bridge reports {engine.freeIdentity.presented}, but the Agent engine is pinned to {engine.freeIdentity.engine}. Resync models does not update the engine.</p>}
+    {running&&engine.freeIdentity&&!engine.freeIdentity.usable&&<div className="agent-warn" style={{display:'flex',flexDirection:'column',gap:8,alignItems:'flex-start'}}><span style={{display:'flex',gap:7,alignItems:'flex-start'}}><TriangleAlert size={15} style={{flexShrink:0,marginTop:2}}/><span>Polygate's Agent compatibility check blocks OpenCode Free: the bridge reports {engine.freeIdentity.presented}, but the Agent engine is pinned to {engine.freeIdentity.engine}. Resync models does not update the engine.</span></span><div className="row-actions"><Button disabled={working||!!compatBusy} onClick={()=>void syncIdentityNow()}><RefreshCw size={13} className={compatBusy==='sync'?'spin':''}/>Sync bridge identity</Button><Button variant="primary" disabled={working||!!compatBusy} onClick={()=>void allowDriftNow()}>Allow pinned engine</Button></div></div>}
   </div>;
 }
 
@@ -155,15 +158,17 @@ const SECTIONS:{id:SettingsSection;label:string;icon:typeof Brain;words:string}[
 ];
 // Anything in the Agent can open settings at a section (the skill list's "Manage skills", for one).
 export const openAgentSettings=(section:SettingsSection='general')=>window.dispatchEvent(new CustomEvent('polygate-agent-settings',{detail:section}));
-function AgentSettings({section:first,font,onFont,engine,busy,act,folders,reloadEngine,reloadFolders,onClose}:{section:SettingsSection;font:string;onFont:(id:string)=>void;engine:Engine|null;busy:string;act:(path:string,label:string)=>void;folders:FolderInfo[];reloadEngine:()=>void;reloadFolders:()=>void;onClose:()=>void}){
-  const [error,setError]=useState('');const [backups,setBackups]=useState<boolean|null>(null);const {confirm,dialog}=useConfirm();
+function AgentSettings({section:first,font,onFont,engine,busy,act,folders,reloadEngine,reloadModels,reloadFolders,onClose}:{section:SettingsSection;font:string;onFont:(id:string)=>void;engine:Engine|null;busy:string;act:(path:string,label:string)=>void;folders:FolderInfo[];reloadEngine:()=>void;reloadModels:()=>void;reloadFolders:()=>void;onClose:()=>void}){
+  const [error,setError]=useState('');const [backups,setBackups]=useState<boolean|null>(null);const [allowDrift,setAllowDrift]=useState<boolean|null>(null);const {confirm,dialog}=useConfirm();
   const [section,setSection]=useState<SettingsSection>(first);useEffect(()=>setSection(first),[first]);
   const [query,setQuery]=useState('');
   const words=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const shown=SECTIONS.filter(s=>words.every(w=>`${s.label} ${s.words}`.toLowerCase().includes(w)));
   const current=shown.some(s=>s.id===section)?section:shown[0]?.id;
   const on=backups??!!engine?.backups;
+  const driftOn=allowDrift??!!engine?.freeIdentity?.allowDrift;
   const switchBackups=async(next:boolean)=>{setBackups(next);setError('');try{await api('/admin/settings',{agentBackups:next});reloadEngine();}catch(e:any){setBackups(null);setError(e.message);}};
+  const switchAllowDrift=async(next:boolean)=>{setAllowDrift(next);setError('');try{await api('/admin/settings',{agentFreeAllowDrift:next});reloadEngine();reloadModels();}catch(e:any){setAllowDrift(null);setError(e.message);}};
   const revoke=async(folder:string)=>{
     if(!await confirm(<>Stop running turns in <code>{folder}</code> and require consent again before another message there? Saved project rules remain stored.</>,{title:'Revoke folder trust',confirm:'Revoke and stop',icon:<ShieldAlert size={18}/>}))return;
     setError('');try{await api('/admin/agent/trust/revoke',{folder});reloadFolders();}catch(e:any){setError(e.message);}
@@ -178,7 +183,9 @@ function AgentSettings({section:first,font,onFont,engine,busy,act,folders,reload
     <div className="ag-settings-pane">
       {current&&<h3 className="ag-settings-title">{title}</h3>}
       {current==='general'&&<>
-        <div className="ag-row ag-row-engine">{engine?<EngineCard engine={engine} busy={busy} act={act}/>:<p className="subtle">Checking the agent engine…</p>}</div>
+        <div className="ag-row ag-row-engine">{engine?<EngineCard engine={engine} busy={busy} act={act} reloadEngine={reloadEngine} reloadModels={reloadModels}/>:<p className="subtle">Checking the agent engine…</p>}</div>
+        <div className="ag-row"><div><strong>Allow pinned engine on OpenCode Free</strong><small>Keeps the Agent engine pinned at {engine?.version||'2.3.0'} without forced updates while letting OpenCode Free run through Polygate's bridge translation if the upstream bridge reports a different OpenCode version.</small></div>
+          <label className="ag-switch"><input type="checkbox" role="switch" aria-label="Allow pinned engine on OpenCode Free" checked={driftOn} onChange={e=>switchAllowDrift(e.target.checked)}/><span/></label></div>
         <div className="ag-row"><div><strong>Back up before each message</strong><small>Lets you undo what the agent changed in a turn. Polygate copies files it has not copied yet: up to 20,000 files and 256 MB, 8 MB each. Off: new turns cannot be undone; switching it off removes only the copies it kept.</small></div>
           <label className="ag-switch"><input type="checkbox" role="switch" aria-label="Back up the working folder before each message" checked={on} onChange={e=>switchBackups(e.target.checked)}/><span/></label></div>
       </>}

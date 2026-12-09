@@ -134,7 +134,7 @@ const CATALOG_CACHE_FILE = getCatalogCacheFile();
 
 const DEFAULT_RECIPE = Object.freeze({
   channel: "latest",
-  version: "2.0.32",
+  version: "2.3.0",
   client: "cli",
   sessionPrefix: "ses_",
   sessionCharset: "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",

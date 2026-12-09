@@ -36,6 +36,7 @@ test('Agent compatibility explains the local version block without claiming an u
   expect(reason).toContain(ENGINE_VERSION);
   expect(reason).toContain('Resync models does not change engine versions');
   expect(reason).not.toContain('now expects');
+  expect(freeIdentityProblem('9.9.9', true)).toBe('');
 });
 
 test('disabled Agent models display their blocking reason instead of relying only on tooltips', () => {

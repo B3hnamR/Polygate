@@ -5,11 +5,11 @@ import { join, resolve } from 'node:path';
 import { preserveTestState } from './setup';
 import { settings, stateDir } from '../backend/state';
 import type { ZaiAccount } from '../backend/types';
-import { acquireSlot, acquireZaiAccount, accountPoolState, clearQuotaCap, isAccountSuspended, purgeDrainedAccounts, recordAccountError, releaseSlot, suspendedAccount, unavailableReason } from '../backend/zai-pool';
+import { acquireSlot, acquireZaiAccount, accountPoolState, availabilityMatrix, clearQuotaCap, isAccountSuspended, purgeDrainedAccounts, recordAccountError, releaseSlot, suspendedAccount, unavailableReason } from '../backend/zai-pool';
 import { zcodeDataDir } from '../backend/zai-paths';
 import { AutoGenerateController } from '../backend/zai-autogen';
 import { childGatewayOrigin, startGateway } from '../backend/main';
-import { refreshQuota } from '../backend/zai-auth';
+import { publicAccount, refreshQuota } from '../backend/zai-auth';
 import * as generator from '../backend/zai-generator';
 import * as engine from '../backend/agent-engine';
 
@@ -219,5 +219,67 @@ test('local-only account password copy serves uncached private password and reje
     for (const [key, value] of [['POLYGATE_ADMIN_TOKEN', env.token], ['POLYGATE_TEST_MODE', env.mode]]) {
       if (value === undefined) delete process.env[key!]; else process.env[key!] = value;
     }
+  }
+});
+
+test('plan-lost accounts are marked dead, shown in availabilityMatrix, purged with includeDead, and revive if plan recovers', async () => {
+  const a = account('plan-lost', { quotas: {}, plans: [] });
+  const paused = account('manually-paused', { enabled: false, checkedAt: NOW });
+  const unchecked = account('unchecked-new', { quotas: {}, plans: [], checkedAt: 0 });
+  settings.zai!.accounts = [a, paused, unchecked];
+
+  let emptyPlan = true;
+  const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async () => Response.json({
+    code: 0,
+    data: emptyPlan
+      ? { plans: [], balances: [] }
+      : {
+          plans: [{ user_plan_id: 'p1', name: 'Start Plan', status: 'active', starts_at: 1, ends_at: Math.floor(NOW / 1000) + 3600 }],
+          balances: [{ user_plan_id: 'p1', show_name: MODEL, available_units: 250, total_units: 500 }],
+        },
+  })) as unknown as typeof fetch);
+  try {
+    await refreshQuota(a);
+    expect(a.deathReason).toBe('plan_lost');
+    expect(accountPoolState(a)).toBe('dead');
+    expect(publicAccount(a)).toMatchObject({ state: 'dead', hasPlan: false, deathReason: 'plan_lost' });
+
+    const matrix = availabilityMatrix();
+    expect(matrix.ready).toBe(1);
+    expect(matrix.dead).toBe(2);
+    expect(matrix.counts).toEqual({ total: 3, ready: 1, cooling: 0, exhausted: 0, dead: 2 });
+
+    emptyPlan = false;
+    await refreshQuota(a);
+    expect(a.deathReason).toBeUndefined();
+    expect(accountPoolState(a)).toBe('ready');
+    expect(publicAccount(a)).toMatchObject({ state: 'ready', hasPlan: true });
+
+    emptyPlan = true;
+    await refreshQuota(a);
+    expect(accountPoolState(a)).toBe('dead');
+
+    const purged = purgeDrainedAccounts(true);
+    expect(purged.ids).toEqual(['plan-lost']);
+    expect(purged.removed).toBe(1);
+    expect(purged.unknownStateKept).toBe(1);
+    expect(settings.zai!.accounts.map(x => x.id)).toEqual(['manually-paused', 'unchecked-new']);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+test('failed quota check preserves previous checkedAt and quotas while recording quotaCheckError', async () => {
+  const prevCheck = NOW - 60_000;
+  const a = account('err-acct', { checkedAt: prevCheck, plans: [{ name: 'Start Plan', status: 'active', endsAt: NOW + 3600_000 }] });
+  settings.zai!.accounts = [a];
+  const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(new Response('oops', { status: 500 }));
+  try {
+    await expect(refreshQuota(a)).rejects.toThrow(/answered 500/);
+    expect(a.checkedAt).toBe(prevCheck);
+    expect(a.quotas![MODEL].remaining).toBe(100);
+    expect(publicAccount(a).quotaCheckError).toContain('500');
+  } finally {
+    fetchSpy.mockRestore();
   }
 });

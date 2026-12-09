@@ -31,6 +31,7 @@ export function ZaiArea({
   notice,
   onBack,
   onDiscover,
+  onEnable,
   goDoctor,
   initialTab = 'Accounts',
 }: {
@@ -38,6 +39,7 @@ export function ZaiArea({
   notice: Notice;
   onBack: () => void;
   onDiscover: () => void;
+  onEnable?: () => void;
   goDoctor: () => void;
   initialTab?: ZaiTab;
 }) {
@@ -89,8 +91,12 @@ export function ZaiArea({
           </div>
         </header>
         <div className="page-content">
-          {!enabled && tab !== 'Accounts' && (
-            <p className="subtle">The Z.ai provider is turned off. Generation and claims still run, but the pool will not serve requests.</p>
+          {!enabled && (
+            <div className="dialog-note info" style={{ marginBottom: 14 }}>
+              <Bot size={16} />
+              <p style={{ flex: 1 }}>The Z.ai provider is turned off. Generation and claims still run, but the pool will not serve gateway requests until enabled.</p>
+              {onEnable && <button type="button" className="button primary" onClick={onEnable}>Enable Z.ai</button>}
+            </div>
           )}
           {tab === 'Accounts' && <ZaiAccounts enabled={enabled} onImported={onDiscover} />}
           {tab === 'Inference' && <ZaiReasoningSettings />}
@@ -101,7 +107,7 @@ export function ZaiArea({
             <ZaiGeneratorPage mode="autogen" notice={notice} go={p => (p === 'Doctor' ? goDoctor() : p === 'Email setup' ? setTab('Email setup') : onBack())} />
           )}
           {tab === 'Email setup' && <ZaiMailPage notice={notice} />}
-          {tab === 'Proxy filter' && <section className="section-block"><ZaiSignupProxyBar notice={notice} /></section>}
+          {tab === 'Proxy filter' && <section className="section-block form-section"><ZaiSignupProxyBar notice={notice} /></section>}
           {tab === 'Batch claims' && <ZaiClaimsPage notice={notice} />}
         </div>
       </main>

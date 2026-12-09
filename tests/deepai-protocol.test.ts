@@ -162,6 +162,8 @@ test('PKCE loopback callback and manual paste callback enforce single-use and st
   expect(authUrl.pathname).toBe('/deepai_code/desktop_auth/');
   expect(authUrl.searchParams.get('code_challenge_method')).toBe('S256');
   const state = authUrl.searchParams.get('state')!;
+  expect(state).toMatch(/^[0-9a-f]{64}$/);
+  expect([...authUrl.searchParams.keys()]).toEqual(['code_challenge', 'code_challenge_method', 'port', 'state']);
   const port = Number(authUrl.searchParams.get('port'));
   expect(port).toBeGreaterThan(0);
 

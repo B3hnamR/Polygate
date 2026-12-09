@@ -10,6 +10,7 @@ import {
   APP_VERSION,
   clearQuotaCap,
   clientHeaders,
+  isAccountSuspended,
   isPlanActive,
   label,
   parseBalance,
@@ -547,10 +548,14 @@ function updateAccountAfterClaim(account: ZaiAccount, parsed: ReturnType<typeof 
   account.plans = parsed.plans;
   account.quotas = parsed.quotas;
   account.checkedAt = now;
+  account.quotaCheckError = undefined;
   account.hasPlan = !!parsed.plans.length && isPlanActive(account, now);
   account.planCheckedAt = now;
-  if (account.hasPlan && account.problem && /No active plan|^Exhausted:/i.test(account.problem)) {
-    delete account.problem;
+  if (account.hasPlan && !isAccountSuspended(account)) {
+    if (account.problem && /Plan lost|No active plan|^Exhausted:/i.test(account.problem)) {
+      delete account.problem;
+    }
+    if (account.deathReason === 'plan_lost') delete account.deathReason;
   }
   for (const [model, q] of Object.entries(parsed.quotas)) {
     if (q.remaining > 0 && (q.startsAt || 0) <= now) clearQuotaCap(account, model);

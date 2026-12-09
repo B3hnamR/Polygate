@@ -221,7 +221,10 @@ export function releaseSlot(id: string) {
 }
 
 export function recordAccountError(a: ZaiAccount, status: number, code: string, message: string, model: string) {
-  if (suspendedAccount(message)) a.problem = message;
+  if (suspendedAccount(message)) {
+    a.problem = message;
+    a.deathReason = 'account_suspended';
+  }
   a.errorCount = (a.errorCount || 0) + 1;
   const list = (a.errorHistory ||= []);
   list.push({ ts: Date.now(), status, code: String(code || ''), message: String(message || '').slice(0, 200), model });
@@ -292,6 +295,21 @@ export function clearQuotaCap(a: ZaiAccount, model: string) {
 
 export type PoolAccountStatus = 'ready' | 'cooling' | 'exhausted' | 'dead';
 
+export function isAccountPlanLost(a: ZaiAccount): boolean {
+  return a.deathReason === 'plan_lost'
+    || (!!a.checkedAt && a.checkedAt > 0 && !a.quotaCheckError
+      && (!a.plans || !a.plans.length)
+      && (!a.quotas || !Object.keys(a.quotas).length));
+}
+
+export function isAccountTrulyDead(a: ZaiAccount, now = Date.now()): boolean {
+  return isAccountSuspended(a)
+    || (!!a.problem && !/^Exhausted:/i.test(a.problem))
+    || (!!a.expiresAt && a.expiresAt <= now)
+    || (!!a.plans?.length && !isPlanActive(a, now))
+    || isAccountPlanLost(a);
+}
+
 export function accountPoolState(a: ZaiAccount, now = Date.now()): PoolAccountStatus {
   if (isAccountSuspended(a)) return 'dead';
   if (!a.enabled) return 'dead';
@@ -299,6 +317,7 @@ export function accountPoolState(a: ZaiAccount, now = Date.now()): PoolAccountSt
   if (a.problem) return 'dead';
   if (a.expiresAt && a.expiresAt <= now) return 'dead';
   if (a.plans?.length && !isPlanActive(a, now)) return 'dead';
+  if (isAccountPlanLost(a)) return 'dead';
   const quotas = a.quotas;
   if (quotas && Object.keys(quotas).length > 0) {
     // Same test as routing (pool.py model_eligible), so purge and selection
@@ -738,31 +757,47 @@ export function availabilityMatrix(now = Date.now()) {
   const cooling = accounts.filter(a => accountPoolState(a, now) === 'cooling').length;
   const exhausted = accounts.filter(a => accountPoolState(a, now) === 'exhausted').length;
   const dead = accounts.filter(a => accountPoolState(a, now) === 'dead').length;
+  const paused = accounts.filter(a => !a.enabled).length;
+  const withPlan = accounts.filter(a => !!a.plans?.length && isPlanActive(a, now)).length;
+  const blocked = accounts.filter(a => Object.keys(a.blocked || {}).length > 0 || Object.values(a.modelCaps || {}).some(c => c.releaseAt > now)).length;
+  const inFlightTotal = accounts.reduce((sum, a) => sum + getInFlight(a.id), 0);
   return {
     poolMode: zaiPoolMode(),
     strategy: zaiState().strategy || 'round_robin',
+    total: accounts.length,
+    ready,
+    cooling,
+    exhausted,
+    dead,
+    paused,
+    withPlan,
+    blocked,
+    inFlightTotal,
     counts: { total: accounts.length, ready, cooling, exhausted, dead },
     breaker: edgeBreaker.status(),
     models: byModel,
   };
 }
 
-export function purgeDrainedAccounts(includeDead = false): { removed: number; ids: string[] } {
+export function purgeDrainedAccounts(includeDead = false): { removed: number; count: number; ids: string[]; unknownStateKept: number } {
   const z = zaiState();
   const now = Date.now();
   const removedIds: string[] = [];
+  let unknownStateKept = 0;
   z.accounts = z.accounts.filter(a => {
     const st = accountPoolState(a, now);
-    const drop = isAccountSuspended(a) || st === 'exhausted' || (includeDead && st === 'dead');
+    const drop = isAccountSuspended(a) || st === 'exhausted' || (includeDead && isAccountTrulyDead(a, now));
     if (drop) {
       removedIds.push(a.id);
       if (z.active === a.id) z.active = '';
+    } else if (!a.checkedAt && (!a.quotas || !Object.keys(a.quotas).length) && (!a.plans || !a.plans.length)) {
+      unknownStateKept++;
     }
     return !drop;
   });
   if (!z.active && z.accounts.length) z.active = z.accounts.find(a => a.enabled)?.id || '';
   if (removedIds.length) persist();
-  return { removed: removedIds.length, ids: removedIds };
+  return { removed: removedIds.length, count: removedIds.length, ids: removedIds, unknownStateKept };
 }
 
 export function exportAllAccounts() {

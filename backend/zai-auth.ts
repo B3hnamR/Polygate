@@ -12,6 +12,7 @@ import { persist, redactError, settings, ZAI_BASE, ZAI_ID } from './state';
 import { networkFetch, routeForProvider } from './transport';
 import type { ZaiAccount } from './types';
 import {
+  accountPoolState,
   APP_VERSION,
   bumpCredentialGeneration,
   capModel,
@@ -21,6 +22,7 @@ import {
   DEFAULT_POOL_SETTINGS,
   freshZaiModels,
   getCredentialGeneration,
+  getInFlight,
   isPlanActive,
   isAccountSuspended,
   label,
@@ -142,14 +144,24 @@ function commitBalance(a: ZaiAccount, b: ReturnType<typeof parseBalance>) {
   a.checkedAt = now;
   a.authStrikes = 0;
   a.quotaStrikes = 0;
+  a.quotaCheckError = undefined;
   a.hasPlan = !!a.plans?.length && isPlanActive(a, now);
   a.planCheckedAt = now;
 
   if (!b.plans.length && !Object.keys(b.quotas).length) {
-    if (a.problem && /^Exhausted:/i.test(a.problem)) delete a.problem;
-  } else {
-    if (a.problem && (/Z\.ai rejected/i.test(a.problem) || /^Exhausted:/i.test(a.problem) || /No active plan/i.test(a.problem))) {
+    if (!isAccountSuspended(a) && (!a.problem || /^Exhausted:|Plan lost|No active plan/i.test(a.problem))) {
+      a.problem = 'Plan lost — no active plan or quota buckets';
+      a.deathReason = 'plan_lost';
+    }
+    return;
+  }
+
+  if (!isAccountSuspended(a)) {
+    if (a.problem && (/Z\.ai rejected/i.test(a.problem) || /^Exhausted:/i.test(a.problem) || /No active plan|Plan lost/i.test(a.problem))) {
       a.problem = undefined;
+    }
+    if (a.deathReason === 'plan_lost' || a.deathReason === 'authentication_error') {
+      a.deathReason = undefined;
     }
   }
 
@@ -169,6 +181,16 @@ function commitBalance(a: ZaiAccount, b: ReturnType<typeof parseBalance>) {
       clearQuotaCap(a, model);
     }
   }
+
+  const quotaValues = Object.values(b.quotas);
+  if (
+    !isAccountSuspended(a)
+    && quotaValues.length > 0
+    && quotaValues.every(q => (q.remaining || 0) <= 0)
+    && !quotaValues.some(q => (q.startsAt || 0) > now || (q.pendingStartsAt || 0) > now || (q.resetsAt || 0) > now)
+  ) {
+    a.problem = 'Exhausted: no tokens remaining on any model';
+  }
 }
 
 const quotaChecks = new WeakMap<ZaiAccount, number>();
@@ -187,6 +209,7 @@ export async function refreshQuota(a: ZaiAccount) {
     if (!currentCredentials()) return a;
     if (e.status === 401) {
       const generation = getCredentialGeneration(a.id);
+      a.quotaCheckError = 'Quota check rejected (HTTP 401); refreshing credentials';
       const refreshed = await refreshAccountToken(a, true, key).catch(() => false);
       if (!currentCheck()) return a;
       if (refreshed) {
@@ -198,9 +221,14 @@ export async function refreshQuota(a: ZaiAccount) {
         return a;
       }
       if (getCredentialGeneration(a.id) !== generation) return a;
-      if (!isAccountSuspended(a)) a.problem = 'Z.ai rejected its token.';
+      if (!isAccountSuspended(a)) {
+        a.problem = 'Z.ai rejected its token.';
+        a.deathReason = 'authentication_error';
+      }
+      a.quotaCheckError = redactError(e?.message || 'Z.ai rejected its token.', 200);
+    } else {
+      a.quotaCheckError = redactError(e?.message || String(e), 200);
     }
-    a.checkedAt = Date.now();
     persist();
     throw e;
   }
@@ -229,30 +257,39 @@ export async function refreshAllQuotas() {
   return { ...results, ...publicAccounts() };
 }
 
-export const publicAccount = (a: ZaiAccount) => ({
-  id: a.id,
-  email: a.email,
-  name: a.name,
-  enabled: a.enabled,
-  addedAt: a.addedAt,
-  checkedAt: a.checkedAt || 0,
-  expiresAt: a.expiresAt,
-  source: a.source || 'import',
-  hasRefresh: !!a.refreshToken,
-  hasPassword: usableAccountPassword(a.password),
-  lastUsed: a.lastUsed || 0,
-  errorCount: a.errorCount || 0,
-  cooldownUntil: a.cooldownUntil && a.cooldownUntil > Date.now() ? a.cooldownUntil : 0,
-  suspendedUntil: a.suspendedUntil && a.suspendedUntil > Date.now() ? a.suspendedUntil : 0,
-  errorHistory: (a.errorHistory || []).slice(-10),
-  plans: a.plans || [],
-  quotas: a.quotas || {},
-  problem: a.problem || '',
-  exhausted: Object.fromEntries(Object.entries(a.exhausted || {}).filter(([, t]) => t > Date.now())),
-  blocked: a.blocked || {},
-  modelCaps: Object.fromEntries(Object.entries(a.modelCaps || {}).filter(([, c]) => c.releaseAt > Date.now())),
-  active: a.id === zaiState().active,
-});
+export const publicAccount = (a: ZaiAccount) => {
+  const now = Date.now();
+  return {
+    id: a.id,
+    email: a.email,
+    name: a.name,
+    enabled: a.enabled,
+    addedAt: a.addedAt,
+    checkedAt: a.checkedAt || 0,
+    expiresAt: a.expiresAt,
+    source: a.source || 'import',
+    hasRefresh: !!a.refreshToken,
+    hasPassword: usableAccountPassword(a.password),
+    lastUsed: a.lastUsed || 0,
+    errorCount: a.errorCount || 0,
+    inFlight: getInFlight(a.id),
+    state: !a.enabled ? 'paused' : accountPoolState(a, now),
+    suspended: isAccountSuspended(a),
+    deathReason: a.deathReason || '',
+    hasPlan: a.plans?.length ? isPlanActive(a, now) : (a.checkedAt ? false : undefined),
+    quotaCheckError: a.quotaCheckError || '',
+    cooldownUntil: a.cooldownUntil && a.cooldownUntil > now ? a.cooldownUntil : 0,
+    suspendedUntil: a.suspendedUntil && a.suspendedUntil > now ? a.suspendedUntil : 0,
+    errorHistory: (a.errorHistory || []).slice(-10),
+    plans: a.plans || [],
+    quotas: a.quotas || {},
+    problem: a.problem || '',
+    exhausted: Object.fromEntries(Object.entries(a.exhausted || {}).filter(([, t]) => t > now)),
+    blocked: a.blocked || {},
+    modelCaps: Object.fromEntries(Object.entries(a.modelCaps || {}).filter(([, c]) => c.releaseAt > now)),
+    active: a.id === zaiState().active,
+  };
+};
 
 function usableAccountPassword(value: unknown): value is string {
   return typeof value === 'string' && !!value && !/[\s\x00-\x1f\x7f]/.test(value)
@@ -316,12 +353,15 @@ function saveImportedAccount(x: ReturnType<typeof parseImport>, source: ZaiAccou
     plans: b?.plans || old?.plans || [],
     quotas: b?.quotas || old?.quotas || {},
     checkedAt: b ? Date.now() : 0,
+    quotaCheckError: b ? undefined : old?.quotaCheckError,
     problem: old && isAccountSuspended(old) ? old.problem : undefined,
+    deathReason: old && isAccountSuspended(old) ? old.deathReason : undefined,
     authStrikes: 0,
     quotaStrikes: 0,
     cooldownUntil: 0,
     suspendedUntil: 0,
   } as ZaiAccount;
+  if (b) commitBalance(a, b);
   if (old) {
     Object.assign(old, a);
     bumpCredentialGeneration(old.id);
@@ -425,6 +465,8 @@ export function updateAccount(id: string, change: { enabled?: unknown; active?: 
   }
   if (change.clearProblem === true) {
     delete a.problem;
+    delete a.deathReason;
+    delete a.quotaCheckError;
     a.cooldownUntil = 0;
     a.suspendedUntil = 0;
     a.authStrikes = 0;
@@ -596,10 +638,12 @@ export async function detectLocalZcode() {
   let email = '';
   let accountId = '';
   let expiresAt = 0;
+  let count = 0;
   let error = '';
   if (hasCreds) {
     try {
       const list = readLocalZcodeCredentials(credPath);
+      count = list.length;
       if (list.length) {
         loggedIn = true;
         email = list[0].email;
@@ -614,6 +658,9 @@ export async function detectLocalZcode() {
     installed,
     running,
     loggedIn,
+    detected: loggedIn,
+    path: credPath,
+    count,
     email,
     accountId,
     expiresAt,

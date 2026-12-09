@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { api } from './api';
 import { useConfirm } from './confirm';
-import { Badge, Button, Field, when } from './ui';
+import { Badge, Button, Empty, Field, when } from './ui';
 import type { DeepaiAllowance } from '../backend/types';
 
 type PublicDeepaiAccount = {
@@ -322,17 +322,20 @@ export function DeepaiAccounts({
                         Cancel
                       </Button>
                     </div>
-                    <form className="inline-form" style={{ marginTop: 8 }} onSubmit={e => void submitCallback(e)}>
-                      <input
-                        aria-label="Paste DeepAI callback URL or code"
-                        placeholder="Remote / Docker? Paste http://127.0.0.1:.../auth-callback?code=... here"
-                        value={callbackInput}
-                        onChange={e => setCallbackInput(e.target.value)}
-                      />
-                      <Button type="submit" disabled={!!busy || !callbackInput.trim()}>
-                        Complete sign-in
-                      </Button>
-                    </form>
+                    <details className="disclosure" open={!login.callbackListening} style={{ marginTop: 10 }}>
+                      <summary>Remote / Docker? Paste redirected callback URL manually</summary>
+                      <form className="inline-form" style={{ marginTop: 8 }} onSubmit={e => void submitCallback(e)}>
+                        <input
+                          aria-label="Paste DeepAI callback URL or code"
+                          placeholder="Paste http://127.0.0.1:.../auth-callback?code=... here"
+                          value={callbackInput}
+                          onChange={e => setCallbackInput(e.target.value)}
+                        />
+                        <Button type="submit" disabled={!!busy || !callbackInput.trim()}>
+                          Complete sign-in
+                        </Button>
+                      </form>
+                    </details>
                   </>
                 ) : (
                   <p>{login.error || (login.status === 'succeeded' ? 'Signed in and imported DeepAI account.' : 'Processing…')}</p>
@@ -387,11 +390,11 @@ export function DeepaiAccounts({
 
           <div className="zai-cards">
             {data.accounts.length === 0 && (
-              <p className="muted" style={{ marginTop: 8 }}>
+              <Empty icon={KeyRound} title="No DeepAI accounts yet">
                 {enabled
-                  ? 'No DeepAI accounts yet. Sign in with PKCE, import from the DeepAI Code app, or add an API key.'
-                  : 'Enable DeepAI Code in Providers and add accounts to serve DeepAI models.'}
-              </p>
+                  ? 'Sign in with DeepAI, import from the DeepAI Code app, or add an API key to populate the pool.'
+                  : 'Enable DeepAI Code above and add accounts to serve DeepAI models.'}
+              </Empty>
             )}
             {data.accounts.map(a => {
               const quotaActive = a.quotaUntil > Date.now();

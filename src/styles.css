@@ -1184,6 +1184,8 @@ nav.ag-q-tabs{flex-direction:row;align-items:center}.agent-folder-trust>p.subtle
 .zai-card.active{border-color:var(--accent-line)}
 .zai-card.off{opacity:.68}
 .zai-card-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}
+.zai-card-head .row-actions{flex-wrap:wrap}
+.zai-card.dead{border-color:var(--red-dim);background:color-mix(in srgb,var(--red-soft) 28%,var(--canvas))}
 .zai-id{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .zai-badges{display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center}
 .zai-quotas{display:grid;gap:8px;margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
@@ -1277,3 +1279,18 @@ nav.ag-q-tabs{flex-direction:row;align-items:center}.agent-folder-trust>p.subtle
 .key-dialog .key-tools{margin-top:0;padding-top:0;border-top:0}
 .key-secret{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 14px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--canvas)}
 .key-secret code{flex:1;min-width:0;font-family:var(--mono);font-size:var(--fs-md);color:var(--text);overflow-wrap:anywhere;user-select:all}
+
+/* Forms, status indicators, Z.ai workspace, and Overview rail surface */
+fieldset{border:0;margin:0;padding:0;min-width:0}
+a.button{text-decoration:none}
+.status-dot.good{background:var(--green);box-shadow:0 0 0 3px var(--green-soft)}
+.zai-shell .zai-box{margin-top:0;padding-top:0;border-top:0}
+.form-section>.toggle-row:last-child{border-bottom:0;margin-bottom:0;padding-bottom:0}
+.zai-quota-totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin:0 0 12px}
+.zai-quota-total{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface)}
+.zai-filter-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:10px}
+.zai-filter-row .search{max-width:340px;flex:1}
+.zai-preview{margin:6px 0 12px}
+.zai-preview pre{margin:8px 0 0;font-size:var(--fs-xs)}
+.overview-rail{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-sm);padding:20px 22px;align-self:start}
+.rail-section:last-child{border-bottom:0;margin-bottom:0;padding-bottom:0}

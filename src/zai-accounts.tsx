@@ -1,26 +1,35 @@
 import {useState,useEffect,useCallback} from 'react';
-import {AlertCircle,Check,CheckCircle2,Copy,Download,Gift,KeyRound,Laptop,Loader2,Plus,RefreshCw,RotateCcw,ShieldAlert,Sparkles,Trash2} from 'lucide-react';
+import {AlertCircle,Check,CheckCircle2,Copy,Download,Gift,KeyRound,Laptop,Loader2,Plus,RefreshCw,RotateCcw,Search,ShieldAlert,Sparkles,Trash2,Users} from 'lucide-react';
 import {api} from './api';
 import {useConfirm} from './confirm';
-import {Badge,Button,Field,Select,when} from './ui';
+import {Badge,Button,Empty,Field,Select,when} from './ui';
 import type {ZaiErrorEntry,ZaiModelCap,ZaiStrategy} from '../backend/types';
 
 type Quota={remaining:number;total:number;used:number;resetsAt:number;startsAt?:number;pendingRemaining?:number;pendingTotal?:number;pendingStartsAt?:number};
 type Account={
   id:string;email:string;name:string;enabled:boolean;addedAt:number;checkedAt:number;expiresAt:number;
-  plans:{name:string;status:string;endsAt:number}[];quotas:Record<string,Quota>;
+  plans:{name:string;planId?:string;status:string;startsAt?:number;endsAt:number}[];quotas:Record<string,Quota>;
   exhausted:Record<string,number>;blocked:Record<string,{at:number;message:string}>;
   modelCaps?:Record<string,ZaiModelCap>;errorHistory?:ZaiErrorEntry[];
   source?:string;hasPlan?:boolean;hasPassword?:boolean;problem:string;active:boolean;
+  state?:'ready'|'cooling'|'exhausted'|'dead'|'paused';suspended?:boolean;deathReason?:string;
+  quotaCheckError?:string;inFlight?:number;cooldownUntil?:number;suspendedUntil?:number;
+};
+type ModelSummary={
+  model:string;totalAccounts:number;availableOn:number;cooling:number;capped:number;
+  noEntitlement:number;noCredit:number;unavailable:number;knownRemaining:number;knownTotal:number;
+  quotaEligibleEstimate:number;nextReleaseAt:number;
 };
 type PoolAvail={
-  total:number;ready:number;withPlan?:number;cooling?:number;blocked?:number;
-  exhausted?:number;inFlightTotal?:number;
+  total:number;ready:number;cooling?:number;exhausted?:number;dead?:number;paused?:number;
+  withPlan?:number;blocked?:number;inFlightTotal?:number;
+  counts?:{total:number;ready:number;cooling:number;exhausted:number;dead:number};
   breaker?:{open:boolean;until:number;reason?:string;strikes?:number};
+  models?:Record<string,ModelSummary>;
 };
 type List={active:string;poolMode?:'pool'|'single';strategy?:ZaiStrategy;accounts:Account[];pool?:PoolAvail;settings?:any};
-type OAuthFlow={running:boolean;status:string;authorizeUrl?:string;error?:string};
-type ZcodeAppInfo={detected:boolean;path?:string;count?:number};
+type OAuthFlow={state:'idle'|'starting'|'awaiting_user'|'registering'|'done'|'cancelled'|'expired'|'error';verificationUrl?:string;email?:string;error?:string;expiresAt?:number};
+type ZcodeAppInfo={detected?:boolean;loggedIn?:boolean;installed?:boolean;running?:boolean;path?:string;count?:number;detail?:string};
 
 const STRATEGY_LABELS:[ZaiStrategy,string][]=[
   ['drain_first','Drain nearest-reset / lowest first (recommended)'],
@@ -32,14 +41,32 @@ const STRATEGY_LABELS:[ZaiStrategy,string][]=[
 
 const fmtTokens=(n:number)=>n>=1_000_000?`${(n/1_000_000).toFixed(1)}M`:n>=1_000?`${Math.round(n/1_000)}k`:String(Math.max(0,Math.round(n)));
 const accountLabel=(a:Account)=>a.email||a.name||a.id.slice(0,8);
+const oauthActive=(s?:OAuthFlow|null)=>!!s&&['starting','awaiting_user','registering'].includes(s.state);
+
+function poolCount(avail:PoolAvail|undefined,key:'total'|'ready'|'cooling'|'exhausted'|'dead'):number{
+  const c=avail?.counts?.[key];
+  return typeof c==='number'?c:(typeof avail?.[key]==='number'?avail[key]!:0);
+}
+
+function accountStatusBadge(a:Account){
+  if(a.suspended)return {state:'error',label:'Suspended'} as const;
+  if(!a.enabled||a.state==='paused')return {state:'neutral',label:'Paused'} as const;
+  if(a.state==='dead')return {state:'error',label:'Dead'} as const;
+  if(a.state==='exhausted')return {state:'cooldown',label:'Exhausted'} as const;
+  if(a.state==='cooling')return {state:'cooldown',label:'Cooling'} as const;
+  if(a.checkedAt>0)return {state:'healthy',label:'Ready'} as const;
+  return {state:'neutral',label:'Unchecked'} as const;
+}
 
 export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=>void}){
   const [list,setList]=useState<List|null>(null);
   const [text,setText]=useState('');
   const [bulk,setBulk]=useState(false);
   const [adding,setAdding]=useState(false);
+  const [query,setQuery]=useState('');
   const [busy,setBusy]=useState('');
   const [error,setError]=useState('');
+  const [note,setNote]=useState<{kind:'good'|'info';text:string}|null>(null);
   const [copied,setCopied]=useState('');
   const [oauth,setOauth]=useState<OAuthFlow|null>(null);
   const [zcodeApp,setZcodeApp]=useState<ZcodeAppInfo|null>(null);
@@ -49,19 +76,20 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
   const load=useCallback(()=>api('/admin/zai').then(d=>setList(d as List)).catch(e=>setError(e.message)),[]);
   useEffect(()=>{void load();void api('/admin/zai/zcode-status').then(d=>setZcodeApp(d as ZcodeAppInfo)).catch(()=>{});},[load]);
 
+  const isOAuthRunning=oauthActive(oauth);
   useEffect(()=>{
-    if(!oauth?.running)return;
+    if(!isOAuthRunning)return;
     const t=setInterval(()=>{
       void api('/admin/zai/login/status').then((s:OAuthFlow)=>{
         setOauth(s);
-        if(!s.running&&s.status==='succeeded'){void load();onImported();}
+        if(s.state==='done'){void load();onImported();}
       }).catch(()=>{});
     },1800);
     return()=>clearInterval(t);
-  },[oauth?.running,load,onImported]);
+  },[isOAuthRunning,load,onImported]);
 
   async function run<T=any>(tag:string,fn:()=>Promise<T>){
-    setBusy(tag);setError('');
+    setBusy(tag);setError('');setNote(null);
     try{const res=await fn();if((res as any)?.accounts)setList(res as List);else await load();return res;}
     catch(e:any){setError(e.message||String(e));return null;}
     finally{setBusy('');}
@@ -71,7 +99,14 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
     e.preventDefault();if(!text.trim())return;
     const endpoint=bulk||text.includes('\n')||text.trim().startsWith('[')?'/admin/zai/import-bulk':'/admin/zai/import';
     const r=await run('import',()=>api(endpoint,{text:text.trim()}));
-    if(r){setText('');setAdding(false);onImported();}
+    if(r){
+      setText('');setAdding(false);onImported();
+      if(typeof r.imported==='number'){
+        setNote({kind:'good',text:`Imported ${r.imported} new account(s), updated ${r.updated||0}${(r.failed?.length)?` (${r.failed.length} failed)`:''}.`});
+      }else{
+        setNote({kind:'good',text:r.updated?'Updated existing Z.ai account.':'Imported Z.ai account.'});
+      }
+    }
   }
 
   async function copyShare(id:string){
@@ -95,24 +130,60 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
   }
 
   async function startOAuth(){
-    setError('');setBusy('oauth');
+    setError('');setNote(null);setBusy('oauth');
     try{const r=await api('/admin/zai/login/start',{});setOauth(r as OAuthFlow);}
     catch(e:any){setError(e.message||String(e));}
     finally{setBusy('');}
   }
 
+  async function refreshAll(){
+    const r=await run('refall',()=>api('/admin/zai/refresh-all',{}));
+    if(r){
+      setNote({
+        kind:r.failed?'info':'good',
+        text:!r.accounts?.length?'No enabled accounts to refresh.':r.failed?`Refreshed ${r.ok} account(s); ${r.failed} failed (last known values kept).`:`Refreshed quotas for ${r.ok} account(s).`,
+      });
+    }
+  }
+
+  async function purgeUnusable(){
+    if(!await confirm('Remove dead accounts, confirmed suspended accounts, and accounts with no remaining quota or pending refill? Their saved credentials will be removed.',{title:'Purge unusable accounts',confirm:'Purge'}))return;
+    const r=await run('purge',()=>api('/admin/zai/purge-drained',{includeDead:true}));
+    if(r){
+      const removed=Number(r.removed??r.count??0);
+      const kept=Number(r.unknownStateKept??0);
+      if(removed>0){
+        setNote({kind:'good',text:`Purged ${removed} unusable account${removed===1?'':'s'}${kept?` · ${kept} unchecked kept (click Refresh Quotas to inspect them)`:''}.`});
+      }else{
+        setNote({kind:'info',text:kept?`0 accounts purged · ${kept} account${kept===1?' is':'s are'} unchecked — click Refresh Quotas first so Polygate can verify their plan and quota state.`:'0 unusable accounts found to purge.'});
+      }
+    }
+  }
+
   const poolMode=list?.poolMode||'pool';
   const strategy=list?.strategy||'drain_first';
   const avail=list?.pool;
+  const readyCount=avail?poolCount(avail,'ready'):list?.accounts.filter(a=>a.enabled&&a.state!=='dead'&&a.state!=='exhausted'&&!a.problem).length??0;
+  const coolingCount=poolCount(avail,'cooling');
+  const exhaustedCount=poolCount(avail,'exhausted');
+  const deadCount=poolCount(avail,'dead');
+  const modelTotals=Object.values(avail?.models||{});
+  const qNorm=query.trim().toLowerCase();
+  const filteredAccounts=(list?.accounts||[]).filter(a=>{
+    if(!qNorm)return true;
+    return [a.email,a.name,a.id,a.source,a.state,a.problem,a.deathReason].filter(Boolean).join(' ').toLowerCase().includes(qNorm);
+  });
 
   return <div className="zai-box">{dialog}
     {!list&&error&&<Button disabled={!!busy} onClick={()=>void run('load',()=>api('/admin/zai'))}>Try again</Button>}
     {list&&<>
       <div className="zai-pool-bar">
         <div className="zai-metrics">
-          <span><strong>{avail?.ready??list.accounts.filter(a=>a.enabled&&!a.problem).length}</strong>/{list.accounts.length} ready</span>
+          <span><strong>{readyCount}</strong>/{list.accounts.length} ready</span>
           {avail?.withPlan!==undefined&&<span><strong>{avail.withPlan}</strong> with plan</span>}
-          {!!avail?.cooling&&<span className="amber"><strong>{avail.cooling}</strong> cooling</span>}
+          {!!coolingCount&&<span className="amber"><strong>{coolingCount}</strong> cooling</span>}
+          {!!exhaustedCount&&<span className="amber"><strong>{exhaustedCount}</strong> exhausted</span>}
+          {!!deadCount&&<span className="red"><strong>{deadCount}</strong> dead</span>}
           {!!avail?.blocked&&<span className="red"><strong>{avail.blocked}</strong> blocked</span>}
           {!!avail?.inFlightTotal&&<span><strong>{avail.inFlightTotal}</strong> in flight</span>}
         </div>
@@ -125,6 +196,19 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
         </div>
       </div>
 
+      {modelTotals.length>0&&list.accounts.length>0&&<div className="zai-quota-totals">
+        {modelTotals.map(ms=><div key={ms.model} className="zai-quota-total">
+          <div className="zai-q-label">
+            <strong className="mono">{ms.model}</strong>
+            <span className="muted">{ms.availableOn}/{ms.totalAccounts} eligible</span>
+          </div>
+          <div className="zai-q-label">
+            <span className="mono">{fmtTokens(ms.knownRemaining)} remaining</span>
+            <span className="muted mono">{fmtTokens(ms.quotaEligibleEstimate)} routable{ms.nextReleaseAt>Date.now()?` · next reset ${when(ms.nextReleaseAt)}`:''}</span>
+          </div>
+        </div>)}
+      </div>}
+
       {avail?.breaker?.open&&<div className="dialog-note error" style={{margin:'8px 0'}}>
         <ShieldAlert size={16}/>
         <p style={{flex:1}}><strong>Edge circuit breaker open:</strong> {avail.breaker.reason||'Upstream WAF / edge block triggered'} (resets {when(avail.breaker.until)}).</p>
@@ -132,25 +216,33 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
       </div>}
 
       <div className="zai-actions-bar">
-        <Button variant="primary" disabled={!!busy||!!oauth?.running} onClick={()=>void startOAuth()}><KeyRound size={14}/>{oauth?.running?'Waiting for Sign-in…':'Sign in with Z.ai'}</Button>
+        <Button variant="primary" disabled={!!busy||isOAuthRunning} onClick={()=>void startOAuth()}><KeyRound size={14}/>{isOAuthRunning?'Waiting for Sign-in…':'Sign in with Z.ai'}</Button>
         <Button disabled={!!busy} onClick={()=>{setBulk(false);setAdding(!adding);}}><Plus size={14}/>{adding?'Close':'Import Token / Bundle'}</Button>
-        {zcodeApp?.detected&&<Button disabled={!!busy} onClick={()=>void run('app',()=>api('/admin/zai/import-app',{}))} title={zcodeApp.path}><Laptop size={14}/>Import ZCode App ({zcodeApp.count??0})</Button>}
-        <Button disabled={!!busy||!list.accounts.length} onClick={()=>void run('refall',()=>api('/admin/zai/refresh-all',{}))}><RefreshCw size={14} className={busy==='refall'?'spin':''}/>Refresh Quotas</Button>
+        {(zcodeApp?.detected||zcodeApp?.loggedIn)&&<Button disabled={!!busy} onClick={()=>void run('app',()=>api('/admin/zai/import-app',{}))} title={zcodeApp.path}><Laptop size={14}/>Import ZCode App ({zcodeApp.count??0})</Button>}
+        <Button disabled={!!busy||!list.accounts.length} onClick={()=>void refreshAll()}><RefreshCw size={14} className={busy==='refall'?'spin':''}/>Refresh Quotas</Button>
         <Button disabled={!!busy||!list.accounts.length} onClick={()=>void run('clmall',()=>api('/admin/zai/claims/start',{}))}><Gift size={14}/>Claim Pending</Button>
-        <Button disabled={!!busy||!list.accounts.length} onClick={async()=>{if(await confirm('Remove confirmed suspended accounts and accounts with no remaining quota or pending refill? Their saved credentials will be removed.',{title:'Purge unusable accounts',confirm:'Purge'}))void run('purge',()=>api('/admin/zai/purge-drained',{includeDead:true}));}}><RotateCcw size={14}/>Purge Unusable</Button>
+        <Button disabled={!!busy||!list.accounts.length} onClick={()=>void purgeUnusable()}><RotateCcw size={14}/>Purge Unusable</Button>
         <Button disabled={!!busy||!list.accounts.length} onClick={()=>void copyAllShares()}><Download size={14}/>{copied==='all'?'Copied All!':'Export All'}</Button>
       </div>
 
-      {oauth&&(oauth.running||oauth.error||oauth.status==='succeeded')&&<div className={`dialog-note ${oauth.error?'error':oauth.status==='succeeded'?'good':'info'}`} style={{marginTop:8}}>
-        {oauth.running?<Loader2 size={15} className="spin"/>:oauth.error?<AlertCircle size={15}/>:<CheckCircle2 size={15}/>}
+      {list.accounts.length>0&&<div className="zai-filter-row">
+        <div className="search">
+          <Search size={15}/>
+          <input type="search" aria-label="Filter Z.ai accounts" placeholder="Filter accounts by email, status, ID…" value={query} onChange={e=>setQuery(e.target.value)}/>
+        </div>
+        {qNorm&&<span className="subtle">{filteredAccounts.length} of {list.accounts.length}</span>}
+      </div>}
+
+      {oauth&&oauth.state!=='idle'&&(isOAuthRunning||oauth.error||oauth.state==='done')&&<div className={`dialog-note ${oauth.error?'error':oauth.state==='done'?'good':'info'}`} style={{marginTop:8}}>
+        {isOAuthRunning?<Loader2 size={15} className="spin"/>:oauth.error?<AlertCircle size={15}/>:<CheckCircle2 size={15}/>}
         <div style={{flex:1}}>
-          {oauth.running&&oauth.authorizeUrl?<>
+          {isOAuthRunning&&oauth.verificationUrl?<>
             <p><strong>Complete sign-in in your browser:</strong> open the Z.ai authorization link below, approve, and Polygate will import the account automatically.</p>
             <div className="row-actions" style={{marginTop:6}}>
-              <a className="button primary" href={oauth.authorizeUrl} target="_blank" rel="noreferrer noopener">Open Z.ai Sign-in</a>
+              <a className="button primary" href={oauth.verificationUrl} target="_blank" rel="noreferrer noopener">Open Z.ai Sign-in</a>
               <Button onClick={()=>void api('/admin/zai/login/cancel',{}).then(()=>setOauth(null))}>Cancel</Button>
             </div>
-          </>:<p>{oauth.error||(oauth.status==='succeeded'?'Signed in and imported Z.ai account cleanly.':'Processing OAuth flow…')}</p>}
+          </>:<p>{oauth.error||(oauth.state==='done'?`Signed in and imported ${oauth.email||'Z.ai account'} cleanly.`:'Processing OAuth flow…')}</p>}
         </div>
       </div>}
 
@@ -164,27 +256,42 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
         </div>
       </form>}
 
+      {note&&<div className={`dialog-note ${note.kind}`} style={{marginTop:8}} role="status">
+        {note.kind==='good'?<CheckCircle2 size={15}/>:<AlertCircle size={15}/>}
+        <p>{note.text}</p>
+      </div>}
+
       {error&&<div className="dialog-note error" style={{marginTop:8}}><AlertCircle size={15}/><p>{error}</p></div>}
 
       <div className="zai-cards">
-        {list.accounts.length===0&&<p className="muted" style={{marginTop:8}}>{enabled?'No Z.ai accounts yet. Sign in with Z.ai, import from ZCode App, or run Auto Generate.':'Enable Z.ai and add accounts to serve GLM models.'}</p>}
-        {list.accounts.map(a=>{
+        {list.accounts.length===0&&<Empty icon={Users} title="No Z.ai accounts yet">{enabled?'Sign in with Z.ai, import from the ZCode App, or run Auto Generate to add accounts.':'Enable Z.ai and add accounts to serve GLM models.'}</Empty>}
+        {list.accounts.length>0&&filteredAccounts.length===0&&<p className="muted" style={{marginTop:8}}>No accounts match &ldquo;{query}&rdquo;.</p>}
+        {filteredAccounts.map(a=>{
           const qEntries=Object.entries(a.quotas||{});
           const errCount=a.errorHistory?.length||0;
-          return <div key={a.id} className={`zai-card ${a.active?'active':''} ${!a.enabled?'off':''}`}>
+          const badge=accountStatusBadge(a);
+          const now=Date.now();
+          const activePlan=a.plans?.find(p=>p.status==='active'&&(!p.endsAt||p.endsAt>now));
+          const tokenExpired=!!a.expiresAt&&a.expiresAt<=now;
+          const hasRecoverableIssue=!!a.problem&&!a.suspended||Object.keys(a.blocked||{}).length>0||Object.keys(a.modelCaps||{}).length>0;
+          const isDead=a.state==='dead'||a.suspended;
+
+          return <div key={a.id} className={`zai-card ${a.active?'active':''} ${!a.enabled?'off':''} ${isDead?'dead':''}`}>
             <div className="zai-card-head">
               <div className="zai-id">
                 <strong className="mono">{accountLabel(a)}</strong>
                 <div className="zai-badges">
                   {a.source&&<span className="protocol">{a.source}</span>}
-                  {a.hasPlan&&<Badge state="healthy">{a.plans?.find(p=>p.status==='active')?.name||'Plan active'}</Badge>}
-                  {!a.enabled&&<Badge state="neutral">Paused</Badge>}
-                  {a.problem&&<Badge state="error">{a.problem}</Badge>}
+                  <Badge state={badge.state}>{badge.label}</Badge>
+                  {a.hasPlan===true&&<Badge state="healthy">{activePlan?.name||'Plan active'}</Badge>}
+                  {a.hasPlan===false&&<Badge state="error">No active plan</Badge>}
+                  {tokenExpired&&<Badge state="error">Token expired</Badge>}
                   {poolMode==='single'&&a.active&&<Badge state="available">Active</Badge>}
                 </div>
               </div>
               <div className="row-actions">
-                {poolMode==='single'&&!a.active&&a.enabled&&<Button disabled={!!busy} onClick={()=>void run('act:'+a.id,()=>api('/admin/zai/account',{id:a.id,active:true}))}>Use</Button>}
+                {poolMode==='single'&&!a.active&&a.enabled&&!isDead&&<Button disabled={!!busy} onClick={()=>void run('act:'+a.id,()=>api('/admin/zai/account',{id:a.id,active:true}))}>Use</Button>}
+                {hasRecoverableIssue&&<Button disabled={!!busy} title="Clear recorded problem and model caps" onClick={()=>void run('clr:'+a.id,()=>api('/admin/zai/account',{id:a.id,clearProblem:true,clearBlock:true}))}>Clear</Button>}
                 <Button disabled={!!busy} title="Check & claim billing/drop plans" onClick={()=>void run('clm:'+a.id,()=>api(`/admin/zai/accounts/${encodeURIComponent(a.id)}/claim-start`,{}))}><Sparkles size={13}/>Claim</Button>
                 <Button disabled={!!busy} title="Refresh token quota" onClick={()=>void run('ref:'+a.id,()=>api('/admin/zai/refresh',{id:a.id}))}><RefreshCw size={13} className={busy==='ref:'+a.id?'spin':''}/></Button>
                 <Button disabled={!!busy} title="Copy autozcoder-account share bundle" onClick={()=>void copyShare(a.id)}>{copied===a.id?<Check size={13}/>:<Copy size={13}/>}</Button>
@@ -194,16 +301,34 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
               </div>
             </div>
 
+            <div className="provider-meta" style={{marginTop:6}}>
+              <span>ID: <span className="mono">{a.id.slice(0,8)}</span></span>
+              {activePlan?.endsAt?<span>Plan ends: {when(activePlan.endsAt)}</span>:null}
+              <span>Token: {a.expiresAt?(tokenExpired?'Expired':when(a.expiresAt)):'No declared expiry'}</span>
+              <span>Quota: {a.checkedAt?`Checked ${when(a.checkedAt)}`:'Awaiting quota check'}</span>
+              {!!a.inFlight&&<span>{a.inFlight} in flight</span>}
+              {!!a.cooldownUntil&&a.cooldownUntil>now&&<span className="amber">Cooling until {when(a.cooldownUntil)}</span>}
+            </div>
+
+            {(a.problem||a.quotaCheckError)&&<p className={isDead?'red':'amber'} style={{marginTop:6,fontSize:12}}>
+              {a.problem||a.quotaCheckError}
+            </p>}
+
             {qEntries.length>0&&<div className="zai-quotas">
               {qEntries.map(([model,q])=>{
                 const pct=q.total>0?Math.max(0,Math.min(100,Math.round((q.remaining/q.total)*100))):0;
                 const cap=a.modelCaps?.[model];
                 const blk=a.blocked?.[model];
-                const capActive=cap&&cap.releaseAt>Date.now();
+                const capActive=cap&&cap.releaseAt>now;
+                const hasPending=(q.pendingRemaining||0)>0&&(q.pendingStartsAt||0)>now;
                 return <div key={model} className="zai-quota-row">
                   <div className="zai-q-label">
                     <span className="mono">{model}</span>
-                    <span className="mono muted">{fmtTokens(q.remaining)} / {fmtTokens(q.total)}{q.resetsAt>Date.now()?` · resets ${when(q.resetsAt)}`:''}</span>
+                    <span className="mono muted">
+                      {fmtTokens(q.remaining)} / {fmtTokens(q.total)}
+                      {q.resetsAt>now?` · resets ${when(q.resetsAt)}`:''}
+                      {hasPending?` · +${fmtTokens(q.pendingRemaining!)} opens ${when(q.pendingStartsAt!)}`:''}
+                    </span>
                   </div>
                   <div className="zai-bar"><span style={{width:`${pct}%`}} className={capActive||blk?'warn':pct<15?'low':'ok'}/></div>
                   {(capActive||blk)&&<small className="amber">{blk?blk.message:cap?.message}</small>}

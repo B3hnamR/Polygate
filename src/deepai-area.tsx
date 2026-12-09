@@ -117,8 +117,8 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
           </p>
         )}
         {!loaded && <Button onClick={() => void load()}>Reload settings</Button>}
-        <fieldset disabled={!loaded || busy}>
-          <section className="section-block">
+        <fieldset className="plain-fieldset" disabled={!loaded || busy}>
+          <section className="section-block form-section">
             <h2>Upstream &amp; Lane</h2>
             <div className="form-grid">
               <Field label="DeepAI Origin URL" hint="Default: https://api.deepai.org (or https://api2.deepai.org). Browser OAuth pins production to api.deepai.org.">
@@ -151,7 +151,7 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
             </div>
           </section>
 
-          <section className="section-block">
+          <section className="section-block form-section">
             <h2>Pool, Check-in &amp; Context Compaction</h2>
             <div className="form-grid">
               <Field label="Pre-inference check-in budget (ms)" hint="Default: 10000. Bounds synchronous /theos nonce echo before chat.">
@@ -226,8 +226,8 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
             />
           </section>
 
-          <section className="section-block">
-            <h2>Attestation (`X-DeepAI-Code-Proof`)</h2>
+          <section className="section-block form-section">
+            <h2>Attestation (<code>X-DeepAI-Code-Proof</code>)</h2>
             <div className="form-grid">
               <Field label="Proof mode" hint="Off omits the header. Random sends 32 random hex chars. Helper runs a local --attest binary.">
                 <Select
@@ -266,9 +266,9 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
         </fieldset>
       </form>
 
-      <section className="section-block" style={{ marginTop: 18 }}>
+      <section className="section-block form-section" style={{ marginTop: 18 }}>
         <h2>DeepAI extension endpoints</h2>
-        <p className="subtle">Authenticated with any Polygate client API key (same as `/v1/chat/completions`, `/v1/responses`, `/v1/messages`).</p>
+        <p className="subtle">Authenticated with any Polygate client API key (same as <code>/v1/chat/completions</code>, <code>/v1/responses</code>, <code>/v1/messages</code>).</p>
         <ul className="mono" style={{ fontSize: 13, lineHeight: 1.8 }}>
           <li>POST /v1/audio/transcriptions — Speech-to-text (multipart file, max 8 MB)</li>
           <li>POST /v1/deepai/web_search — Web search tool proxy</li>
@@ -286,12 +286,14 @@ export function DeepaiArea({
   notice,
   onBack,
   onDiscover,
+  onEnable,
   initialTab = 'Accounts',
 }: {
   data: Snapshot;
   notice: Notice;
   onBack: () => void;
   onDiscover: () => void;
+  onEnable?: () => void;
   initialTab?: DeepaiTab;
 }) {
   const [tab, setTab] = useState<DeepaiTab>(initialTab);
@@ -360,8 +362,16 @@ export function DeepaiArea({
           </div>
         </header>
         <div className="page-content">
-          {!enabled && tab !== 'Accounts' && (
-            <p className="subtle">The DeepAI Code provider is turned off. Enable it in Providers to serve requests.</p>
+          {!enabled && (
+            <div className="dialog-note info" style={{ marginBottom: 14 }}>
+              <Bot size={16} />
+              <p style={{ flex: 1 }}>The DeepAI Code provider is turned off. Enable it to route DeepAI models through your gateway.</p>
+              {onEnable && (
+                <Button variant="primary" onClick={onEnable}>
+                  Enable DeepAI Code
+                </Button>
+              )}
+            </div>
           )}
           {tab === 'Accounts' && <DeepaiAccounts enabled={enabled} onImported={onDiscover} />}
           {tab === 'Inference' && <DeepaiInferenceSettings notice={notice} />}

@@ -259,7 +259,7 @@ export function chooseShell(which: (name: string) => string | null = name => Bun
 }
 // A different bridge version does not prove an upstream requirement, but its tool
 // translation is not verified against this pinned engine. Keep the local guard explicit.
-export function freeIdentityProblem(presented: string) {
+export function freeIdentityProblem(presented: string, allowDrift = settings.agentFreeAllowDrift === true) { if (allowDrift) return '';
   return presented && presented !== ENGINE_VERSION ? `OpenCode Free is blocked by Polygate's Agent compatibility check: the bridge reports OpenCode ${presented}, but the Agent engine is pinned to ${ENGINE_VERSION}. Resync models does not change engine versions. Use another provider until a validated engine update is available.` : '';
 }
 // File tools never reach Polygate's own folders (its vault, keys, logs and the engine's files) in these modes; a command can, since
