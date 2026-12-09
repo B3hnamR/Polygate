@@ -2,7 +2,8 @@ import { existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { settings, stateDir, redactError, persist, writeFileAtomic } from './state';
 import { GatewayError } from './queue';
-import { storedProxies, verify, engineJob, type Candidate } from './proxy-engine';
+import { storedProxies, verify, engineJob, aliveUrl, type Candidate } from './proxy-engine';
+export { aliveUrl };
 import { notify } from './notifications';
 import { exhaustionOf, takeExhaustion, type Exhaustion } from './exhaustion';
 import type { PoolSettings, Route } from './types';
@@ -26,7 +27,7 @@ export async function poolEntries(_force = false): Promise<PoolEntry[]> {
   if (seamed) return entries;
   const saved = storedProxies();
   if (source !== saved) {
-    source = saved; entries = saved.map(s => ({ url: s.url, proxy: s.proxy, proto: s.proto, host: s.host, port: s.port, https: true, latencyMs: s.latencyMs }));
+    source = saved; entries = saved.map(s => ({ url: s.url, proxy: s.proxy, proto: s.proto, host: s.host, port: s.port, https: true, latencyMs: s.latencyMs, ...(s.exitIp ? { exitIp: s.exitIp } : {}) }));
     byUrl = new Map(entries.map(e => [e.url, e])); for (const url of health.keys()) if (!byUrl.has(url)) health.delete(url);
   }
   return entries;

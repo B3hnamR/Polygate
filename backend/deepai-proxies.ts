@@ -9,7 +9,7 @@ import {
   deepaiProvider,
   looksLikeHtmlBody,
 } from './deepai-pool';
-import { fetchList, openTunnel, type Candidate, type Proto } from './proxy-engine';
+import { fetchList, openTunnel, storedProxies, type Candidate, type Proto } from './proxy-engine';
 import { DEEPAI_PROXY_SOURCES } from './proxy-sources';
 import { GatewayError } from './queue';
 import { persist, redactError, settings, stateDir, writeFileAtomic } from './state';
@@ -513,6 +513,7 @@ export type DeepaiFixRoutingOptions = {
   sources?: ['http' | 'https' | 'socks5', string][];
   chatModel?: string;
   skipChatTest?: boolean;
+  fromPool?: boolean;
 };
 
 export type DeepaiProxyChatResult = {
@@ -595,6 +596,21 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
     throw new GatewayError('Add or enable at least one DeepAI account before running Fix Routing.', 400);
   }
 
+  let poolCandidates: Candidate[] = [];
+  if (opts.fromPool && !opts.candidates) {
+    const seen = new Set<string>();
+    const addCandidate = (p: { url: string; proxy: string; proto: Proto; host: string; port: number }) => {
+      if (seen.has(p.url)) return;
+      seen.add(p.url);
+      poolCandidates.push({ url: p.url, proxy: p.proxy, proto: p.proto, host: p.host, port: p.port });
+    };
+    for (const p of storedClean) addCandidate(p);
+    for (const p of storedProxies()) addCandidate(p);
+    if (!poolCandidates.length) {
+      throw new GatewayError('No alive proxies in the shared pool yet. Run "Find alive proxies" first.', 400);
+    }
+  }
+
   const sources = opts.sources || DEEPAI_PROXY_SOURCES;
   const targetClean = Math.max(1, opts.targetClean ?? DEFAULT_TARGET_CLEAN);
   const maxCandidates = Math.max(1, opts.maxCandidates ?? DEFAULT_MAX_CANDIDATES);
@@ -602,12 +618,13 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
   const timeoutMs = Math.max(200, opts.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS);
 
   stopFlag = false;
+  const initialCandidates = opts.candidates ? opts.candidates.length : opts.fromPool ? poolCandidates.length : 0;
   jobState = {
     running: true,
-    phase: opts.candidates ? 'check' : 'download',
-    sourcesTotal: opts.candidates ? 0 : sources.length,
+    phase: opts.candidates || opts.fromPool ? 'check' : 'download',
+    sourcesTotal: opts.candidates || opts.fromPool ? 0 : sources.length,
     sourcesDone: 0,
-    candidatesTotal: opts.candidates ? opts.candidates.length : 0,
+    candidatesTotal: initialCandidates,
     tested: 0,
     clean: 0,
     chatVerified: 0,
@@ -615,7 +632,9 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
     dirty: 0,
     message: opts.candidates
       ? `Testing ${opts.candidates.length} candidate proxies against DeepAI…`
-      : `Downloading ${sources.length} curated DeepAI proxy lists…`,
+      : opts.fromPool
+        ? `Checking ${poolCandidates.length.toLocaleString()} alive pool ${poolCandidates.length === 1 ? 'proxy' : 'proxies'} against DeepAI…`
+        : `Downloading ${sources.length} curated DeepAI proxy lists…`,
     startedAt: Date.now(),
     finishedAt: 0,
   };
@@ -625,6 +644,8 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
       let candidates: Candidate[];
       if (opts.candidates) {
         candidates = opts.candidates.slice(0, maxCandidates);
+      } else if (opts.fromPool) {
+        candidates = poolCandidates;
       } else {
         const downloaded = new Map<string, Candidate>();
         let nextSrc = 0;
@@ -643,7 +664,10 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
         );
 
         const priorClean: Candidate[] = [];
-        for (const p of storedClean) {
+        const seenPrior = new Set<string>();
+        const pushPrior = (p: { url: string; proxy: string; proto: Proto; host: string; port: number }) => {
+          if (seenPrior.has(p.url)) return;
+          seenPrior.add(p.url);
           if (downloaded.has(p.url)) {
             priorClean.push(downloaded.get(p.url)!);
             downloaded.delete(p.url);
@@ -656,7 +680,9 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
               port: p.port,
             });
           }
-        }
+        };
+        for (const p of storedClean) pushPrior(p);
+        for (const p of storedProxies()) pushPrior(p);
         const remaining = shuffle([...downloaded.values()]);
         candidates = [...priorClean, ...remaining].slice(0, maxCandidates);
       }

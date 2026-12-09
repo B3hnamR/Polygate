@@ -11,7 +11,7 @@ import { testRoute, describeRoutes, backupChain, providerRoutes, steadyExit, spr
 import { warpStatus, warpConnect, warpDisconnect, warpInstall, warpRotate, setWarpSettings, checkHelperPath } from './warp';
 import { psiphonStatus, psiphonConnect, psiphonDisconnect, psiphonUpdateNodes, renewRegion, setPsiphonSettings, reconcilePsiphon, ROUTE_ID as PSIPHON } from './psiphon';
 import { surfsharkStatus, surfsharkConnect, surfsharkDisconnect, surfsharkUpdateServers, renewSurfshark, setSurfsharkSettings, setSurfsharkKeys, clearSurfsharkKeys, reconcileSurfshark, ROUTE_ID as SURFSHARK } from './surfshark';
-import { poolStatus, testPool, stopPoolTest, poolConfig, poolEntries, attachPool, setPoolRole, apiUrl } from './pool';
+import { poolStatus, testPool, stopPoolTest, poolConfig, poolEntries, attachPool, setPoolRole, apiUrl, aliveUrl } from './pool';
 import { createKey, updateKey } from './keys';
 import { KILO_ID, KILO_BASE } from './kilo';
 import { ZAI_BASE, ZAI_ID, exportAccount, importAccount, publicAccounts, refreshQuota, removeAccount, updateAccount, zaiAccounts } from './zai';
@@ -505,7 +505,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
       return json(res,200,{ok:true,lane:resLane.lane,...statePayload()});
     }
     if(pathname==='/admin/deepai/routing'&&method==='GET')return json(res,200,deepaiFixRoutingStatus());
-    if(pathname==='/admin/deepai/routing/fix'&&method==='POST'){await readJson(req);return json(res,200,startDeepaiFixRouting());}
+    if(pathname==='/admin/deepai/routing/fix'&&method==='POST'){const b=await readJson(req);return json(res,200,startDeepaiFixRouting({fromPool:b.fromPool===true,chatModel:typeof b.chatModel==='string'&&b.chatModel?b.chatModel:undefined}));}
     if(pathname==='/admin/deepai/routing/stop'&&method==='POST'){await readJson(req);stopDeepaiFixRouting();return json(res,200,deepaiFixRoutingStatus());}
     if(pathname==='/admin/deepai/routing/clear'&&method==='POST'){await readJson(req);return json(res,200,clearDeepaiCleanProxies());}
     if(pathname==='/admin/deepai/routing/retest'&&method==='POST'){
@@ -719,10 +719,17 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   }
   // Switches the existing pool route between active (every request) and standby (only when the active exit is used up).
   if(pathname==='/admin/pool/role'&&method==='POST'){const b=await readJson(req);if(typeof b.select!=='boolean')throw new GatewayError('Expected select to be true or false',400);if(!settings.routes.some(r=>r.id==='proxy-pool'&&r.enabled))throw new GatewayError('Attach the pool first',400);setPoolRole(b.select);persist();return json(res,200,{ok:true,routeId:settings.routeId});}
-  // Finding proxies: download the public lists (or read a pasted one), keep the ones that load the OpenCode API fast enough, then (find) model-test them.
-  const engineOptions=(after?:()=>void)=>{const c=poolConfig();return {api:apiUrl(),timeoutSec:c.apiTimeoutSec!,gateMs:c.apiMaxLatencyMs!,after};};
-  if(pathname==='/admin/proxies/scan'&&method==='POST'){const b=await readJson(req);return json(res,200,startScan(engineOptions(b.find===false?undefined:()=>{void testPool({deep:true,api:true,attach:{select:b.select===true}}).catch(()=>{});})));}
-  if(pathname==='/admin/proxies/import'&&method==='POST'){const b=await readJson(req);const text=String(b.text||'');if(!text.trim())throw new GatewayError('Paste at least one proxy address or list link',400);const hint=['http','https','socks4','socks5'].includes(b.proto)?b.proto:'all';return json(res,200,startImport(text,engineOptions(b.find===false?undefined:()=>{void testPool({deep:true,api:true,attach:{select:b.select===true}}).catch(()=>{});}),hint));}
+  // Finding proxies: download the public lists (or read a pasted one), keep the ones that pass the general HTTPS alive check, and optionally test them on a chosen provider.
+  const engineOptions=(after?:()=>void)=>{const c=poolConfig();return {api:aliveUrl(),timeoutSec:c.apiTimeoutSec!,gateMs:c.apiMaxLatencyMs!,after};};
+  const afterProvider=(b:any):(()=>void)|undefined=>{
+    if(b?.find===false||b?.provider==='none')return undefined;
+    if(b?.provider==='opencode'||(b?.provider===undefined&&b?.find===true))return ()=>{void testPool({deep:true,api:true,attach:{select:b.select===true}}).catch(()=>{});};
+    if(b?.provider==='deepai')return ()=>{try{startDeepaiFixRouting({fromPool:true,chatModel:typeof b.chatModel==='string'&&b.chatModel?b.chatModel:undefined});}catch{}};
+    if(b?.provider==='zai')return ()=>{try{void Promise.resolve(verifyPoolForZaiSignup({action:'verify'})).catch(()=>{});}catch{}};
+    return undefined;
+  };
+  if(pathname==='/admin/proxies/scan'&&method==='POST'){const b=await readJson(req);return json(res,200,startScan(engineOptions(afterProvider(b))));}
+  if(pathname==='/admin/proxies/import'&&method==='POST'){const b=await readJson(req);const text=String(b.text||'');if(!text.trim())throw new GatewayError('Paste at least one proxy address or list link',400);const hint=['http','https','socks4','socks5'].includes(b.proto)?b.proto:'all';return json(res,200,startImport(text,engineOptions(afterProvider(b)),hint));}
   // The list links "Find working proxies" downloads: the built-in public ones (on or off) and the user's own.
   if(pathname==='/admin/proxies/sources'&&method==='GET'){const c=proxyLists();return json(res,200,{builtin:c.builtin!==false,builtinCount:PROXY_SOURCES.length,sources:c.sources});}
   if(pathname==='/admin/proxies/sources'&&method==='POST'){

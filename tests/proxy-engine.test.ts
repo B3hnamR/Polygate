@@ -114,3 +114,35 @@ test('SOCKS4a sends the hostname and user id to the proxy, without resolving the
     expect(lookup).not.toHaveBeenCalled();
   } finally { lookup.mockRestore(); tunnel?.destroy(); proxy.close(); }
 });
+
+test('General alive probes accept /cdn-cgi/trace (capturing exitIp) and /generate_204, rejecting invalid responses', async () => {
+  const probeTarget = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.2',
+    fetch: req => {
+      const p = new URL(req.url).pathname;
+      if (p === '/cdn-cgi/trace') return new Response('fl=932f70\nh=cloudflare.com\nip=198.51.100.42\nts=1796825081.000\n');
+      if (p === '/cdn-cgi/trace-bad') return new Response('hello=world\n');
+      if (p === '/generate_204') return new Response(null, { status: 204 });
+      return new Response('ok', { status: 200 });
+    },
+  });
+  const proxy = await httpProxy();
+  try {
+    const c = cand('http', port(proxy));
+    const trace = await engine.checkApi(c, 3000, `http://127.0.0.2:${probeTarget.port}/cdn-cgi/trace`);
+    expect(trace?.status).toBe(200);
+    expect(trace?.exitIp).toBe('198.51.100.42');
+    expect(await engine.checkApi(c, 3000, `http://127.0.0.2:${probeTarget.port}/cdn-cgi/trace-bad`)).toBeNull();
+    const g204 = await engine.checkApi(c, 3000, `http://127.0.0.2:${probeTarget.port}/generate_204`);
+    expect(g204?.status).toBe(204);
+    expect(await engine.checkApi(c, 3000, `http://127.0.0.2:${probeTarget.port}/generate_204_wrong`)).toBeNull();
+    engine.__resetEngine();
+    engine.addVerified([c], new Map([[c.url, trace!]]));
+    expect(engine.storedProxies()[0]?.exitIp).toBe('198.51.100.42');
+  } finally {
+    engine.__resetEngine();
+    proxy.close();
+    probeTarget.stop(true);
+  }
+});

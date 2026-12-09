@@ -11,8 +11,9 @@ import { PROXY_SOURCES } from './proxy-sources';
 // and keeps the ones that answer fast enough. Whether a proxy can carry a model request is decided later, by pool.ts, with a real request.
 export type Proto = 'http' | 'socks4' | 'socks4a' | 'socks5';
 export type Candidate = { url: string; proxy: string; proto: Proto; host: string; port: number };
-export type StoredProxy = Candidate & { latencyMs?: number; addedAt: number };
-export type ApiResult = { latency: number; status: number };
+export type StoredProxy = Candidate & { latencyMs?: number; exitIp?: string; addedAt: number };
+export type ApiResult = { latency: number; status: number; exitIp?: string };
+export const aliveUrl = () => process.env.POLYGATE_POOL_ALIVE_URL || 'https://cloudflare.com/cdn-cgi/trace';
 const MAX_CANDIDATES = 12000; const MAX_STORED = 5000;
 // A list found on the internet must not make this machine knock on its own network.
 // The 16 bytes of an IPv6 address written in any form (compressed, full, or with a dotted IPv4 tail).
@@ -205,9 +206,25 @@ export async function checkApi(c: Candidate, timeoutMs: number, api: string): Pr
     const raw = await openTunnel(c, url.hostname, port, timeoutMs); socket = raw; raw.on('error', () => {}); if (aborted) return null;
     const conn: net.Socket = secure ? tls.connect({ socket: raw, servername: url.hostname }) : raw; socket = conn; conn.on('error', () => {});
     if (secure) await new Promise<void>((resolve, reject) => { conn.once('secureConnect', () => resolve()); conn.once('error', reject); conn.once('close', () => reject(new Error('closed'))); });
-    conn.write(`GET ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\nAuthorization: Bearer public\r\nUser-Agent: opencode/latest/2.1.4/cli\r\nAccept: application/json\r\nConnection: close\r\n\r\n`);
+    const isTrace = url.pathname.includes('/cdn-cgi/trace');
+    const isNoContent = url.pathname.endsWith('/generate_204');
+    if (isTrace || isNoContent) {
+      conn.write(`GET ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\nUser-Agent: Mozilla/5.0\r\nAccept: text/plain\r\nConnection: close\r\n\r\n`);
+    } else {
+      conn.write(`GET ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\nAuthorization: Bearer public\r\nUser-Agent: opencode/latest/2.1.4/cli\r\nAccept: application/json\r\nConnection: close\r\n\r\n`);
+    }
     const text = await new Promise<string>(resolve => { let body = ''; conn.setEncoding('utf8'); conn.on('data', (d: string) => { body += d; if (body.length > 65536) conn.destroy(); }); conn.on('close', () => resolve(body)); conn.on('end', () => resolve(body)); });
     const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(text)?.[1] || 0);
+    const sep = text.indexOf('\r\n\r\n');
+    const bodyText = sep >= 0 ? text.slice(sep + 4) : text;
+    if (isTrace) {
+      const ipMatch = /^ip=([^\r\n]+)$/m.exec(bodyText);
+      const tsMatch = /^ts=\d+/m.test(bodyText);
+      return status === 200 && ipMatch && tsMatch ? { latency: Date.now() - t0, status, exitIp: ipMatch[1].trim() } : null;
+    }
+    if (isNoContent) {
+      return status === 204 ? { latency: Date.now() - t0, status } : null;
+    }
     return status === 200 && text.includes('"id"') ? { latency: Date.now() - t0, status } : null;
   } catch { return null; } finally { clearTimeout(timer); socket?.destroy(); }
 }
@@ -228,7 +245,7 @@ const save = () => { try { mkdirSync(dir, { recursive: true }); writeFileAtomic(
 export const storedProxies = () => stored;
 export function addVerified(list: Candidate[], found: Map<string, ApiResult>) {
   const byUrl = new Map(stored.map(s => [s.url, s])); const now = Date.now();
-  for (const c of list) { const r = found.get(c.url); if (r) byUrl.set(c.url, { ...c, latencyMs: r.latency, addedAt: byUrl.get(c.url)?.addedAt || now }); }
+  for (const c of list) { const r = found.get(c.url); if (r) byUrl.set(c.url, { ...c, latencyMs: r.latency, ...(r.exitIp ? { exitIp: r.exitIp } : byUrl.get(c.url)?.exitIp ? { exitIp: byUrl.get(c.url)!.exitIp } : {}), addedAt: byUrl.get(c.url)?.addedAt || now }); }
   stored = [...byUrl.values()].sort((a, b) => (a.latencyMs || 1e9) - (b.latencyMs || 1e9)).slice(0, MAX_STORED); save();
 }
 export function removeProxies(urls?: string[]) { stored = urls ? stored.filter(s => !urls.includes(s.url)) : []; save(); }
@@ -328,10 +345,10 @@ function run(kind: 'scan' | 'import', gather: () => Promise<Candidate[]>, o: Eng
     try {
       const list = await gather();
       if (!list.length) { job = { ...job, running: false, phase: stopFlag ? 'stopped' : 'done', finishedAt: Date.now(), message: stopFlag ? 'Stopped.' : job.warning || 'No proxy addresses were found.' }; return; }
-      job = { ...job, phase: 'check', done: 0, total: list.length, message: `Checking ${list.length.toLocaleString()} proxies against the OpenCode API…` };
+      job = { ...job, phase: 'check', done: 0, total: list.length, message: `Checking ${list.length.toLocaleString()} proxies for HTTPS connectivity…` };
       const found = await verify(list, { api: o.api, timeoutMs: o.timeoutSec * 1000, concurrency: o.concurrency, cancelled: () => stopFlag, progress: (d, t, p) => { job.done = d; job.total = t; job.passed = p; } });
       const fast = new Map([...found].filter(([, r]) => r.latency <= o.gateMs)); addVerified(list, fast);
-      job = { ...job, running: false, phase: stopFlag ? 'stopped' : 'done', finishedAt: Date.now(), passed: fast.size, message: `${stopFlag ? 'Stopped. ' : ''}${fast.size.toLocaleString()} of ${list.length.toLocaleString()} reached the OpenCode API within ${o.gateMs} ms and ${fast.size === 1 ? 'was' : 'were'} added to the pool.` };
+      job = { ...job, running: false, phase: stopFlag ? 'stopped' : 'done', finishedAt: Date.now(), passed: fast.size, message: `${stopFlag ? 'Stopped. ' : ''}${fast.size.toLocaleString()} of ${list.length.toLocaleString()} passed the HTTPS alive check within ${o.gateMs} ms and ${fast.size === 1 ? 'was' : 'were'} added to the pool.` };
       if (job.warning) job.message += ' ' + job.warning;
       if (!stopFlag) o.after?.();
     } catch (e: any) { job = { ...job, running: false, phase: 'error', finishedAt: Date.now(), message: String(e?.message || e).slice(0, 200) }; }

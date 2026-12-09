@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import net from 'node:net';
 import { DEEPAI_BASE, DEEPAI_ID, settings } from '../backend/state';
 import { DEEPAI_PROXY_SOURCES, PROXY_SOURCES } from '../backend/proxy-sources';
+import { addVerified, removeProxies } from '../backend/proxy-engine';
 import {
   __resetDeepaiProxiesForTest,
   classifyDeepaiCleanRouteResponse,
@@ -471,6 +472,80 @@ test('Stage-2 chat verification, retest pruning, model test, and single proxy re
     expect(afterAllRemoved.cleanCount).toBe(0);
     expect(afterAllRemoved.routeAttached).toBe(false);
   } finally {
+    server.stop(true);
+  }
+});
+
+test('startDeepaiFixRouting({ fromPool: true }) tests shared alive pool proxies without downloading lists', async () => {
+  removeProxies();
+  settings.deepai = {
+    accounts: [
+      {
+        id: 'pool-acct',
+        name: 'Pool Tester',
+        apiKey: 'dp-pool-test-key-0001',
+        source: 'manual',
+        enabled: true,
+        status: 'ok',
+        addedAt: Date.now(),
+        machineId: '33333333-3333-4333-8333-333333333333',
+      },
+    ],
+  };
+
+  expect(() => startDeepaiFixRouting({ fromPool: true })).toThrow(/No alive proxies in the shared pool/i);
+
+  const server = Bun.serve({
+    port: 0,
+    fetch: async req => {
+      const url = new URL(req.url);
+      if (url.pathname === '/deepai_code/theos') {
+        return Response.json({ ok: true, check_in: { nonce: 'n1', seconds: 300 } });
+      }
+      if (url.pathname === '/deepai_code/chat/completions') {
+        return Response.json({
+          id: 'chat-from-pool',
+          choices: [{ message: { content: 'OK from shared pool' } }],
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+
+  try {
+    const pPort = await listenConnectProxy('127.0.0.1', server.port!, 'tunnel');
+
+    const c: Candidate = { url: `http://127.0.0.1:${pPort}`, proxy: `http://127.0.0.1:${pPort}`, proto: 'http', host: '127.0.0.1', port: pPort };
+    addVerified([c], new Map([[c.url, { latency: 42, status: 200, exitIp: '203.0.113.55' }]]));
+
+    settings.providers = settings.providers.filter(p => p.id !== DEEPAI_ID);
+    settings.providers.push({
+      id: DEEPAI_ID,
+      name: 'DeepAI Code',
+      kind: 'deepai',
+      enabled: true,
+      baseUrl: `http://127.0.0.1:${server.port}`,
+      apiKey: '',
+      models: ['deepseek-v4.1-flash'],
+      routeId: '',
+    });
+
+    const initial = startDeepaiFixRouting({
+      fromPool: true,
+      targetUrl: `http://127.0.0.1:${server.port}/deepai_code/theos`,
+      concurrency: 1,
+      timeoutMs: 3000,
+      chatModel: 'deepseek-v4.1-flash',
+    });
+    expect(initial.sourcesTotal).toBe(0);
+    expect(initial.phase).toBe('check');
+    const done = await waitForDeepaiFixRouting();
+    expect(done.cleanCount).toBe(1);
+    expect(done.chatVerified).toBe(1);
+    expect(done.routeAttached).toBe(true);
+    expect(deepaiCleanProxies()[0]?.url).toBe(c.url);
+  } finally {
+    removeProxies();
     server.stop(true);
   }
 });

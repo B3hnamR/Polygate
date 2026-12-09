@@ -30,7 +30,7 @@ export function ProxyLists({ select, disabled, notice, onStarted }: { select: bo
   };
   const check = async () => {
     setBusy('check');
-    try { await api('/admin/proxies/import', { text, proto, select }); notice(links.length ? `Downloading ${links.length} list(s) and checking the proxies` : 'Checking your proxies'); setText(''); onStarted(); }
+    try { await api('/admin/proxies/import', { text, proto, select, provider: 'none' }); notice(links.length ? `Downloading ${links.length} list(s) and checking the proxies` : 'Checking your proxies'); setText(''); onStarted(); }
     catch (e: any) { notice(e?.message || 'Could not start', 'error'); } finally { setBusy(''); }
   };
   const keepLinks = async () => {
@@ -51,7 +51,7 @@ export function ProxyLists({ select, disabled, notice, onStarted }: { select: bo
     {dialog}
     <div className="section-block form-section">
       <h3>Check a list now</h3>
-      <p className="muted">Paste proxies, links to lists, or both. Proxies can be <code>ip:port</code>, <code>socks5://ip:port</code>, <code>user:password@ip:port</code> or <code>ip:port:user:password</code>; web pages with a table and JSON lists work too. Only proxies that reach the OpenCode API in time are kept.</p>
+      <p className="muted">Paste proxies, links to lists, or both. Proxies can be <code>ip:port</code>, <code>socks5://ip:port</code>, <code>user:password@ip:port</code> or <code>ip:port:user:password</code>; web pages with a table and JSON lists work too. Only proxies that pass the general HTTPS alive check in time are kept.</p>
       <textarea aria-label="Proxies or links to lists" rows={6} className="mono" spellCheck={false} value={text} onChange={e => setText(e.target.value)} placeholder={'1.2.3.4:8080\nsocks5://user:password@5.6.7.8:1080\nhttps://example.com/proxies/socks5.txt'} />
       <div className="form-actions proxy-list-actions">
         <span className="plain-type">A plain ip:port is <Select aria-label="What a plain ip:port is" value={proto} onChange={v => setProto(v as Proto)}>{PROTOS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select></span>
