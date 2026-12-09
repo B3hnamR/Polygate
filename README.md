@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  Connect your AI tools to free models through a gateway you control.<br>
-  Switch providers, choose how requests leave your network, and see every request from one dashboard.
+  Connect your AI tools to free and pooled models through a gateway you control.<br>
+  Includes full ports of <a href="https://github.com/B3hnamR/AutoZcoder"><b>AutoZCoder</b></a> (Z.ai / ZCode workspace) and <a href="https://github.com/B3hnamR/AutoDeepAI"><b>AutoDeepAI</b></a> (DeepAI Code workspace) alongside OpenCode Free, Kilo Free, and your own APIs.
 </p>
 
 <p align="center">
@@ -33,50 +33,52 @@ Your tools keep one base URL and one key. Polygate picks the model, moves to ano
 
 | | What you get |
 |---|---|
-| **Free providers, built in** | OpenCode Free and Kilo Free, with their current catalogs. Add a Z.ai (ZCode) account or any OpenAI-compatible API beside them. |
+| **Free & pooled providers, built in** | **OpenCode Free**, **Kilo Free**, **Z.ai (ZCode)** *(ported from [AutoZCoder](https://github.com/B3hnamR/AutoZcoder))*, and **DeepAI Code** *(ported from [AutoDeepAI](https://github.com/B3hnamR/AutoDeepAI))*, plus OpenAI-compatible and OpenCode Server endpoints. |
+| **Dedicated Z.ai & DeepAI workspaces** | Quick-access header buttons with live ready-account counters open full account pools, radial token/Theos meters, Auto Generate + Cloudflare Mail Worker setup, Batch Claims, PKCE sign-in, and inference tuning. |
 | **One address for your tools** | OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages endpoints. |
 | **Automatic model selection** | Use `auto`, `auto:smart`, or `auto:fast`; Polygate can try another model when one is busy or rate-limited. Or name your own **chain** (`my-coding`: try model A, then B, then C). |
-| **Control your connection** | Direct access, HTTP/SOCKS proxies, a verified proxy pool (from public lists or your own list links), WARP, Psiphon, Surfshark with your own subscription, and deployable relays. |
+| **Control your connection** | Direct access, HTTP/SOCKS proxies, a two-stage proxy pool (**Find alive proxies** + provider-targeted **Test alive pool** for **DeepAI Code**, **OpenCode Free**, and **Z.ai**), **DeepAI Clean Proxy Routing**, WARP, Psiphon, Surfshark with your own subscription, and deployable relays. |
+| **Environment Doctor & themes** | One-click **Doctor** inspects and prepares Python `genenv`, Playwright Chromium, bundled `captcha-mint`, and Kilo reasoning metadata. **Settings → Appearance** offers 6 themes (*Night sea*, *Mono*, *Graphite*, *Sand*, *Violet*, *High contrast*) in Light, Dark, or System mode with configurable font and text scale. |
 | **One MCP address for your tools** | Add MCP servers once; every AI client gets all their tools from `/mcp` with its Polygate key, reached through your own routes. |
 | **A coding agent in the app** | The Windows app has an **Agent** workspace: sessions per folder, permission modes, each turn's changed files with Undo. It runs on the models your gateway already serves. |
 | **Limits that hold** | Client keys can carry a token budget, a per-minute limit, an expiry and a model list. A request that cannot fit is refused, not cut short. |
 | **See what is happening** | Model availability, request timing, a searchable log of everything the gateway does, usage by day, and a Playground for real requests: conversations, side-by-side model comparison, tool and reasoning output, speed and token figures. |
-| **Run it your way** | Portable Windows app, Linux service with a manager, or Docker. Built-in HTTPS is available on servers. |
+| **Run it your way** | Portable Windows app, Linux service with a framed terminal manager (`polygate`), or Docker. Built-in HTTPS is available on servers. |
 
 > [!NOTE]
 > Free models have provider limits and changing availability. Polygate helps you manage access; it cannot guarantee capacity or remove provider limits. Follow each provider’s terms.
 
 ## A look around
 
-The pictures follow your GitHub theme: the dashboard has a light and a dark side too. They show a demo setup with invented traffic and example model names; your own catalog comes from your providers.
+The dashboard includes light and dark modes across six themes. Below is a tour of the current interface, including the **Z.ai (AutoZCoder)** and **DeepAI (AutoDeepAI)** workspaces.
+
+<p align="center">
+  <img src="assets/screenshots/showcase-overview.png" alt="Polygate Overview page: Base URL, default API key, 24-hour request and token metrics, provider health, and header entry points for Z.ai and DeepAI" width="92%">
+</p>
+<p align="center"><b>Overview.</b> Connection details, live ready counters for Z.ai and DeepAI in the header, 24-hour throughput, provider health, and failure summaries.</p>
 
 <table>
 <tr>
 <td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/overview-dark.png"><img src="assets/screenshots/overview-light.png" alt="Overview page: connection details, the last 24 hours, providers and what failed"></picture>
-<p><b>Overview.</b> The address and key to paste into your tool, the last 24 hours, each provider's health, and what failed and why.</p>
+<img src="assets/screenshots/showcase-zai.png" alt="Z.ai Workspace ported from AutoZCoder: pooled auto-rotation, GLM-5.4 and GLM-5.3-Flash totals, and radial token quota rings per account">
+<p><b>Z.ai Workspace (AutoZCoder port).</b> Pooled account rotation, total remaining tokens across <code>GLM-5.4</code> and <code>GLM-5.3-Flash</code>, radial quota meters, Auto Generate, Cloudflare Mail Worker setup, and Batch Claims.</p>
 </td>
 <td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/routing-dark.png"><img src="assets/screenshots/routing-light.png" alt="Routing map: providers on the left joined by lines to exits on the right"></picture>
-<p><b>Routing map.</b> Drag a line from a provider to an exit. Thicker lines carry more traffic; a paused line keeps its place.</p>
+<img src="assets/screenshots/showcase-deepai.png" alt="DeepAI Code Workspace ported from AutoDeepAI: total Theos balance, DeepAI Clean Proxy Routing, PKCE sign-in, and radial Theos meters per account">
+<p><b>DeepAI Workspace (AutoDeepAI port).</b> Total available Theos, active <b>DeepAI Clean Proxy Routing</b>, PKCE browser sign-in, DeepAI Code App import, per-account Machine ID rotation, and radial Theos meters.</p>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/models-dark.png"><img src="assets/screenshots/models-light.png" alt="Models page: a check row per provider and the model list with availability"></picture>
-<p><b>Models.</b> Check one model or a whole provider. A model that did not answer shows the reason and when it last worked.</p>
+<img src="assets/screenshots/showcase-routing.png" alt="Interactive Routing Map joining providers (OpenCode Free, Kilo Free, Z.ai, DeepAI Code) to Direct, Psiphon, Surfshark, DeepAI Clean Proxies, and Verified proxy pool">
+<p><b>Routing Map.</b> Wire individual providers (OpenCode Free, Kilo Free, Z.ai, DeepAI Code) directly to Direct, WARP, Psiphon, Surfshark, DeepAI Clean Proxies, or the Verified proxy pool.</p>
 </td>
 <td width="50%" valign="top">
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/playground-dark.png"><img src="assets/screenshots/playground-light.png" alt="Playground: a request on the left and the model's answer with timing on the right"></picture>
-<p><b>Playground.</b> Send a real request through your gateway and see which model answered, how fast, and through which exit.</p>
+<img src="assets/screenshots/showcase-agent.png" alt="Built-in Coding Agent workspace with folder session picker, permission modes, and model selector">
+<p><b>Coding Agent.</b> Folder-scoped coding sessions powered by the OpenCode 2.3.0 engine through Polygate’s own models, with Ask-first / Full-access permission controls and turn-level Undo.</p>
 </td>
 </tr>
 </table>
-
-<p align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/usage-dark.png"><img src="assets/screenshots/usage-light.png" alt="Usage page: requests per day and the busiest models" width="78%"></picture>
-</p>
-<p align="center"><b>Usage.</b> Requests, tokens and failures per day for up to a year, by model, route or key.</p>
 
 ## Quick start
 
@@ -99,7 +101,7 @@ Run **`polygate`** any time to open the server manager.
 > The `curl` command is silent when it succeeds: it saves `install.sh`. The second command starts the installer.
 > To check the machine first, run `sudo bash install.sh --check`.
 
-**Requirements:** Linux with systemd and glibc, on x86-64 or ARM64. Ubuntu, Debian, Fedora/RHEL, Arch, and openSUSE families are supported. Alpine and environments without systemd should use Docker. ARM64 packages are built with each release; running them on ARM64 hardware has not yet been verified.
+**Requirements:** Linux with systemd and glibc, on x86-64 or ARM64. Ubuntu, Debian, Fedora/RHEL, Arch, and openSUSE families are supported. Alpine and environments without systemd should use Docker. Python is **not** required for the gateway, DeepAI, or Z.ai inference; Linux release archives bundle the optional Z.ai generator scripts, Cloudflare Mail Worker template, and `captcha-mint`, and persist Playwright browsers inside `/var/lib/polygate/ms-playwright` (systemd) or `/data/ms-playwright` (Docker). ARM64 packages are built with each release; running them on ARM64 hardware has not yet been verified.
 
 <details>
 <summary><b>Advanced install options, HTTPS choices, and server changes</b></summary>
@@ -170,7 +172,7 @@ The API stays at `http://127.0.0.1:4317/v1` from one launch to the next (if anot
 
 **Compact view.** Press **Compact view** in the header (or Ctrl+Shift+M, or the tray menu) to shrink the app into a small portrait window you can keep beside your work. It shows whether the gateway is online, the route, the success rate and speed, and your latest requests, with buttons to pause it and copy the base URL or API key. It stays on top of other windows (turn that off with the pin), and the app remembers where each view was.
 
-The app is currently unsigned, so Windows may show SmartScreen. Download from this repository’s release page and verify the executable against the supplied `.sha256` file. Your settings, keys and history are kept in `%APPDATA%\Polygate` (the `state` folder holds the vault and its key); back up that folder. `%LOCALAPPDATA%\Polygatepp` only holds replaceable copies of the program, made from the downloaded `.exe`, and is not your data.
+The app is currently unsigned, so Windows may show SmartScreen. Download from this repository’s release page and verify the executable against the supplied `.sha256` file. Your settings, keys and history are kept in `%APPDATA%\Polygate` (the `state` folder holds the vault and its key); back up that folder. `%LOCALAPPDATA%\\Polygate\\app` only holds replaceable copies of the program, made from the downloaded `.exe`, and is not your data.
 
 ### Docker
 
@@ -243,7 +245,7 @@ print(client.chat.completions.create(model="auto", messages=[{"role": "user", "c
 | `auto:smart` | prefers reasoning and larger models |
 | `auto:fast` | prefers the models that answered fastest |
 | `my-coding` (a chain you create) | your own list, tried in your order: see below |
-| `kilo/kilo-auto/free`, `opencode/<name>` | an exact model: the provider, then its model id (see `/v1/models`) |
+| `zai/glm-5.4`, `zai/glm-5.3-flash`, `deepai/deepseek-v4.1-flash`, `kilo/kilo-auto/free`, `opencode/<name>` | an exact model: the provider, then its model id (see `/v1/models`) |
 
 **Chains.** Open **Chains** and press New chain: name it (for example `my-coding`) and list up to 8 models in the order you want them tried. A step can also be `auto`, `auto:smart` or `auto:fast`. Clients then use that name as the model. Polygate asks the first model that is ready; if it is resting, refuses the request (401, 403, 404, 429, 5xx) or is full, it moves to the next. A request the client got wrong (such as a 400) is not retried on other models. The reply names the model that answered in `x-polygate-model`, the chain in `x-polygate-chain` and anything it passed over in `x-polygate-skipped`; the Logs page shows the same. A key limited to some models reaches only those models inside a chain.
 
@@ -266,8 +268,27 @@ Responses continuation through `previous_response_id` is not implemented; send c
 | **OpenCode Free** | built in | OpenCode has a daily allowance per network address. When an address is used up, Polygate moves to another exit if you have one, and says when the limit resets. |
 | **Kilo Free** | built in; every model Kilo marks free, no account needed | Kilo limits anonymous use per network address. When that happens all Kilo models rest for 30 minutes (the answer says so and carries `Retry-After`). A single busy model rests for 2 minutes while the others keep working. You can save a Kilo API key on its row. Kilo models rank behind OpenCode's in `auto` and take over when OpenCode's are resting. |
 | **OpenAI-compatible** | add any endpoint that has `/v1/chat/completions` | needs a base URL and, usually, a key |
-| **Z.ai (ZCode)** | built in, off until you add an account | Import an account under **Providers → Z.ai (ZCode)** and choose the active one. Each model has its own quota and reset time, shown on the page. When a model's quota runs out it rests until the reset and the other models keep working. Polygate never switches accounts by itself. |
+| **Z.ai (ZCode)** | built in *(ported from [AutoZCoder](https://github.com/B3hnamR/AutoZcoder))*, off until enabled with an account | Pooled auto-rotation (`drain_first`, `quota_aware`, `least_in_flight`, `lru`, `round_robin`) or single-active mode across imported/generated accounts for `GLM-5.4` and `GLM-5.3-Flash`, with automatic token renewal, confirmed Start Plan suspension purge, Auto Generate + Cloudflare Mail Worker, Batch Claims, and GLM-5.4 reasoning controls. |
+| **DeepAI Code** | built in *(ported from [AutoDeepAI](https://github.com/B3hnamR/AutoDeepAI))*, off until enabled with an account | Serves 32 DeepAI Code models (including DeepSeek V4.1 Flash, Qwen 3.8, GLM 5.3/5.4, Claude/GPT/Muse tiers) over Chat Completions, Responses, and Anthropic Messages with PKCE OAuth / app import, Theos quota tracking, per-account Machine IDs, context compaction, and dedicated Clean Proxy Routing. |
 | **OpenCode server** | an OpenCode you run yourself (`opencode serve`), reached over its own REST API | uses the providers and logins configured in that OpenCode; model ids are `provider/model` as that server lists them; text conversation only (no tool calls) |
+
+### Z.ai Workspace (ported from [AutoZCoder](https://github.com/B3hnamR/AutoZcoder))
+
+Open **Z.ai** from the header button (or **Providers → Z.ai**) to manage the full ZCode lifecycle from one workspace:
+
+- **Pooled Accounts & Rotation:** Sign in with Z.ai OAuth, import from your local ZCode desktop install (`~/.zcode` / `ZCODE_HOME`), or paste tokens and `autozcoder-account` JSON bundles. Choose **Pool Auto-Rotation** (with `drain_first`, `quota_aware`, `least_in_flight`, `lru`, or `round_robin`, request pacing, and idle-read timeout) or **Single Active** mode. Live `GLM-5.4` and `GLM-5.3-Flash` token pools render as radial meters per account and across the pool, and confirmed Start Plan suspensions are retired and purged automatically.
+- **Inference & GLM-5.4 Policy:** Configure optional GLM-5.4 reasoning effort ceilings (`low`, `high`, `max`), thinking history (`follow_client`, `clear`, `preserve`), independent advisory prompts (*Discuss before diverging*, *Execution pacing*), rotation/pacing timers, and streaming idle-read timeout.
+- **Manual Signup, Auto Generate & Proxy Filter:** Run goal-driven or fixed-attempt signup workers with `token_v2` web session renewal, GeoIP/proxy filtering against `chat.z.ai`, and restart-safe progress tracking.
+- **Email Setup, Batch Claims & Doctor:** Guided Cloudflare REST Mail Worker deployment (scoped token or email + global key, custom inbox domain support, exclusive catch-all confirmation, and 3-host Cloudflare MX delivery verification), automated Batch Billing Claims with the bundled Aliyun `captcha-mint` sidecar, and **Doctor** diagnostics/repair (`genenv`, Python packages, Playwright Chromium, `xvfb`, and Kilo config reasoning-flag sync).
+
+### DeepAI Code Workspace (ported from [AutoDeepAI](https://github.com/B3hnamR/AutoDeepAI))
+
+Open **DeepAI** from the header button (or **Providers → DeepAI**) to use DeepAI Code accounts as a pooled gateway provider:
+
+- **Sign-in, Desktop Import & Theos Pools:** Import credentials automatically from the DeepAI Code desktop app, authenticate in your browser via PKCE OAuth (with manual callback paste support for headless/Docker hosts), or add API keys. Displays total available Theos, granted caps, reset windows, and radial allowance meters per account.
+- **Per-Account Machine IDs & Quota Failover:** Assign or rotate randomized per-account Machine IDs, respect pre-inference `/deepai_code` nonce echo check-in, and automatically rotate across accounts on Theos exhaustion or session locks while retrying transient 5xx responses on-account to preserve prefix caches.
+- **Clean Proxy Routing (Fix Routing):** Dedicated 17-source proxy scanner and pool tester that performs Stage-1 `/deepai_code/theos` check-in verification and Stage-2 real chat verification (`deepseek-v4.1-flash`, `glm-5.3-flash`, `qwen-3.8-flash`) with fast header-timeout failover on WAF HTML or stalled exits.
+- **Context Compaction & Extensions:** Configurable compaction body budget (`192 KiB` default, preserving system + first turn + newest turns), automatic desktop-shape fallback, configurable `X-DeepAI-Code-Proof` mode, and authenticated extension endpoints (`/v1/audio/transcriptions`, `/v1/deepai/web_search`, `/v1/deepai/find_service`, `/v1/deepai/theos`, `/v1/deepai/usage`).
 
 Built-in providers can be switched off but not deleted. **Refresh catalog** on the Models page loads each provider's current list and removes models it retired or made paid; if the list cannot be read, the previous one is kept. A model's priority and score can be changed on the Models page, which can also show one provider's models at a time. Models are not probed in the
 background by default (a probe is a real request that uses up allowance); press *Check* on a model to test it, or *Check all* for every model of one provider. A run stops as soon as the provider asks to slow down; a model that is only out of its own allowance is passed over and the rest are still checked. A model whose check got a temporary refusal stays in use, and its row shows the reason and when it last answered. Each provider can also be checked automatically every hour, 6 hours or day: one model at a time, waiting 15 minutes after a slow-down, and including unavailable models so one that comes back is found.
@@ -301,10 +322,10 @@ A *route* is the path a request takes to the provider. Pick one on the Routing p
 
 In the side menu, **Routing** opens a sub-menu: **Proxies**, **Relays**, **WARP**, **Psiphon** and **Surfshark**, each with its own settings. The Routing page itself lists every exit, the one in use, and the policy for exits that are used up or cannot connect.
 
-The Routing page has two views of the same settings. *List* shows the exits and switches one under another. *Map* shows providers and exits as nodes joined by lines: drag from a provider to an exit (or back) to join them, drag the dot near a line's end to move it to another exit, click a line to pause or remove it, and pause any node from its own button. A paused line keeps its place and is not used. Z.ai keeps one steady address: Direct, or one proxy of your own. Relays, the proxy pool, WARP, Psiphon and Surfshark can change address between requests, so they are not offered for it. The map works from the keyboard through its side panel.
+The Routing page has two views of the same settings. *List* shows the exits and switches one under another. *Map* shows providers and exits as nodes joined by lines: drag from a provider to an exit (or back) to join them, drag the dot near a line's end to move it to another exit, click a line to pause or remove it, and pause any node from its own button. A paused line keeps its place and is not used. Z.ai defaults to steady Direct or user-chosen routes, while DeepAI Code can wire directly to **DeepAI Clean Proxies** or any selected exit. The map works from the keyboard through its side panel.
 
 - **Direct**: your own connection.
-- **HTTP / SOCKS proxy**: your own proxy, or the **verified proxy pool**: Polygate downloads public lists, tests them with real model requests, and keeps the ones that work. Under **My proxies and lists** you can paste proxies and links to lists (plain `ip:port`, `socks5://…`, `user:pass@ip:port`, `ip:port:user:pass`, web-page tables, JSON), or save list links that every search downloads before (or instead of) the public lists.
+- **HTTP / SOCKS proxy & Verified proxy pool**: your own proxy, or the two-stage **Verified proxy pool** — click **Find alive proxies** to download curated public or custom lists (**My proxies and lists**, supporting `ip:port`, `socks5://…`, `user:pass@ip:port`, `ip:port:user:pass`, web-page tables, and JSON) and run a general HTTPS liveness check, then click **Test alive pool** to verify those surviving exits against **DeepAI Code**, **OpenCode Free**, or **Z.ai**. Below the shared table, dedicated **DeepAI Clean Proxies** and **Z.ai Signup Proxy Filter & GeoIP** panels manage provider-specific pools.
 - **Cloudflare WARP**: a built-in MASQUE tunnel over HTTP/2, using a bundled helper built from usque (MIT). It changes nothing on the machine: no network interface, route, DNS or firewall rule, only a local SOCKS port on `127.0.0.1` that Polygate's own requests use. If another program already uses that port (Cloudflare's own `warp-cli` and some xray setups use 40000), Polygate picks the next free one and never touches the other program. It needs outbound TCP 443 and normal DNS access, and splits the first part of the TLS handshake on networks that reset it (names inside the tunnel are looked up through `8.8.8.8` and `9.9.9.9`, not Cloudflare's own resolver; the helper program can be changed only in the Windows app, or on a server with the admin token), so it works where WireGuard/UDP is blocked. Cloudflare's WARP exit addresses are shared, so a service can still rate-limit an exit while the tunnel itself is healthy.
 - **Psiphon**: tick the regions you want under **Routing → Psiphon** and press **Connect**. Polygate runs Psiphon's own client (bundled, GPL-3.0, from Psiphon Inc.'s official builds) once per region, each on its own local SOCKS port, and together they are one route named **Psiphon**. Choose **Take turns** (each request uses the next connected region) or **Stay on one region**. When OpenCode Free or Kilo says a region's exit is used up, the request goes on through the next region, and the region reconnects for a new address that is checked with that same provider before it carries that provider's requests again (at most three new addresses an hour per region). Other providers keep using the region meanwhile. **Test** checks every connected region through its own exit. **Update servers** connects once to fetch Psiphon's current servers and regions. Each request line in Logs names the region it went through (`via Psiphon NL`), and a line under Logs → Psiphon says when a request moved from one region to another and why. Like WARP it changes nothing on the machine. It runs on Windows and Linux x86-64; Psiphon publishes no Linux arm64 client.
 - **Relays**: one click on the Relays page deploys a small forwarding function to your own Vercel, Netlify or Cloudflare account. The platform token is used for the deploy and is kept only if you tick **Remember this token** (encrypted with your other settings, never shown again; the dialog can forget it). On Vercel you can tick several regions and deploy them one after another. A relay Polygate deployed can be **updated** to the current relay code from its row, and deleting it can remove its project, site or Worker from the platform as well. A table on the Relays page shows how each relay has done (worked, refused, redirected, failed), so a region that never works can be replaced.
@@ -421,7 +442,7 @@ Most things are changed in the dashboard. A server reads these environment varia
 | `POLYGATE_PORT` | dashboard and API port | `4317` (the installer picks a free random one) |
 | `POLYGATE_HOST` | address to listen on | `127.0.0.1` |
 | `POLYGATE_DASHBOARD_PATH` | serve the dashboard and the API under this path, e.g. `/polygate`, so a reverse proxy can forward just that path (the root only redirects to it) | empty (the root); the Linux installer sets `/polygate` |
-| `POLYGATE_STATE` | where data is kept | the Windows app: `%APPDATA%\Polygate\state`; run from source: `%LOCALAPPDATA%\Polygate\state` or `~/.local/state/polygate`; the Linux installer: `/var/lib/polygate` |
+| `POLYGATE_STATE` | where data is kept | the Windows app: `%APPDATA%\Polygate\state`; run from source: `%LOCALAPPDATA%\\Polygate\\app` or `~/.local/state/polygate`; the Linux installer: `/var/lib/polygate` |
 | `POLYGATE_ADMIN_PASSWORD` | dashboard password, 12 or more characters (when set, controls the password instead of the dashboard) | a random one is generated |
 | `POLYGATE_ALLOWED_HOSTS` | names the dashboard answers to, comma separated (`*` for any) | loopback names and the certificate’s name; public listeners accept any hostname |
 | `POLYGATE_TRUST_PROXY` | how many reverse proxies sit in front (reads the client address from `X-Forwarded-For`) | `0` |
@@ -476,8 +497,7 @@ bun test tests       # the test suite
 bun run dev          # dashboard + gateway with live reload
 ```
 
-`backend/` is the gateway (Bun, no framework), `src/` the dashboard (React), `desktop/` the Windows app (Electron), `relays/` the relay templates,
-`install.sh` and `install/` the Linux installer and the `polygate` command, `vendor/` code reused from other open projects (see below).
+`backend/` is the gateway (Bun, no framework), `src/` the dashboard (React), `desktop/` the Windows app (Electron), `resources/` the bundled Z.ai generator, Cloudflare Mail Worker template, and tunnel helpers (`warp`, `psiphon`, `surfshark`), `relays/` the relay templates, `install.sh` and `install/` the Linux installer and the `polygate` command, and `vendor/` third-party code (`captcha-mint`, protocol adapters, OpenCode bridge).
 The release workflow validates the release commit, builds Windows and Linux artifacts, and prepares a draft for review. The commands below also build locally; they do not publish a release. Each published package has a `.sha256` file.
 
 Surfshark helper binaries are not committed to Git. `scripts/fetch-wireproxy.py` retrieves the pinned upstream archives and verifies their SHA-256 and extracted helper hashes; Windows and Linux package builds call it automatically for their target. Before source tests that check bundled resources, fetch all helpers as above (`python3` on systems where that is the Python command). `--offline` uses only already available, verified files or cache entries and fails if they are missing or do not match. Runtime credentials and local state are not build inputs.
