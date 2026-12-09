@@ -13,7 +13,7 @@ import type { ZaiAccount, ZaiGeneratorOptions, ZaiGeneratorSettings } from './ty
 import { adoptGeneratedAccount, jwtClaims } from './zai-auth';
 import { abortableSleep, exchangeChatForZcodeJwt, isStartPlanId } from './zai-claims';
 import { findBunExecutable, findMintScript } from './zai-captcha';
-import { findGeneratorDir, resolvePythonExe } from './zai-doctor';
+import { findGeneratorDir, playwrightBrowsersDir, resolvePythonExe } from './zai-doctor';
 import { invalidateInbox, isMailReady, mailState, markDomainBlocked, usableMailDomains } from './zai-mail';
 import { clientHeaders, parseBalance, zaiAccounts, zaiBaseUrl, zaiClientVersion, zaiState } from './zai-pool';
 import { zaiProxyStatus } from './zai-proxies';
@@ -802,11 +802,15 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
     }
   }
 
+  const pwDir = playwrightBrowsersDir();
+  if (pwDir) env.PLAYWRIGHT_BROWSERS_PATH = pwDir;
+
   const display = opts.browserDisplay || gOpts.browserDisplay || 'auto';
-  const linuxNoDisplay = process.platform === 'linux' && !process.env.DISPLAY;
+  const linuxHasDisplay = Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+  const linuxNoDisplay = process.platform === 'linux' && !linuxHasDisplay;
   // Manual captcha needs a window to drag the slider in, so it never runs
   // headless no matter what the display setting says (generator.py:4322).
-  if (!manualCaptcha && process.platform === 'win32' && display === 'headless') {
+  if (!manualCaptcha && display === 'headless') {
     env.ZAI_HEADLESS = '1';
   } else {
     env.ZAI_HEADLESS = '0';
@@ -814,7 +818,10 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
 
   let cmd = pythonExe;
   let args = ['-u', join(genDir, 'main.py'), '1'];
-  if (process.platform === 'linux' && !manualCaptcha && (display === 'virtual' || linuxNoDisplay)) {
+  if (process.platform === 'linux' && !manualCaptcha && env.ZAI_HEADLESS !== '1' && (display === 'virtual' || linuxNoDisplay)) {
+    if (!Bun.which('xvfb-run')) {
+      throw new GatewayError('xvfb-run is not installed on this Linux system. Install xvfb (e.g. sudo apt-get install -y xvfb) or switch Browser display to Headless.', 400);
+    }
     cmd = 'xvfb-run';
     args = ['-a', pythonExe, ...args];
   } else if (manualCaptcha && linuxNoDisplay) {

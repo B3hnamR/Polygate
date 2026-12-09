@@ -738,17 +738,37 @@ def tcp_interception_detected(timeout=1.0):
 
 def probe_proxy_protocol(purl, timeout=3.0):
     """Require an actual CONNECT/SOCKS tunnel, never just a local TCP accept."""
-    import socks
     proxy = urlsplit(purl)
     # HTTPS-to-proxy requires a TLS-wrapped CONNECT implementation. Keep these
     # candidates for the existing full TLS verifier rather than false-rejecting.
     if proxy.scheme == "https":
         return True, ""
+    target = urlsplit(CHECK_PAGE)
+    try:
+        import socks
+    except ModuleNotFoundError:
+        if proxy.scheme == "http":
+            try:
+                auth = ""
+                if proxy.username is not None:
+                    import base64
+                    creds = f"{unquote(proxy.username)}:{unquote(proxy.password or '')}".encode("utf-8")
+                    auth = f"Proxy-Authorization: Basic {base64.b64encode(creds).decode('ascii')}\r\n"
+                with socket.create_connection((proxy.hostname, proxy.port), timeout=timeout) as sock:
+                    sock.settimeout(timeout)
+                    req = f"CONNECT {target.hostname}:{target.port or 443} HTTP/1.1\r\nHost: {target.hostname}:{target.port or 443}\r\n{auth}\r\n"
+                    sock.sendall(req.encode("ascii"))
+                    head = sock.recv(256).split(b"\r\n", 1)[0]
+                return (True, "") if b" 200" in head else (False, "proxy_connect")
+            except Exception as exc:
+                return False, classify_error(exc)
+        if proxy.scheme in ("socks4", "socks4a", "socks5", "socks5h"):
+            return probe_endpoint(proxy.hostname, proxy.port, timeout)
+        return False, "proxy_protocol"
     types = {"http": socks.HTTP, "socks4": socks.SOCKS4, "socks4a": socks.SOCKS4,
              "socks5": socks.SOCKS5, "socks5h": socks.SOCKS5}
     if proxy.scheme not in types:
         return False, "proxy_protocol"
-    target = urlsplit(CHECK_PAGE)
     try:
         with socks.socksocket() as sock:
             sock.settimeout(timeout)

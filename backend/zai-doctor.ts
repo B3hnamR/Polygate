@@ -57,6 +57,17 @@ export function genenvDir(): string {
   return join(stateDir, 'genenv');
 }
 
+export function playwrightBrowsersDir(): string {
+  const custom = (process.env.PLAYWRIGHT_BROWSERS_PATH || '').trim();
+  if (custom) return custom;
+  return process.platform === 'linux' ? join(stateDir, 'ms-playwright') : '';
+}
+
+export function playwrightEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const dir = playwrightBrowsersDir();
+  return dir ? { ...base, PLAYWRIGHT_BROWSERS_PATH: dir } : base;
+}
+
 export function genenvPythonPath(base = genenvDir()): string {
   return process.platform === 'win32'
     ? join(base, 'Scripts', 'python.exe')
@@ -97,9 +108,14 @@ export function findMailWorkerDir(): string {
   return '';
 }
 
-async function execQuiet(cmd: string, args: string[], timeout = 8_000): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+async function execQuiet(
+  cmd: string,
+  args: string[],
+  timeout = 8_000,
+  env?: NodeJS.ProcessEnv,
+): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   try {
-    const r = await execFileAsync(cmd, args, { timeout, maxBuffer: 512 * 1024, windowsHide: true });
+    const r = await execFileAsync(cmd, args, { timeout, maxBuffer: 512 * 1024, windowsHide: true, ...(env ? { env } : {}) });
     return { ok: true, stdout: (r.stdout || '').trim(), stderr: (r.stderr || '').trim() };
   } catch (e: any) {
     return {
@@ -149,7 +165,8 @@ export async function runDoctor(canRunLocal = true): Promise<DoctorReport> {
 
   const bunExe = findBunExecutable();
   const bunProbe = await execQuiet(bunExe, ['--version'], 4_000);
-  const mintDepsOk = Boolean(mintScript && existsSync(join(dirname(mintScript), 'node_modules', 'happy-dom')));
+  const isBundledMint = Boolean(mintScript && mintScript.endsWith('.js'));
+  const mintDepsOk = Boolean(mintScript && (isBundledMint || existsSync(join(dirname(mintScript), 'node_modules', 'happy-dom'))));
   checks.push({
     id: 'captcha_mint',
     label: 'Aliyun captcha-mint sidecar',
@@ -192,7 +209,8 @@ export async function runDoctor(canRunLocal = true): Promise<DoctorReport> {
           '-c',
           'from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n b=p.chromium.launch(headless=True,timeout=15000)\n b.close()\n print("ready")',
         ],
-        25_000
+        25_000,
+        playwrightEnv()
       );
       chromiumOk = bw.ok && Boolean(bw.stdout);
     }
@@ -224,7 +242,7 @@ export async function runDoctor(canRunLocal = true): Promise<DoctorReport> {
 
   let displayMode: DoctorReport['displayMode'] = process.platform === 'win32' ? 'desktop' : 'headless';
   if (process.platform === 'linux') {
-    const hasDisplay = Boolean(process.env.DISPLAY);
+    const hasDisplay = Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
     const xvfbProbe = await execQuiet('which', ['xvfb-run'], 3_000);
     if (hasDisplay) {
       displayMode = 'desktop';
@@ -310,24 +328,27 @@ export async function runEnvironmentRepair(action: 'venv' | 'deps' | 'chromium' 
     }
 
     if (action === 'chromium' || action === 'all') {
+      const bwDir = playwrightBrowsersDir();
+      if (bwDir) mkdirSync(bwDir, { recursive: true });
+      const pwEnv = playwrightEnv();
       const pwRes = await execFileAsync(
         targetPy,
         chromiumInstallArgs(false),
-        { timeout: 300_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }
+        { timeout: 300_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, env: pwEnv }
       );
       logs.push('Installed Playwright Chromium');
       if (pwRes.stdout) logs.push(pwRes.stdout.slice(-1500));
       const probeScript = 'from playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n b=p.chromium.launch(headless=True,timeout=15000)\n b.close()';
-      let launched = await execQuiet(targetPy, ['-c', probeScript], 25_000);
+      let launched = await execQuiet(targetPy, ['-c', probeScript], 25_000, pwEnv);
       if (!launched.ok) {
         logs.push('Chromium is installed but failed to launch — reinstalling with --force…');
         const forceRes = await execFileAsync(
           targetPy,
           chromiumInstallArgs(true),
-          { timeout: 300_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true }
+          { timeout: 300_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, env: pwEnv }
         );
         if (forceRes.stdout) logs.push(forceRes.stdout.slice(-1500));
-        launched = await execQuiet(targetPy, ['-c', probeScript], 25_000);
+        launched = await execQuiet(targetPy, ['-c', probeScript], 25_000, pwEnv);
       }
       if (!launched.ok) throw new Error('Chromium was installed but could not start. Check system libraries or security software.');
     }

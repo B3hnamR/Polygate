@@ -15,8 +15,10 @@ trap 'rm -rf -- "$work"' EXIT
 pkg="$work/polygate"
 mkdir -p "$pkg/bin" "$pkg/build"
 if [ "${POLYGATE_SKIP_UI_BUILD:-0}" != 1 ]; then bun run build:ui; fi
+if [ ! -d vendor/captcha-mint/node_modules/happy-dom ]; then (cd vendor/captcha-mint && bun install --production); fi
 bun build backend/main.ts --target bun --outfile "$pkg/build/gateway.js"
 bun build backend/manage.ts --target bun --outfile "$pkg/build/manage.js"
+bun build vendor/captcha-mint/mint.ts --target bun --outfile "$pkg/build/captcha-mint.js"
 asset="bun-linux-$target"
 if [ -n "${POLYGATE_BUN_RUNTIME:-}" ]; then
   [[ "${POLYGATE_BUN_RUNTIME_SHA256:-}" =~ ^[a-fA-F0-9]{64}$ ]] || { echo 'An offline runtime requires POLYGATE_BUN_RUNTIME_SHA256.' >&2; exit 1; }
@@ -47,6 +49,8 @@ if { [ "$ARCH" = amd64 ] && [ "$(uname -m)" = x86_64 ]; } || { [ "$ARCH" = arm64
   [ "$("$pkg/bin/bun" --version)" = "$BUN_VERSION" ] || { echo 'Bundled Bun runtime version does not match the pinned version.' >&2; exit 1; }
 fi
 cp -R dist install scripts relays "$pkg/"
+mkdir -p "$pkg/resources"
+cp -R resources/generator resources/mail-worker "$pkg/resources/"
 # A relay folder's local link to a hosting account (.vercel/, written by the Vercel CLI) never ships.
 find "$pkg/relays" -name .vercel -prune -exec rm -rf {} +
 mkdir -p "$pkg/warp"

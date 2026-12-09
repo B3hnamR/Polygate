@@ -71,8 +71,8 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
   R=$'\033[0m'; B=$'\033[1m'; D=$'\033[2m'; RED=$'\033[31m'; GRN=$'\033[32m'; YEL=$'\033[33m'; CYN=$'\033[36m'; GBG=$'\033[42;30m'
 else R=; B=; D=; RED=; GRN=; YEL=; CYN=; GBG=; fi
 case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
-  *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) UTF=1; S_OK='✓'; S_BAD='✗'; S_WARN='!'; S_ON='●'; S_OFF='○'; S_GO='▸' ;;
-  *) UTF=0; S_OK='+'; S_BAD='x'; S_WARN='!'; S_ON='*'; S_OFF='o'; S_GO='>' ;;
+  *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) UTF=1; S_OK='✓'; S_BAD='✗'; S_WARN='!'; S_ON='●'; S_OFF='○'; S_GO='▸'; B_TL='╭'; B_BL='╰'; B_H='─'; B_V='│' ;;
+  *) UTF=0; S_OK='+'; S_BAD='x'; S_WARN='!'; S_ON='*'; S_OFF='o'; S_GO='>'; B_TL='+'; B_BL='+'; B_H='-'; B_V='|' ;;
 esac
 # banner VERSION INFO: the big name with a gradient, then a line with the version, the tagline and a short status.
 banner() {
@@ -104,6 +104,30 @@ banner() {
   printf '  %s%s%s%s  Free model gateway, made simple%s%s\n' "$GBG" "${ver:+ v$ver }" "$R" "$B" "$R" "${info:+   $D$info$R}"
   printf '  %smade by B3hnamR · github.com/B3hnamR/Polygate%s\n\n' "$D" "$R"
 }
+# hr [WIDTH]: horizontal rule made from the active box glyph
+hr() {
+  local w=${1:-56} out= i
+  for ((i = 0; i < w; i++)); do out+="$B_H"; done
+  printf '%s' "$out"
+}
+# step CUR TOTAL TITLE: clean section progress header
+step() {
+  printf '\n  %s[%s/%s]%s %s%s%s\n  %s%s%s\n' "$CYN" "$1" "$2" "$R" "$B" "$3" "$R" "$D" "$(hr 54)" "$R"
+}
+# box_top [TITLE] / box_kv / box_line / box_bottom: framed summary card
+box_top() {
+  local label=${1:-} fill=54 used=0
+  if [ -n "$label" ]; then
+    used=$((${#label} + 3))
+    [ "$fill" -gt "$used" ] && fill=$((fill - used)) || fill=4
+    printf '  %s%s%s%s %s%s%s %s%s%s\n' "$D" "$B_TL" "$B_H" "$R" "$B" "$label" "$R" "$D" "$(hr "$fill")" "$R"
+  else
+    printf '  %s%s%s%s\n' "$D" "$B_TL" "$(hr 56)" "$R"
+  fi
+}
+box_kv() { printf '  %s%s%s %-11s %s%s%s%s\n' "$D" "$B_V" "$R" "${1}:" "$B" "${2:-}" "$R" "${3:+   $D$3$R}"; }
+box_line() { printf '  %s%s%s %s\n' "$D" "$B_V" "$R" "${1:-}"; }
+box_bottom() { printf '  %s%s%s%s\n' "$D" "$B_BL" "$(hr 56)" "$R"; }
 # kv LABEL VALUE [NOTE]: one aligned line of a summary
 kv() { printf '    %s%-11s%s %s%s%s%s\n' "$D" "$1" "$R" "$B" "$2" "$R" "${3:+   $D$3$R}"; }
 # ---- ui:end
@@ -205,11 +229,13 @@ opt_ours() {
 OS_NAME=unknown; OS_ID=unknown; ARCH=; PUBLIC_IP=; OWNER80=; OWNER443=; FW=; INSTALLED=0; INSTALLED_VERSION=; MISSING_CMDS=; PKGS=; PM=
 
 run() { # run "message" command...   shows progress, keeps the full output in the log, prints the tail if it fails (RUN_SILENT=1: no line on success)
-  local msg=$1; shift; local pid i=0 frames='|/-\'
+  local msg=$1; shift; local pid i=0
+  local -a frames=('|' '/' '-' '\')
+  [ "$UTF" = 1 ] && frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
   log_line "RUN $msg: $*"
   if [ -t 1 ]; then
     "$@" >>"$LOG" 2>&1 & pid=$!
-    while kill -0 "$pid" 2>/dev/null; do printf '\r  %s %s ' "${frames:i++%4:1}" "$msg"; sleep 0.15; done
+    while kill -0 "$pid" 2>/dev/null; do printf '\r  %s%s%s %s ' "$CYN" "${frames[i++ % ${#frames[@]}]}" "$R" "$msg"; sleep 0.1; done
     if wait "$pid"; then printf '\r\033[K'; [ "${RUN_SILENT:-0}" = 1 ] || ok "$msg"; return 0; fi
     printf '\r\033[K'
   else
@@ -219,8 +245,10 @@ run() { # run "message" command...   shows progress, keeps the full output in th
 }
 SPIN_PID=
 spin_start() { # a spinner for work that runs in this shell (the checks set variables, so they cannot go to the background)
+  local -a frames=('|' '/' '-' '\')
+  [ "$UTF" = 1 ] && frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
   if [ -t 1 ]; then
-    ( i=0; frames='|/-\'; while :; do printf '\r  %s %s ' "${frames:i++%4:1}" "$1"; sleep 0.15; done ) & SPIN_PID=$!
+    ( i=0; while :; do printf '\r  %s%s%s %s ' "$CYN" "${frames[i++ % ${#frames[@]}]}" "$R" "$1"; sleep 0.1; done ) & SPIN_PID=$!
   else printf '  %s %s\n' "$S_GO" "$1"; fi
 }
 spin_stop() { if [ -n "${SPIN_PID:-}" ]; then kill "$SPIN_PID" 2>/dev/null || true; wait "$SPIN_PID" 2>/dev/null || true; SPIN_PID=; printf '\r\033[K'; fi; }
@@ -256,7 +284,7 @@ preflight() {
   if [ "$ARCH" = amd64 ] && [ -r /proc/cpuinfo ] && ! grep -qm1 ' avx2' /proc/cpuinfo; then
     warn 'This CPU does not report AVX2. The bundled runtime may refuse to start; if the install stops at the runtime check, pick a newer VPS CPU type or use Docker.'
   fi
-  if ldd --version 2>&1 | grep -qi musl || ls /lib/ld-musl-* >/dev/null 2>&1; then bad 'This system uses musl libc (Alpine). The bundled runtime needs glibc: use the Docker image instead.'
+  if ldd --version 2>&1 | grep -qi musl || { ls /lib/ld-musl-* >/dev/null 2>&1 && ! ldd --version 2>&1 | grep -qiE 'glibc|gnu libc' && ! getconf GNU_LIBC_VERSION >/dev/null 2>&1; }; then bad 'This system uses musl libc (Alpine). The bundled runtime needs glibc: use the Docker image instead.'
   else ok 'glibc found'; fi
   kv=$(uname -r | sed 's/[^0-9.].*//'); major=${kv%%.*}; rest=${kv#*.}; minor=${rest%%.*}
   if [[ "$major" =~ ^[0-9]+$ ]] && [[ "$minor" =~ ^[0-9]+$ ]] && { [ "$major" -lt 5 ] || { [ "$major" -eq 5 ] && [ "$minor" -lt 6 ]; }; }; then warn "Linux kernel $kv is older than 5.6, which the runtime recommends"; fi
@@ -424,14 +452,16 @@ choose_mode() {
   if [ -n "$SSL_MODE" ]; then MODE=$SSL_MODE
   elif [ "$INTERACTIVE" = 0 ]; then MODE=local; note 'No terminal to ask on: using the safe default (local only, reach it with an SSH tunnel). Pass --https to choose.'
   else
-    title 'How do you want to open the dashboard?'
+    step 2 4 'How do you want to open the dashboard?'
+    say ''
     if [ "$PORTS_FREE" = 1 ]; then default=2; elif is_webserver "$OWNER80" || is_webserver "$OWNER443"; then default=3; else default=5; fi
     names=('' 'A domain name, with automatic HTTPS (Let'"'"'s Encrypt)' 'This server'"'"'s IP address, with automatic HTTPS' 'Behind the web server I already run (nginx, Caddy, Apache...)' 'My own certificate files' 'No HTTPS: local only, reached through an SSH tunnel')
     local modes=('' domain ip proxy custom local)
     for n in 1 2 3 4 5; do
-      if reason=$(mode_blocker "${modes[$n]}"); then printf '    %s%d)%s %s%s\n' "$B" "$n" "$R" "${names[$n]}" "$([ "$n" = "$default" ] && printf ' %s(recommended here)%s' "$GRN" "$R")"
-      else printf '    %s%d) %s  - not available: %s%s\n' "$D" "$n" "${names[$n]}" "$reason" "$R"; fi
+      if reason=$(mode_blocker "${modes[$n]}"); then printf '    %s%d)%s %s%s\n' "$B" "$n" "$R" "${names[$n]}" "$([ "$n" = "$default" ] && printf ' %s(recommended)%s' "$GRN" "$R")"
+      else printf '    %s%d) %s  - unavailable: %s%s\n' "$D" "$n" "${names[$n]}" "$reason" "$R"; fi
     done
+    say ''
     if [ "$PORTS_FREE" != 1 ]; then ports_help; fi
     while :; do
       ask 'Choose' "$default"; n=$REPLY
@@ -505,8 +535,12 @@ show_plan() {
   local what url host=${DOMAIN:-${IP_ADDR:-${PUBLIC_IP:-SERVER}}} ver=$VERSION
   [ -z "${POLYGATE_ARCHIVE:-}" ] || ver='the local release file'
   if [ "$UPDATE" = 1 ]; then
-    title "Ready to update"
-    kv 'Update' "${INSTALLED_VERSION:+$INSTALLED_VERSION to }$ver" 'your data, settings and certificates are kept'
+    step 3 4 'Review update plan'
+    say ''
+    box_top 'Update Plan'
+    box_kv 'Update' "${INSTALLED_VERSION:+$INSTALLED_VERSION to }$ver" 'data, settings & certs kept'
+    box_kv 'Files' '/opt/polygate/current' 'rollback armed'
+    box_bottom
   else
     case "$MODE" in
       domain) what="HTTPS for $DOMAIN"; url="https://$DOMAIN$DASHBOARD_PATH/" ;;
@@ -516,10 +550,13 @@ show_plan() {
       local) what="this machine only, through an SSH tunnel"; url="http://127.0.0.1:$PORT$DASHBOARD_PATH/" ;;
       http) what="plain HTTP on every interface, port $PORT"; url="http://$host:$PORT$DASHBOARD_PATH/" ;;
     esac
-    title "Ready to install"
-    kv 'Polygate' "$ver" "for $ARCH"
-    kv 'Dashboard' "$url" "$what"
-    kv 'Files' '/opt/polygate · /etc/polygate · /var/lib/polygate' 'service "polygate", user "polygate"'
+    step 3 4 'Review install plan'
+    say ''
+    box_top 'Install Plan'
+    box_kv 'Polygate' "$ver" "for $ARCH"
+    box_kv 'Dashboard' "$url" "$what"
+    box_kv 'Files' '/opt/polygate · /etc/polygate · /var/lib/polygate' 'user "polygate"'
+    box_bottom
   fi
   note 'No other service, file or firewall setting is touched.'
   say ''
@@ -846,11 +883,15 @@ finish() {
   [ -n "$dashboard" ] || dashboard="http://127.0.0.1:$PORT${DASHBOARD_PATH:-}/"
   api=${dashboard%/}/v1
   printf '\n  %s%s%s %s%s%s\n\n' "$GRN" "$S_OK" "$R" "$B" "$([ "$UPDATE" = 1 ] && echo 'Polygate is updated and running' || echo 'Polygate is installed and running')" "$R"
-  kv 'Dashboard' "$dashboard"
-  kv 'API base' "$api" 'works with any OpenAI-compatible tool'
+  box_top 'Connection Details'
+  box_kv 'Dashboard' "$dashboard"
+  box_kv 'API base' "$api" 'OpenAI & Anthropic compatible'
   if [ "$UPDATE" = 0 ]; then
-    if [ "$PASSWORD_SUPPLIED" = 1 ]; then kv 'Password' 'the one you supplied' 'not stored in a file'
-    elif [ -f /var/lib/polygate/admin-password.txt ]; then pw=$(cat /var/lib/polygate/admin-password.txt); kv 'Password' "$pw" 'saved in /var/lib/polygate/admin-password.txt'; fi
+    if [ "$PASSWORD_SUPPLIED" = 1 ]; then box_kv 'Password' 'the one you supplied' 'not stored in a file'
+    elif [ -f /var/lib/polygate/admin-password.txt ]; then pw=$(cat /var/lib/polygate/admin-password.txt); box_kv 'Password' "$pw" 'saved in /var/lib/polygate/admin-password.txt'; fi
+  fi
+  box_bottom
+  if [ "$UPDATE" = 0 ]; then
     case "$MODE" in
       local) say ''; say '  To open it from your computer, run this there, then browse to the address above:'
              printf '    %sssh -L %s:127.0.0.1:%s root@%s%s\n' "$CYN" "$PORT" "$PORT" "$host" "$R" ;;
@@ -903,23 +944,32 @@ main() {
   if [ "$CHECK" = 1 ]; then
     preflight
     PORTS_FREE=0; if [ -z "$OWNER80" ] && [ -z "$OWNER443" ]; then PORTS_FREE=1; fi
-    title 'Result'
-    if [ "$FAILURES" -gt 0 ]; then bad "$FAILURES problem(s) must be fixed before installing."; say ''; exit 1; fi
-    ok "This machine can run Polygate${WARNINGS:+ ($WARNINGS note(s) above)}."
-    if [ "$PORTS_FREE" = 1 ]; then ok 'Automatic HTTPS (domain or IP address) is possible: ports 80 and 443 are free.'
-    else note 'Automatic HTTPS is not possible while those ports are in use. Possible: behind your existing web server (proxy), your own certificate on another port (custom), or local only with an SSH tunnel.'; fi
+    say ''
+    box_top 'Machine Check'
+    if [ "$FAILURES" -gt 0 ]; then
+      box_line "${RED}${S_BAD}${R} ${B}$FAILURES problem(s) must be fixed before installing.${R}"
+      box_bottom; say ''; exit 1
+    fi
+    box_line "${GRN}${S_OK}${R} ${B}This machine can run Polygate${R}${WARNINGS:+ ($WARNINGS note(s) above)}"
+    if [ "$PORTS_FREE" = 1 ]; then box_line "${GRN}${S_OK}${R} Automatic HTTPS (domain or IP) is available (ports 80 & 443 free)."
+    else box_line "${D}Automatic HTTPS unavailable (80/443 in use). Options: proxy, custom cert, or local SSH tunnel.${R}"; fi
+    box_bottom
     note 'Nothing was changed.'; say ''; exit 0
   fi
 
   if [ "$INTERACTIVE" = 1 ]; then
-    say '  This sets up Polygate, a free AI model gateway, on this server. It checks the system,'
-    say '  installs what is missing, and asks how you want to open the dashboard.'
-    printf '\n  %sNothing changes until you press Enter.%s\n\n' "$D" "$R"
+    box_top 'Polygate Linux Setup'
+    box_line 'Installs the Bun gateway, dashboard, and systemd service'
+    box_line 'into /opt/polygate with isolated state in /var/lib/polygate.'
+    box_line "${D}Nothing changes until you press Enter.${R}"
+    box_bottom
+    printf '\n'
     ask 'Press Enter to start, or q to quit:' ''
     case "$REPLY" in q|Q|quit|exit) say ''; say '  Cancelled. Nothing was changed.'; say ''; exit 0 ;; esac
     say ''
   fi
 
+  step 1 4 'Checking the system'
   # The checks run quietly and everything they find goes to the log; only problems are shown.
   QUIET=1; spin_start 'Checking the system and installing dependencies'
   preflight
@@ -950,6 +1000,7 @@ main() {
   show_plan
   if [ "$INTERACTIVE" = 1 ]; then confirm 'Install now?' y || die 'Stopped. Nothing was changed.'; say ''; fi
 
+  step 4 4 'Installing & starting Polygate'
   fetch_release
   if [ "$UPDATE" = 0 ]; then
     case "$MODE" in

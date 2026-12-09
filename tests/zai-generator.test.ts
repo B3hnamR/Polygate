@@ -6,7 +6,7 @@ import { inspectKiloConfig, stripJsonComments, syncKiloReasoning } from '../back
 import { addVerified, storedProxies } from '../backend/proxy-engine';
 import { settings } from '../backend/state';
 import { AutoGenerateController, validateAutoGenConfig } from '../backend/zai-autogen';
-import { findGeneratorDir, findMailWorkerDir, runDoctor } from '../backend/zai-doctor';
+import { findGeneratorDir, findMailWorkerDir, playwrightBrowsersDir, runDoctor } from '../backend/zai-doctor';
 import { clearFinishedWorkers, getWorkerDetails, importGeneratedResultFiles, launchManualWorkers, listWorkers, publicGeneratorSettings, pruneGeneratorArtifacts, removeWorkerProfiles, resolveWorkerExit, spawnGeneratorWorker, updateGeneratorSettings } from '../backend/zai-generator';
 import { adoptGeneratedAccount, accountPassword, MAX_ZAI_ACCOUNTS, publicAccounts } from '../backend/zai-auth';
 import { domainDeliveryStatus, mailState, testWorkerInbox, updateMailSettings } from '../backend/zai-mail';
@@ -169,6 +169,17 @@ test('client-sync recognises a remote Polygate server, not just loopback', () =>
 test('zai-doctor locates bundled generator/mail-worker/captcha-mint resources cleanly', async () => {
   expect(findGeneratorDir()).toContain('generator');
   expect(findMailWorkerDir()).toContain('mail-worker');
+  const prevBw = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  delete process.env.PLAYWRIGHT_BROWSERS_PATH;
+  try {
+    if (process.platform === 'linux') expect(playwrightBrowsersDir()).toEndWith('ms-playwright');
+    else expect(playwrightBrowsersDir()).toBe('');
+    process.env.PLAYWRIGHT_BROWSERS_PATH = join(tempDir, 'custom-browsers');
+    expect(playwrightBrowsersDir()).toBe(join(tempDir, 'custom-browsers'));
+  } finally {
+    if (prevBw === undefined) delete process.env.PLAYWRIGHT_BROWSERS_PATH;
+    else process.env.PLAYWRIGHT_BROWSERS_PATH = prevBw;
+  }
   const report = await runDoctor(true);
   expect(report.checks.find(c => c.id === 'generator_scripts')?.ok).toBe(true);
   expect(report.checks.find(c => c.id === 'mail_worker')?.ok).toBe(true);

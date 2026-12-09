@@ -161,3 +161,12 @@ exit 74`;
     } finally { rmSync(scratch, { recursive: true, force: true }); }
   });
 }
+
+shellTest('scripts/build-linux.sh is valid bash and packages Z.ai generator, mail-worker, and captcha-mint', () => {
+  const buildLinux = read('scripts/build-linux.sh');
+  const r = spawnSync('bash', ['-n', 'scripts/build-linux.sh'], { encoding: 'utf8', cwd: root });
+  expect({ status: r.status, error: r.stderr }).toEqual({ status: 0, error: '' });
+  expect(buildLinux).toContain('vendor/captcha-mint/mint.ts');
+  expect(buildLinux).toContain('$pkg/build/captcha-mint.js');
+  expect(buildLinux).toContain('resources/generator resources/mail-worker');
+});

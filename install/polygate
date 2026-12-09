@@ -18,8 +18,8 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
   R=$'\033[0m'; B=$'\033[1m'; D=$'\033[2m'; RED=$'\033[31m'; GRN=$'\033[32m'; YEL=$'\033[33m'; CYN=$'\033[36m'; GBG=$'\033[42;30m'
 else R=; B=; D=; RED=; GRN=; YEL=; CYN=; GBG=; fi
 case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
-  *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) UTF=1; S_OK='✓'; S_BAD='✗'; S_WARN='!'; S_ON='●'; S_OFF='○'; S_GO='▸' ;;
-  *) UTF=0; S_OK='+'; S_BAD='x'; S_WARN='!'; S_ON='*'; S_OFF='o'; S_GO='>' ;;
+  *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) UTF=1; S_OK='✓'; S_BAD='✗'; S_WARN='!'; S_ON='●'; S_OFF='○'; S_GO='▸'; B_TL='╭'; B_BL='╰'; B_H='─'; B_V='│' ;;
+  *) UTF=0; S_OK='+'; S_BAD='x'; S_WARN='!'; S_ON='*'; S_OFF='o'; S_GO='>'; B_TL='+'; B_BL='+'; B_H='-'; B_V='|' ;;
 esac
 # banner VERSION INFO: the big name with a gradient, then a line with the version, the tagline and a short status.
 banner() {
@@ -51,6 +51,30 @@ banner() {
   printf '  %s%s%s%s  Free model gateway, made simple%s%s\n' "$GBG" "${ver:+ v$ver }" "$R" "$B" "$R" "${info:+   $D$info$R}"
   printf '  %smade by B3hnamR · github.com/B3hnamR/Polygate%s\n\n' "$D" "$R"
 }
+# hr [WIDTH]: horizontal rule made from the active box glyph
+hr() {
+  local w=${1:-56} out= i
+  for ((i = 0; i < w; i++)); do out+="$B_H"; done
+  printf '%s' "$out"
+}
+# step CUR TOTAL TITLE: clean section progress header
+step() {
+  printf '\n  %s[%s/%s]%s %s%s%s\n  %s%s%s\n' "$CYN" "$1" "$2" "$R" "$B" "$3" "$R" "$D" "$(hr 54)" "$R"
+}
+# box_top [TITLE] / box_kv / box_line / box_bottom: framed summary card
+box_top() {
+  local label=${1:-} fill=54 used=0
+  if [ -n "$label" ]; then
+    used=$((${#label} + 3))
+    [ "$fill" -gt "$used" ] && fill=$((fill - used)) || fill=4
+    printf '  %s%s%s%s %s%s%s %s%s%s\n' "$D" "$B_TL" "$B_H" "$R" "$B" "$label" "$R" "$D" "$(hr "$fill")" "$R"
+  else
+    printf '  %s%s%s%s\n' "$D" "$B_TL" "$(hr 56)" "$R"
+  fi
+}
+box_kv() { printf '  %s%s%s %-11s %s%s%s%s\n' "$D" "$B_V" "$R" "${1}:" "$B" "${2:-}" "$R" "${3:+   $D$3$R}"; }
+box_line() { printf '  %s%s%s %s\n' "$D" "$B_V" "$R" "${1:-}"; }
+box_bottom() { printf '  %s%s%s%s\n' "$D" "$B_BL" "$(hr 56)" "$R"; }
 # kv LABEL VALUE [NOTE]: one aligned line of a summary
 kv() { printf '    %s%-11s%s %s%s%s%s\n' "$D" "$1" "$R" "$B" "$2" "$R" "${3:+   $D$3$R}"; }
 # ---- ui:end
@@ -83,10 +107,12 @@ cmd_info() {
   local url pw
   url=$(panel_url)
   printf '\n'
-  kv 'Dashboard' "$url"
-  kv 'API base' "${url%/}/v1" 'any OpenAI-compatible tool; the key is on the Overview page'
-  if [ -f "${POLYGATE_STATE:-/var/lib/polygate}/admin-password.txt" ]; then pw=$(cat "${POLYGATE_STATE:-/var/lib/polygate}/admin-password.txt"); kv 'Password' "$pw" 'change it: polygate password'
-  else kv 'Password' 'set by you' 'it is not kept in a file; change it: polygate password'; fi
+  box_top 'Polygate Access'
+  box_kv 'Dashboard' "$url"
+  box_kv 'API base' "${url%/}/v1" 'key on Overview page'
+  if [ -f "${POLYGATE_STATE:-/var/lib/polygate}/admin-password.txt" ]; then pw=$(cat "${POLYGATE_STATE:-/var/lib/polygate}/admin-password.txt"); box_kv 'Password' "$pw" 'change: polygate password'
+  else box_kv 'Password' 'set by you' 'change: polygate password'; fi
+  box_bottom
   printf '\n'
 }
 cmd_doctor() {
@@ -230,10 +256,18 @@ manager() {
     esac
     banner "$ver" "$(hostname)"
     url=$(panel_url)
-    printf '  %s   %s%s%s\n\n' "$state" "$D" "$url" "$R"
+    box_top 'Gateway Status'
+    box_line "$state"
+    box_kv 'Dashboard' "$url"
+    box_kv 'API base' "${url%/}/v1"
+    box_bottom
+    printf '\n  %sService%s\n' "$D" "$R"
     printf '    %s1%s  Dashboard address and password\n    %s2%s  Health check\n    %s3%s  Live logs  %s(Ctrl-C to come back)%s\n' "$B" "$R" "$B" "$R" "$B" "$R" "$D" "$R"
     if is_running; then printf '    %s4%s  Restart\n    %s5%s  Stop\n' "$B" "$R" "$B" "$R"; else printf '    %s4%s  Start\n    %s5%s  Stop\n' "$B" "$R" "$B" "$R"; fi
-    printf '    %s6%s  HTTPS and certificate\n    %s7%s  Change the dashboard password\n    %s8%s  Update Polygate\n    %s9%s  Uninstall\n    %s0%s  Exit\n\n' "$B" "$R" "$B" "$R" "$B" "$R" "$B" "$R" "$B" "$R"
+    printf '\n  %sSecurity & HTTPS%s\n' "$D" "$R"
+    printf '    %s6%s  HTTPS and certificate\n    %s7%s  Change the dashboard password\n' "$B" "$R" "$B" "$R"
+    printf '\n  %sMaintenance%s\n' "$D" "$R"
+    printf '    %s8%s  Update Polygate\n    %s9%s  Uninstall\n    %s0%s  Exit\n\n' "$B" "$R" "$B" "$R" "$B" "$R"
     ask 'Choose:' ''; c=$REPLY
     case "$c" in
       1) cmd_info; pause ;;

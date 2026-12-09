@@ -37,6 +37,7 @@ export function findMintScript(): string {
           join((process as any).resourcesPath, 'captcha-mint', 'mint.ts'),
         ]
       : []),
+    resolve(import.meta.dir, 'captcha-mint.js'),
     resolve(dirname(import.meta.dir), 'vendor', 'captcha-mint', 'mint.ts'),
     resolve(process.cwd(), 'vendor', 'captcha-mint', 'mint.ts'),
     resolve(dirname(import.meta.dir), 'build', 'captcha-mint.js'),
