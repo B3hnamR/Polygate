@@ -160,19 +160,38 @@ export async function deepaiCatalog(_provider: Provider, routeId?: string) {
     return [catalogEntryFromMeta(FALLBACK_DEEPAI_MODEL)];
   }
 
+  const effectiveRoute = deepaiRouteId(routeId);
+  const fetchCatalog = () => deepaiFetch(deepaiModelUrl('/models'), {
+    method: 'GET',
+    headers: buildDeepaiHeaders(picked),
+    signal: cancellable(15_000),
+  }, effectiveRoute);
+
+  const beforeLane = deepaiLane();
   let res: Response;
   try {
-    res = await deepaiFetch(deepaiModelUrl('/models'), {
-      method: 'GET',
-      headers: buildDeepaiHeaders(picked),
-      signal: cancellable(15_000),
-    }, deepaiRouteId(routeId));
+    res = await fetchCatalog();
   } catch (e: any) {
     setDeepaiCatalogMeta([FALLBACK_DEEPAI_MODEL]);
     throw new GatewayError(`Failed to reach DeepAI model catalog: ${redactError(e?.message || String(e), 200)}`, 502);
   }
 
-  const rawText = await res.text().catch(() => '');
+  let rawText = await res.text().catch(() => '');
+  if (!res.ok) {
+    const err = parseDeepaiErrorResponse(res.status, rawText, res.headers.get('content-type') || '');
+    if (res.status === 426 || err.code === 'lane_version_unsupported') {
+      const detected = await detectLane(picked, effectiveRoute);
+      if (detected.lane && detected.lane !== beforeLane) {
+        try {
+          res = await fetchCatalog();
+          rawText = await res.text().catch(() => '');
+        } catch (e: any) {
+          setDeepaiCatalogMeta([FALLBACK_DEEPAI_MODEL]);
+          throw new GatewayError(`Failed to reach DeepAI model catalog: ${redactError(e?.message || String(e), 200)}`, 502);
+        }
+      }
+    }
+  }
   if (!res.ok) {
     const err = parseDeepaiErrorResponse(res.status, rawText, res.headers.get('content-type') || '');
     throw new GatewayError(`DeepAI catalog HTTP ${res.status}: ${err.message}`, 502);

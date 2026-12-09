@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 
 export const DEEPAI_APP_VERSION = '0.3.54';
-export const DEEPAI_DEFAULT_LANE = '8';
+export const DEEPAI_DEFAULT_LANE = '9';
 
 // Generated once per gateway process to match DeepAI Code's per-process instance header.
 export const PROCESS_INSTANCE = randomBytes(16).toString('hex');

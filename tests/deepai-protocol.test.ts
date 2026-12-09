@@ -208,7 +208,7 @@ test('machine fingerprint normalizes lowercase and assigns isolated UUID per enr
 
   const hdrs = buildDeepaiHeaders(a1);
   expect(hdrs['x-deepai-code-machine']).toBe(fingerprint(a1.machineId!));
-  expect(hdrs['x-deepai-code-theos']).toBe('8');
+  expect(hdrs['x-deepai-code-theos']).toBe('9');
   expect(hdrs['user-agent']).toBe('node');
 });
 
@@ -227,7 +227,7 @@ test('Theos check-in captures nonce on 200 and 403, follows half-life cadence, l
         enabled: true,
         balance: '42.50',
         granted: '50.00',
-        lane_version: 9,
+        lane_version: 10,
         check_in: { nonce: nonce1, seconds: 600 },
       });
     }
@@ -244,7 +244,7 @@ test('Theos check-in captures nonce on 200 and 403, follows half-life cadence, l
   await ensureCheckIn(acct);
   expect(acct.checkInNonce).toBe(nonce1);
   expect(acct.theos?.balance).toBe('42.50');
-  expect(deepaiLane()).toBe('9');
+  expect(deepaiLane()).toBe('10');
 
   // Rewind ackedAt to force half-life due
   acct.ackedAt = Date.now() - 400_000;
@@ -358,4 +358,26 @@ test('Lane auto-detection probes candidate lanes and saves the working lane', as
   expect(detected.lane).toBe('10');
   expect(deepaiState().detectedLane).toBe('10');
   expect(deepaiLane()).toBe('10');
+});
+
+test('probeAccountTheos auto-detects and retries when upstream returns HTTP 426 lane_version_unsupported', async () => {
+  resetTestState();
+  const acct = enrollDeepaiAccount({ apiKey: 'dak_426', name: 'lane426', source: 'manual' }).account;
+  mockBehavior = (req, url) => {
+    const lane = req.headers.get('x-deepai-code-theos');
+    if (lane !== '11') {
+      return new Response(
+        JSON.stringify({ error: { code: 'lane_version_unsupported', message: 'This version of DeepAI Code is no longer supported. Please update the app.' } }),
+        { status: 426, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url.pathname === '/deepai_code/models') return Response.json({ models: [] });
+    return Response.json({ enabled: true, balance: '75.00', lane_version: 11 });
+  };
+  const res = await probeAccountTheos(acct, { strict: true });
+  expect(res.ok).toBe(true);
+  expect(acct.status).toBe('ok');
+  expect(acct.lastError).toBe('');
+  expect(acct.theos?.balance).toBe('75.00');
+  expect(deepaiLane()).toBe('11');
 });

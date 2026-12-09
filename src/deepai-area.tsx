@@ -34,7 +34,7 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
     origin: 'https://api.deepai.org',
     lane: '',
     detectedLane: '',
-    effectiveLane: '8',
+    effectiveLane: '9',
     checkInBudgetMs: 10000,
     maxRetries: 2,
     maxInFlightPerAccount: 0,
@@ -132,12 +132,12 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
               </Field>
               <Field
                 label="Lane override"
-                hint={`Effective lane: ${form.effectiveLane}. Leave blank for auto/default (8).`}
+                hint={`Effective lane: ${form.effectiveLane}. Leave blank for auto/default (9).`}
               >
                 <div className="inline-form">
                   <input
                     value={form.lane}
-                    placeholder={form.detectedLane || '8'}
+                    placeholder={form.detectedLane || '9'}
                     onChange={e => {
                       setForm({ ...form, lane: e.target.value });
                       setSaved(false);

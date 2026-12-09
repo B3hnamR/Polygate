@@ -242,7 +242,7 @@ export function DeepaiAccounts({
                 <strong>{avail?.totalTheos ?? 0}</strong> Theos
               </span>
               <span>
-                Lane <strong>{avail?.lane || '8'}</strong>
+                Lane <strong>{avail?.lane || '9'}</strong>
               </span>
             </div>
           </div>

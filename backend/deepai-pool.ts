@@ -531,10 +531,11 @@ export function applyCheckInSuccess(account: DeepaiAccount, data: any, now = Dat
 
 export async function probeAccountTheos(
   account: DeepaiAccount,
-  opts: { routeId?: string; signal?: AbortSignal; strict?: boolean; timeoutMs?: number } = {},
+  opts: { routeId?: string; signal?: AbortSignal; strict?: boolean; timeoutMs?: number; retriedLane?: boolean } = {},
 ): Promise<{ ok: boolean; allowance?: DeepaiAllowance; error?: string; code?: string; status?: number }> {
   const now = Date.now();
   const s = deepaiState();
+  const beforeLane = deepaiLane();
   const sentNonce = account.checkInNonce && CHECKIN_NONCE_RE.test(account.checkInNonce) ? account.checkInNonce : '';
   const proof = await proofCheckIn(s.proofMode, s.proofHelper, {
     nonce: sentNonce,
@@ -579,6 +580,12 @@ export async function probeAccountTheos(
   }
 
   const errInfo = parseDeepaiErrorResponse(res.status, rawText, res.headers.get('content-type') || '');
+  if ((res.status === 426 || errInfo.code === 'lane_version_unsupported') && !opts.retriedLane) {
+    const detected = await detectLane(account, opts.routeId, timeoutSignal);
+    if (detected.lane && detected.lane !== beforeLane) {
+      return probeAccountTheos(account, { ...opts, retriedLane: true });
+    }
+  }
   if (errInfo.code === 'social_login_required') {
     account.status = 'blocked';
     account.lastError = errInfo.message;
@@ -661,9 +668,10 @@ export async function detectLane(
   routeId?: string,
   signal?: AbortSignal,
 ): Promise<{ lane?: string; error?: string }> {
+  const s = deepaiState();
   const current = deepaiLane();
   let lastError = 'All candidate lanes were rejected (426)';
-  for (const candidate of laneCandidates(DEEPAI_DEFAULT_LANE)) {
+  for (const candidate of laneCandidates(current)) {
     if (signal?.aborted) return { error: 'Cancelled' };
     try {
       const headers = buildDeepaiHeaders(account, { lane: candidate });
@@ -675,7 +683,8 @@ export async function detectLane(
       await res.body?.cancel().catch(() => {});
       if (res.ok) {
         if (candidate !== current) {
-          deepaiState().detectedLane = candidate;
+          s.detectedLane = candidate;
+          if (s.lane && s.lane.trim() === current) s.lane = '';
           persist();
         }
         return { lane: candidate };
