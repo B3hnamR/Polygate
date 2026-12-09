@@ -16,7 +16,7 @@ type Account={
   quotaCheckError?:string;inFlight?:number;cooldownUntil?:number;suspendedUntil?:number;
 };
 type ModelSummary={
-  model:string;totalAccounts:number;availableOn:number;cooling:number;capped:number;
+  model:string;totalAccounts:number;knownAccounts?:number;availableOn:number;cooling:number;capped:number;
   noEntitlement:number;noCredit:number;unavailable:number;knownRemaining:number;knownTotal:number;
   quotaEligibleEstimate:number;nextReleaseAt:number;
 };
@@ -167,7 +167,12 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
   const coolingCount=poolCount(avail,'cooling');
   const exhaustedCount=poolCount(avail,'exhausted');
   const deadCount=poolCount(avail,'dead');
-  const modelTotals=Object.values(avail?.models||{});
+  const rawModels=avail?.models||{};
+  const orderedModelIds=['GLM-5.3-Flash','GLM-5.4',...Object.keys(rawModels).filter(id=>id!=='GLM-5.3-Flash'&&id!=='GLM-5.4')];
+  const modelTotals:ModelSummary[]=orderedModelIds.map(id=>rawModels[id]||{
+    model:id,totalAccounts:list?.accounts.length??0,knownAccounts:0,availableOn:0,cooling:0,capped:0,
+    noEntitlement:0,noCredit:0,unavailable:0,knownRemaining:0,knownTotal:0,quotaEligibleEstimate:0,nextReleaseAt:0,
+  });
   const qNorm=query.trim().toLowerCase();
   const filteredAccounts=(list?.accounts||[]).filter(a=>{
     if(!qNorm)return true;
@@ -179,11 +184,8 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
     {list&&<>
       <div className="zai-pool-bar">
         <div className="zai-metrics">
-          <span><strong>{readyCount}</strong>/{list.accounts.length} ready</span>
           {avail?.withPlan!==undefined&&<span><strong>{avail.withPlan}</strong> with plan</span>}
-          {!!coolingCount&&<span className="amber"><strong>{coolingCount}</strong> cooling</span>}
           {!!exhaustedCount&&<span className="amber"><strong>{exhaustedCount}</strong> exhausted</span>}
-          {!!deadCount&&<span className="red"><strong>{deadCount}</strong> dead</span>}
           {!!avail?.blocked&&<span className="red"><strong>{avail.blocked}</strong> blocked</span>}
           {!!avail?.inFlightTotal&&<span><strong>{avail.inFlightTotal}</strong> in flight</span>}
         </div>
@@ -196,18 +198,46 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
         </div>
       </div>
 
-      {modelTotals.length>0&&list.accounts.length>0&&<div className="zai-quota-totals">
-        {modelTotals.map(ms=><div key={ms.model} className="zai-quota-total">
-          <div className="zai-q-label">
-            <strong className="mono">{ms.model}</strong>
-            <span className="muted">{ms.availableOn}/{ms.totalAccounts} eligible</span>
-          </div>
-          <div className="zai-q-label">
-            <span className="mono">{fmtTokens(ms.knownRemaining)} remaining</span>
-            <span className="muted mono">{fmtTokens(ms.quotaEligibleEstimate)} routable{ms.nextReleaseAt>Date.now()?` · next reset ${when(ms.nextReleaseAt)}`:''}</span>
-          </div>
-        </div>)}
-      </div>}
+      <div className="pool-kpi-grid">
+        <div className="pool-kpi">
+          <span className="pool-kpi-label">Accounts</span>
+          <strong className="pool-kpi-value">{list.accounts.length}</strong>
+        </div>
+        <div className="pool-kpi">
+          <span className="pool-kpi-label">Ready</span>
+          <strong className={`pool-kpi-value ${readyCount>0?'good':''}`}>{readyCount}</strong>
+        </div>
+        <div className="pool-kpi">
+          <span className="pool-kpi-label">Cooling</span>
+          <strong className={`pool-kpi-value ${coolingCount>0?'amber':''}`}>{coolingCount}</strong>
+        </div>
+        <div className="pool-kpi">
+          <span className="pool-kpi-label">Dead</span>
+          <strong className={`pool-kpi-value ${deadCount>0?'red':''}`}>{deadCount}</strong>
+        </div>
+        <div className="pool-kpi">
+          <span className="pool-kpi-label">Strategy</span>
+          <strong className="pool-kpi-value mono">{poolMode==='single'?'single':strategy}</strong>
+        </div>
+      </div>
+
+      <div className="pool-quota-grid">
+        {modelTotals.map(ms=>{
+          const knownAccounts=ms.knownAccounts??ms.availableOn;
+          const pct=ms.knownTotal>0?Math.max(0,Math.min(100,Math.round((ms.knownRemaining/ms.knownTotal)*100))):0;
+          return <div key={ms.model} className="pool-quota-card">
+            <span className="pool-kpi-label">{ms.model.toUpperCase()} TOKENS REMAINING</span>
+            <strong className="pool-quota-value">{Math.max(0,Math.round(ms.knownRemaining)).toLocaleString()}</strong>
+            <span className="pool-quota-sub">
+              {knownAccounts}/{ms.totalAccounts} accounts with known quota | {Math.max(0,Math.round(ms.quotaEligibleEstimate)).toLocaleString()} quota-eligible estimate
+              {ms.nextReleaseAt>Date.now()?` · next reset ${when(ms.nextReleaseAt)}`:''}
+            </span>
+            {ms.knownTotal>0&&<div className="zai-bar" style={{marginTop:4}}>
+              <span className={pct===0?'warn':pct<=15?'low':''} style={{width:`${pct}%`}}/>
+            </div>}
+          </div>;
+        })}
+      </div>
 
       {avail?.breaker?.open&&<div className="dialog-note error">
         <ShieldAlert size={16}/>

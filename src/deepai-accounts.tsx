@@ -54,9 +54,19 @@ type PoolAvail = {
   blocked: number;
   quotaExhausted: number;
   totalTheos: number;
+  availableTheos?: number;
+  totalGranted?: number;
+  knownTheosAccounts?: number;
+  withTheosAccounts?: number;
+  nextRefreshAt?: number;
   inFlightTotal: number;
   lane: string;
 };
+
+const fmtTheos = (n: number) =>
+  Number.isFinite(n)
+    ? Math.max(0, Math.round(n * 100) / 100).toLocaleString(undefined, { maximumFractionDigits: 2 })
+    : '0';
 
 type DeepaiListResponse = {
   accounts: PublicDeepaiAccount[];
@@ -320,34 +330,59 @@ export function DeepaiAccounts({
           Try again
         </Button>
       )}
-      {data && (
+      {data && (() => {
+        const availableTheos = avail?.availableTheos ?? avail?.totalTheos ?? 0;
+        const totalTheos = avail?.totalTheos ?? availableTheos;
+        const totalGranted = avail?.totalGranted ?? 0;
+        const knownTheos = avail?.knownTheosAccounts ?? 0;
+        const withTheos = avail?.withTheosAccounts ?? 0;
+        const degradedTotal = (avail?.degraded ?? 0) + (avail?.quotaExhausted ?? 0);
+        const nextRefreshAt = avail?.nextRefreshAt ?? 0;
+        const theosPct = totalGranted > 0 ? Math.min(100, Math.round((availableTheos / totalGranted) * 100)) : 0;
+
+        return (
         <>
-          <div className="zai-pool-bar">
-            <div className="zai-metrics">
-              <span>
-                <strong>{avail?.ready ?? 0}</strong>/{data.accounts.length} ready
+          <div className="pool-kpi-grid">
+            <div className="pool-kpi">
+              <span className="pool-kpi-label">Accounts</span>
+              <strong className="pool-kpi-value">{data.accounts.length}</strong>
+            </div>
+            <div className="pool-kpi">
+              <span className="pool-kpi-label">Ready</span>
+              <strong className={`pool-kpi-value ${(avail?.ready ?? 0) > 0 ? 'good' : ''}`}>{avail?.ready ?? 0}</strong>
+            </div>
+            <div className="pool-kpi">
+              <span className="pool-kpi-label">Degraded</span>
+              <strong className={`pool-kpi-value ${degradedTotal > 0 ? 'amber' : ''}`}>{degradedTotal}</strong>
+            </div>
+            <div className="pool-kpi">
+              <span className="pool-kpi-label">Blocked</span>
+              <strong className={`pool-kpi-value ${(avail?.blocked ?? 0) > 0 ? 'red' : ''}`}>{avail?.blocked ?? 0}</strong>
+            </div>
+            <div className="pool-kpi">
+              <span className="pool-kpi-label">Lane</span>
+              <strong className="pool-kpi-value mono">{avail?.lane || '9'}</strong>
+            </div>
+          </div>
+
+          <div className="pool-quota-grid">
+            <div className="pool-quota-card">
+              <span className="pool-kpi-label">Total Theos Available</span>
+              <strong className="pool-quota-value">{fmtTheos(availableTheos)}</strong>
+              <span className="pool-quota-sub">
+                {knownTheos}/{data.accounts.length} accounts with known balance | {withTheos} with balance
+                {totalGranted > 0 ? ` | ${fmtTheos(totalGranted)} total granted` : ''}
+                {totalTheos > availableTheos ? ` | ${fmtTheos(totalTheos)} total incl. paused` : ''}
+                {nextRefreshAt > Date.now() ? ` · next reset ${when(nextRefreshAt)}` : ''}
               </span>
-              {!!avail?.degraded && (
-                <span className="amber">
-                  <strong>{avail.degraded}</strong> degraded
-                </span>
+              {totalGranted > 0 && (
+                <div className="zai-bar" style={{ marginTop: 4 }}>
+                  <span
+                    className={theosPct === 0 ? 'warn' : theosPct <= 15 ? 'low' : ''}
+                    style={{ width: `${theosPct}%` }}
+                  />
+                </div>
               )}
-              {!!avail?.blocked && (
-                <span className="red">
-                  <strong>{avail.blocked}</strong> blocked
-                </span>
-              )}
-              {!!avail?.quotaExhausted && (
-                <span className="amber">
-                  <strong>{avail.quotaExhausted}</strong> quota wait
-                </span>
-              )}
-              <span>
-                <strong>{avail?.totalTheos ?? 0}</strong> Theos
-              </span>
-              <span>
-                Lane <strong>{avail?.lane || '9'}</strong>
-              </span>
             </div>
           </div>
 
@@ -722,6 +757,35 @@ export function DeepaiAccounts({
                     )}
                   </div>
 
+                  {(() => {
+                    const rawBal = a.theos?.balance !== undefined && a.theos.balance !== ''
+                      ? Number(String(a.theos.balance).trim())
+                      : typeof a.theos?.remaining === 'number'
+                        ? a.theos.remaining
+                        : NaN;
+                    const rawGranted = a.theos?.granted !== undefined && a.theos.granted !== ''
+                      ? Number(String(a.theos.granted).trim())
+                      : NaN;
+                    if (!Number.isFinite(rawBal) || !Number.isFinite(rawGranted) || rawGranted <= 0) return null;
+                    const pct = Math.max(0, Math.min(100, Math.round((rawBal / rawGranted) * 100)));
+                    return (
+                      <div className="zai-quotas">
+                        <div className="zai-quota-row">
+                          <div className="zai-q-label">
+                            <span className="mono">Theos allowance</span>
+                            <span className="muted mono">{fmtTheos(rawBal)} / {fmtTheos(rawGranted)}</span>
+                          </div>
+                          <div className="zai-bar">
+                            <span
+                              className={pct === 0 ? 'warn' : pct <= 15 ? 'low' : ''}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {a.lastError && (
                     <p className="red mono" style={{ marginTop: 6, fontSize: 12 }}>
                       {a.lastError}
@@ -738,7 +802,8 @@ export function DeepaiAccounts({
             })}
           </div>
         </>
-      )}
+        );
+      })()}
     </div>
   );
 }

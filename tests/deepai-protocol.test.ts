@@ -18,6 +18,7 @@ import {
 } from '../backend/deepai-auth';
 import {
   CHECKIN_REFUSED_LOCK_MS,
+  availabilityMatrix,
   buildDeepaiHeaders,
   checkInDue,
   deepaiAccounts,
@@ -380,4 +381,28 @@ test('probeAccountTheos auto-detects and retries when upstream returns HTTP 426 
   expect(acct.lastError).toBe('');
   expect(acct.theos?.balance).toBe('75.00');
   expect(deepaiLane()).toBe('11');
+});
+
+test('availabilityMatrix aggregates availableTheos, totalTheos, totalGranted, and nextRefreshAt accurately', () => {
+  resetTestState();
+  const a1 = enrollDeepaiAccount({ apiKey: 'dak_sum_1', name: 's1', source: 'manual' }).account;
+  const a2 = enrollDeepaiAccount({ apiKey: 'dak_sum_2', name: 's2', source: 'manual' }).account;
+  const a3 = enrollDeepaiAccount({ apiKey: 'dak_sum_3', name: 's3', source: 'manual' }).account;
+  a1.status = 'ok';
+  a1.theos = { enabled: true, balance: '42.5', granted: '100', checkedAt: Date.now(), refreshAt: '2099-01-02T00:00:00Z' };
+  a2.status = 'blocked';
+  a2.theos = { enabled: true, balance: '30', granted: '50', checkedAt: Date.now(), refreshAt: '2099-01-01T12:00:00Z' };
+  a3.enabled = false;
+  a3.theos = { enabled: true, balance: '10', granted: '25', checkedAt: Date.now() };
+
+  const matrix = availabilityMatrix(Date.parse('2026-12-09T00:00:00Z'));
+  expect(matrix.total).toBe(3);
+  expect(matrix.ready).toBe(1);
+  expect(matrix.blocked).toBe(1);
+  expect(matrix.availableTheos).toBe(42.5);
+  expect(matrix.totalTheos).toBe(82.5);
+  expect(matrix.totalGranted).toBe(175);
+  expect(matrix.knownTheosAccounts).toBe(3);
+  expect(matrix.withTheosAccounts).toBe(3);
+  expect(matrix.nextRefreshAt).toBe(Date.parse('2099-01-01T12:00:00Z'));
 });

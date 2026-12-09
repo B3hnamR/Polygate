@@ -857,6 +857,11 @@ export function availabilityMatrix(now = Date.now()) {
   let blocked = 0;
   let quotaExhausted = 0;
   let totalTheos = 0;
+  let availableTheos = 0;
+  let totalGranted = 0;
+  let knownTheosAccounts = 0;
+  let withTheosAccounts = 0;
+  let nextRefreshAt = 0;
   let inFlightTotal = 0;
 
   for (const a of accts) {
@@ -867,7 +872,20 @@ export function availabilityMatrix(now = Date.now()) {
     else if (accountReady(a, now)) ready++;
     if (accountDegraded(a, now)) degraded++;
     const bal = parseBalanceValue(a);
-    if (bal !== undefined && bal > 0) totalTheos += bal;
+    if (bal !== undefined) {
+      knownTheosAccounts++;
+      if (bal > 0) {
+        withTheosAccounts++;
+        totalTheos += bal;
+        if (a.enabled && a.status !== 'blocked' && !(a.quotaUntil && a.quotaUntil > now)) {
+          availableTheos += bal;
+        }
+      }
+    }
+    const granted = a.theos?.granted !== undefined && a.theos.granted !== '' ? Number(String(a.theos.granted).trim()) : NaN;
+    if (Number.isFinite(granted) && granted > 0) totalGranted += granted;
+    const rt = parseRefreshAt(a.theos?.refreshAt);
+    if (rt > now && (!nextRefreshAt || rt < nextRefreshAt)) nextRefreshAt = rt;
   }
 
   return {
@@ -878,6 +896,11 @@ export function availabilityMatrix(now = Date.now()) {
     blocked,
     quotaExhausted,
     totalTheos: Math.round(totalTheos * 100) / 100,
+    availableTheos: Math.round(availableTheos * 100) / 100,
+    totalGranted: Math.round(totalGranted * 100) / 100,
+    knownTheosAccounts,
+    withTheosAccounts,
+    nextRefreshAt,
     inFlightTotal,
     lane: deepaiLane(),
   };

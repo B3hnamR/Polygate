@@ -671,7 +671,7 @@ export function unavailableReason(model: string, now = Date.now()): { status: nu
 export function availabilityMatrix(now = Date.now()) {
   const accounts = zaiAccounts();
   const byModel: Record<string, {
-    model: string; totalAccounts: number; availableOn: number; cooling: number; capped: number;
+    model: string; totalAccounts: number; knownAccounts: number; availableOn: number; cooling: number; capped: number;
     noEntitlement: number; noCredit: number; unavailable: number;
     knownRemaining: number; knownTotal: number; quotaEligibleEstimate: number; nextReleaseAt: number;
     perAccount: { id: string; label: string; status: string; remaining?: number; total?: number; resetsAt?: number; capReason?: string; releaseAt?: number }[];
@@ -679,7 +679,7 @@ export function availabilityMatrix(now = Date.now()) {
 
   for (const model of ZAI_MODELS) {
     const entry = {
-      model, totalAccounts: accounts.length, availableOn: 0, cooling: 0, capped: 0,
+      model, totalAccounts: accounts.length, knownAccounts: 0, availableOn: 0, cooling: 0, capped: 0,
       noEntitlement: 0, noCredit: 0, unavailable: 0,
       knownRemaining: 0, knownTotal: 0, quotaEligibleEstimate: 0, nextReleaseAt: 0,
       perAccount: [] as any[],
@@ -736,6 +736,7 @@ export function availabilityMatrix(now = Date.now()) {
       }
 
       if (q) {
+        entry.knownAccounts++;
         entry.knownRemaining += Math.max(0, q.remaining || 0);
         entry.knownTotal += Math.max(0, q.total || 0);
         if (status === 'available' && (q.remaining || 0) > 0) entry.quotaEligibleEstimate += q.remaining;

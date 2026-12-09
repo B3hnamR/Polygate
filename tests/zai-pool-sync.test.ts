@@ -283,3 +283,29 @@ test('failed quota check preserves previous checkedAt and quotas while recording
     fetchSpy.mockRestore();
   }
 });
+
+test('availabilityMatrix counts knownAccounts and sums GLM-5.3-Flash and GLM-5.4 remaining and routable tokens', () => {
+  const active = account('zai-active', {
+    plans: [{ name: 'Start Plan', status: 'active', endsAt: NOW + 3600_000 }],
+    quotas: {
+      'GLM-5.3-Flash': { remaining: 50000, total: 100000, used: 50000, resetsAt: NOW + 3600_000 },
+      'GLM-5.4': { remaining: 25000, total: 50000, used: 25000, resetsAt: NOW + 3600_000 },
+    },
+  });
+  const cooling = account('zai-cool', {
+    cooldownUntil: NOW + 60_000,
+    plans: [{ name: 'Start Plan', status: 'active', endsAt: NOW + 3600_000 }],
+    quotas: {
+      'GLM-5.3-Flash': { remaining: 10000, total: 100000, used: 90000, resetsAt: NOW + 3600_000 },
+    },
+  });
+  settings.zai!.accounts = [active, cooling];
+
+  const matrix = availabilityMatrix(NOW);
+  expect(matrix.models['GLM-5.3-Flash'].knownAccounts).toBe(2);
+  expect(matrix.models['GLM-5.3-Flash'].knownRemaining).toBe(60000);
+  expect(matrix.models['GLM-5.3-Flash'].quotaEligibleEstimate).toBe(50000);
+  expect(matrix.models['GLM-5.4'].knownAccounts).toBe(1);
+  expect(matrix.models['GLM-5.4'].knownRemaining).toBe(25000);
+  expect(matrix.models['GLM-5.4'].quotaEligibleEstimate).toBe(25000);
+});
