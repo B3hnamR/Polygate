@@ -451,7 +451,7 @@ async function viaPool(route:Route,url:string,init:any,quiet=false):Promise<Resp
   if(exhausted)return exhausted;
   throw last;
 }
-export async function viaDeepaiCleanPool(route:Route,url:string,init:any,quiet=false):Promise<Response>{
+export async function viaDeepaiCleanPool(route:Route,url:string,init:any,quiet=false,headerTimeoutMs=18_000):Promise<Response>{
   const tried=new Set<string>();
   let last:unknown;
   let wafFallback:Response|undefined;
@@ -463,8 +463,19 @@ export async function viaDeepaiCleanPool(route:Route,url:string,init:any,quiet=f
     if(!picked)break;
     tried.add(picked.url);
     const t0=now();
+    const attemptAc=new AbortController();
+    const upstreamSignal:AbortSignal|undefined=init?.signal;
+    const onCallerAbort=()=>{attemptAc.abort(upstreamSignal?.reason);};
+    if(upstreamSignal){
+      if(upstreamSignal.aborted)attemptAc.abort(upstreamSignal.reason);
+      else upstreamSignal.addEventListener('abort',onCallerAbort,{once:true});
+    }
+    const headerTimer=headerTimeoutMs>0?setTimeout(()=>{
+      attemptAc.abort(new GatewayError(`DeepAI proxy ${picked.url} timed out after ${headerTimeoutMs} ms`,504,'timeout'));
+    },headerTimeoutMs):undefined;
     try{
-      const response=await fetch(url,{...init,proxy:await usableProxy(picked.proxy)});
+      const response=await fetch(url,{...init,signal:attemptAc.signal,proxy:await usableProxy(picked.proxy)});
+      clearTimeout(headerTimer);
       const ms=Math.max(1,now()-t0);
       if(response.status===400||response.status===404||response.status===429){
         const ct=response.headers.get('content-type')||'';
@@ -482,10 +493,12 @@ export async function viaDeepaiCleanPool(route:Route,url:string,init:any,quiet=f
       if(response.status===403||response.status>=500){
         const ct=response.headers.get('content-type')||'';
         const snippet=ct.toLowerCase().includes('text/html')?'<!doctype html>':await response.clone().text().catch(()=>'');
-        if(looksLikeHtmlBody(snippet,ct)){
+        const badGateway=response.status>=502&&!snippet.trim();
+        if(badGateway||looksLikeHtmlBody(snippet,ct)){
           if(!quiet)reportDeepaiCleanProxy(picked.url,'dirty');
           await wafFallback?.body?.cancel().catch(()=>{});
           wafFallback=response;
+          upstreamSignal?.removeEventListener('abort',onCallerAbort);
           continue;
         }
       }
@@ -493,6 +506,8 @@ export async function viaDeepaiCleanPool(route:Route,url:string,init:any,quiet=f
       await wafFallback?.body?.cancel().catch(()=>{});
       return response;
     }catch(e){
+      clearTimeout(headerTimer);
+      upstreamSignal?.removeEventListener('abort',onCallerAbort);
       if(callerCancelled(init)){await wafFallback?.body?.cancel().catch(()=>{});throw e;}
       if(!quiet)reportDeepaiCleanProxy(picked.url,'dirty');
       last=e;

@@ -27,7 +27,7 @@ import { clearFinishedWorkers, getWorkerDetails, getWorkerLogs, importGeneratedR
 import { clearZaiProxyLists, markZaiProxyOutcome, proxyFilterState, stopZaiProxyVerify, verifyPoolForZaiSignup, zaiProxyStatus } from './zai-proxies';
 import { availabilityMatrix as deepaiAvailability, deepaiAccounts, deepaiState, detectLane as detectDeepaiLane, probeAccountTheos, publicDeepaiAccount, publicDeepaiSettings } from './deepai-pool';
 import { addManualDeepaiAccount, cancelDeepaiLogin, detectLocalDeepai, fetchDeepaiUsageSummary, getDeepaiLoginStatus, importLocalDeepaiCredentials, probeAllDeepaiAccounts, removeDeepaiAccount, startDeepaiLogin, submitDeepaiLoginCallback, updateDeepaiAccount } from './deepai-auth';
-import { clearDeepaiCleanProxies, DEEPAI_CLEAN_ROUTE_ID, deepaiFixRoutingStatus, startDeepaiFixRouting, stopDeepaiFixRouting } from './deepai-proxies';
+import { clearDeepaiCleanProxies, DEEPAI_CLEAN_ROUTE_ID, deepaiFixRoutingStatus, removeDeepaiCleanProxy, retestDeepaiCleanProxies, startDeepaiFixRouting, stopDeepaiFixRouting, testDeepaiProxyModel } from './deepai-proxies';
 import { closeDeepaiProofHelpers, isValidProofHelperPath } from './deepai-proof';
 import { deployRelay, inspectVercel, removeFromPlatform } from './relay-deploy';
 import { relayReport } from './metrics';
@@ -508,6 +508,19 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(pathname==='/admin/deepai/routing/fix'&&method==='POST'){await readJson(req);return json(res,200,startDeepaiFixRouting());}
     if(pathname==='/admin/deepai/routing/stop'&&method==='POST'){await readJson(req);stopDeepaiFixRouting();return json(res,200,deepaiFixRoutingStatus());}
     if(pathname==='/admin/deepai/routing/clear'&&method==='POST'){await readJson(req);return json(res,200,clearDeepaiCleanProxies());}
+    if(pathname==='/admin/deepai/routing/retest'&&method==='POST'){
+      const b=await readJson(req);
+      return json(res,200,await retestDeepaiCleanProxies({model:typeof b.model==='string'&&b.model?b.model:undefined,pruneDead:b.pruneDead!==false}));
+    }
+    if(pathname==='/admin/deepai/routing/test'&&method==='POST'){
+      const b=await readJson(req);
+      return json(res,200,await testDeepaiProxyModel({model:typeof b.model==='string'&&b.model?b.model:undefined,proxyUrl:typeof b.proxyUrl==='string'&&b.proxyUrl?b.proxyUrl:undefined}));
+    }
+    if(pathname==='/admin/deepai/routing/remove'&&method==='POST'){
+      const b=await readJson(req);
+      if(typeof b.url!=='string'||!b.url.trim())throw new GatewayError('Proxy URL is required',400);
+      return json(res,200,removeDeepaiCleanProxy(b.url.trim()));
+    }
     if(pathname==='/admin/deepai/settings'&&method==='POST'){
       const b=await readJson(req);
       const d=deepaiState();

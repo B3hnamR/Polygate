@@ -13,7 +13,11 @@ import {
   isCleanRouteNonProxyError,
   pickDeepaiCleanProxy,
   probeDeepaiProxy,
+  probeDeepaiProxyChat,
+  removeDeepaiCleanProxy,
+  retestDeepaiCleanProxies,
   startDeepaiFixRouting,
+  testDeepaiProxyModel,
   waitForDeepaiFixRouting,
 } from '../backend/deepai-proxies';
 import { backupChain, describeRoutes, viaDeepaiCleanPool } from '../backend/transport';
@@ -226,6 +230,7 @@ test('probeDeepaiProxy, startDeepaiFixRouting, route wiring, and clearDeepaiClea
     concurrency: 3,
     timeoutMs: 3000,
     targetClean: 5,
+    skipChatTest: true,
   });
   const done = await waitForDeepaiFixRouting();
 
@@ -337,6 +342,134 @@ test('viaDeepaiCleanPool keeps clean proxies active on 429 JSON non-proxy errors
     } finally {
       serverOk.stop(true);
     }
+  } finally {
+    server.stop(true);
+  }
+});
+
+test('viaDeepaiCleanPool fails over quickly when a proxy stalls past headerTimeoutMs', async () => {
+  const stallProxy = net.createServer(_sock => { /* hold socket open silently */ });
+  cleanServers.push(stallProxy);
+  const stallPort = await new Promise<number>(resolve => stallProxy.listen(0, '127.0.0.1', () => resolve((stallProxy.address() as net.AddressInfo).port)));
+  const serverOk = Bun.serve({
+    port: 0,
+    fetch() {
+      return Response.json({ id: 'fast-ok', choices: [{ message: { role: 'assistant', content: 'OK' } }] });
+    },
+  });
+  try {
+    const goodPort = await listenConnectProxy('127.0.0.1', serverOk.port!, 'tunnel');
+    const route = {
+      id: DEEPAI_CLEAN_ROUTE_ID,
+      name: 'DeepAI Clean Proxies',
+      kind: 'proxy' as const,
+      url: '',
+      enabled: true,
+      managed: true,
+      only: 'deepai' as const,
+      models: [],
+      poolUrls: [`http://127.0.0.1:${stallPort}`, `http://127.0.0.1:${goodPort}`],
+      poolCount: 2,
+    };
+    const t0 = Date.now();
+    const res = await viaDeepaiCleanPool(route, `http://127.0.0.1:${serverOk.port}/ok`, { method: 'GET' }, false, 180);
+    const elapsed = Date.now() - t0;
+    expect(res.status).toBe(200);
+    expect(elapsed).toBeLessThan(3000);
+    await res.body?.cancel();
+  } finally {
+    serverOk.stop(true);
+  }
+});
+
+test('Stage-2 chat verification, retest pruning, model test, and single proxy removal work cleanly', async () => {
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === '/deepai_code/theos') {
+        return Response.json({ ok: true, enabled: true, balance: '50', check_in: { nonce: '0123456789abcdef0123456789abcdef', seconds: 300 } });
+      }
+      if (url.pathname === '/deepai_code/chat/completions') {
+        const body: any = await req.json();
+        return Response.json({
+          id: 'chat-test',
+          model: body.model,
+          choices: [{ index: 0, message: { role: 'assistant', content: `OK from ${body.model}` }, finish_reason: 'stop' }],
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+  try {
+    const goodPort1 = await listenConnectProxy('127.0.0.1', server.port!, 'tunnel');
+    const goodPort2 = await listenConnectProxy('127.0.0.1', server.port!, 'tunnel');
+    const acct: DeepaiAccount = {
+      id: 'deepai-chat-1',
+      name: 'chat-user',
+      apiKey: 'test-chat-key',
+      enabled: true,
+      group: 'default',
+      addedAt: Date.now(),
+      status: 'ok',
+    };
+    settings.deepai = { accounts: [acct] };
+    settings.providers = settings.providers.filter(p => p.id !== DEEPAI_ID && p.kind !== 'deepai');
+    settings.providers.push({
+      id: DEEPAI_ID,
+      name: 'DeepAI Code',
+      kind: 'deepai',
+      enabled: true,
+      baseUrl: `http://127.0.0.1:${server.port}`,
+      apiKey: '',
+      models: ['deepseek-v4.1-flash'],
+      routeId: '',
+    });
+
+    const candidates: Candidate[] = [
+      { url: `http://127.0.0.1:${goodPort1}`, proxy: `http://127.0.0.1:${goodPort1}`, proto: 'http', host: '127.0.0.1', port: goodPort1 },
+      { url: `http://127.0.0.1:${goodPort2}`, proxy: `http://127.0.0.1:${goodPort2}`, proto: 'http', host: '127.0.0.1', port: goodPort2 },
+    ];
+    startDeepaiFixRouting({
+      candidates,
+      targetUrl: `http://127.0.0.1:${server.port}/deepai_code/theos`,
+      concurrency: 2,
+      timeoutMs: 3000,
+      targetClean: 5,
+      chatModel: 'deepseek-v4.1-flash',
+    });
+    const job = await waitForDeepaiFixRouting();
+    expect(job.cleanCount).toBe(2);
+    expect(job.chatVerified).toBe(2);
+    expect(deepaiCleanProxies().every(p => p.chatOk === true)).toBe(true);
+
+    const directChat = await probeDeepaiProxyChat(`http://127.0.0.1:${goodPort1}`, acct, {
+      model: 'deepseek-v4.1-flash',
+      targetOrigin: `http://127.0.0.1:${server.port}`,
+    });
+    expect(directChat.ok).toBe(true);
+    expect(directChat.reply).toBe('OK from deepseek-v4.1-flash');
+
+    const modelTest = await testDeepaiProxyModel({
+      model: 'deepseek-v4.1-flash',
+      targetOrigin: `http://127.0.0.1:${server.port}`,
+    });
+    expect(modelTest.ok).toBe(true);
+    expect(modelTest.reply).toBe('OK from deepseek-v4.1-flash');
+
+    const retested = await retestDeepaiCleanProxies({
+      model: 'deepseek-v4.1-flash',
+      pruneDead: true,
+      targetOrigin: `http://127.0.0.1:${server.port}`,
+    });
+    expect(retested.chatVerified).toBe(2);
+
+    const afterRemove = removeDeepaiCleanProxy(`http://127.0.0.1:${goodPort1}`);
+    expect(afterRemove.cleanCount).toBe(1);
+    expect(afterRemove.routeAttached).toBe(true);
+    const afterAllRemoved = removeDeepaiCleanProxy(`http://127.0.0.1:${goodPort2}`);
+    expect(afterAllRemoved.cleanCount).toBe(0);
+    expect(afterAllRemoved.routeAttached).toBe(false);
   } finally {
     server.stop(true);
   }

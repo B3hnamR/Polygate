@@ -1,5 +1,5 @@
 import {useState,useEffect,useRef,type FormEvent} from 'react';
-import {AlertCircle,Bell,Check,CheckCircle2,ChevronLeft,ChevronRight,Cloud,Copy,ExternalLink,Eye,EyeOff,Gauge,Globe,Info,KeyRound,Loader2,Lock,LogOut,Play,Plus,Power,RefreshCw,Search,Shield,ShieldCheck,Square,Trash2,X,Radar} from 'lucide-react';
+import {AlertCircle,Bell,Check,CheckCircle2,ChevronLeft,ChevronRight,Cloud,Copy,ExternalLink,Eye,EyeOff,Gauge,Globe,Info,KeyRound,Loader2,Lock,LogOut,Play,Plus,Power,RefreshCw,RotateCcw,Search,Shield,ShieldCheck,Square,Terminal,Trash2,X,Radar} from 'lucide-react';
 import {api,at,BASE,isCancelled} from './api';
 import {ProxyLists} from './proxy-lists';
 import {useConfirm} from './confirm';
@@ -151,8 +151,120 @@ export function PoolPanel({notice,action,refresh,go,backup}:{notice:Notice;actio
       <Toggle checked={cfg.standby!==false} onChange={v=>setCfg({...cfg,standby:v})} label="Keep clean proxies on standby" detail="In the background, runs the same funnel on a few proxies at a time to find exits that still have Free allowance. When your exit is used up, requests move to one of these immediately."/>
       <div className="form-grid"><Field label="Clean exits to keep ready" hint="Different exit addresses only: proxies sharing an address share one allowance."><input type="number" min={1} max={20} value={cfg.standbyTarget??5} onChange={e=>setCfg({...cfg,standbyTarget:+e.target.value})}/></Field></div>
       <div className="form-actions"><Button variant="primary" onClick={()=>call('cfg','/admin/pool/settings',cfg,'Pool settings saved')}>Save settings</Button></div></details>}
+    <DeepaiProxyBar notice={notice} refresh={refresh}/>
     <ZaiSignupProxyBar notice={notice}/>
   </section>;
+}
+type DeepaiRoutingInfo={
+  running:boolean;phase:string;sourcesTotal:number;sourcesDone:number;candidatesTotal:number;tested:number;
+  clean:number;chatVerified:number;nonProxyErrors:number;dirty:number;message:string;error?:string;
+  routeAttached:boolean;cleanCount:number;
+  proxies:{url:string;proto:string;latencyMs:number;checkedAt:number;chatOk?:boolean;chatLatencyMs?:number;chatModel?:string;chatCheckedAt?:number;chatError?:string}[];
+};
+type DeepaiModelTest={ok:boolean;status:number;latencyMs:number;model:string;proxy:string;reply?:string;error?:string};
+const DEEPAI_TEST_MODELS:[string,string][]=[
+  ['deepseek-v4.1-flash','DeepSeek V4.1 Flash 1017'],
+  ['glm-5.3-flash','GLM 5.3 Flash'],
+  ['deepseek-v4.1-flash-fast','DeepSeek V4.1 Flash 1017 Fast'],
+  ['qwen-3.8-flash','Qwen 3.8 Flash'],
+];
+export function DeepaiProxyBar({notice,refresh}:{notice:Notice;refresh:()=>void}){
+  const [data,setData]=useState<DeepaiRoutingInfo|null>(null);
+  const [busy,setBusy]=useState('');
+  const [model,setModel]=useState('deepseek-v4.1-flash');
+  const [testResult,setTestResult]=useState<DeepaiModelTest|null>(null);
+  const load=async()=>{try{const r=await api('/admin/deepai/routing');setData(r as DeepaiRoutingInfo);}catch{/* ignore */}};
+  useEffect(()=>{void load();},[]);
+  useEffect(()=>{
+    const ms=data?.running?1000:4000;
+    const t=setInterval(()=>{void load();},ms);
+    return()=>clearInterval(t);
+  },[data?.running]);
+  const act=async(name:string,path:string,body:unknown,ok:string)=>{
+    setBusy(name);
+    try{
+      const r=await api(path,body);
+      if(r&&typeof (r as any).cleanCount==='number')setData(r as DeepaiRoutingInfo);
+      else await load();
+      if(ok)notice(ok);
+      refresh();
+      return r;
+    }catch(e){notice(errorOf(e),'error');return null;}
+    finally{setBusy('');}
+  };
+  const testModel=async(proxyUrl?:string)=>{
+    setBusy(proxyUrl?'rowtest:'+proxyUrl:'test');
+    setTestResult(null);
+    try{
+      const r=await api('/admin/deepai/routing/test',{model,...(proxyUrl?{proxyUrl}:{})}) as DeepaiModelTest;
+      setTestResult(r);
+      await load();
+      refresh();
+      notice(r.ok?`${r.model} answered via ${r.proxy} (${r.latencyMs} ms)`:`${r.model} failed: ${r.error||`HTTP ${r.status}`}`,r.ok?'ok':'error');
+    }catch(e){notice(errorOf(e),'error');}
+    finally{setBusy('');}
+  };
+  const pct=!data?0:data.candidatesTotal>0?Math.min(100,Math.round(data.tested/data.candidatesTotal*100)):data.sourcesTotal>0?Math.min(100,Math.round(data.sourcesDone/data.sourcesTotal*100)):0;
+  const fastest=data?.proxies?.[0]?(data.proxies[0].chatOk&&data.proxies[0].chatLatencyMs?data.proxies[0].chatLatencyMs:data.proxies[0].latencyMs):0;
+  return <details className="disclosure pool-settings" open={!!data&&(data.running||data.cleanCount>0)}>
+    <summary>DeepAI Clean Proxies ({data?.cleanCount??0} clean · {data?.chatVerified??0} chat-verified · {data?.routeAttached?'attached to DeepAI':'not attached'})</summary>
+    <p className="subtle" style={{marginTop:6}}>Dedicated proxy pool for DeepAI Code (<code>/deepai_code/theos</code> check-in + real chat completion). Runs automatically when you click Fix Routing on DeepAI → Accounts or here.</p>
+    <div className="warp-stats" style={{margin:'8px 0'}}>
+      <div><span>Clean proxies</span><strong>{data?.cleanCount??0}</strong></div>
+      <div><span>Chat-verified</span><strong>{data?.chatVerified??0}</strong></div>
+      <div><span>Fastest</span><strong>{fastest?`${fastest.toLocaleString()} ms`:'—'}</strong></div>
+      <div><span>Routing</span><strong>{data?.routeAttached?'Attached to DeepAI':'Off'}</strong></div>
+    </div>
+    {data?.message&&<p className="subtle" role="status" style={{margin:'4px 0 8px'}}>{data.message}</p>}
+    {data?.running&&<div className="zai-bar" style={{marginBottom:10}}><span style={{width:`${Math.max(4,pct)}%`}}/></div>}
+    <div className="form-actions left" style={{flexWrap:'wrap',gap:8}}>
+      {data?.running
+        ?<Button disabled={!!busy} onClick={()=>void act('dstop','/admin/deepai/routing/stop',{},'Stopped DeepAI proxy scan')}><Square size={13}/>Stop</Button>
+        :<Button variant="primary" disabled={!!busy} onClick={()=>void act('dfix','/admin/deepai/routing/fix',{},'Started DeepAI clean-proxy scan')}><Radar size={14}/>Scan DeepAI Proxies</Button>}
+      <Button disabled={!!busy||!data?.cleanCount||data?.running} onClick={()=>void act('dretest','/admin/deepai/routing/retest',{model,pruneDead:true},'Re-tested DeepAI clean proxies')}>
+        <RefreshCw size={14} className={busy==='dretest'?'spin':''}/>Re-test saved (Chat)
+      </Button>
+      <Select aria-label="DeepAI test model" value={model} onChange={setModel}>
+        {DEEPAI_TEST_MODELS.map(([id,lbl])=><option key={id} value={id}>{lbl}</option>)}
+      </Select>
+      <Button disabled={!!busy||!data?.cleanCount} onClick={()=>void testModel()}>
+        <Terminal size={14}/>{busy==='test'?'Testing…':`Test ${model}`}
+      </Button>
+      {!!data?.cleanCount&&<Button disabled={!!busy||data?.running} onClick={()=>void act('dclear','/admin/deepai/routing/clear',{},'Cleared DeepAI clean proxies')}><RotateCcw size={13}/>Reset</Button>}
+    </div>
+    {testResult&&<div className={`dialog-note ${testResult.ok?'good':'error'}`} style={{marginTop:10}}>
+      {testResult.ok?<CheckCircle2 size={15}/>:<AlertCircle size={15}/>}
+      <div style={{flex:1}}>
+        <p><strong>{testResult.model}</strong> via <code className="mono">{testResult.proxy}</code> — {testResult.ok?`HTTP ${testResult.status} in ${testResult.latencyMs} ms`:(testResult.error||`HTTP ${testResult.status}`)}</p>
+        {testResult.reply&&<p className="mono muted" style={{marginTop:4}}>{testResult.reply}</p>}
+      </div>
+    </div>}
+    {!!data?.proxies?.length&&<div className="table-wrap" style={{marginTop:10}}>
+      <table>
+        <thead><tr><th>Proxy</th><th>Protocol</th><th className="numeric">Check-in</th><th>Chat verification</th><th/></tr></thead>
+        <tbody>
+          {data.proxies.map(p=><tr key={p.url}>
+            <td className="mono">{p.url}</td>
+            <td><span className="protocol">{p.proto}</span></td>
+            <td className="numeric mono">{p.latencyMs.toLocaleString()} ms</td>
+            <td title={p.chatError||''}>
+              {p.chatOk===true
+                ?<Badge state="healthy">Verified · {(p.chatLatencyMs||p.latencyMs).toLocaleString()} ms{p.chatModel?` (${p.chatModel})`:''}</Badge>
+                :p.chatOk===false
+                  ?<Badge state="error">{p.chatError||'Chat failed'}</Badge>
+                  :<Badge state="neutral">Check-in only</Badge>}
+            </td>
+            <td>
+              <div className="row-actions">
+                <Button disabled={!!busy} onClick={()=>void testModel(p.url)}>{busy==='rowtest:'+p.url?'Testing…':'Test'}</Button>
+                <button className="icon-button danger" aria-label={`Remove ${p.url}`} disabled={!!busy} onClick={()=>void act('drm:'+p.url,'/admin/deepai/routing/remove',{url:p.url},`Removed ${p.url}`)}><Trash2 size={14}/></button>
+              </div>
+            </td>
+          </tr>)}
+        </tbody>
+      </table>
+    </div>}
+  </details>;
 }
 export function ZaiSignupProxyBar({notice}:{notice:Notice}){
   const {data,reload}=usePoll<any>('/admin/zai/proxies',3500);

@@ -21,9 +21,11 @@ export const DEEPAI_CLEAN_PROXIES_FILE = path.join(stateDir, 'proxies', 'deepai_
 const DEEPAI_CHECKIN_PATH = '/deepai_code/theos';
 const MAX_SAVED_CLEAN = 500;
 const DEFAULT_TARGET_CLEAN = 25;
-const DEFAULT_MAX_CANDIDATES = 3500;
-const DEFAULT_CONCURRENCY = 180;
-const DEFAULT_PROBE_TIMEOUT_MS = 6000;
+const DEFAULT_MAX_CANDIDATES = 10000;
+const DEFAULT_CONCURRENCY = 300;
+const DEFAULT_PROBE_TIMEOUT_MS = 3500;
+const DEFAULT_CHAT_VERIFY_LIMIT = 10;
+const DEFAULT_CHAT_TIMEOUT_MS = 25_000;
 const DOWNLOAD_CONCURRENCY = 6;
 const VALID_PROTOS = new Set<Proto>(['http', 'socks4', 'socks4a', 'socks5']);
 const COOLDOWN_STEPS_MS = [2 * 60_000, 5 * 60_000, 15 * 60_000];
@@ -38,6 +40,11 @@ export type DeepaiCleanProxy = {
   latency_ms: number;
   checkedAt: number;
   source?: string;
+  chatOk?: boolean;
+  chatLatencyMs?: number;
+  chatModel?: string;
+  chatCheckedAt?: number;
+  chatError?: string;
 };
 
 export type DeepaiProxyOutcome = 'clean' | 'non_proxy_error' | 'dirty';
@@ -50,6 +57,7 @@ export type DeepaiRoutingJob = {
   candidatesTotal: number;
   tested: number;
   clean: number;
+  chatVerified: number;
   nonProxyErrors: number;
   dirty: number;
   message: string;
@@ -58,7 +66,17 @@ export type DeepaiRoutingJob = {
   finishedAt: number;
   routeAttached: boolean;
   cleanCount: number;
-  proxies: { url: string; proto: Proto; latencyMs: number; checkedAt: number }[];
+  proxies: {
+    url: string;
+    proto: Proto;
+    latencyMs: number;
+    checkedAt: number;
+    chatOk?: boolean;
+    chatLatencyMs?: number;
+    chatModel?: string;
+    chatCheckedAt?: number;
+    chatError?: string;
+  }[];
 };
 
 const IDLE_JOB: Omit<DeepaiRoutingJob, 'routeAttached' | 'cleanCount' | 'proxies'> = {
@@ -69,6 +87,7 @@ const IDLE_JOB: Omit<DeepaiRoutingJob, 'routeAttached' | 'cleanCount' | 'proxies
   candidatesTotal: 0,
   tested: 0,
   clean: 0,
+  chatVerified: 0,
   nonProxyErrors: 0,
   dirty: 0,
   message: '',
@@ -90,6 +109,19 @@ function isValidStoredCleanProxy(raw: any): raw is DeepaiCleanProxy {
   return Number.isFinite(lat) && lat >= 0;
 }
 
+function sortCleanProxies(list: DeepaiCleanProxy[]): DeepaiCleanProxy[] {
+  return [...list]
+    .sort((a, b) => {
+      const aChat = a.chatOk === true ? 0 : 1;
+      const bChat = b.chatOk === true ? 0 : 1;
+      if (aChat !== bChat) return aChat - bChat;
+      const aLat = a.chatOk && a.chatLatencyMs ? a.chatLatencyMs : a.latencyMs;
+      const bLat = b.chatOk && b.chatLatencyMs ? b.chatLatencyMs : b.latencyMs;
+      return aLat - bLat;
+    })
+    .slice(0, MAX_SAVED_CLEAN);
+}
+
 function normalizeStoredProxy(raw: any): DeepaiCleanProxy {
   const lat = Math.max(1, Math.round(Number(raw.latencyMs ?? raw.latency_ms ?? 1)));
   return {
@@ -102,6 +134,11 @@ function normalizeStoredProxy(raw: any): DeepaiCleanProxy {
     latency_ms: lat,
     checkedAt: Number(raw.checkedAt) || Date.now(),
     ...(typeof raw.source === 'string' && raw.source ? { source: raw.source } : {}),
+    ...(typeof raw.chatOk === 'boolean' ? { chatOk: raw.chatOk } : {}),
+    ...(Number(raw.chatLatencyMs) > 0 ? { chatLatencyMs: Math.round(Number(raw.chatLatencyMs)) } : {}),
+    ...(typeof raw.chatModel === 'string' && raw.chatModel ? { chatModel: raw.chatModel } : {}),
+    ...(Number(raw.chatCheckedAt) > 0 ? { chatCheckedAt: Number(raw.chatCheckedAt) } : {}),
+    ...(typeof raw.chatError === 'string' && raw.chatError ? { chatError: raw.chatError } : {}),
   };
 }
 
@@ -110,11 +147,7 @@ function loadCleanProxies(): DeepaiCleanProxy[] {
     if (!existsSync(DEEPAI_CLEAN_PROXIES_FILE)) return [];
     const parsed = JSON.parse(readFileSync(DEEPAI_CLEAN_PROXIES_FILE, 'utf8'));
     if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(isValidStoredCleanProxy)
-      .map(normalizeStoredProxy)
-      .sort((a, b) => a.latencyMs - b.latencyMs)
-      .slice(0, MAX_SAVED_CLEAN);
+    return sortCleanProxies(parsed.filter(isValidStoredCleanProxy).map(normalizeStoredProxy));
   } catch {
     return [];
   }
@@ -429,8 +462,10 @@ export function reportDeepaiCleanProxy(url: string, outcome: DeepaiProxyOutcome,
 }
 
 export function deepaiFixRoutingStatus(): DeepaiRoutingJob {
+  const chatVerified = storedClean.filter(p => p.chatOk === true).length;
   return {
     ...jobState,
+    chatVerified: jobState.running ? jobState.chatVerified : chatVerified,
     routeAttached: isDeepaiRouteAttached(),
     cleanCount: storedClean.length,
     proxies: storedClean.slice(0, 50).map(p => ({
@@ -438,6 +473,11 @@ export function deepaiFixRoutingStatus(): DeepaiRoutingJob {
       proto: p.proto,
       latencyMs: p.latencyMs,
       checkedAt: p.checkedAt,
+      ...(typeof p.chatOk === 'boolean' ? { chatOk: p.chatOk } : {}),
+      ...(p.chatLatencyMs !== undefined ? { chatLatencyMs: p.chatLatencyMs } : {}),
+      ...(p.chatModel ? { chatModel: p.chatModel } : {}),
+      ...(p.chatCheckedAt ? { chatCheckedAt: p.chatCheckedAt } : {}),
+      ...(p.chatError ? { chatError: p.chatError } : {}),
     })),
   };
 }
@@ -451,12 +491,16 @@ function shuffle<T>(list: T[]): T[] {
   return copy;
 }
 
-function pickScanAccount(): DeepaiAccount | undefined {
+function pickScanAccounts(): DeepaiAccount[] {
   const enabled = deepaiAccounts().filter(a => a.enabled && !!a.apiKey.trim());
-  if (!enabled.length) return undefined;
-  return enabled.find(a => a.status === 'ok')
-    || enabled.find(a => a.status !== 'blocked')
-    || enabled[0];
+  const ok = enabled.filter(a => a.status === 'ok');
+  const other = enabled.filter(a => a.status !== 'ok' && a.status !== 'blocked');
+  const blocked = enabled.filter(a => a.status === 'blocked');
+  return [...ok, ...other, ...blocked];
+}
+
+function pickScanAccount(): DeepaiAccount | undefined {
+  return pickScanAccounts()[0];
 }
 
 export type DeepaiFixRoutingOptions = {
@@ -467,7 +511,82 @@ export type DeepaiFixRoutingOptions = {
   candidates?: Candidate[];
   targetUrl?: string;
   sources?: ['http' | 'https' | 'socks5', string][];
+  chatModel?: string;
+  skipChatTest?: boolean;
 };
+
+export type DeepaiProxyChatResult = {
+  ok: boolean;
+  status: number;
+  latencyMs: number;
+  model: string;
+  proxy: string;
+  reply?: string;
+  error?: string;
+  isProxyFailure?: boolean;
+};
+
+export async function probeDeepaiProxyChat(
+  proxyUrl: string,
+  account: DeepaiAccount,
+  opts: { model?: string; targetOrigin?: string; timeoutMs?: number } = {},
+): Promise<DeepaiProxyChatResult> {
+  const model = (opts.model || 'glm-5.3-flash').trim() || 'glm-5.3-flash';
+  const origin = (opts.targetOrigin || deepaiOrigin()).replace(/\/+$/, '');
+  const timeoutMs = Math.max(500, opts.timeoutMs ?? DEFAULT_CHAT_TIMEOUT_MS);
+  const t0 = Date.now();
+  try {
+    const { usableProxy } = await import('./transport');
+    const headers = buildDeepaiHeaders(account, {
+      extra: { accept: 'application/json' },
+    });
+    const res = await fetch(`${origin}/deepai_code/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'system', content: 'Be brief.' },
+          { role: 'user', content: 'Reply with OK.' },
+        ],
+        max_tokens: 24,
+        stream: false,
+      }),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+      proxy: await usableProxy(proxyUrl),
+    } as any);
+    const latencyMs = Math.max(1, Date.now() - t0);
+    const ct = res.headers.get('content-type') || '';
+    const text = await res.text().catch(() => '');
+    if (res.status >= 300 && res.status < 400) {
+      return { ok: false, status: res.status, latencyMs, model, proxy: proxyUrl, error: `Redirected (HTTP ${res.status})` };
+    }
+    if (looksLikeHtmlBody(text, ct)) {
+      return { ok: false, status: res.status, latencyMs, model, proxy: proxyUrl, error: `WAF / HTML response (HTTP ${res.status})`, isProxyFailure: true };
+    }
+    let parsed: any = null;
+    try { parsed = JSON.parse(text); } catch { /* ignore */ }
+    if (res.ok && parsed && Array.isArray(parsed.choices) && parsed.choices.length > 0) {
+      const msg = parsed.choices[0]?.message || {};
+      const reply = String(msg.content || msg.reasoning_content || '').trim();
+      return { ok: true, status: res.status, latencyMs, model, proxy: proxyUrl, ...(reply ? { reply } : {}) };
+    }
+    const errMsg = String(parsed?.error?.message || parsed?.detail || parsed?.message || text || `HTTP ${res.status}`).replace(/\s+/g, ' ').trim().slice(0, 180);
+    const proxyFail = res.status >= 502 && !parsed?.error?.message;
+    return { ok: false, status: res.status, latencyMs, model, proxy: proxyUrl, error: errMsg, ...(proxyFail ? { isProxyFailure: true } : {}) };
+  } catch (e: any) {
+    return {
+      ok: false,
+      status: 0,
+      latencyMs: Math.max(1, Date.now() - t0),
+      model,
+      proxy: proxyUrl,
+      error: redactError(String(e?.message || e), 160),
+      isProxyFailure: true,
+    };
+  }
+}
 
 export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): DeepaiRoutingJob {
   if (jobState.running) return deepaiFixRoutingStatus();
@@ -491,6 +610,7 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
     candidatesTotal: opts.candidates ? opts.candidates.length : 0,
     tested: 0,
     clean: 0,
+    chatVerified: 0,
     nonProxyErrors: 0,
     dirty: 0,
     message: opts.candidates
@@ -571,9 +691,7 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
         const merged = new Map<string, DeepaiCleanProxy>();
         for (const p of storedClean) merged.set(p.url, p);
         for (const p of found) merged.set(p.url, p);
-        storedClean = [...merged.values()]
-          .sort((a, b) => a.latencyMs - b.latencyMs)
-          .slice(0, MAX_SAVED_CLEAN);
+        storedClean = sortCleanProxies([...merged.values()]);
         saveCleanProxies();
         syncDeepaiCleanRoute(attach);
       };
@@ -619,18 +737,60 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
         }),
       );
 
-      if (found.length > 0) {
-        // Replace stale entries if we gathered fresh results, keeping verified order by latency.
-        storedClean = [...found].sort((a, b) => a.latencyMs - b.latencyMs).slice(0, MAX_SAVED_CLEAN);
+      const proxyFailedUrls = new Set<string>();
+      let chatPassed = 0;
+      if (found.length > 0 && !opts.skipChatTest && !stopFlag) {
+        const toTest = sortCleanProxies(found).slice(0, DEFAULT_CHAT_VERIFY_LIMIT);
+        const chatOrigin = opts.targetUrl ? new URL(opts.targetUrl).origin : undefined;
+        const stage2Accounts = pickScanAccounts();
+        jobState.message = `Verifying real chat completion through ${toTest.length} clean DeepAI ${toTest.length === 1 ? 'proxy' : 'proxies'}…`;
+        let chatCursor = 0;
+        await Promise.all(
+          Array.from({ length: Math.min(Math.max(1, stage2Accounts.length), 3, toTest.length) }, async (_v, workerIdx) => {
+            const workerAcct = stage2Accounts[workerIdx] || account;
+            while (chatCursor < toTest.length && !stopFlag) {
+              const entry = toTest[chatCursor++];
+              const r = await probeDeepaiProxyChat(entry.proxy, workerAcct, {
+                model: opts.chatModel || 'glm-5.3-flash',
+                targetOrigin: chatOrigin,
+              });
+              entry.chatOk = r.ok;
+              entry.chatLatencyMs = r.latencyMs;
+              entry.chatModel = r.model;
+              entry.chatCheckedAt = Date.now();
+              if (r.ok) {
+                delete entry.chatError;
+                proxyHealth.delete(entry.url);
+                chatPassed++;
+              } else {
+                entry.chatError = r.error || `HTTP ${r.status || 0}`;
+                if (r.isProxyFailure) {
+                  proxyFailedUrls.add(entry.url);
+                  reportDeepaiCleanProxy(entry.url, 'dirty');
+                }
+              }
+              jobState.chatVerified = chatPassed;
+            }
+          }),
+        );
+      }
+
+      const savedList = chatPassed > 0 && proxyFailedUrls.size > 0
+        ? found.filter(p => !proxyFailedUrls.has(p.url))
+        : found;
+      if (savedList.length > 0) {
+        storedClean = sortCleanProxies(savedList);
         saveCleanProxies();
         syncDeepaiCleanRoute(true);
       }
 
       jobState.running = false;
       jobState.phase = stopFlag ? 'stopped' : 'done';
+      jobState.clean = storedClean.length;
       jobState.finishedAt = Date.now();
-      if (found.length > 0) {
-        jobState.message = `${stopFlag ? 'Stopped. ' : ''}Found ${found.length} clean DeepAI ${found.length === 1 ? 'proxy' : 'proxies'} (${jobState.tested.toLocaleString()} checked) and attached DeepAI Clean Proxies.`;
+      const verifiedCount = storedClean.filter(p => p.chatOk === true).length;
+      if (savedList.length > 0) {
+        jobState.message = `${stopFlag ? 'Stopped. ' : ''}Found ${savedList.length} clean DeepAI ${savedList.length === 1 ? 'proxy' : 'proxies'}${verifiedCount > 0 ? ` (${verifiedCount} chat-verified)` : ''} (${jobState.tested.toLocaleString()} checked) and attached DeepAI Clean Proxies.`;
       } else {
         jobState.message = `${stopFlag ? 'Stopped. ' : ''}No clean DeepAI proxy responded from ${jobState.tested.toLocaleString()} checked candidates.`;
       }
@@ -656,6 +816,130 @@ export function stopDeepaiFixRouting(): void {
 
 export function waitForDeepaiFixRouting(): Promise<DeepaiRoutingJob> {
   return activePromise || Promise.resolve(deepaiFixRoutingStatus());
+}
+
+export async function retestDeepaiCleanProxies(opts: { model?: string; pruneDead?: boolean; targetOrigin?: string } = {}): Promise<DeepaiRoutingJob> {
+  const accounts = pickScanAccounts();
+  const account = accounts[0];
+  if (!account) {
+    throw new GatewayError('Add or enable at least one DeepAI account before re-testing DeepAI proxies.', 400);
+  }
+  if (!storedClean.length) {
+    throw new GatewayError('No saved DeepAI proxies to re-test. Run Fix Routing first.', 400);
+  }
+  const snapshot = [...storedClean];
+  const pruneDead = opts.pruneDead !== false;
+  const keep: DeepaiCleanProxy[] = [];
+  let cursor = 0;
+  let passed = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(Math.max(1, accounts.length), 3, snapshot.length) }, async (_v, workerIdx) => {
+      const workerAcct = accounts[workerIdx] || account;
+      while (cursor < snapshot.length) {
+        const entry = snapshot[cursor++];
+        const r = await probeDeepaiProxyChat(entry.proxy, workerAcct, {
+          model: opts.model || 'glm-5.3-flash',
+          targetOrigin: opts.targetOrigin,
+        });
+        entry.chatOk = r.ok;
+        entry.chatLatencyMs = r.latencyMs;
+        entry.chatModel = r.model;
+        entry.chatCheckedAt = Date.now();
+        if (r.ok) {
+          delete entry.chatError;
+          proxyHealth.delete(entry.url);
+          passed++;
+          keep.push(entry);
+        } else {
+          entry.chatError = r.error || `HTTP ${r.status || 0}`;
+          if (r.isProxyFailure) reportDeepaiCleanProxy(entry.url, 'dirty');
+          if (!pruneDead || !r.isProxyFailure) keep.push(entry);
+        }
+      }
+    }),
+  );
+  storedClean = sortCleanProxies(keep);
+  saveCleanProxies();
+  syncDeepaiCleanRoute(storedClean.length > 0);
+  jobState = {
+    ...jobState,
+    phase: 'done',
+    clean: storedClean.length,
+    chatVerified: passed,
+    finishedAt: Date.now(),
+    message: `Re-tested ${snapshot.length} DeepAI ${snapshot.length === 1 ? 'proxy' : 'proxies'}: ${passed} answered ${opts.model || 'glm-5.3-flash'}${snapshot.length > storedClean.length ? ` (${snapshot.length - storedClean.length} dead removed)` : ''}.`,
+  };
+  return deepaiFixRoutingStatus();
+}
+
+export async function testDeepaiProxyModel(opts: { model?: string; proxyUrl?: string; targetOrigin?: string } = {}): Promise<DeepaiProxyChatResult> {
+  const account = pickScanAccount();
+  if (!account) {
+    throw new GatewayError('Add or enable at least one DeepAI account before testing a model through DeepAI proxies.', 400);
+  }
+  const explicit = (opts.proxyUrl || '').trim();
+  const candidates: string[] = [];
+  if (explicit) {
+    candidates.push(explicit);
+  } else {
+    const tried = new Set<string>();
+    for (let i = 0; i < 3; i++) {
+      const p = pickDeepaiCleanProxy(tried);
+      if (!p) break;
+      tried.add(p.url);
+      candidates.push(p.proxy);
+    }
+  }
+  if (!candidates.length) {
+    throw new GatewayError('No saved DeepAI clean proxies found. Run Fix Routing first.', 400);
+  }
+
+  let last!: DeepaiProxyChatResult;
+  for (const proxyUrl of candidates) {
+    const res = await probeDeepaiProxyChat(proxyUrl, account, {
+      model: opts.model || 'deepseek-v4.1-flash',
+      targetOrigin: opts.targetOrigin,
+    });
+    const entry = storedClean.find(p => p.url === proxyUrl || p.proxy === proxyUrl);
+    if (entry) {
+      entry.chatOk = res.ok;
+      entry.chatLatencyMs = res.latencyMs;
+      entry.chatModel = res.model;
+      entry.chatCheckedAt = Date.now();
+      if (res.ok) delete entry.chatError;
+      else entry.chatError = res.error || `HTTP ${res.status || 0}`;
+    }
+    if (res.ok) {
+      reportDeepaiCleanProxy(entry?.url || proxyUrl, 'clean', res.latencyMs);
+      storedClean = sortCleanProxies(storedClean);
+      saveCleanProxies();
+      syncDeepaiCleanRoute(false);
+      return res;
+    }
+    if (res.isProxyFailure) reportDeepaiCleanProxy(entry?.url || proxyUrl, 'dirty');
+    last = res;
+  }
+  storedClean = sortCleanProxies(storedClean);
+  saveCleanProxies();
+  return last;
+}
+
+export function removeDeepaiCleanProxy(rawUrl: string): DeepaiRoutingJob {
+  const target = rawUrl.trim();
+  storedClean = storedClean.filter(p => p.url !== target && p.proxy !== target);
+  proxyHealth.delete(target);
+  saveCleanProxies();
+  syncDeepaiCleanRoute(false);
+  if (!storedClean.length) {
+    return clearDeepaiCleanProxies();
+  }
+  jobState = {
+    ...jobState,
+    clean: storedClean.length,
+    chatVerified: storedClean.filter(p => p.chatOk === true).length,
+    message: `Removed ${target}. ${storedClean.length} clean DeepAI ${storedClean.length === 1 ? 'proxy' : 'proxies'} remaining.`,
+  };
+  return deepaiFixRoutingStatus();
 }
 
 export function clearDeepaiCleanProxies(): DeepaiRoutingJob {

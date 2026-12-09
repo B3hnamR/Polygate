@@ -13,6 +13,7 @@ import {
   RotateCcw,
   Route as RouteIcon,
   Square,
+  Terminal,
   Trash2,
 } from 'lucide-react';
 import { api } from './api';
@@ -99,6 +100,7 @@ type DeepaiRoutingStatus = {
   candidatesTotal: number;
   tested: number;
   clean: number;
+  chatVerified?: number;
   nonProxyErrors: number;
   dirty: number;
   message: string;
@@ -107,7 +109,16 @@ type DeepaiRoutingStatus = {
   finishedAt: number;
   routeAttached: boolean;
   cleanCount: number;
-  proxies: { url: string; proto: string; latencyMs: number; checkedAt: number }[];
+  proxies: {
+    url: string;
+    proto: string;
+    latencyMs: number;
+    checkedAt: number;
+    chatOk?: boolean;
+    chatLatencyMs?: number;
+    chatModel?: string;
+    chatError?: string;
+  }[];
 };
 
 export function DeepaiAccounts({
@@ -130,6 +141,7 @@ export function DeepaiAccounts({
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [usageInfo, setUsageInfo] = useState<Record<string, any>>({});
   const [routing, setRouting] = useState<DeepaiRoutingStatus | null>(null);
+  const [proxyTest, setProxyTest] = useState<{ ok: boolean; status: number; latencyMs: number; model: string; proxy: string; reply?: string; error?: string } | null>(null);
   const { confirm, dialog } = useConfirm();
 
   const load = useCallback(async () => {
@@ -294,10 +306,41 @@ export function DeepaiAccounts({
   async function clearRouting() {
     setBusy('clearroute');
     setError('');
+    setProxyTest(null);
     try {
       const next = (await api('/admin/deepai/routing/clear', {})) as DeepaiRoutingStatus;
       setRouting(next);
       onImported();
+    } catch (e: any) {
+      setError(e.message || String(e));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function retestRouting() {
+    setBusy('retestroute');
+    setError('');
+    setProxyTest(null);
+    try {
+      const next = (await api('/admin/deepai/routing/retest', { model: 'deepseek-v4.1-flash', pruneDead: true })) as DeepaiRoutingStatus;
+      setRouting(next);
+      onImported();
+    } catch (e: any) {
+      setError(e.message || String(e));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function testDeepseekViaProxy() {
+    setBusy('testproxy');
+    setError('');
+    setProxyTest(null);
+    try {
+      const res = await api('/admin/deepai/routing/test', { model: 'deepseek-v4.1-flash' });
+      setProxyTest(res);
+      await loadRouting();
     } catch (e: any) {
       setError(e.message || String(e));
     } finally {
@@ -472,10 +515,20 @@ export function DeepaiAccounts({
                     </Button>
                   ) : (
                     (routing.cleanCount > 0 || routing.routeAttached) && (
-                      <Button disabled={!!busy} onClick={() => void clearRouting()}>
-                        <RotateCcw size={13} />
-                        Reset routing
-                      </Button>
+                      <>
+                        <Button disabled={!!busy} onClick={() => void retestRouting()}>
+                          <RefreshCw size={13} className={busy === 'retestroute' ? 'spin' : ''} />
+                          {busy === 'retestroute' ? 'Re-testing…' : 'Re-test (Chat)'}
+                        </Button>
+                        <Button disabled={!!busy} onClick={() => void testDeepseekViaProxy()}>
+                          <Terminal size={13} />
+                          {busy === 'testproxy' ? 'Testing DeepSeek…' : 'Test DeepSeek'}
+                        </Button>
+                        <Button disabled={!!busy} onClick={() => void clearRouting()}>
+                          <RotateCcw size={13} />
+                          Reset routing
+                        </Button>
+                      </>
                     )
                   )}
                 </div>
@@ -488,12 +541,25 @@ export function DeepaiAccounts({
               )}
               <div className="deepai-routing-stats mono">
                 <span>Clean: {routing.cleanCount || routing.clean}</span>
+                <span>Chat-verified: {routing.chatVerified ?? 0}</span>
                 <span>Checked: {routing.tested}{routing.candidatesTotal ? `/${routing.candidatesTotal}` : ''}</span>
                 <span>Non-proxy errors: {routing.nonProxyErrors}</span>
                 {routing.sourcesTotal > 0 && (
                   <span>Sources: {routing.sourcesDone}/{routing.sourcesTotal}</span>
                 )}
               </div>
+              {proxyTest && (
+                <div className={`dialog-note ${proxyTest.ok ? 'good' : 'error'}`}>
+                  {proxyTest.ok ? <CheckCircle2 size={15} /> : <AlertCircle size={15} />}
+                  <div style={{ flex: 1 }}>
+                    <p>
+                      <strong>{proxyTest.model}</strong> via <code className="mono">{proxyTest.proxy}</code> —{' '}
+                      {proxyTest.ok ? `HTTP ${proxyTest.status} in ${proxyTest.latencyMs} ms` : (proxyTest.error || `HTTP ${proxyTest.status}`)}
+                    </p>
+                    {proxyTest.reply && <p className="mono muted" style={{ marginTop: 4 }}>{proxyTest.reply}</p>}
+                  </div>
+                </div>
+              )}
               {routing.proxies.length > 0 && (
                 <details className="disclosure">
                   <summary>
@@ -503,7 +569,13 @@ export function DeepaiAccounts({
                     {routing.proxies.map(p => (
                       <div key={p.url} className="deepai-routing-item mono">
                         <span>{p.url}</span>
-                        <span className="muted">{p.latencyMs} ms</span>
+                        <span className="muted">
+                          {p.chatOk === true
+                            ? `chat ${p.chatLatencyMs ?? p.latencyMs} ms`
+                            : p.chatOk === false
+                              ? `chat failed (${p.latencyMs} ms)`
+                              : `${p.latencyMs} ms`}
+                        </span>
                       </div>
                     ))}
                   </div>
