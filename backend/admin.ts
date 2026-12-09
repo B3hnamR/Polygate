@@ -171,7 +171,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   if(pathname==='/admin/backup/restore'&&method==='POST'){
     const b=await readJson(req,16*1024*1024);requirePassword(req,b.password);const out=restoreBackup(b.content,b.passphrase,canManageLocal(req));
     // A backup carries route flags, not running tunnels. Correct both before yielding to requests or starting any dependent service.
-    reconcilePsiphon();reconcileSurfshark();queue.max=settings.maxConcurrent;queue.capacity=settings.maxQueue;queue.drain();
+    closeDeepaiProofHelpers();reconcilePsiphon();reconcileSurfshark();queue.max=settings.maxConcurrent;queue.capacity=settings.maxQueue;queue.drain();
     logEvent('warn','backup',`Settings restored from a backup (${out.providers} providers, ${out.routes} routes, ${out.keys} keys); the previous settings were kept as ${out.kept}`);
     syncMcp();await setPsiphonSettings({}).catch(()=>{});await setSurfsharkSettings({}).catch(()=>{});
     return json(res,200,{ok:true,...out});}
@@ -299,31 +299,31 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     }
     if(pathname==='/admin/zai/breaker/reset'&&method==='POST'){await readJson(req);edgeBreaker.reset();return json(res,200,{ok:true,breaker:edgeBreaker.status()});}
     if(pathname==='/admin/zai/settings'&&method==='POST'){
-      const b=await readJson(req);const z=zaiState();
-      if(b.poolMode!==undefined){if(!['pool','single'].includes(b.poolMode))throw new GatewayError('poolMode must be pool or single',400);z.poolMode=b.poolMode;}
-      if(b.strategy!==undefined){if(!['drain_first','quota_aware','least_in_flight','lru','round_robin'].includes(b.strategy))throw new GatewayError('Unknown Z.ai pool strategy',400);z.strategy=b.strategy;}
-      if(b.maxInFlightPerAccount!==undefined)z.maxInFlightPerAccount=bounded(b.maxInFlightPerAccount,0,64);
-      if(b.maxAttempts!==undefined)z.maxAttempts=bounded(b.maxAttempts,1,20);
-      if(b.acquireWaitMs!==undefined)z.acquireWaitMs=bounded(b.acquireWaitMs,0,60000);
-      if(b.cooldownSec!==undefined)z.cooldownSec=bounded(b.cooldownSec,0,3600);
-      if(b.blockedModelCooldownSec!==undefined)z.blockedModelCooldownSec=bounded(b.blockedModelCooldownSec,10,86400);
-      if(b.balancePollSec!==undefined)z.balancePollSec=bounded(b.balancePollSec,10,3600);
-      if(b.refreshLeadSec!==undefined)z.refreshLeadSec=bounded(b.refreshLeadSec,0,86400);
-      if(b.allowTokenRefresh!==undefined)z.allowTokenRefresh=!!b.allowTokenRefresh;
-      if(b.bootstrapHarness!==undefined)z.bootstrapHarness=!!b.bootstrapHarness;
-      if(b.clientVersion!==undefined&&typeof b.clientVersion==='string'&&b.clientVersion.trim())z.clientVersion=b.clientVersion.trim().slice(0,32);
-      if(b.affinityTtlMs!==undefined)z.affinityTtlMs=bounded(b.affinityTtlMs,0,86400000);
-      if(b.upstreamReadTimeoutMs!==undefined)z.upstreamReadTimeoutMs=bounded(b.upstreamReadTimeoutMs,1,600000);
+      const b=await readJson(req);const z=zaiState();const patch:Record<string,any>={};
+      if(b.poolMode!==undefined){if(!['pool','single'].includes(b.poolMode))throw new GatewayError('poolMode must be pool or single',400);patch.poolMode=b.poolMode;}
+      if(b.strategy!==undefined){if(!['drain_first','quota_aware','least_in_flight','lru','round_robin'].includes(b.strategy))throw new GatewayError('Unknown Z.ai pool strategy',400);patch.strategy=b.strategy;}
+      if(b.maxInFlightPerAccount!==undefined)patch.maxInFlightPerAccount=bounded(b.maxInFlightPerAccount,0,64);
+      if(b.maxAttempts!==undefined)patch.maxAttempts=bounded(b.maxAttempts,1,20);
+      if(b.acquireWaitMs!==undefined)patch.acquireWaitMs=bounded(b.acquireWaitMs,0,60000);
+      if(b.cooldownSec!==undefined)patch.cooldownSec=bounded(b.cooldownSec,0,3600);
+      if(b.blockedModelCooldownSec!==undefined)patch.blockedModelCooldownSec=bounded(b.blockedModelCooldownSec,10,86400);
+      if(b.balancePollSec!==undefined)patch.balancePollSec=bounded(b.balancePollSec,10,3600);
+      if(b.refreshLeadSec!==undefined)patch.refreshLeadSec=bounded(b.refreshLeadSec,0,86400);
+      if(b.allowTokenRefresh!==undefined)patch.allowTokenRefresh=!!b.allowTokenRefresh;
+      if(b.bootstrapHarness!==undefined)patch.bootstrapHarness=!!b.bootstrapHarness;
+      if(b.clientVersion!==undefined&&typeof b.clientVersion==='string'&&b.clientVersion.trim())patch.clientVersion=b.clientVersion.trim().slice(0,32);
+      if(b.affinityTtlMs!==undefined)patch.affinityTtlMs=bounded(b.affinityTtlMs,0,86400000);
+      if(b.upstreamReadTimeoutMs!==undefined)patch.upstreamReadTimeoutMs=bounded(b.upstreamReadTimeoutMs,1,600000);
       if(b.glm54Reasoning!==undefined){
         const p=b.glm54Reasoning;if(!p||typeof p!=='object'||Array.isArray(p))throw new GatewayError('Invalid GLM-5.4 reasoning policy',400);
         const cur=z.glm54Reasoning||{enabled:false,maxEffort:'high',thinkingHistory:'follow_client',discussBeforeDiverging:false,executionPacing:false};
         if(p.maxEffort!==undefined&&!['low','high','max'].includes(p.maxEffort))throw new GatewayError('Maximum effort must be low, high or max',400);
         if(p.thinkingHistory!==undefined&&!['follow_client','clear','preserve'].includes(p.thinkingHistory))throw new GatewayError('Unknown thinking history policy',400);
         for(const k of ['enabled','discussBeforeDiverging','executionPacing'])if(p[k]!==undefined&&typeof p[k]!=='boolean')throw new GatewayError(`${k} must be a boolean`,400);
-        z.glm54Reasoning={...cur,...Object.fromEntries(['enabled','maxEffort','thinkingHistory','discussBeforeDiverging','executionPacing'].filter(k=>p[k]!==undefined).map(k=>[k,p[k]]))};
+        patch.glm54Reasoning={...cur,...Object.fromEntries(['enabled','maxEffort','thinkingHistory','discussBeforeDiverging','executionPacing'].filter(k=>p[k]!==undefined).map(k=>[k,p[k]]))};
       }
-      if(b.pacing&&typeof b.pacing==='object'){const cur=z.pacing||DEFAULT_POOL_SETTINGS.pacing;z.pacing={enabled:b.pacing.enabled!==undefined?!!b.pacing.enabled:cur.enabled,minGapMs:b.pacing.minGapMs!==undefined?bounded(b.pacing.minGapMs,0,10000):cur.minGapMs,maxGapMs:b.pacing.maxGapMs!==undefined?bounded(b.pacing.maxGapMs,0,10000):cur.maxGapMs};}
-      persist();return json(res,200,{ok:true,settings:zaiSettingsPublic(),pool:availabilityMatrix()});
+      if(b.pacing&&typeof b.pacing==='object'){const cur=z.pacing||DEFAULT_POOL_SETTINGS.pacing;patch.pacing={enabled:b.pacing.enabled!==undefined?!!b.pacing.enabled:cur.enabled,minGapMs:b.pacing.minGapMs!==undefined?bounded(b.pacing.minGapMs,0,10000):cur.minGapMs,maxGapMs:b.pacing.maxGapMs!==undefined?bounded(b.pacing.maxGapMs,0,10000):cur.maxGapMs};}
+      Object.assign(z,patch);persist();return json(res,200,{ok:true,settings:zaiSettingsPublic(),pool:availabilityMatrix()});
     }
     if(pathname==='/admin/zai/captcha/status'&&method==='GET')return json(res,200,captchaPool.stats());
     if(pathname==='/admin/zai/captcha/config'&&method==='POST'){
@@ -524,31 +524,33 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(pathname==='/admin/deepai/settings'&&method==='POST'){
       const b=await readJson(req);
       const d=deepaiState();
-      if(b.origin!==undefined){d.origin=b.origin?url(b.origin):'';}
+      const patch:Record<string,any>={};
+      if(b.origin!==undefined){patch.origin=b.origin?url(b.origin):'';}
       if(b.lane!==undefined){
         const laneStr=String(b.lane||'').trim();
         if(laneStr&&!/^[a-zA-Z0-9]{1,16}$/.test(laneStr))throw new GatewayError('DeepAI lane must be 1 to 16 alphanumeric characters',400);
-        d.lane=laneStr;
+        patch.lane=laneStr;
       }
-      if(b.checkInBudgetMs!==undefined)d.checkInBudgetMs=bounded(b.checkInBudgetMs,500,60000);
-      if(b.maxRetries!==undefined)d.maxRetries=bounded(b.maxRetries,0,10);
-      if(b.maxInFlightPerAccount!==undefined)d.maxInFlightPerAccount=bounded(b.maxInFlightPerAccount,0,64);
-      if(b.contextBodyBytes!==undefined)d.contextBodyBytes=bounded(b.contextBodyBytes,16384,2097152);
-      if(b.bodyCapMode!==undefined){if(!['warn','reject'].includes(b.bodyCapMode))throw new GatewayError('bodyCapMode must be warn or reject',400);d.bodyCapMode=b.bodyCapMode;}
-      if(b.presetDesktopShape!==undefined){if(typeof b.presetDesktopShape!=='boolean')throw new GatewayError('presetDesktopShape must be a boolean',400);d.presetDesktopShape=b.presetDesktopShape;}
-      if(b.requestTimeoutMs!==undefined)d.requestTimeoutMs=bounded(b.requestTimeoutMs,1000,600000);
+      if(b.checkInBudgetMs!==undefined)patch.checkInBudgetMs=bounded(b.checkInBudgetMs,500,60000);
+      if(b.maxRetries!==undefined)patch.maxRetries=bounded(b.maxRetries,0,10);
+      if(b.maxInFlightPerAccount!==undefined)patch.maxInFlightPerAccount=bounded(b.maxInFlightPerAccount,0,64);
+      if(b.contextBodyBytes!==undefined)patch.contextBodyBytes=bounded(b.contextBodyBytes,16384,2097152);
+      if(b.bodyCapMode!==undefined){if(!['warn','reject'].includes(b.bodyCapMode))throw new GatewayError('bodyCapMode must be warn or reject',400);patch.bodyCapMode=b.bodyCapMode;}
+      if(b.presetDesktopShape!==undefined){if(typeof b.presetDesktopShape!=='boolean')throw new GatewayError('presetDesktopShape must be a boolean',400);patch.presetDesktopShape=b.presetDesktopShape;}
+      if(b.requestTimeoutMs!==undefined)patch.requestTimeoutMs=bounded(b.requestTimeoutMs,1000,600000);
       let proofChanged=false;
       if(b.proofHelper!==undefined){
         if(!canManageLocal(req))throw new GatewayError('Configuring local proof helper requires desktop or local manager access',403);
         const hp=String(b.proofHelper||'').trim();
         if(hp&&(!isValidProofHelperPath(hp)||!path.isAbsolute(hp)))throw new GatewayError('Proof helper path must be an absolute path',400);
-        if(d.proofHelper!==hp){d.proofHelper=hp;proofChanged=true;}
+        if(d.proofHelper!==hp){patch.proofHelper=hp;proofChanged=true;}
       }
       if(b.proofMode!==undefined){
         if(!['off','random','helper'].includes(b.proofMode))throw new GatewayError('proofMode must be off, random, or helper',400);
         if(b.proofMode==='helper'&&!canManageLocal(req))throw new GatewayError('Enabling local proof helper requires desktop or local manager access',403);
-        if(d.proofMode!==b.proofMode){d.proofMode=b.proofMode;proofChanged=true;}
+        if(d.proofMode!==b.proofMode){patch.proofMode=b.proofMode;proofChanged=true;}
       }
+      Object.assign(d,patch);
       if(proofChanged)closeDeepaiProofHelpers();
       persist();
       return json(res,200,{ok:true,...statePayload()});

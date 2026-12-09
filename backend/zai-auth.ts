@@ -1,4 +1,4 @@
-import { createDecipheriv, createHash, randomUUID } from 'node:crypto';
+import { createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -711,7 +711,7 @@ export async function startDeviceLogin() {
     return getDeviceLoginStatus();
   }
   const base = zaiBaseUrl();
-  const pollToken = Array.from({ length: 32 }, () => Math.floor(Math.random() * 256).toString(16).padStart(2, '0')).join('');
+  const pollToken = randomBytes(32).toString('hex');
   const deviceMid = readZcodeDeviceMid() || randomUUID();
   const session: DeviceLoginSession = {
     id: randomUUID(),

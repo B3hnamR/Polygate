@@ -97,6 +97,7 @@ const IDLE_JOB: Omit<DeepaiRoutingJob, 'routeAttached' | 'cleanCount' | 'proxies
 
 const proxyHealth = new Map<string, { fails: number; cooldownUntil: number }>();
 let stopFlag = false;
+let clearGen = 0;
 let activePromise: Promise<DeepaiRoutingJob> | undefined;
 let jobState = { ...IDLE_JOB };
 
@@ -618,6 +619,7 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
   const timeoutMs = Math.max(200, opts.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS);
 
   stopFlag = false;
+  const scanGen = clearGen;
   const initialCandidates = opts.candidates ? opts.candidates.length : opts.fromPool ? poolCandidates.length : 0;
   jobState = {
     running: true,
@@ -713,7 +715,7 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
       let cursor = 0;
 
       const persistCurrentFound = (attach: boolean) => {
-        if (!found.length) return;
+        if (!found.length || scanGen !== clearGen) return;
         const merged = new Map<string, DeepaiCleanProxy>();
         for (const p of storedClean) merged.set(p.url, p);
         for (const p of found) merged.set(p.url, p);
@@ -804,8 +806,18 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
       const savedList = chatPassed > 0 && proxyFailedUrls.size > 0
         ? found.filter(p => !proxyFailedUrls.has(p.url))
         : found;
+      if (scanGen !== clearGen) {
+        return deepaiFixRoutingStatus();
+      }
       if (savedList.length > 0) {
-        storedClean = sortCleanProxies(savedList);
+        if (stopFlag || opts.candidates) {
+          const merged = new Map<string, DeepaiCleanProxy>();
+          for (const p of storedClean) merged.set(p.url, p);
+          for (const p of savedList) merged.set(p.url, p);
+          storedClean = sortCleanProxies([...merged.values()]);
+        } else {
+          storedClean = sortCleanProxies(savedList);
+        }
         saveCleanProxies();
         syncDeepaiCleanRoute(true);
       }
@@ -845,6 +857,9 @@ export function waitForDeepaiFixRouting(): Promise<DeepaiRoutingJob> {
 }
 
 export async function retestDeepaiCleanProxies(opts: { model?: string; pruneDead?: boolean; targetOrigin?: string } = {}): Promise<DeepaiRoutingJob> {
+  if (jobState.running) {
+    throw new GatewayError('A DeepAI proxy scan is currently running. Wait for it to finish or stop it first.', 409);
+  }
   const accounts = pickScanAccounts();
   const account = accounts[0];
   if (!account) {
@@ -970,6 +985,7 @@ export function removeDeepaiCleanProxy(rawUrl: string): DeepaiRoutingJob {
 
 export function clearDeepaiCleanProxies(): DeepaiRoutingJob {
   stopFlag = true;
+  clearGen++;
   storedClean = [];
   proxyHealth.clear();
   try {

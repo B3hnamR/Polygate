@@ -77,19 +77,25 @@ export function domainsInUse(mail = mailState()): string[] {
   return active && doms.includes(active) ? [active] : [];
 }
 
-export function usableMailDomains(mail = mailState()): string[] {
+function blockedDomainsSet(mail = mailState()): Set<string> {
   const blocked = new Set((mail.blockedDomains || []).map(d => normalizeDomain(d)));
   try {
     for (const line of readFileSync(join(stateDir, 'zai-generator', 'blocked_domains.txt'), 'utf8').split(/\r?\n/)) {
       if (line.trim()) blocked.add(normalizeDomain(line.split('\t')[0]));
     }
   } catch { /* no worker block ledger yet */ }
+  return blocked;
+}
+
+export function usableMailDomains(mail = mailState()): string[] {
+  const blocked = blockedDomainsSet(mail);
   return domainsInUse(mail).filter(d => !blocked.has(d) &&
     (mail.domains || []).some(entry => normalizeDomain(entry.domain) === d && deliveryVerified(mail, entry)));
 }
 
 export function isMailReady(mail = mailState()): boolean {
-  const inUse = domainsInUse(mail);
+  const blocked = blockedDomainsSet(mail);
+  const inUse = domainsInUse(mail).filter(d => !blocked.has(d));
   const doneSet = new Set(
     (mail.domains || [])
       .filter(d => d.routingStatus === 'routed' || d.routingStatus === 'active' || d.routingStatus === 'ready')

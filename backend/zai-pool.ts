@@ -580,7 +580,7 @@ export async function acquireZaiAccount(
     acquireSlot(a.id);
     return { account: a, release: () => releaseSlot(a.id) };
   }
-  const maxInFlight = Math.max(1, z.maxInFlightPerAccount ?? DEFAULT_POOL_SETTINGS.maxInFlightPerAccount);
+  const maxInFlight = Math.max(0, z.maxInFlightPerAccount ?? DEFAULT_POOL_SETTINGS.maxInFlightPerAccount);
   const waitMs = Math.max(0, z.acquireWaitMs ?? DEFAULT_POOL_SETTINGS.acquireWaitMs);
   const deadline = Date.now() + waitMs;
 
@@ -634,8 +634,8 @@ export function unavailableReason(model: string, now = Date.now()): { status: nu
   const ready = enabled.filter(a => isAccountReady(a, now));
   const eligible = ready.filter(a => isModelEligible(a, model, now) && !isModelCapped(a, model, now));
   if (eligible.length) {
-    const maxInFlight = Math.max(1, zaiState().maxInFlightPerAccount ?? DEFAULT_POOL_SETTINGS.maxInFlightPerAccount);
-    const busy = eligible.every(a => getInFlight(a.id) >= maxInFlight);
+    const maxInFlight = Math.max(0, zaiState().maxInFlightPerAccount ?? DEFAULT_POOL_SETTINGS.maxInFlightPerAccount);
+    const busy = maxInFlight > 0 && eligible.every(a => getInFlight(a.id) >= maxInFlight);
     return { status: 503, message: busy
       ? `All eligible Z.ai accounts for ${model} are at max in-flight capacity.`
       : `Z.ai capacity for ${model} became available; retry the request.`, retryAfter: 1 };

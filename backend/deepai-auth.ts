@@ -86,6 +86,7 @@ type LoginSession = {
 };
 
 let activeLogin: LoginSession | null = null;
+let loginGen = 0;
 
 function stopSessionServer(s: LoginSession | null) {
   if (!s?.server) return;
@@ -255,10 +256,10 @@ export function enrollDeepaiAccount(input: {
   return { account: acct, imported: true, updated: false };
 }
 
-async function redeemCodeForSession(session: LoginSession, code: string) {
+async function redeemCodeForSession(session: LoginSession, code: string): Promise<boolean> {
   try {
     const creds = await exchangeDeepaiCode(code, session.verifier);
-    if (session.status === 'cancelled') return;
+    if (session.status === 'cancelled') return false;
     const enrolled = enrollDeepaiAccount({
       apiKey: creds.apiKey,
       name: creds.username || undefined,
@@ -267,17 +268,21 @@ async function redeemCodeForSession(session: LoginSession, code: string) {
     });
     session.account = publicDeepaiAccount(enrolled.account);
     session.status = 'succeeded';
-    session.exchanging = false;
     session.consumed = true;
+    return true;
   } catch (e: any) {
-    session.status = 'failed';
-    session.exchanging = false;
-    session.error = redactError(e?.message || String(e), 300);
+    if (session.status !== 'cancelled') {
+      session.status = 'failed';
+      session.error = redactError(e?.message || String(e), 300);
+    }
     throw e;
+  } finally {
+    session.exchanging = false;
   }
 }
 
 export async function startDeepaiLogin(): Promise<DeepaiLoginStatus> {
+  const myGen = ++loginGen;
   if (activeLogin) {
     activeLogin.status = 'cancelled';
     stopSessionServer(activeLogin);
@@ -326,7 +331,14 @@ export async function startDeepaiLogin(): Promise<DeepaiLoginStatus> {
     }
     session.exchanging = true;
     void redeemCodeForSession(session, code).then(
-      () => {
+      ok => {
+        if (!ok) {
+          res.writeHead(409, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+          res.end('DeepAI sign-in was cancelled.', () => {
+            stopSessionServer(session);
+          });
+          return;
+        }
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end('<!doctype html><html><body><h2>Signed in to DeepAI Code</h2><p>You can close this tab and return to Polygate.</p></body></html>', () => {
           stopSessionServer(session);
@@ -349,6 +361,10 @@ export async function startDeepaiLogin(): Promise<DeepaiLoginStatus> {
         resolve();
       });
     });
+    if (myGen !== loginGen) {
+      try { server.close(); } catch { /* ignore */ }
+      return getDeepaiLoginStatus();
+    }
     const addr = server.address();
     session.port = typeof addr === 'object' && addr ? addr.port : randomFallbackPort();
     session.server = server;
@@ -495,16 +511,19 @@ export function detectLocalDeepai(explicitPath?: string): {
   isPro?: boolean;
   error?: string;
 } {
+  let lastPath: string | undefined;
+  let lastError: string | undefined;
   for (const file of candidateDeepaiCredPaths(explicitPath)) {
     try {
       if (!existsSync(file) || !statSync(file).isFile()) continue;
       const creds = parseDesktopCredFile(file);
       return { found: true, path: file, username: creds.username || undefined, isPro: creds.isPro };
     } catch (e: any) {
-      return { found: false, path: file, error: e?.message || String(e) };
+      lastPath = file;
+      lastError = e?.message || String(e);
     }
   }
-  return { found: false };
+  return lastError ? { found: false, path: lastPath, error: lastError } : { found: false };
 }
 
 export async function importLocalDeepaiCredentials(explicitPath?: string) {

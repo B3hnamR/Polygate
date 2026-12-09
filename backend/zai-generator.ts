@@ -784,8 +784,10 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
   }
 
   // Wire PolyGate's AI Judge (custom endpoint or local gateway OpenAI endpoint).
+  const liveKeys = (settings.keys || []).filter(k => k.enabled !== false && (!k.expiresAt || k.expiresAt > Date.now()));
+  const dynamicInternalKey = liveKeys.find(k => k.value === gatewayInternalKey)?.value || liveKeys[0]?.value || (settings.keys?.length ? '' : gatewayInternalKey);
   const aiUrl = g.aiJudge?.url || gatewayLoopbackUrl;
-  const aiKey = g.aiJudge?.url ? g.aiJudge.apiKey || '' : gatewayInternalKey || settings.keys[0]?.value || '';
+  const aiKey = g.aiJudge?.url ? g.aiJudge.apiKey || '' : dynamicInternalKey || '';
   env.ZAI_CUSTOM_AI = g.aiJudge?.url ? '1' : '0';
   if (aiUrl) {
     if (g.aiJudge?.url) {

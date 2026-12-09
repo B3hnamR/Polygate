@@ -904,9 +904,13 @@ async function zaiChatOnce(
           const at = quotaReset(a, model);
           capModel(a, model, at - Date.now(), isQuota(0, code) ? code : 'MODEL_CAPPED', message, true);
           const quota = a.quotas?.[model];
-          if (!(quota?.remaining && quota.remaining > 0) && !(quota?.resetsAt && quota.resetsAt > Date.now() + 1000)) {
+          const nowMs = Date.now();
+          if (!(quota?.remaining && quota.remaining > 0) && !(quota?.resetsAt && quota.resetsAt > nowMs + 1000)) {
             a.quotaStrikes = (a.quotaStrikes || 0) + 1;
-            if (a.quotaStrikes >= 3) a.problem = `Exhausted: ${model} quota exceeded`;
+            const otherUsable = Object.entries(a.quotas || {}).some(([k, b]) =>
+              k !== model && ((b.remaining > 0) || (b.resetsAt > nowMs + 1000) || ((b.pendingRemaining || 0) > 0)),
+            );
+            if (a.quotaStrikes >= 3 && !otherUsable) a.problem = `Exhausted: ${model} quota exceeded`;
           }
           persist();
           excludeIds.add(a.id);

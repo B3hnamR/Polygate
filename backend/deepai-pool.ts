@@ -359,7 +359,10 @@ export function pickDeepaiAccount(opts: {
   const preferredId = opts.preferAccountId || getStickyAccountId(opts.affinity, now);
   if (preferredId) {
     const pinned = slotList.find(a => a.id === preferredId);
-    if (pinned) return { account: pinned, hasEligible: true, allBusy: false };
+    const healthyExists = slotList.some(a => a.status === 'ok');
+    if (pinned && (opts.preferAccountId || pinned.status !== 'error' || !healthyExists)) {
+      return { account: pinned, hasEligible: true, allBusy: false };
+    }
   }
 
   const scan = (candidates: DeepaiAccount[], needQuota: boolean): DeepaiAccount | undefined => {
@@ -566,9 +569,9 @@ export async function probeAccountTheos(
   let parsed: any = null;
   try { parsed = JSON.parse(rawText); } catch { /* ignore */ }
 
-  if (parsed) {
-    captureCheckInFromPayload(account, parsed, sentNonce, Date.now());
-  } else if (sentNonce) {
+  if (parsed && typeof parsed === 'object') {
+    captureCheckInFromPayload(account, parsed, res.ok || parsed.check_in ? sentNonce : undefined, Date.now());
+  } else if (res.ok && sentNonce) {
     account.ackedNonce = sentNonce;
     account.ackedAt = Date.now();
   }
@@ -602,10 +605,6 @@ export async function probeAccountTheos(
   if (!opts.strict) {
     recordProbeFailure(account, errInfo.message, false);
   } else {
-    account.status = 'error';
-    account.lastError = errInfo.message;
-    account.lastErrAt = Date.now();
-    account.failures = (account.failures || 0) + 1;
     recordProbeFailure(account, errInfo.message, true);
   }
   persist();
@@ -630,28 +629,42 @@ export async function ensureCheckIn(
   account: DeepaiAccount,
   opts: { routeId?: string; signal?: AbortSignal; budgetMs?: number } = {},
 ): Promise<boolean> {
+  if (opts.signal?.aborted) return false;
   if (!checkInDue(account)) return true;
-  const inflight = inFlightChecks.get(account.id);
-  if (inflight) return inflight;
-  const budget = opts.budgetMs ?? deepaiState().checkInBudgetMs ?? CHECKIN_ATTEMPT_BUDGET_MS;
-  if (budget <= 0) return false;
-  const job = (async () => {
-    try {
-      const r = await probeAccountTheos(account, {
-        routeId: opts.routeId,
-        signal: opts.signal,
-        strict: false,
-        timeoutMs: budget,
-      });
-      return r.ok;
-    } catch {
-      return false;
-    }
-  })().finally(() => {
-    inFlightChecks.delete(account.id);
+  let job = inFlightChecks.get(account.id);
+  if (!job) {
+    const budget = opts.budgetMs ?? deepaiState().checkInBudgetMs ?? CHECKIN_ATTEMPT_BUDGET_MS;
+    if (budget <= 0) return false;
+    job = (async () => {
+      try {
+        const r = await probeAccountTheos(account, {
+          routeId: opts.routeId,
+          strict: false,
+          timeoutMs: budget,
+        });
+        return r.ok;
+      } catch {
+        return false;
+      }
+    })().finally(() => {
+      inFlightChecks.delete(account.id);
+    });
+    inFlightChecks.set(account.id, job);
+  }
+  const sig = opts.signal;
+  if (!sig) return job;
+  return new Promise<boolean>(resolve => {
+    let settled = false;
+    const finish = (v: boolean) => {
+      if (settled) return;
+      settled = true;
+      sig.removeEventListener('abort', onAbort);
+      resolve(v);
+    };
+    const onAbort = () => finish(false);
+    sig.addEventListener('abort', onAbort, { once: true });
+    job!.then(finish, () => finish(false));
   });
-  inFlightChecks.set(account.id, job);
-  return job;
 }
 
 export function laneCandidates(currentLane = deepaiLane()): string[] {

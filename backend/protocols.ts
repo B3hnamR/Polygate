@@ -65,27 +65,39 @@ export async function stream(req: IncomingMessage, res: ServerResponse, raw: Res
   if (protocol === 'anthropic') return await adapters.relayAnthropicStream(req, res, adapters.sseChunks(response), model, model, false, null, null, options);
   if (protocol === 'responses') return await adapters.relayChatAsResponsesStream(req, res, response, model, false, null, null, options);
   if (protocol === 'completions') {
+    const decoder = new TextDecoder();
+    const encoder = new TextEncoder();
+    let scan = '';
+    const emitBlock = (block: string, ctrl: TransformStreamDefaultController<Uint8Array>) => {
+      const dataLines = block.split('\n').filter(l => l.startsWith('data:'));
+      if (!dataLines.length) return;
+      const payload = dataLines.map(l => l.slice(5).trim()).join('\n');
+      if (payload === '[DONE]') { ctrl.enqueue(encoder.encode('data: [DONE]\n\n')); return; }
+      try {
+        const c = JSON.parse(payload);
+        const ch = c.choices?.[0];
+        if (!ch && c.usage) {
+          ctrl.enqueue(encoder.encode(`data: ${JSON.stringify({ id: (c.id || '').replace(/^chatcmpl-/, 'cmpl-'), object: 'text_completion', created: c.created, model, choices: [], usage: c.usage })}\n\n`));
+          return;
+        }
+        if (ch) {
+          const out = { id: (c.id || '').replace(/^chatcmpl-/, 'cmpl-'), object: 'text_completion', created: c.created, model, choices: [{ text: ch.delta?.content || '', index: 0, logprobs: null, finish_reason: ch.finish_reason ?? null }] };
+          ctrl.enqueue(encoder.encode(`data: ${JSON.stringify(out)}\n\n`));
+        }
+      } catch { /* ignore */ }
+    };
     const completionsStream = new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, ctrl) {
-        const text = new TextDecoder().decode(chunk);
-        for (const block of text.split(/\n\n/)) {
-          const dataLine = block.split('\n').find(l => l.startsWith('data:'));
-          if (!dataLine) continue;
-          const payload = dataLine.slice(5).trim();
-          if (payload === '[DONE]') { ctrl.enqueue(new TextEncoder().encode('data: [DONE]\n\n')); continue; }
-          try {
-            const c = JSON.parse(payload);
-            const ch = c.choices?.[0];
-            if (!ch && c.usage) {
-              ctrl.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ id: (c.id || '').replace(/^chatcmpl-/, 'cmpl-'), object: 'text_completion', created: c.created, model, choices: [], usage: c.usage })}\n\n`));
-              continue;
-            }
-            if (ch) {
-              const out = { id: (c.id || '').replace(/^chatcmpl-/, 'cmpl-'), object: 'text_completion', created: c.created, model, choices: [{ text: ch.delta?.content || '', index: 0, logprobs: null, finish_reason: ch.finish_reason ?? null }] };
-              ctrl.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(out)}\n\n`));
-            }
-          } catch { /* ignore */ }
+        scan = (scan + decoder.decode(chunk, { stream: true })).replace(/\r\n/g, '\n');
+        let pos: number;
+        while ((pos = scan.indexOf('\n\n')) >= 0) {
+          emitBlock(scan.slice(0, pos), ctrl);
+          scan = scan.slice(pos + 2);
         }
+      },
+      flush(ctrl) {
+        scan += decoder.decode();
+        if (scan.trim()) emitBlock(scan.replace(/\r\n/g, '\n'), ctrl);
       },
     });
     return await adapters.relayStream(req, res, new Response(response.body!.pipeThrough(completionsStream), { headers: response.headers, status: response.status }), model, false, null, null, choices, options);

@@ -82,7 +82,7 @@ function outputAllowance(p:Provider,m:Model,chat:any){
   if(!Number.isSafeInteger(n)||n<1)throw new GatewayError('n must be a positive integer for a token-limited API key',400,'invalid_request_error');
   if(chat.best_of!=null&&(!Number.isSafeInteger(chat.best_of)||chat.best_of<n))throw new GatewayError('best_of must be an integer at least n for a token-limited API key',400,'invalid_request_error');
   let output:number;
-  if(p.kind==='zai')output=Math.min(chat.max_tokens??chat.max_completion_tokens??128000,128000);
+  if(p.kind==='zai'){const ceil=m.output>0?m.output:128000;output=Math.min(chat.max_tokens??chat.max_completion_tokens??ceil,ceil);}
   else if(p.kind==='deepai'){
     const requested=fields.map(field=>chat[field]).filter((value):value is number=>typeof value==='number');
     const ceil=m.output>0?m.output:131072;

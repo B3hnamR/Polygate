@@ -71,7 +71,8 @@ export function restoreBackup(raw: unknown, passphrase: unknown, canRunLocal: bo
   }
   if (!canRunLocal && next.deepai) {
     const keepHelper = settings.deepai?.proofHelper || '';
-    next.deepai = { ...next.deepai, proofHelper: keepHelper, ...(next.deepai.proofMode === 'helper' && !keepHelper ? { proofMode: 'off' } : {}) };
+    const keepMode = settings.deepai?.proofMode === 'helper' ? next.deepai.proofMode : (next.deepai.proofMode === 'helper' ? 'off' : next.deepai.proofMode);
+    next.deepai = { ...next.deepai, proofHelper: keepHelper, proofMode: keepMode };
   }
   if (!canRunLocal) {
     const local = (settings.mcp?.servers || []).filter(s => s.transport === 'stdio');
