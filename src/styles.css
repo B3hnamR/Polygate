@@ -1169,7 +1169,10 @@ nav.ag-q-tabs{flex-direction:row;align-items:center}.agent-folder-trust>p.subtle
 .zai-page .section-title{min-width:0;max-width:100%}
 .zai-page .section-title h2{min-width:0;overflow-wrap:anywhere}
 .zai-page .section-title>svg{flex-shrink:0}
+.stack{display:flex;flex-direction:column;gap:10px}
 .stack-lg{display:flex;flex-direction:column;gap:18px}
+.zai-preflight{margin-top:14px}
+.zai-preflight-body{display:flex;flex-direction:column;gap:2px;min-width:0}
 .chip-row{display:flex;flex-wrap:wrap;gap:8px}
 .zai-box{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
 .zai-pool-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}

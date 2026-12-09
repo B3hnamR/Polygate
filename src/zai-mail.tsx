@@ -352,7 +352,12 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
               placeholder="0123456789abcdef0123456789abcdef"
             />
           </Field>
-          {accounts.length > 0 && <Field label="Visible Cloudflare accounts" hint="Choose an account, save settings, then rerun preflight.">
+          {accounts.length > 0 && <Field
+            label="Visible Cloudflare accounts"
+            hint={accounts.length === 1 && form.cfAccountId === accounts[0].id
+              ? '1 Cloudflare account detected for this credential.'
+              : 'Choose an account, save settings, then rerun preflight.'}
+          >
             <Select disabled={!!busy} value={form.cfAccountId} onChange={id => {
               setDirty(true); setForm(f => ({ ...f, cfAccountId: id }));
             }}><option value="">Choose an account</option>{accounts.map(a => <option key={a.id} value={a.id}>{a.name} ({a.id})</option>)}</Select>
@@ -362,10 +367,13 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
           <Button disabled={!!busy} onClick={() => void checkPreflight()}>{busy === 'preflight' ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />} Check preflight</Button>
           <Button disabled={!!busy || !dirty} onClick={() => void saveCreds()}>Save settings</Button>
         </div>
-        {preflight && <div className="stack" role="status">
-          {preflight.checks.map(c => <div className="dialog-note" key={c.name}>
+        {preflight && <div className="stack zai-preflight" role="status">
+          {preflight.checks.map(c => <div className={`dialog-note ${c.status === 'ok' ? 'good' : c.status === 'warn' ? 'warn' : 'error'}`} key={c.name}>
             {c.status === 'ok' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
-            <p><strong>{c.title}: {c.status}</strong> {c.detail} {c.fix}</p>
+            <div className="zai-preflight-body">
+              <p><strong>{c.title}</strong> — {c.detail}</p>
+              {c.fix && <p className="subtle">{c.fix}</p>}
+            </div>
           </div>)}
           <p className="subtle">{preflight.caveat}</p>
         </div>}
