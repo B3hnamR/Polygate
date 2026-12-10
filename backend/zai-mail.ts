@@ -68,7 +68,7 @@ export function validDomain(domain: string): boolean {
 export function domainsInUse(mail = mailState()): string[] {
   const doms = (mail.domains || []).filter(d => d.enabled !== false).map(d => normalizeDomain(d.domain)).filter(Boolean);
   const routed = (mail.domains || [])
-    .filter(d => d.enabled !== false && (d.routingStatus === 'routed' || d.routingStatus === 'active' || d.routingStatus === 'ready'))
+    .filter(d => d.enabled !== false && (d.routingStatus === 'routed' || d.routingStatus === 'active' || d.routingStatus === 'ready' || deliveryVerified(mail, d)))
     .map(d => normalizeDomain(d.domain));
   const active = normalizeDomain(mail.activeDomain);
   if (mail.rotateDomains !== false) {
@@ -94,21 +94,11 @@ export function usableMailDomains(mail = mailState()): string[] {
 }
 
 export function isMailReady(mail = mailState()): boolean {
-  const blocked = blockedDomainsSet(mail);
-  const inUse = domainsInUse(mail).filter(d => !blocked.has(d));
-  const doneSet = new Set(
-    (mail.domains || [])
-      .filter(d => d.routingStatus === 'routed' || d.routingStatus === 'active' || d.routingStatus === 'ready')
-      .map(d => normalizeDomain(d.domain))
-  );
   return Boolean(
-    inUse.length > 0 &&
-      mail.inboxUrl &&
+    mail.inboxUrl &&
       mail.inboxSecret &&
       mail.inboxOk &&
-      usableMailDomains(mail).length > 0 &&
-      inUse.every(d => doneSet.has(d) && (mail.domains || []).some(entry =>
-        normalizeDomain(entry.domain) === d && deliveryVerified(mail, entry)))
+      usableMailDomains(mail).length > 0
   );
 }
 
@@ -426,9 +416,11 @@ export async function domainDeliveryStatus(rawDomain: string, override?: CfAuthO
   const auth: CfAuthOverride = { cfAuthMode: mail.cfAuthMode, cfApiToken: mail.cfApiToken,
     cfEmail: mail.cfEmail, cfGlobalKey: mail.cfGlobalKey, cfAccountId: mail.cfAccountId, ...override };
   const out: MailDeliveryStatus = { domain, ok: false, zoneOk: false, catchAllOk: false, mx: null, checkedAt: Date.now() };
+  let zoneId = '';
   try {
     if (!validDomain(domain)) throw new GatewayError('Enter a valid domain name', 400);
     const zone = await findZoneForDomain(domain, auth);
+    zoneId = zone.id;
     out.zone = zone.name;
     out.zoneStatus = zone.status;
     if (domain !== zone.name) throw new GatewayError(`Automatic delivery checks require the zone apex (${zone.name}); configure subdomains manually.`, 400);
@@ -468,8 +460,15 @@ export async function domainDeliveryStatus(rawDomain: string, override?: CfAuthO
     return value === undefined || value === MASK || value === current[key] || (!value && !current[key]);
   });
   if (live && revision === mailRevision && request === deliveryRequests.get(domain) && fingerprint === deliveryFingerprint(current, live) && sameAuth) {
+    // A passing check proves the catch-all routing independently of how it was
+    // configured (in-app or in the Cloudflare dashboard); record it as routed.
+    // The fingerprint is recomputed after healing fields it covers.
+    if (out.ok) {
+      live.routingStatus = 'routed';
+      if (zoneId) live.zoneId = zoneId;
+    }
     live.delivery = out;
-    live.deliveryFingerprint = fingerprint;
+    live.deliveryFingerprint = deliveryFingerprint(current, live);
     live.lastCheckedAt = out.checkedAt;
     persist();
   }
