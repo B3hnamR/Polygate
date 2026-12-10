@@ -817,6 +817,8 @@ export function exportAllAccounts() {
       access_token: a.token,
       expires_at_ms: a.expiresAt,
       ...(a.refreshToken ? { refresh_token: a.refreshToken } : {}),
+      ...(a.refreshCookie ? { refresh_cookie: a.refreshCookie } : {}),
+      ...(a.password ? { password: a.password } : {}),
       ...(a.clientId ? { client_id: a.clientId } : {}),
       ...(a.issuer ? { issuer: a.issuer } : {}),
     })),

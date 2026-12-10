@@ -61,10 +61,22 @@ export function jwtClaims(token: string): Record<string, any> {
   return c;
 }
 
+// AutoZCoder also writes per-account snapshots as aligned `key: value` text
+// (accounts/*.txt); accept that shape alongside the JSON bundle and bare JWTs.
+function snapshotFields(text: string): Record<string, string> | undefined {
+  const fields: Record<string, string> = {};
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(/^\s*([a-z][a-z0-9_]*)\s*:\s*(.*)$/i);
+    if (m) fields[m[1].toLowerCase()] = m[2].trim();
+  }
+  return fields.access_token ? fields : undefined;
+}
+
 export function parseImport(raw: unknown) {
   if (typeof raw !== 'string') throw new Error('Paste an account copy or a JWT token.');
   let text = raw.trim();
   let bundle: any;
+  let snapshot: Record<string, string> | undefined;
   if (text.startsWith('{')) {
     if (text.length > 24576) throw new Error('That account copy is too large.');
     try {
@@ -77,6 +89,9 @@ export function parseImport(raw: unknown) {
     }
     if (typeof bundle.access_token !== 'string') throw new Error('That account copy has no token.');
     text = bundle.access_token.trim();
+  } else if (text.includes('\n')) {
+    snapshot = snapshotFields(text);
+    if (snapshot) text = snapshot.access_token.trim();
   }
   if (/^bearer /i.test(text)) text = text.slice(7).trim();
   if (!text || text.length > 16384 || /\s/.test(text)) throw new Error('Paste one JWT token (not the whole snapshot).');
@@ -93,16 +108,19 @@ export function parseImport(raw: unknown) {
   if (exp && exp * 1000 <= Date.now()) {
     throw new Error('This token has expired. Copy the account again from where it is signed in.');
   }
-  if (bundle && bundle.account_id !== undefined && String(bundle.account_id).toLowerCase() !== id.toLowerCase()) {
+  const bundleId = bundle?.account_id ?? snapshot?.account_id;
+  if (bundleId !== undefined && String(bundleId).toLowerCase() !== id.toLowerCase()) {
     throw new Error("The account copy's ID does not match its token.");
   }
-  const email = bundle?.email ?? '';
-  const name = bundle?.name ?? '';
-  const deviceMid = bundle?.device_mid ?? '';
+  const email = bundle?.email ?? snapshot?.email ?? '';
+  const name = bundle?.name ?? snapshot?.name ?? '';
+  const deviceMid = bundle?.device_mid ?? snapshot?.device_mid ?? '';
   const refreshToken = typeof bundle?.refresh_token === 'string' ? bundle.refresh_token.trim() : '';
+  const refreshCookie = typeof bundle?.refresh_cookie === 'string' ? bundle.refresh_cookie.trim() : (snapshot?.refresh_cookie || '');
+  const password = typeof bundle?.password === 'string' ? bundle.password.trim() : (snapshot?.password || '');
   const clientId = typeof bundle?.client_id === 'string' ? bundle.client_id.trim() : (typeof c.client_id === 'string' ? c.client_id : '');
   const issuer = typeof bundle?.issuer === 'string' ? bundle.issuer.trim() : (typeof c.iss === 'string' ? c.iss : '');
-  if (![email, name, deviceMid].every(v => SAFE(v))) throw new Error('The account copy has invalid details.');
+  if (![email, name, deviceMid, refreshCookie, password].every(v => SAFE(v))) throw new Error('The account copy has invalid details.');
   if (email && (email.split('@').length !== 2 || /\s/.test(email))) throw new Error('The account copy has an invalid email.');
   return {
     id: id.toLowerCase(),
@@ -112,6 +130,8 @@ export function parseImport(raw: unknown) {
     name: name.trim(),
     deviceMid: deviceMid.trim(),
     ...(refreshToken ? { refreshToken } : {}),
+    ...(refreshCookie ? { refreshCookie } : {}),
+    ...(password ? { password } : {}),
     ...(clientId && !bundle ? {} : clientId ? { clientId } : {}),
     ...(issuer && !bundle ? {} : issuer ? { issuer } : {}),
   };
@@ -347,6 +367,8 @@ function saveImportedAccount(x: ReturnType<typeof parseImport>, source: ZaiAccou
     name: x.name || old?.name || '',
     deviceMid: x.deviceMid,
     refreshToken: (x as any).refreshToken || old?.refreshToken,
+    refreshCookie: (x as any).refreshCookie || old?.refreshCookie,
+    password: (x as any).password || old?.password,
     clientId: (x as any).clientId || old?.clientId || (typeof claims.client_id === 'string' ? claims.client_id : undefined),
     issuer: (x as any).issuer || old?.issuer || (typeof claims.iss === 'string' ? claims.iss : undefined),
     source: old?.source || source,
@@ -375,6 +397,27 @@ function saveImportedAccount(x: ReturnType<typeof parseImport>, source: ZaiAccou
   return { account: publicAccount(old || a), updated: !!old };
 }
 
+// Concatenated AutoZCoder snapshots are multi-line blocks, not one account per
+// line; split on each snapshot header/first field once the previous block has
+// its token. Returns null for ordinary token-per-line input.
+function snapshotBlocks(text: string): string[] | null {
+  if (!/\n/.test(text) || !/^access_token\s*:/im.test(text)) return null;
+  const blocks: string[] = [];
+  let current: string[] = [];
+  const flush = () => {
+    const block = current.join('\n').trim();
+    if (block) blocks.push(block);
+    current = [];
+  };
+  for (const line of text.split(/\r?\n/)) {
+    const key = line.match(/^\s*([a-z][a-z0-9_]*)\s*:/i)?.[1]?.toLowerCase();
+    if ((line.trimStart().startsWith('#') || key === 'captured_at') && current.some(l => /^access_token\s*:/i.test(l))) flush();
+    current.push(line);
+  }
+  flush();
+  return blocks.length ? blocks : null;
+}
+
 export async function importBulkAccounts(raw: unknown) {
   let items: string[] = [];
   if (typeof raw === 'string') {
@@ -395,7 +438,7 @@ export async function importBulkAccounts(raw: unknown) {
       if (!Array.isArray(arr)) throw new Error('Expected a JSON array of accounts.');
       items = arr.map(x => (typeof x === 'string' ? x : JSON.stringify(x)));
     } else {
-      items = trimmed.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      items = snapshotBlocks(trimmed) ?? trimmed.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     }
   } else if (Array.isArray(raw)) {
     items = raw.map(x => (typeof x === 'string' ? x : JSON.stringify(x)));
@@ -431,6 +474,8 @@ export function exportAccount(id: string) {
     access_token: a.token,
     expires_at_ms: a.expiresAt,
     ...(a.refreshToken ? { refresh_token: a.refreshToken } : {}),
+    ...(a.refreshCookie ? { refresh_cookie: a.refreshCookie } : {}),
+    ...(a.password ? { password: a.password } : {}),
     ...(a.clientId ? { client_id: a.clientId } : {}),
     ...(a.issuer ? { issuer: a.issuer } : {}),
   };
