@@ -376,3 +376,14 @@ test('discover succeeds cleanly with empty Z.ai accounts and supports scoped pro
   expect(emptyDiscover.status).toBe(200);
   expect(['zai/GLM-5.4', 'zai/GLM-5.3-Flash'].some(id => models.has(id))).toBe(false);
 });
+
+test('GLM-5.4 reasoning and guidance toggles persist immediately via /admin/zai/settings round-trip', async () => {
+  const wanted = { enabled: true, maxEffort: 'max', thinkingHistory: 'clear', discussBeforeDiverging: true, executionPacing: true };
+  const saved = await admin('/admin/zai/settings', { glm54Reasoning: wanted });
+  expect(saved.status).toBe(200);
+  expect(saved.body.settings.glm54Reasoning).toEqual(wanted);
+  const fetched = await admin('/admin/zai');
+  expect(fetched.status).toBe(200);
+  expect(fetched.body.settings.glm54Reasoning).toEqual(wanted);
+  await admin('/admin/zai/settings', { glm54Reasoning: { enabled: false, maxEffort: 'high', thinkingHistory: 'follow_client', discussBeforeDiverging: false, executionPacing: false } });
+});

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { api } from './api';
 import { ApplyTag, Button, Field, Select, Toggle } from './ui';
@@ -26,10 +26,15 @@ const DEFAULT_POOL_PREFS: PoolPrefs = {
 
 export function ZaiReasoningSettings() {
   const [policy, setPolicy] = useState<Glm54ReasoningPolicy>({ ...DEFAULT_GLM54_REASONING });
+  const policyRef = useRef<Glm54ReasoningPolicy>(policy);
+  const policySeq = useRef(0);
   const [pool, setPool] = useState<PoolPrefs>({ ...DEFAULT_POOL_PREFS, pacing: { ...DEFAULT_POOL_PREFS.pacing } });
   const [timeout, setTimeout] = useState('120000');
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [policySaving, setPolicySaving] = useState(false);
+  const [policySaved, setPolicySaved] = useState(false);
+  const [poolDirty, setPoolDirty] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
 
@@ -38,7 +43,9 @@ export function ZaiReasoningSettings() {
     try {
       const data = await api('/admin/zai');
       const s = data.settings || {};
-      setPolicy({ ...DEFAULT_GLM54_REASONING, ...s.glm54Reasoning });
+      const nextPolicy = { ...DEFAULT_GLM54_REASONING, ...s.glm54Reasoning };
+      policyRef.current = nextPolicy;
+      setPolicy(nextPolicy);
       setTimeout(String(s.upstreamReadTimeoutMs ?? 120000));
       setPool({
         maxInFlightPerAccount: String(s.maxInFlightPerAccount ?? DEFAULT_POOL_PREFS.maxInFlightPerAccount),
@@ -53,12 +60,39 @@ export function ZaiReasoningSettings() {
           maxGapMs: String(s.pacing?.maxGapMs ?? DEFAULT_POOL_PREFS.pacing.maxGapMs),
         },
       });
+      setPoolDirty(false);
       setLoaded(true);
     } catch (error: any) { setError(error.message); }
   }
   useEffect(() => { void load(); }, []);
-  function update(change: Partial<Glm54ReasoningPolicy>) { setPolicy({ ...policy, ...change }); setSaved(false); }
-  function updatePool(change: Partial<PoolPrefs>) { setPool({ ...pool, ...change }); setSaved(false); }
+  async function update(change: Partial<Glm54ReasoningPolicy>) {
+    const next: Glm54ReasoningPolicy = { ...policyRef.current, ...change };
+    policyRef.current = next;
+    setPolicy(next);
+    setError('');
+    setPolicySaved(false);
+    const seq = ++policySeq.current;
+    setPolicySaving(true);
+    try {
+      const res = await api('/admin/zai/settings', { glm54Reasoning: next });
+      if (seq === policySeq.current) {
+        if (res?.settings?.glm54Reasoning) {
+          const synced = { ...DEFAULT_GLM54_REASONING, ...res.settings.glm54Reasoning };
+          policyRef.current = synced;
+          setPolicy(synced);
+        }
+        setPolicySaved(true);
+      }
+    } catch (err: any) {
+      if (seq === policySeq.current) {
+        setError(err?.message || 'Could not save GLM-5.4 reasoning settings.');
+        void load();
+      }
+    } finally {
+      if (seq === policySeq.current) setPolicySaving(false);
+    }
+  }
+  function updatePool(change: Partial<PoolPrefs>) { setPool({ ...pool, ...change }); setPoolDirty(true); setSaved(false); }
   async function save(event: React.FormEvent) {
     event.preventDefault();
     const upstreamReadTimeoutMs = Number(timeout);
@@ -97,7 +131,9 @@ export function ZaiReasoningSettings() {
       });
       if (res?.settings) {
         const s = res.settings;
-        setPolicy({ ...DEFAULT_GLM54_REASONING, ...s.glm54Reasoning });
+        const nextPolicy = { ...DEFAULT_GLM54_REASONING, ...s.glm54Reasoning };
+        policyRef.current = nextPolicy;
+        setPolicy(nextPolicy);
         setTimeout(String(s.upstreamReadTimeoutMs ?? upstreamReadTimeoutMs));
         setPool({
           maxInFlightPerAccount: String(s.maxInFlightPerAccount ?? DEFAULT_POOL_PREFS.maxInFlightPerAccount),
@@ -113,6 +149,7 @@ export function ZaiReasoningSettings() {
           },
         });
       }
+      setPoolDirty(false);
       setSaved(true);
     } catch (error: any) { setError(error.message); }
     finally { setBusy(false); }
@@ -124,27 +161,32 @@ export function ZaiReasoningSettings() {
     {!loaded && error && <Button onClick={() => void load()}>Reload settings</Button>}
     <fieldset className="plain-fieldset" disabled={!loaded || busy}>
       <section className="section-block form-section">
-        <h2>GLM-5.4 reasoning</h2>
+        <div className="section-top">
+          <h2>GLM-5.4 reasoning <ApplyTag when="now" /></h2>
+          {(policySaving || policySaved) && <span className="subtle" role="status">{policySaving ? 'Saving…' : 'Saved'}</span>}
+        </div>
         <p className="subtle">These controls affect GLM-5.4 only. Reasoning stays enabled. Both guidance switches are independent and default to off.</p>
-        <Toggle checked={!!policy.enabled} onChange={enabled => update({ enabled })} label="Enable reasoning controls" detail="Apply the effort ceiling and thinking-history policy below. Disabled client reasoning maps to Low while these controls are enabled." />
+        <Toggle checked={!!policy.enabled} onChange={enabled => void update({ enabled })} label="Enable reasoning controls" detail="Apply the effort ceiling and thinking-history policy below. Disabled client reasoning maps to Low while these controls are enabled." />
         <div className="form-grid" style={{ marginTop: 14 }}>
           <Field label="Maximum reasoning effort" hint="Caps client requests without raising lower effort. Unspecified requests use High, limited by this ceiling.">
-            <Select value={policy.maxEffort} disabled={!policy.enabled} onChange={maxEffort => update({ maxEffort: maxEffort as 'low' | 'high' | 'max' })}><option value="low">Low</option><option value="high">High</option><option value="max">Max</option></Select>
+            <Select value={policy.maxEffort} disabled={!policy.enabled} onChange={maxEffort => void update({ maxEffort: maxEffort as 'low' | 'high' | 'max' })}><option value="low">Low</option><option value="high">High</option><option value="max">Max</option></Select>
           </Field>
           <Field label="Thinking history" hint="Follow client keeps the caller's explicit value or the provider default. Clearing may reduce continuity and cache reuse.">
-            <Select value={policy.thinkingHistory} disabled={!policy.enabled} onChange={thinkingHistory => update({ thinkingHistory: thinkingHistory as 'follow_client' | 'clear' | 'preserve' })}><option value="follow_client">Follow client</option><option value="clear">Clear previous thinking</option><option value="preserve">Preserve previous thinking</option></Select>
+            <Select value={policy.thinkingHistory} disabled={!policy.enabled} onChange={thinkingHistory => void update({ thinkingHistory: thinkingHistory as 'follow_client' | 'clear' | 'preserve' })}><option value="follow_client">Follow client</option><option value="clear">Clear previous thinking</option><option value="preserve">Preserve previous thinking</option></Select>
           </Field>
         </div>
       </section>
       <section className="section-block form-section">
-        <h2>Optional guidance</h2>
-        <Toggle checked={!!policy.discussBeforeDiverging} onChange={discussBeforeDiverging => update({ discussBeforeDiverging })} label="Discuss before diverging" detail="Adds guidance to resolve scope or architecture ambiguity before choosing a different approach. Advisory, not an enforced workflow." />
+        <div className="section-top">
+          <h2>Optional guidance <ApplyTag when="now" /></h2>
+        </div>
+        <Toggle checked={!!policy.discussBeforeDiverging} onChange={discussBeforeDiverging => void update({ discussBeforeDiverging })} label="Discuss before diverging" detail="Adds guidance to resolve scope or architecture ambiguity before choosing a different approach. Advisory, not an enforced workflow." />
         <details className="disclosure zai-preview"><summary>Preview discussion guidance</summary><pre className="code-block">{DISCUSS_BEFORE_DIVERGING}</pre></details>
-        <Toggle checked={!!policy.executionPacing} onChange={executionPacing => update({ executionPacing })} label="Execution pacing" detail="Encourages acting once evidence is sufficient and reusing settled facts. No hard timer, tool limit, or guaranteed speedup." />
+        <Toggle checked={!!policy.executionPacing} onChange={executionPacing => void update({ executionPacing })} label="Execution pacing" detail="Encourages acting once evidence is sufficient and reusing settled facts. No hard timer, tool limit, or guaranteed speedup." />
         <details className="disclosure zai-preview"><summary>Preview execution pacing guidance</summary><pre className="code-block">{EXECUTION_PACING}</pre></details>
       </section>
       <section className="section-block form-section">
-        <h2>Pool rotation &amp; pacing</h2>
+        <h2>Pool rotation &amp; pacing <ApplyTag when="save" /></h2>
         <p className="subtle">Controls how pooled Z.ai requests space sends, rotate accounts on errors, and refresh credentials.</p>
         <div className="form-grid three">
           <Field label="Max concurrent per account" hint="0 = unlimited (default 4)">
@@ -164,8 +206,8 @@ export function ZaiReasoningSettings() {
           </Field>
           <Field label="Min / Max pacing gap (ms)" hint="Random spacing window between pooled sends">
             <div className="inline-form">
-              <input type="number" required={!!pool.pacing.enabled} min={0} max={10000} step={10} aria-label="Minimum pacing gap ms" value={pool.pacing.minGapMs} disabled={!pool.pacing.enabled} onChange={e => updatePool({ pacing: { ...pool.pacing, minGapMs: e.target.value } })} />
-              <input type="number" required={!!pool.pacing.enabled} min={0} max={10000} step={10} aria-label="Maximum pacing gap ms" value={pool.pacing.maxGapMs} disabled={!pool.pacing.enabled} onChange={e => updatePool({ pacing: { ...pool.pacing, maxGapMs: e.target.value } })} />
+              <input type="number" required={!!pool.pacing.enabled} min={0} max={10000} step={1} aria-label="Minimum pacing gap ms" value={pool.pacing.minGapMs} disabled={!pool.pacing.enabled} onChange={e => updatePool({ pacing: { ...pool.pacing, minGapMs: e.target.value } })} />
+              <input type="number" required={!!pool.pacing.enabled} min={0} max={10000} step={1} aria-label="Maximum pacing gap ms" value={pool.pacing.maxGapMs} disabled={!pool.pacing.enabled} onChange={e => updatePool({ pacing: { ...pool.pacing, maxGapMs: e.target.value } })} />
             </div>
           </Field>
         </div>
@@ -173,12 +215,12 @@ export function ZaiReasoningSettings() {
         <Toggle checked={!!pool.allowTokenRefresh} onChange={allowTokenRefresh => updatePool({ allowTokenRefresh })} label="Renew tokens automatically" detail="Refreshes WorkOS grants in the background before expiry and on 401." />
       </section>
       <section className="section-block form-section">
-        <h2>Upstream reads</h2>
+        <h2>Upstream reads <ApplyTag when="save" /></h2>
         <Field label="Idle read timeout (milliseconds)" hint="Default: 120000 (120 seconds). Resets for each upstream read; it does not limit the total answer duration. The gateway's own request timeout remains separate.">
-          <input type="number" inputMode="numeric" min="1" max="600000" step="1" value={timeout} onChange={event => { setTimeout(event.target.value); setSaved(false); }} required />
+          <input type="number" inputMode="numeric" min="1" max="600000" step="1" value={timeout} onChange={event => { setTimeout(event.target.value); setPoolDirty(true); setSaved(false); }} required />
         </Field>
       </section>
-      <div className="form-actions left"><Button variant="primary" type="submit">{busy ? 'Saving...' : 'Save inference settings'}</Button><ApplyTag when="save" />{saved && <span className="green" role="status">Settings saved. Applies to new requests.</span>}</div>
+      <div className="form-actions left">{poolDirty && <span className="apply-tag dirty" role="status">Unsaved changes</span>}<Button variant="primary" type="submit">{busy ? 'Saving...' : 'Save inference settings'}</Button><ApplyTag when="save" />{saved && <span className="green" role="status">Settings saved. Applies to new requests.</span>}</div>
     </fieldset>
   </form>;
 }
