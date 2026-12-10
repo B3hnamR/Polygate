@@ -97,6 +97,47 @@ test('an AutoZCoder account copy or a bare token is read; anything else is refus
   expect(() => zai.parseImport('two words')).toThrow(/one JWT/);
 });
 
+const snapshotFor = (token: string, id: string, email: string, extra = '') => [
+  '# ZCode account snapshot',
+  'captured_at:     2026-12-10T00:00:00.000Z',
+  'source:          ZCODE_AUTO generator',
+  `account_id:      ${id}`,
+  `email:           ${email}`,
+  `device_mid:      device-${id.slice(0, 4)}`,
+  'expires_at_ms:   0',
+  'plan:            zcode-v3-starter',
+  `access_token:    ${token}`,
+  `refresh_cookie:  cookie-${id.slice(0, 4)}`,
+  `password:        secret-${id.slice(0, 4)}`,
+  extra,
+].filter(Boolean).join('\n');
+
+test('an AutoZCoder txt snapshot parses with refresh cookie and password carried through', async () => {
+  const snapA = snapshotFor(tokenA, A, 'a@example.test');
+  expect(zai.parseImport(snapA)).toMatchObject({
+    id: A, token: tokenA, email: 'a@example.test', deviceMid: 'device-1111',
+    refreshCookie: 'cookie-1111', password: 'secret-1111',
+  });
+  expect(() => zai.parseImport(snapshotFor(tokenA, B, 'a@example.test'))).toThrow(/does not match/);
+
+  const savedAccounts = settings.zai!.accounts;
+  try {
+    settings.zai!.accounts = [];
+    const res = await admin('/admin/zai/import-bulk', {
+      text: snapA + '\n' + snapshotFor(tokenB, B, 'b@example.test'),
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.imported).toBe(2);
+    expect(res.body.failed).toEqual([]);
+    const a = settings.zai!.accounts.find(x => x.id === A);
+    const b = settings.zai!.accounts.find(x => x.id === B);
+    expect(a).toMatchObject({ email: 'a@example.test', refreshCookie: 'cookie-1111', password: 'secret-1111' });
+    expect(b).toMatchObject({ email: 'b@example.test', refreshCookie: 'cookie-6666', password: 'secret-6666' });
+  } finally {
+    settings.zai!.accounts = savedAccounts;
+  }
+});
+
 test('the billing balance gives each model its live quota and reset; later and expired buckets do not count', () => {
   const data = balanceData(700);
   data.balances.push({ user_plan_id: 'p1', show_name: 'GLM-5.4', available_units: 99999, total_units: 99999, used_units: 0, period_start: now() + 3600, period_end: now() + 7200 } as any);
