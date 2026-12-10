@@ -22,6 +22,8 @@ const MASK = '••••••••';
 const MAX_LOGS = 500;
 // main.py:1639-1640 logs this for every non-200 inbox answer.
 const INBOX_REJECTED_RE = /inbox poll got HTTP (401|403|404|503)\b/;
+export const POST_CAPTCHA_GRACE_SECONDS = 120;
+const POST_CAPTCHA_LINE_RE = /\bCaptcha solved!|\bWaiting for the verification email/i;
 const JWT_LINE_RE = /([^\s:]+@[^\s:]+):([^:\s]*):(?:([^:\s]+):)?(eyJ[A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+)/;
 
 function stopProcessTree(proc: ChildProcess): void {
@@ -240,7 +242,7 @@ export function updateGeneratorSettings(patch: Record<string, any>) {
   return publicGeneratorSettings();
 }
 
-const workers = new Map<string, { info: WorkerInfo; logFile: string; proc?: ChildProcess; timer?: ReturnType<typeof setTimeout>; stopRequested: boolean; abort: AbortController }>();
+const workers = new Map<string, { info: WorkerInfo; logFile: string; proc?: ChildProcess; timer?: ReturnType<typeof setTimeout>; stopRequested: boolean; timedOut: boolean; abort: AbortController }>();
 let workerSeq = 0;
 
 function trimWorkerHistory(): void {
@@ -661,6 +663,8 @@ export type LaunchWorkerOptions = {
   captcha?: string;
   browserDisplay?: 'auto' | 'desktop' | 'virtual' | 'headless';
   timeoutSeconds?: number;
+  postCaptchaGraceSeconds?: number;
+  onTimeoutExtended?: (newDeadlineAt: number) => void;
   claimStart?: boolean;
   settings?: ZaiGeneratorSettings;
   exitHistory?: { last: string };
@@ -842,13 +846,28 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
     logs: [],
   };
 
-  const entry = { info, logFile: env.ZAI_LOG_FILE, proc: undefined as ChildProcess | undefined, timer: undefined as ReturnType<typeof setTimeout> | undefined, stopRequested: false, abort: new AbortController() };
+  const entry = { info, logFile: env.ZAI_LOG_FILE, proc: undefined as ChildProcess | undefined, timer: undefined as ReturnType<typeof setTimeout> | undefined, stopRequested: false, timedOut: false, abort: new AbortController() };
   workers.set(workerId, entry);
   trimWorkerHistory();
 
-  let timedOut = false;
+  let effectiveTimeoutSeconds = opts.timeoutSeconds && opts.timeoutSeconds > 0 ? opts.timeoutSeconds : 0;
+  const graceSeconds = opts.postCaptchaGraceSeconds ?? POST_CAPTCHA_GRACE_SECONDS;
+  let graceGranted = false;
+  let deadlineAt = effectiveTimeoutSeconds > 0 ? Date.now() + effectiveTimeoutSeconds * 1000 : 0;
   const proc = spawn(cmd, args, { cwd: genDir, env, windowsHide: true, detached: process.platform !== 'win32' });
   entry.proc = proc;
+  const armTimer = (ms: number) => {
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+      if (entry.timedOut || entry.stopRequested) return;
+      entry.timedOut = true;
+      info.logs.push(`[timeout] Attempt timed out after ${effectiveTimeoutSeconds}s (increase Attempt Timeout in Auto Generate settings if needed).`);
+      if (info.logs.length > MAX_LOGS) info.logs.shift();
+      entry.abort.abort(new Error('Generator worker timed out'));
+      stopProcessTree(proc);
+    }, Math.max(1, ms));
+    entry.timer.unref?.();
+  };
   let scriptResult: { category?: string; email?: string } = {};
   let inboxRejected = false;
   const pushLine = (raw: string) => {
@@ -866,6 +885,20 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
     if (!clean) return;
     info.logs.push(clean);
     if (info.logs.length > MAX_LOGS) info.logs.shift();
+    if (!graceGranted && effectiveTimeoutSeconds > 0 && graceSeconds > 0 && !entry.timedOut && !entry.stopRequested && POST_CAPTCHA_LINE_RE.test(clean)) {
+      graceGranted = true;
+      const remainingMs = Math.max(0, deadlineAt - Date.now());
+      const graceMs = graceSeconds * 1000;
+      if (remainingMs < graceMs) {
+        const extraSec = Math.ceil((graceMs - remainingMs) / 1000);
+        effectiveTimeoutSeconds += extraSec;
+        deadlineAt = Date.now() + graceMs;
+        armTimer(graceMs);
+        info.logs.push(`[timeout] Captcha solved — extended attempt timeout by +${extraSec}s so signup and email verification can finish.`);
+        if (info.logs.length > MAX_LOGS) info.logs.shift();
+        opts.onTimeoutExtended?.(deadlineAt);
+      }
+    }
     if (clean.includes('EMAIL_DOMAIN_BLOCKED')) {
       const domain = /@([A-Za-z0-9.-]+)/.exec(line)?.[1] || info.email?.split('@')[1];
       if (domain) markDomainBlocked(domain);
@@ -901,14 +934,7 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
     for (const l of lines) pushLine('[stderr] ' + l);
   });
 
-  if (opts.timeoutSeconds && opts.timeoutSeconds > 0) {
-    entry.timer = setTimeout(() => {
-      timedOut = true;
-      entry.abort.abort(new Error('Generator worker timed out'));
-      stopProcessTree(proc);
-    }, opts.timeoutSeconds * 1000);
-    entry.timer.unref?.();
-  }
+  if (effectiveTimeoutSeconds > 0) armTimer(effectiveTimeoutSeconds * 1000);
 
   const done = new Promise<WorkerInfo>(resolveDone => {
     let launchError = false;
@@ -930,9 +956,9 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
         if (rec.global_build) info.globalBuild = true;
         if (rec.giveaway500) info.giveaway500 = true;
       }
-      const cancelled = () => entry.stopRequested || timedOut;
+      const cancelled = () => entry.stopRequested || entry.timedOut;
       if (inboxRejected) info.category = 'mail_error';
-      else if (cancelled()) info.category = timedOut ? 'timeout' : 'stopped';
+      else if (cancelled()) info.category = entry.timedOut ? 'timeout' : 'stopped';
       else if (launchError) info.category = 'launch_failed';
       else if (code !== 0) info.category = 'failed';
       else if (opts.kind === 'autogen' && scriptResult.category !== 'generated') info.category = scriptResult.category || 'failed';
@@ -969,8 +995,8 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
             if (line.trim()) markDomainBlocked(line.split('\t')[0]);
           }
         } catch { /* no rejected domains */ }
-        if (entry.stopRequested || timedOut) info.category = timedOut ? 'timeout' : 'stopped';
-        info.status = entry.stopRequested || timedOut ? 'stopped' : launchError || code !== 0 ? 'failed' : 'finished';
+        if (entry.stopRequested || entry.timedOut) info.category = entry.timedOut ? 'timeout' : 'stopped';
+        info.status = entry.stopRequested ? 'stopped' : (entry.timedOut || launchError || code !== 0) ? 'failed' : 'finished';
         info.finishedAt = Date.now();
         resolveDone({ ...info, logs: info.logs.slice(-80) });
       }
@@ -980,13 +1006,21 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
   return { worker: { ...info, logs: info.logs.slice(-100) }, done };
 }
 
-export function stopGeneratorWorker(workerId?: string): { stopped: number } {
+export function stopGeneratorWorker(workerId?: string, opts?: { timedOut?: boolean; timeoutSeconds?: number }): { stopped: number } {
   let stopped = 0;
   for (const [id, entry] of workers) {
     if (workerId && id !== workerId) continue;
     if (entry.info.status === 'running' && entry.proc) {
-      entry.stopRequested = true;
-      entry.abort.abort(new Error('Generator worker stopped'));
+      if (opts?.timedOut) {
+        entry.timedOut = true;
+        if (!entry.info.logs.some(l => l.startsWith('[timeout] Attempt timed out'))) {
+          entry.info.logs.push(`[timeout] Attempt timed out after ${opts.timeoutSeconds || '?'}s (increase Attempt Timeout in Auto Generate settings if needed).`);
+          if (entry.info.logs.length > MAX_LOGS) entry.info.logs.shift();
+        }
+      } else {
+        entry.stopRequested = true;
+      }
+      entry.abort.abort(new Error(opts?.timedOut ? 'Generator worker timed out' : 'Generator worker stopped'));
       if (entry.timer) clearTimeout(entry.timer);
       stopProcessTree(entry.proc);
       stopped++;

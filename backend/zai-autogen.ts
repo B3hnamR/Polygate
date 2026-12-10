@@ -570,7 +570,8 @@ export class AutoGenerateController {
     const slot: { slotIndex: number; stop: () => void; cancelled: boolean; timedOut: boolean; timer?: ReturnType<typeof setTimeout> } = { slotIndex, stop: () => {}, cancelled: false, timedOut: false };
     this.active.set(attemptId, slot);
     this.saveJournal();
-    slot.timer = setTimeout(() => { slot.cancelled = true; slot.timedOut = true; slot.stop(); }, this.runConfig.timeoutSeconds * 1000);
+    const backstopSec = this.runConfig.timeoutSeconds + (this.hooks.launchAttempt ? 0 : 15);
+    slot.timer = setTimeout(() => { slot.cancelled = true; slot.timedOut = true; slot.stop(); }, backstopSec * 1000);
     slot.timer.unref?.();
     try {
       let handle: { stop: () => void; done: Promise<AutoGenAttemptOutcome> };
@@ -586,12 +587,21 @@ export class AutoGenerateController {
           captcha: this.runConfig.captcha,
           browserDisplay: this.runConfig.browserDisplay === 'desktop' ? 'desktop' : 'headless',
           timeoutSeconds: this.runConfig.timeoutSeconds,
+          onTimeoutExtended: newDeadlineAt => {
+            if (slot.cancelled || !this.active.has(attemptId)) return;
+            if (slot.timer) clearTimeout(slot.timer);
+            slot.timer = setTimeout(
+              () => { slot.cancelled = true; slot.timedOut = true; slot.stop(); },
+              Math.max(1000, newDeadlineAt - Date.now() + 15_000)
+            );
+            slot.timer.unref?.();
+          },
           settings: this.runtimeSettings,
           exitHistory: this.exitHistory,
           onRegistered: accountId => this.recordRegistration(attemptId, accountId),
         });
         handle = {
-          stop: () => stopGeneratorWorker(spawned.worker.id),
+          stop: () => stopGeneratorWorker(spawned.worker.id, slot.timedOut ? { timedOut: true, timeoutSeconds: this.runConfig.timeoutSeconds } : undefined),
           done: spawned.done.then(w => ({
             attemptId,
             qualified: w.category === 'qualified',

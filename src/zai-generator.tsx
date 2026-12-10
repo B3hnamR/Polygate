@@ -188,7 +188,7 @@ function WorkerCard({ w, platform, open, onToggle, onStop, onRemove, busy, notic
           <ChevronRight size={15} className={open ? 'rot' : ''} />
           <b className="mono">{w.id}</b>
         </button>
-        <Badge state={WORKER_TONE[w.status] || ''}>{w.status}</Badge>
+        <Badge state={w.category === 'timeout' ? 'warn' : (WORKER_TONE[w.status] || '')}>{w.category === 'timeout' ? 'Timed out' : w.status}</Badge>
         {w.email && <span className="mono text-xs muted truncate" title={w.email}>{w.email}</span>}
         <span className="mono text-xs faint" title={w.proxyUsed}>{w.ipSource}</span>
         {planBadges(w).map(b => <Badge key={b.label} state={b.tone}>{b.label}</Badge>)}
@@ -465,7 +465,7 @@ export function ZaiGeneratorPage({
                 }}
               />
             </Field>
-            <Field label="Attempt Timeout (sec)">
+            <Field label="Attempt Timeout (sec)" hint="Default: 900s (15 min). Auto-extends by +120s once captcha is solved so email verification can finish.">
               <input
                 type="number"
                 min={60}

@@ -530,3 +530,26 @@ test('four-field token_v2 records are adopted with private password and renewabl
     expect(publicAccounts().accounts[0].hasPassword).toBe(true);
   } finally { rmSync(file, { force: true }); }
 });
+
+test('timed-out workers log reason with failed status and expose hasLog; solving captcha extends deadline by post-captcha grace', async () => {
+  await setupVerifiedFixtureMail();
+  updateGeneratorSettings({ zcodeautoDir: tempDir, options: { ipSources: ['direct'], captcha: 'classic', claimStart: false } });
+
+  // 1. Timeout without captcha solved marks status=failed, category=timeout, hasLog=true, and logs the reason.
+  writeFileSync(join(tempDir, 'main.py'), "import os, pathlib, time\np = pathlib.Path(os.environ['ZAI_LOG_FILE']); p.parent.mkdir(parents=True, exist_ok=True); p.write_text('starting attempt\\n', encoding='utf-8')\nprint('starting attempt', flush=True)\ntime.sleep(60)\n");
+  const timedSpawn = await spawnGeneratorWorker({ kind: 'manual', ipSources: ['direct'], captcha: 'classic', timeoutSeconds: 1, postCaptchaGraceSeconds: 0 });
+  const timed = await timedSpawn.done;
+  expect(timed.category).toBe('timeout');
+  expect(timed.status).toBe('failed');
+  expect(timed.logs.some(l => l.includes('[timeout] Attempt timed out after 1s'))).toBe(true);
+  const listedTimed = listWorkers().find(w => w.id === timed.id)!;
+  expect(listedTimed.hasLog).toBe(true);
+
+  // 2. Solving captcha extends a tight deadline via postCaptchaGraceSeconds so the attempt can complete.
+  writeFileSync(join(tempDir, 'main.py'), "import time\ntime.sleep(0.2)\nprint('Captcha solved!', flush=True)\ntime.sleep(2.3)\nprint('done cleanly', flush=True)\n");
+  const graceSpawn = await spawnGeneratorWorker({ kind: 'manual', ipSources: ['direct'], captcha: 'classic', timeoutSeconds: 2, postCaptchaGraceSeconds: 5 });
+  const graced = await graceSpawn.done;
+  expect(graced.exitCode).toBe(0);
+  expect(graced.status).toBe('finished');
+  expect(graced.logs.some(l => l.includes('extended attempt timeout by +'))).toBe(true);
+}, 30_000);
