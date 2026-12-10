@@ -538,8 +538,25 @@ export async function deepaiChat(
             accounting?.failed(usage2);
             activeStatus = res2.status;
             activeHeaders = res2.headers;
-            activeRaw = raw2 || activeRaw;
+            activeRaw = raw2;
             parsedErr = parseDeepaiErrorResponse(res2.status, activeRaw, res2.headers.get('content-type') || '');
+            if (parsedErr.isWafHtml) {
+              releaseOnce();
+              dropStickyAccount(affinity, acct.id);
+              lastResponse = jsonErrorResponse(activeStatus, 'waf_blocked', parsedErr.message);
+              if (currentRoute && providerSwitches(provider)) {
+                const nextRoute = routeAfter(provider, currentRoute, triedRoutes);
+                if (nextRoute) {
+                  triedRoutes.push(nextRoute.id);
+                  currentRoute = nextRoute;
+                  logEvent('warn', 'routes', `DeepAI upstream returned WAF/HTML via ${activeRouteName}; trying ${nextRoute.name}`, { route: nextRoute.id });
+                  retrySameId = acct.id;
+                  continue;
+                }
+              }
+              exclude.add(acct.id);
+              continue;
+            }
             action = classifyUpstreamError(parsedErr, activeRaw, endpointPath);
             if (action === 'shape_fallback') action = 'return';
           } catch (e2: any) {
@@ -623,7 +640,7 @@ export async function deepaiChat(
         }
         if (!waitedBusy.has(acct.id)) {
           waitedBusy.add(acct.id);
-          const waitMs = parseRetryAfterMs(res.headers, 2000);
+          const waitMs = parseRetryAfterMs(activeHeaders, 2000);
           await sleepAbortable(waitMs, reqSignal);
           retrySameId = acct.id;
           continue;

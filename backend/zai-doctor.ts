@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { logEvent } from './logbook';
@@ -77,6 +77,46 @@ export function writablePlaywrightBrowsersDir(): string {
   return join(stateDir, 'ms-playwright');
 }
 
+const PLAYWRIGHT_CHROME_EXES = new Set([
+  'chrome.exe',
+  'chrome',
+  'headless_shell.exe',
+  'headless_shell',
+  'chrome-headless-shell.exe',
+  'chrome-headless-shell',
+  'chromium',
+]);
+
+function containsChromiumExe(dir: string, depth: number): boolean {
+  if (depth > 3) return false;
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return false;
+  }
+  for (const name of entries) {
+    const full = join(dir, name);
+    try {
+      const st = statSync(full);
+      if (st.isFile() && PLAYWRIGHT_CHROME_EXES.has(name.toLowerCase())) return true;
+      if (st.isDirectory() && containsChromiumExe(full, depth + 1)) return true;
+    } catch {
+      /* ignore unreadable entry */
+    }
+  }
+  return false;
+}
+
+export function hasRunnablePlaywrightChromium(dir: string): boolean {
+  try {
+    if (!existsSync(dir)) return false;
+    return readdirSync(dir).some(name => /^chromium/i.test(name) && containsChromiumExe(join(dir, name), 0));
+  } catch {
+    return false;
+  }
+}
+
 function hasPlaywrightChromium(dir: string): boolean {
   try {
     return existsSync(dir) && readdirSync(dir).some(name => /^chromium/i.test(name));
@@ -103,7 +143,7 @@ export function playwrightBrowsersDir(): string {
   const custom = (process.env.PLAYWRIGHT_BROWSERS_PATH || '').trim();
   if (custom) return custom;
   const writable = writablePlaywrightBrowsersDir();
-  if (hasPlaywrightChromium(writable)) return writable;
+  if (hasRunnablePlaywrightChromium(writable)) return writable;
   const bundled = findBundledPlaywrightBrowsersDir();
   if (bundled) return bundled;
   return process.platform === 'linux' ? writable : '';
@@ -353,13 +393,14 @@ export async function runEnvironmentRepair(action: 'venv' | 'deps' | 'chromium' 
   try {
     const logs: string[] = [];
     const configuredPython = zaiState().generator?.pythonExe;
+    const configuredValid = Boolean(configuredPython && existsSync(configuredPython));
     const bundledPy = findBundledPythonExe();
     const systemCandidates = process.platform === 'win32' ? ['python', 'py', 'python3'] : ['python3', 'python'];
     let systemPy = '';
     for (const cand of systemCandidates) {
       if ((await execQuiet(cand, ['--version'], 4_000)).ok) { systemPy = cand; break; }
     }
-    const basePython = (configuredPython && existsSync(configuredPython) ? configuredPython : '') || systemPy || bundledPy || systemCandidates[0];
+    const basePython = (configuredValid ? configuredPython! : '') || bundledPy || systemPy || systemCandidates[0];
     const venvDir = genenvDir();
     const venvPy = genenvPythonPath(venvDir);
     const generatorDir = findGeneratorDir();
@@ -370,9 +411,8 @@ export async function runEnvironmentRepair(action: 'venv' | 'deps' | 'chromium' 
       logs.push(`Removed broken genenv at ${venvDir}`);
     }
 
-    const useBundledDirectly = Boolean(bundledPy && !systemPy && !configuredPython && !existsSync(venvPy));
     let bundledReady = false;
-    if (useBundledDirectly && bundledPy) {
+    if (bundledPy && !configuredValid && !existsSync(venvPy)) {
       const modProbe = await execQuiet(
         bundledPy,
         ['-c', 'import importlib\nfor m in ["playwright","ddddocr","cv2","PIL","numpy","requests","urllib3","certifi","socks"]: importlib.import_module(m)\nprint("ok")'],
@@ -380,6 +420,7 @@ export async function runEnvironmentRepair(action: 'venv' | 'deps' | 'chromium' 
       );
       bundledReady = modProbe.ok && modProbe.stdout.includes('ok');
     }
+    const useBundledDirectly = Boolean(bundledPy && !configuredValid && !existsSync(venvPy) && (bundledReady || !systemPy));
 
     if ((action === 'venv' || action === 'deps' || action === 'all') && !useBundledDirectly && !existsSync(venvPy)) {
       mkdirSync(dirname(venvDir), { recursive: true });

@@ -230,8 +230,8 @@ function preparePlaywright(pythonExe: string, stageDir: string): string {
   rmSync(browsersDir, { recursive: true, force: true });
   mkdirSync(browsersDir, { recursive: true });
   console.log('[full] Installing Playwright Chromium into bundled ms-playwright...');
-  const inst = Bun.spawnSync([pythonExe, '-m', 'playwright', 'install', 'chromium'], {
-    env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsersDir },
+  const inst = Bun.spawnSync([pythonExe, '-B', '-m', 'playwright', 'install', 'chromium'], {
+    env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsersDir, PYTHONDONTWRITEBYTECODE: '1' },
     stdio: ['inherit', 'inherit', 'inherit'],
   });
   if (inst.exitCode !== 0) throw new Error('playwright install chromium failed');

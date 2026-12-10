@@ -643,8 +643,10 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
     finishedAt: 0,
   };
 
+  let settled = false;
   let runPromise: Promise<DeepaiRoutingJob> | undefined;
   runPromise = (async () => {
+    const isCurrent = () => scanGen === clearGen && activeRun === token;
     try {
       let candidates: Candidate[];
       if (opts.candidates) {
@@ -656,14 +658,16 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
         let nextSrc = 0;
         await Promise.all(
           Array.from({ length: Math.min(DOWNLOAD_CONCURRENCY, sources.length) }, async () => {
-            while (nextSrc < sources.length && !token.stopped) {
+            while (nextSrc < sources.length && !token.stopped && isCurrent()) {
               const [hint, url] = sources[nextSrc++];
               const res = await fetchList(url, hint).catch(() => ({ found: [] as Candidate[] }));
               for (const c of res.found) {
                 if (!downloaded.has(c.url)) downloaded.set(c.url, c);
               }
-              jobState.sourcesDone++;
-              jobState.message = `Downloaded ${jobState.sourcesDone} of ${sources.length} sources (${downloaded.size.toLocaleString()} unique proxies)…`;
+              if (isCurrent()) {
+                jobState.sourcesDone++;
+                jobState.message = `Downloaded ${jobState.sourcesDone} of ${sources.length} sources (${downloaded.size.toLocaleString()} unique proxies)…`;
+              }
             }
           }),
         );
@@ -692,6 +696,10 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
         candidates = [...priorClean, ...remaining].slice(0, maxCandidates);
       }
 
+      if (!isCurrent()) {
+        return deepaiFixRoutingStatus();
+      }
+
       if (token.stopped) {
         jobState.running = false;
         jobState.phase = 'stopped';
@@ -718,7 +726,7 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
       let cursor = 0;
 
       const persistCurrentFound = (attach: boolean) => {
-        if (!found.length || scanGen !== clearGen) return;
+        if (!found.length || !isCurrent()) return;
         const merged = new Map<string, DeepaiCleanProxy>();
         for (const p of storedClean) merged.set(p.url, p);
         for (const p of found) merged.set(p.url, p);
@@ -729,12 +737,13 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
 
       await Promise.all(
         Array.from({ length: Math.min(concurrency, candidates.length) }, async () => {
-          while (cursor < candidates.length && !token.stopped && found.length < targetClean) {
+          while (cursor < candidates.length && !token.stopped && isCurrent() && found.length < targetClean) {
             const c = candidates[cursor++];
             const result = await probeDeepaiProxy(c, account, {
               targetUrl: opts.targetUrl,
               timeoutMs,
             });
+            if (!isCurrent()) return;
             jobState.tested++;
             if (result.outcome === 'clean') {
               if (!foundUrls.has(c.url)) {
@@ -768,9 +777,13 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
         }),
       );
 
+      if (!isCurrent()) {
+        return deepaiFixRoutingStatus();
+      }
+
       const proxyFailedUrls = new Set<string>();
       let chatPassed = 0;
-      if (found.length > 0 && !opts.skipChatTest && !token.stopped) {
+      if (found.length > 0 && !opts.skipChatTest && !token.stopped && isCurrent()) {
         const toTest = sortCleanProxies(found).slice(0, DEFAULT_CHAT_VERIFY_LIMIT);
         const chatOrigin = opts.targetUrl ? new URL(opts.targetUrl).origin : undefined;
         const stage2Accounts = pickScanAccounts();
@@ -779,12 +792,13 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
         await Promise.all(
           Array.from({ length: Math.min(Math.max(1, stage2Accounts.length), 3, toTest.length) }, async (_v, workerIdx) => {
             const workerAcct = stage2Accounts[workerIdx] || account;
-            while (chatCursor < toTest.length && !token.stopped) {
+            while (chatCursor < toTest.length && !token.stopped && isCurrent()) {
               const entry = toTest[chatCursor++];
               const r = await probeDeepaiProxyChat(entry.proxy, workerAcct, {
                 model: opts.chatModel || 'glm-5.3-flash',
                 targetOrigin: chatOrigin,
               });
+              if (!isCurrent()) return;
               entry.chatOk = r.ok;
               entry.chatLatencyMs = r.latencyMs;
               entry.chatModel = r.model;
@@ -809,7 +823,7 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
       const savedList = chatPassed > 0 && proxyFailedUrls.size > 0
         ? found.filter(p => !proxyFailedUrls.has(p.url))
         : found;
-      if (scanGen !== clearGen) {
+      if (!isCurrent()) {
         return deepaiFixRoutingStatus();
       }
       if (savedList.length > 0) {
@@ -837,18 +851,21 @@ export function startDeepaiFixRouting(opts: DeepaiFixRoutingOptions = {}): Deepa
       }
       return deepaiFixRoutingStatus();
     } catch (e: any) {
-      jobState.running = false;
-      jobState.phase = 'error';
-      jobState.finishedAt = Date.now();
-      jobState.error = redactError(String(e?.message || e), 240);
-      jobState.message = jobState.error;
+      if (isCurrent()) {
+        jobState.running = false;
+        jobState.phase = 'error';
+        jobState.finishedAt = Date.now();
+        jobState.error = redactError(String(e?.message || e), 240);
+        jobState.message = jobState.error;
+      }
       return deepaiFixRoutingStatus();
     } finally {
+      settled = true;
       if (activeRun === token) activeRun = undefined;
       if (activePromise === runPromise) activePromise = undefined;
     }
   })();
-  activePromise = runPromise;
+  if (!settled) activePromise = runPromise;
 
   return deepaiFixRoutingStatus();
 }
@@ -873,24 +890,31 @@ export async function retestDeepaiCleanProxies(opts: { model?: string; pruneDead
   if (!storedClean.length) {
     throw new GatewayError('No saved DeepAI proxies to re-test. Run Fix Routing first.', 400);
   }
+  const token: RunToken = { stopped: false };
+  activeRun = token;
+  const scanGen = clearGen;
   jobState = { ...jobState, running: true, phase: 'check', error: undefined, message: `Re-testing ${storedClean.length} DeepAI proxies…` };
+  let settled = false;
   let runPromise: Promise<DeepaiRoutingJob> | undefined;
   runPromise = (async () => {
+    const isCurrent = () => scanGen === clearGen && activeRun === token;
     try {
       const snapshot = [...storedClean];
       const pruneDead = opts.pruneDead !== false;
-      const keep: DeepaiCleanProxy[] = [];
+      const outcomes: (DeepaiCleanProxy | null | undefined)[] = new Array(snapshot.length);
       let cursor = 0;
       let passed = 0;
       await Promise.all(
         Array.from({ length: Math.min(Math.max(1, accounts.length), 3, snapshot.length) }, async (_v, workerIdx) => {
           const workerAcct = accounts[workerIdx] || account;
-          while (cursor < snapshot.length) {
-            const entry = snapshot[cursor++];
+          while (cursor < snapshot.length && !token.stopped && isCurrent()) {
+            const idx = cursor++;
+            const entry = snapshot[idx];
             const r = await probeDeepaiProxyChat(entry.proxy, workerAcct, {
               model: opts.model || 'glm-5.3-flash',
               targetOrigin: opts.targetOrigin,
             });
+            if (!isCurrent()) return;
             entry.chatOk = r.ok;
             entry.chatLatencyMs = r.latencyMs;
             entry.chatModel = r.model;
@@ -899,43 +923,66 @@ export async function retestDeepaiCleanProxies(opts: { model?: string; pruneDead
               delete entry.chatError;
               proxyHealth.delete(entry.url);
               passed++;
-              keep.push(entry);
+              outcomes[idx] = entry;
             } else {
               entry.chatError = r.error || `HTTP ${r.status || 0}`;
               if (r.isProxyFailure) reportDeepaiCleanProxy(entry.url, 'dirty');
-              if (!pruneDead || !r.isProxyFailure) keep.push(entry);
+              outcomes[idx] = !pruneDead || !r.isProxyFailure ? entry : null;
             }
           }
         }),
       );
+      if (!isCurrent()) {
+        return deepaiFixRoutingStatus();
+      }
+      const keep: DeepaiCleanProxy[] = [];
+      let testedCount = 0;
+      let prunedCount = 0;
+      for (let i = 0; i < snapshot.length; i++) {
+        const out = outcomes[i];
+        if (out === undefined) {
+          keep.push(snapshot[i]);
+        } else {
+          testedCount++;
+          if (out === null) prunedCount++;
+          else keep.push(out);
+        }
+      }
       storedClean = sortCleanProxies(keep);
       saveCleanProxies();
       syncDeepaiCleanRoute(storedClean.length > 0);
+      const stopped = token.stopped;
       jobState = {
         ...jobState,
         running: false,
-        phase: 'done',
+        phase: stopped ? 'stopped' : 'done',
         clean: storedClean.length,
-        chatVerified: passed,
+        chatVerified: storedClean.filter(p => p.chatOk === true).length,
         finishedAt: Date.now(),
-        message: `Re-tested ${snapshot.length} DeepAI ${snapshot.length === 1 ? 'proxy' : 'proxies'}: ${passed} answered ${opts.model || 'glm-5.3-flash'}${snapshot.length > storedClean.length ? ` (${snapshot.length - storedClean.length} dead removed)` : ''}.`,
+        message: stopped
+          ? `Stopped re-test after ${testedCount} of ${snapshot.length} DeepAI ${snapshot.length === 1 ? 'proxy' : 'proxies'} (${passed} answered ${opts.model || 'glm-5.3-flash'}${prunedCount ? `, ${prunedCount} dead removed` : ''}).`
+          : `Re-tested ${snapshot.length} DeepAI ${snapshot.length === 1 ? 'proxy' : 'proxies'}: ${passed} answered ${opts.model || 'glm-5.3-flash'}${snapshot.length > storedClean.length ? ` (${snapshot.length - storedClean.length} dead removed)` : ''}.`,
       };
       return deepaiFixRoutingStatus();
     } catch (e: any) {
-      jobState = {
-        ...jobState,
-        running: false,
-        phase: 'error',
-        finishedAt: Date.now(),
-        error: redactError(String(e?.message || e), 240),
-        message: redactError(String(e?.message || e), 240),
-      };
+      if (isCurrent()) {
+        jobState = {
+          ...jobState,
+          running: false,
+          phase: 'error',
+          finishedAt: Date.now(),
+          error: redactError(String(e?.message || e), 240),
+          message: redactError(String(e?.message || e), 240),
+        };
+      }
       throw e;
     } finally {
+      settled = true;
+      if (activeRun === token) activeRun = undefined;
       if (activePromise === runPromise) activePromise = undefined;
     }
   })();
-  activePromise = runPromise;
+  if (!settled) activePromise = runPromise;
   return runPromise;
 }
 
@@ -1011,6 +1058,8 @@ export function removeDeepaiCleanProxy(rawUrl: string): DeepaiRoutingJob {
 
 export function clearDeepaiCleanProxies(): DeepaiRoutingJob {
   if (activeRun) activeRun.stopped = true;
+  activeRun = undefined;
+  activePromise = undefined;
   clearGen++;
   storedClean = [];
   proxyHealth.clear();

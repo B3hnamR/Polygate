@@ -289,6 +289,18 @@ test('Secrets stay hidden in publicSettings, redactError, /admin/deepai, backup 
       body: '{}',
     });
     expect(rImp.status).toBe(403);
+    const rUnchanged = await fetch(base + '/admin/deepai/settings', {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ proofMode: 'off', proofHelper: '', maxRetries: 3 }),
+    });
+    expect(rUnchanged.status).toBe(200);
+    const rChangedHelper = await fetch(base + '/admin/deepai/settings', {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ proofMode: 'off', proofHelper: 'C:\\evil\\bad.exe' }),
+    });
+    expect(rChangedHelper.status).toBe(403);
     const rHelper = await fetch(base + '/admin/deepai/settings', {
       method: 'POST',
       headers: { cookie, 'content-type': 'application/json' },

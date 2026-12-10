@@ -10,7 +10,7 @@ const restore = preserveTestState();
 const { activeEngineSource, ENGINE_PACKAGES, ENGINE_VERSION, enginePaths, findBundledEngine } = await import('../backend/agent-engine');
 const { CaptchaTicketPool, findMintScript, tokenizeCommand } = await import('../backend/zai-captcha');
 const { stateDir } = await import('../backend/state');
-const { findBundledPlaywrightBrowsersDir, findBundledPythonExe, writablePlaywrightBrowsersDir } = await import('../backend/zai-doctor');
+const { findBundledPlaywrightBrowsersDir, findBundledPythonExe, hasRunnablePlaywrightChromium, writablePlaywrightBrowsersDir } = await import('../backend/zai-doctor');
 
 test('bundled Agent engine discovery validates pinned version, package integrity, and sha256 digest', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'pg-bundle-engine-'));
@@ -94,6 +94,11 @@ test('bundled Python and Playwright Chromium helpers find only populated directo
     expect(findBundledPlaywrightBrowsersDir([emptyDir, pwEmpty, pwValid])).toBe(pwValid);
     expect(findBundledPlaywrightBrowsersDir([emptyDir, pwEmpty])).toBe('');
     expect(writablePlaywrightBrowsersDir()).toBe(path.join(stateDir, 'ms-playwright'));
+    expect(hasRunnablePlaywrightChromium(pwValid)).toBe(false);
+    const chromeExe = path.join(pwValid, 'chromium-1200', 'chrome-win64', process.platform === 'win32' ? 'chrome.exe' : 'chrome');
+    mkdirSync(path.dirname(chromeExe), { recursive: true });
+    writeFileSync(chromeExe, 'exe');
+    expect(hasRunnablePlaywrightChromium(pwValid)).toBe(true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

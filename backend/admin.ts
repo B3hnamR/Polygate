@@ -540,10 +540,12 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
       if(b.requestTimeoutMs!==undefined)patch.requestTimeoutMs=bounded(b.requestTimeoutMs,1000,600000);
       let proofChanged=false;
       if(b.proofHelper!==undefined){
-        if(!canManageLocal(req))throw new GatewayError('Configuring local proof helper requires desktop or local manager access',403);
         const hp=String(b.proofHelper||'').trim();
-        if(hp&&(!isValidProofHelperPath(hp)||!path.isAbsolute(hp)))throw new GatewayError('Proof helper path must be an absolute path',400);
-        if(d.proofHelper!==hp){patch.proofHelper=hp;proofChanged=true;}
+        if(hp!==(d.proofHelper||'')){
+          if(!canManageLocal(req))throw new GatewayError('Configuring local proof helper requires desktop or local manager access',403);
+          if(hp&&(!isValidProofHelperPath(hp)||!path.isAbsolute(hp)))throw new GatewayError('Proof helper path must be an absolute path',400);
+          patch.proofHelper=hp;proofChanged=true;
+        }
       }
       if(b.proofMode!==undefined){
         if(!['off','random','helper'].includes(b.proofMode))throw new GatewayError('proofMode must be off, random, or helper',400);

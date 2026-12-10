@@ -637,3 +637,87 @@ test('viaDeepaiCleanPool stops on TimeoutError abort without poisoning subsequen
     server.stop(true);
   }
 });
+
+test('empty candidates do not deadlock activePromise, and clear during retest prevents resurrection', async () => {
+  settings.deepai = {
+    accounts: [{
+      id: 'deepai-race-1',
+      name: 'race-user',
+      apiKey: 'secret-race-key',
+      enabled: true,
+      group: 'default',
+      addedAt: Date.now(),
+      status: 'ok',
+    }],
+  };
+  settings.providers = settings.providers.filter(p => p.id !== DEEPAI_ID && p.kind !== 'deepai');
+  settings.providers.push({
+    id: DEEPAI_ID,
+    name: 'DeepAI Code',
+    kind: 'deepai',
+    enabled: true,
+    baseUrl: DEEPAI_BASE,
+    apiKey: '',
+    models: ['glm-5.3-flash'],
+    routeId: '',
+  });
+
+  // 1. Synchronous empty candidates must settle without deadlocking subsequent scans
+  startDeepaiFixRouting({ candidates: [], skipChatTest: true });
+  const emptyJob = await waitForDeepaiFixRouting();
+  expect(emptyJob.running).toBe(false);
+  expect(emptyJob.phase).toBe('error');
+
+  let releaseSlowRetest!: () => void;
+  const slowGate = new Promise<void>(r => { releaseSlowRetest = r; });
+  let retestStarted!: () => void;
+  const retestHit = new Promise<void>(r => { retestStarted = r; });
+  let mode: 'checkin' | 'slow-chat' = 'checkin';
+
+  const upstream = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch() {
+      if (mode === 'checkin') {
+        return Response.json({ ok: true, enabled: true, check_in: { nonce: '0123456789abcdef0123456789abcdef', seconds: 300 } });
+      }
+      retestStarted();
+      await slowGate;
+      return Response.json({ id: 'chatcmpl-ok', choices: [{ message: { role: 'assistant', content: 'ok' } }] });
+    },
+  });
+
+  try {
+    const proxyPort = await listenConnectProxy('127.0.0.1', upstream.port!, 'tunnel');
+    const cand: Candidate = { url: `http://127.0.0.1:${proxyPort}`, proxy: `http://127.0.0.1:${proxyPort}`, proto: 'http', host: '127.0.0.1', port: proxyPort };
+    startDeepaiFixRouting({
+      candidates: [cand],
+      targetUrl: `http://127.0.0.1:${upstream.port}/deepai_code/theos`,
+      concurrency: 1,
+      timeoutMs: 3000,
+      skipChatTest: true,
+    });
+    const first = await waitForDeepaiFixRouting();
+    expect(first.cleanCount).toBe(1);
+
+    mode = 'slow-chat';
+    const retestPromise = retestDeepaiCleanProxies({ targetOrigin: `http://127.0.0.1:${upstream.port}` });
+    await retestHit;
+
+    // 2. Clearing while retest is in flight detaches immediately and prevents resurrection on completion
+    const cleared = clearDeepaiCleanProxies();
+    expect(cleared.cleanCount).toBe(0);
+    expect(cleared.routeAttached).toBe(false);
+    expect(cleared.running).toBe(false);
+
+    releaseSlowRetest();
+    const retestAfterClear = await retestPromise;
+    expect(retestAfterClear.cleanCount).toBe(0);
+    expect(deepaiCleanProxies()).toEqual([]);
+    expect(existsSync(DEEPAI_CLEAN_PROXIES_FILE)).toBe(false);
+    expect(settings.providers.find(p => p.id === DEEPAI_ID)?.routes?.ids || []).not.toContain(DEEPAI_CLEAN_ROUTE_ID);
+  } finally {
+    releaseSlowRetest?.();
+    upstream.stop(true);
+  }
+});

@@ -704,7 +704,14 @@ export async function claimStartForAccount(
   const mint = opts.mintCaptcha || (async () => {
     const cfg = await fetchCaptchaConfig(
       route.id,
-      selectedProxy?.proxy ? (u, init) => claimFetch(u, opts.signal && !init?.signal ? { ...init, signal: opts.signal } : init, route.id) : undefined
+      (selectedProxy?.proxy || opts.signal)
+        ? (u, init) => {
+            const sig = opts.signal && init?.signal
+              ? AbortSignal.any([opts.signal, init.signal])
+              : (opts.signal || init?.signal);
+            return claimFetch(u, { ...init, ...(sig ? { signal: sig } : {}) }, route.id);
+          }
+        : undefined
     ).catch(() => undefined);
     return await captchaPool.takeOrMint({
       ...(cfg ? { scene: cfg.scene, region: cfg.region, prefix: cfg.prefix } : {}),

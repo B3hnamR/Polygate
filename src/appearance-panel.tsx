@@ -12,14 +12,17 @@ const MODES: { id: Mode; label: string; icon: typeof Sun }[] = [
 // One choice out of a few, as a row of buttons. Arrow keys move the choice and DOM focus, as in a native radio group.
 function Segmented<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { id: T; label: string; icon?: typeof Sun }[]; onChange: (id: T) => void }) {
   const btns = useRef<(HTMLButtonElement | null)[]>([]);
-  const move = (step: number) => {
-    const i = (options.findIndex(o => o.id === value) + step + options.length) % options.length;
+  const pick = (idx: number) => {
+    const i = ((idx % options.length) + options.length) % options.length;
     onChange(options[i].id);
     btns.current[i]?.focus();
   };
   return <div className="ap-seg" role="radiogroup" aria-label={label} onKeyDown={e => {
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); move(1); }
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); move(-1); }
+    const cur = Math.max(0, options.findIndex(o => o.id === value));
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); pick(cur + 1); }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); pick(cur - 1); }
+    else if (e.key === 'Home') { e.preventDefault(); pick(0); }
+    else if (e.key === 'End') { e.preventDefault(); pick(options.length - 1); }
   }}>
     {options.map((o, i) => <button type="button" ref={el => { btns.current[i] = el; }} key={o.id} role="radio" aria-checked={o.id === value} tabIndex={o.id === value ? 0 : -1} className={o.id === value ? 'chosen' : ''} onClick={() => onChange(o.id)}>
       {o.icon && <o.icon size={15} aria-hidden="true" />}{o.label}
@@ -34,12 +37,16 @@ function moveRadio<T extends { id: string }>(
   refs: React.MutableRefObject<(HTMLButtonElement | null)[]>,
   onPick: (id: string) => void,
 ) {
-  if (!['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(e.key)) return;
+  let idx = -1;
+  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') idx = items.findIndex(x => x.id === currentId) + 1;
+  else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') idx = items.findIndex(x => x.id === currentId) - 1;
+  else if (e.key === 'Home') idx = 0;
+  else if (e.key === 'End') idx = items.length - 1;
+  else return;
   e.preventDefault();
-  const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
-  const idx = (items.findIndex(x => x.id === currentId) + step + items.length) % items.length;
-  onPick(items[idx].id);
-  refs.current[idx]?.focus();
+  const nextIdx = ((idx % items.length) + items.length) % items.length;
+  onPick(items[nextIdx].id);
+  refs.current[nextIdx]?.focus();
 }
 
 // Settings > Appearance. Every change applies at once and is kept on this computer.

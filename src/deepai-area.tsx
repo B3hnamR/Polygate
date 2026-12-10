@@ -46,6 +46,7 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
     requestTimeoutMs: 120000,
   });
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [savedProofHelper, setSavedProofHelper] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -64,7 +65,11 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
     setError('');
     try {
       const d = await api('/admin/deepai');
-      if (d?.settings) { setForm(prev => ({ ...prev, ...d.settings })); setDrafts({}); }
+      if (d?.settings) {
+        setForm(prev => ({ ...prev, ...d.settings }));
+        setSavedProofHelper(String(d.settings.proofHelper || '').trim());
+        setDrafts({});
+      }
       setLoaded(true);
     } catch (e: any) {
       setError(e.message || String(e));
@@ -77,25 +82,36 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
-    const n = (k: keyof DeepaiRuntimeSettings) => Number(drafts[k] ?? form[k]);
+    const n = (k: keyof DeepaiRuntimeSettings) => {
+      const raw = drafts[k];
+      return raw !== undefined && raw.trim() !== '' ? Number(raw) : Number(form[k]);
+    };
+    const nextProofHelper = form.proofHelper.trim();
+    const body: Record<string, unknown> = {
+      origin: form.origin.trim(),
+      lane: form.lane.trim(),
+      checkInBudgetMs: n('checkInBudgetMs'),
+      maxRetries: n('maxRetries'),
+      maxInFlightPerAccount: n('maxInFlightPerAccount'),
+      contextBodyBytes: n('contextBodyBytes'),
+      bodyCapMode: form.bodyCapMode,
+      presetDesktopShape: !!form.presetDesktopShape,
+      proofMode: form.proofMode,
+      requestTimeoutMs: n('requestTimeoutMs'),
+    };
+    if (form.proofMode === 'helper' || nextProofHelper !== savedProofHelper) {
+      body.proofHelper = nextProofHelper;
+    }
     setBusy(true);
     setError('');
     setSaved(false);
     try {
-      const res = await api('/admin/deepai/settings', {
-        origin: form.origin.trim(),
-        lane: form.lane.trim(),
-        checkInBudgetMs: n('checkInBudgetMs'),
-        maxRetries: n('maxRetries'),
-        maxInFlightPerAccount: n('maxInFlightPerAccount'),
-        contextBodyBytes: n('contextBodyBytes'),
-        bodyCapMode: form.bodyCapMode,
-        presetDesktopShape: !!form.presetDesktopShape,
-        proofMode: form.proofMode,
-        proofHelper: form.proofHelper.trim(),
-        requestTimeoutMs: n('requestTimeoutMs'),
-      });
-      if (res?.settings) { setForm(prev => ({ ...prev, ...res.settings })); setDrafts({}); }
+      const res = await api('/admin/deepai/settings', body);
+      if (res?.settings) {
+        setForm(prev => ({ ...prev, ...res.settings }));
+        setSavedProofHelper(String(res.settings.proofHelper ?? nextProofHelper).trim());
+        setDrafts({});
+      }
       setSaved(true);
       notice('DeepAI settings saved');
     } catch (e: any) {
@@ -179,6 +195,7 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
               <Field label="Pre-inference check-in budget (ms)" hint="Default: 10000. Bounds synchronous /theos nonce echo before chat.">
                 <input
                   type="number"
+                  required
                   min={500}
                   max={60000}
                   value={numVal('checkInBudgetMs')}
@@ -188,6 +205,7 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
               <Field label="Max account failover retries" hint="Default: 2. Maximum account switches per request.">
                 <input
                   type="number"
+                  required
                   min={0}
                   max={10}
                   value={numVal('maxRetries')}
@@ -197,6 +215,7 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
               <Field label="Max concurrent requests per account" hint="0 = unlimited.">
                 <input
                   type="number"
+                  required
                   min={0}
                   max={64}
                   value={numVal('maxInFlightPerAccount')}
@@ -206,6 +225,7 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
               <Field label="Compaction body limit (bytes)" hint="Default: 196608 (192 KiB). Keeps system + first turn + newest turns under DeepAI's silent truncation cliff.">
                 <input
                   type="number"
+                  required
                   min={16384}
                   max={2097152}
                   value={numVal('contextBodyBytes')}
@@ -215,6 +235,7 @@ function DeepaiInferenceSettings({ notice }: { notice: Notice }) {
               <Field label="Request timeout (ms)" hint="Upper limit per DeepAI request (1000–600000 ms).">
                 <input
                   type="number"
+                  required
                   min={1000}
                   max={600000}
                   value={numVal('requestTimeoutMs')}

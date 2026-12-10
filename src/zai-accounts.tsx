@@ -73,7 +73,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
   const [openErrors,setOpenErrors]=useState<string>('');
   const {confirm,dialog}=useConfirm();
 
-  const load=useCallback(()=>api('/admin/zai').then(d=>setList(d as List)).catch(e=>setError(e.message)),[]);
+  const load=useCallback(()=>api('/admin/zai').then(d=>{setList(d as List);setError('');}).catch(e=>setError(e.message)),[]);
   useEffect(()=>{void load();void api('/admin/zai/zcode-status').then(d=>setZcodeApp(d as ZcodeAppInfo)).catch(()=>{});},[load]);
 
   const onImportedRef=useRef(onImported);onImportedRef.current=onImported;
@@ -197,7 +197,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
   });
 
   return <div className="zai-box">{dialog}
-    {!list&&error&&<div className="error-banner" role="alert"><AlertCircle size={15}/><span>{error}</span></div>}
+    {!list&&error&&<div className="error-banner" role="alert" style={{marginBottom:12}}><AlertCircle size={15}/><span>{error}</span></div>}
     {!list&&error&&<Button disabled={!!busy} onClick={()=>void run('load',()=>api('/admin/zai'))}>Try again</Button>}
     {!list&&!error&&<div className="loading"><Loader2 className="spin"/> Loading Z.ai accounts…</div>}
     {list&&<>

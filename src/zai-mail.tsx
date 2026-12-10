@@ -120,8 +120,6 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
       cfEmail: form.cfEmail.trim(),
       workerName: form.workerName.trim() || 'zai-mail',
       inboxUrl: form.inboxUrl.trim(),
-      rotateDomains: form.rotateDomains,
-      activeDomain: form.activeDomain,
     };
     if (form.cfApiToken.trim()) payload.cfApiToken = form.cfApiToken.trim();
     if (form.cfGlobalKey.trim()) payload.cfGlobalKey = form.cfGlobalKey.trim();
@@ -155,7 +153,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
   }
 
   async function addDomain() {
-    const parsed = [...new Set(newDomain.trim().split(/[,\s]+/).filter(Boolean).map(d => d.toLowerCase().replace(/^@+/, '')))];
+    const parsed = [...new Set(newDomain.trim().split(/[,\s]+/).map(d => d.toLowerCase().replace(/^@+/, '')).filter(Boolean))];
     if (!parsed.length || !data) return;
     const existing = new Set(data.domains.map(d => d.domain.toLowerCase()));
     const fresh = parsed.filter(domain => !existing.has(domain));
@@ -217,8 +215,6 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
       cfEmail: form.cfEmail.trim(),
       workerName: form.workerName.trim() || 'zai-mail',
       inboxUrl: form.inboxUrl.trim(),
-      rotateDomains: form.rotateDomains,
-      activeDomain: form.activeDomain,
     };
     if (form.cfApiToken.trim()) payload.cfApiToken = form.cfApiToken.trim();
     if (form.cfGlobalKey.trim()) payload.cfGlobalKey = form.cfGlobalKey.trim();
@@ -474,6 +470,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
                 value={form.inboxUrl}
                 onChange={e => {
                   setDirty(true);
+                  setProbe(null);
                   setForm(f => ({ ...f, inboxUrl: e.target.value }));
                 }}
               />

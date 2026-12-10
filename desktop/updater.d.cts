@@ -8,4 +8,4 @@ export function createPortableUpdater(options: {
   version: string; target: string; tempDir: string; resultPath: string; fetcher?: Fetcher; full?: boolean;
   onState?: (state: UpdateState) => void; onReady?: () => void;
   launchHelper?: (script: string, configPath: string, directory: string) => Promise<void>;
-}): {getState(): UpdateState; check(force?: boolean): Promise<UpdateState>; install(): Promise<UpdateState>};
+}): {getState(): UpdateState; check(force?: boolean): Promise<UpdateState>; install(): Promise<UpdateState>; cancel(): UpdateState};

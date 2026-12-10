@@ -111,7 +111,7 @@ export function PoolPanel({notice,action,refresh,go,backup}:{notice:Notice;actio
   async function testAlivePool(){
     if(testProvider==='deepai'){if(await call('testpool','/admin/deepai/routing/fix',{fromPool:true},'Testing alive pool against DeepAI Code')){setRefreshTick(t=>t+1);void deepaiPoll.reload();refresh();}}
     else if(testProvider==='opencode')await call('testpool','/admin/pool/find',{select:asMain},'Testing alive pool against OpenCode Free');
-    else{if(await call('testpool','/admin/zai/proxies/verify',{preset:'balanced'},'Testing alive pool against Z.ai')){setRefreshTick(t=>t+1);void zaiProxyPoll.reload();}}
+    else{const preset=zaiProxyPoll.data?.config?.preset||'balanced';if(await call('testpool','/admin/zai/proxies/verify',{preset},'Testing alive pool against Z.ai')){setRefreshTick(t=>t+1);void zaiProxyPoll.reload();}}
   }
   async function use(urls:string[]|null,select=true){setBusy('attach');try{await action('proxy','/admin/proxy/attach',{...(urls?{urls}:{}),select},!select?'Pool attached as standby. Your current route is unchanged.':urls?`Gateway now rotates ${urls.length} selected prox${urls.length===1?'y':'ies'}`:'Gateway now rotates every model-ready proxy');setPicked(new Set());await reload();refresh();}catch{/* action() already showed the reason */}finally{setBusy('');}}
   // One truth with the Routing page: whether the pool is the active route comes from the gateway, not from this page.
@@ -173,18 +173,32 @@ export function PoolPanel({notice,action,refresh,go,backup}:{notice:Notice;actio
       <Button disabled={data.page<=1} onClick={()=>setPage(data.page-1)}><ChevronLeft size={14}/>Prev</Button><span className="mono">Page {data.page} / {data.pages}</span><Button disabled={data.page>=data.pages} onClick={()=>setPage(data.page+1)}>Next<ChevronRight size={14}/></Button></div>}
     <div className="table-footnote"><AlertCircle size={14}/> Find alive proxies runs a general HTTPS check and saves working exits into the shared pool. Use Test alive pool (or the provider panels below) to verify those saved proxies against DeepAI Code, OpenCode Free, or Z.ai.</div>
     {cfg&&<details className="disclosure pool-settings"><summary>Settings</summary>
+      <form onSubmit={e=>{
+        e.preventDefault();
+        if(!cfg)return;
+        const fields:('apiMaxLatencyMs'|'apiTimeoutSec'|'recheckMinutes'|'maxTested'|'concurrency'|'retries'|'standbyTarget')[]=['apiMaxLatencyMs','apiTimeoutSec','recheckMinutes','maxTested','concurrency','retries','standbyTarget'];
+        const next={...cfg};
+        for(const k of fields){
+          const raw=cfgDrafts[k];
+          if(raw!==undefined){
+            if(raw.trim()===''||!Number.isFinite(Number(raw)))return;
+            next[k]=Number(raw) as never;
+          }
+        }
+        void call('cfg','/admin/pool/settings',next,'Pool settings saved').then(ok=>{if(ok){setCfg(next);setCfgDirty(false);setCfgDrafts({});}});
+      }}>
       <div className="form-grid">
-      <Field label="Speed limit for the alive check (ms)" hint="Slower proxies are not kept or tested on providers."><input type="number" min={200} max={30000} value={numCfg('apiMaxLatencyMs',2500)} onChange={e=>setNumCfg('apiMaxLatencyMs',e.target.value)}/></Field>
-      <Field label="Alive check timeout (seconds)"><input type="number" min={2} max={30} value={numCfg('apiTimeoutSec',8)} onChange={e=>setNumCfg('apiTimeoutSec',e.target.value)}/></Field>
-      <Field label="Re-test every (minutes)" hint="The pool is re-tested in the background while its route exists."><input type="number" min={5} max={1440} value={numCfg('recheckMinutes',15)} onChange={e=>setNumCfg('recheckMinutes',e.target.value)}/></Field>
-      <Field label="Proxies to model-test" hint="Fastest answers first, up to this many per run."><input type="number" min={1} max={500} value={numCfg('maxTested',50)} onChange={e=>setNumCfg('maxTested',e.target.value)}/></Field>
-      <Field label="Tests in parallel"><input type="number" min={1} max={32} value={numCfg('concurrency',8)} onChange={e=>setNumCfg('concurrency',e.target.value)}/></Field>
-      <Field label="Switch proxy up to (tries per request)" hint="When a proxy is refused or unreachable the request moves to the next one."><input type="number" min={1} max={8} value={numCfg('retries',3)} onChange={e=>setNumCfg('retries',e.target.value)}/></Field></div>
+      <Field label="Speed limit for the alive check (ms)" hint="Slower proxies are not kept or tested on providers."><input type="number" required min={200} max={30000} value={numCfg('apiMaxLatencyMs',2500)} onChange={e=>setNumCfg('apiMaxLatencyMs',e.target.value)}/></Field>
+      <Field label="Alive check timeout (seconds)"><input type="number" required min={2} max={30} value={numCfg('apiTimeoutSec',8)} onChange={e=>setNumCfg('apiTimeoutSec',e.target.value)}/></Field>
+      <Field label="Re-test every (minutes)" hint="The pool is re-tested in the background while its route exists."><input type="number" required min={5} max={1440} value={numCfg('recheckMinutes',15)} onChange={e=>setNumCfg('recheckMinutes',e.target.value)}/></Field>
+      <Field label="Proxies to model-test" hint="Fastest answers first, up to this many per run."><input type="number" required min={1} max={500} value={numCfg('maxTested',50)} onChange={e=>setNumCfg('maxTested',e.target.value)}/></Field>
+      <Field label="Tests in parallel"><input type="number" required min={1} max={32} value={numCfg('concurrency',8)} onChange={e=>setNumCfg('concurrency',e.target.value)}/></Field>
+      <Field label="Switch proxy up to (tries per request)" hint="When a proxy is refused or unreachable the request moves to the next one."><input type="number" required min={1} max={8} value={numCfg('retries',3)} onChange={e=>setNumCfg('retries',e.target.value)}/></Field></div>
       <Toggle checked={cfg.deepTest} onChange={v=>{setCfg({...cfg,deepTest:v});setCfgDirty(true);}} label="Send a real model request when testing" detail="Proves a proxy works for models, not just for opening a connection."/>
       <Toggle checked={cfg.keepWarm!==false} onChange={v=>{setCfg({...cfg,keepWarm:v});setCfgDirty(true);}} label="Keep proxy connections warm" detail="Every 20 seconds, reads the model catalog (no allowance used) through the three proxies most likely to be used next, so the first chat request after a pause skips the time a slow proxy needs to connect, and a proxy that stops answering is taken out before a real request finds it dead."/>
       <Toggle checked={cfg.standby!==false} onChange={v=>{setCfg({...cfg,standby:v});setCfgDirty(true);}} label="Keep clean proxies on standby" detail="In the background, runs the same funnel on a few proxies at a time to find exits that still have Free allowance. When your exit is used up, requests move to one of these immediately."/>
-      <div className="form-grid"><Field label="Clean exits to keep ready" hint="Different exit addresses only: proxies sharing an address share one allowance."><input type="number" min={1} max={20} value={numCfg('standbyTarget',5)} onChange={e=>setNumCfg('standbyTarget',e.target.value)}/></Field></div>
-      <div className="form-actions">{cfgDirty&&<span className="apply-tag dirty" role="status">Unsaved changes</span>}<Button variant="primary" disabled={!!busy} onClick={()=>{void call('cfg','/admin/pool/settings',cfg,'Pool settings saved').then(ok=>{if(ok){setCfgDirty(false);setCfgDrafts({});}});}}>Save settings</Button></div></details>}
+      <div className="form-grid"><Field label="Clean exits to keep ready" hint="Different exit addresses only: proxies sharing an address share one allowance."><input type="number" required min={1} max={20} value={numCfg('standbyTarget',5)} onChange={e=>setNumCfg('standbyTarget',e.target.value)}/></Field></div>
+      <div className="form-actions">{cfgDirty&&<span className="apply-tag dirty" role="status">Unsaved changes</span>}<Button type="submit" variant="primary" disabled={!!busy}>Save settings</Button></div></form></details>}
     <DeepaiProxyBar notice={notice} refresh={refresh} aliveCount={counts?.all??0} refreshTick={refreshTick} shared={deepaiPoll}/>
     <ZaiSignupProxyBar notice={notice} refreshTick={refreshTick} shared={zaiProxyPoll}/>
   </section>;
