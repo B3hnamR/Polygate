@@ -161,6 +161,11 @@ function planBadges(w: WorkerInfo): { label: string; tone: string }[] {
   return out;
 }
 
+const shortWorkerId = (id: string) => {
+  const m = /^([0-9a-f]{32})-(\d+)$/i.exec(id);
+  return m ? `#${m[2]} · ${m[1].slice(0, 6)}` : id;
+};
+
 /**
  * One self-contained card per worker, like the AutoZCoder job board: identity,
  * state, route, and its own log tail. A running worker opens expanded so new
@@ -184,9 +189,9 @@ function WorkerCard({ w, platform, open, onToggle, onStop, onRemove, busy, notic
   return (
     <div className={`worker-card ${live ? 'live' : ''}`}>
       <div className="worker-card-head">
-        <button type="button" className="worker-card-toggle" onClick={onToggle} aria-expanded={open}>
+        <button type="button" className="worker-card-toggle" onClick={onToggle} aria-expanded={open} title={w.id}>
           <ChevronRight size={15} className={open ? 'rot' : ''} />
-          <b className="mono">{w.id}</b>
+          <b className="mono">{shortWorkerId(w.id)}</b>
         </button>
         <Badge state={w.category === 'timeout' ? 'warn' : (WORKER_TONE[w.status] || '')}>{w.category === 'timeout' ? 'Timed out' : w.status}</Badge>
         {w.email && <span className="mono text-xs muted truncate" title={w.email}>{w.email}</span>}
@@ -579,7 +584,7 @@ export function ZaiGeneratorPage({
             </div>
           )}
           <div className="code-block text-xs" style={{ maxHeight: 240, overflow: 'auto' }}>
-            {ag.events.length ? ag.events.slice(-40).map(ev => `[${when(ev.ts)}] ${ev.message}`).join('\n') : 'No Auto Generate events yet.'}
+            {ag.events.length ? ag.events.slice(-40).map(ev => `[${when(ev.ts)}] ${ev.message.replace(/\b([0-9a-f]{6})[0-9a-f]{26}-(\d+)\b/gi, '#$2 ($1)')}`).join('\n') : 'No Auto Generate events yet.'}
           </div>
         </section>
         {workerBoard}
