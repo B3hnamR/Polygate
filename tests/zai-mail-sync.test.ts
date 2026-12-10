@@ -217,6 +217,24 @@ test('unsaved delivery credentials do not persist readiness', async () => {
   expect(publicMailSettings().domains[0].delivery).toBeUndefined();
 });
 
+test('delivery-verified domain without routingStatus is usable and heals routingStatus', async () => {
+  delete mailState().domains![0].routingStatus;
+  await testWorkerInbox();
+  expect((await domainDeliveryStatus('example.com')).ok).toBe(true);
+  expect(mailState().domains![0].routingStatus).toBe('routed');
+  expect(usableMailDomains()).toEqual(['example.com']);
+  expect(isMailReady()).toBe(true);
+});
+
+test('one verified domain is ready even when another routed domain is unverified', async () => {
+  await testWorkerInbox();
+  expect((await domainDeliveryStatus('example.com')).ok).toBe(true);
+  updateMailSettings({ domains: ['example.com', 'second.example.com'] });
+  mailState().domains!.find(d => d.domain === 'second.example.com')!.routingStatus = 'routed';
+  expect(usableMailDomains()).toEqual(['example.com']);
+  expect(isMailReady()).toBe(true);
+});
+
 test('UI exposes four steps, preflight account picker and saved delivery action without deployment machinery', () => {
   const source = readFileSync(join(import.meta.dir, '../src/zai-mail.tsx'), 'utf8');
   for (const title of ['1. Signup domains', '2. Cloudflare access', '3. Verification inbox', '4. Mail routing and delivery']) expect(source).toContain(title);
