@@ -1,6 +1,6 @@
 // Where the app's window goes when it switches between the full dashboard and the compact portrait view. Pure functions, so they can be
 // tested without Electron: the caller passes the work areas of the connected displays.
-const COMPACT = { width: 380, height: 720, minWidth: 320, minHeight: 560 };
+const COMPACT = { width: 380, height: 720, minWidth: 320, minHeight: 460, maxWidth: 560 };
 const FULL_MIN = { width: 880, height: 650 };
 const MARGIN = 16;
 const FULL = { width: 1430, height: 970 };
@@ -35,11 +35,12 @@ function defaultCompact(area) {
   const height = Math.min(COMPACT.height, Math.max(COMPACT.minHeight, area.height - 2 * MARGIN));
   return { x: area.x + area.width - width - MARGIN, y: area.y + Math.round((area.height - height) / 2), width, height };
 }
-// The compact window has one fixed size (shrunk only to fit a small display); only where it sits is remembered.
+// The compact window remembers both its position and size, clamped within portrait bounds and fitted onto its display.
 const placeCompact = (saved, areas, primary) => {
-  const b = cleanBounds(saved, COMPACT.minWidth, COMPACT.minHeight), size = defaultCompact(primary);
-  const fixed = b && { x: b.x, y: b.y, width: size.width, height: size.height };
-  return fixed && reachable(fixed, areas) ? fitToArea(fixed, areas) : size;
+  const b = cleanBounds(saved, COMPACT.minWidth, COMPACT.minHeight);
+  if (!b) return defaultCompact(primary);
+  const clamped = { x: b.x, y: b.y, width: Math.min(COMPACT.maxWidth, Math.max(COMPACT.minWidth, b.width)), height: Math.max(COMPACT.minHeight, b.height) };
+  return reachable(clamped, areas) ? fitToArea(clamped, areas) : defaultCompact(primary);
 };
 // null means "no usable saved position": the caller keeps the window where it is.
 const placeFull = (saved, areas) => { const b = cleanBounds(saved, FULL_MIN.width, FULL_MIN.height); return b && reachable(b, areas) ? fitToArea(b, areas) : null; };

@@ -1,67 +1,404 @@
-import { useState } from 'react';
-import { Copy, Loader2, Maximize2, Pause, Pin, PinOff, Play, Power, PowerOff } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  ChevronRight,
+  Copy,
+  Loader2,
+  Maximize2,
+  PanelTopClose,
+  PanelTopOpen,
+  Pause,
+  Pin,
+  PinOff,
+  Play,
+  Power,
+  PowerOff,
+  Terminal,
+} from 'lucide-react';
 import { api } from './api';
-import { Badge, Logo, Select, ms, usePoll, gatewayState, type Snapshot } from './ui';
-import { clock, firstSentence, routeOptionLabel, warpLabel } from './mini-logic';
+import { Badge, Logo, Select, usePoll, gatewayState, type Snapshot } from './ui';
+import {
+  activeManagedExit,
+  clock,
+  exitGroupLabel,
+  filterMiniLogs,
+  firstSentence,
+  formatLatencyCompact,
+  formatTheosCompact,
+  formatTokensCompact,
+  issueTargetPage,
+  routeOptionLabel,
+  warpLabel,
+  zaiQuotaSummary,
+  type DeepaiMiniAvail,
+  type MiniTargetPage,
+  type ZaiMiniAvail,
+} from './mini-logic';
 
 type Metrics = { tokensPerSecond: number };
 type WarpInfo = { state: string; busy: boolean; egress: null | { ip: string; colo: string }; progress?: { message: string }; lastError?: string };
+type ExitGroupRegion = { region: string; state: string; exitIp?: string; location?: string; country?: string };
+type ExitGroupInfo = {
+  installed: boolean;
+  problem: string;
+  busy: string;
+  lastError: string;
+  running: boolean;
+  live: number;
+  config: { enabled: boolean; regions: string[] };
+  keys?: { saved: boolean };
+  regions: ExitGroupRegion[];
+};
+
+const HUD_KEY = 'polygate:mini:hud';
 const shortModel = (id: string) => id.replace(/^[^/]+\//, '');
 
-// The compact portrait view of the Windows app: just enough to follow the gateway from a small window kept beside other work.
-export function MiniView({ data, base, apiKey, busy, copy, notice, onToggle, onRoute, onFull, pinned, onPin }: { data: Snapshot; base: string; apiKey: string; busy: boolean; copy: (value: string) => void; notice: (message: string, kind?: 'ok' | 'error') => void; onToggle: () => void; onRoute: (id: string) => void; onFull: () => void; pinned: boolean; onPin: (value: boolean) => void }) {
+function readHudPref(): boolean {
+  try {
+    return localStorage.getItem(HUD_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+// The compact portrait view of the Windows app: live telemetry, pools, exits, and request diagnostics beside your editor.
+export function MiniView({
+  data,
+  base,
+  apiKey,
+  busy,
+  copy,
+  notice,
+  zaiAvail,
+  deepaiAvail,
+  onToggle,
+  onRoute,
+  onRotate,
+  onFull,
+  onRefresh,
+  pinned,
+  onPin,
+}: {
+  data: Snapshot;
+  base: string;
+  apiKey: string;
+  busy: boolean;
+  copy: (value: string) => void;
+  notice: (message: string, kind?: 'ok' | 'error') => void;
+  zaiAvail?: ZaiMiniAvail | null;
+  deepaiAvail?: DeepaiMiniAvail | null;
+  onToggle: () => void;
+  onRoute: (id: string) => void;
+  onRotate: (value: boolean) => void;
+  onFull: (page?: MiniTargetPage) => void;
+  onRefresh: () => void;
+  pinned: boolean;
+  onPin: (value: boolean) => void;
+}) {
   const metrics = usePoll<Metrics>('/admin/metrics', 5000).data;
-  const hasWarp = data.settings.routes.some(r => r.id === 'warp');
+  const managedExit = activeManagedExit(data.settings.routeId, data.settings.routes, data.settings);
   const [working, setWorking] = useState(false);
-  const warpPoll = usePoll<WarpInfo>('/admin/warp/status', working ? 2000 : 6000);
-  const warp = warpPoll.data; const connected = warp?.state === 'connected'; const connecting = working || !!warp?.busy;
+  const warpPoll = usePoll<WarpInfo>('/admin/warp/status', working ? 2000 : 6000, managedExit === 'warp');
+  const psiphonPoll = usePoll<ExitGroupInfo>('/admin/psiphon/status', working ? 2000 : 6000, managedExit === 'psiphon');
+  const surfsharkPoll = usePoll<ExitGroupInfo>('/admin/surfshark/status', working ? 2000 : 6000, managedExit === 'surfshark');
+
+  const [hud, setHud] = useState<boolean>(readHudPref);
+  const [onlyErrors, setOnlyErrors] = useState(false);
+  const [expanded, setExpanded] = useState('');
+  const [copiedTag, setCopiedTag] = useState<'' | 'base' | 'key'>('');
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const warp = warpPoll.data;
+  const psiphon = psiphonPoll.data;
+  const surfshark = surfsharkPoll.data;
+
   // The route in use stays in the list even when it has been switched off, so it shows its name and not a raw id.
   const routes = data.settings.routes.filter(r => r.enabled || r.id === data.settings.routeId);
-  const { total, success, latency } = data.stats; const rate = total ? Math.round(100 * success / total) : null;
-  const online = data.settings.enabled; const gs = gatewayState(data);
-  // Connecting can take a while (it may register first), so the button shows progress and the row polls faster meanwhile.
-  async function toggleWarp() {
-    setWorking(true);
-    try { await api(connected ? '/admin/warp/disconnect' : '/admin/warp/connect', {}); notice(connected ? 'WARP disconnected' : 'WARP connected'); }
-    catch (e: any) { notice(firstSentence(e?.message || 'WARP could not change', 160), 'error'); }
-    finally { setWorking(false); warpPoll.reload(); }
+  const activeRoute = routes.find(r => r.id === data.settings.routeId);
+  const { total, success, latency } = data.stats;
+  const rate = total ? Math.round((100 * success) / total) : null;
+  const online = data.settings.enabled;
+  const gs = gatewayState(data);
+  const inFlight = (data.queue?.active || 0) + (data.queue?.waiting || 0);
+  const errCount = data.logs.filter(r => r.status >= 400).length;
+  const visibleLogs = filterMiniLogs(data.logs, onlyErrors, 30);
+
+  const zaiEnabled = data.settings.providers.some(p => p.kind === 'zai' && p.enabled) || (zaiAvail?.total ?? 0) > 0;
+  const deepaiEnabled = data.settings.providers.some(p => p.kind === 'deepai' && p.enabled) || (deepaiAvail?.total ?? 0) > 0;
+  const zaiSum = zaiQuotaSummary(zaiAvail);
+  const dReady = Math.max(0, Number(deepaiAvail?.ready) || 0);
+  const dTotal = Math.max(0, Number(deepaiAvail?.total) || 0);
+
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const t = e.target as HTMLElement | null;
+      if (t && t.closest('input, textarea, select, [contenteditable="true"], [role="listbox"]')) return;
+      if (e.key === 'Escape' && expanded) {
+        setExpanded('');
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        if (!busy) onToggle();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [expanded, busy, onToggle]);
+
+  function toggleHud() {
+    const next = !hud;
+    setHud(next);
+    try { localStorage.setItem(HUD_KEY, next ? '1' : '0'); } catch {}
   }
-  return <div className="mini">
-    <header className="mini-head">
-      <Logo size={22} /><strong>Polygate</strong><span className="toolbar-spacer" />
-      <button className={`icon-button${pinned ? ' on' : ''}`} aria-pressed={pinned} aria-label="Keep on top of other windows" title={pinned ? 'Kept on top of other windows: click to let it go behind' : 'Keep on top of other windows'} onClick={() => onPin(!pinned)}>{pinned ? <Pin size={15} /> : <PinOff size={15} />}</button>
-      <button className="icon-button" aria-label="Open the full window" title="Back to the full window (Ctrl+Shift+M)" onClick={onFull}><Maximize2 size={15} /></button>
-    </header>
-    <section className="mini-card" aria-label="Gateway status">
-      <div className="mini-line"><Badge state={gs.badge}>{gs.label}</Badge><span className="toolbar-spacer" />
-        <button className="mini-button" disabled={busy} onClick={onToggle}>{online ? <Pause size={13} /> : <Play size={13} />}{online ? 'Pause' : 'Resume'}</button></div>
-      <div className="mini-field"><span className="subtle">Route</span>
-        <Select disabled={busy} aria-label="Route for requests" value={data.settings.routeId} onChange={id => { if (id === 'warp' && !connected && hasWarp) { notice('WARP is not connected yet: press Connect first.', 'error'); return; } onRoute(id); }}>
-          {routes.map(r => <option key={r.id} value={r.id}>{routeOptionLabel(r.name, data.routeInfo?.[r.id])}</option>)}
-        </Select></div>
-      {warp && warp.state !== 'disabled' && <div className="mini-warp">
-        <div className="mini-line"><span className="subtle">WARP</span><strong className={connected ? 'good' : ''}>{warpLabel(warp.state, connecting)}</strong><span className="toolbar-spacer" />
-          {warp.state !== 'not_installed' && <button className="mini-button" disabled={connecting} onClick={() => void toggleWarp()}>{connecting ? <Loader2 size={13} className="spin" /> : connected ? <PowerOff size={13} /> : <Power size={13} />}{connecting ? 'Wait…' : connected ? 'Disconnect' : 'Connect'}</button>}</div>
-        {connected && warp.egress && <div className="mini-route"><span className="subtle">Exit</span><strong>{warp.egress.colo} · {warp.egress.ip}</strong></div>}
+
+  function copyWithFeedback(tag: 'base' | 'key', value: string) {
+    copy(value);
+    setCopiedTag(tag);
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopiedTag(''), 1600);
+  }
+
+  async function toggleManagedExit(kind: 'warp' | 'psiphon' | 'surfshark', isConnected: boolean) {
+    const label = kind === 'warp' ? 'WARP' : kind === 'psiphon' ? 'Psiphon' : 'Surfshark';
+    setWorking(true);
+    try {
+      await api(`/admin/${kind}/${isConnected ? 'disconnect' : 'connect'}`, {});
+      notice(isConnected ? `${label} disconnected` : `${label} connected`);
+    } catch (e: any) {
+      notice(firstSentence(e?.message || `${label} could not change`, 160), 'error');
+    } finally {
+      setWorking(false);
+      if (kind === 'warp') void warpPoll.reload();
+      if (kind === 'psiphon') void psiphonPoll.reload();
+      if (kind === 'surfshark') void surfsharkPoll.reload();
+      onRefresh();
+    }
+  }
+
+  function renderExitRow() {
+    if (managedExit === 'warp' && warp && warp.state !== 'disabled') {
+      const connected = warp.state === 'connected';
+      const connecting = working || !!warp.busy;
+      return <div className="mini-exit">
+        <div className="mini-line">
+          <span className="subtle">WARP</span>
+          <strong className={connected ? 'good' : ''}>{warpLabel(warp.state, connecting)}</strong>
+          <span className="toolbar-spacer" />
+          {warp.state !== 'not_installed'
+            ? <button type="button" className="mini-button mini-inline-btn" disabled={connecting} onClick={() => void toggleManagedExit('warp', connected)}>
+                {connecting ? <Loader2 size={13} className="spin" /> : connected ? <PowerOff size={13} /> : <Power size={13} />}
+                {connecting ? 'Wait…' : connected ? 'Disconnect' : 'Connect'}
+              </button>
+            : <button type="button" className="mini-chip" onClick={() => onFull('WARP')}>Setup <ChevronRight size={12} /></button>}
+        </div>
+        {connected && warp.egress && <div className="mini-route"><span className="subtle">Exit</span><strong className="mono">{warp.egress.colo} · {warp.egress.ip}</strong></div>}
         {connecting && warp.progress?.message && <p className="subtle mini-note">{warp.progress.message}</p>}
         {!connecting && !connected && warp.lastError && <p className="mini-warn" title={warp.lastError}>{firstSentence(warp.lastError)}</p>}
+      </div>;
+    }
+
+    if (managedExit === 'psiphon' && psiphon) {
+      const connecting = working || !!psiphon.busy || (!psiphon.running && psiphon.regions?.some(r => r.state === 'starting'));
+      const readyRegions = psiphon.regions?.filter(r => r.state === 'ready') || [];
+      const canToggle = psiphon.installed && (psiphon.config?.regions?.length || 0) > 0;
+      const err = psiphon.problem || psiphon.lastError;
+      return <div className="mini-exit">
+        <div className="mini-line">
+          <span className="subtle">Psiphon</span>
+          <strong className={psiphon.running && psiphon.live > 0 ? 'good' : ''}>{exitGroupLabel(psiphon, working)}</strong>
+          <span className="toolbar-spacer" />
+          {canToggle
+            ? <button type="button" className="mini-button mini-inline-btn" disabled={connecting} onClick={() => void toggleManagedExit('psiphon', psiphon.running)}>
+                {connecting ? <Loader2 size={13} className="spin" /> : psiphon.running ? <PowerOff size={13} /> : <Power size={13} />}
+                {connecting ? 'Wait…' : psiphon.running ? 'Disconnect' : 'Connect'}
+              </button>
+            : <button type="button" className="mini-chip" onClick={() => onFull('Psiphon')}>Setup <ChevronRight size={12} /></button>}
+        </div>
+        {psiphon.running && readyRegions.length > 0 && <div className="mini-route">
+          <span className="subtle">Exits</span>
+          <strong className="mono">{readyRegions[0].region}{readyRegions[0].exitIp ? ` · ${readyRegions[0].exitIp}` : ''}{readyRegions.length > 1 ? ` (+${readyRegions.length - 1})` : ''}</strong>
+        </div>}
+        {!connecting && err && <p className="mini-warn" title={err}>{firstSentence(err)}</p>}
+      </div>;
+    }
+
+    if (managedExit === 'surfshark' && surfshark) {
+      const connecting = working || !!surfshark.busy;
+      const readyRegions = surfshark.regions?.filter(r => r.state === 'ready') || [];
+      const canToggle = surfshark.installed && !!surfshark.keys?.saved && (surfshark.config?.regions?.length || 0) > 0;
+      const err = surfshark.problem || surfshark.lastError;
+      return <div className="mini-exit">
+        <div className="mini-line">
+          <span className="subtle">Surfshark</span>
+          <strong className={surfshark.running && surfshark.live > 0 ? 'good' : ''}>{exitGroupLabel(surfshark, working)}</strong>
+          <span className="toolbar-spacer" />
+          {canToggle
+            ? <button type="button" className="mini-button mini-inline-btn" disabled={connecting} onClick={() => void toggleManagedExit('surfshark', surfshark.running)}>
+                {connecting ? <Loader2 size={13} className="spin" /> : surfshark.running ? <PowerOff size={13} /> : <Power size={13} />}
+                {connecting ? 'Wait…' : surfshark.running ? 'Disconnect' : 'Connect'}
+              </button>
+            : <button type="button" className="mini-chip" onClick={() => onFull('Surfshark')}>Setup <ChevronRight size={12} /></button>}
+        </div>
+        {surfshark.running && readyRegions.length > 0 && <div className="mini-route">
+          <span className="subtle">Exits</span>
+          <strong className="mono">{readyRegions[0].location || readyRegions[0].region}{readyRegions[0].exitIp ? ` · ${readyRegions[0].exitIp}` : ''}{readyRegions.length > 1 ? ` (+${readyRegions.length - 1})` : ''}</strong>
+        </div>}
+        {!connecting && err && <p className="mini-warn" title={err}>{firstSentence(err)}</p>}
+      </div>;
+    }
+
+    return null;
+  }
+
+  return <div className="mini">
+    <header className="mini-head">
+      <Logo size={20} />
+      <strong>Polygate</strong>
+      {inFlight > 0 && <span className="mini-live" title={`${data.queue.active} active, ${data.queue.waiting} waiting`}><i aria-hidden="true" />{data.queue.active}{data.queue.waiting ? `+${data.queue.waiting}` : ''} live</span>}
+      <span className="toolbar-spacer" />
+      <button type="button" className={`icon-button${hud ? ' on' : ''}`} aria-pressed={hud} aria-label={hud ? 'Expand route controls' : 'Collapse route controls (slim HUD)'} title={hud ? 'Expand route controls' : 'Slim HUD (collapse route controls)'} onClick={toggleHud}>
+        {hud ? <PanelTopOpen size={15} /> : <PanelTopClose size={15} />}
+      </button>
+      <button type="button" className={`icon-button${pinned ? ' on' : ''}`} aria-pressed={pinned} aria-label="Keep on top of other windows" title={pinned ? 'Kept on top of other windows: click to let it go behind' : 'Keep on top of other windows'} onClick={() => onPin(!pinned)}>
+        {pinned ? <Pin size={15} /> : <PinOff size={15} />}
+      </button>
+      <button type="button" className="icon-button" aria-label="Open the full window" title="Back to the full window (Ctrl+Shift+M)" onClick={() => onFull()}>
+        <Maximize2 size={15} />
+      </button>
+    </header>
+
+    <section className="mini-card" aria-label="Gateway status">
+      <div className="mini-line">
+        <Badge state={gs.badge}>{gs.label}</Badge>
+        {hud && <span className="mini-route-chip" title={data.settings.rotate ? 'Route rotation active' : activeRoute?.name || data.settings.routeId}>
+          {data.settings.rotate ? `Rotating · ${data.spread?.length || routes.length}` : activeRoute?.name || data.settings.routeId}
+        </span>}
+        <span className="toolbar-spacer" />
+        <button type="button" className="mini-button mini-inline-btn" disabled={busy} title={online ? 'Pause gateway (Ctrl+P)' : 'Resume gateway (Ctrl+P)'} onClick={onToggle}>
+          {online ? <Pause size={13} /> : <Play size={13} />}
+          {online ? 'Pause' : 'Resume'}
+        </button>
+      </div>
+
+      {!hud && <div className="mini-field">
+        <div className="mini-field-head">
+          <span className="subtle">Route</span>
+          {routes.length > 1 && <button type="button" className={`mini-chip-toggle${data.settings.rotate ? ' on' : ''}`} aria-pressed={!!data.settings.rotate} disabled={busy} onClick={() => onRotate(!data.settings.rotate)}>
+            {data.settings.rotate ? 'Rotate on' : 'Rotate off'}
+          </button>}
+        </div>
+        {data.settings.rotate
+          ? <div className="mini-rotate-box">
+              <span>Rotating across {data.spread?.length || routes.length} exits</span>
+              <button type="button" className="mini-chip" onClick={() => onFull('Routing')}>Routing <ChevronRight size={12} /></button>
+            </div>
+          : <Select disabled={busy} aria-label="Route for requests" value={data.settings.routeId} onChange={id => {
+              if (id === 'warp' && warp && warp.state !== 'connected') { notice('WARP is not connected yet: press Connect first.', 'error'); return; }
+              if (id === 'psiphon' && psiphon && !psiphon.running) { notice('Psiphon is not connected yet: press Connect first.', 'error'); return; }
+              if (id === 'surfshark' && surfshark && !surfshark.running) { notice('Surfshark is not connected yet: press Connect first.', 'error'); return; }
+              onRoute(id);
+            }}>
+              {routes.map(r => <option key={r.id} value={r.id}>{routeOptionLabel(r.name, data.routeInfo?.[r.id])}</option>)}
+            </Select>}
       </div>}
-      {gs.state === 'attention' && <p className="mini-warn">{data.ready.issues[0]?.message || 'No model or route can answer right now.'}</p>}
+
+      {!hud && renderExitRow()}
+
+      {gs.state === 'attention' && <button type="button" className="mini-warn-btn" onClick={() => onFull(issueTargetPage(data.ready.issues[0]?.page))} title="Open checklist in full window">
+        <AlertCircle size={13} />
+        <span>{firstSentence(data.ready.issues[0]?.message || 'No model or route can answer right now.', 130)}</span>
+        <ChevronRight size={13} />
+      </button>}
     </section>
+
+    {(zaiEnabled || deepaiEnabled) && <section className={`mini-pools${zaiEnabled && deepaiEnabled ? '' : ' single'}`} aria-label="Account pools">
+      {zaiEnabled && <button type="button" className="mini-pool-card" onClick={() => onFull('Z.ai')} title="Open Z.ai accounts & quotas in full window">
+        <div className="mini-pool-top">
+          <strong>Z.ai</strong>
+          <span className={`mini-pool-count ${zaiSum.ready > 0 ? 'good' : zaiSum.total > 0 ? 'warn' : 'neutral'}`}>
+            {zaiSum.total > 0 ? `${zaiSum.ready}/${zaiSum.total}` : '0'}
+          </span>
+        </div>
+        <span className="mini-pool-sub mono">
+          {zaiSum.hasQuota ? `5.4 ${formatTokensCompact(zaiSum.glm54Rem)} · F ${formatTokensCompact(zaiSum.flashRem)}` : zaiSum.total > 0 ? `${zaiSum.total} saved` : 'Open Z.ai'}
+        </span>
+      </button>}
+      {deepaiEnabled && <button type="button" className="mini-pool-card" onClick={() => onFull('DeepAI')} title="Open DeepAI accounts & Theos in full window">
+        <div className="mini-pool-top">
+          <strong>DeepAI</strong>
+          <span className={`mini-pool-count ${dReady > 0 ? 'good' : dTotal > 0 ? 'warn' : 'neutral'}`}>
+            {dTotal > 0 ? `${dReady}/${dTotal}` : '0'}
+          </span>
+        </div>
+        <span className="mini-pool-sub mono">
+          {dTotal > 0 ? `${formatTheosCompact(deepaiAvail?.availableTheos ?? 0)} Theos` : 'Open DeepAI'}
+        </span>
+      </button>}
+    </section>}
+
     <section className="mini-stats" aria-label="Last 24 hours">
-      <div className="mini-stat"><span>Requests</span><strong>{total.toLocaleString()}</strong></div>
-      <div className="mini-stat"><span>Success rate</span><strong className={rate === null ? '' : rate >= 90 ? 'good' : 'bad'}>{rate === null ? '-' : rate + '%'}</strong></div>
-      <div className="mini-stat"><span>Average time</span><strong>{ms(latency)}</strong></div>
-      <div className="mini-stat"><span>Speed</span><strong>{metrics?.tokensPerSecond ? metrics.tokensPerSecond + ' tok/s' : '-'}</strong></div>
+      <div className="mini-stat"><span>Reqs</span><strong>{total.toLocaleString()}</strong></div>
+      <div className="mini-stat"><span>OK</span><strong className={rate === null ? '' : rate >= 90 ? 'good' : rate >= 70 ? 'warn' : 'bad'}>{rate === null ? '-' : `${rate}%`}</strong></div>
+      <div className="mini-stat"><span>Avg</span><strong>{formatLatencyCompact(latency)}</strong></div>
+      <div className="mini-stat" title={metrics?.tokensPerSecond ? `${metrics.tokensPerSecond} tok/s` : undefined}><span>Speed</span><strong>{metrics?.tokensPerSecond ? `${metrics.tokensPerSecond}/s` : '-'}</strong></div>
     </section>
+
     <section className="mini-recent" aria-label="Recent requests">
-      <h2>Recent requests</h2>
-      {data.logs.length ? <ul>{data.logs.slice(0, 10).map(r => <li key={r.id} title={`${r.model}${r.error ? ' · ' + r.error : ''}`}><span className="mono subtle">{clock(r.time)}</span><span className="mini-model">{shortModel(r.model)}</span><span className={`mini-result ${r.status < 400 ? 'ok' : 'bad'}`}>{r.status < 400 ? 'OK' : r.status}</span><span className="mono subtle">{ms(r.ms)}</span></li>)}</ul>
-        : <p className="subtle">Requests from your tools appear here.</p>}
+      <div className="mini-recent-head">
+        <h2>Recent</h2>
+        <div className="mini-seg" role="group" aria-label="Filter recent requests">
+          <button type="button" className={!onlyErrors ? 'on' : ''} onClick={() => setOnlyErrors(false)}>All</button>
+          <button type="button" className={onlyErrors ? 'on' : ''} onClick={() => setOnlyErrors(true)}>Errors{errCount > 0 ? ` (${errCount})` : ''}</button>
+        </div>
+        <span className="toolbar-spacer" />
+        <button type="button" className="mini-link" onClick={() => onFull('Requests')}>View all</button>
+      </div>
+      {visibleLogs.length ? <ul>
+        {visibleLogs.map(r => {
+          const isOpen = expanded === r.id;
+          return <li key={r.id}>
+            <button type="button" className={`mini-req-row${isOpen ? ' open' : ''}`} aria-expanded={isOpen} title={`${r.model}${r.error ? ' · ' + r.error : ''}`} onClick={() => setExpanded(isOpen ? '' : r.id)}>
+              <span className="mono subtle">{clock(r.time)}</span>
+              <span className="mini-model">{shortModel(r.model)}</span>
+              <span className={`mini-result ${r.status < 400 ? 'ok' : 'bad'}`}>{r.status < 400 ? 'OK' : r.status}</span>
+              <span className="mono subtle mini-dur">{formatLatencyCompact(r.ms)}</span>
+            </button>
+            {isOpen && <div className="mini-req-detail">
+              <div className="mini-req-meta">
+                <span><small>Model</small><strong className="mono">{r.model}</strong></span>
+                <span><small>Route</small><strong>{r.route || 'direct'} · {r.protocol}</strong></span>
+                {r.provider && <span><small>Provider</small><strong>{r.provider}</strong></span>}
+                {((r.input || 0) > 0 || (r.output || 0) > 0) && <span><small>Tokens</small><strong className="mono">{formatTokensCompact(r.input)} in · {formatTokensCompact(r.output)} out</strong></span>}
+              </div>
+              {r.error && <p className="mini-req-err">{r.error}</p>}
+              {(r.error || r.hasDetail) && <div className="mini-req-actions">
+                {r.error && <button type="button" className="mini-chip" onClick={() => copy(r.error)}><Copy size={11} />Copy error</button>}
+                {r.hasDetail && <button type="button" className="mini-chip" onClick={() => onFull('Requests')}>Inspect <ChevronRight size={11} /></button>}
+              </div>}
+            </div>}
+          </li>;
+        })}
+      </ul> : <p className="subtle mini-empty">{onlyErrors && data.logs.length > 0 ? 'No failed requests in recent history.' : 'Requests from your tools appear here.'}</p>}
     </section>
+
     <footer className="mini-foot">
-      <button className="mini-button" onClick={() => copy(base)}><Copy size={13} />Base URL</button>
-      <button className="mini-button" disabled={!apiKey} onClick={() => copy(apiKey)}><Copy size={13} />API key</button>
+      <button type="button" className="mini-button" onClick={() => copyWithFeedback('base', base)}>
+        {copiedTag === 'base' ? <Check size={13} /> : <Copy size={13} />}
+        {copiedTag === 'base' ? 'Copied' : 'Base URL'}
+      </button>
+      <button type="button" className="mini-button" disabled={!apiKey} onClick={() => copyWithFeedback('key', apiKey)}>
+        {copiedTag === 'key' ? <Check size={13} /> : <Copy size={13} />}
+        {copiedTag === 'key' ? 'Copied' : 'API key'}
+      </button>
+      <button type="button" className="mini-button mini-foot-play" title="Open Playground in full window" onClick={() => onFull('Playground')}>
+        <Terminal size={13} />
+        Playground
+      </button>
     </footer>
   </div>;
 }

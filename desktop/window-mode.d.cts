@@ -1,5 +1,5 @@
 export type Bounds = { x: number; y: number; width: number; height: number };
-export const COMPACT: { width: number; height: number; minWidth: number; minHeight: number };
+export const COMPACT: { width: number; height: number; minWidth: number; minHeight: number; maxWidth: number };
 export const FULL_MIN: { width: number; height: number };
 export function cleanBounds(b: unknown, minWidth: number, minHeight: number): Bounds | null;
 export function reachable(b: Bounds, areas: Bounds[]): boolean;
