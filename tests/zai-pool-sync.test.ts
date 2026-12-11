@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { preserveTestState } from './setup';
 import { settings, stateDir } from '../backend/state';
 import type { ZaiAccount } from '../backend/types';
-import { acquireSlot, acquireZaiAccount, accountPoolState, availabilityMatrix, clearQuotaCap, isAccountSuspended, purgeDrainedAccounts, recordAccountError, releaseSlot, suspendedAccount, unavailableReason } from '../backend/zai-pool';
+import { acquireSlot, acquireZaiAccount, accountPoolState, availabilityMatrix, capModel, clearQuotaCap, isAccountSuspended, purgeDrainedAccounts, recordAccountError, releaseSlot, suspendedAccount, unavailableReason } from '../backend/zai-pool';
 import { zcodeDataDir } from '../backend/zai-paths';
 import { AutoGenerateController } from '../backend/zai-autogen';
 import { childGatewayOrigin, startGateway } from '../backend/main';
@@ -308,4 +308,40 @@ test('availabilityMatrix counts knownAccounts and sums GLM-5.3-Flash and GLM-5.4
   expect(matrix.models['GLM-5.4'].knownAccounts).toBe(1);
   expect(matrix.models['GLM-5.4'].knownRemaining).toBe(25000);
   expect(matrix.models['GLM-5.4'].quotaEligibleEstimate).toBe(25000);
+});
+
+test('availabilityMatrix separates per-model quota exhaustion from real blocks', () => {
+  const quotaCapped = account('zai-quota-cap', {
+    plans: [{ name: 'Start Plan', status: 'active', endsAt: NOW + 3600_000 }],
+    quotas: {
+      'GLM-5.4': { remaining: 0, total: 3_000_000, used: 3_000_000, resetsAt: NOW + 3600_000 },
+      'GLM-5.3-Flash': { remaining: 5_000_000, total: 5_000_000, used: 0, resetsAt: NOW + 3600_000 },
+    },
+  });
+  capModel(quotaCapped, 'GLM-5.4', 60_000, '11113', 'Daily ZCode token quota exhausted', true);
+
+  const realBlocked = account('zai-real-block', {
+    plans: [{ name: 'Start Plan', status: 'active', endsAt: NOW + 3600_000 }],
+    quotas: {
+      'GLM-5.4': { remaining: 3_000_000, total: 3_000_000, used: 0, resetsAt: NOW + 3600_000 },
+      'GLM-5.3-Flash': { remaining: 5_000_000, total: 5_000_000, used: 0, resetsAt: NOW + 3600_000 },
+    },
+  });
+  capModel(realBlocked, 'GLM-5.4', 60_000, '3012', 'Account flagged');
+
+  const fullyExhausted = account('zai-full-exhausted', {
+    plans: [{ name: 'Start Plan', status: 'active', endsAt: NOW + 3600_000 }],
+    quotas: {
+      'GLM-5.4': { remaining: 0, total: 3_000_000, used: 3_000_000, resetsAt: 0 },
+      'GLM-5.3-Flash': { remaining: 0, total: 5_000_000, used: 5_000_000, resetsAt: 0 },
+    },
+  });
+
+  settings.zai!.accounts = [quotaCapped, realBlocked, fullyExhausted];
+  const matrix = availabilityMatrix(NOW);
+  expect(matrix.blocked).toBe(1);
+  expect(matrix.quotaLimited).toBe(1);
+  expect(matrix.exhausted).toBe(1);
+  expect(matrix.models['GLM-5.4'].noCredit).toBe(2);
+  expect(matrix.models['GLM-5.4'].capped).toBe(1);
 });

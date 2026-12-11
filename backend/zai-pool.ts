@@ -14,7 +14,7 @@ export const MODEL_CAPS: Record<string, { context: number; maxOutput: number; vi
   'GLM-5.3-Flash': { context: 1_048_576, maxOutput: 128_000, vision: true },
 };
 export const DEFAULT_MAX_OUTPUT = 128_000;
-export const APP_VERSION = '4.0.0';
+export const APP_VERSION = '4.2.0';
 export const WINDOW_GRACE_MS = 30_000;
 export const DEFAULT_POOL_SETTINGS = {
   poolMode: 'pool' as const,
@@ -53,8 +53,20 @@ export const activeAccount = () => {
 export const label = (a: ZaiAccount) => a.name || a.email || a.id.slice(0, 8);
 export const zaiBaseUrl = () => (settings.providers.find(p => p.id === ZAI_ID)?.baseUrl || ZAI_BASE).replace(/\/$/, '');
 
+function semverOlder(a: string, b: string): boolean {
+  const pa = a.split('.').map(n => Number.parseInt(n, 10));
+  const pb = b.split('.').map(n => Number.parseInt(n, 10));
+  if (pa.length !== 3 || pb.length !== 3 || pa.some(Number.isNaN) || pb.some(Number.isNaN)) return false;
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] < pb[i];
+  }
+  return false;
+}
+
 export function zaiClientVersion() {
-  return (zaiState().clientVersion || APP_VERSION).trim() || APP_VERSION;
+  const saved = (zaiState().clientVersion || '').trim();
+  if (!saved || semverOlder(saved, APP_VERSION)) return APP_VERSION;
+  return saved;
 }
 
 export function clientHeaders(
@@ -275,7 +287,9 @@ export function isModelCapped(a: ZaiAccount, model: string, now = Date.now()): b
   return !!(cap && cap.releaseAt > now);
 }
 
-const isQuotaCap = (code: string) => ['WINDOW_CLOSED', 'MODEL_CAPPED', '11113', '1005', 'http_402'].includes(code);
+export const isQuotaCap = (code: string) => ['WINDOW_CLOSED', 'MODEL_CAPPED', '11113', '1005', 'http_402', '402'].includes(code);
+const isQuotaCapEntry = (cap?: { code?: string; message?: string }) =>
+  !!cap && (isQuotaCap(cap.code || '') || /\bquota\b.*\b(exhausted|exceeded)\b/i.test(cap.message || ''));
 
 export function capModel(a: ZaiAccount, model: string, durationMs: number, code: string, message: string, quotaOnly = false) {
   const releaseAt = Date.now() + Math.max(1000, durationMs);
@@ -709,15 +723,21 @@ export function availabilityMatrix(now = Date.now()) {
         entry.capped++;
         capReason = a.blocked[model].message || 'Blocked by Z.ai';
       } else if ((a.exhausted?.[model] || 0) > now) {
-        status = 'capped';
-        entry.capped++;
+        status = 'no_credit';
+        entry.noCredit++;
         releaseAt = a.exhausted![model];
-        capReason = 'Quota exhausted';
+        capReason = 'Daily quota exhausted';
       } else if (a.modelCaps?.[model] && a.modelCaps[model].releaseAt > now) {
-        status = 'capped';
-        entry.capped++;
-        releaseAt = a.modelCaps[model].releaseAt;
-        capReason = a.modelCaps[model].message || a.modelCaps[model].code;
+        const cap = a.modelCaps[model];
+        if (isQuotaCapEntry(cap)) {
+          status = 'no_credit';
+          entry.noCredit++;
+        } else {
+          status = 'capped';
+          entry.capped++;
+        }
+        releaseAt = cap.releaseAt;
+        capReason = cap.message || cap.code;
       } else if (a.quotas && Object.keys(a.quotas).length && !q) {
         status = 'no_entitlement';
         entry.noEntitlement++;
@@ -761,7 +781,18 @@ export function availabilityMatrix(now = Date.now()) {
   const dead = accounts.filter(a => accountPoolState(a, now) === 'dead').length;
   const paused = accounts.filter(a => !a.enabled).length;
   const withPlan = accounts.filter(a => !!a.plans?.length && isPlanActive(a, now)).length;
-  const blocked = accounts.filter(a => Object.keys(a.blocked || {}).length > 0 || Object.values(a.modelCaps || {}).some(c => c.releaseAt > now)).length;
+  const blocked = accounts.filter(a =>
+    Object.keys(a.blocked || {}).length > 0
+    || Object.values(a.modelCaps || {}).some(c => c.releaseAt > now && !isQuotaCapEntry(c)),
+  ).length;
+  const quotaLimited = accounts.filter(a => {
+    const st = accountPoolState(a, now);
+    if (st === 'exhausted' || st === 'dead') return false;
+    const hasExhaustedFlag = Object.values(a.exhausted || {}).some(t => t > now);
+    const hasQuotaCap = Object.values(a.modelCaps || {}).some(c => c.releaseAt > now && isQuotaCapEntry(c));
+    const hasZeroBucket = Object.entries(a.quotas || {}).some(([m, q]) => (q.total || 0) > 0 && !isModelEligible(a, m, now));
+    return hasExhaustedFlag || hasQuotaCap || hasZeroBucket;
+  }).length;
   const inFlightTotal = accounts.reduce((sum, a) => sum + getInFlight(a.id), 0);
   return {
     poolMode: zaiPoolMode(),
@@ -774,6 +805,7 @@ export function availabilityMatrix(now = Date.now()) {
     paused,
     withPlan,
     blocked,
+    quotaLimited,
     inFlightTotal,
     counts: { total: accounts.length, ready, cooling, exhausted, dead },
     breaker: edgeBreaker.status(),

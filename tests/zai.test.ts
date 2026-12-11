@@ -7,6 +7,7 @@ process.env.POLYGATE_ADMIN_TOKEN = 'test-admin-secret';
 const { startGateway } = await import('../backend/main');
 const { settings, models, removeModels, publicSettings, redactError, ZAI_ID } = await import('../backend/state');
 const zai = await import('../backend/zai');
+const zaiPool = await import('../backend/zai-pool');
 const fixture = JSON.parse(readFileSync(path.join(import.meta.dir, 'fixtures', 'zcode-stream.json'), 'utf8'));
 
 const jwt = (claims: any) => ['e30', Buffer.from(JSON.stringify(claims)).toString('base64url'), 'sig'].join('.');
@@ -112,7 +113,7 @@ test('the billing balance gives each model its live quota and reset; later and e
   expect(quotas['GLM-5.3-Flash'].remaining).toBe(9000);
 });
 
-test('the request keeps ZCode 4.0.0\'s three-block system envelope, keeps caller system in messages, annotates images and cache_control, and maps reasoning effort', () => {
+test('the request keeps ZCode 4.2.0\'s three-block system envelope, keeps caller system in messages, annotates images and cache_control, and maps reasoning effort', () => {
   const body = zai.zaiBody({
     messages: [
       { role: 'system', content: 'Be brief.' },
@@ -179,7 +180,12 @@ test('import checks the account with Z.ai, keeps the token out of every listing,
   expect((await admin('/admin/zai/import', { text: jwt({ user_id: '99999999-9999-4999-8999-999999999999' }) })).status).toBe(401);
   const first = await admin('/admin/zai/import', { text: copyA });
   expect(first.status).toBe(200);
-  expect(billing.at(-1)).toMatchObject({ 'x-device-mid': 'device-a', 'x-zcode-app-version': '4.0.0', 'x-api-key': tokenA, 'x-zcode-query-source': 'main_turn' });
+  expect(billing.at(-1)).toMatchObject({ 'x-device-mid': 'device-a', 'x-zcode-app-version': '4.2.0', 'x-api-key': tokenA, 'x-zcode-query-source': 'main_turn' });
+  zaiPool.zaiState().clientVersion = '4.0.0';
+  expect(zaiPool.zaiClientVersion()).toBe('4.2.0');
+  zaiPool.zaiState().clientVersion = '4.3.0';
+  expect(zaiPool.zaiClientVersion()).toBe('4.3.0');
+  delete zaiPool.zaiState().clientVersion;
   const second = await admin('/admin/zai/import', { text: tokenB });
   expect(second.status).toBe(200);
   const list = await admin('/admin/zai');
@@ -386,4 +392,43 @@ test('GLM-5.4 reasoning and guidance toggles persist immediately via /admin/zai/
   expect(fetched.status).toBe(200);
   expect(fetched.body.settings.glm54Reasoning).toEqual(wanted);
   await admin('/admin/zai/settings', { glm54Reasoning: { enabled: false, maxEffort: 'high', thinkingHistory: 'follow_client', discussBeforeDiverging: false, executionPacing: false } });
+});
+
+test('client-sync rejects server-session custom paths and partial provider edit keeps enabled flag', async () => {
+  const prevDesktop = process.env.POLYGATE_DESKTOP;
+  delete process.env.POLYGATE_DESKTOP;
+  try {
+    const sess = await fetch(base + '/admin/session', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test-admin-secret', 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(sess.status).toBe(200);
+    const cookie = (sess.headers.get('set-cookie') || '').split(';')[0];
+    const remoteCustom = await fetch(base + '/admin/zai/client-sync', {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ dryRun: true, path: 'C:\\Windows\\win.ini' }),
+    });
+    expect(remoteCustom.status).toBe(403);
+    const remoteDefault = await fetch(base + '/admin/zai/client-sync', {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ dryRun: true }),
+    });
+    expect(remoteDefault.status).toBe(200);
+  } finally {
+    if (prevDesktop !== undefined) process.env.POLYGATE_DESKTOP = prevDesktop;
+  }
+
+  const zaiProvider = settings.providers.find(p => p.id === ZAI_ID)!;
+  const prevEnabled = zaiProvider.enabled;
+  try {
+    zaiProvider.enabled = false;
+    const partial = await admin('/admin/providers', { id: ZAI_ID, kind: 'zai', name: zaiProvider.name, baseUrl: zaiProvider.baseUrl, apiKey: '' });
+    expect(partial.status).toBe(200);
+    expect(zaiProvider.enabled).toBe(false);
+  } finally {
+    zaiProvider.enabled = prevEnabled;
+  }
 });

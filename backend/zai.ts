@@ -57,7 +57,7 @@ export { freshZaiModels as freshModels } from './zai-pool';
 
 export const zaiRequestContext = new AsyncLocalStorage<{ nativeAnthropic?: any; affinityScope?: string; clientKeyId?: string; clientStream?: boolean; includeUsage?: boolean }>();
 
-// The ZCode 4.0.0 app's own three-block system envelope (zcode_bootstrap.py). Fingerprinted byte-for-byte upstream.
+// The ZCode 4.2.0 app's own three-block system envelope (zcode_bootstrap.py). Fingerprinted byte-for-byte upstream.
 export const ZCODE_IDENTITY = 'You are ZCode, an interactive agent';
 export const ZCODE_HARNESS = `
 You are an agent working with the user toward their goals, using your own judgment along the way.
@@ -711,6 +711,7 @@ async function zaiChatOnce(
     const { system, messages, tools, tool_choice } = body;
     const input = accounting ? Math.ceil(JSON.stringify({ system, messages, tools, tool_choice }).length / 4) : 0;
 
+    let authRefreshed = false;
     for (let attempt = 1; ; attempt++) {
       const route = routeForProvider(p, model);
       const credentials = credentialKey(a);
@@ -731,6 +732,11 @@ async function zaiChatOnce(
       if (isOverload(status, code)) return fail(503, `Z.ai's ${model} is overloaded and did not answer after ${OVERLOAD.attempts} tries. Try again in a minute.`);
       if (credentialKey(a) !== credentials || !zaiAccounts().includes(a)) return fail(status, message);
       if (status === 401) {
+        if (!authRefreshed && await refreshAccountToken(a, true, credentials).catch(() => false)) {
+          authRefreshed = true;
+          attempt--;
+          continue;
+        }
         a.problem = 'Z.ai rejected its token (HTTP 401).';
         persist();
         return fail(503, `Z.ai rejected the token of account "${label(a)}". Import a fresh copy of it, or choose another account under Providers → Z.ai (ZCode).`);

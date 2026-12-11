@@ -781,7 +781,7 @@ def device_login(chat_token, log=print, force_direct: bool = False, refresh_cook
     cb_ok = False
     for _try in range(3):
         try:
-            cr = _oauth_request('GET', redirect_uri + f'?code={m.group(1)}&state={state}',
+            cr = _oauth_request('GET', CALLBACK + f'?code={m.group(1)}&state={state}',
                               headers=cb, timeout=30, verify=_VERIFY)
             cb_ok = cr.status_code < 500
         except requests.RequestException as e:

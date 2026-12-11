@@ -585,10 +585,13 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
             <AlertCircle size={16} />
             <div style={{ flex: 1 }}>
               <p>
-                <strong>Z.ai blocked domains (EMAIL_DOMAIN_BLOCKED):</strong> {data.blockedDomains.join(', ')}
+                <strong>Blocked by Z.ai:</strong> <span className="mono">{data.blockedDomains.join(', ')}</span>
               </p>
-              <Button style={{ marginTop: 6 }} disabled={!!busy} onClick={async () => { if (await confirm('Clear the list of Z.ai blocked domains?', { title: 'Clear blocked domains', confirm: 'Clear' })) void run('clear-blk', '/admin/zai/mail/blocked/clear', {}, 'Cleared blocked domain list'); }}>
-                Clear Block List
+              <p className="subtle" style={{ marginTop: 4 }}>
+                Z.ai rejected signups using {data.blockedDomains.length === 1 ? 'this domain' : 'these domains'}. Switch to another domain or clear the list to retry.
+              </p>
+              <Button style={{ marginTop: 8 }} disabled={!!busy} onClick={async () => { if (await confirm('Clear the list of Z.ai blocked domains?', { title: 'Clear blocked domains', confirm: 'Clear' })) void run('clear-blk', '/admin/zai/mail/blocked/clear', {}, 'Cleared blocked domain list'); }}>
+                Clear blocked domains
               </Button>
             </div>
           </div>

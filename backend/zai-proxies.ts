@@ -144,18 +144,34 @@ export async function pickZaiClaimProxy(pinned = '', signal?: AbortSignal): Prom
   return (await poolScript<string | null>(`result=None\nfor recheck in (False,True):\n if recheck: p.cmd_recheck()\n for socks,tries in ((True,25),(True,40),(False,40)):\n  result=p.pick_verified(tries=tries,socks=socks)\n  if result: break\n if result: break`, [], { signal, timeout: 600_000 })) || '';
 }
 
+export function listVerifiedZaiProxies(opts: { types?: string; country?: string } = {}): { url: string; proto: string; host: string; country: string }[] {
+  const pf = proxyFilterState();
+  const used = new Set([...ledger('proxies_used.txt'), ...(pf.usedProxies || [])]);
+  const bad = new Set([...ledger('proxies_bad.txt'), ...(pf.badProxies || [])]);
+  const pool = Object.values(readJson('pool.json', {})) as any[];
+  const types = opts.types === 'socks' ? ['socks4', 'socks5'] : opts.types === 'http' ? ['http', 'https'] : opts.types && opts.types !== 'all' ? opts.types.split(',') : [];
+  const countries = readJson('ip_country.json', {});
+  const country = (opts.country || 'ALL').toUpperCase();
+  const out: { url: string; proto: string; host: string; country: string }[] = [];
+  for (const p of pool) {
+    if (!(p?.last_ok > 0)) continue;
+    const res = p.last_result || (p.last_check <= p.last_ok ? 'ok' : 'fail');
+    if (res !== 'ok' || (p.fails || 0) > 3) continue;
+    if (!p.url || used.has(p.url) || bad.has(p.url)) continue;
+    if (types.length && !types.includes(p.proto)) continue;
+    const c = String(countries[p.host] || p.country || '').toUpperCase();
+    if (country !== 'ALL' && c !== country) continue;
+    out.push({ url: String(p.url), proto: String(p.proto || ''), host: String(p.host || ''), country: c });
+  }
+  return out;
+}
+
 export function zaiProxyStatus(opts: { types?: string; country?: string } = {}) {
   const pf = proxyFilterState();
   const used = new Set([...ledger('proxies_used.txt'), ...(pf.usedProxies || [])]);
   const bad = new Set([...ledger('proxies_bad.txt'), ...(pf.badProxies || [])]);
   const dead = readJson('dead_cache.json', { ep: {}, px: {} });
-  const pool = Object.values(readJson('pool.json', {})) as any[];
-  const types = opts.types === 'socks' ? ['socks4', 'socks5'] : opts.types === 'http' ? ['http', 'https'] : opts.types && opts.types !== 'all' ? opts.types.split(',') : [];
-  const countries = readJson('ip_country.json', {});
-  const country = (opts.country || 'ALL').toUpperCase();
-  const verified = pool.filter(p => p.last_ok > 0 && (p.last_result || (p.last_check <= p.last_ok ? 'ok' : 'fail')) === 'ok' && p.fails <= 3
-    && !used.has(p.url) && !bad.has(p.url) && (!types.length || types.includes(p.proto))
-    && (country === 'ALL' || String(countries[p.host] || p.country || '').toUpperCase() === country));
+  const verified = listVerifiedZaiProxies(opts);
   return { config: pf, verifyJob: { ...verifyJob }, verifiedCount: verified.length,
     usedCount: used.size, badCount: bad.size, deadCount: Object.keys(dead.ep || {}).length + Object.keys(dead.px || {}).length,
     countryCount: Object.keys(readJson('ip_country.json', pf.countries || {})).length };

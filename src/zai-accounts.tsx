@@ -22,7 +22,7 @@ type ModelSummary={
 };
 type PoolAvail={
   total:number;ready:number;cooling?:number;exhausted?:number;dead?:number;paused?:number;
-  withPlan?:number;blocked?:number;inFlightTotal?:number;
+  withPlan?:number;blocked?:number;quotaLimited?:number;inFlightTotal?:number;
   counts?:{total:number;ready:number;cooling:number;exhausted:number;dead:number};
   breaker?:{open:boolean;until:number;reason?:string;strikes?:number};
   models?:Record<string,ModelSummary>;
@@ -30,6 +30,8 @@ type PoolAvail={
 type List={active:string;poolMode?:'pool'|'single';strategy?:ZaiStrategy;accounts:Account[];pool?:PoolAvail;settings?:any};
 type OAuthFlow={state:'idle'|'starting'|'awaiting_user'|'registering'|'done'|'cancelled'|'expired'|'error';verificationUrl?:string;email?:string;error?:string;expiresAt?:number};
 type ZcodeAppInfo={detected?:boolean;loggedIn?:boolean;installed?:boolean;running?:boolean;path?:string;count?:number;detail?:string};
+
+const isQuotaCap=(c?:ZaiModelCap)=>!!c&&(['WINDOW_CLOSED','MODEL_CAPPED','11113','1005','http_402','402'].includes(c.code)||/\bquota\b.*\b(exhausted|exceeded)\b/i.test(c.message||''));
 
 const STRATEGY_LABELS:[ZaiStrategy,string][]=[
   ['drain_first','Drain nearest-reset / lowest first (recommended)'],
@@ -205,6 +207,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
         <div className="zai-metrics">
           {avail?.withPlan!==undefined&&<span><strong>{avail.withPlan}</strong> with plan</span>}
           {!!exhaustedCount&&<span className="amber"><strong>{exhaustedCount}</strong> exhausted</span>}
+          {!!avail?.quotaLimited&&<span className="amber"><strong>{avail.quotaLimited}</strong> quota limited</span>}
           {!!avail?.blocked&&<span className="red"><strong>{avail.blocked}</strong> blocked</span>}
           {!!avail?.inFlightTotal&&<span><strong>{avail.inFlightTotal}</strong> in flight</span>}
         </div>
@@ -328,7 +331,8 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
           const now=Date.now();
           const activePlan=a.plans?.find(p=>p.status==='active'&&(!p.endsAt||p.endsAt>now));
           const tokenExpired=!!a.expiresAt&&a.expiresAt<=now;
-          const hasRecoverableIssue=!!a.problem&&!a.suspended||Object.keys(a.blocked||{}).length>0||Object.keys(a.modelCaps||{}).length>0;
+          const hasActiveBlockCap=Object.values(a.modelCaps||{}).some(c=>c.releaseAt>now&&!isQuotaCap(c));
+          const hasRecoverableIssue=(!!a.problem&&!a.suspended)||Object.keys(a.blocked||{}).length>0||hasActiveBlockCap;
           const isDead=a.state==='dead'||a.suspended;
 
           return <div key={a.id} className={`zai-card ${a.active?'active':''} ${!a.enabled?'off':''} ${isDead?'dead':''}`}>
@@ -374,9 +378,11 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
                 const pct=q.total>0?Math.max(0,Math.min(100,Math.round((q.remaining/q.total)*100))):0;
                 const cap=a.modelCaps?.[model];
                 const blk=a.blocked?.[model];
-                const capActive=cap&&cap.releaseAt>now;
+                const capActive=!!cap&&cap.releaseAt>now;
+                const capIsQuota=capActive&&isQuotaCap(cap);
+                const capIsBlock=capActive&&!capIsQuota;
                 const hasPending=(q.pendingRemaining||0)>0&&(q.pendingStartsAt||0)>now;
-                const tone:'ok'|'low'|'warn'=capActive||blk||pct===0?'warn':pct<=15?'low':'ok';
+                const tone:'ok'|'low'|'warn'=blk||capIsBlock?'warn':capIsQuota||pct<=15?'low':'ok';
                 return <div key={model} className={`quota-tile ${tone}`}>
                   <QuotaRing pct={pct} tone={tone} size={28} label={`${model} ${pct}% remaining`}/>
                   <div className="quota-tile-main">
@@ -391,7 +397,8 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
                     {(q.resetsAt>now||hasPending||capActive||blk)&&<div className="quota-tile-sub muted">
                       {q.resetsAt>now&&<span>Resets {when(q.resetsAt)}</span>}
                       {hasPending&&<span>+{fmtTokens(q.pendingRemaining!)} opens {when(q.pendingStartsAt!)}</span>}
-                      {(capActive||blk)&&<span className="red">{blk?blk.message:cap?.message}</span>}
+                      {(blk||capIsBlock)&&<span className="red">{blk?blk.message:cap?.message}</span>}
+                      {capIsQuota&&<span className="amber">{cap?.message}</span>}
                     </div>}
                   </div>
                 </div>;
