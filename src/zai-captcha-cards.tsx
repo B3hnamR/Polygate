@@ -108,6 +108,12 @@ function CaptchaCard({
     setPieceNat(null);
   }, [card.id]);
 
+  useEffect(() => {
+    if (card.status !== 'waiting' && (busy === 'solve' || busy === 'refresh')) {
+      setBusy('');
+    }
+  }, [card.status, busy]);
+
   const clampDx = (val: number) => Math.max(0, Math.min(maxDx, Math.round(val)));
 
   const submitSolve = async (nextDx = dx) => {
@@ -136,7 +142,7 @@ function CaptchaCard({
   };
 
   const requestAbandon = async () => {
-    if (busy) return;
+    if (busy === 'abandon') return;
     setBusy('abandon');
     try {
       await api('/admin/zai/captcha-cards/abandon', { id: card.id });
@@ -164,7 +170,12 @@ function CaptchaCard({
     return clampDx(cssX - geometry.puzzleLeftCss - offset);
   };
 
+  const cancelDrag = () => {
+    dragRef.current = null;
+  };
+
   const onStagePointerDown = (e: React.PointerEvent<HTMLDivElement>, kind: 'stage' | 'piece') => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (busy || card.status !== 'waiting') return;
     e.preventDefault();
     e.stopPropagation();
@@ -201,6 +212,7 @@ function CaptchaCard({
   };
 
   const onFinePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (busy || card.status !== 'waiting') return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -240,6 +252,8 @@ function CaptchaCard({
       aria-label={`Captcha for worker ${shortWorker(card.workerId)}`}
       onKeyDown={e => {
         if (locked) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('button, a, input, select, textarea')) return;
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
           setDx(v => clampDx(v - (e.shiftKey ? 5 : 1)));
@@ -276,6 +290,8 @@ function CaptchaCard({
         onPointerDown={e => onStagePointerDown(e, 'stage')}
         onPointerMove={onStagePointerMove}
         onPointerUp={onStagePointerUp}
+        onPointerCancel={cancelDrag}
+        onLostPointerCapture={cancelDrag}
       >
         <img
           src={at(`/admin/zai/captcha-cards/${card.id}/img/bg`)}
@@ -345,6 +361,8 @@ function CaptchaCard({
           onPointerDown={onFinePointerDown}
           onPointerMove={onFinePointerMove}
           onPointerUp={onFinePointerUp}
+          onPointerCancel={cancelDrag}
+          onLostPointerCapture={cancelDrag}
         >
           <div
             className="solve-fine-handle"
@@ -363,7 +381,7 @@ function CaptchaCard({
         <Button variant="quiet" disabled={locked} onClick={() => void requestRefresh()} title="Request a different puzzle image">
           <RefreshCw size={13} /> Refresh
         </Button>
-        <Button variant="danger" disabled={!!busy} onClick={() => void requestAbandon()} title="Skip / cancel this captcha attempt">
+        <Button variant="danger" disabled={busy === 'abandon'} onClick={() => void requestAbandon()} title="Skip / cancel this captcha attempt">
           <X size={13} /> Cancel
         </Button>
       </div>

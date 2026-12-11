@@ -176,6 +176,8 @@ export function playwrightBrowsersDir(): string {
   if (hasRunnablePlaywrightChromium(writable)) return writable;
   const bundled = findBundledPlaywrightBrowsersDir();
   if (bundled) return bundled;
+  const osDefault = defaultPlaywrightBrowsersDir();
+  if (process.platform === 'linux' && hasRunnablePlaywrightChromium(osDefault)) return osDefault;
   return process.platform === 'linux' ? writable : '';
 }
 

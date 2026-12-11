@@ -39,10 +39,10 @@ import { stopDeepaiFixRouting } from './deepai-proxies';
 import { closeDeepaiProofHelpers } from './deepai-proof';
 import { handleDeepaiFindService, handleDeepaiTheosExtension, handleDeepaiTranscribe, handleDeepaiUsageExtension, handleDeepaiWebSearch } from './deepai';
 const mimeTypes:Record<string,string>={'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.json':'application/json','.png':'image/png','.ico':'image/x-icon','.woff':'font/woff','.woff2':'font/woff2','.map':'application/json','.txt':'text/plain'};
-export function childGatewayOrigin(host:string,port:number):string{
+export function childGatewayOrigin(host:string,port:number,tls=false):string{
   const bare=host.replace(/^\[|\]$/g,'');
   const target=bare==='::'||bare==='0:0:0:0:0:0:0:0'?'::1':bare==='0.0.0.0'?'127.0.0.1':bare;
-  return `http://${target.includes(':')?`[${target}]`:target}:${port}`;
+  return `${tls?'https':'http'}://${target.includes(':')?`[${target}]`:target}:${port}`;
 }
 export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),host=serverConfig().host){
   const token=process.env.POLYGATE_ADMIN_TOKEN||randomBytes(32).toString('hex');rememberAdminToken(token);
@@ -136,8 +136,9 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
   if(recoveryOnly)console.error('[https] Configured certificate is unavailable; HTTP recovery is loopback-only until issuance succeeds.');
   let actual=server.port as number;
   // Wildcard listeners advertise a connectable address in the same IP family.
+  let activeTls=Boolean(secure.tls);
   const updateChildOrigins=(listenerHost:string)=>{
-    const origin=childGatewayOrigin(listenerHost,actual);
+    const origin=childGatewayOrigin(listenerHost,actual,activeTls);
     setEngineGateway(origin);
     setGeneratorGateway(origin, settings.keys[0]?.value || '', token);
   };
@@ -159,9 +160,9 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
         catch(restore){console.error('[https] Could not restore the previous listener:',redactError(String(restore)));}
         throw e;
       }
-      server=next;actual=next.port as number;current={...o,port:actual};updateChildOrigins(current.host);return actual;
+      server=next;actual=next.port as number;current={...o,port:actual};activeTls=Boolean(current.tls);updateChildOrigins(current.host);return actual;
     }
-    const old=server;server=next;actual=next.port as number;current={...o,port:actual};updateChildOrigins(current.host);old.stop();return actual;
+    const old=server;server=next;actual=next.port as number;current={...o,port:actual};activeTls=Boolean(current.tls);updateChildOrigins(current.host);old.stop();return actual;
   };
   let closing:Promise<void>|undefined;
   const close=()=>closing??=(async()=>{clearInterval(timer);clearTimeout(backupPrune);clearTimeout(enginePrune);stopAutoChecks();stopZaiMaintenance();stopDeepaiMaintenance();stopDeepaiFixRouting();closeDeepaiLogins();closeDeepaiProofHelpers();stopClaimScheduler();autoGenerate.stop();stopGeneratorWorker();clearAllCaptchaCards();stopZaiProxyVerify();captchaPool.stop();stopNotifier();stopRecheck();stopPool();logEvent('info','gateway','Polygate is stopping');stopMcp();flushKeys();server.stop(true);stopHttps();stopBridge();closeSocksBridges();stopAgent();await Promise.all([stopWarp(),stopPsiphon(),stopSurfshark(),stopEngine()]);})();

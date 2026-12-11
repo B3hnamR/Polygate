@@ -253,7 +253,7 @@ export function ZaiGeneratorPage({
     ? autoForm?.captcha === 'cards'
     : manualForm?.options.captcha === 'cards';
   const cardsPoll = usePoll<{ cards: CaptchaCardItem[]; count: number; counts?: { manual: number; autogen: number } }>(
-    '/admin/zai/captcha-cards',
+    `/admin/zai/captcha-cards?kind=${mode}`,
     liveWorkers || viewTab === 'captchas' || liveCardsStrategy ? 1500 : 6000,
   );
 

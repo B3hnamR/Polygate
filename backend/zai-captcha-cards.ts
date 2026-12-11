@@ -199,7 +199,9 @@ export function publishCaptchaCard(input: {
 export function waitForCaptchaAction(
   id: string,
   timeoutMs = 25_000,
+  signal?: AbortSignal,
 ): Promise<{ pending: true } | CaptchaCardAction> {
+  if (signal?.aborted) return Promise.resolve({ pending: true });
   const card = cards.get(id);
   if (!card) return Promise.resolve({ action: 'abandon' });
 
@@ -212,20 +214,31 @@ export function waitForCaptchaAction(
   const waitMs = Math.min(Math.max(1000, Number(timeoutMs) || 25_000), 30_000);
   return new Promise(resolve => {
     let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      card.waiters.delete(onAction);
+      signal?.removeEventListener('abort', onAbort);
+    };
     const onAction = (action: CaptchaCardAction) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      card.waiters.delete(onAction);
+      cleanup();
       resolve(action);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ pending: true });
     };
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      card.waiters.delete(onAction);
+      cleanup();
       resolve({ pending: true });
     }, waitMs);
     timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
     card.waiters.add(onAction);
   });
 }

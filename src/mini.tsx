@@ -97,7 +97,10 @@ export function MiniView({
   onPin: (value: boolean) => void;
 }) {
   const metrics = usePoll<Metrics>('/admin/metrics', 5000).data;
-  const managedExit = activeManagedExit(data.settings.routeId, data.settings.routes, data.settings);
+  const managedExit = activeManagedExit(data.settings.routeId, data.settings.routes, {
+    ...data.settings,
+    surfshark: data.surfsharkEnabled ? { enabled: true } : data.settings.surfshark,
+  });
   const [working, setWorking] = useState(false);
   const warpPoll = usePoll<WarpInfo>('/admin/warp/status', working ? 2000 : 6000, managedExit === 'warp');
   const psiphonPoll = usePoll<ExitGroupInfo>('/admin/psiphon/status', working ? 2000 : 6000, managedExit === 'psiphon');
@@ -205,7 +208,7 @@ export function MiniView({
     if (managedExit === 'psiphon' && psiphon) {
       const connecting = working || !!psiphon.busy || (!psiphon.running && psiphon.regions?.some(r => r.state === 'starting'));
       const readyRegions = psiphon.regions?.filter(r => r.state === 'ready') || [];
-      const canToggle = psiphon.installed && (psiphon.config?.regions?.length || 0) > 0;
+      const canToggle = (psiphon.running || !!psiphon.config?.enabled) && psiphon.installed && (psiphon.config?.regions?.length || 0) > 0;
       const err = psiphon.problem || psiphon.lastError;
       return <div className="mini-exit">
         <div className="mini-line">
@@ -230,7 +233,7 @@ export function MiniView({
     if (managedExit === 'surfshark' && surfshark) {
       const connecting = working || !!surfshark.busy;
       const readyRegions = surfshark.regions?.filter(r => r.state === 'ready') || [];
-      const canToggle = surfshark.installed && !!surfshark.keys?.saved && (surfshark.config?.regions?.length || 0) > 0;
+      const canToggle = (surfshark.running || !!surfshark.config?.enabled) && surfshark.installed && !!surfshark.keys?.saved && (surfshark.config?.regions?.length || 0) > 0;
       const err = surfshark.problem || surfshark.lastError;
       return <div className="mini-exit">
         <div className="mini-line">
@@ -298,9 +301,9 @@ export function MiniView({
               <button type="button" className="mini-chip" onClick={() => onFull('Routing')}>Routing <ChevronRight size={12} /></button>
             </div>
           : <Select disabled={busy} aria-label="Route for requests" value={data.settings.routeId} onChange={id => {
-              if (id === 'warp' && warp && warp.state !== 'connected') { notice('WARP is not connected yet: press Connect first.', 'error'); return; }
-              if (id === 'psiphon' && psiphon && !psiphon.running) { notice('Psiphon is not connected yet: press Connect first.', 'error'); return; }
-              if (id === 'surfshark' && surfshark && !surfshark.running) { notice('Surfshark is not connected yet: press Connect first.', 'error'); return; }
+              if (id === 'warp' && managedExit === 'warp' && warp && warp.state !== 'connected') { notice('WARP is not connected yet: press Connect first.', 'error'); return; }
+              if (id === 'psiphon' && managedExit === 'psiphon' && psiphon && !psiphon.running) { notice('Psiphon is not connected yet: press Connect first.', 'error'); return; }
+              if (id === 'surfshark' && managedExit === 'surfshark' && surfshark && !surfshark.running) { notice('Surfshark is not connected yet: press Connect first.', 'error'); return; }
               onRoute(id);
             }}>
               {routes.map(r => <option key={r.id} value={r.id}>{routeOptionLabel(r.name, data.routeInfo?.[r.id])}</option>)}

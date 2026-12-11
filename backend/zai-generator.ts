@@ -767,11 +767,6 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
     env.ZAI_CAPTCHA_STRATEGY = 'cards';
     env.ZAI_CAPTCHA_HUB_URL = gatewayLoopbackUrl;
     env.ZAI_CAPTCHA_HUB_TOKEN = gatewayAdminToken;
-    registerCaptchaWorker(workerId, {
-      kind: opts.kind === 'autogen' ? 'autogen' : 'manual',
-      ipSource: exit.exitLabel || exit.ipSource,
-      proxyUsed: redactError(exit.rawProxy || 'direct'),
-    });
   } else env.ZAI_CAPTCHA_STRATEGY = captchaMode === 'mint' ? 'auto' : captchaMode;
   if (captchaMode === 'mint') env.ZAI_CAPTCHA_MINT = '1';
   else delete env.ZAI_CAPTCHA_MINT;
@@ -845,6 +840,14 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
     args = ['-a', pythonExe, ...args];
   } else if (manualCaptcha && linuxNoDisplay) {
     throw new GatewayError('Manual captcha needs a desktop display. Choose an automatic solver for a Linux server.', 400);
+  }
+
+  if (captchaMode === 'cards') {
+    registerCaptchaWorker(workerId, {
+      kind: opts.kind === 'autogen' ? 'autogen' : 'manual',
+      ipSource: exit.exitLabel || exit.ipSource,
+      proxyUsed: redactError(exit.rawProxy || 'direct'),
+    });
   }
 
   const info: WorkerInfo = {

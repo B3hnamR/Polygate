@@ -147,6 +147,15 @@ describe('Z.ai in-app captcha cards', () => {
       puzzleCssWidth: 60,
       puzzleCssHeight: 60,
     });
+    const ac = new AbortController();
+    const abortedWait = waitForCaptchaAction(c3.id, 25_000, ac.signal);
+    ac.abort();
+    expect(await abortedWait).toEqual({ pending: true });
+
+    // An aborted poll must not swallow a solve submitted afterward; the next poll receives it.
+    submitCaptchaCardSolve(c3.id, 99);
+    expect(await waitForCaptchaAction(c3.id, 10_000)).toEqual({ action: 'solve', distance: 99 });
+
     const pClear = waitForCaptchaAction(c3.id, 10_000);
     clearWorkerCaptchaCards('w-solve');
     expect(await pClear).toEqual({ action: 'abandon' });

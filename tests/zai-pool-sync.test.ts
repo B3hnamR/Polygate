@@ -345,3 +345,15 @@ test('availabilityMatrix separates per-model quota exhaustion from real blocks',
   expect(matrix.models['GLM-5.4'].noCredit).toBe(2);
   expect(matrix.models['GLM-5.4'].capped).toBe(1);
 });
+
+test('clearQuotaCap clears message-matched quota caps and childGatewayOrigin supports HTTPS listeners', async () => {
+  const { capModel: capFn, clearQuotaCap } = await import('../backend/zai-pool');
+  const { childGatewayOrigin } = await import('../backend/main');
+  const acct = account('msg-cap');
+  capFn(acct, 'GLM-5.4', 60_000, 'custom_err', 'Workspace quota exhausted', true);
+  clearQuotaCap(acct, 'GLM-5.4');
+  expect(acct.modelCaps?.['GLM-5.4']).toBeUndefined();
+  expect(acct.exhausted?.['GLM-5.4']).toBeUndefined();
+  expect(childGatewayOrigin('0.0.0.0', 443, true)).toBe('https://127.0.0.1:443');
+  expect(childGatewayOrigin('::', 443, true)).toBe('https://[::1]:443');
+});

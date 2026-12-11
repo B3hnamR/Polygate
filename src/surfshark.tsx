@@ -54,7 +54,7 @@ export function SurfsharkPanel({notice,onChanged}:{notice:Notice;onChanged:()=>v
   const [tone,label]=!s.installed?['neutral','Not available']:!s.keys.saved?['neutral','Key pair needed']:!c.enabled?['neutral','Off']:s.live?['healthy',`${s.live} of ${c.regions.length} connected`]:s.running?['cooldown','Connecting']:['neutral','Not running'];
   const down=s.regions.filter(r=>r.state==='stopped'||r.state==='failed').length;const connectLabel=!s.running?'Connect':down?`Restart ${down} stopped location${down>1?'s':''}`:'Connected';
   const toggle=(id:string)=>{setDirty(true);setPicked(p=>p.includes(id)?p.filter(x=>x!==id):[...p,id]);};
-  const retired=picked.filter(id=>!s.servers.some(server=>server.id===id));
+  const retired=s.servers.length>0?picked.filter(id=>!s.servers.some(server=>server.id===id)):[];
   const applyRegions=async()=>{if(await save({regions:picked},picked.length?`Surfshark locations: ${picked.length} chosen`:'No Surfshark location chosen'))setDirty(false);};
   const nameOf=(id:string)=>{const v=s.servers.find(x=>x.id===id);return v?place(v):id;};
   return <section className="section-block form-section psiphon-panel surfshark-panel">
@@ -74,8 +74,8 @@ export function SurfsharkPanel({notice,onChanged}:{notice:Notice;onChanged:()=>v
             location used to take a whole row of its own, which made a long single column). */}
         <div className="psi-regions ss-locations" role="group" aria-label="Surfshark locations">{shown.map(v=>{const many=(perCountry.get(v.country)||0)>1;return <label key={v.id} className={picked.includes(v.id)?'on':''} title={`${place(v)} (${v.id})`}><input type="checkbox" checked={picked.includes(v.id)} onChange={()=>toggle(v.id)}/><span>{v.country}</span><small>{many?v.location||v.id:v.location&&v.location!==v.country?v.location:v.countryCode}{typeof v.load==='number'?` · ${v.load}%`:''}</small></label>;})}</div>
         {!shown.length&&<p className="subtle">No location matches “{query}”.</p>}
-        {regionsChanged&&<div className="psi-apply"><span>{picked.length?`${picked.length} location${picked.length>1?'s':''} chosen.`:'No locations chosen.'}{s.running?' Running locations follow at once.':''}</span><Button variant="primary" disabled={working||retired.length>0} onClick={()=>void applyRegions()}>Save locations</Button><Button disabled={working} onClick={()=>{setDirty(false);setPicked(c.regions);}}>Undo</Button></div>}
       </>}
+      {regionsChanged&&<div className="psi-apply"><span>{picked.length?`${picked.length} location${picked.length>1?'s':''} chosen.`:'No locations chosen.'}{s.running?' Running locations follow at once.':''}</span><Button variant="primary" disabled={working||retired.length>0} onClick={()=>void applyRegions()}>Save locations</Button><Button disabled={working} onClick={()=>{setDirty(false);setPicked(c.regions);}}>Undo</Button></div>}
 
       <div className="button-row">
         <Button variant="primary" disabled={working||!c.enabled||!c.regions.length||regionsChanged||(s.running&&!down)} onClick={()=>run('connect','/admin/surfshark/connect',{},'Surfshark is connecting')}>{busy==='connect'?<Loader2 size={15} className="spin"/>:<Power size={15}/>}{connectLabel}</Button>

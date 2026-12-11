@@ -1316,8 +1316,6 @@ class CaptchaSolver:
             elif result == 'abandoned':
                 self.logger.info("  Captcha abandoned from dashboard")
                 return None
-                self.consecutive_fails = 0
-                return self._on_success(page)
             elif result == 'nodata':
                 # The widget stopped serving a challenge image. Same IP/edge block as
                 # "widget never loaded", just hit after N solves. Grinding on is useless.
@@ -1894,7 +1892,11 @@ class CaptchaSolver:
             headers['Content-Type'] = 'application/json'
             data = json.dumps(body).encode('utf-8')
         req = urllib.request.Request(f"{hub_url}{path}", data=data, headers=headers, method=method)
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        handlers = [urllib.request.ProxyHandler({})]
+        if hub_url.startswith(('https://127.0.0.1', 'https://[::1]', 'https://localhost')):
+            import ssl
+            handlers.append(urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
+        opener = urllib.request.build_opener(*handlers)
         try:
             with opener.open(req, timeout=timeout) as resp:
                 raw = resp.read().decode('utf-8', errors='replace')
