@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { settings, publicSettings, persist, models, logs, stats, saveModel, removeModels, redactError, requestDetail, recentFailureDetails, recentBaselineDetails, DEEPAI_ID, DEEPAI_BASE } from './state';
+import { settings, publicSettings, persist, models, logs, stats, saveModel, removeModels, redactError, requestDetail, recentFailureDetails, recentBaselineDetails, DEEPAI_ID, DEEPAI_BASE, NEXAMODEL_ID } from './state';
 import { json, readJson, queue, probeResult, probeSummary, readiness } from './gateway';
 import { AUTO_CHECK_CHOICES, checkRuns, startCheck, stopCheck } from './model-checks';
 import { discover, identityState, syncIdentity, rankedModels, presentedOpenCodeVersion, detectProviderModels } from './providers';
@@ -25,6 +25,7 @@ import { autoGenerate } from './zai-autogen';
 import { repairStatus, runDoctor, runEnvironmentRepair } from './zai-doctor';
 import { clearFinishedWorkers, getWorkerDetails, getWorkerLogs, importGeneratedResultFiles, launchManualWorkers, listWorkers, publicGeneratorSettings, removeGeneratorWorker, stopGeneratorWorker, updateGeneratorSettings } from './zai-generator';
 import { clearZaiProxyLists, markZaiProxyOutcome, proxyFilterState, stopZaiProxyVerify, verifyPoolForZaiSignup, zaiProxyStatus } from './zai-proxies';
+import { abandonCaptchaCard, getCaptchaCardImage, listCaptchaCards, publishCaptchaCard, refreshCaptchaCard, resolveCaptchaCard, submitCaptchaCardSolve, waitForCaptchaAction } from './zai-captcha-cards';
 import { availabilityMatrix as deepaiAvailability, deepaiAccounts, deepaiState, detectLane as detectDeepaiLane, probeAccountTheos, publicDeepaiAccount, publicDeepaiSettings } from './deepai-pool';
 import { addManualDeepaiAccount, cancelDeepaiLogin, detectLocalDeepai, fetchDeepaiUsageSummary, getDeepaiLoginStatus, importLocalDeepaiCredentials, probeAllDeepaiAccounts, removeDeepaiAccount, startDeepaiLogin, submitDeepaiLoginCallback, updateDeepaiAccount } from './deepai-auth';
 import { clearDeepaiCleanProxies, DEEPAI_CLEAN_ROUTE_ID, deepaiFixRoutingStatus, removeDeepaiCleanProxy, retestDeepaiCleanProxies, startDeepaiFixRouting, stopDeepaiFixRouting, testDeepaiProxyModel } from './deepai-proxies';
@@ -123,7 +124,7 @@ function chosenRoutes(b: any, old?: Provider): ProviderRoutes | undefined {
 // deleting the last one would otherwise leave no list at all, which means "follow the main route".
 const soleRouteOf = (routeId: string) => settings.providers.filter(p => { const ids = p.routes?.ids?.length ? p.routes.ids : p.routeId ? [p.routeId] : []; const paused = p.routes?.paused || []; return ids.includes(routeId) && !ids.some(id => id !== routeId && !paused.includes(id) && settings.routes.some(r => r.id === id && r.enabled)); });
 // The text before the slash in every model of a provider ("test1/gpt-4"). The user picks it; without one it comes from the provider's name.
-const PREFIX_RESERVED = new Set(['opencode', 'kilo', 'zai', 'deepai', 'free', 'auto', 'chain']);
+const PREFIX_RESERVED = new Set(['opencode', 'kilo', 'zai', 'deepai', 'nexamodel', 'free', 'auto', 'chain']);
 function providerPrefix(b: any): string {
   const typed = String(b.idPrefix ?? '').trim().toLowerCase();
   if (typed) {
@@ -253,7 +254,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     const selected:string[]|undefined=b.selected===undefined?old?.selected:Array.isArray(b.selected)?[...new Set<string>(b.selected.filter((x:any)=>typeof x==='string'&&x.length<200))].slice(0,2000):undefined;
     if(b.autoCheckMinutes!==undefined&&!AUTO_CHECK_CHOICES.includes(Number(b.autoCheckMinutes)))throw new GatewayError('Choose how often to check from the list',400);
     if(b.kind==='kilo'&&!old&&settings.providers.some(x=>x.kind==='kilo'))throw new GatewayError('Only one Kilo provider is supported',400);
-    const p:Provider={id:old?.id||(b.kind==='kilo'?KILO_ID:b.kind==='zai'?ZAI_ID:b.kind==='deepai'?DEEPAI_ID:providerPrefix(b)),name:String(b.name||(b.kind==='kilo'?'Kilo Free':b.kind==='deepai'?'DeepAI Code':'New provider')).slice(0,80),kind:b.kind,enabled:b.enabled!==false,baseUrl:b.kind==='free'?'':b.kind==='zai'?ZAI_BASE:b.kind==='deepai'?(b.baseUrl?url(b.baseUrl):(old?.baseUrl||DEEPAI_BASE)):b.kind==='kilo'&&!b.baseUrl?KILO_BASE:url(b.baseUrl),apiKey:b.apiKey===mask?(old?.apiKey||''):String(b.apiKey||''),models:Array.isArray(b.models)?b.models.filter((x:any)=>typeof x==='string'&&x.length<200).slice(0,500):[],routeId:routes?.ids[0]||'',...(routes?{routes}:{}),...(b.autoCheckMinutes!==undefined?{autoCheckMinutes:Number(b.autoCheckMinutes)}:{}),...(selected?.length?{selected}:{})};
+    const p:Provider={id:old?.id||(b.kind==='kilo'?KILO_ID:b.kind==='zai'?ZAI_ID:b.kind==='deepai'?DEEPAI_ID:providerPrefix(b)),name:String(b.name||(b.kind==='kilo'?'Kilo Free':b.kind==='deepai'?'DeepAI Code':'New provider')).slice(0,80),kind:b.kind,enabled:b.enabled===undefined?(old?old.enabled:true):b.enabled!==false,baseUrl:b.kind==='free'?'':b.kind==='zai'?ZAI_BASE:b.kind==='deepai'?(b.baseUrl?url(b.baseUrl):(old?.baseUrl||DEEPAI_BASE)):b.kind==='kilo'&&!b.baseUrl?KILO_BASE:url(b.baseUrl),apiKey:b.apiKey===mask?(old?.apiKey||''):String(b.apiKey||''),models:Array.isArray(b.models)?b.models.filter((x:any)=>typeof x==='string'&&x.length<200).slice(0,500):[],routeId:routes?.ids[0]||'',...(routes?{routes}:{}),...(b.autoCheckMinutes!==undefined?{autoCheckMinutes:Number(b.autoCheckMinutes)}:{}),...(selected?.length?{selected}:{})};
     if(p.kind==='free'&&settings.providers.some(x=>x.kind==='free'&&x.id!==p.id))throw new GatewayError('Only one adaptive Free provider is supported',400);
     if(old&&b.apiKey===mask&&old.apiKey&&p.baseUrl&&old.baseUrl&&!sameServer(p.baseUrl,old.baseUrl))throw new GatewayError('You changed the server address. Enter the API key again so the saved key is not sent to the new server.',400);
     if(old){if(!routes)delete old.routes;if(!selected?.length)delete old.selected;Object.assign(old,p);}else settings.providers.push(p);persist();return json(res,200,{ok:true,id:p.id});
@@ -268,7 +269,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(!settings.routes.some(r=>r.id===routeId&&r.enabled))throw new GatewayError('The network route chosen for this provider is switched off. Choose another.',400);
     return json(res,200,{models:await detectProviderModels({baseUrl,apiKey,routeId})});
   }
-  if(pathname==='/admin/providers/delete'&&method==='POST'){const b=await readJson(req);if(b.id==='opencode'||b.id===KILO_ID||b.id===ZAI_ID||b.id===DEEPAI_ID)throw new GatewayError('Disable the built-in provider instead of deleting it',400);settings.providers=settings.providers.filter(p=>p.id!==b.id);removeModels(String(b.id));persist();return json(res,200,{ok:true});}
+  if(pathname==='/admin/providers/delete'&&method==='POST'){const b=await readJson(req);if(b.id==='opencode'||b.id===KILO_ID||b.id===ZAI_ID||b.id===DEEPAI_ID||b.id===NEXAMODEL_ID)throw new GatewayError('Disable the built-in provider instead of deleting it',400);settings.providers=settings.providers.filter(p=>p.id!==b.id);removeModels(String(b.id));persist();return json(res,200,{ok:true});}
   // Z.ai (ZCode) accounts & pool management: tokens stay in vault unless explicitly exported.
   if(pathname.startsWith('/admin/zai')){
     const run=async<T>(f:()=>T|Promise<T>)=>{try{return await f();}catch(e:any){if(e instanceof GatewayError)throw e;throw new GatewayError(e.message||String(e),e.status||400,'zai_account');}};
@@ -431,7 +432,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
       return json(res,200,repairStatus());
     }
     if(pathname==='/admin/zai/client-sync'&&method==='GET')return json(res,200,inspectKiloConfig());
-    if(pathname==='/admin/zai/client-sync'&&method==='POST'){const b=await readJson(req);return json(res,200,syncKiloReasoning({dryRun:!!b.dryRun,path:typeof b.path==='string'&&b.path?b.path:undefined}));}
+    if(pathname==='/admin/zai/client-sync'&&method==='POST'){const b=await readJson(req);const customPath=typeof b.path==='string'&&b.path.trim()?b.path.trim():undefined;if(customPath&&!canManageLocal(req))throw new GatewayError('Syncing a custom client config path requires desktop or local manager access',403);return json(res,200,syncKiloReasoning({dryRun:!!b.dryRun,path:customPath}));}
     if(pathname==='/admin/zai/proxies'&&method==='GET')return json(res,200,zaiProxyStatus());
     if(pathname==='/admin/zai/proxies/verify'&&method==='POST'){
       const b=await readJson(req);
@@ -442,6 +443,15 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(pathname==='/admin/zai/proxies/stop'&&method==='POST'){await readJson(req);stopZaiProxyVerify();return json(res,200,zaiProxyStatus());}
     if(pathname==='/admin/zai/proxies/clear'&&method==='POST'){const b=await readJson(req);const w=['used','bad','dead','all'].includes(b.which)?b.which:'all';await clearZaiProxyLists(w);return json(res,200,zaiProxyStatus());}
     if(pathname==='/admin/zai/proxies/mark'&&method==='POST'){const b=await readJson(req);if(typeof b.url==='string'&&['used','bad','dead'].includes(b.outcome))await markZaiProxyOutcome(b.url,b.outcome);return json(res,200,zaiProxyStatus());}
+    if(pathname==='/admin/zai/captcha-cards'&&method==='GET'){const q=new URL(req.url||'','http://localhost').searchParams.get('kind');const kind=q==='manual'||q==='autogen'?q:undefined;return json(res,200,listCaptchaCards(kind));}
+    if(pathname==='/admin/zai/captcha-cards/solve'&&method==='POST'){const b=await readJson(req);return json(res,200,submitCaptchaCardSolve(String(b.id||''),b.distance));}
+    if(pathname==='/admin/zai/captcha-cards/refresh'&&method==='POST'){const b=await readJson(req);return json(res,200,refreshCaptchaCard(String(b.id||'')));}
+    if(pathname==='/admin/zai/captcha-cards/abandon'&&method==='POST'){const b=await readJson(req);return json(res,200,abandonCaptchaCard(String(b.id||'')));}
+    if(pathname==='/admin/zai/captcha-cards/publish'&&method==='POST'){const b=await readJson(req,4*1024*1024);return json(res,200,publishCaptchaCard(b));}
+    if(pathname==='/admin/zai/captcha-cards/wait'&&method==='GET'){const sp=new URL(req.url||'','http://localhost').searchParams;const id=String(sp.get('id')||'').trim();if(!id)throw new GatewayError('id is required',400);const timeoutMs=Number(sp.get('timeoutMs')||25000);return json(res,200,await waitForCaptchaAction(id,Number.isFinite(timeoutMs)?timeoutMs:25000));}
+    if(pathname==='/admin/zai/captcha-cards/resolve'&&method==='POST'){const b=await readJson(req);return json(res,200,resolveCaptchaCard(String(b.id||''),String(b.outcome||'')));}
+    const cardImg=method==='GET'&&/^\/admin\/zai\/captcha-cards\/([a-f0-9]{12,64})\/img\/(bg|piece)$/i.exec(pathname);
+    if(cardImg){const {bytes,contentType}=getCaptchaCardImage(cardImg[1],cardImg[2] as 'bg'|'piece');res.writeHead(200,{'content-type':contentType,'content-length':String(bytes.length),'cache-control':'private, max-age=300'});res.end(bytes);return;}
   }
   // DeepAI Code accounts & pool management: API keys stay in vault and are masked in all admin responses.
   if(pathname==='/admin/deepai'||pathname.startsWith('/admin/deepai/')){

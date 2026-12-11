@@ -11,6 +11,18 @@ export function Logo({size=36}:{size?:number}){
   return <svg width={size} height={size} viewBox="0 0 256 256" role="img" aria-label="Polygate">
     <polygon points="128.0,33.1 210.2,80.5 210.2,175.5 128.0,222.9 45.8,175.5 45.8,80.5" style={{fill:'var(--logo,#5c8374)',stroke:'var(--logo,#5c8374)'}} strokeWidth="40" strokeLinejoin="round"/><path d="M86 190V124A42 42 0 0 1 170 124V190Z" style={{fill:'var(--logo-gate,#040d12)'}}/><path d="M99 190V124A29 29 0 0 1 157 124V190Z" style={{fill:'var(--logo-light,#93b1a6)'}}/></svg>;
 }
+export function NexaLogo({size=20,tone='page'}:{size?:number;tone?:'rail'|'page'}){
+  const base=tone==='rail'?'var(--rail-ink2)':'var(--accent-dim)';
+  const facetTop=tone==='rail'?'var(--rail-ink)':'var(--accent)';
+  const facetEdge=tone==='rail'?'color-mix(in srgb,var(--rail-ink) 74%,var(--rail))':'var(--accent-2)';
+  const cutout=tone==='rail'?'var(--rail)':'var(--on-accent)';
+  return <svg width={size} height={size} viewBox="0 0 256 256" role="img" aria-label="NexaModel" style={{flexShrink:0}}>
+    <polygon points="128,18 223,73 223,183 128,238 33,183 33,73" style={{fill:base}}/>
+    <polygon points="128,18 223,73 223,183 128,128" style={{fill:facetTop}}/>
+    <polygon points="128,128 223,183 128,238 82,211" style={{fill:facetEdge}}/>
+    <path d="M78 184V74H106L150 140V74H178V184H150L106 118V184Z" style={{fill:cutout}}/>
+  </svg>;
+}
 export const ms=(n:number)=>n?`${Math.round(n).toLocaleString()} ms`:'-';
 export const time=(n:number)=>new Date(n).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
 export const statusState=(n:number)=>n<400?'available':n===429||n===499?'cooldown':'error';

@@ -28,6 +28,20 @@
   <a href="#development">Development</a>
 </p>
 
+<br>
+
+<p>
+  <sub><strong>SPONSORED BY</strong></sub><br><br>
+  <a href="https://nexamodel.app/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/readme/nexamodel-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="assets/readme/nexamodel-light.png">
+      <img src="assets/readme/nexamodel-light.png" alt="NexaModel" height="36">
+    </picture>
+  </a><br>
+  <sub>Unified OpenAI &amp; Anthropic API gateway for Claude, GPT, Gemini, Grok &amp; DeepSeek — <a href="https://nexamodel.app/">nexamodel.app</a></sub>
+</p>
+
 </div>
 
 ---
@@ -222,6 +236,7 @@ curl http://127.0.0.1:4317/v1/chat/completions \
 | **DeepAI Code** | Ported from [**AutoDeepAI**](https://github.com/B3hnamR/AutoDeepAI) — 32 models, Theos meters, Clean Proxy Routing | PKCE sign-in, DeepAI Code App import, API keys, Machine IDs |
 | **OpenCode Free** | Free endpoint with automatic tool-list trim fallback (`x-polygate-tools-trimmed`) | Per-IP daily allowance + verified proxy failover |
 | **Kilo Free** | Free endpoint (30m rate window, 2m single-model cooldown) + optional Kilo API key | Anonymous per-IP or optional API key |
+| **NexaModel (Sponsored)** | Preconfigured OpenAI &amp; Anthropic gateway ([nexamodel.app](https://nexamodel.app/)) for Claude, GPT, Gemini, Grok &amp; DeepSeek | One or more `nxm_` API keys (multi-key group support) |
 | **Custom OpenAI** | Any OpenAI-compatible API (`/v1/chat/completions` or `/v1/responses`) | Bearer API key + custom base URL |
 | **OpenCode Server** | Local `opencode serve` process bridged into Polygate's router | Local server bridge |
 

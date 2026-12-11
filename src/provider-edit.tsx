@@ -1,10 +1,26 @@
 import {useEffect,useRef,useState} from 'react';
-import {Loader2,Plus,RefreshCw,Server} from 'lucide-react';
+import {ArrowUpRight,Loader2,Plus,RefreshCw,Server} from 'lucide-react';
 import {api} from './api';
 import {Dialog} from './mcp';
 import {ModelChecklist} from './model-pick';
-import {Button,Field,Select,Toggle,type Snapshot} from './ui';
+import {Button,Field,NexaLogo,Select,Toggle,type Snapshot} from './ui';
 import type {Provider} from '../backend/types';
+
+export const NEXAMODEL_URL='https://nexamodel.app/';
+export const NEXAMODEL_BASE='https://api.nexamodel.app/v1';
+export type ProviderPreset={name:string;kind:'openai';baseUrl:string;idPrefix:string;note?:string};
+export function nextNexaModelPreset(providers:Provider[]):ProviderPreset{
+  const used=new Set(providers.map(p=>p.id));
+  let n=2;
+  while(used.has(`nexamodel-${n}`))n++;
+  return {
+    name:`NexaModel (Key ${n})`,
+    kind:'openai',
+    baseUrl:NEXAMODEL_BASE,
+    idPrefix:`nexamodel-${n}`,
+    note:'Each NexaModel key belongs to a model group. Add extra keys here so all your groups are available in Polygate.',
+  };
+}
 
 const MASK='••••••••';
 const slugify=(x:string)=>x.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,24);
@@ -41,13 +57,14 @@ function ModelChoice({choice,onChange,detect,ready,auto}:{choice:Choice;onChange
 }
 
 // Adds a provider in a dialog: its details, then (for a compatible API) which of its models to show.
-export function ProviderAddDialog({data,onClose,onSave}:{data:Snapshot;onClose:()=>void;onSave:(body:Record<string,unknown>)=>Promise<boolean>}){
-  const [form,setForm]=useState({name:'',kind:'openai',baseUrl:'',apiKey:'',models:'',idPrefix:'',routeId:'direct'});
+export function ProviderAddDialog({data,preset,onClose,onSave}:{data:Snapshot;preset?:ProviderPreset;onClose:()=>void;onSave:(body:Record<string,unknown>)=>Promise<boolean>}){
+  const routes=data.settings.routes.filter(r=>r.enabled&&r.id!=='direct');const hasDirect=data.settings.routes.some(r=>r.id==='direct'&&r.enabled);
+  const [form,setForm]=useState(()=>({name:preset?.name||'',kind:(preset?.kind||'openai') as string,baseUrl:preset?.baseUrl||'',apiKey:'',models:'',idPrefix:preset?.idPrefix||'',routeId:hasDirect?'direct':''}));
   const [choice,setChoice]=useState<Choice>({every:true,chosen:[]});const [busy,setBusy]=useState(false);
   const set=(patch:Partial<typeof form>)=>setForm(f=>({...f,...patch}));
   const kilo=form.kind==='kilo',openai=form.kind==='openai';
+  const isNexa=/^https?:\/\/api\.nexamodel\.app\b/i.test(form.baseUrl.trim());
   const prefix=form.idPrefix.trim()||slugify(form.name);
-  const routes=data.settings.routes.filter(r=>r.enabled&&r.id!=='direct');const hasDirect=data.settings.routes.some(r=>r.id==='direct'&&r.enabled);
   const prefixOk=!form.idPrefix||/^[a-z0-9][a-z0-9-]*$/.test(form.idPrefix);
   const needModels=form.kind==='opencode'&&!ids(form.models).length;
   const valid=kilo||(form.name.trim().length>0&&validUrl(form.baseUrl)&&prefixOk&&!needModels&&(!openai||choice.every||choice.chosen.length>0));
@@ -58,8 +75,20 @@ export function ProviderAddDialog({data,onClose,onSave}:{data:Snapshot;onClose:(
       if(ok)onClose();
     }finally{setBusy(false);}
   };
-  return <Dialog title="Add a provider" icon={<Plus size={18}/>} onClose={onClose} busy={busy} wide>
+  return <Dialog title={preset?preset.name:'Add a provider'} icon={isNexa?<NexaLogo size={18} tone="page"/>:<Plus size={18}/>} onClose={onClose} busy={busy} wide>
     <form className="dialog-form" onSubmit={e=>{e.preventDefault();if(valid&&!busy)void save();}}>
+      {!preset&&<div className="preset-banner">
+        <NexaLogo size={24} tone="page"/>
+        <div className="preset-copy">
+          <strong>Featured preset: NexaModel (Sponsored)</strong>
+          <small>Unified OpenAI &amp; Anthropic gateway (Claude, GPT, Gemini, Grok &amp; DeepSeek). Add extra keys for separate model groups.</small>
+        </div>
+        <div className="preset-actions">
+          <a className="button" href={NEXAMODEL_URL} target="_blank" rel="noopener noreferrer">Get key <ArrowUpRight size={14}/></a>
+          <Button onClick={()=>{const next=nextNexaModelPreset(data.settings.providers);setForm(f=>({...f,name:next.name,kind:next.kind,baseUrl:next.baseUrl,idPrefix:next.idPrefix}));}}>Use preset</Button>
+        </div>
+      </div>}
+      {preset?.note&&<p className="subtle" style={{margin:'0 0 14px'}}>{preset.note}</p>}
       <div className="form-grid">
         <Field label="Name"><input required={!kilo} autoFocus value={form.name} maxLength={80} onChange={e=>set({name:e.target.value})} placeholder={kilo?'Kilo Free':'My compatible endpoint'}/></Field>
         <Field label="Provider type"><Select value={form.kind} onChange={v=>set({kind:v})}><option value="openai">OpenAI-compatible API</option><option value="opencode">Real OpenCode server (v1 REST)</option>{!data.settings.providers.some(p=>p.kind==='kilo')&&<option value="kilo">Kilo free models</option>}</Select></Field>
@@ -69,7 +98,7 @@ export function ProviderAddDialog({data,onClose,onSave}:{data:Snapshot;onClose:(
         </>}
       </div>
       {!kilo&&<Field label="Base URL" hint="Include /v1 for compatible APIs. Use the server root for OpenCode. http:// works for servers of your own."><input required type="url" value={form.baseUrl} onChange={e=>set({baseUrl:e.target.value})} placeholder="http://127.0.0.1:4096/v1"/></Field>}
-      <Field label={form.kind==='opencode'?'Server password (optional)':'API key (optional)'} hint={kilo?'Not needed. Kilo limits anonymous use per network address; a free Kilo key lifts that.':undefined}><input type="password" autoComplete="off" value={form.apiKey} onChange={e=>set({apiKey:e.target.value})}/></Field>
+      <Field label={form.kind==='opencode'?'Server password (optional)':'API key (optional)'} hint={kilo?'Not needed. Kilo limits anonymous use per network address; a free Kilo key lifts that.':isNexa?'Each NexaModel key is scoped to a model group. Add extra NexaModel providers if you use 2–3 keys.':undefined}><input type="password" autoComplete="off" value={form.apiKey} placeholder={isNexa?'nxm_...':undefined} onChange={e=>set({apiKey:e.target.value})}/></Field>
       {openai&&<ModelChoice choice={choice} onChange={setChoice} ready={validUrl(form.baseUrl)} detect={async()=>(await api('/admin/providers/detect',{kind:form.kind,baseUrl:form.baseUrl.trim(),apiKey:form.apiKey,routeId:form.routeId})).models}/>}
       {!kilo&&<Field label={openai?'Extra model IDs':'Model IDs'} hint={openai?'Optional, comma-separated: models the server accepts but does not list.':'Required, comma-separated provider/model IDs: an OpenCode server does not list its models.'}><input value={form.models} onChange={e=>set({models:e.target.value})} placeholder={openai?'None':'anthropic/claude-sonnet-4, openai/gpt-5'}/></Field>}
       <div className="dialog-actions"><Button onClick={onClose} disabled={busy}>Cancel</Button><Button type="submit" variant="primary" disabled={busy||!valid}>Add provider</Button></div>

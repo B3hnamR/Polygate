@@ -52,17 +52,17 @@ const seedKilo = async () => {
 };
 
 test('Kilo is a built-in provider: in fresh settings, added to older ones, and never deleted',async()=>{
-  expect(initialSettings().providers.map(p=>[p.id,p.kind,p.enabled])).toEqual([['opencode','free',true],['kilo','kilo',true],['zai','zai',false],['deepai','deepai',false]]);
+  expect(initialSettings().providers.map(p=>[p.id,p.kind,p.enabled])).toEqual([['opencode','free',true],['kilo','kilo',true],['zai','zai',false],['deepai','deepai',false],['nexamodel','openai',false]]);
   const older={...initialSettings(),providers:[initialSettings().providers[0]]};
-  expect(withBuiltIns(older).providers.map(p=>p.id)).toEqual(['opencode','kilo','zai','deepai']);
+  expect(withBuiltIns(older).providers.map(p=>p.id)).toEqual(['opencode','kilo','zai','deepai','nexamodel']);
   const custom={...older,providers:[...older.providers,{id:'mine',name:'Mine',kind:'openai' as const,enabled:true,baseUrl:'http://x/v1',apiKey:'k',models:[],routeId:''}]};
-  expect(withBuiltIns(custom).providers.map(p=>p.id)).toEqual(['opencode','kilo','zai','deepai','mine']);
-  // Built-ins first (OpenCode, Kilo, Z.ai, DeepAI) whatever order they were saved in; the user's own keep theirs.
-  const mixed={...older,providers:[custom.providers[1],{...custom.providers[1],id:'other',name:'Other'},initialSettings().providers[3],initialSettings().providers[2],initialSettings().providers[1],older.providers[0]]};
-  expect(withBuiltIns(mixed).providers.map(p=>p.id)).toEqual(['opencode','kilo','zai','deepai','mine','other']);
+  expect(withBuiltIns(custom).providers.map(p=>p.id)).toEqual(['opencode','kilo','zai','deepai','nexamodel','mine']);
+  // Built-ins first (OpenCode, Kilo, Z.ai, DeepAI, NexaModel) whatever order they were saved in; the user's own keep theirs.
+  const mixed={...older,providers:[custom.providers[1],{...custom.providers[1],id:'other',name:'Other'},initialSettings().providers[4],initialSettings().providers[3],initialSettings().providers[2],initialSettings().providers[1],older.providers[0]]};
+  expect(withBuiltIns(mixed).providers.map(p=>p.id)).toEqual(['opencode','kilo','zai','deepai','nexamodel','mine','other']);
   const ordered=withBuiltIns(custom);expect(withBuiltIns(ordered)).toBe(ordered);
   const kept=withBuiltIns({...initialSettings(),providers:[{...initialSettings().providers[1],enabled:false,apiKey:'saved'}]});
-  expect(kept.providers.map(p=>p.id)).toEqual(['kilo','zai','deepai']);expect(kept.providers[0]).toMatchObject({enabled:false,apiKey:'saved'});
+  expect(kept.providers.map(p=>p.id)).toEqual(['kilo','zai','deepai','nexamodel']);expect(kept.providers[0]).toMatchObject({enabled:false,apiKey:'saved'});
 });
 test('the catalog keeps free chat models only',()=>{
   expect(freeCatalog(catalog).map(x=>x.id)).toEqual(['kilo-auto/free','vendor/busy:free','vendor/gone:free','vendor/big:free']);
@@ -83,6 +83,7 @@ test('the built-in providers cannot be deleted',async()=>{
   expect((await admin('/admin/providers/delete',{id:'kilo'})).status).toBe(400);
   expect((await admin('/admin/providers/delete',{id:'opencode'})).status).toBe(400);
   expect((await admin('/admin/providers/delete',{id:'deepai'})).status).toBe(400);
+  expect((await admin('/admin/providers/delete',{id:'nexamodel'})).status).toBe(400);
   expect(settings.providers.some(p=>p.id==='kilo')).toBe(true);
 });
 test('requests carry no Authorization header unless a key was saved',async()=>{
