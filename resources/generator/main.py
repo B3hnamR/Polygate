@@ -187,6 +187,30 @@ def generate_human_name() -> str:
     return f"{first} {last}"
 
 
+def generate_email_local(name: str) -> str:
+    parts = [re.sub(r'[^a-z0-9]', '', p.lower()) for p in str(name or '').split()]
+    parts = [p for p in parts if p]
+    if len(parts) < 2:
+        fallback = generate_human_name().split()
+        parts = [re.sub(r'[^a-z0-9]', '', p.lower()) for p in fallback if p]
+    first, last = parts[0], parts[-1]
+    num = random.choice([
+        random.randint(10, 99),
+        random.randint(100, 999),
+        random.randint(1000, 9999),
+    ])
+    candidates = [
+        f"{first}.{last}{num}",
+        f"{first}{last}{num}",
+        f"{first}_{last}{num}",
+        f"{first[0]}{last}{num}",
+        f"{first}.{last[0]}{num}",
+        f"{last}.{first}{num}",
+    ]
+    local = re.sub(r'[^a-z0-9._]', '', random.choice(candidates))[:40].strip('._')
+    return local or f"{first}{num}"
+
+
 def jwt_payload(token: str):
     """Decode a JWT payload without verifying. Returns dict or None."""
     try:
@@ -659,7 +683,7 @@ def _signup_payload(name, email, password, captcha_param):
         'name': name,
         'email': email,
         'password': password,
-        'profile_image_url': AVATAR_DATA_URI,
+        'profile_image_url': '/user.png',
         'sso_redirect': None,
         'captcha_verify_param': captcha_param,
     }
@@ -778,7 +802,8 @@ class MailTM:
             logger.error("Could not fetch mail.tm domain")
             return False
 
-        username = ''.join(random.choices(string.ascii_lowercase + string.digits, k=10))
+        self.name = generate_human_name()
+        username = generate_email_local(self.name)
         self.email = f"{username}@{domain}"
         self.password = _signup_password('!@#$%^&*')
 
@@ -1105,7 +1130,7 @@ def signup(email, password, mail=None):
                 _fill_when_ready(SELECTORS['password_input'], password)
                 name_field = _enter_signup_form(page)
 
-                name = generate_human_name()
+                name = (getattr(mail, 'name', '') or '').strip() or generate_human_name()
                 logger.info(f"Using name: {name}")
                 name_field.fill(name)
                 # Changing SPA mode can remount/reset the credential controls.
@@ -1161,7 +1186,7 @@ def signup(email, password, mail=None):
                 # strategy: ai | classic | auto (manual handled above).
                 # Mirror into CONFIG so CaptchaSolver/DistanceCalculator see it.
                 _strategy = os.environ.get('ZAI_CAPTCHA_STRATEGY', '').lower()
-                if _strategy in ('ai', 'classic', 'auto'):
+                if _strategy in ('ai', 'classic', 'auto', 'cards'):
                     CONFIG['captcha_strategy'] = _strategy
                 strategy = CONFIG.get('captcha_strategy', 'auto')
                 if not manual:
@@ -1178,7 +1203,7 @@ def signup(email, password, mail=None):
                     _rm_profile(account_profile)
                     return 'CAPTCHA_NOT_LOADED'
 
-                solver = CaptchaSolver(logger, CONFIG)
+                solver = CaptchaSolver(logger, {**CONFIG, 'current_email': email})
                 minted_param = ''
                 if manual:
                     # Human solves it in the visible window; we just wait for the pass
@@ -1439,7 +1464,7 @@ def signup(email, password, mail=None):
                     #   {"success":true,"user":{"token":"eyJ...","email":"..."}}
                     # The manual capture used a data: URI avatar, so match that.
                     finish_body = {'username': username, 'email': email, 'token': verify_token,
-                                   'password': password, 'profile_image_url': AVATAR_DATA_URI,
+                                   'password': password, 'profile_image_url': '/user.png',
                                    'sso_redirect': None}
                     finish_csrf = dict(finish_headers, **{'x-webui-csrf': '1'})
                     r = _page_post('/api/v1/auths/finish_signup?session_mode=token_v2',
@@ -1631,7 +1656,8 @@ class CatchAllMail:
                 "to sign up: without a domain you own, the verification "
                 "mail goes nowhere and the account is burned.")
             return False
-        local = 'zai' + ''.join(random.choices(string.ascii_lowercase + string.digits, k=10))
+        self.name = generate_human_name()
+        local = generate_email_local(self.name)
         self.email = f"{local}@{self._pick_domain()}"
         self.password = _signup_password('!@#$%*')
         return True

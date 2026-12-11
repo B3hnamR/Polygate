@@ -17,6 +17,7 @@ import { findGeneratorDir, playwrightBrowsersDir, resolvePythonExe } from './zai
 import { invalidateInbox, isMailReady, mailState, markDomainBlocked, usableMailDomains } from './zai-mail';
 import { clientHeaders, parseBalance, zaiAccounts, zaiBaseUrl, zaiClientVersion, zaiState } from './zai-pool';
 import { zaiProxyStatus } from './zai-proxies';
+import { clearWorkerCaptchaCards, registerCaptchaWorker } from './zai-captcha-cards';
 
 const MASK = '••••••••';
 const MAX_LOGS = 500;
@@ -26,7 +27,7 @@ export const POST_CAPTCHA_GRACE_SECONDS = 120;
 const POST_CAPTCHA_LINE_RE = /\bCaptcha solved!|\bWaiting for the verification email/i;
 const JWT_LINE_RE = /([^\s:]+@[^\s:]+):([^:\s]*):(?:([^:\s]+):)?(eyJ[A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+)/;
 
-function stopProcessTree(proc: ChildProcess): void {
+export function stopProcessTree(proc: ChildProcess): void {
   if (!proc.pid || proc.exitCode !== null || proc.signalCode !== null) return;
   if (process.platform === 'win32') {
     const killed = spawnSync(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
@@ -47,6 +48,7 @@ export type WorkerInfo = {
   finishedAt: number;
   exitCode: number | null;
   ipSource: GeneratorIpSource;
+  exitLabel?: string;
   proxyUsed: string;
   imported: number;
   category?: string;
@@ -112,10 +114,12 @@ const DEFAULT_OPTIONS: Required<ZaiGeneratorOptions> = {
 
 let gatewayLoopbackUrl = '';
 let gatewayInternalKey = '';
+let gatewayAdminToken = '';
 
-export function setGeneratorGateway(url: string, key = ''): void {
+export function setGeneratorGateway(url: string, key = '', adminToken = ''): void {
   gatewayLoopbackUrl = url.replace(/\/$/, '');
   if (key) gatewayInternalKey = key;
+  if (adminToken) gatewayAdminToken = adminToken;
 }
 
 export function generatorState(): ZaiGeneratorSettings {
@@ -213,7 +217,7 @@ export function updateGeneratorSettings(patch: Record<string, any>) {
     const cur = g.options || { ...DEFAULT_OPTIONS };
     g.options = {
       browsers: o.browsers !== undefined ? Math.max(1, Math.min(8, Math.trunc(Number(o.browsers) || 1))) : cur.browsers,
-      captcha: ['auto', 'ai', 'classic', 'mint', 'manual'].includes(o.captcha) ? o.captcha : cur.captcha,
+      captcha: ['auto', 'ai', 'classic', 'mint', 'manual', 'cards'].includes(o.captcha) ? o.captcha : cur.captcha,
       aiJudge: ['auto', 'ai', 'classic'].includes(o.aiJudge) ? o.aiJudge : cur.aiJudge,
       ipSources: Array.isArray(o.ipSources) && o.ipSources.length
         ? o.ipSources.filter((x: string) => ['pool', 'direct', 'pin', 'psiphon', 'surfshark'].includes(x))
@@ -313,15 +317,15 @@ export async function getWorkerDetails(id: string, startedAt: unknown, action: '
 export async function resolveWorkerExit(
   sources: GeneratorIpSource[],
   opts: { pinnedProxy?: string; proxyTypes?: string; countryFilter?: string; vpnMode?: 'spread' | 'single'; vpnPick?: string; history?: { last: string }; checkOnly?: boolean } = {}
-): Promise<{ ipSource: GeneratorIpSource; rawProxy: string; bridgedProxy: string } | null> {
+): Promise<{ ipSource: GeneratorIpSource; exitLabel?: string; rawProxy: string; bridgedProxy: string } | null> {
   const vpns = sources.filter(s => s === 'psiphon' || s === 'surfshark');
-  const choices: { source: GeneratorIpSource; key: string; proxy: string }[] = [];
+  const choices: { source: GeneratorIpSource; region?: string; key: string; proxy: string }[] = [];
   for (const source of vpns.length ? vpns : sources) {
     if (source === 'psiphon' || source === 'surfshark') {
       const rows = source === 'psiphon' ? psiphonRegionsReady() : surfsharkRegionsReady();
       for (const row of rows) {
         const route = source === 'psiphon' ? psiphonVirtualRoute(row.region) : surfsharkVirtualRoute(row.region);
-        if (route?.url) choices.push({ source, key: `${source}:${row.region}`, proxy: route.url });
+        if (route?.url) choices.push({ source, region: row.region, key: `${source}:${row.region}`, proxy: route.url });
       }
     } else if (source === 'pool') {
       if (zaiProxyStatus({ types: opts.proxyTypes, country: opts.countryFilter }).verifiedCount) choices.push({ source, key: source, proxy: '' });
@@ -341,12 +345,13 @@ export async function resolveWorkerExit(
     chosen = exits[Math.floor(Math.random() * exits.length)];
   }
   history.last = chosen.key;
-  if (opts.checkOnly) return { ipSource: chosen.source, rawProxy: chosen.proxy, bridgedProxy: chosen.proxy };
+  const exitLabel = chosen.region ? `${chosen.source} · ${chosen.region}` : undefined;
+  if (opts.checkOnly) return { ipSource: chosen.source, exitLabel, rawProxy: chosen.proxy, bridgedProxy: chosen.proxy };
   // AutoZCoder leaves pool selection to main.py, which verifies and atomically
   // reserves the exit immediately before signup and can rotate it on retry.
   if (chosen.source === 'pool') return { ipSource: 'pool', rawProxy: 'pool', bridgedProxy: '' };
   const parsed = parseSocksUrl(chosen.proxy);
-  return { ipSource: chosen.source, rawProxy: chosen.proxy, bridgedProxy: parsed ? await socksBridge(parsed) : chosen.proxy };
+  return { ipSource: chosen.source, exitLabel, rawProxy: chosen.proxy, bridgedProxy: parsed ? await socksBridge(parsed) : chosen.proxy };
 }
 
 const manualExitHistory = { last: '' };
@@ -758,12 +763,22 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
   const manualCaptcha = captchaMode === 'manual';
   env.ZAI_MANUAL = manualCaptcha ? '1' : '0';
   if (manualCaptcha) delete env.ZAI_CAPTCHA_STRATEGY;
-  else env.ZAI_CAPTCHA_STRATEGY = captchaMode === 'mint' ? 'auto' : captchaMode;
+  else if (captchaMode === 'cards') {
+    env.ZAI_CAPTCHA_STRATEGY = 'cards';
+    env.ZAI_CAPTCHA_HUB_URL = gatewayLoopbackUrl;
+    env.ZAI_CAPTCHA_HUB_TOKEN = gatewayAdminToken;
+    registerCaptchaWorker(workerId, {
+      kind: opts.kind === 'autogen' ? 'autogen' : 'manual',
+      ipSource: exit.exitLabel || exit.ipSource,
+      proxyUsed: redactError(exit.rawProxy || 'direct'),
+    });
+  } else env.ZAI_CAPTCHA_STRATEGY = captchaMode === 'mint' ? 'auto' : captchaMode;
   if (captchaMode === 'mint') env.ZAI_CAPTCHA_MINT = '1';
   else delete env.ZAI_CAPTCHA_MINT;
   // The 100M invite campaign is retired: main.py treats an empty code as off,
   // and no referral is ever attached to a signup (generator.py:4340-4343).
   env.ZAI_INVITE_CODE = '';
+  env.ZAI_APP_VERSION = zaiClientVersion();
   if (mintScript) env.ZAI_CAPTCHA_CMD = `"${bunExe}" run "${mintScript}"`;
   // Start Plan (billing preview -> billing/claim) is the default path now.
   env.ZAI_CLAIM_START = opts.kind === 'autogen' || (opts.claimStart ?? gOpts.claimStart) !== false ? '1' : '0';
@@ -840,6 +855,7 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
     finishedAt: 0,
     exitCode: null,
     ipSource: exit.ipSource,
+    ...(exit.exitLabel ? { exitLabel: exit.exitLabel } : {}),
     proxyUsed: redactError(exit.rawProxy || 'direct'),
     imported: 0,
     starter: null,
@@ -900,6 +916,7 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
       }
     }
     if (clean.includes('EMAIL_DOMAIN_BLOCKED')) {
+      info.category = 'email_domain_blocked';
       const domain = /@([A-Za-z0-9.-]+)/.exec(line)?.[1] || info.email?.split('@')[1];
       if (domain) markDomainBlocked(domain);
     }
@@ -938,11 +955,11 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
 
   const done = new Promise<WorkerInfo>(resolveDone => {
     let launchError = false;
-    proc.once('error', err => {
-      launchError = true;
-      pushLine('[spawn-error] ' + String(err?.message || err));
-    });
-    proc.once('close', async code => {
+    let settled = false;
+    const finish = async (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearWorkerCaptchaCards(workerId);
       try {
       if (outBuf) pushLine(outBuf);
       if (errBuf) pushLine('[stderr] ' + errBuf);
@@ -960,6 +977,7 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
       if (inboxRejected) info.category = 'mail_error';
       else if (cancelled()) info.category = entry.timedOut ? 'timeout' : 'stopped';
       else if (launchError) info.category = 'launch_failed';
+      else if (info.category === 'email_domain_blocked') { /* preserve */ }
       else if (code !== 0) info.category = 'failed';
       else if (opts.kind === 'autogen' && scriptResult.category !== 'generated') info.category = scriptResult.category || 'failed';
       else if (row && (info.starter !== false || info.startPlan || info.giveaway500)) {
@@ -1000,7 +1018,13 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
         info.finishedAt = Date.now();
         resolveDone({ ...info, logs: info.logs.slice(-80) });
       }
+    };
+    proc.once('error', err => {
+      launchError = true;
+      pushLine('[spawn-error] ' + String(err?.message || err));
+      void finish(-1);
     });
+    proc.once('close', code => { void finish(code); });
   });
 
   return { worker: { ...info, logs: info.logs.slice(-100) }, done };
@@ -1022,6 +1046,7 @@ export function stopGeneratorWorker(workerId?: string, opts?: { timedOut?: boole
       }
       entry.abort.abort(new Error(opts?.timedOut ? 'Generator worker timed out' : 'Generator worker stopped'));
       if (entry.timer) clearTimeout(entry.timer);
+      clearWorkerCaptchaCards(id);
       stopProcessTree(entry.proc);
       stopped++;
     }

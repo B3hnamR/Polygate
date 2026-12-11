@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { AlertCircle, Bot, ChevronRight, Clipboard, Cpu, FileText, KeyRound, Loader2, Pause, Play, RefreshCw, RotateCcw, Square, Terminal, Trash2, Wrench } from 'lucide-react';
+import { AlertCircle, Bot, ChevronRight, Clipboard, Cpu, FileText, KeyRound, Loader2, Pause, Play, Puzzle, RefreshCw, RotateCcw, Square, Terminal, Trash2, Wrench } from 'lucide-react';
 import { api } from './api';
 import { useConfirm } from './confirm';
 import { Badge, Button, Field, Progress, Select, Toggle, usePoll, when } from './ui';
 import type { Notice } from './panels';
+import { CaptchaCardsGrid, type CaptchaCardItem } from './zai-captcha-cards';
 
 type WorkerInfo = {
   id: string;
@@ -13,6 +14,7 @@ type WorkerInfo = {
   finishedAt: number;
   exitCode: number | null;
   ipSource: string;
+  exitLabel?: string;
   proxyUsed: string;
   imported: number;
   category?: string;
@@ -41,7 +43,7 @@ type AutoGenSnap = {
     ipSources: ('pool' | 'direct' | 'pin' | 'psiphon' | 'surfshark')[];
     ipMode: 'spread' | 'single';
     ipPick: string;
-    captcha: 'auto' | 'ai' | 'classic' | 'mint';
+    captcha: 'auto' | 'ai' | 'classic' | 'mint' | 'cards';
     timeoutSeconds: number;
     failureLimit: number;
     browserDisplay: 'background' | 'desktop';
@@ -193,9 +195,12 @@ function WorkerCard({ w, platform, open, onToggle, onStop, onRemove, busy, notic
           <ChevronRight size={15} className={open ? 'rot' : ''} />
           <b className="mono">{shortWorkerId(w.id)}</b>
         </button>
-        <Badge state={w.category === 'timeout' ? 'warn' : (WORKER_TONE[w.status] || '')}>{w.category === 'timeout' ? 'Timed out' : w.status}</Badge>
+        {!live && w.category === 'email_domain_blocked'
+          ? <Badge state="bad">Domain blocked</Badge>
+          : <Badge state={w.category === 'timeout' ? 'warn' : (WORKER_TONE[w.status] || '')}>{w.category === 'timeout' ? 'Timed out' : w.status}</Badge>}
+        {live && w.category === 'email_domain_blocked' && <Badge state="bad">Domain blocked</Badge>}
         {w.email && <span className="mono text-xs muted truncate" title={w.email}>{w.email}</span>}
-        <span className="mono text-xs faint" title={w.proxyUsed}>{w.ipSource}</span>
+        <span className="mono text-xs faint" title={w.exitLabel ? `${w.exitLabel} (${w.proxyUsed})` : w.proxyUsed}>{w.exitLabel || w.ipSource}</span>
         {planBadges(w).map(b => <Badge key={b.label} state={b.tone}>{b.label}</Badge>)}
         {w.imported > 0 && <span className="worker-chip">+{w.imported} imported</span>}
         {w.exitCode !== null && !live && <span className="faint text-xs">exit {w.exitCode}</span>}
@@ -229,6 +234,8 @@ export function ZaiGeneratorPage({
   const { confirm, dialog } = useConfirm();
   const [busy, setBusy] = useState('');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [viewTab, setViewTab] = useState<'runner' | 'captchas'>('runner');
+  useEffect(() => { setViewTab('runner'); }, [mode]);
 
   // Manual form
   const [manualCount, setManualCount] = useState(1);
@@ -239,6 +246,16 @@ export function ZaiGeneratorPage({
   // AutoGen form
   const [autoForm, setAutoForm] = useState<AutoGenSnap['config'] | null>(null);
   const [autoDirty, setAutoDirty] = useState(false);
+
+  const liveWorkers = (data?.workers || []).some(w => w.status === 'running')
+    || ['preparing', 'running', 'stopping'].includes((autoData?.status || data?.autogen)?.status || '');
+  const liveCardsStrategy = mode === 'autogen'
+    ? autoForm?.captcha === 'cards'
+    : manualForm?.options.captcha === 'cards';
+  const cardsPoll = usePoll<{ cards: CaptchaCardItem[]; count: number; counts?: { manual: number; autogen: number } }>(
+    '/admin/zai/captcha-cards',
+    liveWorkers || viewTab === 'captchas' || liveCardsStrategy ? 1500 : 6000,
+  );
 
   useEffect(() => {
     if (data && !manualDirty) setManualForm(data.settings);
@@ -334,6 +351,85 @@ export function ZaiGeneratorPage({
   );
 
   const shownWorkers = data.workers.filter(w => mode === 'autogen' ? w.kind === 'autogen' : w.kind !== 'autogen');
+  const allCards = cardsPoll.data?.cards || [];
+  const runningCount = shownWorkers.filter(w => w.status === 'running').length;
+  const strategyIsCards = liveCardsStrategy;
+
+  const tabsBar = (
+    <div className="gen-tabs" role="tablist" aria-label={mode === 'autogen' ? 'Auto Generate views' : 'Manual signup views'}>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={viewTab === 'runner'}
+        className={`gen-tab ${viewTab === 'runner' ? 'active' : ''}`}
+        onClick={() => setViewTab('runner')}
+      >
+        {mode === 'autogen' ? 'Auto Generate & Workers' : 'Manual Signup & Workers'}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={viewTab === 'captchas'}
+        className={`gen-tab ${viewTab === 'captchas' ? 'active' : ''}`}
+        onClick={() => setViewTab('captchas')}
+      >
+        <Puzzle size={15} />
+        <span>Captchas</span>
+        {allCards.length > 0 && <span className="gen-tab-badge">{allCards.length}</span>}
+      </button>
+    </div>
+  );
+
+  const pendingCardsBanner = allCards.length > 0 && (
+    <div className="dialog-note info" style={{ marginBottom: 14 }}>
+      <Puzzle size={16} />
+      <p style={{ flex: 1 }}>
+        <strong>{allCards.length} captcha{allCards.length === 1 ? '' : 's'} waiting</strong> — solve {allCards.length === 1 ? 'it' : 'them'} side-by-side in the Captchas tab.
+      </p>
+      <Button variant="primary" onClick={() => setViewTab('captchas')}>Open Captchas ({allCards.length})</Button>
+    </div>
+  );
+
+  const captchasView = (
+    <section className="section-block form-section captcha-cards-section">
+      <div className="section-top">
+        <div className="section-title">
+          <Puzzle size={19} />
+          <h2>Live Captcha Cards</h2>
+        </div>
+        <div className="row-actions">
+          <Badge state={allCards.length ? 'healthy' : 'neutral'}>{allCards.length} waiting</Badge>
+          <span className="subtle">{runningCount} worker{runningCount === 1 ? '' : 's'} running</span>
+          <Button variant="quiet" onClick={() => void cardsPoll.reload()}><RefreshCw size={14} /> Refresh</Button>
+          {runningCount > 0 && (
+            <Button
+              disabled={!!busy}
+              onClick={() => void run(
+                mode === 'autogen' ? 'ag-stop' : 'man-stop',
+                mode === 'autogen' ? '/admin/zai/autogen/stop' : '/admin/zai/generator/stop',
+                {},
+                mode === 'autogen' ? 'Stop requested' : 'Stopped active generator workers',
+              )}
+            >
+              <Square size={14} /> Stop
+            </Button>
+          )}
+        </div>
+      </div>
+      <p className="subtle" style={{ marginBottom: 12 }}>
+        Drag each puzzle piece into its slot, click anywhere on the background, or use Left/Right arrows + Enter. Solving a card submits it directly to that worker&apos;s browser.
+      </p>
+      <CaptchaCardsGrid
+        cards={allCards}
+        onDone={() => { void cardsPoll.reload(); void reload(); }}
+        notice={notice}
+        emptyHint={strategyIsCards
+          ? 'Start workers with In-app Captcha Cards selected — their puzzles will appear side-by-side here automatically.'
+          : 'Choose "In-app Captcha Cards (manual)" as your Captcha Strategy to solve worker captchas right here.'}
+      />
+    </section>
+  );
+
   const workerBoard = <section className="section-block form-section">
     <div className="section-top">
       <div className="section-title"><Cpu size={18} /><h2>Worker Processes &amp; Logs</h2></div>
@@ -369,7 +465,11 @@ export function ZaiGeneratorPage({
       <div className="stack-lg">
         {dialog}
         {mailBanner}
-        <section className="section-block form-section">
+        {tabsBar}
+        {viewTab === 'captchas' ? captchasView : (
+          <>
+            {pendingCardsBanner}
+            <section className="section-block form-section">
           <div className="section-top">
             <div className="section-title">
               <Bot size={19} />
@@ -491,6 +591,7 @@ export function ZaiGeneratorPage({
                 }}
               >
                 <option value="auto">Auto (computer vision + AI judge)</option>
+                <option value="cards">In-app Captcha Cards (manual)</option>
                 <option value="mint">Traceless Captcha Mint</option>
                 <option value="ai">AI Slider Judge</option>
                 <option value="classic">Classic Computer Vision</option>
@@ -504,7 +605,7 @@ export function ZaiGeneratorPage({
                   setAutoForm(f => f && ({ ...f, browserDisplay: v as 'background' | 'desktop' }));
                 }}
               >
-                <option value="background">Background (headless on Windows, Xvfb on Linux)</option>
+                <option value="background">{data.platform === 'linux' ? 'Background (Headless / Xvfb)' : 'Background (Headless)'}</option>
                 <option value="desktop">Visible Desktop Window</option>
               </Select>
             </Field>
@@ -588,15 +689,24 @@ export function ZaiGeneratorPage({
           </div>
         </section>
         {workerBoard}
+          </>
+        )}
       </div>
     );
   }
+
+  const isLinux = data.platform === 'linux';
+  const isBrowserManual = manualForm.options.captcha === 'manual';
 
   return (
     <div className="stack-lg">
       {dialog}
       {mailBanner}
-      <section className="section-block form-section">
+      {tabsBar}
+      {viewTab === 'captchas' ? captchasView : (
+        <>
+          {pendingCardsBanner}
+          <section className="section-block form-section">
         <div className="section-top">
           <div className="section-title">
             <Wrench size={19} />
@@ -619,27 +729,37 @@ export function ZaiGeneratorPage({
               value={manualForm.options.captcha}
               onChange={v => {
                 setManualDirty(true);
-                setManualForm(f => f && ({ ...f, options: { ...f.options, captcha: v } }));
+                setManualForm(f => {
+                  if (!f) return f;
+                  const nextDisplay = v === 'manual' && (f.options.browserDisplay === 'headless' || f.options.browserDisplay === 'virtual')
+                    ? 'desktop'
+                    : v === 'cards' && (f.options.browserDisplay === 'auto' || f.options.browserDisplay === 'desktop')
+                      ? 'headless'
+                      : f.options.browserDisplay;
+                  return { ...f, options: { ...f.options, captcha: v, browserDisplay: nextDisplay } };
+                });
               }}
             >
               <option value="auto">Auto</option>
+              <option value="cards">In-app Captcha Cards (manual)</option>
               <option value="mint">Traceless Captcha Mint</option>
               <option value="ai">AI Judge</option>
               <option value="classic">Classic Vision</option>
-              <option value="manual">Manual Slider</option>
+              <option value="manual">Manual Slider (browser window)</option>
             </Select>
           </Field>
-          <Field label="Browser Display">
+          <Field label="Browser Display" hint={isBrowserManual ? 'Browser-window manual slider requires a visible Desktop Browser.' : undefined}>
             <Select
-              value={manualForm.options.browserDisplay}
+              disabled={isBrowserManual}
+              value={isBrowserManual ? 'desktop' : (!isLinux && manualForm.options.browserDisplay === 'virtual' ? 'auto' : manualForm.options.browserDisplay)}
               onChange={v => {
                 setManualDirty(true);
                 setManualForm(f => f && ({ ...f, options: { ...f.options, browserDisplay: v as any } }));
               }}
             >
-              <option value="auto">Auto (desktop, virtual display on Linux servers)</option>
+              <option value="auto">{isLinux ? 'Auto (desktop, virtual display on headless Linux)' : 'Auto (Desktop Browser)'}</option>
               <option value="desktop">Desktop Browser</option>
-              <option value="virtual">Linux Virtual Display (xvfb-run)</option>
+              {isLinux && <option value="virtual">Linux Virtual Display (xvfb-run)</option>}
               <option value="headless">Headless Chromium</option>
             </Select>
           </Field>
@@ -835,6 +955,8 @@ export function ZaiGeneratorPage({
       </section>
 
       {workerBoard}
+        </>
+      )}
     </div>
   );
 }

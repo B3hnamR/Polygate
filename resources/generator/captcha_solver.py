@@ -7,6 +7,8 @@ import base64
 import io
 import hashlib
 import json
+import urllib.parse
+import urllib.request
 from typing import Optional, Dict, Tuple, List, Any
 from dataclasses import dataclass, field
 from playwright.sync_api import Page
@@ -1306,9 +1308,14 @@ class CaptchaSolver:
                     time.sleep(0.2)
                     continue
 
-            result = self._human_solve(page, min_confidence)
+            result = self._human_solve(page, min_confidence, attempt_num=attempt + 1)
 
             if result == 'success':
+                self.consecutive_fails = 0
+                return self._on_success(page)
+            elif result == 'abandoned':
+                self.logger.info("  Captcha abandoned from dashboard")
+                return None
                 self.consecutive_fails = 0
                 return self._on_success(page)
             elif result == 'nodata':
@@ -1466,7 +1473,7 @@ class CaptchaSolver:
                 cands = [cands[0], ai_d] + rest
         return cands
 
-    def _human_solve(self, page: Page, min_confidence: float) -> str:
+    def _human_solve(self, page: Page, min_confidence: float, attempt_num: int = 1) -> str:
         try:
             slider = page.locator('#aliyunCaptcha-sliding-slider')
             if slider.count() == 0:
@@ -1481,6 +1488,8 @@ class CaptchaSolver:
                 self.logger.warning("    captcha data unavailable (image not ready/closed)")
                 return 'nodata'
 
+            if (self.config.get('captcha_strategy', 'auto') or 'auto').lower() == 'cards':
+                return self._solve_card_and_drag(page, captcha_data, box, attempt_num)
             vote = self._calculate_distance_v2(captcha_data)
             if vote is None:
                 self.logger.warning("    All distance methods failed — refreshing")
@@ -1549,6 +1558,40 @@ class CaptchaSolver:
                 f"methods={len(vote.methods)})"
             )
 
+            return self._drag_and_check_target(page, box, target)
+
+        except Exception as e:
+            self.logger.error(f"Solve error: {e}")
+            return 'failed'
+
+    def _solve_card_and_drag(self, page: Page, captcha_data: Dict, box: Dict,
+                             attempt_num: int = 1) -> str:
+        card_id = None
+        try:
+            action, card_distance, card_id = self._solve_via_dashboard_cards(page, captcha_data, attempt_num)
+            if action == 'refresh':
+                return 'refresh'
+            if action == 'abandoned':
+                return 'abandoned'
+            if action != 'solve' or card_distance is None:
+                return 'failed'
+            bg_css_w = float(captcha_data.get('bg_css_width') or 300)
+            puzzle_css_w = float(captcha_data.get('puzzle_css_width') or 60)
+            puzzle_left_css = float(captcha_data.get('puzzle_left_css') or 0)
+            track_max = max(1.0, bg_css_w - puzzle_css_w - max(0.0, puzzle_left_css))
+            target = max(1, min(int(round(track_max)), int(round(card_distance))))
+            self.logger.info(f"    Dashboard card solve: target={target}px")
+            outcome = self._drag_and_check_target(page, box, target)
+            if card_id:
+                self._hub_request('POST', '/admin/zai/captcha-cards/resolve', {'id': card_id, 'outcome': outcome})
+                card_id = None
+            return outcome
+        finally:
+            if card_id:
+                self._hub_request('POST', '/admin/zai/captcha-cards/resolve', {'id': card_id, 'outcome': 'closed'})
+
+    def _drag_and_check_target(self, page: Page, box: Dict, target: int) -> str:
+        try:
             slider_cx = box['x'] + box['width'] / 2
             slider_cy = box['y'] + box['height'] / 2
 
@@ -1838,6 +1881,81 @@ class CaptchaSolver:
             if delay > 0:
                 time.sleep(delay)
 
+    def _hub_request(self, method: str, path: str, body: Optional[Dict] = None,
+                     timeout: float = 15.0) -> Optional[Dict]:
+        hub_url = (os.environ.get('ZAI_CAPTCHA_HUB_URL') or '').strip().rstrip('/')
+        hub_token = (os.environ.get('ZAI_CAPTCHA_HUB_TOKEN') or '').strip()
+        if not hub_url or not hub_token:
+            self.logger.warning("In-app captcha cards: ZAI_CAPTCHA_HUB_URL or ZAI_CAPTCHA_HUB_TOKEN missing")
+            return None
+        headers = {'Authorization': f'Bearer {hub_token}'}
+        data = None
+        if body is not None:
+            headers['Content-Type'] = 'application/json'
+            data = json.dumps(body).encode('utf-8')
+        req = urllib.request.Request(f"{hub_url}{path}", data=data, headers=headers, method=method)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                raw = resp.read().decode('utf-8', errors='replace')
+                return json.loads(raw) if raw else {}
+        except Exception as e:
+            self.logger.debug(f"Captcha hub request failed ({method} {path}): {e}")
+            return None
+
+    def _solve_via_dashboard_cards(self, page: Page, captcha_data: Dict,
+                                   attempt: int = 1) -> Tuple[str, Optional[float], Optional[str]]:
+        worker_id = (os.environ.get('ZAI_WORKER_ID') or '').strip() or str(os.getpid())
+        bg_url = captcha_data.get('bg_b64') or ''
+        piece_url = captcha_data.get('shadow_b64') or ''
+        if bg_url and not bg_url.startswith('data:image'):
+            bg_url = f"data:image/png;base64,{bg_url}"
+        if piece_url and not piece_url.startswith('data:image'):
+            piece_url = f"data:image/png;base64,{piece_url}"
+        pub = self._hub_request('POST', '/admin/zai/captcha-cards/publish', {
+            'workerId': worker_id,
+            'bgDataUrl': bg_url,
+            'pieceDataUrl': piece_url,
+            'bgCssWidth': captcha_data.get('bg_css_width') or 300,
+            'bgCssHeight': captcha_data.get('bg_css_height') or 160,
+            'puzzleCssWidth': captcha_data.get('puzzle_css_width') or 60,
+            'puzzleCssHeight': captcha_data.get('puzzle_css_height') or 60,
+            'puzzleLeftCss': captcha_data.get('puzzle_left_css') or 0,
+            'puzzleTopCss': captcha_data.get('puzzle_top_css') or 0,
+            'email': str(self.config.get('current_email') or ''),
+            'attempt': attempt,
+        })
+        if not pub or not pub.get('id'):
+            self.logger.warning("In-app captcha cards: failed to publish captcha card")
+            return ('failed', None, None)
+
+        card_id = str(pub['id'])
+        self.logger.info(f"    Waiting for in-app captcha card solve (card {card_id})...")
+        deadline = time.time() + 300
+        while time.time() < deadline:
+            try:
+                if page.is_closed():
+                    self._hub_request('POST', '/admin/zai/captcha-cards/resolve', {'id': card_id, 'outcome': 'abandoned'})
+                    return ('abandoned', None, card_id)
+            except Exception:
+                pass
+            wait_path = f"/admin/zai/captcha-cards/wait?id={urllib.parse.quote(card_id)}&timeoutMs=25000"
+            resp = self._hub_request('GET', wait_path, timeout=32.0)
+            if resp is None:
+                time.sleep(0.8)
+                continue
+            if resp.get('pending'):
+                continue
+            action = resp.get('action')
+            if action == 'solve' and resp.get('distance') is not None:
+                return ('solve', float(resp['distance']), card_id)
+            if action == 'refresh':
+                return ('refresh', None, card_id)
+            if action in ('abandon', 'superseded'):
+                return ('abandoned', None, card_id)
+        self._hub_request('POST', '/admin/zai/captcha-cards/resolve', {'id': card_id, 'outcome': 'timeout'})
+        return ('failed', None, card_id)
+
     def _get_captcha_data(self, page: Page) -> Optional[Dict]:
         try:
             # wait for the puzzle piece image to finish loading (real width, stable)
@@ -1886,9 +2004,14 @@ class CaptchaSolver:
                         bg_b64: bg_b64,
                         shadow_b64: shadow_b64,
                         bg_css_width: bgRect.width,
+                        bg_css_height: bgRect.height,
+                        bg_natural_height: bg.naturalHeight || bg.height || 160,
                         bg_natural_width: bg.naturalWidth || bg.width || 300,
                         puzzle_css_width: puzzleRect.width,
                         puzzle_natural_width: puzzle.naturalWidth || puzzle.width || 60,
+                        puzzle_css_height: puzzleRect.height,
+                        puzzle_natural_height: puzzle.naturalHeight || puzzle.height || 60,
+                        puzzle_top_css: puzzleRect.top - bgRect.top,
                         puzzle_left_css: puzzleRect.left - bgRect.left
                     };
                 }
@@ -1898,8 +2021,8 @@ class CaptchaSolver:
                 return None
 
             for _ in range(10):
-                if (data.get('bg_natural_width', 0) > 50
-                        and data.get('puzzle_natural_width', 0) > 10):
+                if (data.get('bg_natural_width', 0) > 50 and data.get('bg_css_width', 0) > 50 and data.get('bg_css_height', 0) > 50
+                        and data.get('puzzle_natural_width', 0) > 10 and data.get('puzzle_css_width', 0) > 10 and data.get('puzzle_css_height', 0) > 10):
                     break
                 time.sleep(0.1)
                 dims = page.evaluate("""
@@ -1911,10 +2034,15 @@ class CaptchaSolver:
                         const puzzleRect = puzzle.getBoundingClientRect();
                         return {
                             bg_css_width: bgRect.width,
+                            bg_css_height: bgRect.height,
+                            bg_natural_height: bg.naturalHeight || bg.height || 160,
                             bg_natural_width: bg.naturalWidth || bg.width || 300,
                             puzzle_css_width: puzzleRect.width,
                             puzzle_natural_width: puzzle.naturalWidth || puzzle.width || 60,
-                            puzzle_left_css: puzzleRect.left - bgRect.left
+                            puzzle_css_height: puzzleRect.height,
+                        puzzle_natural_height: puzzle.naturalHeight || puzzle.height || 60,
+                        puzzle_top_css: puzzleRect.top - bgRect.top,
+                        puzzle_left_css: puzzleRect.left - bgRect.left
                         };
                     }
                 """)
@@ -1935,6 +2063,8 @@ class CaptchaSolver:
                 return None
 
             return {
+                'bg_b64': data['bg_b64'],
+                'shadow_b64': data['shadow_b64'],
                 'shadow_bytes': shadow_bytes,
                 'bg_bytes': bg_bytes,
                 'bg_css_width': data['bg_css_width'],
@@ -1942,6 +2072,11 @@ class CaptchaSolver:
                 'puzzle_css_width': data['puzzle_css_width'],
                 'puzzle_natural_width': data['puzzle_natural_width'],
                 'puzzle_left_css': data['puzzle_left_css'],
+                'bg_css_height': data.get('bg_css_height') or (data['bg_css_width'] * (data.get('bg_natural_height') or 160) / max(1, data.get('bg_natural_width') or 300)),
+                'bg_natural_height': data.get('bg_natural_height') or 160,
+                'puzzle_css_height': data.get('puzzle_css_height') or 60,
+                'puzzle_natural_height': data.get('puzzle_natural_height') or 60,
+                'puzzle_top_css': data.get('puzzle_top_css') or 0,
             }
         except Exception as e:
             self.logger.debug(f"Error getting captcha data: {e}")

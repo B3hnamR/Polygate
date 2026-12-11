@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { logEvent } from './logbook';
@@ -115,6 +116,35 @@ export function hasRunnablePlaywrightChromium(dir: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function defaultPlaywrightBrowsersDir(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string {
+  if (platform === 'win32') {
+    const localAppData = (env.LOCALAPPDATA || '').trim() || join(home, 'AppData', 'Local');
+    return join(localAppData, 'ms-playwright');
+  }
+  if (platform === 'darwin') {
+    return join(home, 'Library', 'Caches', 'ms-playwright');
+  }
+  const cacheHome = (env.XDG_CACHE_HOME || '').trim() || join(home, '.cache');
+  return join(cacheHome, 'ms-playwright');
+}
+
+export function hasAnyRunnablePlaywrightChromium(resolvedDir?: string): boolean {
+  const candidates = [
+    resolvedDir || playwrightBrowsersDir(),
+    writablePlaywrightBrowsersDir(),
+    findBundledPlaywrightBrowsersDir(),
+    defaultPlaywrightBrowsersDir(),
+  ].filter(Boolean);
+  for (const dir of new Set(candidates)) {
+    if (hasRunnablePlaywrightChromium(dir)) return true;
+  }
+  return false;
 }
 
 function hasPlaywrightChromium(dir: string): boolean {

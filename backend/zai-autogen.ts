@@ -90,7 +90,7 @@ export function validateAutoGenConfig(raw: Partial<ZaiAutoGenConfig> | undefined
     const value = r[key as keyof typeof bounds];
     if (!Number.isInteger(value) || value < lo || value > hi) throw new GatewayError(`${key} must be an integer between ${lo} and ${hi}`, 400);
   }
-  for (const [key, choices] of Object.entries({ mode: ['goal', 'attempts'], ipSource: ['pool', 'direct', 'pin', 'psiphon', 'surfshark'], ipMode: ['spread', 'single'], captcha: ['auto', 'ai', 'classic', 'mint'], browserDisplay: ['background', 'desktop'] })) {
+  for (const [key, choices] of Object.entries({ mode: ['goal', 'attempts'], ipSource: ['pool', 'direct', 'pin', 'psiphon', 'surfshark'], ipMode: ['spread', 'single'], captcha: ['auto', 'ai', 'classic', 'mint', 'cards'], browserDisplay: ['background', 'desktop'] })) {
     if (!choices.includes((r as any)[key])) throw new GatewayError(`Invalid ${key}`, 400);
   }
   if (!Array.isArray(r.ipSources) || r.ipSources.length > 5 || new Set(r.ipSources).size !== r.ipSources.length

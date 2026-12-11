@@ -28,7 +28,7 @@ export type ZaiMailSettings = {
 };
 export type ZaiClaimSchedule = { enabled: boolean; dailyTime: string; utcOffsetHours: number; mode?: 'direct' | 'proxy'; lastRunDate?: string; lastRunAt?: number; lastResult?: any; lastError?: string };
 export type ZaiGeneratorOptions = {
-  browsers?: number; captcha?: 'auto' | 'ai' | 'classic' | 'mint' | 'manual'; aiJudge?: 'auto' | 'ai' | 'classic';
+  browsers?: number; captcha?: 'auto' | 'ai' | 'classic' | 'mint' | 'manual' | 'cards'; aiJudge?: 'auto' | 'ai' | 'classic';
   ipSources?: ('pool' | 'direct' | 'pin' | 'psiphon' | 'surfshark')[]; vpnMode?: 'spread' | 'single'; vpnPick?: string;
   proxyTypes?: 'all' | 'socks' | 'socks5' | 'socks4' | 'http'; countryFilter?: string; pinnedProxy?: string;
   browserDisplay?: 'auto' | 'desktop' | 'virtual' | 'headless'; retries?: number; claimStart?: boolean;
@@ -36,7 +36,7 @@ export type ZaiGeneratorOptions = {
 export type ZaiAutoGenConfig = {
   mode: 'goal' | 'attempts'; target: number; attemptLimit: number; concurrency: number; cooldownSeconds: number;
   ipSource: 'pool' | 'direct' | 'pin' | 'psiphon' | 'surfshark'; ipSources: ('pool' | 'direct' | 'pin' | 'psiphon' | 'surfshark')[];
-  ipMode: 'spread' | 'single'; ipPick: string; captcha: 'auto' | 'ai' | 'classic' | 'mint';
+  ipMode: 'spread' | 'single'; ipPick: string; captcha: 'auto' | 'ai' | 'classic' | 'mint' | 'cards';
   timeoutSeconds: number; failureLimit: number; browserDisplay: 'background' | 'desktop';
 };
 export type ZaiGeneratorSettings = {

@@ -31,6 +31,7 @@ import { captchaPool } from './zai-captcha';
 import { startClaimScheduler, stopClaimScheduler } from './zai-claims';
 import { autoGenerate } from './zai-autogen';
 import { importGeneratedResultFiles, setGeneratorGateway, stopGeneratorWorker } from './zai-generator';
+import { clearAllCaptchaCards } from './zai-captcha-cards';
 import { stopZaiProxyVerify } from './zai-proxies';
 import { startDeepaiMaintenance } from './deepai-pool';
 import { closeDeepaiLogins } from './deepai-auth';
@@ -138,7 +139,7 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
   const updateChildOrigins=(listenerHost:string)=>{
     const origin=childGatewayOrigin(listenerHost,actual);
     setEngineGateway(origin);
-    setGeneratorGateway(origin,settings.keys[0]?.value || '');
+    setGeneratorGateway(origin, settings.keys[0]?.value || '', token);
   };
   updateChildOrigins(firstHost);
   // Agent backup copies nothing needs any more (folder backups are off by default) are cleaned up a minute after the start.
@@ -163,7 +164,7 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
     const old=server;server=next;actual=next.port as number;current={...o,port:actual};updateChildOrigins(current.host);old.stop();return actual;
   };
   let closing:Promise<void>|undefined;
-  const close=()=>closing??=(async()=>{clearInterval(timer);clearTimeout(backupPrune);clearTimeout(enginePrune);stopAutoChecks();stopZaiMaintenance();stopDeepaiMaintenance();stopDeepaiFixRouting();closeDeepaiLogins();closeDeepaiProofHelpers();stopClaimScheduler();autoGenerate.stop();stopGeneratorWorker();stopZaiProxyVerify();captchaPool.stop();stopNotifier();stopRecheck();stopPool();logEvent('info','gateway','Polygate is stopping');stopMcp();flushKeys();server.stop(true);stopHttps();stopBridge();closeSocksBridges();stopAgent();await Promise.all([stopWarp(),stopPsiphon(),stopSurfshark(),stopEngine()]);})();
+  const close=()=>closing??=(async()=>{clearInterval(timer);clearTimeout(backupPrune);clearTimeout(enginePrune);stopAutoChecks();stopZaiMaintenance();stopDeepaiMaintenance();stopDeepaiFixRouting();closeDeepaiLogins();closeDeepaiProofHelpers();stopClaimScheduler();autoGenerate.stop();stopGeneratorWorker();clearAllCaptchaCards();stopZaiProxyVerify();captchaPool.stop();stopNotifier();stopRecheck();stopPool();logEvent('info','gateway','Polygate is stopping');stopMcp();flushKeys();server.stop(true);stopHttps();stopBridge();closeSocksBridges();stopAgent();await Promise.all([stopWarp(),stopPsiphon(),stopSurfshark(),stopEngine()]);})();
   if(process.env.POLYGATE_NO_DISCOVERY!=='1')discover().catch(e=>console.error('[catalog]',redactError(String(e))));
   startWarp().catch(e=>console.error('[warp]',redactError(String(e))));
   startPsiphon().catch(e=>console.error('[psiphon]',redactError(String(e))));
