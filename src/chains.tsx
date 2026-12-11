@@ -73,7 +73,8 @@ function ChainCard({ c, data, copy, onEdit, onToggle, onDelete, onTry, onPreview
   </article>;
 }
 export function ChainsPage({ data, copy, notice, refresh, tryChain }: { data: Snapshot; copy: (s: string) => void; notice: (m: string, kind?: 'ok' | 'error') => void; refresh: () => void; tryChain: (name: string) => void }) {
-  const chains = data.settings.chains || []; const [editing, setEditing] = useState<Draft | null>(null); const [preview, setPreview] = useState<string | null>(null);
+  const chains = data.settings.chains || []; const [editing, setEditing] = useState<Draft | null>(null); const [editSeq, setEditSeq] = useState(0); const [preview, setPreview] = useState<string | null>(null);
+  const openEdit = (d: Draft) => { setEditSeq(n => n + 1); setEditing(d); };
   const blank = (): Draft => ({ name: '', description: '', models: [''], enabled: true }); const { confirm, dialog } = useConfirm();
   async function toggle(c: Chain, enabled: boolean) { try { await api('/admin/chains/save', { ...c, enabled }); notice(enabled ? `${c.name} is on` : `${c.name} is off`); refresh(); } catch (e: any) { notice(e?.message || 'Not saved', 'error'); } }
   async function remove(c: Chain) { if (!await confirm(<>Delete the chain <strong>{c.name}</strong>? Clients that ask for it will get a 404.</>, { title: 'Delete chain', confirm: 'Delete chain' })) return; try { await api('/admin/chains/delete', { id: c.id }); notice(`${c.name} deleted`); refresh(); } catch (e: any) { notice(e?.message || 'Not deleted', 'error'); } }
@@ -81,12 +82,12 @@ export function ChainsPage({ data, copy, notice, refresh, tryChain }: { data: Sn
     {dialog}
     {preview && <RoutePreview data={data} model={preview} onClose={() => setPreview(null)} />}
     <section className="section-block form-section" aria-labelledby="chains-heading">
-      <div className="section-toolbar"><div><h2 id="chains-heading">Model chains</h2><p className="subtle">A chain is a model name you define. Ask for it and Polygate tries its models in your order, moving on when one is resting, refuses the request or is full.</p></div><span className="toolbar-spacer" /><Button onClick={() => setPreview('auto')}><Eye size={14} />Preview routing</Button><Button variant="primary" onClick={() => setEditing(blank())}><Plus size={14} />New chain</Button></div>
+      <div className="section-toolbar"><div><h2 id="chains-heading">Model chains</h2><p className="subtle">A chain is a model name you define. Ask for it and Polygate tries its models in your order, moving on when one is resting, refuses the request or is full.</p></div><span className="toolbar-spacer" /><Button onClick={() => setPreview('auto')}><Eye size={14} />Preview routing</Button><Button variant="primary" onClick={() => openEdit(blank())}><Plus size={14} />New chain</Button></div>
       <div className="dialog-note info"><p>Put the chain's name where your tool asks for a model, for example <code>my-coding</code>. The answer says which model replied (the <code>x-polygate-model</code> header) and which were skipped (<code>x-polygate-skipped</code>); the Logs page shows it too.</p></div>
     </section>
-    {chains.length ? <section className="chain-list" aria-label="Your chains">{chains.map(c => <ChainCard key={c.id} c={c} data={data} copy={copy} onEdit={() => setEditing(toDraft(c))} onToggle={v => void toggle(c, v)} onDelete={() => void remove(c)} onPreview={() => setPreview(c.name)} onTry={() => tryChain(c.name)} />)}</section>
+    {chains.length ? <section className="chain-list" aria-label="Your chains">{chains.map(c => <ChainCard key={c.id} c={c} data={data} copy={copy} onEdit={() => openEdit(toDraft(c))} onToggle={v => void toggle(c, v)} onDelete={() => void remove(c)} onPreview={() => setPreview(c.name)} onTry={() => tryChain(c.name)} />)}</section>
       : <section className="section-block"><Empty icon={ListOrdered} title="No chains yet">Start from one of these, or press New chain and pick your own models.</Empty>
-        <div className="mcp-presets"><div className="mcp-preset-grid">{STARTERS.map(s => <button key={s.title} className="mcp-preset" onClick={() => setEditing(s.draft)}><span className="mcp-preset-head"><ListOrdered size={15} /><strong>{s.title}</strong></span><span className="subtle">{s.blurb}</span></button>)}</div></div></section>}
-    {editing && <ChainDialog initial={editing} data={data} onClose={() => setEditing(null)} onSaved={c => { setEditing(null); notice(`${c.name} saved`); refresh(); }} />}
+        <div className="mcp-presets"><div className="mcp-preset-grid">{STARTERS.map(s => <button key={s.title} className="mcp-preset" onClick={() => openEdit(s.draft)}><span className="mcp-preset-head"><ListOrdered size={15} /><strong>{s.title}</strong></span><span className="subtle">{s.blurb}</span></button>)}</div></div></section>}
+    {editing && <ChainDialog key={editSeq} initial={editing} data={data} onClose={() => setEditing(null)} onSaved={c => { setEditing(null); notice(`${c.name} saved`); refresh(); }} />}
   </>;
 }

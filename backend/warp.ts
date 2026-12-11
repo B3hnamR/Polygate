@@ -238,7 +238,10 @@ function tunnelExited(port: number, proc: ChildProcess, code: number | null, ind
   tunnels.delete(port);
   if (stopping) return;
   notify('WARP tunnel stopped', `Tunnel on port ${port} exited (${code}).`, 'warning', 'warp-tunnel-' + port);
-  setTimeout(() => void restartTunnel(port, index, tunnel.restarts + 1, epochAtStart), Math.min(60000, 5000 * 2 ** tunnel.restarts)).unref();
+  const stable = Date.now() - tunnel.startedAt >= 60_000;
+  const nextRestarts = stable ? 1 : tunnel.restarts + 1;
+  const delayMs = stable ? 5000 : Math.min(60000, 5000 * 2 ** tunnel.restarts);
+  setTimeout(() => void restartTunnel(port, index, nextRestarts, epochAtStart), delayMs).unref();
 }
 async function restartTunnel(port: number, index: number, restarts: number, scheduled = epoch) {
   if (scheduled !== epoch || stopping || restarting.has(index) || [...tunnels.values()].some(t => t.index === index) || engineMode() !== 'embedded') return;

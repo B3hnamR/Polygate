@@ -422,12 +422,20 @@ test('responsesToChatSse emits [DONE] on response.completed, forwards response.f
   expect(completedText).toContain('data: [DONE]');
 
   const failedSrc = new Response(
-    'data: {"type":"response.failed","response":{"error":{"message":"provider failed"}}}\n\n',
+    'data: \n\ndata: {"type":"response.failed","response":{"error":{"message":"provider failed"}}}\n\ndata: [DONE]\n\n',
     { headers: sseHeaders },
   );
   const failedText = await (await responsesToChatSse(failedSrc, 'gpt-test')).text();
   expect(failedText).toContain('provider failed');
   expect(failedText).not.toContain('data: [DONE]');
+
+  const emptyEventSrc = new Response(
+    'data: \n\ndata: {"type":"response.output_text.delta","delta":"hi"}\n\ndata: {"type":"response.completed"}\n\n',
+    { headers: sseHeaders },
+  );
+  const emptyEventText = await (await responsesToChatSse(emptyEventSrc, 'gpt-test')).text();
+  expect(emptyEventText).toContain('"content":"hi"');
+  expect(emptyEventText).toContain('data: [DONE]');
 
   const cutSrc = new Response(
     'data: {"type":"response.output_text.delta","delta":"partial"}\n\n',
@@ -437,4 +445,43 @@ test('responsesToChatSse emits [DONE] on response.completed, forwards response.f
   expect(cutText).toContain('"content":"partial"');
   expect(cutText).not.toContain('"finish_reason":"stop"');
   expect(cutText).not.toContain('data: [DONE]');
+});
+
+test('deepaiChat fails over when an SSE stream opens 200 and emits response.failed before output', async () => {
+  const p = makeProvider();
+  resetPool(1);
+  settings.providers = [p];
+  settings.deepai!.maxRetries = 2;
+  const a1 = enrollDeepaiAccount({ apiKey: 'dak_early_fail_1', name: 'early1', source: 'manual' }).account;
+  const a2 = enrollDeepaiAccount({ apiKey: 'dak_early_fail_2', name: 'early2', source: 'manual' }).account;
+  a1.checkInNonce = 'a'.repeat(32);
+  a2.checkInNonce = 'b'.repeat(32);
+
+  mockHandler = (req, url) => {
+    if (url.pathname === '/deepai_code/theos') return Response.json({ enabled: true, balance: '10' });
+    if (req.headers.get('api-key') === 'dak_early_fail_1') {
+      return new Response(
+        'data: {"type":"response.created","response":{"id":"r1"}}\n\ndata: {"type":"response.failed","response":{"error":{"message":"upstream early fail"}}}\n\n',
+        { headers: { 'content-type': 'text/event-stream' } },
+      );
+    }
+    return new Response(
+      'data: {"type":"response.output_text.delta","delta":"from-a2-sse"}\n\ndata: {"type":"response.completed"}\n\n',
+      { headers: { 'content-type': 'text/event-stream' } },
+    );
+  };
+
+  const res = await deepaiChat(
+    p,
+    makeModel('openai/gpt-5'),
+    { messages: [{ role: 'user', content: 'hi' }], stream: true },
+    new AbortController().signal,
+    'direct',
+    'sess-early-sse-fail',
+  );
+  expect(res.ok).toBe(true);
+  const body = await res.text();
+  expect(body).toContain('from-a2-sse');
+  expect(a1.failures).toBeGreaterThan(0);
+  expect(a2.status).toBe('ok');
 });

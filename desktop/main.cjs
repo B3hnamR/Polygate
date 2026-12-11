@@ -224,9 +224,9 @@ app.whenReady().then(async()=>{
     // Windows can ignore a resize made while the window is minimized or still settling from maximized, so the size is checked once more shortly after.
     const apply=(b,mode)=>{win.setBounds(b);setTimeout(()=>{if(win.isDestroyed()||compact!==mode||win.isMaximized())return;const c=win.getBounds();if(c.width!==b.width||c.height!==b.height)win.setBounds(b);},250);};
     const placeWindow=()=>{
-      // The compact view has one fixed size: it cannot be resized or maximized, only moved.
-      if(compact){if(win.isMaximized())win.unmaximize();win.setResizable(true);win.setMinimumSize(COMPACT.minWidth,COMPACT.minHeight);apply(placeCompact(prefs.compactBounds,areas(),screen.getPrimaryDisplay().workArea),true);win.setMaximizable(false);win.setResizable(false);win.setAlwaysOnTop(pinned,'floating');}
-      else{win.setResizable(true);win.setMaximizable(true);win.setAlwaysOnTop(false);const wa=screen.getPrimaryDisplay().workArea;win.setMinimumSize(Math.min(FULL_MIN.width,wa.width),Math.min(FULL_MIN.height,wa.height));const b=placeFull(prefs.fullBounds,areas());apply(b||defaultFull(wa),false);if(prefs.fullMaximized)win.maximize();}
+      // The compact view is resizable within its portrait bounds and remembers both position and size.
+      if(compact){if(win.isMaximized())win.unmaximize();win.setResizable(true);win.setMaximizable(false);win.setMinimumSize(COMPACT.minWidth,COMPACT.minHeight);win.setMaximumSize(COMPACT.maxWidth,10000);apply(placeCompact(prefs.compactBounds,areas(),screen.getPrimaryDisplay().workArea),true);win.setAlwaysOnTop(pinned,'floating');}
+      else{win.setResizable(true);win.setMaximizable(true);win.setAlwaysOnTop(false);win.setMaximumSize(0,0);const wa=screen.getPrimaryDisplay().workArea;win.setMinimumSize(Math.min(FULL_MIN.width,wa.width),Math.min(FULL_MIN.height,wa.height));const b=placeFull(prefs.fullBounds,areas());apply(b||defaultFull(wa),false);if(prefs.fullMaximized)win.maximize();}
     };
     // A window sitting in the tray or minimized is brought back first: the view is switched with the window in front of the user, never behind their back.
     const setCompact=value=>{if(value===compact)return viewState();if(win.isMinimized()||!win.isVisible())showWindow();rememberBounds();compact=value;savePrefs({compact});placeWindow();refreshTray();sendView();return viewState();};
@@ -270,7 +270,7 @@ app.whenReady().then(async()=>{
     }
   }catch(e){dialog.showErrorBox('Could not start Polygate',String(e.message||e));app.quit();}
 });
-app.on('window-all-closed',()=>app.quit());
+app.on('window-all-closed',()=>{if(!quitting)app.quit();});
 app.on('before-quit',event=>{
   if(quitting||!child)return;event.preventDefault();quitting=true;tray?.destroy();
   const force=setTimeout(()=>{killTree();app.exit(0);},12000);

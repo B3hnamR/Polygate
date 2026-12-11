@@ -513,7 +513,9 @@ export async function responsesToChatSse(upstream: Response, modelId: string): P
   };
 
   const handleEvent = (controller: TransformStreamDefaultController<Uint8Array>, raw: string) => {
-    if (!raw || raw === '[DONE]') {
+    if (!raw) return;
+    if (raw === '[DONE]') {
+      if (sawError) return;
       if (!finished) {
         finished = true;
         emitChunk(controller, { ...baseHead, choices: [{ index: 0, delta: {}, finish_reason: sawTool ? 'tool_calls' : 'stop' }] });

@@ -94,14 +94,15 @@ let canarySender=canaryResponse;export const __setCanarySender=(fn?:typeof canar
 // `model` is the one the request went to; `unfinished` (only asked for by a route test) says why an accepted request did not complete.
 export type ChatCheck={chat:'ok'|'used-up'|'refused'|'unknown';until?:number;note?:string;model?:string;unfinished?:string};
 // A "used up" mark is only the countdown the provider announced. Asking again settles it: a passing request clears the mark, a refusal renews it.
-export async function checkChat(route:Route,complete=false):Promise<ChatCheck>{
-  if(route.kind==='warp'&&!route.id.startsWith('warp-pin:')){
+export async function checkChat(route:Route,complete=false,viaId?:string):Promise<ChatCheck>{
+  if(!viaId&&route.kind==='warp'&&!route.id.startsWith('warp-pin:')){
     const target=warpTarget();const pin=target&&pinWarpTarget(route.id,target);
     if(!pin)return {chat:'unknown',note:'the WARP tunnel is unavailable'};
-    try{return await checkChat({...route,id:pin},complete);}finally{releaseWarpPin(pin);}
+    try{return await checkChat(route,complete,pin);}finally{releaseWarpPin(pin);}
   }
-  canaryModel='';const r=await canarySender(route.id);const model=canaryModel||undefined;if(!r)return {chat:'unknown',note:canaryNote};
-  if(route.id.startsWith('warp-pin:')){const target=warpPinnedTarget(route.id);if(!target){void r.body?.cancel().catch(()=>{});return {chat:'unknown',note:'the WARP tunnel changed during the check'};}if(r.ok)warpSpent(target,0);}
+  const sendId=viaId||route.id;
+  canaryModel='';const r=await canarySender(sendId);const model=canaryModel||undefined;if(!r)return {chat:'unknown',note:canaryNote};
+  if(sendId.startsWith('warp-pin:')){const target=warpPinnedTarget(sendId);if(!target){void r.body?.cancel().catch(()=>{});return {chat:'unknown',note:'the WARP tunnel changed during the check'};}if(r.ok)warpSpent(target,0);}
   // Being accepted is what settles the used-up mark. Whether the answer also finishes is a separate fact, read only when the caller asks.
   if(r.ok){route.exhaustedUntil=0;route.recheckedAt=0;route.cooldownUntil=0;route.status='healthy';persist();if(!complete){r.body?.cancel().catch(()=>{});return {chat:'ok',model};}const why=await unfinished(r);return {chat:'ok',model,...(why?{unfinished:why}:{})};}
   // Never invent a midnight reset when upstream did not advertise a retry time.

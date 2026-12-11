@@ -1,6 +1,7 @@
 .git
 .review-sources
 node_modules
+vendor/captcha-mint/node_modules
 release
 build
 dist

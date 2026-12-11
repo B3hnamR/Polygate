@@ -318,7 +318,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     const answerType=upstream.headers.get('content-type')||'';
     if(!/text\/event-stream/i.test(answerType)&&/json/i.test(answerType)){
       try{upstream=await jsonAsStream(upstream,asked);}
-      catch(e:any){fault=true;classifyModel(used,e?.status||502,e?.message||String(e),Date.now()-t0);throw e;}
+      catch(e:any){if(!controller.signal.aborted){fault=true;classifyModel(used,e?.status||502,e?.message||String(e),Date.now()-t0);}throw e;}
     }
     let ended=false;let done=false;let streamError='';let firstAt=0;const writing=new Set<number>();const finished=new Set<number>();
     const observer=observeSse(raw=>{
