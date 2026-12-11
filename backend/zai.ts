@@ -44,12 +44,13 @@ import {
   refreshAccountToken,
   refreshQuota,
   removeAccount,
+  splitSnapshotBlocks,
   updateAccount,
 } from './zai-auth';
 
 export {
   ZAI_ID, ZAI_BASE, ZAI_MODELS, UPSTREAM_MODEL_IDS, MODEL_CAPS, APP_VERSION,
-  zaiAccounts, activeAccount, label, parseImport, bucketModel, parseBalance,
+  zaiAccounts, activeAccount, label, parseImport, splitSnapshotBlocks, bucketModel, parseBalance,
   balance, refreshQuota, importAccount, exportAccount, publicAccount, publicAccounts,
   updateAccount, removeAccount,
 };

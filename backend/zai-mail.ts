@@ -57,6 +57,10 @@ function deliveryVerified(mail: VerifiedMailSettings, domain: VerifiedMailDomain
   return domain.delivery?.ok === true && domain.deliveryFingerprint === deliveryFingerprint(mail, domain);
 }
 
+function isDomainRouted(mail: VerifiedMailSettings, domain: VerifiedMailDomain): boolean {
+  return domain.routingStatus === 'routed' || domain.routingStatus === 'active' || domain.routingStatus === 'ready' || deliveryVerified(mail, domain);
+}
+
 export function normalizeDomain(raw: unknown): string {
   return String(raw || '').trim().toLowerCase().replace(/^@+/, '');
 }
@@ -68,7 +72,7 @@ export function validDomain(domain: string): boolean {
 export function domainsInUse(mail = mailState()): string[] {
   const doms = (mail.domains || []).filter(d => d.enabled !== false).map(d => normalizeDomain(d.domain)).filter(Boolean);
   const routed = (mail.domains || [])
-    .filter(d => d.enabled !== false && (d.routingStatus === 'routed' || d.routingStatus === 'active' || d.routingStatus === 'ready'))
+    .filter(d => d.enabled !== false && isDomainRouted(mail, d))
     .map(d => normalizeDomain(d.domain));
   const active = normalizeDomain(mail.activeDomain);
   if (mail.rotateDomains !== false) {
@@ -94,21 +98,11 @@ export function usableMailDomains(mail = mailState()): string[] {
 }
 
 export function isMailReady(mail = mailState()): boolean {
-  const blocked = blockedDomainsSet(mail);
-  const inUse = domainsInUse(mail).filter(d => !blocked.has(d));
-  const doneSet = new Set(
-    (mail.domains || [])
-      .filter(d => d.routingStatus === 'routed' || d.routingStatus === 'active' || d.routingStatus === 'ready')
-      .map(d => normalizeDomain(d.domain))
-  );
   return Boolean(
-    inUse.length > 0 &&
-      mail.inboxUrl &&
+    mail.inboxUrl &&
       mail.inboxSecret &&
       mail.inboxOk &&
-      usableMailDomains(mail).length > 0 &&
-      inUse.every(d => doneSet.has(d) && (mail.domains || []).some(entry =>
-        normalizeDomain(entry.domain) === d && deliveryVerified(mail, entry)))
+      usableMailDomains(mail).length > 0
   );
 }
 
@@ -468,8 +462,17 @@ export async function domainDeliveryStatus(rawDomain: string, override?: CfAuthO
     return value === undefined || value === MASK || value === current[key] || (!value && !current[key]);
   });
   if (live && revision === mailRevision && request === deliveryRequests.get(domain) && fingerprint === deliveryFingerprint(current, live) && sameAuth) {
-    live.delivery = out;
-    live.deliveryFingerprint = fingerprint;
+    if (out.ok) {
+      if (live.routingStatus !== 'routed' && live.routingStatus !== 'active' && live.routingStatus !== 'ready') {
+        live.routingStatus = 'routed';
+      }
+      if (!current.activeDomain) current.activeDomain = domain;
+      live.delivery = out;
+      live.deliveryFingerprint = deliveryFingerprint(current, live);
+    } else {
+      live.delivery = out;
+      live.deliveryFingerprint = fingerprint;
+    }
     live.lastCheckedAt = out.checkedAt;
     persist();
   }

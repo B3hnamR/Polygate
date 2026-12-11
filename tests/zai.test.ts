@@ -423,6 +423,7 @@ test('client-sync rejects server-session custom paths and partial provider edit 
 
   const zaiProvider = settings.providers.find(p => p.id === ZAI_ID)!;
   const prevEnabled = zaiProvider.enabled;
+  const prevBaseUrl = zaiProvider.baseUrl;
   try {
     zaiProvider.enabled = false;
     const partial = await admin('/admin/providers', { id: ZAI_ID, kind: 'zai', name: zaiProvider.name, baseUrl: zaiProvider.baseUrl, apiKey: '' });
@@ -430,5 +431,84 @@ test('client-sync rejects server-session custom paths and partial provider edit 
     expect(zaiProvider.enabled).toBe(false);
   } finally {
     zaiProvider.enabled = prevEnabled;
+    zaiProvider.baseUrl = prevBaseUrl;
+  }
+});
+
+test('AutoZCoder .txt snapshots import cleanly (single + concatenated bulk) and round-trip refresh_cookie and password', async () => {
+  const snapA = [
+    '# Zcode account snapshot',
+    '',
+    `account_id:       ${A}`,
+    'email:            snap-a@example.test',
+    'name:             Snap First',
+    'device_mid:       mid-snap-a',
+    'issuer:           https://auth.example.test',
+    'client_id:        client-z',
+    `access_token:     ${tokenA}`,
+    'refresh_token:    rtok-a',
+    'refresh_cookie:   rcookie-a',
+    'password:         SecretPass!42',
+  ].join('\n');
+  const snapB = [
+    `account_id:       ${B}`,
+    'email:            snap-b@example.test',
+    'name:             Snap Second',
+    'device_mid:       mid-snap-b',
+    `access_token:     ${tokenB}`,
+    'refresh_cookie:   rcookie-b',
+    'password:         SecondPass!99',
+  ].join('\n');
+
+  const parsed = zai.parseImport(snapA);
+  expect(parsed).toMatchObject({
+    id: A,
+    token: tokenA,
+    email: 'snap-a@example.test',
+    name: 'Snap First',
+    deviceMid: 'mid-snap-a',
+    refreshToken: 'rtok-a',
+    refreshCookie: 'rcookie-a',
+    password: 'SecretPass!42',
+  });
+  expect(() => zai.parseImport(snapA.replace(A, B))).toThrow(/does not match/);
+  expect(() => zai.parseImport('# Zcode account snapshot\nemail: nope@example.test')).toThrow(/no access_token/);
+
+  const prevAccounts = [...settings.zai!.accounts];
+  try {
+    settings.zai!.accounts = [];
+    const blocks = zai.splitSnapshotBlocks(`${snapA}\n${snapB}`);
+    expect(blocks).toHaveLength(2);
+
+    const bulkRes = await admin('/admin/zai/import-bulk', { text: `${snapA}\n${snapB}` });
+    expect(bulkRes.status).toBe(200);
+    expect(bulkRes.body.imported).toBe(2);
+    expect(bulkRes.body.failed).toEqual([]);
+
+    const expLocal = await admin('/admin/zai/export', { id: A });
+    expect(expLocal.status).toBe(200);
+    expect(expLocal.body.refresh_cookie).toBe('rcookie-a');
+    expect(expLocal.body.password).toBe('SecretPass!42');
+
+    const allLocal = await admin('/admin/zai/export-all', {});
+    expect(allLocal.status).toBe(200);
+    expect(allLocal.body.accounts).toHaveLength(2);
+    expect(allLocal.body.accounts.find((x: any) => x.account_id === B)).toMatchObject({
+      refresh_cookie: 'rcookie-b',
+      password: 'SecondPass!99',
+    });
+
+    // Forwarded remote exports keep refresh_cookie while still redacting password.
+    const fwdExport = await fetch(base + '/admin/zai/export', {
+      method: 'POST',
+      headers: { authorization: 'Bearer test-admin-secret', 'x-forwarded-for': '203.0.113.5', 'content-type': 'application/json' },
+      body: JSON.stringify({ id: A }),
+    });
+    expect(fwdExport.status).toBe(200);
+    const fwdJson: any = await fwdExport.json();
+    expect(fwdJson.refresh_cookie).toBe('rcookie-a');
+    expect(fwdJson.password).toBeUndefined();
+  } finally {
+    settings.zai!.accounts = prevAccounts;
   }
 });

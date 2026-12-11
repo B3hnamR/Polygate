@@ -305,8 +305,8 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
       </div>}
 
       {adding&&<form className="zai-import-form" onSubmit={e=>void submitImport(e)}>
-        <Field label="Account Token, AutoZCoder Bundle, or Multi-Line Bulk Paste" hint="Accepts single JWT, JSON bundle (autozcoder-account), or newline-separated tokens / bundles.">
-          <textarea rows={4} value={text} onChange={e=>setText(e.target.value)} placeholder='Paste JWT token, {"format":"autozcoder-account",...}, JSON array, or one token per line…' spellCheck={false}/>
+        <Field label="Account Token, AutoZCoder Bundle / Snapshot, or Multi-Line Bulk Paste" hint="Accepts single JWT, JSON bundle (autozcoder-account), AutoZCoder .txt snapshot(s), or newline-separated tokens / bundles.">
+          <textarea rows={4} value={text} onChange={e=>setText(e.target.value)} placeholder='Paste JWT token, {"format":"autozcoder-account",...}, AutoZCoder .txt snapshot, or one token per line…' spellCheck={false}/>
         </Field>
         <div className="form-actions left">
           <Button type="submit" variant="primary" disabled={!!busy||!text.trim()}>{busy==='import'?'Importing…':'Import'}</Button>

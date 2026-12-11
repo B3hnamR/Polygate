@@ -279,3 +279,37 @@ test('Doctor Chromium repair supports --force reinstall fallback args', () => {
   expect(chromiumInstallArgs(false)).toEqual(['-m', 'playwright', 'install', 'chromium']);
   expect(chromiumInstallArgs(true)).toEqual(['-m', 'playwright', 'install', '--force', 'chromium']);
 });
+
+test('dashboard-configured Cloudflare routing passes delivery check and becomes usable without Configure Routing', async () => {
+  await testWorkerInbox();
+  delete mailState().domains![0].routingStatus;
+  mailState().domains![0].delivery = undefined;
+  mailState().domains![0].deliveryFingerprint = undefined;
+
+  expect(usableMailDomains()).toEqual([]);
+  expect(isMailReady()).toBe(false);
+
+  const check = await domainDeliveryStatus('example.com');
+  expect(check.ok).toBe(true);
+  expect(mailState().domains![0].routingStatus).toBe('routed');
+  expect(usableMailDomains()).toEqual(['example.com']);
+  expect(isMailReady()).toBe(true);
+  expect(publicMailSettings().domains[0].delivery?.ok).toBe(true);
+});
+
+test('one unverified routed domain does not block another verified domain from being ready', async () => {
+  await testWorkerInbox();
+  updateMailSettings({
+    domains: [
+      { domain: 'example.com', enabled: true },
+      { domain: 'second.example', enabled: true },
+    ],
+    rotateDomains: true,
+    activeDomain: 'example.com',
+  });
+  mailState().domains![1].routingStatus = 'routed';
+
+  expect((await domainDeliveryStatus('example.com')).ok).toBe(true);
+  expect(usableMailDomains()).toEqual(['example.com']);
+  expect(isMailReady()).toBe(true);
+});

@@ -27,6 +27,7 @@ import {
   isAccountSuspended,
   label,
   parseBalance,
+  usableAccountPassword,
   WINDOW_GRACE_MS,
   zaiAccounts,
   zaiBaseUrl,
@@ -61,6 +62,81 @@ export function jwtClaims(token: string): Record<string, any> {
   return c;
 }
 
+const SNAPSHOT_LINE_RE = /^([a-z][a-z0-9_]*)\s*:\s*(.*)$/i;
+const SNAPSHOT_MARKER_RE = /^(?:access_token|account_id|zcode_user_id|refresh_token|device_mid)\s*:\s*\S/im;
+const SNAPSHOT_HEADER_RE = /^#\s*zcode account snapshot\b/i;
+
+function looksLikeSnapshot(text: string): boolean {
+  return SNAPSHOT_MARKER_RE.test(text) || SNAPSHOT_HEADER_RE.test(text);
+}
+
+function parseSnapshotText(text: string): Record<string, string> {
+  if (text.length > 24576) throw new Error('That account copy is too large.');
+  const fields: Record<string, string> = {};
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const m = SNAPSHOT_LINE_RE.exec(line);
+    if (m) fields[m[1].toLowerCase()] = m[2].trim();
+  }
+  const accessToken = fields.access_token || fields.token || '';
+  if (!accessToken) throw new Error('That account snapshot has no access_token.');
+  const accountId = fields.account_id || fields.zcode_user_id || '';
+  return {
+    access_token: accessToken,
+    ...(accountId ? { account_id: accountId } : {}),
+    ...(fields.email ? { email: fields.email } : {}),
+    ...(fields.name ? { name: fields.name } : {}),
+    ...(fields.device_mid ? { device_mid: fields.device_mid } : {}),
+    ...(fields.refresh_token ? { refresh_token: fields.refresh_token } : {}),
+    ...(fields.refresh_cookie ? { refresh_cookie: fields.refresh_cookie } : {}),
+    ...(fields.password ? { password: fields.password } : {}),
+    ...(fields.client_id ? { client_id: fields.client_id } : {}),
+    ...(fields.issuer ? { issuer: fields.issuer } : {}),
+  };
+}
+
+export function splitSnapshotBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  let cur: string[] = [];
+  let seenKeys = new Set<string>();
+  let hasToken = false;
+  const flush = () => {
+    if (cur.some(l => l.trim() && !l.trim().startsWith('#'))) {
+      blocks.push(cur.join('\n').trim());
+    }
+    cur = [];
+    seenKeys = new Set<string>();
+    hasToken = false;
+  };
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (/^[-=]{3,}\s*$/.test(trimmed)) {
+      flush();
+      continue;
+    }
+    if (SNAPSHOT_HEADER_RE.test(trimmed)) {
+      if (cur.some(l => l.trim() && !l.trim().startsWith('#'))) flush();
+      cur.push(rawLine);
+      continue;
+    }
+    const m = SNAPSHOT_LINE_RE.exec(trimmed);
+    if (m) {
+      const k = m[1].toLowerCase();
+      if ((hasToken && seenKeys.has(k)) || (k === 'captured_at' && cur.some(l => l.trim() && !l.trim().startsWith('#')))) {
+        flush();
+      }
+      cur.push(rawLine);
+      seenKeys.add(k);
+      if (k === 'access_token' || k === 'token') hasToken = true;
+      continue;
+    }
+    cur.push(rawLine);
+  }
+  flush();
+  return blocks;
+}
+
 export function parseImport(raw: unknown) {
   if (typeof raw !== 'string') throw new Error('Paste an account copy or a JWT token.');
   let text = raw.trim();
@@ -76,6 +152,9 @@ export function parseImport(raw: unknown) {
       throw new Error('That is not an AutoZCoder account copy (format autozcoder-account, version 1).');
     }
     if (typeof bundle.access_token !== 'string') throw new Error('That account copy has no token.');
+    text = bundle.access_token.trim();
+  } else if (looksLikeSnapshot(text)) {
+    bundle = parseSnapshotText(text);
     text = bundle.access_token.trim();
   }
   if (/^bearer /i.test(text)) text = text.slice(7).trim();
@@ -100,6 +179,13 @@ export function parseImport(raw: unknown) {
   const name = bundle?.name ?? '';
   const deviceMid = bundle?.device_mid ?? '';
   const refreshToken = typeof bundle?.refresh_token === 'string' ? bundle.refresh_token.trim() : '';
+  const rawCookie = bundle?.refresh_cookie ?? bundle?.refreshCookie;
+  const refreshCookie = typeof rawCookie === 'string' ? rawCookie.trim() : '';
+  if (refreshCookie && (refreshCookie.length > 4096 || /[\r\n\x00-\x1f\x7f]/.test(refreshCookie))) {
+    throw new Error('The account copy has an invalid refresh cookie.');
+  }
+  const rawPass = typeof bundle?.password === 'string' ? bundle.password.trim() : '';
+  const password = rawPass && rawPass.length <= 256 && usableAccountPassword(rawPass) ? rawPass : '';
   const clientId = typeof bundle?.client_id === 'string' ? bundle.client_id.trim() : (typeof c.client_id === 'string' ? c.client_id : '');
   const issuer = typeof bundle?.issuer === 'string' ? bundle.issuer.trim() : (typeof c.iss === 'string' ? c.iss : '');
   if (![email, name, deviceMid].every(v => SAFE(v))) throw new Error('The account copy has invalid details.');
@@ -112,6 +198,8 @@ export function parseImport(raw: unknown) {
     name: name.trim(),
     deviceMid: deviceMid.trim(),
     ...(refreshToken ? { refreshToken } : {}),
+    ...(refreshCookie ? { refreshCookie } : {}),
+    ...(password ? { password } : {}),
     ...(clientId && !bundle ? {} : clientId ? { clientId } : {}),
     ...(issuer && !bundle ? {} : issuer ? { issuer } : {}),
   };
@@ -291,10 +379,6 @@ export const publicAccount = (a: ZaiAccount) => {
   };
 };
 
-function usableAccountPassword(value: unknown): value is string {
-  return typeof value === 'string' && !!value && !/[\s\x00-\x1f\x7f]/.test(value)
-    && !/^(?:manual[-_]invite|unknown|none|null|n\/a|na|unavailable|placeholder|<password>|-)$/i.test(value);
-}
 
 export function accountPassword(id: string): string {
   const account = zaiAccounts().find(a => a.id === id);
@@ -347,6 +431,8 @@ function saveImportedAccount(x: ReturnType<typeof parseImport>, source: ZaiAccou
     name: x.name || old?.name || '',
     deviceMid: x.deviceMid,
     refreshToken: (x as any).refreshToken || old?.refreshToken,
+    refreshCookie: (x as any).refreshCookie || old?.refreshCookie,
+    password: (x as any).password || old?.password,
     clientId: (x as any).clientId || old?.clientId || (typeof claims.client_id === 'string' ? claims.client_id : undefined),
     issuer: (x as any).issuer || old?.issuer || (typeof claims.iss === 'string' ? claims.iss : undefined),
     source: old?.source || source,
@@ -395,7 +481,9 @@ export async function importBulkAccounts(raw: unknown) {
       if (!Array.isArray(arr)) throw new Error('Expected a JSON array of accounts.');
       items = arr.map(x => (typeof x === 'string' ? x : JSON.stringify(x)));
     } else {
-      items = trimmed.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      items = looksLikeSnapshot(trimmed)
+        ? splitSnapshotBlocks(trimmed)
+        : trimmed.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     }
   } else if (Array.isArray(raw)) {
     items = raw.map(x => (typeof x === 'string' ? x : JSON.stringify(x)));
@@ -418,7 +506,7 @@ export async function importBulkAccounts(raw: unknown) {
   return { imported, updated, failed, ...publicAccounts() };
 }
 
-export function exportAccount(id: string) {
+export function exportAccount(id: string, opts: { includePassword?: boolean } = {}) {
   const a = zaiAccounts().find(x => x.id === id);
   if (!a) return undefined;
   return {
@@ -431,6 +519,8 @@ export function exportAccount(id: string) {
     access_token: a.token,
     expires_at_ms: a.expiresAt,
     ...(a.refreshToken ? { refresh_token: a.refreshToken } : {}),
+    ...(a.refreshCookie ? { refresh_cookie: a.refreshCookie } : {}),
+    ...(opts.includePassword !== false && usableAccountPassword(a.password) ? { password: a.password } : {}),
     ...(a.clientId ? { client_id: a.clientId } : {}),
     ...(a.issuer ? { issuer: a.issuer } : {}),
   };

@@ -294,7 +294,7 @@ const isQuotaCapEntry = (cap?: { code?: string; message?: string }) =>
 export function capModel(a: ZaiAccount, model: string, durationMs: number, code: string, message: string, quotaOnly = false) {
   const releaseAt = Date.now() + Math.max(1000, durationMs);
   const existing = a.modelCaps?.[model];
-  if (quotaOnly && existing && existing.releaseAt > Date.now() && !isQuotaCap(existing.code)) return;
+  if (quotaOnly && existing && existing.releaseAt > Date.now() && !isQuotaCapEntry(existing)) return;
   (a.modelCaps ||= {})[model] = { code, message: message.slice(0, 240), releaseAt };
   if (quotaOnly) (a.exhausted ||= {})[model] = releaseAt;
 }
@@ -302,7 +302,7 @@ export function capModel(a: ZaiAccount, model: string, durationMs: number, code:
 export function clearQuotaCap(a: ZaiAccount, model: string) {
   if (a.exhausted?.[model]) delete a.exhausted[model];
   const cap = a.modelCaps?.[model];
-  if (cap && isQuotaCap(cap.code)) {
+  if (isQuotaCapEntry(cap)) {
     delete a.modelCaps![model];
   }
 }
@@ -834,7 +834,12 @@ export function purgeDrainedAccounts(includeDead = false): { removed: number; co
   return { removed: removedIds.length, count: removedIds.length, ids: removedIds, unknownStateKept };
 }
 
-export function exportAllAccounts() {
+export function usableAccountPassword(value: unknown): value is string {
+  return typeof value === 'string' && !!value && !/[\s\x00-\x1f\x7f]/.test(value)
+    && !/^(?:manual[-_]invite|unknown|none|null|n\/a|na|unavailable|placeholder|<password>|-)$/i.test(value);
+}
+
+export function exportAllAccounts(opts: { includePassword?: boolean } = {}) {
   return {
     format: 'autozcoder-accounts',
     version: 1,
@@ -849,6 +854,8 @@ export function exportAllAccounts() {
       access_token: a.token,
       expires_at_ms: a.expiresAt,
       ...(a.refreshToken ? { refresh_token: a.refreshToken } : {}),
+      ...(a.refreshCookie ? { refresh_cookie: a.refreshCookie } : {}),
+      ...(opts.includePassword !== false && usableAccountPassword(a.password) ? { password: a.password } : {}),
       ...(a.clientId ? { client_id: a.clientId } : {}),
       ...(a.issuer ? { issuer: a.issuer } : {}),
     })),
