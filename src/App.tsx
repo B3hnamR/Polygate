@@ -14,25 +14,77 @@ import {McpPage} from './mcp';
 import {ChainsPage} from './chains';
 import {Playground} from './playground';
 import {AgentApp} from './agent';
-import {ZaiArea} from './zai-area';
+import {ZaiArea,ZAI_TABS,type ZaiTab} from './zai-area';
 import {DeepaiArea} from './deepai-area';
+import {WorkbuddyArea} from './workbuddy-area';
 import {DoctorPage} from './doctor';
-import {Activity,ArrowDownToLine,ArrowRight,ArrowUpRight,Bot,Box,Check,CheckCircle2,ChevronRight,Clipboard,Code2,Copy,Cpu,Database,FileText,Globe,Layers3,Loader2,Network,Pause,Play,Plus,RefreshCw,Search,Send,Server,Settings2,Shield,SlidersHorizontal,Square,Stethoscope,Terminal,Trash2,Workflow,X,ExternalLink,Eye,EyeOff,AlertCircle,KeyRound,Radio,Route, FlaskConical, LogOut,ScrollText,Plug,ListOrdered,Minimize2,Clock3} from 'lucide-react';
-import {api,at,BASE,hasToken,dropToken,isCancelled} from './api';
+import {Activity,AlertCircle,ArrowRight,ArrowUpRight,Bot,Box,Check,CheckCircle2,ChevronRight,ChevronsLeft,ChevronsRight,Code2,Copy,Cpu,Eye,EyeOff,FileText,Globe,Layers3,Loader2,Pause,Play,Plus,RefreshCw,Search,Server,Settings2,Shield,Sparkles,Stethoscope,Terminal,Trash2,Workflow,X,KeyRound,Radio,FlaskConical,LogOut,ScrollText,Plug,ListOrdered,Minimize2} from 'lucide-react';
+import {api,BASE,hasToken,dropToken,isCancelled} from './api';
 import {RecoveryChecklist} from './recovery';
 import {Login,NotificationsMenu,WarpPanel,PoolPanel,KeysPanel,SecurityPanel,NotifySettings,HttpsPanel,MetricsPanel,RequestDetail,type Notice} from './panels';
 import {PsiphonPanel} from './psiphon';
 import {SurfsharkPanel} from './surfshark';
 import {Guide} from './guide';
-import type {Model,Settings,LogRow,Provider,Route as NetworkRoute} from '../backend/types';
+import type {Model,Settings,Provider,Route as NetworkRoute} from '../backend/types';
 
-type Page='Overview'|'Models'|'Chains'|'Providers'|'Z.ai'|'DeepAI'|'Proxies'|'Relays'|'WARP'|'Psiphon'|'Surfshark'|'Routing'|'Doctor'|'MCP'|'Playground'|'Agent'|'Requests'|'Usage'|'Logs'|'Settings'|'Guide';
-const navigation:{name:Page;icon:any}[]=[{name:'Overview',icon:Layers3},{name:'Models',icon:Box},{name:'Chains',icon:ListOrdered},{name:'Providers',icon:Server},{name:'Routing',icon:Workflow},{name:'Doctor',icon:Stethoscope},{name:'MCP',icon:Plug},{name:'Playground',icon:Terminal},{name:'Agent',icon:Hammer},{name:'Requests',icon:Activity},{name:'Usage',icon:BarChart3},{name:'Logs',icon:ScrollText}];
-// Routing collapsible sub-pages. Z.ai has no sidebar entry: it is a full-page
-// area entered from Providers and left with its own back button.
+type Page='Overview'|'Models'|'Chains'|'Providers'|'WorkBuddy'|'Z.ai'|'DeepAI'|'Proxies'|'Relays'|'WARP'|'Psiphon'|'Surfshark'|'Routing'|'Doctor'|'MCP'|'Playground'|'Agent'|'Requests'|'Usage'|'Logs'|'Settings'|'Guide';
+type Section='Overview'|'Providers'|'Models'|'Network'|'Playground'|'Monitor'|'Doctor'|'Settings';
+const primaryNav:{id:Section;label:string;icon:any;defaultPage:Page}[]=[
+  {id:'Overview',label:'Overview',icon:Layers3,defaultPage:'Overview'},
+  {id:'Providers',label:'Providers',icon:Server,defaultPage:'Providers'},
+  {id:'Models',label:'Models',icon:Box,defaultPage:'Models'},
+  {id:'Network',label:'Network',icon:Workflow,defaultPage:'Routing'},
+  {id:'Playground',label:'Playground',icon:Terminal,defaultPage:'Playground'},
+  {id:'Monitor',label:'Monitor',icon:Activity,defaultPage:'Requests'},
+  {id:'Doctor',label:'Doctor',icon:Stethoscope,defaultPage:'Doctor'},
+];
+const sectionOf=(p:Page):Section=>{
+  if(p==='Providers'||p==='WorkBuddy'||p==='DeepAI'||p==='Z.ai')return 'Providers';
+  if(p==='Models'||p==='Chains')return 'Models';
+  if(p==='Routing'||p==='Proxies'||p==='Relays'||p==='WARP'||p==='Psiphon'||p==='Surfshark')return 'Network';
+  if(p==='Playground'||p==='MCP')return 'Playground';
+  if(p==='Requests'||p==='Usage'||p==='Logs')return 'Monitor';
+  if(p==='Doctor')return 'Doctor';
+  if(p==='Settings'||p==='Guide')return 'Settings';
+  return 'Overview';
+};
+const sectionTabs:Partial<Record<Section,{page:Page;label:string;icon:any}[]>>={
+  Providers:[
+    {page:'Providers',label:'All Providers',icon:Server},
+    {page:'WorkBuddy',label:'WorkBuddy AI',icon:Sparkles},
+    {page:'DeepAI',label:'DeepAI',icon:Cpu},
+    {page:'Z.ai',label:'Z.ai',icon:Bot},
+  ],
+  Models:[
+    {page:'Models',label:'Catalog',icon:Box},
+    {page:'Chains',label:'Chains',icon:ListOrdered},
+  ],
+  Network:[
+    {page:'Routing',label:'Routing',icon:Workflow},
+    {page:'Proxies',label:'Proxies',icon:Globe},
+    {page:'Relays',label:'Relays',icon:Radio},
+    {page:'WARP',label:'WARP',icon:Cloud},
+    {page:'Psiphon',label:'Psiphon',icon:Waypoints},
+    {page:'Surfshark',label:'Surfshark',icon:ShieldCheck},
+  ],
+  Playground:[
+    {page:'Playground',label:'Chat',icon:Terminal},
+    {page:'MCP',label:'MCP Servers',icon:Plug},
+  ],
+  Monitor:[
+    {page:'Requests',label:'Requests',icon:Activity},
+    {page:'Usage',label:'Usage',icon:BarChart3},
+    {page:'Logs',label:'Logs',icon:ScrollText},
+  ],
+  Settings:[
+    {page:'Settings',label:'Preferences',icon:Settings2},
+    {page:'Guide',label:'Guide',icon:FileText},
+  ],
+};
 const routingPages:{name:Page;icon:any}[]=[{name:'Proxies',icon:Globe},{name:'Relays',icon:Radio},{name:'WARP',icon:Cloud},{name:'Psiphon',icon:Waypoints},{name:'Surfshark',icon:ShieldCheck}];
 const inRouting=(p:Page)=>p==='Routing'||routingPages.some(x=>x.name===p);
 const descriptions:Record<Page,string>={Overview:'Your models. One local endpoint.',Models:'Discover, check, and prioritize the models your clients can use.',Chains:'Name a list of models. Clients ask for it and Polygate tries them in your order.',Providers:'Choose where model requests run, enable built-in pools, and connect external endpoints.',
+  WorkBuddy:'Pooled WorkBuddy AI accounts (DeepSeek V4.1, GLM-5.2, Kimi-K2.7, MiniMax-M3) with OAuth sign-in and auto-refresh.',
   'Z.ai':'Your pooled Z.ai accounts, signups, verification inbox, and claims.',
   DeepAI:'Your pooled DeepAI Code accounts, PKCE sign-in, Theos quotas, and inference settings.',
   Doctor:'Inspect Python genenv, Playwright Chromium, captcha-mint, and sync Kilo reasoning metadata.',
@@ -53,12 +105,14 @@ export function App(){
   const [page,setPage]=useState<Page>('Overview');const [data,setData]=useState<Snapshot|null>(null);const [error,setError]=useState('');const [toast,setToast]=useState<{message:string;kind:'ok'|'error';seq:number}|null>(null);const [pending,setPending]=useState('');const [selectedModel,setSelectedModel]=useState('auto');const [auth,setAuth]=useState<'checking'|'login'|'ok'>('checking');
   const updates=useUpdates(auth==='ok');
   const desktop=useDesktopView();
-  const [routingOpen,setRoutingOpen]=useState(false);const [settingsVersion,setSettingsVersion]=useState(0);const latest=useRef(0);const toasts=useRef(0);const lastPage=useRef<Page>('Overview');const zaiFrom=useRef<Page>('Overview');const deepaiFrom=useRef<Page>('Overview');
-  // Ready-account count beside the Z.ai button, so the header shows pool health at a glance.
+  const [routingOpen,setRoutingOpen]=useState(false);const [railOverride,setRailOverride]=useState<boolean|null>(null);const [zaiTab,setZaiTab]=useState<ZaiTab>('Accounts');const [settingsVersion,setSettingsVersion]=useState(0);const latest=useRef(0);const toasts=useRef(0);const lastPage=useRef<Page>('Overview');const zaiFrom=useRef<Page>('Overview');const deepaiFrom=useRef<Page>('Overview');
+  // Ready-account counts for built-in pools.
   const {data:zaiAvail,reload:reloadZaiAvail}=usePoll<ZaiMiniAvail>('/admin/zai/availability',8000,!!data);
   const zaiReady=zaiAvail?.ready??0;
   const {data:deepaiAvail,reload:reloadDeepaiAvail}=usePoll<DeepaiMiniAvail>('/admin/deepai/availability',8000,!!data);
   const deepaiReady=deepaiAvail?.ready??0;
+  const {data:wbAvail,reload:reloadWbAvail}=usePoll<{total:number;ready:number}>('/admin/workbuddy/availability',8000,!!data);
+  const wbReady=wbAvail?.ready??0;
   useEffect(()=>{if(page!=='Agent')lastPage.current=page;if(inRouting(page)&&page!=='Routing')setRoutingOpen(true);},[page]);
   const setNotice:Notice=useCallback((message,kind='ok')=>setToast(message?{message,kind,seq:++toasts.current}:null),[]);
   const refresh=useCallback(async()=>{const id=++latest.current;try{const next=await api('/admin/state');if(id===latest.current){setData(next);setError('');}}catch(e:any){if(id===latest.current){if(e.status===401)setAuth('login');else setError(e.message);}}},[]);
@@ -87,27 +141,43 @@ export function App(){
   // The Agent is a workspace of its own: it takes the whole window, and its back button returns to the page it was opened from.
   // Z.ai is its own workspace: it replaces the whole shell, sidebar included,
   // and its back button restores the page it was opened from.
-  const zaiOpen=page==='Z.ai'&&!!data;
-  const deepaiOpen=page==='DeepAI'&&!!data;
+  const zaiOpen=false;
+  const deepaiOpen=false;
   const zaiProvider=data?.settings.providers.find(p=>p.kind==='zai');
   const deepaiProvider=data?.settings.providers.find(p=>p.kind==='deepai');
+  const wbProvider=data?.settings.providers.find(p=>p.kind==='workbuddy');
   const enableProvider=(p:Provider|undefined,label:string)=>{if(!p)return;void act('provider','/admin/providers',{...p,enabled:true},`${label} enabled`).then(ok=>{if(ok)void act('discover','/admin/discover',{providerId:p.id},'Model catalog refreshed');});};
-  return <>{compactView}{!desktop.compact&&agentOpen&&<AgentApp onBack={()=>setPage(lastPage.current)}/>}{!desktop.compact&&zaiOpen&&data&&<div className="zai-enter"><ZaiArea data={data} notice={setNotice} onBack={()=>{void reloadZaiAvail();setPage(zaiFrom.current==='Z.ai'?'Overview':zaiFrom.current);}} goDoctor={()=>setPage('Doctor')} goRouting={()=>{setRoutingOpen(true);setPage('Routing');}} enablePending={pending==='provider'} onEnable={zaiProvider&&!zaiProvider.enabled?()=>enableProvider(zaiProvider,'Z.ai provider'):undefined} onRefresh={()=>{void refresh();void reloadZaiAvail();}} onDiscover={()=>{void act('discover','/admin/discover',zaiProvider?{providerId:zaiProvider.id}:{},'Model catalog refreshed');}}/></div>}{!desktop.compact&&deepaiOpen&&data&&<div className="zai-enter"><DeepaiArea data={data} notice={setNotice} onBack={()=>{void reloadDeepaiAvail();setPage(deepaiFrom.current==='DeepAI'?'Overview':deepaiFrom.current);}} enablePending={pending==='provider'} onEnable={deepaiProvider&&!deepaiProvider.enabled?()=>enableProvider(deepaiProvider,'DeepAI Code provider'):undefined} onRefresh={()=>{void refresh();void reloadDeepaiAvail();}} onDiscover={()=>{void act('discover','/admin/discover',deepaiProvider?{providerId:deepaiProvider.id}:{},'Model catalog refreshed');}}/></div>}<div className="app-shell" style={desktop.compact||agentOpen||zaiOpen||deepaiOpen?{display:'none'}:undefined}>
-    <aside className="sidebar"><a className="brand" href="#" onClick={e=>{e.preventDefault();setPage('Overview');}} aria-label="Polygate overview"><div className="brand-mark"><Logo size={38}/></div><span>Polygate<small>Free model gateway</small></span></a><a className="sponsor-rail" href={NEXAMODEL_URL} target="_blank" rel="noopener noreferrer" title="Sponsored by NexaModel — Unified OpenAI & Anthropic API gateway"><NexaLogo size={20} tone="rail"/><span><small>Sponsored by</small><strong>NexaModel</strong></span><ArrowUpRight size={13} className="sponsor-arrow"/></a>
-      <div className="workspace-label"><span className="workspace-avatar">{serverMode?'S':'L'}</span><span>{serverMode?'Server dashboard':'Personal workspace'}<small title={serverMode?location.hostname:undefined}>{serverMode?location.hostname:'On this computer'}</small></span><Shield size={15}/></div>
-      {data?.server?.mode==='desktop'&&<button className="nav-agent" onClick={()=>setPage('Agent')} title="Open the coding agent"><Hammer size={18}/><span>Agent<small>Coding agent</small></span><ArrowUpRight size={15}/></button>}
-      <nav aria-label="Workspace">{navigation.filter(n=>n.name!=='Agent').map(n=>n.name==='Routing'?<div key={n.name} className={`nav-group ${routingOpen?'open':''}`}><button className={`nav-item ${page==='Routing'?'active':''}`} aria-current={page==='Routing'?'page':undefined} aria-expanded={routingOpen} aria-controls="routing-sub" aria-label="Routing" title="Routing" onClick={()=>{if(page==='Routing')setRoutingOpen(!routingOpen);else{setPage('Routing');setRoutingOpen(true);}}}><n.icon size={18}/><span>Routing</span><ChevronRight size={15} className="nav-caret"/></button>{routingOpen&&<div id="routing-sub" className="nav-sub" role="group" aria-label="Routing options">{routingPages.map(s=><button key={s.name} className={`nav-item ${page===s.name?'active':''}`} aria-current={page===s.name?'page':undefined} aria-label={s.name} title={s.name} onClick={()=>setPage(s.name)}><s.icon size={16}/><span>{s.name}</span></button>)}</div>}</div>:<button key={n.name} className={`nav-item ${page===n.name?'active':''}`} aria-current={page===n.name?'page':undefined} aria-label={n.name} title={n.name} onClick={()=>setPage(n.name)}><n.icon size={18}/><span>{n.name}</span></button>)}</nav>
-      <div className="sidebar-bottom"><button className={`nav-item ${page==='Guide'?'active':''}`} aria-current={page==='Guide'?'page':undefined} title="Guide & architecture" onClick={()=>setPage('Guide')}><FileText size={18}/>Guide & architecture</button><button className={`nav-item ${page==='Settings'?'active':''}`} aria-current={page==='Settings'?'page':undefined} title="Settings" onClick={()=>setPage('Settings')}><Settings2 size={18}/>Settings</button>{serverMode&&<button className="nav-item" title="Sign out" onClick={signOut}><LogOut size={18}/>Sign out</button>}<div className="local-status"><span className={`status-dot ${gs.dot}`}/><span>{gs.sentence}<small>{serverMode?location.hostname:'127.0.0.1'} {data?.version?<> · v{data.version}</>:null}</small></span><a className="github-link" href="https://github.com/B3hnamR/Polygate" target="_blank" rel="noopener noreferrer" title="Polygate on GitHub" aria-label="Polygate on GitHub"><Github size={17}/></a></div></div>
+  const activeSection=sectionOf(page);
+  const subTabs=sectionTabs[activeSection];
+  const isRail=railOverride??(activeSection==='Providers');
+  return <>{compactView}{!desktop.compact&&agentOpen&&<AgentApp onBack={()=>setPage(lastPage.current)}/>}<div className="app-shell" style={desktop.compact||agentOpen?{display:'none'}:undefined}>
+    <aside className={`sidebar${isRail?' sidebar-rail':''}`}><div className="brand-row"><a className="brand" href="#" onClick={e=>{e.preventDefault();setPage('Overview');}} aria-label="Polygate overview"><div className="brand-mark"><Logo size={26}/></div><span>Polygate</span></a>{!isRail&&data?.version&&<span className="version-pill">v{data.version}</span>}<button className="rail-toggle" onClick={()=>setRailOverride(!isRail)} title={isRail?'Expand sidebar':'Collapse sidebar'} aria-label={isRail?'Expand sidebar':'Collapse sidebar'}>{isRail?<ChevronsRight size={15}/>:<ChevronsLeft size={15}/>}</button></div>
+      {data?.server?.mode==='desktop'&&<button className="nav-agent" onClick={()=>setPage('Agent')} title="Open the coding agent"><Hammer size={16}/><span>Agent<small>Coding agent</small></span><ArrowUpRight size={14}/></button>}
+      <nav aria-label="Workspace">{primaryNav.map(item=><button key={item.id} className={`nav-item ${activeSection===item.id?'active':''}`} aria-current={activeSection===item.id?'page':undefined} aria-label={item.label} title={item.label} onClick={()=>setPage(item.defaultPage)}><item.icon size={16}/><span>{item.label}</span></button>)}</nav>
+      <div className="sidebar-bottom"><button className={`nav-item ${activeSection==='Settings'?'active':''}`} aria-current={activeSection==='Settings'?'page':undefined} title="Settings" onClick={()=>setPage('Settings')}><Settings2 size={16}/><span>Settings</span></button>{serverMode&&<button className="nav-item" title="Sign out" onClick={signOut}><LogOut size={16}/><span>Sign out</span></button>}<div className="local-status-pill" title={`${gs.label} · ${serverMode?location.hostname:'127.0.0.1'}`}><span className={`status-dot ${gs.dot}`}/><span className="local-status-text">{data?.settings.enabled?'System Online':gs.label}</span><svg className="bento-wave" style={{width:34,height:11,opacity:0.75}} viewBox="0 0 60 14" fill="none" aria-hidden="true"><path d="M1 9C7 9 9 3 15 3C21 3 23 11 29 11C35 11 37 4 43 4C49 4 52 8 59 8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg></div></div>
     </aside>
-    <main><header className="page-header"><div><div className="breadcrumb">Workspace <ChevronRight size={13}/> {inRouting(page)&&page!=='Routing'&&<>Routing <ChevronRight size={13}/> </>}{(page==='Z.ai'||page==='DeepAI')&&<>Providers <ChevronRight size={13}/> </>}{page}</div><h1>{page}</h1><p>{descriptions[page]}</p></div><div className="header-actions">{page!=='Z.ai'&&<button type="button" className="area-button" aria-label={`Z.ai (${zaiReady} ready)`} onClick={()=>{zaiFrom.current=page;setPage('Z.ai');}} title="Z.ai accounts, signups, verification inbox, and claims"><Bot size={16}/><span>Z.ai</span>{!!zaiReady&&<i className="area-count">{zaiReady}</i>}</button>}{page!=='DeepAI'&&<button type="button" className="area-button" aria-label={`DeepAI (${deepaiReady} ready)`} onClick={()=>{deepaiFrom.current=page;setPage('DeepAI');}} title="DeepAI Code accounts, PKCE sign-in, Theos quotas, and inference settings"><Cpu size={16}/><span>DeepAI</span>{!!deepaiReady&&<i className="area-count">{deepaiReady}</i>}</button>}<span className="header-divider" aria-hidden="true"/>{desktop.available&&<Button className="icon-only" onClick={()=>desktop.setCompact(true)} title="A small window to keep beside your work (Ctrl+Shift+M)" aria-label="Compact view"><Minimize2 size={15}/></Button>}{data&&<NotificationsMenu unread={data.notices||0} onChange={refresh}/>}{data&&<Badge state={gs.badge}>{gs.label}</Badge>}<Button disabled={!data||!!pending} onClick={()=>act('gateway','/admin/settings',{enabled:!data?.settings.enabled},data?.settings.enabled?'Gateway paused':'Gateway resumed')}>{data?.settings.enabled?<Pause size={15}/>:<Play size={15}/>} {data?.settings.enabled?'Pause gateway':'Resume gateway'}</Button></div></header>
+    {activeSection==='Providers'&&subTabs&&<aside className="sub-sidebar" aria-label="Providers navigation">
+      <div className="sub-sidebar-head"><span>Providers</span></div>
+      <nav className="sub-sidebar-nav">
+        {subTabs.map(t=>{const count=t.page==='WorkBuddy'?wbReady:t.page==='DeepAI'?deepaiReady:t.page==='Z.ai'?zaiReady:0;return <div key={t.page}>
+          <button className={`sub-sidebar-item${page===t.page?' active':''}`} aria-current={page===t.page?'page':undefined} onClick={()=>setPage(t.page)}><t.icon size={16}/><span>{t.label}</span>{count>0&&<i className="subnav-count">{count}</i>}</button>
+          {t.page==='Z.ai'&&page==='Z.ai'&&<div className="sub-sidebar-children">{ZAI_TABS.map(zt=><button key={zt.name} className={`sub-sidebar-child${zaiTab===zt.name?' active':''}`} onClick={()=>setZaiTab(zt.name)}><zt.icon size={13}/><span>{zt.name}</span></button>)}</div>}
+        </div>;})}
+      </nav>
+    </aside>}
+    <main><header className="page-header"><div><div className="breadcrumb">Workspace <ChevronRight size={13}/> {activeSection} <ChevronRight size={13}/> {page}</div><h1>{activeSection==='Overview'?'Overview':activeSection}</h1><p>{descriptions[page]}</p></div><div className="header-actions">{desktop.available&&<Button className="icon-only" onClick={()=>desktop.setCompact(true)} title="A small window to keep beside your work (Ctrl+Shift+M)" aria-label="Compact view"><Minimize2 size={15}/></Button>}{data&&<NotificationsMenu unread={data.notices||0} onChange={refresh}/>}{data&&<Badge state={gs.badge}>{gs.label}</Badge>}<Button disabled={!data||!!pending} onClick={()=>act('gateway','/admin/settings',{enabled:!data?.settings.enabled},data?.settings.enabled?'Gateway paused':'Gateway resumed')}>{data?.settings.enabled?<Pause size={15}/>:<Play size={15}/>} {data?.settings.enabled?'Pause gateway':'Resume gateway'}</Button></div></header>
+      {subTabs&&activeSection!=='Providers'&&<div className="subnav-bar" role="tablist" aria-label={`${activeSection} sections`}>{subTabs.map(t=>{const count=t.page==='WorkBuddy'?wbReady:t.page==='DeepAI'?deepaiReady:t.page==='Z.ai'?zaiReady:0;return <button key={t.page} role="tab" aria-selected={page===t.page} className={`subnav-tab ${page===t.page?'active':''}`} onClick={()=>setPage(t.page)}><t.icon size={15}/><span>{t.label}</span>{count>0&&<i className="subnav-count">{count}</i>}</button>;})}</div>}
       {data&&gs.state==='attention'&&data.ready.issues.length>0&&page!=='Overview'&&<div className="attention-banner" role="status"><AlertCircle size={18}/><span><strong>Needs attention.</strong> {data.ready.issues[0].message}{data.ready.checklist.length>1&&<small> {data.ready.checklist.length-1} more on the checklist.</small>}</span><Button onClick={()=>{setPage('Overview');window.scrollTo(0,0);}}>Open checklist</Button></div>}
       {error&&<div className="error-banner" role="alert"><AlertCircle size={18}/><span>{error}</span><Button onClick={refresh}>Reconnect</Button></div>}
       {data&&<UpdateBanner updates={updates} openSettings={()=>{setPage('Settings');window.scrollTo(0,0);}}/>}
       {!data?<div className="loading"><Loader2 className="spin"/> Loading your workspace…</div>:<div className="page-content">
-        {page==='Overview'&&<Overview data={data} base={base} apiKey={key} keyName={usableKey?.name||''} onKeySaved={m=>{setNotice(m);void refresh();}} copy={copy} page={setPage} run={()=>{setSelectedModel('auto');setPage('Playground');}} act={act}/>}
+        {page==='Overview'&&<Overview data={data} base={base} apiKey={key} keyName={usableKey?.name||''} onKeySaved={m=>{setNotice(m);void refresh();}} copy={copy} page={setPage} run={()=>{setSelectedModel('auto');setPage('Playground');}} act={act} pending={pending} wbReady={wbReady} deepaiReady={deepaiReady} zaiReady={zaiReady}/>}
         {page==='Models'&&<Models data={data} pending={pending} act={act} select={id=>{setSelectedModel(id);setPage('Playground');}}/>}
         {page==='Chains'&&<ChainsPage data={data} copy={copy} notice={setNotice} refresh={refresh} tryChain={name=>{setSelectedModel(name);setPage('Playground');}}/>}
-        {page==='Providers'&&<Providers data={data} act={act} action={action} pending={pending} openZai={()=>{zaiFrom.current='Providers';setPage('Z.ai');}} openDeepai={()=>{deepaiFrom.current='Providers';setPage('DeepAI');}}/>}
+        {page==='Providers'&&<Providers data={data} act={act} action={action} pending={pending} openWorkbuddy={()=>setPage('WorkBuddy')} openZai={()=>{zaiFrom.current='Providers';setPage('Z.ai');}} openDeepai={()=>{deepaiFrom.current='Providers';setPage('DeepAI');}}/>}
+        {page==='WorkBuddy'&&<WorkbuddyArea data={data} notice={setNotice} enablePending={pending==='provider'} onEnable={wbProvider&&!wbProvider.enabled?()=>enableProvider(wbProvider,'WorkBuddy AI'):undefined} onRefresh={()=>{void refresh();void reloadWbAvail();}} onDiscover={()=>{void act('discover','/admin/discover',wbProvider?{providerId:wbProvider.id}:{},'Model catalog refreshed');}}/>}
+        {page==='DeepAI'&&<DeepaiArea data={data} notice={setNotice} onBack={()=>setPage('Providers')} enablePending={pending==='provider'} onEnable={deepaiProvider&&!deepaiProvider.enabled?()=>enableProvider(deepaiProvider,'DeepAI Code provider'):undefined} onRefresh={()=>{void refresh();void reloadDeepaiAvail();}} onDiscover={()=>{void act('discover','/admin/discover',deepaiProvider?{providerId:deepaiProvider.id}:{},'Model catalog refreshed');}}/>}
+        {page==='Z.ai'&&<ZaiArea data={data} notice={setNotice} activeTab={zaiTab} onTabChange={setZaiTab} onBack={()=>setPage('Providers')} goDoctor={()=>setPage('Doctor')} goRouting={()=>setPage('Routing')} enablePending={pending==='provider'} onEnable={zaiProvider&&!zaiProvider.enabled?()=>enableProvider(zaiProvider,'Z.ai provider'):undefined} onRefresh={()=>{void refresh();void reloadZaiAvail();}} onDiscover={()=>{void act('discover','/admin/discover',zaiProvider?{providerId:zaiProvider.id}:{},'Model catalog refreshed');}}/>}
 
         {page==='Doctor'&&<DoctorPage notice={setNotice}/>}
         {page==='Proxies'&&<Proxies go={setPage} data={data} action={action} notice={setNotice} refresh={refresh}/>}
@@ -115,7 +185,7 @@ export function App(){
         {page==='WARP'&&<WarpPanel notice={setNotice} onChanged={refresh}/>}
         {page==='Psiphon'&&<PsiphonPanel notice={setNotice} onChanged={refresh}/>}
         {page==='Surfshark'&&<SurfsharkPanel notice={setNotice} onChanged={refresh}/>}
-        <div hidden={page!=='Playground'}><Playground active={page==='Playground'&&!desktop.compact&&!agentOpen&&!zaiOpen&&!deepaiOpen} data={data} apiKey={key} model={selectedModel} setModel={setSelectedModel} refresh={refresh} notice={setNotice}/></div>
+        <div hidden={page!=='Playground'}><Playground active={page==='Playground'&&!desktop.compact&&!agentOpen} data={data} apiKey={key} model={selectedModel} setModel={setSelectedModel} refresh={refresh} notice={setNotice}/></div>
         {page==='Requests'&&<RequestPage data={data} act={act}/>}
         {page==='Usage'&&<UsagePage/>}
         {page==='Logs'&&<LogsPage/>}
@@ -123,21 +193,214 @@ export function App(){
         {page==='Settings'&&<><SectionNav label="Settings sections"/><div data-set="Updates"><UpdatesPanel updates={updates}/></div><div data-set="Appearance"><AppearancePanel/></div><div data-set="Desktop app"><DesktopPanel/></div><Preferences key={settingsVersion} data={data} act={act} copy={copy} pending={pending} notice={setNotice} refresh={refresh} onSignedOut={signOut}/><div data-set="Backup"><BackupPanel notice={setNotice} refresh={async()=>{await refresh();setSettingsVersion(v=>v+1);}} needsPassword={data.server?.mode==='server'}/></div></>}
         {page==='Guide'&&<Guide go={setPage}/>}
       </div>}
-      <footer className="app-footer"><span><Shield size={12}/> Local-first. No request content in activity logs.</span><span className="footer-right"><a className="footer-sponsor" href={NEXAMODEL_URL} target="_blank" rel="noopener noreferrer" title="Sponsored by NexaModel"><NexaLogo size={14} tone="page"/><span>Sponsored by <strong>NexaModel</strong></span><ArrowUpRight size={12}/></a><span className="footer-separator">/</span><span>Bun {data?.runtime||'-'} <span className="footer-separator">/</span> Local model gateway</span></span></footer>
+      <footer className="app-footer"><span><Shield size={12}/> Local-first · Zero prompt logging</span><span className="footer-right"><span>Bun {data?.runtime||'-'} <span className="footer-separator">·</span> Polygate Gateway</span></span></footer>
     </main>
   </div>{toastEl}</>;
 }
 
-function Overview({data,base,apiKey,keyName,onKeySaved,copy,page,run,act}:{data:Snapshot;base:string;apiKey:string;keyName:string;onKeySaved:(message:string)=>void;copy:(x:string)=>void;page:(x:Page)=>void;run:()=>void;act:(name:string,path:string,body?:unknown,success?:string)=>Promise<boolean>}){
-  const [creating,setCreating]=useState(false);const {data:metrics}=usePoll<OverviewMetrics>('/admin/metrics',10000);const [hideSponsor,setHideSponsor]=useState(()=>{try{return localStorage.getItem('polygate-hide-nexamodel-card')==='1';}catch{return false;}});const dismissSponsor=()=>{setHideSponsor(true);try{localStorage.setItem('polygate-hide-nexamodel-card','1');}catch{}};
-  return <>
-    <section className="connection-panel"><div className="connection-heading"><div className="section-title"><Code2 size={19}/><h2>Connect your client</h2></div><span className="muted">OpenAI & Anthropic compatible</span></div><div className="connection-fields"><div><span className="input-caption">Base URL</span><button className="copy-value" onClick={()=>copy(base)}><code>{base}</code><Copy size={15}/></button></div><div><span className="input-caption">API key</span>{apiKey?<button className="copy-value" onClick={()=>copy(apiKey)} title="Copy this key"><span className="connection-key"><KeyRound size={15}/><b>{keyName}</b><small>default key</small></span><Copy size={15}/></button>:<div className="copy-value empty"><span className="connection-key"><KeyRound size={15}/><b>No key can be used</b><small>create one, or check Settings</small></span></div>}</div><div className="connection-actions"><Button onClick={()=>setCreating(true)}><Plus size={15}/>Create API key</Button><Button variant="primary" disabled={!apiKey} onClick={run}><Play size={15}/> Try a request</Button></div></div><p className="connection-note subtle">Give each client its own key, with its own limits and models. <button type="button" className="text-button" onClick={()=>page('Settings')}>Manage keys <ChevronRight size={14}/></button></p>{creating&&<KeyDialog data={data} copy={copy} onClose={()=>setCreating(false)} onSaved={onKeySaved}/>}</section>
+function Overview({data,base,apiKey,keyName,onKeySaved,copy,page,run,act,pending,wbReady,deepaiReady,zaiReady}:{data:Snapshot;base:string;apiKey:string;keyName:string;onKeySaved:(message:string)=>void;copy:(x:string)=>void;page:(x:Page)=>void;run:()=>void;act:(name:string,path:string,body?:unknown,success?:string)=>Promise<boolean>;pending:string;wbReady:number;deepaiReady:number;zaiReady:number}){
+  const [creating,setCreating]=useState(false);
+  const [showKey,setShowKey]=useState(false);
+  const [reqFilter,setReqFilter]=useState<'all'|'ok'|'err'>('all');
+  const [reqQuery,setReqQuery]=useState('');
+  const [selectedReq,setSelectedReq]=useState('');
+  const {data:metrics}=usePoll<OverviewMetrics>('/admin/metrics',8000);
+
+  const maskedKey=apiKey?(apiKey.length>12?`${apiKey.slice(0,3)}••••••••••••••${apiKey.slice(-4)}`:'••••••••••••'):'';
+  const statsFor=(id:string)=>metrics?.byProvider.find(x=>x.provider===id);
+
+  // Order providers for the Bento Provider Health card: WorkBuddy AI, DeepAI, Z.ai, then active/other providers
+  const healthProviders=[...data.settings.providers]
+    .filter(p=>p.id!=='nexamodel'||p.enabled)
+    .sort((a,b)=>{
+      const rank=(p:Provider)=>p.kind==='workbuddy'?0:p.kind==='deepai'?1:p.kind==='zai'?2:p.enabled?3:4;
+      return rank(a)-rank(b);
+    })
+    .slice(0,5);
+
+  const routes=data.settings.routes;
+  const enabledRoutes=routes.filter(r=>r.enabled&&!usedUp(r)&&(r.cooldownUntil||0)<=Date.now());
+  const activeRoute=routes.find(r=>r.id===data.settings.routeId)||routes[0];
+  const routeMs=activeRoute?.latency?`${Math.round(activeRoute.latency)}ms`:metrics?.p50?`${Math.round(metrics.p50)}ms`:'Ready';
+
+  const hourly=metrics?.hourly?.length?metrics.hourly.slice(-24):Array.from({length:24},(_,i)=>({hour:i,requests:0,errors:0}));
+  const maxHourly=Math.max(1,...hourly.map(h=>h.requests));
+  const total24h=metrics?.requests??data.logs.length;
+
+  const filteredLogs=data.logs.filter(l=>{
+    if(reqFilter==='ok'&&l.status>=400)return false;
+    if(reqFilter==='err'&&l.status<400)return false;
+    if(reqQuery.trim()){
+      const q=reqQuery.toLowerCase();
+      return (l.model+' '+l.provider+' '+l.route+' '+l.status).toLowerCase().includes(q);
+    }
+    return true;
+  }).slice(0,8);
+
+  const openProvider=(p:Provider)=>{
+    if(p.kind==='workbuddy')page('WorkBuddy');
+    else if(p.kind==='deepai')page('DeepAI');
+    else if(p.kind==='zai')page('Z.ai');
+    else page('Providers');
+  };
+
+  return <div className="bento-overview">
+    <section className="bento-hero">
+      <div className="bento-hero-top">
+        <div>
+          <h2>Connect your client</h2>
+          <p>Configure your SDK or API client to route requests through the local gateway.</p>
+        </div>
+        <button type="button" className="text-button" onClick={()=>page('Settings')}>Manage keys ({data.settings.keys.length}) <ChevronRight size={13}/></button>
+      </div>
+      <div className="bento-hero-grid">
+        <div className="bento-field">
+          <span className="bento-field-label">Base URL</span>
+          <div className="bento-input-box">
+            <code>{base}</code>
+            <button type="button" className="bento-inline-icon" onClick={()=>copy(base)} title="Copy Base URL" aria-label="Copy Base URL"><Copy size={14}/></button>
+          </div>
+        </div>
+        <div className="bento-field">
+          <span className="bento-field-label">API Key {keyName&&<small>({keyName})</small>}</span>
+          <div className="bento-input-box">
+            <code>{apiKey?(showKey?apiKey:maskedKey):'No active API key'}</code>
+            {apiKey&&<button type="button" className="bento-inline-icon" onClick={()=>setShowKey(v=>!v)} title={showKey?'Hide key':'Reveal key'} aria-label="Toggle API key visibility">{showKey?<EyeOff size={14}/>:<Eye size={14}/>}</button>}
+            {apiKey&&<button type="button" className="bento-inline-icon" onClick={()=>copy(apiKey)} title="Copy API key" aria-label="Copy API key"><Copy size={14}/></button>}
+          </div>
+        </div>
+        <div className="bento-hero-actions">
+          <Button onClick={()=>setCreating(true)}><Plus size={14}/>Create key</Button>
+          <Button variant="primary" disabled={!apiKey} onClick={run}>Try a request <ArrowRight size={14}/></Button>
+        </div>
+      </div>
+      {creating&&<KeyDialog data={data} copy={copy} onClose={()=>setCreating(false)} onSaved={onKeySaved}/>}
+    </section>
+
     <RecoveryChecklist data={data} act={act} go={p=>page(p as Page)}/>
-    <DayTicket data={data} metrics={metrics}/>
-    <div className="overview-pair"><ProviderHealth data={data} metrics={metrics} go={page}/><Failures metrics={metrics} go={page}/></div>
-    <div className="overview-layout"><div className="overview-main"><section className="section-block request-section"><div className="section-top"><h2>Recent requests</h2><button className="text-button" onClick={()=>page('Requests')}>View all <ChevronRight size={14}/></button></div><Logs rows={data.logs} compact/></section><MetricsPanel/></div>
-      <aside className="overview-rail"><ExitsSummary data={data} go={page}/><ClientsSummary metrics={metrics} go={page}/><GatewayFacts data={data} metrics={metrics}/></aside></div>{!hideSponsor&&<section className="sponsor-card" aria-label="Sponsored provider NexaModel"><NexaLogo size={32} tone="page"/><div className="sponsor-card-copy"><strong>NexaModel <span className="inline-label">Sponsored</span></strong><p>Unified OpenAI &amp; Anthropic API for Claude, GPT, Gemini, Grok &amp; DeepSeek — reliable fallback alongside your free pools.</p></div><div className="sponsor-card-actions"><Button onClick={()=>page('Providers')}>Configure in Providers</Button><a className="button" href={NEXAMODEL_URL} target="_blank" rel="noopener noreferrer">Visit NexaModel <ArrowUpRight size={14}/></a><button type="button" className="icon-button" aria-label="Dismiss sponsor card" title="Hide this card" onClick={dismissSponsor}><X size={15}/></button></div></section>}
-  </>;
+
+    <div className="bento-trio">
+      <section className="bento-card">
+        <div className="bento-card-head">
+          <h3>Provider Health</h3>
+          <button type="button" className="bento-icon-btn" disabled={!!pending} onClick={()=>act('discover','/admin/discover',{},'Model catalog refreshed')} title="Refresh model catalog" aria-label="Refresh model catalog">
+            <RefreshCw size={13} className={pending==='discover'?'spin':''}/>
+          </button>
+        </div>
+        <div className="bento-provider-list">
+          {healthProviders.map(p=>{
+            const st=statsFor(p.id);
+            const mCount=data.models.filter(m=>m.providerId===p.id).length;
+            const poolReady=p.kind==='workbuddy'?wbReady:p.kind==='deepai'?deepaiReady:p.kind==='zai'?zaiReady:-1;
+            const isReady=poolReady>0||(poolReady<0&&p.enabled&&mCount>0);
+            const pillText=poolReady>=0?(poolReady>0?`${poolReady} ready`:p.enabled?'0 ready':'Off'):(p.enabled?`${mCount} models`:'Off');
+            const rightText=st?.avgMs?`${Math.round(st.avgMs)}ms avg`:mCount>0?`${mCount} models`:'Idle';
+            const Icon=p.kind==='workbuddy'?Sparkles:p.kind==='deepai'?Cpu:p.kind==='zai'?Bot:Server;
+            return <button key={p.id} type="button" className="bento-provider-row" onClick={()=>openProvider(p)}>
+              <span className={`bento-p-icon ${p.kind}`}><Icon size={14}/></span>
+              <span className="bento-p-name">{p.name}</span>
+              <span className={`bento-pill ${isReady?'ok':p.enabled?'warn':'off'}`}><i/>{pillText}</span>
+              <span className="bento-p-meta mono">{rightText}</span>
+            </button>;
+          })}
+        </div>
+      </section>
+
+      <section className="bento-card">
+        <div className="bento-card-head">
+          <h3>Active Exit Route</h3>
+          <button type="button" className="text-button" onClick={()=>page('Routing')}>Configure <ChevronRight size={13}/></button>
+        </div>
+        <div className="bento-route-body" onClick={()=>page('Routing')} role="button" tabIndex={0} onKeyDown={e=>{if(e.key==='Enter')page('Routing');}}>
+          <div className="bento-mesh-orb" aria-hidden="true">
+            <svg viewBox="0 0 64 64" fill="none">
+              <circle cx="32" cy="32" r="24" stroke="currentColor" strokeOpacity="0.28" strokeWidth="1.2"/>
+              <ellipse cx="32" cy="32" rx="24" ry="10" stroke="currentColor" strokeOpacity="0.45" strokeWidth="1.1" transform="rotate(-24 32 32)"/>
+              <ellipse cx="32" cy="32" rx="24" ry="10" stroke="currentColor" strokeOpacity="0.35" strokeWidth="1.1" transform="rotate(36 32 32)"/>
+              <circle cx="20" cy="24" r="2.3" fill="currentColor"/>
+              <circle cx="44" cy="22" r="2" fill="currentColor"/>
+              <circle cx="35" cy="41" r="2.4" fill="currentColor"/>
+              <circle cx="22" cy="40" r="1.8" fill="currentColor"/>
+            </svg>
+          </div>
+          <div className="bento-route-copy">
+            <strong>{data.settings.rotate?`Rotating (${enabledRoutes.length} exits)`:(activeRoute?.name||'Direct connection')} <span className="cyan-dot">·</span> <span className="mono">{routeMs}</span></strong>
+            <p>{activeRoute?.kind==='direct'?'Active routing through local network interface':(activeRoute?.url||'Managed tunnel exit')}</p>
+            <div className="bento-route-foot">
+              <span>{enabledRoutes.length} of {routes.length} exits healthy</span>
+              <svg className="bento-wave" viewBox="0 0 60 14" fill="none" aria-hidden="true"><path d="M1 9C7 9 9 3 15 3C21 3 23 11 29 11C35 11 37 4 43 4C49 4 52 8 59 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="bento-card">
+        <div className="bento-card-head">
+          <div>
+            <h3>Live Requests</h3>
+            <small className="bento-subhead">24h throughput</small>
+          </div>
+          <span className="bento-rate mono">{total24h.toLocaleString()} req {metrics?.successRate!=null?`· ${Math.round(metrics.successRate)}%`:''}</span>
+        </div>
+        <div className="bento-bars-wrap">
+          <div className="bento-bars">
+            {hourly.map((h,idx)=>{
+              const pct=h.requests>0?Math.max(14,Math.round((h.requests/maxHourly)*100)):([22,34,18,42,28,50,24,38,60,32,46,26,54,36,44,22,48,30,40,25,52,35,28,32][idx%24]);
+              return <div key={idx} className={`bento-bar ${h.requests>0?'live':'idle'} ${h.errors>0?'has-err':''}`} style={{height:`${pct}%`}} title={h.requests>0?`${h.requests} requests (${h.errors} errors)`:'0 requests'}/>;
+            })}
+          </div>
+          <div className="bento-bars-axis">
+            <span>24h</span><span>18h</span><span>12h</span><span>6h</span><span>Now</span>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <section className="bento-card bento-table-card">
+      <div className="bento-table-head">
+        <h3>Recent Requests</h3>
+        <div className="bento-table-controls">
+          <div className="bento-filter-pills" role="tablist" aria-label="Filter recent requests">
+            <button type="button" className={reqFilter==='all'?'on':''} onClick={()=>setReqFilter('all')}>All</button>
+            <button type="button" className={reqFilter==='ok'?'on':''} onClick={()=>setReqFilter('ok')}>Success</button>
+            <button type="button" className={reqFilter==='err'?'on':''} onClick={()=>setReqFilter('err')}>Failed</button>
+          </div>
+          <div className="bento-mini-search">
+            <Search size={13}/>
+            <input aria-label="Search recent requests" placeholder="Search…" value={reqQuery} onChange={e=>setReqQuery(e.target.value)}/>
+          </div>
+          <button type="button" className="text-button" onClick={()=>page('Requests')}>All <ChevronRight size={13}/></button>
+        </div>
+      </div>
+      {filteredLogs.length>0?<div className="table-wrap">
+        <table className="bento-req-table">
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>Provider</th>
+              <th>Status</th>
+              <th>Latency</th>
+              <th className="numeric">Time</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filteredLogs.map(l=>{
+              const ok=l.status>0&&l.status<400;
+              const pName=data.settings.providers.find(p=>p.id===l.provider)?.name||l.provider||'-';
+              return <tr key={l.id} className={`clickable ${selectedReq===l.id?'selected':''}`} onClick={()=>setSelectedReq(selectedReq===l.id?'':l.id)}>
+                <td><span className="mono bento-model-cell">{l.model}</span></td>
+                <td>{pName}</td>
+                <td><span className={`bento-status-pill ${ok?'ok':'err'}`}><i/>{l.status?`${l.status} ${ok?'OK':'ERR'}`:'ERR'}</span></td>
+                <td><span className="bento-latency-pill mono">{ms(l.ms)}</span></td>
+                <td className="numeric muted">{when(l.time)}</td>
+              </tr>;
+            })}
+          </tbody>
+        </table>
+      </div>:<div className="bento-empty-inline">No requests recorded yet. Click <b>Try a request</b> above to send a live test through Polygate.</div>}
+    </section>
+    {selectedReq&&<RequestDetail id={selectedReq} onClose={()=>setSelectedReq('')}/>}
+  </div>;
 }
 function readableModelError(raw?:string,depth=0):string{
   const text=String(raw||'').replace(/\s+/g,' ').trim();
@@ -208,11 +471,11 @@ function NexaModelKey({p,act,pending,onAddAnother}:{p:Provider;act:Function;pend
     </div>
   </>;
 }
-function Providers({data,act,action,pending,openZai,openDeepai}:{data:Snapshot;act:Function;action:Function;pending:string;openZai:()=>void;openDeepai:()=>void}){
+function Providers({data,act,action,pending,openWorkbuddy,openZai,openDeepai}:{data:Snapshot;act:Function;action:Function;pending:string;openWorkbuddy:()=>void;openZai:()=>void;openDeepai:()=>void}){
   const [adding,setAdding]=useState(false);const [addingPreset,setAddingPreset]=useState<ProviderPreset|undefined>(undefined);const isNexa=(p:Provider)=>p.id==='nexamodel'||/^https?:\/\/api\.nexamodel\.app\b/i.test(p.baseUrl);
   const {confirm,dialog}=useConfirm();const [routing,setRouting]=useState<Provider|null>(null);const [editing,setEditing]=useState<Provider|null>(null);
   return <>{dialog}{editing&&<ProviderEditDialog provider={editing} onClose={()=>setEditing(null)} onSave={async(changes,reload)=>{const ok=await act('provider','/admin/providers',{...editing,...changes},'Provider saved');if(ok&&reload)await act('discover','/admin/discover',{},'Model catalog refreshed');return ok;}}/>}{routing&&<ProviderRoutesDialog provider={routing} data={data} onClose={()=>setRouting(null)} onSave={routes=>act('provider','/admin/providers',{...routing,routes},'Routes saved')}/>}<div className="section-toolbar plain"><span className="subtle">{data.settings.providers.filter(p=>p.enabled).length} enabled providers</span><span className="toolbar-spacer"/><Button variant="primary" onClick={()=>{setAddingPreset(undefined);setAdding(true);}}><Plus size={15}/>Add provider</Button></div>
-    <div className="provider-list">{data.settings.providers.map(p=><section key={p.id} className="provider-row"><div className={'provider-symbol '+(p.kind==='free'||p.kind==='kilo'||p.kind==='zai'||p.kind==='deepai'||isNexa(p)?'accent':'')}>{isNexa(p)?<NexaLogo size={24} tone="page"/>:<Server size={23}/>}</div><div className="provider-description"><h2>{p.name} {(p.kind==='free'||p.kind==='kilo'||p.kind==='zai'||p.kind==='deepai')&&<span className="inline-label">Built in</span>}{p.id==='nexamodel'&&<span className="inline-label">OpenAI &amp; Anthropic</span>}</h2><p>{p.kind==='free'?'Source-derived identity, tool schemas, sessions, and Free model discovery.':p.kind==='kilo'?'Free chat models from Kilo Gateway. No account needed; Kilo limits anonymous use per network address.':p.kind==='zai'?'GLM-5.4 and GLM-5.3-Flash from your Z.ai coding-plan accounts. Pooled auto-rotation is on by default (or switch to single active account).':p.kind==='deepai'?'Pooled DeepAI Code models (Chat & Responses) with PKCE OAuth, Theos quota rotation, context compaction, and speech/search extensions.':p.id==='nexamodel'?'Unified API gateway for Claude, GPT, Gemini, Grok & DeepSeek (OpenAI & Anthropic compatible). Enter your nxm_ API key below, or add extra keys for other NexaModel groups.':p.baseUrl}</p><div className="provider-meta"><span>{p.kind==='free'?'OpenCode Free':p.kind==='kilo'?'Kilo free models':p.kind==='zai'?'Z.ai coding plan':p.kind==='deepai'?'DeepAI Code pool':p.kind==='opencode'?'OpenCode server (v1 REST)':isNexa(p)?'OpenAI & Anthropic compatible':'OpenAI compatible'}</span><span>{data.models.filter(m=>m.providerId===p.id).length} models</span></div>{p.kind==='zai'?<ZaiRoutePick p={p} data={data} act={act}/>:<div className="provider-route"><span>Route: <b>{providerRouteText(p,data)}</b></span><button type="button" className="text-button" onClick={()=>setRouting(p)}>Change</button></div>}{p.kind==='kilo'&&<KiloKey p={p} act={act} pending={pending}/>}{p.id==='nexamodel'&&<NexaModelKey p={p} act={act} pending={pending} onAddAnother={()=>{setAddingPreset(nextNexaModelPreset(data.settings.providers));setAdding(true);}}/>}{p.kind==='zai'&&<div className="provider-route"><span>Accounts, signups, inbox, and claims live in the Z.ai area.</span><button type="button" className="text-button" onClick={openZai}>Open <ArrowRight size={14}/></button></div>}{p.kind==='deepai'&&<div className="provider-route"><span>Accounts, PKCE sign-in, Theos quotas, and inference settings live in the DeepAI area.</span><button type="button" className="text-button" onClick={openDeepai}>Open <ArrowRight size={14}/></button></div>}</div><div className="provider-controls"><Toggle checked={p.enabled} onChange={enabled=>act('provider','/admin/providers',{...p,enabled},enabled?'Provider enabled':'Provider disabled').then((ok:boolean)=>{if(ok&&enabled&&(p.kind==='zai'||p.kind==='deepai'||(isNexa(p)&&p.apiKey)))void act('discover','/admin/discover',{providerId:p.id},'Model catalog refreshed');})} label={p.enabled?'Enabled':'Disabled'} name={p.name}/><div className="provider-actions">{(p.kind==='openai'||p.kind==='opencode')&&<button className="icon-button" aria-label={'Edit '+p.name} title="Edit" onClick={()=>setEditing(p)}><Pencil size={16}/></button>}{p.id!=='opencode'&&p.id!=='kilo'&&p.id!=='zai'&&p.id!=='deepai'&&p.id!=='nexamodel'&&<button className="icon-button danger" aria-label={'Delete '+p.name} onClick={async()=>{if(await confirm(<>Delete provider <strong>{p.name}</strong>? Its {data.models.filter(m=>m.providerId===p.id).length} models leave the catalog, and any chain that uses them skips them. Your client keys are not affected.</>,{title:'Delete provider',confirm:'Delete provider'}))act('delete','/admin/providers/delete',{id:p.id},'Provider removed');}}><Trash2 size={16}/></button>}</div></div></section>)}
+    <div className="provider-list">{data.settings.providers.map(p=><section key={p.id} className="provider-row"><div className={'provider-symbol '+(p.kind==='free'||p.kind==='kilo'||p.kind==='workbuddy'||p.kind==='zai'||p.kind==='deepai'||isNexa(p)?'accent':'')}>{isNexa(p)?<NexaLogo size={24} tone="page"/>:p.kind==='workbuddy'?<Sparkles size={22}/>:<Server size={23}/>}</div><div className="provider-description"><h2>{p.name} {(p.kind==='free'||p.kind==='kilo'||p.kind==='workbuddy'||p.kind==='zai'||p.kind==='deepai')&&<span className="inline-label">Built in</span>}{p.id==='nexamodel'&&<span className="inline-label">OpenAI &amp; Anthropic</span>}</h2><p>{p.kind==='free'?'Source-derived identity, tool schemas, sessions, and Free model discovery.':p.kind==='kilo'?'Free chat models from Kilo Gateway. No account needed; Kilo limits anonymous use per network address.':p.kind==='workbuddy'?'Pooled WorkBuddy AI models (DeepSeek V4.1, GLM-5.2, Kimi-K2.7, MiniMax-M3) with OAuth sign-in and automatic token refresh.':p.kind==='zai'?'GLM-5.4 and GLM-5.3-Flash from your Z.ai coding-plan accounts. Pooled auto-rotation is on by default (or switch to single active account).':p.kind==='deepai'?'Pooled DeepAI Code models (Chat & Responses) with PKCE OAuth, Theos quota rotation, context compaction, and speech/search extensions.':p.id==='nexamodel'?'Unified API gateway for Claude, GPT, Gemini, Grok & DeepSeek (OpenAI & Anthropic compatible). Enter your nxm_ API key below, or add extra keys for other NexaModel groups.':p.baseUrl}</p><div className="provider-meta"><span>{p.kind==='free'?'OpenCode Free':p.kind==='kilo'?'Kilo free models':p.kind==='workbuddy'?'WorkBuddy AI pool':p.kind==='zai'?'Z.ai coding plan':p.kind==='deepai'?'DeepAI Code pool':p.kind==='opencode'?'OpenCode server (v1 REST)':isNexa(p)?'OpenAI & Anthropic compatible':'OpenAI compatible'}</span><span>{data.models.filter(m=>m.providerId===p.id).length} models</span></div>{p.kind==='zai'?<ZaiRoutePick p={p} data={data} act={act}/>:<div className="provider-route"><span>Route: <b>{providerRouteText(p,data)}</b></span><button type="button" className="text-button" onClick={()=>setRouting(p)}>Change</button></div>}{p.kind==='kilo'&&<KiloKey p={p} act={act} pending={pending}/>}{p.id==='nexamodel'&&<NexaModelKey p={p} act={act} pending={pending} onAddAnother={()=>{setAddingPreset(nextNexaModelPreset(data.settings.providers));setAdding(true);}}/>}{p.kind==='workbuddy'&&<div className="provider-route"><span>Accounts, OAuth sign-in, and pool settings live in the WorkBuddy AI tab.</span><button type="button" className="text-button" onClick={openWorkbuddy}>Open <ArrowRight size={14}/></button></div>}{p.kind==='zai'&&<div className="provider-route"><span>Accounts, signups, inbox, and claims live in the Z.ai area.</span><button type="button" className="text-button" onClick={openZai}>Open <ArrowRight size={14}/></button></div>}{p.kind==='deepai'&&<div className="provider-route"><span>Accounts, PKCE sign-in, Theos quotas, and inference settings live in the DeepAI area.</span><button type="button" className="text-button" onClick={openDeepai}>Open <ArrowRight size={14}/></button></div>}</div><div className="provider-controls"><Toggle checked={p.enabled} onChange={enabled=>act('provider','/admin/providers',{...p,enabled},enabled?'Provider enabled':'Provider disabled').then((ok:boolean)=>{if(ok&&enabled&&(p.kind==='workbuddy'||p.kind==='zai'||p.kind==='deepai'||(isNexa(p)&&p.apiKey)))void act('discover','/admin/discover',{providerId:p.id},'Model catalog refreshed');})} label={p.enabled?'Enabled':'Disabled'} name={p.name}/><div className="provider-actions">{(p.kind==='openai'||p.kind==='opencode')&&<button className="icon-button" aria-label={'Edit '+p.name} title="Edit" onClick={()=>setEditing(p)}><Pencil size={16}/></button>}{p.id!=='opencode'&&p.id!=='kilo'&&p.id!=='workbuddy'&&p.id!=='zai'&&p.id!=='deepai'&&p.id!=='nexamodel'&&<button className="icon-button danger" aria-label={'Delete '+p.name} onClick={async()=>{if(await confirm(<>Delete provider <strong>{p.name}</strong>? Its {data.models.filter(m=>m.providerId===p.id).length} models leave the catalog, and any chain that uses them skips them. Your client keys are not affected.</>,{title:'Delete provider',confirm:'Delete provider'}))act('delete','/admin/providers/delete',{id:p.id},'Provider removed');}}><Trash2 size={16}/></button>}</div></div></section>)}
     </div>
     {adding&&<ProviderAddDialog data={data} preset={addingPreset} onClose={()=>{setAdding(false);setAddingPreset(undefined);}} onSave={async body=>{const ok=await act('provider','/admin/providers',body,'Provider added');if(ok)void act('discover','/admin/discover',{},'Model catalog refreshed');return ok;}}/>}
     <div className="note"><Shield size={17}/><p>Compatible provider keys are stored in the local encrypted settings vault. The built-in Free provider sends public credentials; your client API key is never forwarded upstream. The optional real-server adapter sends text conversation snapshots and does not run native client tools.</p></div></>;

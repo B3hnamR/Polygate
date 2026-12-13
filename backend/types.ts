@@ -2,7 +2,7 @@
 // backups: OpenCode Free only, also use the backup exits when every route in the list is used up. No list means the provider follows the route in use.
 // paused: routes kept in the list, in their place, but not used until they are resumed.
 export type ProviderRoutes = { ids: string[]; spread?: boolean; backups?: boolean; paused?: string[] };
-export type Provider = { id: string; name: string; kind: 'free' | 'openai' | 'opencode' | 'kilo' | 'zai' | 'deepai'; enabled: boolean; baseUrl: string; apiKey: string; models: string[]; routeId: string; routes?: ProviderRoutes; autoCheckMinutes?: number;
+export type Provider = { id: string; name: string; kind: 'free' | 'openai' | 'opencode' | 'kilo' | 'zai' | 'deepai' | 'workbuddy'; enabled: boolean; baseUrl: string; apiKey: string; models: string[]; routeId: string; routes?: ProviderRoutes; autoCheckMinutes?: number;
   // The models of the server's own list that the user chose to show. Absent: every model it reports, including new ones.
   selected?: string[] };
 // Set when Polygate deployed a relay itself: what the platform calls it, so it can be updated or removed there later.
@@ -80,6 +80,73 @@ export type DeepaiSettings = {
   contextBodyBytes?: number; bodyCapMode?: 'warn' | 'reject'; presetDesktopShape?: boolean;
   proofMode?: DeepaiProofMode; proofHelper?: string; requestTimeoutMs?: number;
 };
+export type WorkbuddyAccount = {
+  id: string; name: string; uid?: string; uin?: string;
+  accessToken: string; refreshToken?: string; expiresAt?: number;
+  enabled: boolean; addedAt: number; lastUsed?: number;
+  status?: 'ok' | 'error' | 'blocked' | 'unknown';
+  lastError?: string; lastErrAt?: number; failures?: number; cooldownUntil?: number;
+  source?: 'oauth' | 'manual';
+  quotaRemaining?: number; quotaTotal?: number; quotaSummary?: string; quotaCheckedAt?: number;
+  /** When the account's quota comes back (epoch ms), as the billing page says; drives "drain nearest-reset". */
+  quotaResetAt?: number;
+  /** UTC day (YYYY-MM-DD) of the last daily keep-alive request, and how it went. */
+  keepAliveDay?: string; keepAliveAt?: number; keepAliveStatus?: 'ok' | 'failed'; keepAliveNote?: string;
+};
+export type WorkbuddySettings = {
+  accounts: WorkbuddyAccount[];
+  maxRetries?: number;
+  requestTimeoutMs?: number;
+  /** The last product configuration read from WorkBuddy (/v3/config), with what Polygate made of it. */
+  catalog?: WorkbuddyCatalog;
+  /** How the next request picks an account from the pool. Defaults to draining the account whose quota resets soonest. */
+  rotation?: WorkbuddyRotation;
+  /** When set, only this account is used and the rotation order is kept for when it is switched off again. */
+  singleActiveId?: string;
+  /** Where the strict round-robin cursor points (an account id); advanced after every request. */
+  rrCursor?: string;
+  /** Daily keep-alive: one tiny request per account that was not used that day, so its complimentary credits keep coming. On by default. */
+  keepAlive?: boolean;
+};
+export type WorkbuddyRotation = 'drain' | 'quota' | 'inflight' | 'lru' | 'rr';
+
+/** One model as Polygate imported it, kept so the dashboard can show it without asking WorkBuddy again. */
+export type WorkbuddyImported = {
+  /** Polygate model id: "workbuddy/<upstream>", plus "-free" for a free variant or "-credit" for its twin. */
+  id: string;
+  /** The model id sent upstream. */
+  upstreamId: string;
+  name: string;
+  plan: 'free' | 'credit';
+  /** Credit multiplier per request unit as the catalog states it (0 for a free model). */
+  credits: number;
+  /** Why it is free or billed, in plain words. */
+  reason: string;
+  context: number;
+  output: number;
+  reasoning: boolean;
+  tools: boolean;
+  images: boolean;
+  /** Set when a time-boxed promotion makes it free; `until` is the end in ms (0 = no end stated). */
+  promotion?: { id: string; until: number };
+  /** Polygate model id of the twin that costs credits. Set on free models. */
+  twinId?: string;
+  /** Polygate model id of the free variant this credit model is the twin of. Set on twins. */
+  freeId?: string;
+};
+
+export type WorkbuddyCatalog = {
+  /** When Polygate read the configuration. */
+  importedAt: number;
+  /** The configuration's own build date, as WorkBuddy states it. */
+  configDate?: string;
+  /** The account the configuration was read with. */
+  accountId?: string;
+  /** Models Polygate offers: free, credit, and the credit twins of free models. */
+  models: WorkbuddyImported[];
+  /** What was left out, and why, so the dashboard can say so. */
+  excluded: { id: string; name: string; plan: 'premium' | 'skipped'; reason: string }[];
+};
 export type Model = { id: string; upstreamId: string; providerId: string; name: string; context: number; output: number; reasoning: boolean; tools: boolean; images?: boolean; state: 'unchecked' | 'available' | 'cooldown' | 'unavailable'; latency: number; score: number; priority: number; failCount: number; cooldownUntil: number; checkedAt: number; error: string; lastStatus?: number; okAt?: number };
 // Set by a provider adapter on a refusal that is known to belong to one model's own allowance, so a run over the provider goes on to the next model.
 export const LIMIT_SCOPE = 'x-polygate-limit-scope';
@@ -108,7 +175,7 @@ export type McpSettings = { enabled: boolean; builtin: boolean; builtinKeys?: st
 // A named list of models, tried in order: asking for `name` as the model uses the first one that is ready and moves on when one fails.
 // A step is a model id, or one of the auto aliases (auto, auto:smart, auto:fast).
 export type Chain = { id: string; name: string; description?: string; enabled: boolean; models: string[]; created?: number };
-export type Settings = { chains?: Chain[]; enabled: boolean; maxConcurrent: number; noLimitDefaults?: boolean; maxQueue: number; timeoutMs: number; retries: number; fallback: boolean; strategy: 'single' | 'round_robin' | 'random' | 'fastest'; routeId: string; rotate: boolean; spreadDirect?: boolean; deployTokens?: { vercel?: string; netlify?: string; cloudflare?: string; deno?: string }; deployAccounts?: { cloudflare?: string; deno?: string }; refreshMinutes: number; autoProbe: boolean; warpProxyPort: number; warp?: WarpSettings; psiphon?: PsiphonSettings; surfshark?: SurfsharkSettings; pool?: PoolSettings; failover?: boolean; cooldowns?: boolean; trimTools?: boolean; agentBackups?: boolean; agentFreeAllowDrift?: boolean; checklistAck?: Record<string, string>; exhaustedFailover?: boolean; relayRecheck?: boolean; relayRotations?: number; catalogDirect?: boolean; previousRouteId?: string; defaultKeyId?: string; managedChoice?: string; allowDirect?: boolean; queueWaitMs?: number; notify?: { webhookUrl?: string; minLevel?: 'info' | 'success' | 'warning' | 'error' }; https?: HttpsSettings; mcp?: McpSettings; zai?: ZaiSettings; deepai?: DeepaiSettings; proxyLists?: { builtin: boolean; sources: ProxySource[] }; providers: Provider[]; routes: Route[]; admin?: { password?: { salt: string; hash: string }; epoch?: number }; keys: ApiKey[] };
+export type Settings = { chains?: Chain[]; enabled: boolean; maxConcurrent: number; noLimitDefaults?: boolean; maxQueue: number; timeoutMs: number; retries: number; fallback: boolean; strategy: 'single' | 'round_robin' | 'random' | 'fastest'; routeId: string; rotate: boolean; spreadDirect?: boolean; deployTokens?: { vercel?: string; netlify?: string; cloudflare?: string; deno?: string }; deployAccounts?: { cloudflare?: string; deno?: string }; refreshMinutes: number; autoProbe: boolean; warpProxyPort: number; warp?: WarpSettings; psiphon?: PsiphonSettings; surfshark?: SurfsharkSettings; pool?: PoolSettings; failover?: boolean; cooldowns?: boolean; trimTools?: boolean; agentBackups?: boolean; agentFreeAllowDrift?: boolean; checklistAck?: Record<string, string>; exhaustedFailover?: boolean; relayRecheck?: boolean; relayRotations?: number; catalogDirect?: boolean; previousRouteId?: string; defaultKeyId?: string; managedChoice?: string; allowDirect?: boolean; queueWaitMs?: number; notify?: { webhookUrl?: string; minLevel?: 'info' | 'success' | 'warning' | 'error' }; https?: HttpsSettings; mcp?: McpSettings; zai?: ZaiSettings; deepai?: DeepaiSettings; workbuddy?: WorkbuddySettings; proxyLists?: { builtin: boolean; sources: ProxySource[] }; providers: Provider[]; routes: Route[]; admin?: { password?: { salt: string; hash: string }; epoch?: number }; keys: ApiKey[] };
 export type LogRow = { id: string; time: number; model: string; provider: string; protocol: string; route: string; status: number; ms: number; input: number; output: number; error: string; keyId: string; fault?: boolean; detail?: string; hasDetail?: number; session?: string; accountId?: string;
   // Tokens by the attempt that used them (a failed model or exit before the one that answered); only for usage totals, not the log row.
   spent?: { model: string; route: string; input: number; output: number }[] };

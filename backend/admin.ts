@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { settings, publicSettings, persist, models, logs, stats, saveModel, removeModels, redactError, requestDetail, recentFailureDetails, recentBaselineDetails, DEEPAI_ID, DEEPAI_BASE, NEXAMODEL_ID } from './state';
+import { settings, publicSettings, persist, models, logs, stats, saveModel, removeModels, redactError, requestDetail, recentFailureDetails, recentBaselineDetails, DEEPAI_ID, DEEPAI_BASE, WORKBUDDY_ID, WORKBUDDY_BASE, NEXAMODEL_ID } from './state';
 import { json, readJson, queue, probeResult, probeSummary, readiness } from './gateway';
 import { AUTO_CHECK_CHOICES, checkRuns, startCheck, stopCheck } from './model-checks';
 import { discover, identityState, syncIdentity, rankedModels, presentedOpenCodeVersion, detectProviderModels } from './providers';
@@ -30,6 +30,7 @@ import { availabilityMatrix as deepaiAvailability, deepaiAccounts, deepaiState, 
 import { addManualDeepaiAccount, cancelDeepaiLogin, detectLocalDeepai, fetchDeepaiUsageSummary, getDeepaiLoginStatus, importLocalDeepaiCredentials, probeAllDeepaiAccounts, removeDeepaiAccount, startDeepaiLogin, submitDeepaiLoginCallback, updateDeepaiAccount } from './deepai-auth';
 import { clearDeepaiCleanProxies, DEEPAI_CLEAN_ROUTE_ID, deepaiFixRoutingStatus, removeDeepaiCleanProxy, retestDeepaiCleanProxies, startDeepaiFixRouting, stopDeepaiFixRouting, testDeepaiProxyModel } from './deepai-proxies';
 import { closeDeepaiProofHelpers, isValidProofHelperPath } from './deepai-proof';
+import { addManualWorkbuddyAccount, cancelWorkbuddyLogin, exportAllWorkbuddyAccounts, exportWorkbuddyAccount, importWorkbuddyBundle, importWorkbuddyModels, pollWorkbuddyLogin, probeWorkbuddyAccount, publicWorkbuddySettings, refreshAllWorkbuddyQuotas, removeWorkbuddyAccount, startWorkbuddyLogin, updateWorkbuddyAccount, workbuddyAvailability, workbuddyKeepAliveTick, workbuddyState, WORKBUDDY_ROTATIONS } from './workbuddy';
 import { deployRelay, inspectVercel, removeFromPlatform } from './relay-deploy';
 import { relayReport } from './metrics';
 import { metrics, usage } from './metrics';
@@ -124,7 +125,7 @@ function chosenRoutes(b: any, old?: Provider): ProviderRoutes | undefined {
 // deleting the last one would otherwise leave no list at all, which means "follow the main route".
 const soleRouteOf = (routeId: string) => settings.providers.filter(p => { const ids = p.routes?.ids?.length ? p.routes.ids : p.routeId ? [p.routeId] : []; const paused = p.routes?.paused || []; return ids.includes(routeId) && !ids.some(id => id !== routeId && !paused.includes(id) && settings.routes.some(r => r.id === id && r.enabled)); });
 // The text before the slash in every model of a provider ("test1/gpt-4"). The user picks it; without one it comes from the provider's name.
-const PREFIX_RESERVED = new Set(['opencode', 'kilo', 'zai', 'deepai', 'nexamodel', 'free', 'auto', 'chain']);
+const PREFIX_RESERVED = new Set(['opencode', 'kilo', 'zai', 'deepai', 'workbuddy', 'nexamodel', 'free', 'auto', 'chain']);
 function providerPrefix(b: any): string {
   const typed = String(b.idPrefix ?? '').trim().toLowerCase();
   if (typed) {
@@ -245,16 +246,17 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   if(pathname==='/admin/model'&&method==='POST'){const b=await readJson(req);const m=models.get(b.id);if(!m)throw new GatewayError('Model not found',404);const priority=b.priority!==undefined?bounded(b.priority,0,1000):m.priority;const score=b.score!==undefined?bounded(b.score,0,100):m.score;m.priority=priority;m.score=score;saveModel(m);return json(res,200,{ok:true});}
   if(pathname==='/admin/providers'&&method==='POST'){
     const b=await readJson(req);const old=settings.providers.find(p=>p.id===b.id);
-    if(!['free','openai','opencode','kilo','zai','deepai'].includes(b.kind))throw new GatewayError('Unknown provider type',400);
+    if(!['free','openai','opencode','kilo','zai','deepai','workbuddy'].includes(b.kind))throw new GatewayError('Unknown provider type',400);
     if(b.kind==='zai'&&!old)throw new GatewayError('Z.ai (ZCode) is built in: switch it on and import accounts there',400);
     if(b.kind==='deepai'&&!old)throw new GatewayError('DeepAI Code is built in: switch it on and add accounts there',400);
+    if(b.kind==='workbuddy'&&!old)throw new GatewayError('WorkBuddy AI is built in: switch it on and add accounts there',400);
     if(old&&b.kind!==old.kind)throw new GatewayError("A provider's type cannot be changed. Add a new provider instead.",400);
     const routes=chosenRoutes(b,old);
     // The chosen models: left as they are when the request says nothing, cleared (every model) by an empty list.
     const selected:string[]|undefined=b.selected===undefined?old?.selected:Array.isArray(b.selected)?[...new Set<string>(b.selected.filter((x:any)=>typeof x==='string'&&x.length<200))].slice(0,2000):undefined;
     if(b.autoCheckMinutes!==undefined&&!AUTO_CHECK_CHOICES.includes(Number(b.autoCheckMinutes)))throw new GatewayError('Choose how often to check from the list',400);
     if(b.kind==='kilo'&&!old&&settings.providers.some(x=>x.kind==='kilo'))throw new GatewayError('Only one Kilo provider is supported',400);
-    const p:Provider={id:old?.id||(b.kind==='kilo'?KILO_ID:b.kind==='zai'?ZAI_ID:b.kind==='deepai'?DEEPAI_ID:providerPrefix(b)),name:String(b.name||(b.kind==='kilo'?'Kilo Free':b.kind==='deepai'?'DeepAI Code':'New provider')).slice(0,80),kind:b.kind,enabled:b.enabled===undefined?(old?old.enabled:true):b.enabled!==false,baseUrl:b.kind==='free'?'':b.kind==='zai'?ZAI_BASE:b.kind==='deepai'?(b.baseUrl?url(b.baseUrl):(old?.baseUrl||DEEPAI_BASE)):b.kind==='kilo'&&!b.baseUrl?KILO_BASE:url(b.baseUrl),apiKey:b.apiKey===mask?(old?.apiKey||''):String(b.apiKey||''),models:Array.isArray(b.models)?b.models.filter((x:any)=>typeof x==='string'&&x.length<200).slice(0,500):[],routeId:routes?.ids[0]||'',...(routes?{routes}:{}),...(b.autoCheckMinutes!==undefined?{autoCheckMinutes:Number(b.autoCheckMinutes)}:{}),...(selected?.length?{selected}:{})};
+    const p:Provider={id:old?.id||(b.kind==='kilo'?KILO_ID:b.kind==='zai'?ZAI_ID:b.kind==='deepai'?DEEPAI_ID:b.kind==='workbuddy'?WORKBUDDY_ID:providerPrefix(b)),name:String(b.name||(b.kind==='kilo'?'Kilo Free':b.kind==='deepai'?'DeepAI Code':b.kind==='workbuddy'?'WorkBuddy AI':'New provider')).slice(0,80),kind:b.kind,enabled:b.enabled===undefined?(old?old.enabled:true):b.enabled!==false,baseUrl:b.kind==='free'?'':b.kind==='zai'?ZAI_BASE:b.kind==='workbuddy'?WORKBUDDY_BASE:b.kind==='deepai'?(b.baseUrl?url(b.baseUrl):(old?.baseUrl||DEEPAI_BASE)):b.kind==='kilo'&&!b.baseUrl?KILO_BASE:url(b.baseUrl),apiKey:b.apiKey===mask?(old?.apiKey||''):String(b.apiKey||''),models:Array.isArray(b.models)?b.models.filter((x:any)=>typeof x==='string'&&x.length<200).slice(0,500):[],routeId:routes?.ids[0]||'',...(routes?{routes}:{}),...(b.autoCheckMinutes!==undefined?{autoCheckMinutes:Number(b.autoCheckMinutes)}:{}),...(selected?.length?{selected}:{})};
     if(p.kind==='free'&&settings.providers.some(x=>x.kind==='free'&&x.id!==p.id))throw new GatewayError('Only one adaptive Free provider is supported',400);
     if(old&&b.apiKey===mask&&old.apiKey&&p.baseUrl&&old.baseUrl&&!sameServer(p.baseUrl,old.baseUrl))throw new GatewayError('You changed the server address. Enter the API key again so the saved key is not sent to the new server.',400);
     if(old){if(!routes)delete old.routes;if(!selected?.length)delete old.selected;Object.assign(old,p);}else settings.providers.push(p);persist();return json(res,200,{ok:true,id:p.id});
@@ -567,6 +569,56 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
       persist();
       return json(res,200,{ok:true,...statePayload()});
     }
+    throw new GatewayError('Endpoint not found',404);
+  }
+  if(pathname.startsWith('/admin/workbuddy/')){
+    const routeId=settings.providers.find(p=>p.id===WORKBUDDY_ID||p.kind==='workbuddy')?.routeId||settings.routeId||'direct';
+    const wbPayload=()=>({settings:publicWorkbuddySettings(),availability:workbuddyAvailability()});
+    if(pathname==='/admin/workbuddy/availability'&&method==='GET')return json(res,200,workbuddyAvailability());
+    if(pathname==='/admin/workbuddy/state'&&method==='GET')return json(res,200,wbPayload());
+    // Import Models: read WorkBuddy's live catalog, add the free/credit models and their chains, leave out the paywalled ones.
+    if(pathname==='/admin/workbuddy/import'&&method==='POST'){await readJson(req);const result=await importWorkbuddyModels();return json(res,200,{ok:true,result,...wbPayload()});}
+    if(pathname==='/admin/workbuddy/login/start'&&method==='POST'){await readJson(req);return json(res,200,await startWorkbuddyLogin(routeId));}
+    if(pathname==='/admin/workbuddy/login/poll'&&method==='POST'){const b=await readJson(req);return json(res,200,await pollWorkbuddyLogin(String(b.sessionId||''),routeId));}
+    if(pathname==='/admin/workbuddy/login/cancel'&&method==='POST'){const b=await readJson(req);return json(res,200,cancelWorkbuddyLogin(String(b.sessionId||'')));}
+    if(pathname==='/admin/workbuddy/add'&&method==='POST'){const b=await readJson(req);const account=addManualWorkbuddyAccount({accessToken:b.accessToken,refreshToken:b.refreshToken,name:b.name});return json(res,200,{ok:true,account,...wbPayload()});}
+    if(pathname==='/admin/workbuddy/account'&&method==='POST'){const b=await readJson(req);const account=updateWorkbuddyAccount(String(b.id||''),{enabled:b.enabled,name:b.name});return json(res,200,{ok:true,account,...wbPayload()});}
+    if(pathname==='/admin/workbuddy/remove'&&method==='POST'){const b=await readJson(req);removeWorkbuddyAccount(String(b.id||''));return json(res,200,{ok:true,...wbPayload()});}
+    if(pathname==='/admin/workbuddy/probe'&&method==='POST'){const b=await readJson(req);const account=await probeWorkbuddyAccount(String(b.id||''),routeId);return json(res,200,{ok:true,account,...wbPayload()});}
+    if(pathname==='/admin/workbuddy/settings'&&method==='POST'){
+      const b=await readJson(req);const wb=workbuddyState();
+      if(typeof b.maxRetries==='number')wb.maxRetries=Math.max(0,Math.min(10,Math.round(b.maxRetries)));
+      if(typeof b.requestTimeoutMs==='number')wb.requestTimeoutMs=Math.max(5000,Math.min(600000,Math.round(b.requestTimeoutMs)));
+      // Rotation: one of the named strategies; Single Active names an account that must exist (or empty for the pool).
+      if(b.rotation!==undefined){
+        if(!WORKBUDDY_ROTATIONS.some(r=>r.id===b.rotation))throw new GatewayError('Unknown rotation strategy',400);
+        wb.rotation=b.rotation;
+      }
+      if(b.singleActiveId!==undefined){
+        const id=typeof b.singleActiveId==='string'?b.singleActiveId:'';
+        if(id&&!wb.accounts.some(a=>a.id===id))throw new GatewayError('WorkBuddy account not found',404);
+        if(id)delete wb.accounts.find(a=>a.id===id)!.cooldownUntil;
+        wb.singleActiveId=id||undefined;
+      }
+      // Daily keep-alive: a switch, off only when the user says so.
+      if(typeof b.keepAlive==='boolean')wb.keepAlive=b.keepAlive;
+      persist();
+      return json(res,200,{ok:true,...wbPayload()});
+    }
+    // Keep alive now: send today's tiny request to every account that has not been used today yet (same rule as the daily pass).
+    if(pathname==='/admin/workbuddy/keepalive'&&method==='POST'){await readJson(req);const sent=await workbuddyKeepAliveTick(Date.now(),routeId);return json(res,200,{ok:true,sent,...wbPayload()});}
+    // Refresh Quotas: every enabled account's balance from the billing page; no chat is sent.
+    if(pathname==='/admin/workbuddy/refresh-all'&&method==='POST'){await readJson(req);return json(res,200,{...(await refreshAllWorkbuddyQuotas(routeId)),...wbPayload()});}
+    // Export: the account's sign-in credentials as a share bundle (never cached), one account or all of them.
+    if((pathname==='/admin/workbuddy/export'||pathname==='/admin/workbuddy/export-all')&&method==='POST'){
+      const b=pathname==='/admin/workbuddy/export'?await readJson(req):{};
+      res.setHeader('cache-control','no-store, private');
+      const bundle=pathname==='/admin/workbuddy/export'?exportWorkbuddyAccount(String(b.id||'')):exportAllWorkbuddyAccounts();
+      if(!bundle)throw new GatewayError('WorkBuddy account not found',404);
+      return json(res,200,bundle);
+    }
+    // Import: a bundle from "Export", "Export All", or a bare array; adds what is new and refreshes what is known.
+    if(pathname==='/admin/workbuddy/import-bundle'&&method==='POST'){const b=await readJson(req);const result=importWorkbuddyBundle(b.bundle??b.accounts??b);return json(res,200,{ok:true,...result,...wbPayload()});}
     throw new GatewayError('Endpoint not found',404);
   }
   if(pathname==='/admin/routes'&&method==='POST'){

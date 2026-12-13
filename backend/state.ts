@@ -43,17 +43,22 @@ const zaiProvider = (): Provider => ({ id: ZAI_ID, name: 'Z.ai (ZCode)', kind: '
 export const DEEPAI_ID = 'deepai';
 export const DEEPAI_BASE = 'https://api.deepai.org';
 const deepaiProvider = (): Provider => ({ id: DEEPAI_ID, name: 'DeepAI Code', kind: 'deepai', enabled: false, baseUrl: DEEPAI_BASE, apiKey: '', models: [], routeId: '' });
+// WorkBuddy AI (backend/workbuddy.ts): built in, off until accounts are added and switched on.
+export const WORKBUDDY_ID = 'workbuddy';
+export const WORKBUDDY_BASE = 'https://www.workbuddy.ai';
+const workbuddyProvider = (): Provider => ({ id: WORKBUDDY_ID, name: 'WorkBuddy AI', kind: 'workbuddy', enabled: false, baseUrl: WORKBUDDY_BASE, apiKey: '', models: [], routeId: '' });
 // Sponsored default OpenAI-compatible gateway preset (off until the user enters an API key).
 export const NEXAMODEL_ID = 'nexamodel';
 export const NEXAMODEL_BASE = 'https://api.nexamodel.app/v1';
 const nexamodelProvider = (): Provider => ({ id: NEXAMODEL_ID, name: 'NexaModel (Sponsored)', kind: 'openai', enabled: false, baseUrl: NEXAMODEL_BASE, apiKey: '', models: [], routeId: '' });
 // Settings saved before a built-in provider existed get it added (Kilo enabled, behind OpenCode in auto; Z.ai, DeepAI, and NexaModel off) without touching anything else.
 // The built-ins always come first, in this order (OpenCode, Kilo, Z.ai, DeepAI, NexaModel), then the providers the user added, in the order they were added.
-const BUILT_IN_ORDER: Record<string, number> = { free: 0, kilo: 1, zai: 2, deepai: 3 };
-const builtInRank = (p: Provider) => p.id === NEXAMODEL_ID ? 4 : (BUILT_IN_ORDER[p.kind] ?? 5);
+const BUILT_IN_ORDER: Record<string, number> = { free: 0, kilo: 1, workbuddy: 2, zai: 3, deepai: 4 };
+const builtInRank = (p: Provider) => p.id === NEXAMODEL_ID ? 5 : (BUILT_IN_ORDER[p.kind] ?? 6);
 export const withBuiltIns = (s: Settings): Settings => {
   const missing = [
     ...(s.providers.some(p => p.id === KILO_ID) ? [] : [kiloProvider()]),
+    ...(s.providers.some(p => p.id === WORKBUDDY_ID) ? [] : [workbuddyProvider()]),
     ...(s.providers.some(p => p.id === ZAI_ID) ? [] : [zaiProvider()]),
     ...(s.providers.some(p => p.id === DEEPAI_ID) ? [] : [deepaiProvider()]),
     ...(s.providers.some(p => p.id === NEXAMODEL_ID) ? [] : [nexamodelProvider()]),
@@ -64,7 +69,7 @@ export const withBuiltIns = (s: Settings): Settings => {
 export const initialSettings = (): Settings => ({
   enabled: true, maxConcurrent: 0, noLimitDefaults: true, maxQueue: 32, timeoutMs: 120000, retries: 1, fallback: true,
   strategy: 'single', rotate: false, routeId: 'direct', refreshMinutes: 60, autoProbe: false, warpProxyPort: 40000,
-  providers: [{ id: 'opencode', name: 'OpenCode Free', kind: 'free', enabled: true, baseUrl: '', apiKey: '', models: [], routeId: '' }, kiloProvider(), zaiProvider(), deepaiProvider(), nexamodelProvider()],
+  providers: [{ id: 'opencode', name: 'OpenCode Free', kind: 'free', enabled: true, baseUrl: '', apiKey: '', models: [], routeId: '' }, kiloProvider(), workbuddyProvider(), zaiProvider(), deepaiProvider(), nexamodelProvider()],
   routes: [{ id: 'direct', name: 'Direct connection', kind: 'direct', url: '', enabled: true, models: [] }],
   keys: [{ id: crypto.randomUUID(), name: 'Local client', value: 'pg_' + randomBytes(24).toString('hex'), enabled: true, limit: 0 }]
 });
@@ -203,7 +208,7 @@ export function recentBaselineDetails(limit = 5) { return (db.query('SELECT id,t
 export function stats() { return db.query('SELECT COUNT(*) total, SUM(CASE WHEN status < 400 THEN 1 ELSE 0 END) success, COALESCE(AVG(ms),0) latency, COALESCE(SUM(input),0) input, COALESCE(SUM(output),0) output FROM requests WHERE time > ?').get(Date.now() - 86400000) as any; }
 export function usagePenalties() { const out = new Map<string, number>(); for (const x of db.query('SELECT model,COUNT(*) n,SUM(fault) errors FROM requests WHERE time>? AND (fault=1 OR status<400) GROUP BY model').all(Date.now()-7*86400000) as {model: string, n: number, errors: number}[]) out.set(x.model, x.n < 5 ? 0 : x.errors/x.n >= .8 ? 8 : x.errors/x.n >= .5 ? 4 : 0); return out; }
 // Surfshark's settings hold the account's WireGuard private key: they never go to the dashboard (its page reads /admin/surfshark/status).
-export function publicSettings() { const { admin, zai, deepai: _deepai, surfshark: _surfshark, ...rest } = settings; return { ...rest, deployTokens: settings.deployTokens ? Object.fromEntries(Object.entries(settings.deployTokens).filter(([, v]) => v).map(([k]) => [k, '••••••••'])) : undefined, notify: settings.notify ? { ...settings.notify, webhookUrl: settings.notify.webhookUrl ? '••••••••' : '' } : undefined, providers: settings.providers.map(p => ({ ...p, apiKey: p.apiKey ? '••••••••' : '' })), routes: settings.routes.map(r => ({ ...r, token: r.token ? '••••••••' : '', url: redactUrl(r.url) })), mcp: settings.mcp ? { ...settings.mcp, servers: settings.mcp.servers.map(maskMcp) } : undefined }; }
+export function publicSettings() { const { admin, zai, deepai: _deepai, workbuddy: _workbuddy, surfshark: _surfshark, ...rest } = settings; return { ...rest, deployTokens: settings.deployTokens ? Object.fromEntries(Object.entries(settings.deployTokens).filter(([, v]) => v).map(([k]) => [k, '••••••••'])) : undefined, notify: settings.notify ? { ...settings.notify, webhookUrl: settings.notify.webhookUrl ? '••••••••' : '' } : undefined, providers: settings.providers.map(p => ({ ...p, apiKey: p.apiKey ? '••••••••' : '' })), routes: settings.routes.map(r => ({ ...r, token: r.token ? '••••••••' : '', url: redactUrl(r.url) })), mcp: settings.mcp ? { ...settings.mcp, servers: settings.mcp.servers.map(maskMcp) } : undefined }; }
 const maskValues = (o?: Record<string, string>) => o ? Object.fromEntries(Object.keys(o).map(k => [k, '••••••••'])) : undefined;
 // Remote MCP addresses often carry their key in the query (?api_key=…): those values are secrets too.
 const SECRET_PARAM = /key|token|secret|auth|pass|sig|credential/i;
@@ -211,4 +216,4 @@ export const secretParams = (raw?: string) => { try { return [...new URL(raw || 
 export const maskUrl = (raw: string) => { try { const u = new URL(redactUrl(raw)); for (const [k, v] of [...u.searchParams]) if (SECRET_PARAM.test(k) && v) u.searchParams.set(k, '••••••••'); return u.toString(); } catch { return raw; } };
 export const maskMcp = (s: McpServer): McpServer => ({ ...s, url: s.url ? maskUrl(s.url) : s.url, headers: maskValues(s.headers), env: maskValues(s.env) });
 export function redactUrl(raw: string) { try { const u = new URL(raw); if (u.username || u.password) { u.username='redacted'; u.password='redacted'; } return u.toString(); } catch { return raw; } }
-export function redactError(raw: string, max = 800) { let s = raw; for (const v of [...settings.providers.map(p=>p.apiKey),...settings.routes.flatMap(r=>[r.token||'',r.url]),...settings.keys.map(k=>k.value),...Object.values(settings.deployTokens||{}),...(settings.mcp?.servers||[]).flatMap(m=>[...Object.values(m.headers||{}),...Object.values(m.env||{}),...secretParams(m.url)]),...(settings.zai?.accounts||[]).flatMap(a=>[a.token,a.refreshToken||'',a.refreshCookie||'',a.chatToken||'',a.password||'']),...(settings.deepai?.accounts||[]).map(a=>a.apiKey),settings.zai?.mail?.cfApiToken||'',settings.zai?.mail?.cfGlobalKey||'',settings.zai?.mail?.inboxSecret||'',settings.zai?.generator?.aiJudge?.apiKey||'',settings.notify?.webhookUrl,settings.surfshark?.privateKey||'',settings.surfshark?.publicKey||'']) if(typeof v === 'string' && v.length>5) s=s.split(v).join('[redacted]'); return s.replace(/(Bearer\s+)[^\s"']+/gi,'$1[redacted]').slice(0,max); }
+export function redactError(raw: string, max = 800) { let s = raw; for (const v of [...settings.providers.map(p=>p.apiKey),...settings.routes.flatMap(r=>[r.token||'',r.url]),...settings.keys.map(k=>k.value),...Object.values(settings.deployTokens||{}),...(settings.mcp?.servers||[]).flatMap(m=>[...Object.values(m.headers||{}),...Object.values(m.env||{}),...secretParams(m.url)]),...(settings.zai?.accounts||[]).flatMap(a=>[a.token,a.refreshToken||'',a.refreshCookie||'',a.chatToken||'',a.password||'']),...(settings.deepai?.accounts||[]).map(a=>a.apiKey),...(settings.workbuddy?.accounts||[]).flatMap(a=>[a.accessToken,a.refreshToken||'']),settings.zai?.mail?.cfApiToken||'',settings.zai?.mail?.cfGlobalKey||'',settings.zai?.mail?.inboxSecret||'',settings.zai?.generator?.aiJudge?.apiKey||'',settings.notify?.webhookUrl,settings.surfshark?.privateKey||'',settings.surfshark?.publicKey||'']) if(typeof v === 'string' && v.length>5) s=s.split(v).join('[redacted]'); return s.replace(/(Bearer\s+)[^\s"']+/gi,'$1[redacted]').slice(0,max); }

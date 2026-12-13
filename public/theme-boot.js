@@ -3,6 +3,12 @@
 (function () {
   var root = document.documentElement;
   var read = function (key) { try { return localStorage.getItem(key) || ''; } catch (e) { return ''; } };
+  try {
+    if (localStorage.getItem('polygate-ui-v2') === '1') {
+      localStorage.removeItem('polygate-ui-v2');
+      if (localStorage.getItem('polygate-theme') === 'cyan') localStorage.setItem('polygate-theme', 'mono');
+    }
+  } catch (e) {}
   var dark = false;
   try { dark = matchMedia('(prefers-color-scheme: dark)').matches; } catch (e) { /* no media queries: light */ }
   var mode = read('polygate-mode');

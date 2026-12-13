@@ -346,81 +346,40 @@ export function DeepaiArea({
   const active = TABS.find(t => t.name === tab) || TABS[0];
 
   return (
-    <div className="app-shell zai-shell">
-      <aside className="sidebar zai-sidebar">
-        <div className="brand zai-brand">
-          <div className="brand-mark">
-            <Cpu size={30} />
+    <div className="embedded-area">
+      {!enabled && (
+        <div className="preset-banner">
+          <div className="preset-copy">
+            <strong>DeepAI Code provider is currently turned off</strong>
+            <small>Enable it to route DeepAI models through your gateway.</small>
           </div>
-          <span>
-            DeepAI<small>DeepAI Code pool</small>
-          </span>
-        </div>
-        <button
-          type="button"
-          className="nav-agent nav-back"
-          onClick={onBack}
-          title="Leave the DeepAI workspace"
-          aria-label="Back to Polygate"
-        >
-          <ArrowLeft size={18} />
-          <span>
-            Polygate<small>Back to the gateway</small>
-          </span>
-        </button>
-        <nav aria-label="DeepAI">
-          {TABS.map(t => (
-            <button
-              key={t.name}
-              type="button"
-              className={`nav-item ${tab === t.name ? 'active' : ''}`}
-              aria-current={tab === t.name ? 'page' : undefined}
-              aria-label={t.name}
-              title={t.name}
-              onClick={() => setTab(t.name)}
-            >
-              <t.icon size={18} />
-              <span>{t.name}</span>
-            </button>
-          ))}
-        </nav>
-        <div className="sidebar-bottom">
-          <div className="local-status">
-            <span className={`status-dot ${enabled ? 'online' : ''}`} />
-            <span>
-              {enabled ? 'Provider enabled' : 'Provider off'}
-              <small>{provider?.name || 'DeepAI Code'}</small>
-            </span>
-          </div>
-        </div>
-      </aside>
-
-      <main>
-        <header className="page-header">
-          <div>
-            <div className="breadcrumb">
-              Polygate <ChevronRight size={13} /> DeepAI
-            </div>
-            <h1>{tab}</h1>
-            <p>{active.blurb}</p>
-          </div>
-        </header>
-        <div className="page-content">
-          {!enabled && (
-            <div className="dialog-note info" style={{ marginBottom: 14 }}>
-              <Bot size={16} />
-              <p style={{ flex: 1 }}>The DeepAI Code provider is turned off. Enable it to route DeepAI models through your gateway.</p>
-              {onEnable && (
-                <Button variant="primary" disabled={enablePending} onClick={onEnable}>
-                  {enablePending ? 'Enabling…' : 'Enable DeepAI Code'}
-                </Button>
-              )}
+          {onEnable && (
+            <div className="preset-actions">
+              <Button variant="primary" disabled={enablePending} onClick={onEnable}>
+                {enablePending ? 'Enabling…' : 'Enable DeepAI Code'}
+              </Button>
             </div>
           )}
-          {tab === 'Accounts' && <DeepaiAccounts enabled={enabled} notice={notice} onImported={onRefresh || onDiscover} />}
-          {tab === 'Inference' && <DeepaiInferenceSettings notice={notice} />}
         </div>
-      </main>
+      )}
+      <div className="inner-pill-tabs" role="tablist" aria-label="DeepAI sections">
+        {TABS.map(t => (
+          <button
+            key={t.name}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.name}
+            className={`inner-pill-tab ${tab === t.name ? 'active' : ''}`}
+            onClick={() => setTab(t.name)}
+          >
+            <t.icon size={14} />
+            <span>{t.name}</span>
+          </button>
+        ))}
+        <span className="inner-pill-blurb muted">{active.blurb}</span>
+      </div>
+      {tab === 'Accounts' && <DeepaiAccounts enabled={enabled} notice={notice} onImported={onRefresh || onDiscover} />}
+      {tab === 'Inference' && <DeepaiInferenceSettings notice={notice} />}
     </div>
   );
 }

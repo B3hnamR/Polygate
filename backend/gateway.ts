@@ -84,7 +84,7 @@ function outputAllowance(p:Provider,m:Model,chat:any){
   if(chat.best_of!=null&&(!Number.isSafeInteger(chat.best_of)||chat.best_of<n))throw new GatewayError('best_of must be an integer at least n for a token-limited API key',400,'invalid_request_error');
   let output:number;
   if(p.kind==='zai'){const ceil=MODEL_CAPS[m.upstreamId]?.maxOutput??DEFAULT_MAX_OUTPUT;output=Math.min(chat.max_tokens??chat.max_completion_tokens??ceil,ceil);}
-  else if(p.kind==='deepai'){
+  else if(p.kind==='deepai'||p.kind==='workbuddy'){
     const requested=fields.map(field=>chat[field]).filter((value):value is number=>typeof value==='number');
     const ceil=m.output>0?m.output:131072;
     output=requested.length?Math.min(Math.max(...requested),ceil):ceil;
@@ -129,10 +129,14 @@ export function formatModelError(raw:string,depth=0):string{
   }
   return text;
 }
-export function classifyModel(m:Model,status:number,message:string,latency:number,retryAfter=0){const before={state:m.state,cooldownUntil:m.cooldownUntil};m.checkedAt=Date.now();m.latency=latency;m.error=status<400?'':redactError(formatModelError(message));
+export function classifyModel(m:Model,status:number,message:string,latency:number,retryAfter=0,scope?:'model'){const before={state:m.state,cooldownUntil:m.cooldownUntil};m.checkedAt=Date.now();m.latency=latency;m.error=status<400?'':redactError(formatModelError(message));
   // What the latest check or request got, and when the model last answered: a temporary failure moves the state without erasing either.
   m.lastStatus=status;if(status<400)m.okAt=m.checkedAt;const wait=Number.isFinite(retryAfter)?retryAfter:0;
   if(status<400){m.state='available';m.failCount=0;m.cooldownUntil=0;}
+  // The adapter said the refusal is this model's own allowance (LIMIT_SCOPE: model): a fact about that model, not a guess from the
+  // status. The model is paused for the time the adapter asked even when pauses are otherwise off, so the next request does not
+  // repeat the refusal before moving on; the provider's other models are not touched.
+  else if(scope==='model'&&status===429){m.state='cooldown';m.failCount++;m.cooldownUntil=Date.now()+(wait>0?wait:15*60000);}
   else if(settings.cooldowns!==true&&(status===429||status>=500||/quota|capacity|rate.?limit/i.test(message)||status===403)){m.state='unchecked';m.cooldownUntil=0;}
   else if(status===429||/quota|capacity|rate.?limit/i.test(message)){m.state='cooldown';m.failCount++;m.cooldownUntil=Date.now()+Math.max(wait, m.failCount<=1?(m.providerId===KILO_ID?KILO_MODEL_PAUSE_MS:15*60000):m.failCount<=3?3600000:21600000);}
   else if(status===404||status===410){m.state='unavailable';}
@@ -213,11 +217,11 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           // Revalidation and reservation are synchronous, immediately before each upstream dispatch.
           // Every failed dispatch is settled before a retry, so fallback cannot reset its allowance.
           k=authenticate(req,false);if(!modelAllowed(k,m.id))throw new GatewayError('This API key is not allowed to use that model',403,'permission_error');
-          const tracked=p.kind==='zai'||p.kind==='deepai'||(!!(k.budget||k.tpm)&&['openai','kilo'].includes(p.kind));
+          const tracked=p.kind==='zai'||p.kind==='deepai'||p.kind==='workbuddy'||(!!(k.budget||k.tpm)&&['openai','kilo'].includes(p.kind));
           const attemptInput=Math.ceil(JSON.stringify(chat).length/4);
           // Validate output before adapter preflight. Z.ai and DeepAI estimate input after translation/compaction.
           const allowance=k.budget||k.tpm?outputAllowance(p,m,chat):0;
-          startAttempt(m,route,tracked?0:attemptInput,allowance?(p.kind==='zai'||p.kind==='deepai'?allowance:allowance+attemptInput):0);
+          startAttempt(m,route,tracked?0:attemptInput,allowance?(p.kind==='zai'||p.kind==='deepai'||p.kind==='workbuddy'?allowance:allowance+attemptInput):0);
           const dispatch=() => providerChat(p,m,chat,controller.signal,r.id,sessionFor(k.id,chat.messages,req.headers),requestId,tracked?{
             before(payload,input=Math.ceil(JSON.stringify(payload).length/4),routeName=r.name,acctId=''){
               settleAttempt();
@@ -278,7 +282,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           const blocked=status===403||status===401||/abuse|unusual activity|ip.block/i.test(message);const final=status<500||attempt===attempts;
           // A refusal through the proxy pool blames that proxy (already rotated out), not the model, and is retried on the next one.
           if(blocked&&r.id==='proxy-pool'&&attempt<attempts)continue;
-          if(blocked||final)classifyModel(m,status,message,Date.now()-t0,retryMs);
+          if(blocked||final)classifyModel(m,status,message,Date.now()-t0,retryMs,!upstream.ok&&upstream.headers.get(LIMIT_SCOPE)==='model'?'model':undefined);
           // A chain moves past a model that refuses it (blocked, or no longer offered) to the next step; the last step's refusal is the answer.
           if(blocked){if(chain&&m!==candidates[candidates.length-1]&&!controller.signal.aborted)break;throw new GatewayError(message,status,'upstream_error');}
           if(final)break;

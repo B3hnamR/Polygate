@@ -26,6 +26,7 @@ import { logEvent, captureConsole, adminAction } from './logbook';
 import { handleMcp, syncMcp, stopMcp } from './mcp';
 import { setEngineGateway, stopEngine, pruneOldEngines, enginePaths } from './agent-engine';
 import { pruneAgentBackups, stopAgent } from './agent';
+import { startWorkbuddyKeepAlive } from './workbuddy';
 import { startZaiMaintenance } from './zai-auth';
 import { captchaPool } from './zai-captcha';
 import { startClaimScheduler, stopClaimScheduler } from './zai-claims';
@@ -165,7 +166,7 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
     const old=server;server=next;actual=next.port as number;current={...o,port:actual};activeTls=Boolean(current.tls);updateChildOrigins(current.host);old.stop();return actual;
   };
   let closing:Promise<void>|undefined;
-  const close=()=>closing??=(async()=>{clearInterval(timer);clearTimeout(backupPrune);clearTimeout(enginePrune);stopAutoChecks();stopZaiMaintenance();stopDeepaiMaintenance();stopDeepaiFixRouting();closeDeepaiLogins();closeDeepaiProofHelpers();stopClaimScheduler();autoGenerate.stop();stopGeneratorWorker();clearAllCaptchaCards();stopZaiProxyVerify();captchaPool.stop();stopNotifier();stopRecheck();stopPool();logEvent('info','gateway','Polygate is stopping');stopMcp();flushKeys();server.stop(true);stopHttps();stopBridge();closeSocksBridges();stopAgent();await Promise.all([stopWarp(),stopPsiphon(),stopSurfshark(),stopEngine()]);})();
+  const close=()=>closing??=(async()=>{clearInterval(timer);clearTimeout(backupPrune);clearTimeout(enginePrune);stopAutoChecks();stopZaiMaintenance();stopDeepaiMaintenance();stopWorkbuddyKeepAlive();stopDeepaiFixRouting();closeDeepaiLogins();closeDeepaiProofHelpers();stopClaimScheduler();autoGenerate.stop();stopGeneratorWorker();clearAllCaptchaCards();stopZaiProxyVerify();captchaPool.stop();stopNotifier();stopRecheck();stopPool();logEvent('info','gateway','Polygate is stopping');stopMcp();flushKeys();server.stop(true);stopHttps();stopBridge();closeSocksBridges();stopAgent();await Promise.all([stopWarp(),stopPsiphon(),stopSurfshark(),stopEngine()]);})();
   if(process.env.POLYGATE_NO_DISCOVERY!=='1')discover().catch(e=>console.error('[catalog]',redactError(String(e))));
   startWarp().catch(e=>console.error('[warp]',redactError(String(e))));
   startPsiphon().catch(e=>console.error('[psiphon]',redactError(String(e))));
@@ -176,6 +177,7 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
   const stopPool=startPoolMaintenance();
   const stopZaiMaintenance=startZaiMaintenance();
   const stopDeepaiMaintenance=startDeepaiMaintenance();
+  const stopWorkbuddyKeepAlive=startWorkbuddyKeepAlive();
   if(process.env.POLYGATE_TEST_MODE!=='1')void importGeneratedResultFiles().catch(e=>logEvent('warn','zai-generator',`Saved account recovery failed: ${redactError(String(e?.message||e))}`));
   startClaimScheduler();
   if(!desktop)startHttps(rebind,{port:secure.tls?port:actual,host}).catch(e=>console.error('[https]',redactError(String(e))));

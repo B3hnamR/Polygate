@@ -690,10 +690,10 @@ export type RouteTest={ok:boolean;status:number;latency?:number;buffered:boolean
 export type ExitTest={region:string;exitIp:string;ok:boolean;chat:string;latency?:number;summary:string};
 export type PsiphonRegionTest=ExitTest;
 function testProvider(route:Route,providerId?:string):Provider|undefined{
-  const enabled=settings.providers.filter(p=>p.enabled&&(p.kind!=='zai'||!!settings.zai?.accounts?.some(a=>a.enabled))&&(p.kind!=='deepai'||!!settings.deepai?.accounts?.some(a=>a.enabled)));
+  const enabled=settings.providers.filter(p=>p.enabled&&(p.kind!=='zai'||!!settings.zai?.accounts?.some(a=>a.enabled))&&(p.kind!=='deepai'||!!settings.deepai?.accounts?.some(a=>a.enabled))&&(p.kind!=='workbuddy'||!!settings.workbuddy?.accounts?.some(a=>a.enabled)));
   const chosen=providerId?enabled.find(p=>p.id===providerId):route.only?enabled.find(p=>p.kind===route.only):undefined;
   if(providerId&&!chosen)throw new GatewayError('That provider is not enabled',400);
-  if(chosen&&route.only&&chosen.kind!==route.only&&!(route.only==='kilo'&&(chosen.kind==='openai'||chosen.kind==='zai'||chosen.kind==='deepai')))throw new GatewayError(`This relay carries ${route.only==='kilo'?'Kilo':route.only} only, so it cannot be tested with ${chosen.name}`,400);
+  if(chosen&&route.only&&chosen.kind!==route.only&&!(route.only==='kilo'&&(chosen.kind==='openai'||chosen.kind==='zai'||chosen.kind==='deepai'||chosen.kind==='workbuddy')))throw new GatewayError(`This relay carries ${route.only==='kilo'?'Kilo':route.only} only, so it cannot be tested with ${chosen.name}`,400);
   if(!chosen&&route.only)throw new GatewayError(`This relay carries ${route.only==='kilo'?'Kilo':route.only} only; enable that provider to test it`,400);
   return chosen&&chosen.kind!=='free'?chosen:undefined;
 }
@@ -756,8 +756,8 @@ async function testRouteOnce(id:string,providerId?:string):Promise<RouteTest>{
   const start=now();
   try{
     // Reachability: OpenCode's catalog (not counted against any allowance), or the chosen provider's own catalog.
-    const catalog=other&&other.kind!=='opencode'&&other.kind!=='zai'&&other.kind!=='deepai'?other.baseUrl.replace(/\/$/,'')+'/models':'https://opencode.ai/inference/v1/models';
-    const r=(other?.kind==='opencode'||other?.kind==='zai'||other?.kind==='deepai')?undefined:await networkFetch(catalog,{headers:other?.apiKey?{authorization:`Bearer ${other.apiKey}`}:{},signal:cancellable(15000)},id);await r?.body?.cancel();
+    const catalog=other&&other.kind!=='opencode'&&other.kind!=='zai'&&other.kind!=='deepai'&&other.kind!=='workbuddy'?other.baseUrl.replace(/\/$/,'')+'/models':'https://opencode.ai/inference/v1/models';
+    const r=(other?.kind==='opencode'||other?.kind==='zai'||other?.kind==='deepai'||other?.kind==='workbuddy')?undefined:await networkFetch(catalog,{headers:other?.apiKey?{authorization:`Bearer ${other.apiKey}`}:{},signal:cancellable(15000)},id);await r?.body?.cancel();
     const reached=r?r.ok:true;const code=r?.status??200;
     route.status=reached?'healthy':`HTTP ${code}`;route.latency=now()-start;if(code<500){route.failures=0;route.opened=0;route.cooldownUntil=0;}persist();
     if(other){

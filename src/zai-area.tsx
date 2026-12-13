@@ -45,6 +45,8 @@ export function ZaiArea({
   goDoctor,
   goRouting,
   initialTab = 'Accounts',
+  activeTab,
+  onTabChange,
 }: {
   data: Snapshot;
   notice: Notice;
@@ -56,87 +58,46 @@ export function ZaiArea({
   goDoctor: () => void;
   goRouting?: () => void;
   initialTab?: ZaiTab;
+  activeTab?: ZaiTab;
+  onTabChange?: (t: ZaiTab) => void;
 }) {
-  const [tab, setTab] = useState<ZaiTab>(initialTab);
-  const cardsPoll = usePoll<{ count?: number; counts?: { manual?: number; autogen?: number } }>('/admin/zai/captcha-cards', 5000);
-  const manualWaiting = cardsPoll.data?.counts?.manual || 0;
-  const autogenWaiting = cardsPoll.data?.counts?.autogen || 0;
+  const [localTab, setLocalTab] = useState<ZaiTab>(initialTab);
+  const tab = activeTab ?? localTab;
+  const setTab = (t: ZaiTab) => {
+    setLocalTab(t);
+    onTabChange?.(t);
+  };
   const provider = data.settings.providers.find(p => p.kind === 'zai');
   const enabled = !!provider?.enabled;
-  const active = TABS.find(t => t.name === tab) || TABS[0];
 
   return (
-    <div className="app-shell zai-shell">
-      <aside className="sidebar zai-sidebar">
-        <div className="brand zai-brand">
-          <div className="brand-mark"><Bot size={30} /></div>
-          <span>Z.ai<small>ZCode gateway</small></span>
-        </div>
-        <button type="button" className="nav-agent nav-back" onClick={onBack} title="Leave the Z.ai workspace" aria-label="Back to Polygate">
-          <ArrowLeft size={18} /><span>Polygate<small>Back to the gateway</small></span>
-        </button>
-        <nav aria-label="Z.ai">
-          {ZAI_GROUPS.map(group => (
-            <div key={group} className="zai-nav-group">
-              <div className="zai-nav-label">{group}</div>
-              {TABS.filter(t => t.group === group).map(t => (
-                <button
-                  key={t.name}
-                  type="button"
-                  className={`nav-item ${tab === t.name ? 'active' : ''}`}
-                  aria-current={tab === t.name ? 'page' : undefined}
-                  aria-label={t.name}
-                  title={t.name}
-                  onClick={() => setTab(t.name)}
-                >
-                  <t.icon size={18} />
-                  <span>{t.name}</span>
-                  {t.name === 'Manual signup' && manualWaiting > 0 && <span className="zai-nav-badge" title={`${manualWaiting} waiting captcha`}>{manualWaiting}</span>}
-                  {t.name === 'Auto Generate' && autogenWaiting > 0 && <span className="zai-nav-badge" title={`${autogenWaiting} waiting captcha`}>{autogenWaiting}</span>}
-                </button>
-              ))}
-            </div>
-          ))}
-        </nav>
-        <div className="sidebar-bottom">
-          {goRouting && <button type="button" className="nav-item" title="Routing" aria-label="Routing" onClick={goRouting}><Workflow size={18} />Routing</button>}
-          <button type="button" className="nav-item" title="Doctor" aria-label="Doctor" onClick={goDoctor}><Stethoscope size={18} />Doctor</button>
-          <div className="local-status">
-            <span className={`status-dot ${enabled ? 'online' : ''}`} />
-            <span>{enabled ? 'Provider enabled' : 'Provider off'}<small>{data.settings.providers.find(p => p.kind === 'zai')?.name || 'Z.ai (ZCode)'}</small></span>
+    <div className="embedded-area">
+      {!enabled && (
+        <div className="preset-banner">
+          <div className="preset-copy">
+            <strong>Z.ai provider is currently turned off</strong>
+            <small>Generation and claims still run, but the pool will not serve gateway requests until enabled.</small>
           </div>
-        </div>
-      </aside>
-
-      <main>
-        <header className="page-header">
-          <div>
-            <div className="breadcrumb">Polygate <ChevronRight size={13} /> Z.ai</div>
-            <h1>{tab}</h1>
-            <p>{active.blurb}</p>
-          </div>
-        </header>
-        <div className="page-content">
-          {!enabled && (
-            <div className="dialog-note info" style={{ marginBottom: 14 }}>
-              <Bot size={16} />
-              <p style={{ flex: 1 }}>The Z.ai provider is turned off. Generation and claims still run, but the pool will not serve gateway requests until enabled.</p>
-              {onEnable && <Button variant="primary" disabled={enablePending} onClick={onEnable}>{enablePending ? 'Enabling…' : 'Enable Z.ai'}</Button>}
+          {onEnable && (
+            <div className="preset-actions">
+              <Button variant="primary" disabled={enablePending} onClick={onEnable}>
+                {enablePending ? 'Enabling…' : 'Enable Z.ai'}
+              </Button>
             </div>
           )}
-          {tab === 'Accounts' && <ZaiAccounts enabled={enabled} onImported={onRefresh || onDiscover} />}
-          {tab === 'Inference' && <ZaiReasoningSettings />}
-          {tab === 'Manual signup' && (
-            <ZaiGeneratorPage mode="manual" notice={notice} go={p => (p === 'Doctor' ? goDoctor() : p === 'Email setup' ? setTab('Email setup') : onBack())} />
-          )}
-          {tab === 'Auto Generate' && (
-            <ZaiGeneratorPage mode="autogen" notice={notice} go={p => (p === 'Doctor' ? goDoctor() : p === 'Email setup' ? setTab('Email setup') : onBack())} />
-          )}
-          {tab === 'Email setup' && <ZaiMailPage notice={notice} />}
-          {tab === 'Proxy filter' && <section className="section-block form-section"><ZaiSignupProxyBar notice={notice} standalone /></section>}
-          {tab === 'Batch claims' && <ZaiClaimsPage notice={notice} />}
         </div>
-      </main>
+      )}
+      {tab === 'Accounts' && <ZaiAccounts enabled={enabled} onImported={onRefresh || onDiscover} />}
+      {tab === 'Inference' && <ZaiReasoningSettings />}
+      {tab === 'Manual signup' && (
+        <ZaiGeneratorPage mode="manual" notice={notice} go={p => (p === 'Doctor' ? goDoctor() : p === 'Email setup' ? setTab('Email setup') : onBack())} />
+      )}
+      {tab === 'Auto Generate' && (
+        <ZaiGeneratorPage mode="autogen" notice={notice} go={p => (p === 'Doctor' ? goDoctor() : p === 'Email setup' ? setTab('Email setup') : onBack())} />
+      )}
+      {tab === 'Email setup' && <ZaiMailPage notice={notice} />}
+      {tab === 'Proxy filter' && <section className="section-block form-section"><ZaiSignupProxyBar notice={notice} standalone /></section>}
+      {tab === 'Batch claims' && <ZaiClaimsPage notice={notice} />}
     </div>
   );
 }
