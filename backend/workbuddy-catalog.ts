@@ -215,8 +215,8 @@ export function planWorkbuddyImport(classified: WbClassified[], providerId: stri
     const common = { credits: m.credits, reason: m.reason, context: m.context, output: m.output, reasoning: m.reasoning, tools: m.tools, images: m.images, catalogId: m.id, ...(m.promotion ? { promotion: m.promotion } : {}) };
     if (m.plan === 'free') {
       const twin = twinUpstream.get(m.id)!;
-      const freeId = providerId + '/' + m.id + FREE_SUFFIX;
-      const creditId = providerId + '/' + m.id + CREDIT_SUFFIX;
+      const freeId = freeVariantId(providerId, m.id);
+      const creditId = creditVariantId(providerId, m.id);
       rows.push({ ...common, id: freeId, upstreamId: m.id, name: m.name + ' (Free)', plan: 'free', twinId: creditId });
       // The twin is named for what it is: the same model once the free allowance is spent, on credits.
       rows.push({ ...common, id: creditId, upstreamId: twin.id, name: m.name + ' (Credits after free)', credits: twin.credits, reason: twin.reason, context: twin.context || m.context, output: twin.output || m.output, reasoning: twin.reasoning, tools: twin.tools, images: twin.images, catalogId: twin.id, promotion: undefined, plan: 'credit', freeId });
@@ -231,8 +231,9 @@ export function planWorkbuddyImport(classified: WbClassified[], providerId: stri
   return { rows, chains, excluded };
 }
 
-/** Polygate model ids for the free variant, the credit twin, and the chain of one free catalog model. */
-export const freeVariantId = (providerId: string, upstreamId: string) => providerId + '/' + upstreamId + FREE_SUFFIX;
+/** Polygate model ids for the free variant, the credit twin, and the chain of one free catalog model.
+ *  A catalog id that already ends in "-free" (hy4flash-free) does not get a second "-free". */
+export const freeVariantId = (providerId: string, upstreamId: string) => providerId + '/' + upstreamId + (upstreamId.endsWith(FREE_SUFFIX) ? '' : FREE_SUFFIX);
 export const creditVariantId = (providerId: string, upstreamId: string) => providerId + '/' + upstreamId + CREDIT_SUFFIX;
 export const stripProvider = (id: string) => id.replace(PROTOCOL_PREFIX, '');
 

@@ -3,7 +3,7 @@ import { test, expect, beforeAll, afterAll } from 'bun:test';
 process.env.POLYGATE_ADMIN_TOKEN = 'workbuddy-catalog-test-secret';
 const { startGateway } = await import('../backend/main');
 const { settings, models, saveModel } = await import('../backend/state');
-const { classifyWorkbuddyCatalog, planWorkbuddyImport, parseCredits, parseScheduleTime, twinFor, readLocalWorkbuddySnapshot, snapshotIsFresh } = await import('../backend/workbuddy-catalog');
+const { classifyWorkbuddyCatalog, planWorkbuddyImport, parseCredits, parseScheduleTime, twinFor, readLocalWorkbuddySnapshot, snapshotIsFresh, freeVariantId, creditVariantId } = await import('../backend/workbuddy-catalog');
 const { workbuddyBizCode, WB_MODEL_LIMIT_CODES, WB_ACCOUNT_LIMIT_CODES } = await import('../backend/workbuddy');
 const { WORKBUDDY_ID } = await import('../backend/state');
 const { chainFor } = await import('../backend/chains');
@@ -95,7 +95,7 @@ test('catalog: import plan adds free+credit pairs with a chain, plain credit mod
   const ids = plan.rows.map((r) => r.id);
   expect(ids).toEqual([
     'workbuddy/deepseek-v4.1-flash-free', 'workbuddy/deepseek-v4.1-flash-credit',
-    'workbuddy/hy4flash-free-free', 'workbuddy/hy4flash-free-credit',
+    'workbuddy/hy4flash-free', 'workbuddy/hy4flash-free-credit',
     'workbuddy/glm-5.4', 'workbuddy/step-5', 'workbuddy/minimax-m4',
   ]);
   // The same-named credit twin is not added a second time under its own id.
@@ -109,9 +109,13 @@ test('catalog: import plan adds free+credit pairs with a chain, plain credit mod
   expect(dsFree.name).toBe('Deepseek-V4.1-Flash (Free)');
   expect(dsFree.twinId).toBe('workbuddy/deepseek-v4.1-flash-credit');
   expect(dsFree.promotion?.until).toBe(Date.parse('2026-12-14T16:00:00Z'));
+  // A catalog id that already ends in "-free" (hy4flash-free) is not suffixed twice.
+  expect(freeVariantId(WORKBUDDY_ID, 'hy4flash-free')).toBe('workbuddy/hy4flash-free');
+  expect(freeVariantId(WORKBUDDY_ID, 'deepseek-v4.1-flash')).toBe('workbuddy/deepseek-v4.1-flash-free');
+  expect(creditVariantId(WORKBUDDY_ID, 'hy4flash-free')).toBe('workbuddy/hy4flash-free-credit');
   expect(plan.chains).toEqual([
     { name: 'deepseek-v4.1-flash', models: ['workbuddy/deepseek-v4.1-flash-free', 'workbuddy/deepseek-v4.1-flash-credit'], freeUpstreamId: 'deepseek-v4.1-flash' },
-    { name: 'hy4flash-free', models: ['workbuddy/hy4flash-free-free', 'workbuddy/hy4flash-free-credit'], freeUpstreamId: 'hy4flash-free' },
+    { name: 'hy4flash-free', models: ['workbuddy/hy4flash-free', 'workbuddy/hy4flash-free-credit'], freeUpstreamId: 'hy4flash-free' },
   ]);
   expect(plan.excluded.map((e) => [e.id, e.plan]).sort()).toEqual([
     ['auto', 'skipped'], ['custom-local-claude', 'skipped'], ['gpt-6-pro', 'premium'], ['hy-image-3.5', 'skipped'], ['kling-video-v3', 'skipped'],
@@ -225,7 +229,7 @@ test('import: reads the live catalog, adds the pairs and chains, and leaves out 
   expect(r.body.result.offered).toBe(7);
   expect(r.body.result.excluded).toHaveLength(5);
   expect([...models.keys()].filter((id) => id.startsWith(WORKBUDDY_ID + '/')).sort()).toEqual([
-    'workbuddy/deepseek-v4.1-flash-credit', 'workbuddy/deepseek-v4.1-flash-free', 'workbuddy/glm-5.4', 'workbuddy/hy4flash-free-credit', 'workbuddy/hy4flash-free-free', 'workbuddy/minimax-m4', 'workbuddy/step-5',
+    'workbuddy/deepseek-v4.1-flash-credit', 'workbuddy/deepseek-v4.1-flash-free', 'workbuddy/glm-5.4', 'workbuddy/hy4flash-free', 'workbuddy/hy4flash-free-credit', 'workbuddy/minimax-m4', 'workbuddy/step-5',
   ].sort());
   expect(models.get('workbuddy/gpt-6-pro')).toBeUndefined();
   const chain = chainFor('deepseek-v4.1-flash')!;
@@ -349,11 +353,11 @@ test('failover: a model WorkBuddy lists but does not serve (11102) is retired, a
   asked.length = 0;
   const acct = settings.workbuddy!.accounts[0];
   Object.assign(acct, { cooldownUntil: 0, status: 'ok', failures: 0 });
-  const free = models.get('workbuddy/hy4flash-free-free')!;
+  const free = models.get('workbuddy/hy4flash-free')!;
   free.cooldownUntil = 0; free.state = 'unchecked';
   const twin = models.get('workbuddy/hy4flash-free-credit')!;
   twin.cooldownUntil = 0; twin.state = 'unchecked';
-  const r = await ask('workbuddy/hy4flash-free-free');
+  const r = await ask('workbuddy/hy4flash-free');
   // 404 to the client (the model does not exist upstream), nothing else asked, the account untouched.
   expect(r.status).toBe(404);
   expect(/11102/.test(((await r.json() as any).error).message)).toBe(true);
