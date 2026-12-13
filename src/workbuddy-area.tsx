@@ -260,9 +260,11 @@ export function WorkbuddyArea({
   const importModels = async () => {
     setBusy('import');
     try {
-      const res: ImportResult & { settings: WorkbuddyStatePayload['settings'] } = await api('/admin/workbuddy/import', {});
-      const free = (res.settings.catalog?.models || []).filter((m) => m.plan === 'free').length;
-      notice(`${res.added} added, ${res.updated} refreshed${res.removed ? `, ${res.removed} removed` : ''} — ${free} free model${free === 1 ? '' : 's'} with a credit twin${res.blocked.length ? `; no automatic chain for ${res.blocked.join(', ')} (a chain of yours has that name)` : ''}`);
+      const res: (ImportResult & { result?: ImportResult; settings: WorkbuddyStatePayload['settings'] }) = await api('/admin/workbuddy/import', {});
+      const r: ImportResult = res.result ?? res;
+      const free = (res.settings?.catalog?.models || []).filter((m) => m.plan === 'free').length;
+      const blocked = r.blocked || [];
+      notice(`${r.added ?? 0} added, ${r.updated ?? 0} refreshed${r.removed ? `, ${r.removed} removed` : ''} — ${free} free model${free === 1 ? '' : 's'} with a credit twin${blocked.length ? `; no automatic chain for ${blocked.join(', ')} (a chain of yours has that name)` : ''}`);
       await loadState();
       onRefresh();
       onDiscover();
@@ -403,7 +405,6 @@ export function WorkbuddyArea({
   };
 
   const accounts = wb?.settings.accounts || [];
-  const ready = wb?.availability.ready ?? 0;
   const provider = data.settings.providers.find((p) => p.kind === 'workbuddy');
   const catalog = wb?.settings.catalog;
   const catalogModels = catalog?.models || [];
@@ -411,6 +412,26 @@ export function WorkbuddyArea({
   const now = Date.now();
   const catalogFresh = !!catalog;
   const importedAt = catalog?.importedAt ? new Date(catalog.importedAt).toLocaleString() : '';
+  const isZeroCredit = (a: WorkbuddyAccountView) => typeof a.quotaRemaining === 'number' && a.quotaRemaining <= 0;
+  const zeroCreditCount = accounts.filter(isZeroCredit).length;
+  const coolingCount = accounts.filter((a) => a.enabled && !isZeroCredit(a) && a.cooldownUntil > now).length;
+  const readyCount = accounts.filter((a) => a.enabled && !isZeroCredit(a) && (!a.cooldownUntil || a.cooldownUntil <= now)).length;
+  const knownAccounts = accounts.filter((a) => typeof a.quotaRemaining === 'number');
+  const totalRemaining = Number(knownAccounts.reduce((s, a) => s + (a.quotaRemaining || 0), 0).toFixed(2));
+  const totalCapacity = Number(knownAccounts.reduce((s, a) => s + (a.quotaTotal || 0), 0).toFixed(2));
+  const poolPct = totalCapacity > 0 ? Math.max(0, Math.min(100, Math.round((totalRemaining / totalCapacity) * 100))) : null;
+  const nextResetMs = accounts
+    .map((a) => a.quotaResetAt || (a.cooldownUntil > now ? a.cooldownUntil : 0))
+    .filter((t) => t > now)
+    .sort((a, b) => a - b)[0] || 0;
+  const nextResetDiff = nextResetMs > now ? nextResetMs - now : 0;
+  const nextResetText = nextResetDiff > 0
+    ? nextResetDiff < 3_600_000
+      ? `next give in ${Math.max(1, Math.ceil(nextResetDiff / 60_000))}m`
+      : nextResetDiff < 86_400_000
+        ? `next give in ${Math.floor(nextResetDiff / 3_600_000)}h`
+        : `next give in ${Math.floor(nextResetDiff / 86_400_000)}d (${new Date(nextResetMs).toLocaleDateString()})`
+    : '';
 
   return (
     <div className="wb-area">
@@ -431,31 +452,50 @@ export function WorkbuddyArea({
         </div>
       )}
 
-      <div className="wb-stats-grid">
-        <div className="bento-stat">
-          <div className="bento-stat-icon"><User size={18} /></div>
-          <div className="bento-stat-body">
-            <span className="bento-label">Account Pool</span>
-            <strong className="bento-value">{ready} <small>/ {accounts.length} ready</small></strong>
-            <span className="bento-sub">OAuth + automatic token refresh</span>
-          </div>
+      <div className="wb-pool-stats">
+        <div className="wb-pool-card">
+          <span className="wb-pool-label">ACCOUNTS</span>
+          <strong className="wb-pool-value">{accounts.length}</strong>
         </div>
-        <div className="bento-stat">
-          <div className="bento-stat-icon"><Box size={18} /></div>
-          <div className="bento-stat-body">
-            <span className="bento-label">Imported Models</span>
-            <strong className="bento-value">{catalogFresh ? catalogModels.length : '—'} <small>models</small></strong>
-            <span className="bento-sub">{catalogFresh ? `${freeCount} free (with a credit twin) · ${catalogModels.length - freeCount} on credits` : 'Not imported yet'}</span>
-          </div>
+        <div className="wb-pool-card">
+          <span className="wb-pool-label">READY</span>
+          <strong className="wb-pool-value is-good">{readyCount}</strong>
         </div>
-        <div className="bento-stat accent-edge">
-          <div className="bento-stat-icon"><Activity size={18} /></div>
-          <div className="bento-stat-body">
-            <span className="bento-label">Gateway Status</span>
-            <strong className="bento-value">{provider?.enabled ? 'Active' : 'Paused'}</strong>
-            <span className="bento-sub">IDE channel headers &amp; session affinity</span>
-          </div>
+        <div className="wb-pool-card">
+          <span className="wb-pool-label">COOLING</span>
+          <strong className={`wb-pool-value${coolingCount > 0 ? ' is-warn' : ''}`}>{coolingCount}</strong>
         </div>
+        <div className="wb-pool-card">
+          <span className="wb-pool-label">ZERO CREDIT</span>
+          <strong className={`wb-pool-value${zeroCreditCount > 0 ? ' is-bad' : ''}`}>{zeroCreditCount}</strong>
+        </div>
+      </div>
+
+      <div className="wb-credit-summary">
+        <div className="wb-credit-summary-copy">
+          <span className="wb-pool-label">CREDITS REMAINING</span>
+          <strong className="wb-credit-summary-value">{knownAccounts.length ? totalRemaining.toLocaleString() : '—'}</strong>
+          <small className="muted">
+            {knownAccounts.length}/{accounts.length} accounts with known quota
+            {totalCapacity > 0 ? ` · ${totalCapacity.toLocaleString()} total` : ''}
+            {nextResetText ? ` · ${nextResetText}` : ''}
+          </small>
+        </div>
+        {poolPct !== null && (
+          <div className="wb-credit-ring-wrap">
+            <svg className="wb-credit-ring" viewBox="0 0 36 36" aria-hidden="true">
+              <circle className="wb-ring-bg" cx="18" cy="18" r="15" />
+              <circle
+                className={`wb-ring-fg ${poolPct === 0 ? 'is-zero' : 'is-ok'}`}
+                cx="18"
+                cy="18"
+                r="15"
+                strokeDasharray={`${(poolPct * 94.25) / 100} 94.25`}
+              />
+            </svg>
+            <span className={`wb-credit-pct ${poolPct === 0 ? 'is-zero' : 'is-ok'}`}>{poolPct}%</span>
+          </div>
+        )}
       </div>
 
       <section className="section-block">
@@ -552,73 +592,97 @@ export function WorkbuddyArea({
             Click “Sign in with WorkBuddy” to authenticate via workbuddy.ai and unlock DeepSeek V4.1, GLM-5.2, Kimi-K2.7, and MiniMax-M3.
           </Empty>
         ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Account</th>
-                  <th>Source</th>
-                  <th>Status</th>
-                  <th>Credits</th>
-                  <th>Token</th>
-                  <th className="numeric">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {accounts.map((a) => {
-                  const cooling = a.cooldownUntil > now;
-                  const badgeState = !a.enabled ? 'neutral' : cooling ? 'warn' : a.status === 'ok' ? 'good' : a.status === 'error' || a.status === 'blocked' ? 'bad' : 'neutral';
-                  const badgeLabel = !a.enabled ? 'Disabled' : cooling ? 'Cooldown' : a.status === 'ok' ? 'Active' : a.status === 'blocked' ? 'Limited' : a.status === 'error' ? 'Error' : 'Ready';
-                  return (
-                    <tr key={a.id}>
-                      <td>
-                        <strong className="model-name">{a.name}</strong>
-                        <small className="muted">{a.uid || a.id}</small>
-                      </td>
-                      <td><span className="protocol">{a.source.toUpperCase()}</span></td>
-                      <td>
-                        <Badge state={badgeState}>{badgeLabel}</Badge>
-                        {a.lastError && <small className="red">{a.lastError}</small>}
-                        {!!a.keepAliveAt && (
-                          <small className={`wb-ka-note ${a.keepAliveStatus === 'failed' ? 'red' : 'muted'}`} title={a.keepAliveNote ? `Keep-alive: ${a.keepAliveNote}` : `Keep-alive ${a.keepAliveStatus === 'ok' ? 'sent' : 'failed'} ${new Date(a.keepAliveAt!).toLocaleString()}`}>
-                            Keep-alive {a.keepAliveStatus === 'ok' ? '✓' : '✗'} {new Date(a.keepAliveAt!).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                          </small>
-                        )}
-                      </td>
-                      <td>
-                        {a.quotaSummary ? (
-                          <span className={a.quotaRemaining === 0 ? 'red' : 'muted'}>{a.quotaSummary}</span>
-                        ) : (
-                          <span className="muted">—</span>
-                        )}
-                      </td>
-                      <td><code className="muted wb-token">{a.tokenPreview}</code></td>
-                      <td className="numeric">
-                        <div className="row-actions">
-                          <Button
-                            disabled={busy === `toggle-${a.id}`}
-                            onClick={() => toggleAccount(a)}
-                            title={a.enabled ? 'Stop routing requests to this account' : 'Resume routing requests to this account'}
-                          >
-                            {a.enabled ? 'Disable' : 'Enable'}
-                          </Button>
-                          <Button onClick={() => exportAccount(a.id)} disabled={!!busy} title={exported === a.id ? 'Copied!' : "Export: copy this account's sign-in bundle to the clipboard"} aria-label="Export account">
-                            {exported === a.id ? <Check size={14} /> : <FileJson size={14} />}
-                          </Button>
-                          <Button onClick={() => probeAccount(a)} disabled={busy === `probe-${a.id}`} title="Test live inference">
-                            {busy === `probe-${a.id}` ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />}
-                            Probe
-                          </Button>
-                          <Button onClick={() => removeAccount(a)} disabled={busy === `rm-${a.id}`} title="Remove account">
-                            <Trash2 size={14} />
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          <div className="wb-acct-list">
+            {accounts.map((a) => {
+              const zeroCredit = typeof a.quotaRemaining === 'number' && a.quotaRemaining <= 0;
+              const cooling = !zeroCredit && a.cooldownUntil > now;
+              const badgeState = !a.enabled ? 'neutral' : (zeroCredit || cooling || a.status === 'blocked') ? 'warn' : a.status === 'ok' ? 'good' : a.status === 'error' ? 'bad' : 'neutral';
+              const badgeLabel = !a.enabled ? 'Disabled' : zeroCredit ? 'Zero Credit' : cooling ? 'Cooling' : a.status === 'ok' ? 'Ready' : a.status === 'blocked' ? 'Limited' : a.status === 'error' ? 'Error' : 'Ready';
+              const resetTarget = zeroCredit ? (a.quotaResetAt || a.cooldownUntil) : cooling ? a.cooldownUntil : a.quotaResetAt;
+              const resetDiff = resetTarget && resetTarget > now ? resetTarget - now : 0;
+              const resetLabel = resetDiff > 0
+                ? resetDiff < 60_000
+                  ? 'Next give in <1m'
+                  : resetDiff < 3_600_000
+                    ? `Next give in ${Math.ceil(resetDiff / 60_000)}m`
+                    : resetDiff < 86_400_000
+                      ? `Next give in ${Math.floor(resetDiff / 3_600_000)}h ${Math.floor((resetDiff % 3_600_000) / 60_000)}m`
+                      : `Next give in ${Math.floor(resetDiff / 86_400_000)}d (${new Date(resetTarget!).toLocaleDateString()})`
+                : '';
+              const pct = a.quotaTotal && a.quotaTotal > 0 && typeof a.quotaRemaining === 'number'
+                ? Math.max(0, Math.min(100, Math.round((a.quotaRemaining / a.quotaTotal) * 100)))
+                : null;
+              const quotaTone = zeroCredit || cooling ? 'is-zero' : 'is-ok';
+              return (
+                <div key={a.id} className={`wb-acct-card${!a.enabled ? ' is-disabled' : ''}`}>
+                  <div className="wb-acct-head">
+                    <div className="wb-acct-ident">
+                      <strong className="wb-acct-name">{a.name}</strong>
+                      <span className="protocol">{a.source.toLowerCase()}</span>
+                      <Badge state={badgeState}>{badgeLabel}</Badge>
+                    </div>
+                    <div className="row-actions">
+                      <Button
+                        disabled={busy === `toggle-${a.id}`}
+                        onClick={() => toggleAccount(a)}
+                        title={a.enabled ? 'Stop routing requests to this account' : 'Resume routing requests to this account'}
+                      >
+                        {a.enabled ? 'Disable' : 'Enable'}
+                      </Button>
+                      <Button onClick={() => exportAccount(a.id)} disabled={!!busy} title={exported === a.id ? 'Copied!' : "Export: copy this account's sign-in bundle to the clipboard"} aria-label="Export account">
+                        {exported === a.id ? <Check size={14} /> : <FileJson size={14} />}
+                      </Button>
+                      <Button onClick={() => probeAccount(a)} disabled={busy === `probe-${a.id}`} title="Test live inference">
+                        {busy === `probe-${a.id}` ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />}
+                        Probe
+                      </Button>
+                      <Button onClick={() => removeAccount(a)} disabled={busy === `rm-${a.id}`} title="Remove account">
+                        <Trash2 size={14} />
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="wb-acct-meta">
+                    <span>ID: <code className="muted">{a.uid || a.id}</code></span>
+                    <span>Token: <code className="muted">{a.tokenPreview}</code></span>
+                    {!!a.keepAliveAt && (
+                      <span className={a.keepAliveStatus === 'failed' ? 'red' : ''}>
+                        Keep-alive: {a.keepAliveStatus === 'ok' ? '✓' : '✗'} {new Date(a.keepAliveAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                    )}
+                    {a.lastError && !zeroCredit && <span className="red">{a.lastError}</span>}
+                  </div>
+                  <div className={`wb-acct-quota-box ${quotaTone}`}>
+                    <div className="wb-acct-quota-left">
+                      <svg className="wb-acct-ring" viewBox="0 0 36 36" aria-hidden="true">
+                        <circle className="wb-ring-bg" cx="18" cy="18" r="15" />
+                        <circle
+                          className={`wb-ring-fg ${quotaTone}`}
+                          cx="18"
+                          cy="18"
+                          r="15"
+                          strokeDasharray={`${((pct ?? (zeroCredit ? 0 : 100)) * 94.25) / 100} 94.25`}
+                        />
+                      </svg>
+                      <div className="wb-acct-quota-text">
+                        <strong>Credits</strong>
+                        <small className={zeroCredit || cooling ? 'amber' : 'muted'}>
+                          {resetLabel || (a.quotaCheckedAt ? `Checked ${new Date(a.quotaCheckedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'Not checked yet')}
+                          {zeroCredit ? ' · Credits exhausted' : cooling ? ' · Rate-limited (cooling)' : ''}
+                        </small>
+                      </div>
+                    </div>
+                    <div className="wb-acct-quota-right">
+                      <span className={zeroCredit ? 'amber' : 'muted'}>
+                        {typeof a.quotaRemaining === 'number' && typeof a.quotaTotal === 'number'
+                          ? `${a.quotaRemaining} / ${a.quotaTotal}`
+                          : a.quotaSummary || '—'}
+                      </span>
+                      {pct !== null && <span className={`wb-credit-pct ${quotaTone}`}>{pct}%</span>}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </section>
