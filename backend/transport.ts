@@ -66,11 +66,11 @@ async function unfinished(r:Response):Promise<string>{
 const CHECK_MODELS=[/deepseek-v4\.1-flash/i,/glm-5\.3-flash/i,/minimax-m3\.1-flash/i];
 export const checkRank=(id:string)=>{const i=CHECK_MODELS.findIndex(x=>x.test(id));return i<0?CHECK_MODELS.length:i;};
 async function canaryResponse(routeId:string):Promise<Response|undefined>{
-  const {rankedModels,providerChat,sessionFor}=await import('./providers');
+  const {chatModels,providerChat,sessionFor}=await import('./providers');
   const provider=settings.providers.find(p=>p.enabled&&p.kind==='free');
   // Models that last answered come first; one the provider calls unavailable would fail for a reason that has nothing to do with the exit.
   // The models people work with come first (CHECK_MODELS), so a check that passes says the exit takes them; the rest follow.
-  const usable=provider?rankedModels().filter(m=>m.providerId===provider.id&&(m.state==='available'||m.state==='unchecked')&&m.cooldownUntil<=Date.now()).sort((a,b)=>checkRank(a.id)-checkRank(b.id)||(a.state==='available'?0:1)-(b.state==='available'?0:1)||(a.latency||1e9)-(b.latency||1e9)):[];
+  const usable=provider?chatModels().filter(m=>m.providerId===provider.id&&(m.state==='available'||m.state==='unchecked')&&m.cooldownUntil<=Date.now()).sort((a,b)=>checkRank(a.id)-checkRank(b.id)||(a.state==='available'?0:1)-(b.state==='available'?0:1)||(a.latency||1e9)-(b.latency||1e9)):[];
   if(!provider||!usable.length){canaryNote='no enabled OpenCode Free provider has an available model';return;}
   let last:Response|undefined;
   for(const model of usable.slice(0,3)){
@@ -698,8 +698,8 @@ function testProvider(route:Route,providerId?:string):Provider|undefined{
   return chosen&&chosen.kind!=='free'?chosen:undefined;
 }
 async function chatCheck(route:Route,p:Provider):Promise<{chat:string;line:string;model?:string}>{
-  const {rankedModels,providerChat,sessionFor}=await import('./providers');const {isAddressLimit}=await import('./kilo');
-  const usable=rankedModels().filter(m=>m.providerId===p.id&&m.state!=='unavailable'&&m.cooldownUntil<=Date.now()).sort((a,b)=>(a.state==='available'?0:1)-(b.state==='available'?0:1)||(a.latency||1e9)-(b.latency||1e9));
+  const {chatModels,providerChat,sessionFor}=await import('./providers');const {isAddressLimit}=await import('./kilo');
+  const usable=chatModels().filter(m=>m.providerId===p.id&&m.state!=='unavailable'&&m.cooldownUntil<=Date.now()).sort((a,b)=>(a.state==='available'?0:1)-(b.state==='available'?0:1)||(a.latency||1e9)-(b.latency||1e9));
   const model=usable[0];if(!model)return {chat:'unknown',line:`a chat request could not be sent: no ${p.name} model is ready`};
   let r:Response;
   try{r=await providerChat(p,model,{messages:[{role:'user',content:'Reply with OK.'}],max_tokens:8,stream:true},cancellable(30000),route.id,sessionFor('route-test',[{role:'user',content:'route-test'}],{}),newCanaryId());}

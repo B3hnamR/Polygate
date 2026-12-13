@@ -4,7 +4,7 @@ process.env.POLYGATE_ADMIN_TOKEN = 'workbuddy-catalog-test-secret';
 const { startGateway } = await import('../backend/main');
 const { settings, models, saveModel } = await import('../backend/state');
 const { classifyWorkbuddyCatalog, planWorkbuddyImport, parseCredits, parseScheduleTime, twinFor, readLocalWorkbuddySnapshot, snapshotIsFresh, freeVariantId, creditVariantId } = await import('../backend/workbuddy-catalog');
-const { workbuddyBizCode, WB_MODEL_LIMIT_CODES, WB_ACCOUNT_LIMIT_CODES } = await import('../backend/workbuddy');
+const { workbuddyBizCode, WB_MODEL_LIMIT_CODES, WB_ACCOUNT_LIMIT_CODES, workbuddyCatalog, buildWorkbuddyImageBody, buildWorkbuddyEditBody } = await import('../backend/workbuddy');
 const { WORKBUDDY_ID } = await import('../backend/state');
 const { chainFor } = await import('../backend/chains');
 const { catalogProblems } = await import('../backend/providers');
@@ -22,7 +22,9 @@ const catalog = (): any => ({
     { id: 'hy4flash', name: 'Hunyuan-4-Flash', vendor: 'Tencent', credits: 'x0.50 credits', supportsToolCall: true, supportsImages: true, maxInputTokens: 128000, maxOutputTokens: 8192 },
     { id: 'glm-5.4', name: 'GLM-5.4', vendor: 'Zhipu', credits: 'x0.60 credits', supportsToolCall: true, supportsImages: false, maxInputTokens: 200000, maxOutputTokens: 32768 },
     { id: 'gpt-6-pro', name: 'GPT-6 Pro', vendor: 'OpenAI', credits: 'x1.00 credits', supportsToolCall: true, supportsImages: true, maxInputTokens: 200000, maxOutputTokens: 32768 },
-    { id: 'hy-image-3.5', name: 'Hunyuan Image 3.5', vendor: 'Tencent', credits: 'x1.00 credits', tags: ['text-to-image'], supportsToolCall: false, maxInputTokens: 0, maxOutputTokens: 0 },
+    { id: 'hy-image-3.5', name: 'Hunyuan Image 3.5', vendor: 'Tencent', credits: 'x1.00 credits', tags: ['text-to-image', 'image-to-image'], supportsToolCall: false, maxInputTokens: 0, maxOutputTokens: 0 },
+    // A text-to-image model the image endpoint does not route (the server answers "route config not found").
+    { id: 'miora-image-pro', name: 'Miora Image Pro', vendor: 'Tencent', credits: 'x1.00 credits', tags: ['text-to-image'], supportsToolCall: false, maxInputTokens: 0, maxOutputTokens: 0 },
     { id: 'kling-video-v3', name: 'Kling Video', vendor: 'Kuaishou', credits: 'x2.00 credits', videoGeneration: true },
     { id: 'custom-local-claude', name: 'claude-fable-5.1', vendor: 'Custom', credits: 'x0.00 credits', supportsToolCall: true },
     { id: 'auto', name: 'Auto', vendor: 'Tencent' },
@@ -50,11 +52,14 @@ test('catalog: every plan is read from the document, not from a fixed list', () 
   expect(byId['gpt-6-pro'].plan).toBe('premium');                 // paywall tier: not even with credits
   expect(byId['step-5'].plan).toBe('credit');                     // a disabled tier pays no wall
   expect(byId['minimax-m4'].plan).toBe('credit');                 // the promotion has expired
-  expect(byId['hy-image-3.5'].plan).toBe('skipped');
+  expect(byId['hy-image-3.5'].plan).toBe('image');                      // text-to-image the image endpoint routes
+  expect(byId['hy-image-3.5'].reason).toMatch(/Image generation/);
+  expect(byId['miora-image-pro'].plan).toBe('skipped');                 // text-to-image, but not routed by the endpoint
+  expect(byId['miora-image-pro'].reason).toMatch(/not routed/);
   expect(byId['kling-video-v3'].plan).toBe('skipped');
   expect(byId['custom-local-claude'].plan).toBe('skipped');       // the user's own custom model
   expect(byId['auto'].plan).toBe('skipped');                      // no credit figure
-  expect(classifyWorkbuddyCatalog(catalog(), NOW)).toHaveLength(12);
+  expect(classifyWorkbuddyCatalog(catalog(), NOW)).toHaveLength(13);
 });
 
 test('catalog: a promotion that has not started yet does not make a model free', () => {
@@ -96,7 +101,10 @@ test('catalog: import plan adds free+credit pairs with a chain, plain credit mod
   expect(ids).toEqual([
     'workbuddy/deepseek-v4.1-flash-free', 'workbuddy/deepseek-v4.1-flash-credit',
     'workbuddy/hy4flash-free', 'workbuddy/hy4flash-free-credit',
-    'workbuddy/glm-5.4', 'workbuddy/step-5', 'workbuddy/minimax-m4',
+    'workbuddy/glm-5.4',
+    // The image model is imported as-is: one row, no free/credit twins (it never chats, so it has no free variant).
+    'workbuddy/hy-image-3.5',
+    'workbuddy/step-5', 'workbuddy/minimax-m4',
   ]);
   // The same-named credit twin is not added a second time under its own id.
   expect(ids).not.toContain('workbuddy/deepseek-v4.1-flash-sg');
@@ -118,7 +126,7 @@ test('catalog: import plan adds free+credit pairs with a chain, plain credit mod
     { name: 'hy4flash-free', models: ['workbuddy/hy4flash-free', 'workbuddy/hy4flash-free-credit'], freeUpstreamId: 'hy4flash-free' },
   ]);
   expect(plan.excluded.map((e) => [e.id, e.plan]).sort()).toEqual([
-    ['auto', 'skipped'], ['custom-local-claude', 'skipped'], ['gpt-6-pro', 'premium'], ['hy-image-3.5', 'skipped'], ['kling-video-v3', 'skipped'],
+    ['auto', 'skipped'], ['custom-local-claude', 'skipped'], ['gpt-6-pro', 'premium'], ['kling-video-v3', 'skipped'], ['miora-image-pro', 'skipped'],
   ]);
 });
 
@@ -165,6 +173,8 @@ let freeRefusals = 0, creditAnswers = 0;
 const pings: { auth: string; first: string; stream: boolean; maxTokens: number }[] = [];
 let pingAuth: 'fail' | undefined, pingDown = false;
 const billingCalls: string[] = [];
+// Image endpoint calls the fake upstream saw: path, model, prompt, source images, and the headers that must be there.
+const imageCalls: { path: string; model: string; prompt: string; image?: string[]; accept: string | null; auth: string; requestId: string | null }[] = [];
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 beforeAll(async () => {
@@ -206,6 +216,18 @@ beforeAll(async () => {
         if (body.model === 'hy4flash-free') return reply(400, { code: 11102, msg: 'model [hy4flash-free] service info not found', requestId: 'daec6f89', displayMsg: { en: 'Model unavailable. Please switch models' }, actions: ['SWITCH_MODEL', 'SUBMIT_FEEDBACK', 'RETRY'] });
         return reply(404, { code: 14002, msg: 'model not found' });
       }
+      if (url.pathname === '/v2/images/generations' || url.pathname === '/v2/images/edits') {
+        // The image endpoint: answered per model, as the live server does (14401 = route config not found).
+        const body = await req.json() as any;
+        imageCalls.push({ path: url.pathname, model: body.model, prompt: body.prompt, image: body.image, accept: req.headers.get('accept'), auth: req.headers.get('authorization') || '', requestId: req.headers.get('x-request-id') });
+        if (req.headers.get('accept') !== 'application/json') return reply(400, { code: 14401, msg: 'Create image failed with error: accept header', requestId: 'r0' });
+        if (body.model === 'hy-image-3.5') {
+          if (body.prompt === 'credits exhausted' && req.headers.get('authorization') === 'Bearer tok-a') return reply(429, { code: 14018, msg: 'Credits exhausted, please purchase credits or upgrade your plan' });
+          if (body.prompt === 'upstream broke') return reply(400, { code: 14401, msg: 'Create image failed with error: TokenHub returned HTTP 500', requestId: 'r1' });
+          return reply(200, { code: 0, msg: 'OK', data: { data: [{ b64_json: 'iVBORw0KGgo=' }, { url: 'https://cdn.example/x.png' }], usage: { credit: 3 } }, request_id: 'req-1' });
+        }
+        return reply(400, { code: 14401, msg: `Create image failed with error: Image model [${body.model}] route config not found`, requestId: 'r2' });
+      }
       return reply(404, {});
     },
   });
@@ -226,12 +248,20 @@ test('import: reads the live catalog, adds the pairs and chains, and leaves out 
   expect(r.body.ok).toBe(true);
   expect(r.body.result.source).toBe('remote');
   expect(r.body.result.chains).toBe(2);
-  expect(r.body.result.offered).toBe(7);
+  expect(r.body.result.offered).toBe(8);
   expect(r.body.result.excluded).toHaveLength(5);
   expect([...models.keys()].filter((id) => id.startsWith(WORKBUDDY_ID + '/')).sort()).toEqual([
-    'workbuddy/deepseek-v4.1-flash-credit', 'workbuddy/deepseek-v4.1-flash-free', 'workbuddy/glm-5.4', 'workbuddy/hy4flash-free', 'workbuddy/hy4flash-free-credit', 'workbuddy/minimax-m4', 'workbuddy/step-5',
+    'workbuddy/deepseek-v4.1-flash-credit', 'workbuddy/deepseek-v4.1-flash-free', 'workbuddy/glm-5.4', 'workbuddy/hy-image-3.5', 'workbuddy/hy4flash-free', 'workbuddy/hy4flash-free-credit', 'workbuddy/minimax-m4', 'workbuddy/step-5',
   ].sort());
   expect(models.get('workbuddy/gpt-6-pro')).toBeUndefined();
+  // The image row is flagged for the images endpoint, has no free/credit twin, and is never offered to chat.
+  const image = models.get('workbuddy/hy-image-3.5')!;
+  expect(image.imageGen).toBe(true);
+  expect(image.upstreamId).toBe('hy-image-3.5');
+  const imageRow = settings.workbuddy!.catalog!.models.find((m) => m.id === 'workbuddy/hy-image-3.5')!;
+  expect(imageRow.plan).toBe('image'); expect(imageRow.freeId).toBeUndefined(); expect(imageRow.twinId).toBeUndefined();
+  expect((await (await fetch(base + '/v1/models', { headers: { authorization: 'Bearer ' + settings.keys[0]?.value } })).json() as any).data.some((m: any) => m.id === 'workbuddy/hy-image-3.5')).toBe(true);
+  expect(workbuddyCatalog().some((m) => m.id === 'workbuddy/hy-image-3.5')).toBe(false);
   const chain = chainFor('deepseek-v4.1-flash')!;
   expect(chain.models).toEqual(['workbuddy/deepseek-v4.1-flash-free', 'workbuddy/deepseek-v4.1-flash-credit']);
   expect(settings.workbuddy!.catalog!.excluded.find((e) => e.id === 'gpt-6-pro')!.plan).toBe('premium');
@@ -254,6 +284,150 @@ test('import: running it again changes nothing and keeps every row health', asyn
   expect(after.state).toBe('available');
   expect(after.latency).toBe(123);
   expect(after.score).toBe(77);
+});
+
+// ---- Image generation (/v1/images/generations, /v1/images/edits) ----
+
+const image = (path: string, body: unknown, key = settings.keys[0]?.value) => fetch(base + path, { method: 'POST', headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+test('image: the body sent upstream is the client\'s own (base64, 1024, n, the optional fields), nothing else', () => {
+  expect(buildWorkbuddyImageBody('hy-image-3.5', { model: 'workbuddy/hy-image-3.5', prompt: '  a cat  ' })).toEqual({ model: 'hy-image-3.5', prompt: 'a cat', size: '1024x1024', response_format: 'b64_json', n: 1 });
+  expect(buildWorkbuddyImageBody('hy-image-3.5', { prompt: 'x', size: '1536x1024', n: 9, quality: 'hd', style: 'vivid', background: 'transparent', response_format: 'url', extra: 1 })).toEqual({ model: 'hy-image-3.5', prompt: 'x', size: '1536x1024', response_format: 'b64_json', n: 4, quality: 'hd', style: 'vivid', background: 'transparent' });
+  // A size that is not WxH falls back to the client's default; a bad n to 1.
+  expect(buildWorkbuddyImageBody('hy-image-3.5', { prompt: 'x', size: 'big', n: 1.5 })).toMatchObject({ size: '1024x1024', n: 1 });
+});
+
+test('image: an edit carries 1-3 source images as data URLs or URLs, and refuses anything else', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgo=';
+  const edit = buildWorkbuddyEditBody('hy-image-3.5', { prompt: 'add a hat', image: [png, 'https://x.example/a.png', png, png], input_fidelity: 'high' });
+  expect(edit.image).toEqual([png, 'https://x.example/a.png', png]);           // never more than three
+  expect(edit.input_fidelity).toBe('high');
+  expect(buildWorkbuddyEditBody('hy-image-3.5', { prompt: 'x', image: png }).image).toEqual([png]);              // a single string is fine
+  expect(buildWorkbuddyEditBody('hy-image-3.5', { prompt: 'x', image: ['not a url', 42, null, 'ftp://x/y.png'] }).image).toEqual([]);
+  expect(buildWorkbuddyEditBody('hy-image-3.5', { prompt: 'x' }).image).toEqual([]);
+});
+
+test('image: a generation is answered in the OpenAI shape with the credits spent, and the account bookkeeping stays sane', async () => {
+  imageCalls.length = 0;
+  const before = settings.workbuddy!.accounts[0];
+  const r = await image('/v1/images/generations', { model: 'workbuddy/hy-image-3.5', prompt: 'a red bicycle on a beach', size: '1024x1024', response_format: 'b64_json' });
+  expect(r.status).toBe(200);
+  expect(r.headers.get('content-type')).toContain('application/json');
+  expect(r.headers.get('cache-control')).toBe('no-store');
+  expect(r.headers.get('x-polygate-credits')).toBe('3');
+  const out = await r.json() as any;
+  expect(out.data).toEqual([{ b64_json: 'iVBORw0KGgo=' }, { url: 'https://cdn.example/x.png' }]);
+  expect(out.usage).toEqual({ credit: 3, credits: 3 });
+  expect(typeof out.created).toBe('number');
+  // What went upstream: the client's own headers (JSON accept, a request id, the bearer), the routed model id, the trimmed prompt.
+  expect(imageCalls).toHaveLength(1);
+  expect(imageCalls[0].path).toBe('/v2/images/generations');
+  expect(imageCalls[0].model).toBe('hy-image-3.5');
+  expect(imageCalls[0].prompt).toBe('a red bicycle on a beach');
+  expect(imageCalls[0].accept).toBe('application/json');
+  expect(imageCalls[0].auth).toBe('Bearer a.b.c');
+  expect(imageCalls[0].requestId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(imageCalls[0].image).toBeUndefined();
+  // A generation is not a chat request: nothing was sent to the chat endpoint.
+  expect(asked).not.toContain('hy-image-3.5');
+  expect(before.status).toBe('ok');
+  expect(before.lastError).toBe('');
+  // The credits just spent are not in the quota figures yet: the account is marked for a re-read.
+  expect(before.quotaCheckedAt).toBe(0);
+});
+
+test('image: the image model is refused on the chat endpoints, and a chat model on the image endpoint', async () => {
+  const chat = await ask('workbuddy/hy-image-3.5');
+  expect(chat.status).toBe(400);
+  expect(((await chat.json()) as any).error.message).toMatch(/images\/generations/);
+  const wrong = await image('/v1/images/generations', { model: 'workbuddy/glm-5.4', prompt: 'x' });
+  expect(wrong.status).toBe(400);
+  expect(((await wrong.json()) as any).error.message).toMatch(/chat model/);
+  const unknown = await image('/v1/images/generations', { model: 'nope', prompt: 'x' });
+  expect(unknown.status).toBe(404);
+});
+
+test('image: a request that cannot be answered is refused before any credit is spent', async () => {
+  imageCalls.length = 0;
+  for (const [body, msg] of [
+    [{ model: 'workbuddy/hy-image-3.5' }, /prompt/],
+    [{ model: 'workbuddy/hy-image-3.5', prompt: '   ' }, /prompt/],
+    [{ prompt: 'x' }, /model/],
+    [{ model: 'workbuddy/hy-image-3.5', prompt: 'x', image: ['garbage'] }, /image/],
+  ] as const) {
+    const r = await image('/v1/images/edits', body);
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as any).error.message).toMatch(msg);
+  }
+  expect(imageCalls).toHaveLength(0);
+});
+
+test('image: an edit posts the source images to /v2/images/edits', async () => {
+  imageCalls.length = 0;
+  const png = 'data:image/png;base64,iVBORw0KGgo=';
+  const r = await image('/v1/images/edits', { model: 'workbuddy/hy-image-3.5', prompt: 'put a hat on it', image: [png], size: '1024x1024' });
+  expect(r.status).toBe(200);
+  expect((await r.json() as any).data[0].b64_json).toBe('iVBORw0KGgo=');
+  expect(imageCalls).toHaveLength(1);
+  expect(imageCalls[0].path).toBe('/v2/images/edits');
+  expect(imageCalls[0].image).toEqual([png]);
+  expect(imageCalls[0].model).toBe('hy-image-3.5');
+});
+
+test('image: an edit also accepts OpenAI\'s multipart form (a file field named image)', async () => {
+  imageCalls.length = 0;
+  const form = new FormData();
+  form.set('model', 'workbuddy/hy-image-3.5');
+  form.set('prompt', 'multipart hat');
+  form.set('image', new Blob([Buffer.from('iVBORw0KGgo=', 'base64')], { type: 'image/png' }), 'a.png');
+  form.set('size', '1024x1024');
+  const r = await fetch(base + '/v1/images/edits', { method: 'POST', headers: { authorization: 'Bearer ' + settings.keys[0]?.value }, body: form });
+  expect(r.status).toBe(200);
+  expect(imageCalls).toHaveLength(1);
+  expect(imageCalls[0].path).toBe('/v2/images/edits');
+  expect(imageCalls[0].model).toBe('hy-image-3.5');
+  expect(imageCalls[0].prompt).toBe('multipart hat');
+  expect(imageCalls[0].image).toHaveLength(1);
+  expect(imageCalls[0].image![0]).toMatch(/^data:image\/png;base64,/);
+  // A non-image file under the image field is refused before the call.
+  const bad = new FormData(); bad.set('model', 'workbuddy/hy-image-3.5'); bad.set('prompt', 'x'); bad.set('image', new Blob(['hello'], { type: 'text/plain' }), 'a.txt');
+  const refused = await fetch(base + '/v1/images/edits', { method: 'POST', headers: { authorization: 'Bearer ' + settings.keys[0]?.value }, body: bad });
+  expect(refused.status).toBe(400);
+  expect(imageCalls).toHaveLength(1);
+});
+
+test('image: an upstream error is passed on as is (status and body), and the account is not paused', async () => {
+  const acct = settings.workbuddy!.accounts[0];
+  const saved = { ...acct };
+  const r = await image('/v1/images/generations', { model: 'workbuddy/hy-image-3.5', prompt: 'upstream broke' });
+  expect(r.status).toBe(400);
+  expect(((await r.json()) as any).code).toBe(14401);
+  expect(acct.status).toBe('error');
+  expect(acct.cooldownUntil).toBe(saved.cooldownUntil);           // a 14401 is not an account problem
+  expect(acct.lastError).toMatch(/14401|route config/);
+  Object.assign(acct, saved);
+});
+
+test('image: an account out of credits rests and the next one answers', async () => {
+  const saved = settings.workbuddy!.accounts;
+  settings.workbuddy = { ...settings.workbuddy!, maxRetries: 2, accounts: [
+    { id: 'img-a', name: 'A', accessToken: 'tok-a', enabled: true, addedAt: 1 },
+    { id: 'img-b', name: 'B', accessToken: 'tok-b', enabled: true, addedAt: 2 },
+  ] };
+  try {
+    imageCalls.length = 0;
+    // The billing fixture answers tok-a with 400 credits left (rotation drain) so it is picked first; it answers 14018.
+    const r = await image('/v1/images/generations', { model: 'workbuddy/hy-image-3.5', prompt: 'credits exhausted' });
+    expect(r.status).toBe(200);
+    expect((await r.json() as any).usage.credit).toBe(3);
+    const paths = imageCalls.map((c) => c.auth);
+    expect(paths).toEqual(['Bearer tok-a', 'Bearer tok-b']);
+    expect(settings.workbuddy.accounts.find((a) => a.id === 'img-a')!.status).toBe('blocked');
+    expect(settings.workbuddy.accounts.find((a) => a.id === 'img-a')!.cooldownUntil).toBeGreaterThan(Date.now());
+    expect(settings.workbuddy.accounts.find((a) => a.id === 'img-b')!.status).toBe('ok');
+  } finally {
+    settings.workbuddy!.accounts = saved;
+  }
 });
 
 test('failover: a free model out of allowance moves to its credit twin without pausing the account', async () => {

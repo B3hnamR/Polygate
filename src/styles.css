@@ -1607,6 +1607,7 @@ nav{gap:3px}
 .wb-model-hint{display:block;color:var(--muted);font-size:var(--fs-xs);margin-top:4px}
 .wb-model-hint code,.wb-catalog-table td code{font-size:var(--fs-xs)}
 .wb-row-twin td{background:var(--canvas)}
+.wb-row-image td{background:var(--canvas)}
 .wb-model-error{display:block;color:var(--red);font-size:var(--fs-xs);margin-top:3px;max-width:260px}
 .wb-excluded{margin:10px 18px 0;border-top:1px solid var(--line);padding-top:10px}
 .wb-excluded summary{cursor:pointer;color:var(--muted);font-size:var(--fs-sm)}

@@ -88,7 +88,8 @@ export function workbuddyResetAt(body: string, now = Date.now()): number | undef
 export function workbuddyCatalog() {
   const imported = settings.workbuddy?.catalog?.models;
   if (!Array.isArray(imported) || !imported.length) return [];
-  return imported.map((m) => ({
+  // Image models are served by /v1/images/generations only; the chat catalog leaves them out.
+  return imported.filter((m) => m.plan !== 'image').map((m) => ({
     id: stripProvider(m.id),
     name: m.name,
     context_length: m.context || 0,
@@ -162,7 +163,7 @@ export function applyWorkbuddyCatalog(catalog: WorkbuddyCatalog) {
   for (const r of catalog.models) {
     seen.add(r.id);
     const prior = models.get(r.id);
-    const info = { upstreamId: r.upstreamId, providerId: WORKBUDDY_ID, name: r.name, context: r.context, output: r.output, reasoning: r.reasoning, tools: r.tools !== false, images: !!r.images };
+    const info = { upstreamId: r.upstreamId, providerId: WORKBUDDY_ID, name: r.name, context: r.context, output: r.output, reasoning: r.reasoning, tools: r.tools !== false, images: !!r.images, imageGen: r.plan === 'image' };
     if (!prior) {
       saveModel({ id: r.id, ...info, state: 'unchecked', latency: 0, score: codingScore(r.id), priority: 100, failCount: 0, cooldownUntil: 0, checkedAt: 0, error: '' });
       added++;
@@ -1174,3 +1175,146 @@ export function modelLimitResponse(model: Model, code: number, upstream: string,
   });
 }
 const MODEL_PAUSE_SECONDS = 15 * 60;
+
+// ---- Image generation ----
+// The desktop client's ImageGen tool posts here (image_service.generateImage): the catalog's text-to-image
+// models, billed per image (the answer carries usage.credit), answered as JSON rather than a stream.
+export const WORKBUDDY_IMAGES_URL = `${WORKBUDDY_ENDPOINT}/v2/images/generations`;
+
+/** What the client's buildBaseRequestBody sends for an "openai-style" model (hy-image-*): base64, never a URL. */
+export function buildWorkbuddyImageBody(upstreamId: string, body: any) {
+  const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
+  const size = typeof body?.size === 'string' && /^\d{3,5}x\d{3,5}$/.test(body.size.trim()) ? body.size.trim() : '1024x1024';
+  const n = Number.isInteger(body?.n) && body.n > 0 ? Math.min(body.n, 4) : 1;
+  const out: Record<string, unknown> = { model: upstreamId, prompt, size, response_format: 'b64_json', n };
+  if (typeof body?.quality === 'string') out.quality = body.quality;
+  if (typeof body?.style === 'string') out.style = body.style;
+  if (typeof body?.background === 'string') out.background = body.background;
+  return out;
+}
+
+/**
+ * The edit variant (image-to-image): the same body plus 1-3 source images. OpenAI's SDK posts `image` as a
+ * multipart file or an array of them; WorkBuddy's editImage wants data URLs or http(s) URLs, so both the JSON
+ * array and a single string are accepted, and anything else is refused before any credit is spent.
+ */
+export function buildWorkbuddyEditBody(upstreamId: string, body: any) {
+  const raw = body?.image ?? body?.images;
+  const list = Array.isArray(raw) ? raw : raw === undefined || raw === null ? [] : [raw];
+  const image = list.filter((x: unknown) => typeof x === 'string').map((x: string) => x.trim()).filter((x: string) => /^data:image\/[a-z0-9.+-]+;base64,/i.test(x) || /^https?:\/\/\S+$/i.test(x));
+  const out = buildWorkbuddyImageBody(upstreamId, body) as Record<string, unknown>;
+  out.image = image.slice(0, 3);
+  if (typeof body?.input_fidelity === 'string') out.input_fidelity = body.input_fidelity;
+  // A multi-image edit is one result per request; n stays whatever the caller asked.
+  return out;
+}
+
+/** WorkBuddy's answer → the OpenAI images shape; the credits spent ride along as a header and a usage field. */
+function imageResponse(upstream: any) {
+  const data = upstream?.data;
+  const items: { b64_json?: string; url?: string; revised_prompt?: string }[] = Array.isArray(data?.data)
+    ? data.data.filter((d: any) => typeof d?.b64_json === 'string' || typeof d?.url === 'string').map((d: any) => ({ ...(d.b64_json ? { b64_json: d.b64_json } : { url: d.url }) }))
+    : [];
+  const credit = typeof data?.usage?.credit === 'number' && Number.isFinite(data.usage.credit) ? data.usage.credit : undefined;
+  const created = Math.floor(Date.now() / 1000);
+  const payload: Record<string, unknown> = { created, data: items };
+  if (credit !== undefined) payload.usage = { credit, credits: credit };
+  return new Response(JSON.stringify(payload), {
+    status: 200,
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...(credit !== undefined ? { 'x-polygate-credits': String(credit) } : {}) },
+  });
+}
+
+/**
+ * One image generation through the account pool, with the same account handling as chat: rotation picks the
+ * account, a 401 refreshes the token once, an account whose credits are out rests while the next one is tried,
+ * and anything else is the last upstream answer, passed on as is.
+ */
+export async function workbuddyImage(
+  p: Provider,
+  model: Model,
+  body: any,
+  signal: AbortSignal,
+  routeId: string,
+  session: string,
+  kind: 'generations' | 'edits' = 'generations'
+): Promise<Response> {
+  const wb = workbuddyState();
+  const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
+  if (!prompt) throw new GatewayError('Missing "prompt" for image generation', 400, 'invalid_request_error');
+  if (kind === 'edits' && !(buildWorkbuddyEditBody(model.upstreamId, body).image as string[]).length) throw new GatewayError('Missing "image": an edit needs 1-3 data URLs or http(s) URLs', 400, 'invalid_request_error');
+  const maxAttempts = Math.max(1, Math.min(wb.maxRetries ?? 2, wb.accounts.length || 1) + 1);
+  const tried = new Set<string>();
+  const endpoint = p.baseUrl ? `${p.baseUrl.replace(/\/$/, '')}/v2/images/${kind}` : `${WORKBUDDY_ENDPOINT}/v2/images/${kind}`;
+  const serialized = JSON.stringify(kind === 'edits' ? buildWorkbuddyEditBody(model.upstreamId, body) : buildWorkbuddyImageBody(model.upstreamId, body));
+
+  let lastResponse: Response | undefined;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const acct = pickWorkbuddyAccount(session, tried);
+    if (!acct) {
+      if (lastResponse) return lastResponse;
+      throw new GatewayError('No enabled WorkBuddy AI accounts available (all exhausted or none added)', 503, 'provider_unavailable');
+    }
+    tried.add(acct.id);
+    if (rotationOf(wb) === 'rr') {
+      const order = workbuddyAccounts().filter((a) => a.enabled);
+      wb.rrCursor = order[(order.findIndex((a) => a.id === acct.id) + 1) % order.length]?.id;
+    }
+    if (acct.expiresAt && acct.expiresAt - Date.now() < 5 * 60_000 && acct.refreshToken) {
+      await refreshWorkbuddyAccount(acct, routeId);
+    }
+    acct.lastUsed = Date.now();
+    if (session) affinityMap.set(session, { accountId: acct.id, at: Date.now() });
+
+    const headers = { ...workbuddyBaseHeaders(), Accept: 'application/json', Authorization: `Bearer ${acct.accessToken}` };
+    let res = await networkFetch(endpoint, { method: 'POST', headers, body: serialized, signal }, routeId);
+    if (res.status === 401 && await refreshWorkbuddyAccount(acct, routeId)) {
+      headers.Authorization = `Bearer ${acct.accessToken}`;
+      res = await networkFetch(endpoint, { method: 'POST', headers, body: serialized, signal }, routeId);
+    }
+    const text = await res.text().catch(() => '');
+    let parsed: any;
+    try { parsed = JSON.parse(text); } catch { parsed = undefined; }
+    const code = workbuddyBizCode(res.status, text);
+    const upstreamCode = typeof parsed?.code === 'number' ? parsed.code : undefined;
+
+    if (res.ok && upstreamCode === 0 && Array.isArray(parsed?.data?.data) && parsed.data.data.length) {
+      acct.status = 'ok';
+      acct.lastError = '';
+      acct.failures = 0;
+      acct.cooldownUntil = 0;
+      // The image cost credits the quota figures do not know about yet; they are re-read in the background.
+      acct.quotaCheckedAt = 0;
+      persist();
+      refreshQuotaInBackground(routeId);
+      logEvent('info', 'workbuddy', `Image generated with ${model.upstreamId}${typeof parsed.data.usage?.credit === 'number' ? ` (${parsed.data.usage.credit} credits)` : ''}`, { model: model.id, account: acct.id });
+      return imageResponse(parsed);
+    }
+
+    lastResponse = new Response(text || JSON.stringify({ error: { message: `HTTP ${res.status}`, type: 'upstream_error' } }), {
+      status: res.status >= 400 ? res.status : 502,
+      headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+    });
+    acct.failures = (acct.failures || 0) + 1;
+    acct.lastErrAt = Date.now();
+    acct.lastError = redactError(text || `HTTP ${res.status}`, 200);
+
+    if (code !== undefined && WB_ACCOUNT_LIMIT_CODES.has(code)) {
+      // Credits exhausted (14018) or the usage limit (14001/14003): this account rests, the next one is tried.
+      acct.status = 'blocked';
+      acct.cooldownUntil = Date.now() + ACCOUNT_REST_MS;
+      persist();
+      continue;
+    }
+    if (res.status === 401 || res.status === 403) {
+      acct.status = 'error';
+      acct.cooldownUntil = Date.now() + 300_000;
+      persist();
+      continue;
+    }
+    acct.status = 'error';
+    persist();
+    break;
+  }
+  return lastResponse!;
+}

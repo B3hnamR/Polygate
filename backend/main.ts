@@ -8,7 +8,7 @@ import { admin } from './admin';
 import { GatewayError } from './queue';
 import { inference, clientKey, readJson, json, readiness } from './gateway';
 import { startAutoChecks } from './model-checks';
-import { initBridge, discover, stopBridge } from './providers';
+import { initBridge, discover, stopBridge, sessionFor } from './providers';
 import { serve } from './serve';
 import { serverConfig, hostAllowed, clientIp, isHttps, loginGate, ensureAdminPassword, verifyPassword, createSession, sessionValid, sessionCookie, readSession, changePassword, resetPassword, signOutEverywhere, passwordManagedByEnv, rememberAdminToken } from './auth';
 import { startWarp, stopWarp } from './warp';
@@ -26,7 +26,7 @@ import { logEvent, captureConsole, adminAction } from './logbook';
 import { handleMcp, syncMcp, stopMcp } from './mcp';
 import { setEngineGateway, stopEngine, pruneOldEngines, enginePaths } from './agent-engine';
 import { pruneAgentBackups, stopAgent } from './agent';
-import { startWorkbuddyKeepAlive } from './workbuddy';
+import { startWorkbuddyKeepAlive, workbuddyImage } from './workbuddy';
 import { startZaiMaintenance } from './zai-auth';
 import { captchaPool } from './zai-captcha';
 import { startClaimScheduler, stopClaimScheduler } from './zai-claims';
@@ -38,7 +38,7 @@ import { startDeepaiMaintenance } from './deepai-pool';
 import { closeDeepaiLogins } from './deepai-auth';
 import { stopDeepaiFixRouting } from './deepai-proxies';
 import { closeDeepaiProofHelpers } from './deepai-proof';
-import { handleDeepaiFindService, handleDeepaiTheosExtension, handleDeepaiTranscribe, handleDeepaiUsageExtension, handleDeepaiWebSearch } from './deepai';
+import { handleDeepaiFindService, handleDeepaiTheosExtension, handleDeepaiTranscribe, handleDeepaiUsageExtension, handleDeepaiWebSearch, readRawBody } from './deepai';
 const mimeTypes:Record<string,string>={'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.json':'application/json','.png':'image/png','.ico':'image/x-icon','.woff':'font/woff','.woff2':'font/woff2','.map':'application/json','.txt':'text/plain'};
 export function childGatewayOrigin(host:string,port:number,tls=false):string{
   const bare=host.replace(/^\[|\]$/g,'');
@@ -108,6 +108,40 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
       if(req.method==='POST'&&['/v1/chat/completions','/v1/completions','/v1/responses','/v1/messages'].includes(p))return await inference(req,res,p.endsWith('/responses')?'responses':p.endsWith('/messages')?'anthropic':p.endsWith('/completions')&&!p.includes('/chat/')?'completions':'chat');
       if(p==='/v1/messages/count_tokens'&&req.method==='POST'){clientKey(req);const b=await readJson(req);return json(res,200,{input_tokens:Math.ceil(JSON.stringify(b).length/4),estimated:true});}
       if(p==='/v1/audio/transcriptions'&&req.method==='POST'){clientKey(req);return await handleDeepaiTranscribe(req,res);}
+      if((p==='/v1/images/generations'||p==='/v1/images/edits')&&req.method==='POST'){
+        // OpenAI's images endpoints, answered by WorkBuddy's image models (the catalog's text-to-image entries).
+        // The edits variant takes the source images as a JSON array of data URLs or as OpenAI's multipart form.
+        const kind=p.endsWith('/edits')?'edits':'generations';
+        const k=clientKey(req);if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
+        let b:any;
+        const ctypeRaw=String(req.headers['content-type']||'');
+        if(ctypeRaw.toLowerCase().includes('multipart/form-data')){
+          // Up to 25 MiB: three 1024px PNGs as base64 overflow readJson's 8 MiB budget.
+          b={} as any;
+          // The boundary is case-sensitive: the header is passed on exactly as it arrived.
+          const raw=await readRawBody(req,25*1024*1024);
+          let form:FormData;try{form=await new Response(new Uint8Array(raw),{headers:{'content-type':ctypeRaw}}).formData();}catch{throw new GatewayError('Invalid multipart form data',400,'invalid_request_error');}
+          const images:string[]=[];
+          for(const [name,v] of (form as any).entries()){
+            const value=v as any;
+            if(value&&typeof value==='object'&&typeof value.arrayBuffer==='function'&&typeof value.type==='string'){
+              if(name==='image'||name==='image[]'||/^image\d*$/.test(name)){
+                if(!/^image\//.test(value.type))throw new GatewayError(`"${name}" is not an image (got ${value.type||'unknown'})`,400,'invalid_request_error');
+                images.push(`data:${value.type};base64,${Buffer.from(await value.arrayBuffer()).toString('base64')}`);
+              }
+            }else b[name]=String(v);
+          }
+          if(images.length)b.image=images;
+        }else b=await readJson(req,25*1024*1024);
+        const asked=String(b?.model||'').trim();if(!asked)throw new GatewayError('Missing "model" for image generation',400,'invalid_request_error');
+        const m=models.get(asked)||[...models.values()].find(x=>x.upstreamId===asked&&x.providerId==='workbuddy');if(!m)throw new GatewayError('Unknown model. Use a model from /v1/models.',404,'model_not_found');
+        if(!m.imageGen)throw new GatewayError(`${m.id} is a chat model; ${p} takes an image model (workbuddy/hy-image-3.5).`,400,'invalid_request_error');
+        const provider=settings.providers.find(x=>x.id===m.providerId&&x.enabled&&x.kind==='workbuddy');if(!provider)throw new GatewayError('Model belongs to a disabled or removed provider. Enable it in Providers.',404,'model_not_found');
+        const controller=new AbortController();(req as any).signal=controller.signal;res.on('close',()=>{if(!res.writableEnded)controller.abort(new GatewayError('Client disconnected',499,'client_closed_request'));});
+        const timer=setTimeout(()=>controller.abort(new GatewayError('Image generation deadline exceeded',504,'timeout')),Math.max(30_000,settings.timeoutMs||0));
+        try{const out=await workbuddyImage(provider,m,b,controller.signal,'direct',sessionFor('image-'+k.id,[],{}),kind);res.writeHead(out.status,Object.fromEntries(out.headers));res.end(Buffer.from(await out.arrayBuffer()));}
+        finally{clearTimeout(timer);}
+      }
       if(p==='/v1/deepai/web_search'&&req.method==='POST'){clientKey(req);return await handleDeepaiWebSearch(req,res);}
       if(p==='/v1/deepai/find_service'&&req.method==='POST'){clientKey(req);return await handleDeepaiFindService(req,res);}
       if(p==='/v1/deepai/theos'&&req.method==='GET'){clientKey(req);return await handleDeepaiTheosExtension(req,res,url);}

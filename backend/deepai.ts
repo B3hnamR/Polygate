@@ -842,7 +842,7 @@ export async function deepaiChat(
 
 // ---- Extension endpoints (/v1/audio/transcriptions, /v1/deepai/*) ----
 
-async function readRawBody(req: IncomingMessage, limitBytes: number): Promise<Buffer> {
+export async function readRawBody(req: IncomingMessage, limitBytes: number): Promise<Buffer> {
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const c of req) {

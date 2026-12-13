@@ -45,7 +45,7 @@ type WorkbuddyCatalogModel = {
   id: string;
   upstreamId: string;
   name: string;
-  plan: 'free' | 'credit';
+  plan: 'free' | 'credit' | 'image';
   credits: number;
   reason: string;
   context: number;
@@ -665,13 +665,16 @@ export function WorkbuddyArea({
                     const paused = m.state === 'cooldown' && m.cooldownUntil > now;
                     const chainName = m.plan === 'free' ? m.upstreamId : m.freeId ? catalogModels.find((f) => f.id === m.freeId)?.upstreamId : '';
                     return (
-                      <tr key={m.id} className={m.plan === 'free' ? 'wb-row-free' : m.freeId ? 'wb-row-twin' : ''}>
+                      <tr key={m.id} className={m.plan === 'free' ? 'wb-row-free' : m.plan === 'image' ? 'wb-row-image' : m.freeId ? 'wb-row-twin' : ''}>
                         <td>
                           <strong>{m.name}</strong>
                           <small className="wb-model-id">{m.upstreamId}</small>
                         </td>
                         <td>
                           <code>{m.id.replace(/^workbuddy\//, '')}</code>
+                          {m.plan === 'image' && (
+                            <small className="wb-model-hint">image model — call <code>POST /v1/images/generations</code> (or <code>/v1/images/edits</code>), never chat</small>
+                          )}
                           {m.plan === 'free' && (
                             <small className="wb-model-hint">
                               or <code>{chainName}</code> — free first, then <code>{chainName}-credit</code> automatically
@@ -679,17 +682,23 @@ export function WorkbuddyArea({
                           )}
                         </td>
                         <td>
-                          {m.plan === 'free' ? <Badge state="available">Free</Badge> : m.freeId ? <Badge state="warn">Credits after free</Badge> : <Badge state="neutral">Credits</Badge>}
+                          {m.plan === 'image' ? <Badge state="neutral">Image</Badge> : m.plan === 'free' ? <Badge state="available">Free</Badge> : m.freeId ? <Badge state="warn">Credits after free</Badge> : <Badge state="neutral">Credits</Badge>}
                         </td>
                         <td>
-                          {m.plan === 'free' ? (
+                          {m.plan === 'image' ? (
+                            <span title={m.reason}>per image, ~3 credits</span>
+                          ) : m.plan === 'free' ? (
                             <span title={m.reason}>{m.promotion?.until ? `Free until ${new Date(m.promotion.until).toDateString()}` : 'Free'}</span>
                           ) : (
                             <span title={m.reason}>x{m.credits} credits</span>
                           )}
                         </td>
                         <td>
-                          {paused ? (
+                          {m.plan === 'image' ? (
+                            <span title="Image models are not chat-checked: they are ready whenever an enabled account has credits">
+                              <Badge state={accounts.some((a) => a.enabled) ? 'available' : 'unavailable'}>{accounts.some((a) => a.enabled) ? 'Images only' : 'No account'}</Badge>
+                            </span>
+                          ) : paused ? (
                             <Badge state="warn">Paused until {new Date(m.cooldownUntil).toLocaleTimeString()}</Badge>
                           ) : m.state === 'available' ? (
                             <Badge state="available">Ready</Badge>

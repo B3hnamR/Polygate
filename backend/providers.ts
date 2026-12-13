@@ -44,6 +44,8 @@ export async function initBridge(){
 export function stopBridge(){const server=bridgeServer;bridgeServer=undefined;bridgeUrl='';bridgeSecret='';server?.stop(true);}
 export function codingScore(id:string){let score=50;if(/coder|code|deepseek|qwen|glm/i.test(id))score+=15;if(/reason|thinking/i.test(id))score+=8;if(/flash|mini|light/i.test(id))score-=4;const n=Number(id.match(/(\d+)b(?:\b|-)/i)?.[1]);if(n>=70)score+=10;return score;}
 export function rankedModels(){const penalty=usagePenalties();return [...models.values()].filter(m=>settings.providers.some(p=>p.id===m.providerId&&p.enabled)).sort((a,b)=>{const ca=a.cooldownUntil>Date.now()?1:0,cb=b.cooldownUntil>Date.now()?1:0;return ca-cb||a.priority-b.priority||(b.score-(penalty.get(b.id)||0))-(a.score-(penalty.get(a.id)||0))||(a.latency||1e9)-(b.latency||1e9);});}
+// Image generation models (imageGen) are answered by /v1/images/generations only: never chosen for chat, auto, or a chat health check.
+export function chatModels(){return rankedModels().filter(m=>!m.imageGen);}
 const ABSENT='Absent from latest provider catalog';
 // Providers whose catalog could not be read on the last refresh, with the reason; a successful refresh clears the entry.
 const catalogErrors=new Map<string,string>();

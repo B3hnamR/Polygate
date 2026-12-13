@@ -117,7 +117,8 @@ export type WorkbuddyImported = {
   /** The model id sent upstream. */
   upstreamId: string;
   name: string;
-  plan: 'free' | 'credit';
+  /** free: the complimentary allowance pays; credit: credits pay; image: served by /v2/images/generations, not chat. */
+  plan: 'free' | 'credit' | 'image';
   /** Credit multiplier per request unit as the catalog states it (0 for a free model). */
   credits: number;
   /** Why it is free or billed, in plain words. */
@@ -147,7 +148,7 @@ export type WorkbuddyCatalog = {
   /** What was left out, and why, so the dashboard can say so. */
   excluded: { id: string; name: string; plan: 'premium' | 'skipped'; reason: string }[];
 };
-export type Model = { id: string; upstreamId: string; providerId: string; name: string; context: number; output: number; reasoning: boolean; tools: boolean; images?: boolean; state: 'unchecked' | 'available' | 'cooldown' | 'unavailable'; latency: number; score: number; priority: number; failCount: number; cooldownUntil: number; checkedAt: number; error: string; lastStatus?: number; okAt?: number };
+export type Model = { id: string; upstreamId: string; providerId: string; name: string; context: number; output: number; reasoning: boolean; tools: boolean; images?: boolean; /** An image generation model: answered by /v1/images/generations, never picked for chat. */ imageGen?: boolean; state: 'unchecked' | 'available' | 'cooldown' | 'unavailable'; latency: number; score: number; priority: number; failCount: number; cooldownUntil: number; checkedAt: number; error: string; lastStatus?: number; okAt?: number };
 // Set by a provider adapter on a refusal that is known to belong to one model's own allowance, so a run over the provider goes on to the next model.
 export const LIMIT_SCOPE = 'x-polygate-limit-scope';
 export type WarpSettings = { engine: 'embedded' | 'disabled'; autoStart: boolean; pool: number; rotateMinutes: number; helperPath: string; endpoint: string; split?: 'auto' | 'off' | 'on' };

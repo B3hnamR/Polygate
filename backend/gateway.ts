@@ -3,7 +3,7 @@ import { settings, models, record, saveModel, redactError } from './state';
 import { authenticate, checkTokenRate, modelAllowed, reserveTokens } from './keys';
 import { AdmissionQueue, GatewayError } from './queue';
 import { toChat, fromChat, collect, stream, observeSse, lfBody, type Protocol } from './protocols';
-import { rankedModels, providerChat, sessionFor } from './providers';
+import { chatModels, providerChat, sessionFor } from './providers';
 import { routeForProvider, routeAfter, exhaustedRouteAfter, providerPicksAgain, providerSwitches, networkFetch, kiloLimitRoute, takeExitRegion } from './transport';
 import { exitGroupOf } from './exit-group';
 import { exhaustionOf, takeExhaustion, takeRefused, takeInconclusive, resetTime, type Exhaustion } from './exhaustion';
@@ -48,13 +48,15 @@ function chainModels(chain:Chain,ranked:Model[],key:ApiKey|undefined,needs:Needs
 // `needs` is what the request asks of a model; models that are listed as unable to do it are passed over for auto and for the auto steps of a chain,
 // and each one passed over is added to `skipped` with its reason. A model named on purpose (a chain step, an exact model) is never swapped out.
 function chosenModels(requested:string,key:ApiKey|undefined,needs:Needs,skipped:string[]){
-  const all=rankedModels();const ranked=all.filter(m=>m.state!=='unavailable'&&m.cooldownUntil<=Date.now()&&(!key?.models?.length||modelAllowed(key,m.id)));
+  // Image generation models are never answers to a chat request, not even when asked for by id.
+  const all=chatModels();const ranked=all.filter(m=>m.state!=='unavailable'&&m.cooldownUntil<=Date.now()&&(!key?.models?.length||modelAllowed(key,m.id)));
   const chain=chainFor(requested);if(chain)return chainModels(chain,ranked,key,needs,skipped);
   if(requested==='auto'||requested==='auto:smart'||requested==='auto:fast'){
     const eligible=autoOrder(requested,ranked);
     if(!eligible.length)throw new GatewayError('No models are ready. Refresh the catalog or wait for cooldowns.',503,'models_unavailable');return pickFrom(eligible,settings.fallback?3:1,key,needs,skipped);
   }
   const exact=models.get(requested)||all.find(m=>m.upstreamId===requested);if(!exact)throw new GatewayError('Unknown model. Use a model from /v1/models.',404,'model_not_found');
+  if(exact.imageGen)throw new GatewayError(`${exact.id} generates images: send it to /v1/images/generations, not to chat.`,400,'invalid_request_error');
   if(!providerEnabled(exact))throw new GatewayError('Model belongs to a disabled or removed provider. Enable it in Providers.',404,'model_not_found');
   if(key&&!modelAllowed(key,exact.id))throw new GatewayError('This API key is not allowed to use that model',403,'permission_error');
   if(exact.cooldownUntil>Date.now()){const p=pausedModel(exact.id,exact.cooldownUntil,settings.cooldowns===true);throw new GatewayError(p.message,429,'model_paused',p.retryAfter);}return [exact];

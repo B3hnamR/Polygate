@@ -10,7 +10,9 @@
 //   free     an active promotion with factor 0 covers it, or its own multiplier is x0.00. Free while the
 //            daily complimentary allowance lasts; after that WorkBuddy answers code 6004.
 //   credit   a positive multiplier and no paywall: costs credits.
-//   skipped  not a chat model (image/video generation, a model the user added to the client, no credit figure).
+//   skipped  not a chat model (video/audio generation, a model the user added to the client, no credit figure).
+//   image    a text-to-image model (tag "text-to-image") that the image endpoint routes: offered for
+//            /v1/images/generations only, billed per image (usage.credit), never picked for chat.
 //
 // Each free model gets a twin that costs credits. A chain named after the model tries the free variant
 // first and moves to the twin when the free allowance is used up; "<model>-free" is the free variant alone
@@ -23,11 +25,15 @@ import { homedir } from 'node:os';
 export const FREE_SUFFIX = '-free';
 export const CREDIT_SUFFIX = '-credit';
 const NON_CHAT_TAGS = /image|video|audio|speech|embed|rerank/i;
+/** The catalog tag of a text-to-image model: served by /v2/images/generations (WorkBuddy's ImageGen tool), not chat. */
+export const IMAGE_TAG = 'text-to-image';
+/** Catalog ids the image endpoint is known to route (the server says "route config not found" for the rest). */
+const IMAGE_MODEL_IDS = /^(hy-image-[\d.]+)$/;
 
 /** The parts of GET /v3/config Polygate reads. */
 export type WbProductConfig = { models?: any[]; modelTiers?: any[]; modelPromotions?: any[]; date?: string };
 
-export type WbPlan = 'premium' | 'free' | 'credit' | 'skipped';
+export type WbPlan = 'premium' | 'free' | 'credit' | 'image' | 'skipped';
 
 /** One catalog model after classification, before Polygate ids are assigned. */
 export type WbClassified = {
@@ -52,7 +58,7 @@ export type WbImportRow = {
   /** What is sent upstream. */
   upstreamId: string;
   name: string;
-  plan: 'free' | 'credit';
+  plan: 'free' | 'credit' | 'image';
   credits: number;
   reason: string;
   context: number;
@@ -129,13 +135,19 @@ function notChatBecause(m: any): string | undefined {
   if (m.id.startsWith('custom')) return 'A model added in the WorkBuddy client';
   if (m.videoGeneration) return 'Video generation';
   const tags = Array.isArray(m.tags) ? m.tags.map((t: unknown) => String(t)) : [];
-  if (tags.some((t: string) => NON_CHAT_TAGS.test(t))) return `Not a chat model (${tags.find((t: string) => NON_CHAT_TAGS.test(t))})`;
+  if (tags.some((t: string) => NON_CHAT_TAGS.test(t))) {
+    // A text-to-image model is offered as an image model when the image endpoint routes it; anything else
+    // (video, audio, embedding, or an image model the endpoint does not know) is left out.
+    if (tags.includes(IMAGE_TAG)) return IMAGE_MODEL_IDS.test(m.id) ? undefined : `Image model ${m.id} is not routed by the image endpoint`;
+    return `Not a chat model (${tags.find((t: string) => NON_CHAT_TAGS.test(t))})`;
+  }
   // Without a credit multiplier a model is not billed per token (an alias, or a media model).
   if (m.credits === undefined || m.credits === null) return 'No credit multiplier';
   return undefined;
 }
 
 const label = (m: any) => String(m.name || m.id);
+const tagsOf = (m: any) => (Array.isArray(m?.tags) ? m.tags.map((t: unknown) => String(t)) : []);
 
 /** Classifies every catalog model. Pure: the same document and clock give the same answer. */
 export function classifyWorkbuddyCatalog(doc: WbProductConfig | null | undefined, now = Date.now()): WbClassified[] {
@@ -160,6 +172,13 @@ export function classifyWorkbuddyCatalog(doc: WbProductConfig | null | undefined
     };
     const notChat = notChatBecause(m);
     if (notChat) { out.push({ ...base, plan: 'skipped', reason: notChat }); continue; }
+    // A text-to-image model is billed per image (the endpoint reports usage.credit), never per token, and is
+    // never free or "Pro Only" in the catalog; it is offered as is.
+    if (tagsOf(m).includes(IMAGE_TAG)) {
+      if (paywall.has(m.id)) { out.push({ ...base, plan: 'premium', reason: 'Pro Only: not usable even with credits' }); continue; }
+      out.push({ ...base, plan: 'image', credits: NaN, reason: 'Image generation (billed per image by WorkBuddy)' });
+      continue;
+    }
     if (paywall.has(m.id)) {
       out.push({ ...base, plan: 'premium', reason: 'Pro Only: not usable even with credits' });
       continue;
@@ -213,6 +232,11 @@ export function planWorkbuddyImport(classified: WbClassified[], providerId: stri
   for (const m of classified) {
     if (m.plan === 'premium' || m.plan === 'skipped') { excluded.push({ id: m.id, name: m.name, plan: m.plan, reason: m.reason }); continue; }
     const common = { credits: m.credits, reason: m.reason, context: m.context, output: m.output, reasoning: m.reasoning, tools: m.tools, images: m.images, catalogId: m.id, ...(m.promotion ? { promotion: m.promotion } : {}) };
+    if (m.plan === 'image') {
+      // One image model under its catalog id: no free variant, no twin, no chain (it is billed per image).
+      rows.push({ ...common, id: providerId + '/' + m.id, upstreamId: m.id, name: m.name, credits: 0, plan: 'image' });
+      continue;
+    }
     if (m.plan === 'free') {
       const twin = twinUpstream.get(m.id)!;
       const freeId = freeVariantId(providerId, m.id);

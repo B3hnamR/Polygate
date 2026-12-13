@@ -1,5 +1,5 @@
 import { settings, models } from './state';
-import { rankedModels } from './providers';
+import { chatModels } from './providers';
 import { routeForProvider } from './transport';
 import { chainFor, modelFor, AUTO_STEPS } from './chains';
 import { modelAllowed } from './keys';
@@ -106,7 +106,7 @@ export type PlanStep = { model: string; provider: string; status: 'try' | 'backu
 export type Plan = { request: string; kind: 'auto' | 'chain' | 'model'; key: string | null; needs: Needs; steps: PlanStep[]; notes: string[]; summary: string; sent: false };
 const SHOW_ROWS = 12;
 export function previewRouting(requested: string, key: ApiKey | undefined, needs: Needs): Plan {
-  const asked = requested.trim() || 'auto'; const notes: string[] = []; const ranked = rankedModels();
+  const asked = requested.trim() || 'auto'; const notes: string[] = []; const ranked = chatModels();
   if (key) { const why = keyProblem(key); if (why) notes.push(`This client key cannot be used right now: ${why}.`); }
   type Row = { id: string; m?: Model; v: Verdict; from?: string; chosen: boolean; note?: string };
   const rows: Row[] = [];
