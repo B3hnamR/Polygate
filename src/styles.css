@@ -1531,17 +1531,6 @@ nav{gap:3px}
 .bento-pill.off{color:var(--muted);background:var(--surface-raised)}
 .bento-p-meta{margin-left:auto;font-size:var(--fs-2xs);color:var(--muted);white-space:nowrap}
 
-.bento-route-body{display:flex;align-items:center;gap:14px;flex:1;padding:6px 4px;cursor:pointer;border-radius:var(--r-sm)}
-.bento-route-body:hover{background:var(--hover)}
-.bento-mesh-orb{width:52px;height:52px;border-radius:50%;flex-shrink:0;display:grid;place-items:center;color:var(--accent);background:var(--accent-soft);border:1px solid var(--line)}
-.bento-mesh-orb svg{width:46px;height:46px}
-.bento-route-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
-.bento-route-copy strong{font-size:var(--fs-md);font-weight:600;color:var(--text);display:flex;align-items:center;gap:5px;flex-wrap:wrap}
-.cyan-dot{color:var(--accent)}
-.bento-route-copy p{font-size:var(--fs-xs);color:var(--muted);line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bento-route-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;font-size:var(--fs-2xs);color:var(--muted)}
-.bento-wave{width:54px;height:13px;color:var(--accent);opacity:.85;flex-shrink:0}
-
 .bento-bars-wrap{display:flex;flex-direction:column;justify-content:flex-end;flex:1;padding-top:6px}
 .bento-bars{display:flex;align-items:flex-end;gap:4px;height:82px;padding-bottom:6px;border-bottom:1px solid var(--line)}
 .bento-bar{flex:1;min-width:3px;border-radius:2px 2px 0 0;background:var(--accent);transition:height 220ms ease,opacity 160ms}
@@ -1701,3 +1690,25 @@ td .wb-ka-note{white-space:normal;max-width:22ch;line-height:1.4}
 .sub-sidebar-child{display:flex;align-items:center;gap:8px;width:100%;padding:6px 10px;border:none;border-radius:var(--radius-sm);background:transparent;color:var(--muted);font:inherit;font-size:var(--fs-xs);cursor:pointer;text-align:left;transition:background .15s,color .15s}
 .sub-sidebar-child:hover{background:var(--surface-2);color:var(--text)}
 .sub-sidebar-child.active{background:var(--surface-2);color:var(--text);font-weight:600}
+
+/* Active Exit Route bento card: the exits list takes the slack the taller sibling cards leave, the stats stay pinned to the bottom. */
+.bento-route-panel{display:flex;flex-direction:column;flex:1;min-height:0;gap:12px;cursor:pointer}
+.bento-route-main{display:flex;align-items:center;gap:12px}
+.bento-route-icon{width:36px;height:36px;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--accent-soft);display:grid;place-items:center;color:var(--accent);flex-shrink:0}
+.bento-route-info{min-width:0;flex:1;display:flex;flex-direction:column;justify-content:center;gap:3px}
+.bento-route-title{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.bento-route-title strong{font-size:var(--fs-base);font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bento-route-url{font-size:var(--fs-xs);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bento-route-exits{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;justify-content:space-evenly;gap:2px;flex:1;min-height:0;overflow:hidden}
+.bento-route-exit{display:flex;align-items:center;gap:8px;min-height:26px;padding:3px 8px;border-radius:var(--r-xs);font-size:var(--fs-sm);color:var(--text-secondary)}
+.bento-route-exit.chosen{background:var(--canvas)}
+.bento-route-exit i{width:6px;height:6px;border-radius:50%;background:var(--green);flex-shrink:0}
+.bento-route-exit.out i{background:var(--muted)}
+.bento-route-exit.out .bento-route-exit-name{text-decoration:line-through;text-decoration-thickness:1px;color:var(--muted)}
+.bento-route-exit-name{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bento-route-exit-meta{margin-left:auto;font-size:var(--fs-2xs);color:var(--green);white-space:nowrap}
+.bento-route-exit.out .bento-route-exit-meta{color:var(--muted)}
+.bento-route-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding-top:10px;border-top:1px solid var(--line);margin-top:auto}
+.bento-route-stat{display:flex;flex-direction:column;gap:2px;min-width:0}
+.bento-route-stat small{font-size:var(--fs-2xs);color:var(--muted);text-transform:uppercase;letter-spacing:0.04em}
+.bento-route-stat strong{font-size:var(--fs-sm);font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

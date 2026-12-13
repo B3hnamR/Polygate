@@ -311,24 +311,41 @@ function Overview({data,base,apiKey,keyName,onKeySaved,copy,page,run,act,pending
           <h3>Active Exit Route</h3>
           <button type="button" className="text-button" onClick={()=>page('Routing')}>Configure <ChevronRight size={13}/></button>
         </div>
-        <div className="bento-route-body" onClick={()=>page('Routing')} role="button" tabIndex={0} onKeyDown={e=>{if(e.key==='Enter')page('Routing');}}>
-          <div className="bento-mesh-orb" aria-hidden="true">
-            <svg viewBox="0 0 64 64" fill="none">
-              <circle cx="32" cy="32" r="24" stroke="currentColor" strokeOpacity="0.28" strokeWidth="1.2"/>
-              <ellipse cx="32" cy="32" rx="24" ry="10" stroke="currentColor" strokeOpacity="0.45" strokeWidth="1.1" transform="rotate(-24 32 32)"/>
-              <ellipse cx="32" cy="32" rx="24" ry="10" stroke="currentColor" strokeOpacity="0.35" strokeWidth="1.1" transform="rotate(36 32 32)"/>
-              <circle cx="20" cy="24" r="2.3" fill="currentColor"/>
-              <circle cx="44" cy="22" r="2" fill="currentColor"/>
-              <circle cx="35" cy="41" r="2.4" fill="currentColor"/>
-              <circle cx="22" cy="40" r="1.8" fill="currentColor"/>
-            </svg>
+        <div className="bento-route-panel" onClick={()=>page('Routing')} role="button" tabIndex={0} onKeyDown={e=>{if(e.key==='Enter')page('Routing');}}>
+          <div className="bento-route-main">
+            <div className="bento-route-icon"><Globe size={18}/></div>
+            <div className="bento-route-info">
+              <div className="bento-route-title">
+                <strong>{data.settings.rotate?`Rotating (${enabledRoutes.length} exits)`:(activeRoute?.name||'Direct connection')}</strong>
+                <Badge state={enabledRoutes.length>0?'good':'warn'}>{enabledRoutes.length>0?'Healthy':'Offline'}</Badge>
+              </div>
+              <code className="bento-route-url">{activeRoute?.kind==='direct'?'Local network interface':(activeRoute?.url||'Managed tunnel exit')}</code>
+            </div>
           </div>
-          <div className="bento-route-copy">
-            <strong>{data.settings.rotate?`Rotating (${enabledRoutes.length} exits)`:(activeRoute?.name||'Direct connection')} <span className="cyan-dot">·</span> <span className="mono">{routeMs}</span></strong>
-            <p>{activeRoute?.kind==='direct'?'Active routing through local network interface':(activeRoute?.url||'Managed tunnel exit')}</p>
-            <div className="bento-route-foot">
-              <span>{enabledRoutes.length} of {routes.length} exits healthy</span>
-              <svg className="bento-wave" viewBox="0 0 60 14" fill="none" aria-hidden="true"><path d="M1 9C7 9 9 3 15 3C21 3 23 11 29 11C35 11 37 4 43 4C49 4 52 8 59 8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>
+          {routes.length>1&&<ul className="bento-route-exits" aria-label="Exit routes">
+            {routes.slice(0,4).map(r=>{
+              const chosen=!data.settings.rotate&&r.id===data.settings.routeId;
+              const out=!r.enabled||usedUp(r)||(r.cooldownUntil||0)>Date.now();
+              const info=data.routeInfo?.[r.id];
+              return <li key={r.id} className={`bento-route-exit ${chosen?'chosen':''} ${out?'out':''}`} title={`${r.name} · ${r.kind}${r.latency?` · ${ms(r.latency)}`:''}${info?.detail?` · ${info.detail}`:''}`}>
+                <i aria-hidden="true"/>
+                <span className="bento-route-exit-name">{r.name}</span>
+                <span className="bento-route-exit-meta mono">{out?(r.enabled?'Paused':'Off'):(info?.label||(r.latency?ms(r.latency):r.kind))}</span>
+              </li>;
+            })}
+          </ul>}
+          <div className="bento-route-stats">
+            <div className="bento-route-stat">
+              <small>Exits</small>
+              <strong>{enabledRoutes.length} / {routes.length}</strong>
+            </div>
+            <div className="bento-route-stat">
+              <small>Latency</small>
+              <strong className="mono">{routeMs}</strong>
+            </div>
+            <div className="bento-route-stat">
+              <small>Mode</small>
+              <strong>{data.settings.rotate?'Rotate':'Pinned'}</strong>
             </div>
           </div>
         </div>
