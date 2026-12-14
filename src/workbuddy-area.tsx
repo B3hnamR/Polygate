@@ -5,10 +5,12 @@ import {Button,Select,Toggle,type Snapshot} from './ui';
 import {ProviderRoutesDialog,providerRouteText} from './provider-routes';
 import type {inspectWorkbuddy} from '../backend/workbuddy';
 import type {Provider} from '../backend/types';
+import {QwenSettings} from './qwenwork-controls';
 import {WorkbuddyAccounts} from './workbuddy-accounts';
 import './workbuddy.css';
 
-type Report=Awaited<ReturnType<typeof inspectWorkbuddy>>;
+type BaseReport=Awaited<ReturnType<typeof inspectWorkbuddy>>;
+type Report=Omit<BaseReport,'catalog'>&{catalog:(BaseReport['catalog'][number]&{aliases?:string[];toggle?:boolean;effort?:string;source?:string})[]};
 type Props={kind:'qwenwork'|'workbuddy';data:Snapshot;act:(name:string,path:string,body:unknown,success:string)=>Promise<boolean>;pending:string;back:()=>void;play:(id:string)=>void};
 export function WorkbuddyArea(props:Props){
   const provider=props.data.settings.providers.find(p=>p.kind===props.kind);
@@ -33,7 +35,7 @@ function Panel({data,provider:p,act,pending,back,play}:Props&{provider:Provider}
   const current=data.models.filter(m=>m.providerId===p.id);
   const active=new Set(current.map(m=>m.upstreamId));
   const rows=report?.catalog||[];
-  const shown=rows.filter(m=>(region==='All'||m.region===region)&&[m.id,m.name,m.vendor].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
+  const shown=rows.filter(m=>(region==='All'||m.region===region)&&[m.id,m.name,m.vendor,...(m.aliases||[])].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
   const chosen=rows.filter(m=>every?!m.paidVariantOf:selected.includes(m.id));
   const health=report?.health;
   async function inspect(){
@@ -75,6 +77,7 @@ function Panel({data,provider:p,act,pending,back,play}:Props&{provider:Provider}
       {p.enabled&&<Button disabled={locked} onClick={()=>void act('provider','/admin/providers',{...p,enabled:false},name+' disabled')}>Disable {name}</Button>}
       <Button disabled={locked} onClick={()=>setRouting(true)}><Network size={15}/>Routing</Button>
     </div>
+    {qwen&&<QwenSettings/>}
     <WorkbuddyAccounts qwen={qwen} onChange={available=>{if(available)void inspect();else{++sequence.current;setBusy(false);setReport(null);setError('');}}}/>
     <div className="wb-bar"><Button disabled={locked} onClick={()=>void inspect()}><RefreshCw size={15}/>{busy?'Loading…':'Load models'}</Button>
       <span className="subtle">Route · {route}</span></div>
@@ -83,9 +86,10 @@ function Panel({data,provider:p,act,pending,back,play}:Props&{provider:Provider}
       {health?<section className="section-block wb-health" aria-label={name+' account health'}>
         <div><small>Active accounts</small><strong>{health.healthy} / {health.total}</strong></div>
         {qwen?<div><small>Available models</small><strong>{rows.length}</strong></div>:<div><small>Regions ready</small><strong>{[health.cn?'CN':'',health.global?'Global':''].filter(Boolean).join(' + ')||'None'}</strong></div>}
-        <div><small>Low / zero credit</small><strong>{health.lowCredit} / {health.zeroCredit}</strong></div>
+        <div><small>{qwen?'Low / zero quota':'Low / zero credit'}</small><strong>{health.lowCredit} / {health.zeroCredit}</strong></div>
         <div><small>Sign-in needed</small><strong>{health.reauth}</strong></div>
       </section>:<p className="subtle">Account health unavailable. The model catalog is still accessible.</p>}
+      {qwen&&rows.some(m=>m.source)&&<p role="status">Live discovery was incomplete. Cached or fallback entries may have outdated prices and availability.</p>}
       <section className="section-block">
         <div className="section-top wb-bar"><h2>Models</h2><span>{chosen.length} of {rows.length} selected</span><span className="toolbar-spacer"/>
           <Button variant="primary" disabled={locked||!chosen.length||chosen.length>2000&&!every} onClick={()=>void save()}>{p.enabled?'Save and refresh':'Enable and import'}</Button>
@@ -101,10 +105,10 @@ function Panel({data,provider:p,act,pending,back,play}:Props&{provider:Provider}
           <tbody>{shown.map(m=><tr key={m.id}>
             <td><label className="wb-model"><input type="checkbox" checked={every?!m.paidVariantOf:selected.includes(m.id)} disabled={locked}
               onChange={e=>{const ids=every?chosen.map(r=>r.id):selected;setEvery(false);setSelected(e.target.checked?[...ids,m.id]:ids.filter(x=>x!==m.id));}}/>{m.id}</label>
-              {m.name!==m.id&&<small>{m.name}</small>}</td>
+              {m.name!==m.id&&<small>{m.name}</small>}{m.source&&<small>{m.source} · access unverified</small>}{!!m.aliases?.length&&<small>Aliases · {m.aliases.join(", ")}</small>}</td>
             <td>{m.region}</td><td>{m.promoCredits||m.credits||'Unknown'}{m.promo&&<small>{m.promo}</small>}{m.paidVariantOf&&<small>Paid alternative</small>}</td>
-            <td>{m.context_length?m.context_length.toLocaleString():'—'}</td>
-            <td>{[m.reasoning?'Reasoning':'',m.modalities?'Vision':'',m.tool_call?'Tools':''].filter(Boolean).join(', ')||'—'}</td>
+            <td>{m.context_length?m.context_length.toLocaleString():'—'}{qwen&&<small>Output · {m.maxOutput?.toLocaleString()||'Unknown'}</small>}</td>
+            <td>{[m.reasoning?'Reasoning':'',m.modalities?'Vision':'',m.tool_call?'Tools':''].filter(Boolean).join(', ')||'—'}{m.effort&&<small>Effort · {m.effort}</small>}{m.toggle&&<small>Thinking toggle</small>}</td>
             <td>{p.enabled?<div className="wb-bar"><Button disabled={locked} onClick={()=>void check(m.id)}>Capacity</Button>
               {active.has(m.id)&&<Button onClick={()=>play(p.id+'/'+m.id)}><Play size={13}/>Playground</Button>}
               {capacity[m.id]&&<small>{capacity[m.id]}</small>}</div>:'Save to use'}</td>

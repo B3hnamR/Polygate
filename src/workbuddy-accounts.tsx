@@ -2,14 +2,17 @@ import {useEffect,useState} from 'react';
 import {Users,RefreshCw,ExternalLink} from 'lucide-react';
 import type {WorkbuddyAccount as BaseAccount} from '../backend/workbuddy-accounts';
 import {Button,Field,Select} from './ui';
+import {QwenDetails} from './qwenwork-controls';
 import {api} from './api';
 
-type WorkbuddyAccount=BaseAccount & {cooldown?:number;selected?:boolean};
+type WorkbuddyAccount=BaseAccount & {cooldown?:number;selected?:boolean;exceeded?:boolean;issues?:number};
 type Entry={time:string;before:number|null;after:number|null;delta:number|null};
 type Props={qwen:boolean;onChange:(available:boolean)=>void};
-const status=(a:WorkbuddyAccount)=>a.disabled?'Sign in again':a.paused?'Paused':(a.cooldown||0)>Date.now()?'Cooling until '+new Date(a.cooldown!).toLocaleTimeString():a.selected?'Selected':a.active?a.active+' running':'Active';
+const status=(a:WorkbuddyAccount)=>a.disabled?'Sign in required':a.paused?'Paused':a.exceeded?'Quota exhausted':(a.cooldown||0)>Date.now()?'Cooling down · '+Math.ceil((a.cooldown!-Date.now())/1000)+'s':a.selected?'Selected':a.active?a.active+' running':'Active';
 const modes:Record<string,string>={weighted:'Weighted',round_robin:'Round robin',sequential:'Sequential'};
 export function WorkbuddyAccounts({onChange,qwen}:Props){
+  const [revision,bump]=useState(0);
+  const [,tick]=useState(0);
   const [accounts,setAccounts]=useState<WorkbuddyAccount[]|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -20,7 +23,7 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
   const [remark,setRemark]=useState('');
   const [entries,setEntries]=useState<Entry[]|null>(null);
   const [site,setSite]=useState('intl');
-  const [login,setLogin]=useState<{state:string;url:string}|null>(null);
+  const [login,setLogin]=useState<{state:string;url:string;timeout?:number}|null>(null);
   const [previous,setPrevious]=useState('');
   const [strategy,setStrategy]=useState('');
   const selected=accounts?.find(a=>a.uid===uid);
@@ -36,9 +39,20 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
   }
   useEffect(()=>{void run(load);},[]);
   useEffect(()=>{
+    if(!qwen||busy||login)return;
+    const controller=new AbortController();
+    const timer=setInterval(()=>{if(!document.hidden)void request('list',{},controller.signal).then(r=>{if(!controller.signal.aborted)setAccounts(r.accounts);}).catch(()=>{});},15000);
+    return ()=>{clearInterval(timer);controller.abort();};
+  },[qwen,busy,login]);
+  useEffect(()=>{
+    if(!accounts?.some(a=>(a.cooldown||0)>Date.now()))return;
+    const timer=setInterval(()=>tick(x=>x+1),1000);
+    return ()=>clearInterval(timer);
+  },[accounts]);
+  useEffect(()=>{
     if(!login)return;
     const controller=new AbortController();
-    const until=Date.now()+300000;
+    const until=Date.now()+(login.timeout||300000);
     let timer=setTimeout(poll,3000);
     async function poll(){
       try{
@@ -55,7 +69,7 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
   function update(a:WorkbuddyAccount,action:string,value?:string){
     void run(async()=>{
       await request(action,{uid:a.uid,value});setEntries(null);
-      const available=await load();
+      const available=await load();bump(x=>x+1);
       if(['remove','pause','resume','balance'].includes(action))onChange(available);
       setNotice('Account updated.');
     });
@@ -70,6 +84,7 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
       {!qwen&&<Select aria-label="Sign-in site" value={site} disabled={busy||!!login} onChange={setSite}>
         <option value="intl">Global</option><option value="cn">China</option><option value="workbuddy">WorkBuddy legacy</option>
       </Select>}
+      {qwen&&<Button disabled={busy||!accounts?.some(a=>!a.selected&&!a.paused&&!a.disabled&&!a.exceeded&&(a.cooldown||0)<=Date.now())} onClick={()=>void run(async()=>{await request('next');await load();setNotice('Next eligible account selected.');})}>Next account</Button>}
       <Button variant="primary" disabled={busy||!!login} onClick={()=>void run(async()=>setLogin(await request('login',{site})))}>Add account</Button>
     </div>
     {login&&<div className="wb-filters"><a href={login.url} target="_blank" rel="noopener noreferrer">Continue in browser <ExternalLink size={14}/></a>
@@ -97,21 +112,22 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
           <Button disabled={busy||remark===selected.remark} onClick={()=>update(selected,'remark',remark)}>Save note</Button>
         </div>
         <div className="wb-bar"><Button disabled={busy} onClick={()=>{if(window.confirm('Remove '+selected.name+' and its local credit history from PolyGate?'))update(selected,'remove');}}>Remove account</Button>
-          <Button disabled={busy} onClick={()=>update(selected,'balance')}>{qwen?'Refresh quota':'Refresh balance'}</Button>
-          {qwen&&<><Button disabled={busy} onClick={()=>void run(async()=>{
-            const {balance}=await request('checkBalance',{uid});
+          <Button disabled={busy||selected.disabled} onClick={()=>update(selected,'balance')}>{qwen?'Refresh quota':'Refresh balance'}</Button>
+          {qwen&&<><Button disabled={busy||selected.disabled} onClick={()=>void run(async()=>{
+            const {balance}=await request('checkBalance',{uid});bump(x=>x+1);
             setNotice(selected.name+' · '+Object.entries(balance).map(([field,value])=>field+' '+value).join(' · '));
           })}>Check balance</Button>
-          <Button disabled={busy||selected.disabled||selected.paused||selected.selected} onClick={()=>update(selected,'activate')}>Use account</Button>
+          <Button disabled={busy||selected.disabled||selected.paused||selected.selected||selected.exceeded||(selected.cooldown||0)>Date.now()} onClick={()=>update(selected,'activate')}>Use account</Button>
           <Button disabled={busy} onClick={()=>update(selected,'invalidate')}>Clear model session</Button></>}
           <Button disabled={busy} onClick={()=>void run(async()=>setEntries((await request('history',{uid})).entries))}>Credit history</Button></div>
+        {qwen&&<QwenDetails key={uid} uid={uid} revision={revision}/>}
         {entries&&<div className="table-wrap wb-scroll">{entries.length?<table><caption>Last {entries.length} balance changes</caption><thead><tr><th>Time</th><th>Before</th><th>Change</th><th>After</th></tr></thead>
           <tbody>{entries.map((e,i)=><tr key={i}><td>{new Date(e.time).toLocaleString()}</td><td>{e.before??'—'}</td><td>{(e.delta??0)>0?'+':''}{e.delta??'—'}</td><td>{e.after??'—'}</td></tr>)}</tbody></table>:'No credit changes recorded.'}</div>}
       </div>}
       {!!accounts.length&&<div className="table-wrap wb-scroll"><table><thead><tr><th>Account</th><th>{qwen?'Plan':'Region'}</th><th>{qwen?'Remaining quota':'Available credits'}</th><th>Status</th><th>Actions</th></tr></thead>
         <tbody>{shown?.map(a=><tr key={a.uid}><td>{a.name}<small>{[a.group,a.remark].filter(Boolean).join(' · ')}</small></td><td>{a.region}</td>
-          <td>{a.total===-1?'Unlimited':a.credits===null||a.credits<0?'Unknown':a.credits.toLocaleString()}{!!a.total&&a.total>0?' / '+a.total.toLocaleString():''}</td><td>{status(a)}</td>
-          <td><div className="wb-bar"><Button disabled={busy} onClick={()=>{setUid(a.uid);setGroup(a.group);setRemark(a.remark);setEntries(null);}}>Manage</Button>
+          <td>{a.total===-1?'Unlimited':a.credits===null||a.credits<0?'Unknown':a.credits.toLocaleString()}{!!a.total&&a.total>0?' / '+a.total.toLocaleString():''}</td><td>{status(a)}{!!a.issues&&<small>{a.issues} recent errors</small>}</td>
+          <td><div className="wb-bar">{qwen&&a.disabled&&<Button disabled={busy||!!login} onClick={()=>void run(async()=>setLogin(await request('login',{uid:a.uid})))}>Sign in</Button>}<Button disabled={busy} onClick={()=>{setUid(a.uid);setGroup(a.group);setRemark(a.remark);setEntries(null);}}>Manage</Button>
             <Button disabled={busy||a.disabled} onClick={()=>update(a,a.paused?'resume':'pause')}>{a.paused?'Resume':'Pause'}</Button></div></td></tr>)}
           {!shown?.length&&<tr><td colSpan={5}>No matching accounts.</td></tr>}</tbody></table></div>}
     </>}

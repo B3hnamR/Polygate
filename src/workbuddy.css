@@ -27,3 +27,12 @@
 .wb-pool .wb-scroll{max-height:340px;overflow:auto}
 .wb-pool td:first-child{max-width:320px;overflow-wrap:anywhere;white-space:normal}
 .wb-pool a{color:var(--accent)}
+
+.qw-settings{padding:16px 20px}
+.qw-settings summary,.wb-editor summary{cursor:pointer;font-weight:600}
+.qw-settings[open] summary{margin-bottom:16px}
+.qw-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:12px 20px;overflow-wrap:anywhere}
+.qw-grid .field{margin:0;min-width:0}
+.qw-settings small,.qw-settings .wb-bar{margin-top:12px}
+.qw-bars{display:flex;align-items:end;gap:4px;height:80px;margin:12px 0}
+.qw-bars span{flex:1;max-width:42px;border-radius:4px 4px 0 0}
