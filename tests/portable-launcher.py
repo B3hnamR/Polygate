@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def check():
@@ -24,8 +25,8 @@ def check():
         sample = root / 'sample'
         sample.mkdir()
         mock = root / 'mock.cs'
-        mock.write_text('class Mock {static void Main(){System.IO.File.AppendAllText('
-                        'System.Environment.GetEnvironmentVariable("PG_RESULT"),"ok");'
+        mock.write_text('class Mock {static void Main(string[] args){System.IO.File.AppendAllText('
+                        'System.Environment.GetEnvironmentVariable("PG_RESULT"),args.Length == 0 ? "ok" : args[0]);'
                         'System.Threading.Thread.Sleep(900);}}', encoding='ascii')
         compiler = Path(os.environ['WINDIR']) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
         subprocess.run([compiler, '/nologo', '/target:winexe', f'/out:{sample / "Polygate.exe"}', mock], check=True)
@@ -62,7 +63,14 @@ def check():
         wait(launch('--repair'))
         assert target.stat().st_mtime_ns != repaired
         assert result.read_text() == 'ok' * 4
-        print('Passed first launch, duplicate launch, cache reuse, checksum repair and forced repair.')
+        wait(launch('--login-minimized'))
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and result.read_text() == 'ok' * 4:
+            time.sleep(0.1)
+        assert result.read_text() == 'ok' * 4 + '--login-minimized'
+        # Tray launches detach. Let the mock release its executable before cleanup.
+        time.sleep(1.1)
+        print('Passed first launch, duplicate launch, cache reuse, checksum repair, forced repair and tray startup.')
 
 
 if __name__ == '__main__':
