@@ -34,7 +34,10 @@ export function SectionNav({label}:{label:string}){
   const [items,setItems]=useState<string[]>([]);
   useEffect(()=>{const read=()=>setItems([...document.querySelectorAll<HTMLElement>('[data-set]')].filter(e=>e.childElementCount>0).map(e=>e.dataset.set!));read();const t=setTimeout(read,800);return()=>clearTimeout(t);},[]);
   if(items.length<2)return null;
-  return <nav className="settings-nav" aria-label={label}>{items.map(n=><button key={n} type="button" className="filter-chip" onClick={()=>document.querySelector<HTMLElement>(`[data-set="${n}"]`)?.scrollIntoView({behavior:'smooth',block:'start'})}>{n}</button>)}</nav>;
+  return <nav className="settings-nav" aria-label={label}>{items.map(n=><button key={n} type="button" className="filter-chip" onClick={()=>{
+    const el=document.querySelector<HTMLDetailsElement>('[data-set="'+n+'"]');
+    if(el){el.open=true;el.querySelector('summary')?.focus();el.scrollIntoView({block:'start'});}
+  }}>{n}</button>)}</nav>;
 }
 // One word for what the gateway can do right now. "Online" used to mean only that the switch was on.
 export function gatewayState(d?:{settings:{enabled:boolean};ready?:Snapshot['ready']}){
