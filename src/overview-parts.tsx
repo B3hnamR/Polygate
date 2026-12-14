@@ -1,3 +1,4 @@
+import {PerformanceCharts,type Minute} from './performance-charts';
 import {useState} from 'react';
 import {ChevronRight} from 'lucide-react';
 import {compact,gatewayState,time,type Snapshot} from './ui';
@@ -5,7 +6,7 @@ import {usedUp} from './daypass';
 import type {Model,Provider} from '../backend/types';
 
 // The Overview's summary. Every number comes from the request log (/admin/metrics) or the live state; nothing is estimated.
-export type OverviewMetrics={uptimeSeconds:number;requests:number;successRate:number|null;errors:number;inputTokens:number;outputTokens:number;p50:number;
+export type OverviewMetrics={performance?:Minute[];uptimeSeconds:number;requests:number;successRate:number|null;errors:number;inputTokens:number;outputTokens:number;p50:number;
   hourly:{hour:number;requests:number;errors:number}[];byModel:{model:string;requests:number}[];
   byProvider:{provider:string;requests:number;errors:number;tokens:number;avgMs:number}[];byKey:{name:string;requests:number;tokens:number}[];
   previousRequests:number;failures:{message:string;status:number;count:number;lastAt:number;model:string}[]};
@@ -45,6 +46,7 @@ export function DayTicket({data,metrics,go}:{go?:Go;data:Snapshot;metrics?:Overv
       <ActivityChart metrics={m}/>
     </section>
     {go&&<ExitsSummary data={data} go={go}/>}
+    {m?.performance&&<PerformanceCharts samples={m.performance}/>}
   </div>;
 }
 

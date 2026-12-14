@@ -40,6 +40,23 @@ function windowHours(since: number, until: number, live = false) {
     UNION ALL SELECT time/3600000 h, COUNT(*), SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END), COALESCE(SUM(input),0), COALESCE(SUM(output),0), COALESCE(SUM(ms),0)
     FROM requests WHERE (time>? AND time<?) OR (time>=? AND time<=?) GROUP BY time/3600000 ORDER BY h`).all(first, end, since, first * hourMs, end * hourMs, until) as {h: number, n: number, errors: number, input: number, output: number, ms: number}[];
 }
+// Fixed minute boundaries keep the history stable between dashboard refreshes.
+export function performanceHistory(now:number) {
+  const end=Math.floor(now/60000);
+  const samples=rows(`SELECT time/60000 slot, COUNT(*) n, AVG(ms) latency,
+    SUM(CASE WHEN output>0 AND ms>0 THEN output ELSE 0 END) tokens,
+    SUM(CASE WHEN output>0 AND ms>0 THEN ms ELSE 0 END) duration
+    FROM requests WHERE time>=? AND time<=? AND status BETWEEN 200 AND 299 GROUP BY slot`,
+    (end-29)*60000,now);
+  const byMinute=new Map(samples.map(row=>[Number(row.slot),row]));
+  return Array.from({length:30},(_,i)=>{
+    const slot=end-29+i, sample=byMinute.get(slot);
+    return {time:slot*60000, requests:Number(sample?.n||0),
+      latency:sample?Math.round(Number(sample.latency)):null,
+      speed:sample?.duration?Math.round(Number(sample.tokens)*10000/Number(sample.duration))/10:null};
+  });
+}
+
 export function metrics(now = Date.now(), rangeHours: 1 | 6 | 24 = 24) {
   const hours = rangeHours === 1 ? 1 : rangeHours === 6 ? 6 : 24;
   const windowMs = hours * hourMs;

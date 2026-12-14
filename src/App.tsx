@@ -168,7 +168,7 @@ export function App(){
 }
 
 function Overview({busy,setup,data,base,apiKey,keyName,onKeySaved,copy,page,run,act}:{busy:boolean;setup:boolean;data:Snapshot;base:string;apiKey:string;keyName:string;onKeySaved:(message:string)=>void;copy:(x:string)=>void;page:(x:Page)=>void;run:()=>void;act:(name:string,path:string,body?:unknown,success?:string)=>Promise<boolean>}){
-  const [creating,setCreating]=useState(false);const {data:metrics}=usePoll<OverviewMetrics>('/admin/metrics',10000);const [hideSponsor,setHideSponsor]=useState(()=>{try{return localStorage.getItem('polygate-hide-nexamodel-card')==='1';}catch{return false;}});const dismissSponsor=()=>{setHideSponsor(true);try{localStorage.setItem('polygate-hide-nexamodel-card','1');}catch{}};
+  const [creating,setCreating]=useState(false);const {data:metrics}=usePoll<OverviewMetrics>('/admin/metrics?view=overview',10000);const [hideSponsor,setHideSponsor]=useState(()=>{try{return localStorage.getItem('polygate-hide-nexamodel-card')==='1';}catch{return false;}});const dismissSponsor=()=>{setHideSponsor(true);try{localStorage.setItem('polygate-hide-nexamodel-card','1');}catch{}};
   return <>
     <div className="overview-actions" role="group" aria-label="Quick actions">
       <Button onClick={()=>page('Providers')}><Server size={15}/>Providers</Button>

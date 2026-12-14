@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite';
 import { preserveTestState } from './setup';
 // State folder and POLYGATE_NO_DISCOVERY come from tests/setup.ts.
 const { record, db, migrateHourly } = await import('../backend/state');
-const { metrics } = await import('../backend/metrics');
+const { metrics, performanceHistory } = await import('../backend/metrics');
 let restore: () => void;
 beforeEach(() => {
   restore = preserveTestState();
@@ -77,4 +77,21 @@ test('an exact-hour cutoff excludes only the cutoff instant, and excludes future
   const hour = 3600000, now = Math.floor(Date.now() / hour) * hour, cutoff = now - 24 * hour;
   for (const time of [cutoff, cutoff + 1, cutoff + hour, now, now + 1]) record({id: crypto.randomUUID(), time, model: 'm', provider: 'p', protocol: 'chat', route: 'r', status: 200, ms: 10, input: 1, output: 2, error: '', keyId: ''});
   expect(metrics(now)).toMatchObject({requests: 3, previousRequests: 1, hourly: [cutoff, cutoff + hour, now].map(hour => ({hour, requests: 1}))});
+});
+
+test('performance samples weight output by duration and preserve missing minutes',()=>{
+  const now=1800000000000;
+  const request=(ago:number,status:number,ms:number,output:number)=>record({id:crypto.randomUUID(),time:now-ago,
+    provider:'m',model:'m/x',protocol:'chat',route:'Direct',status,ms,output,input:0,error:'',keyId:'k'} as any);
+  request(0,200,1000,20);
+  request(0,200,3000,20);
+  request(0,500,7000,100);
+  request(60000,200,50,0);
+  request(-1,200,1,1);
+  request(1800000,200,1,1);
+  const history=performanceHistory(now);
+  expect(history.length).toBe(30);
+  expect(history[29]).toMatchObject({requests:2,latency:2000,speed:10});
+  expect(history[28]).toMatchObject({requests:1,latency:50,speed:null});
+  expect(history[0]).toMatchObject({requests:0,latency:null,speed:null});
 });

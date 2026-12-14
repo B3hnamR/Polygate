@@ -32,7 +32,7 @@ import { clearDeepaiCleanProxies, DEEPAI_CLEAN_ROUTE_ID, deepaiFixRoutingStatus,
 import { closeDeepaiProofHelpers, isValidProofHelperPath } from './deepai-proof';
 import { deployRelay, inspectVercel, removeFromPlatform } from './relay-deploy';
 import { relayReport } from './metrics';
-import { metrics, usage } from './metrics';
+import { metrics, usage, performanceHistory } from './metrics';
 import { createBackup, restoreBackup } from './backup';
 import { notices, markAllRead, dismissNotices, clearNotices, testWebhook } from './notifications';
 import { httpsStatus, httpsApply, httpsDisable, httpsRenew } from './https';
@@ -163,9 +163,12 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   if(pathname==='/admin/updates/check'&&method==='POST'){await readJson(req);return json(res,200,await checkForUpdates(true));}
   if(pathname==='/admin/state'&&method==='GET')return json(res,200,{settings:publicSettings(),surfsharkEnabled:Boolean(settings.surfshark?.enabled),models:rankedModels(),logs:logs(),stats:stats(),queue:{active:queue.active,waiting:queue.waiting.length},identity:identityState(),ready:readiness(),notices:notices().unread,server:{platform:process.platform,mode:serverConfig().desktop?'desktop':'server'},version,runtime:Bun.version,routeInfo:describeRoutes(),backup:backupChain(),spread:settings.rotate?spreadRoutes().map(r=>r.id):[],checks:checkRuns()});
   if(pathname==='/admin/metrics'&&method==='GET'){
-    const r=new URL(req.url||'/','http://x').searchParams.get('range');
+    const params=new URL(req.url||'/','http://x').searchParams;
+    const r=params.get('range');
     const rangeHours=r==='1h'||r==='1'?1:r==='6h'||r==='6'?6:24;
-    return json(res,200,metrics(Date.now(),rangeHours));
+    const now=Date.now(), summary=metrics(now,rangeHours);
+    if(params.get('view')==='overview')return json(res,200,{...summary,performance:performanceHistory(now)});
+    return json(res,200,summary);
   }
   // Settings backup: one passphrase-protected file that can be restored on any computer (see backup.ts). The file is sent to the dashboard to be saved; nothing is written on disk here.
   if(pathname==='/admin/backup/export'&&method==='POST'){const b=await readJson(req);requirePassword(req,b.password);const out=createBackup(b.passphrase);logEvent('info','backup',`Settings backup exported (${out.providers} providers, ${out.routes} routes, ${out.keys} keys)`);return json(res,200,out);}
