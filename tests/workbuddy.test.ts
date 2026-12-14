@@ -9,7 +9,10 @@ const {routeForProvider}=await import('../backend/transport');
 const p=initialSettings().providers.find(p=>p.kind==='workbuddy')!;
 const catalog=[
   {id:'cn:example',name:'Example',credits:'x0.10',supports_reasoning:true,context_length:64000,max_output_tokens:4096},
-  {id:'global:example',credits:'x0.00',supports_images:true,supports_tool_call:true}
+  {id:'cn:video',video_generation:true},
+  {id:'cn:image',image_generation:true},
+  {id:'global:example',credits:'x0.00',supports_images:true,supports_tool_call:true},
+  {id:'cn:paid',paid_variant_of:'cn:example'}
 ];
 let sent='',invalid=false,healthKey:string|null=null;
 const panel=Bun.serve({port:0,hostname:'127.0.0.1',async fetch(req){
@@ -60,8 +63,18 @@ test('WorkBuddy inspection, selection, routing and chat preserve region IDs thro
   expect(p.enabled).toBe(false);
   expect((await post('providers',{...p,...input,enabled:true,routes:{ids:['direct']}})).status).toBe(200);
   expect(routeForProvider(p,'',true).id).toBe('direct');
+  const route={id:'wb-test',kind:'proxy' as const,name:'Fixture',url:'http://127.0.0.1:1',enabled:true,models:[]};
+  settings.routes.push(route);
+  expect((await post('providers',{...publicSettings().providers[0],routes:{ids:[route.id]}})).status).toBe(200);
+  expect(routeForProvider(p,'global:example',true).id).toBe(route.id);
+  p.routes!.paused=[route.id];
+  expect((await post('workbuddy/inspect',{})).status).toBe(503);
+  expect((await post('providers',{...publicSettings().providers[0],routes:{ids:['direct']}})).status).toBe(200);
   expect((await post('discover',{providerId:p.id})).status).toBe(200);
   expect(models.get('workbuddy/cn:example')).toMatchObject({context:64000,output:4096,reasoning:true});
+  expect(models.has('workbuddy/cn:paid')).toBe(false);
+  expect(models.has('workbuddy/cn:image')).toBe(false);
+  expect(models.has('workbuddy/cn:video')).toBe(false);
   expect(models.get('workbuddy/global:example')?.images).toBe(true);
   const masked=publicSettings().providers[0];
   expect(masked.apiKey).not.toContain('fixture-panel-key');
@@ -75,6 +88,16 @@ test('WorkBuddy inspection, selection, routing and chat preserve region IDs thro
     body:JSON.stringify({model:'workbuddy/global:example',messages:[{role:'user',content:'Hello'}]})});
   expect(await response.text()).toContain('Panel answer');
   expect(sent).toBe('global:example');
+  settings.chains=[{id:'wb-chain',name:'wb-chain',enabled:true,models:['workbuddy/global:example']}];
+  const stream=await fetch(base+'/v1/chat/completions',{method:'POST',headers:{authorization:'Bearer '+settings.keys[0].value,'content-type':'application/json'},
+    body:JSON.stringify({model:'wb-chain',stream:true,messages:[{role:'user',content:'Stream'}]})});
+  const events=await stream.text();
+  expect(events).toContain('Panel answer');
+  expect(events).toContain('[DONE]');
+  const {metrics}=await import('../backend/metrics');
+  const usage=metrics().byProvider.find(row=>row.provider==='workbuddy');
+  expect(usage?.requests).toBeGreaterThanOrEqual(2);
+  expect(usage?.tokens).toBeGreaterThan(0);
   invalid=true;
   expect((await post('discover',{providerId:p.id})).status).toBe(502);
   expect(models.has('workbuddy/global:example')).toBe(true);
