@@ -32,6 +32,12 @@ test('QwenWork browser sign-in, model sessions, protocols, quota failover and ro
       expect((await send('poll',{state:login.state})).status).toBe(400);
     }
     const a=qPool().accounts[0];
+    const opts=await (await send('settings')).json() as any;
+    expect((await send('saveSettings',{options:{...opts,paceMs:-1}})).status).toBe(400);
+    expect((await send('saveSettings',{options:{...opts,paceMs:100,loginMinutes:7}})).status).toBe(200);
+    const wrong=await (await send('login',{uid:'first'})).json() as any;
+    expect(wrong.timeout).toBe(420000);
+    expect((await send('poll',{state:wrong.state})).status).toBe(409);
     expect(a.credits).toBe(120);
     expect(await (await send('checkBalance',{uid:'first'})).json()).toEqual({balance:{balance:75}});
     expect((await send('saveSchedule',{previous:'failover',strategy:'round_robin'})).status).toBe(200);
@@ -64,10 +70,47 @@ test('QwenWork browser sign-in, model sessions, protocols, quota failover and ro
     settings.chains=[{id:'qw-chain',name:'qw-chain',enabled:true,models:['qwenwork/messages']}];
     const events=await chat('qw-chain',true);
     expect(events).toContain('Messages answer');expect(events).toContain('[DONE]');
+    const info=await (await send('details',{uid:'first'})).json() as any;
+    expect(info.usage.requests).toBeGreaterThanOrEqual(2);
+    expect(info.usage.output).toBeGreaterThan(0);
+    expect(info.problems[0].code).toBe(401);
+    await send('saveSchedule',{previous:'failover',strategy:'round_robin'});
+    await chat('qwenwork:CHAT');expect(qFixture.last).toBe('second');
+    await chat('qwenwork/chat');expect(qFixture.last).toBe('first');
+    await send('next');await chat('qwenwork/chat');expect(qFixture.last).toBe('second');
+    await send('saveSchedule',{previous:'round_robin',strategy:'failover'});
+    await chat('qwenwork/chat');expect(qFixture.last).toBe('second');
+    qFixture.remaining=0;await send('balance',{uid:'second'});
+    await chat('qwenwork/chat');expect(qFixture.last).toBe('first');
+    qFixture.remaining=120;
+    const {refreshQwen}=await import('../backend/qwenwork-auth');
+    await refreshQwen();expect(qPool().accounts[1].exceeded).toBe(false);
+    qFixture.offline=true;
+    const catalog=await (await post('/admin/qwenwork/inspect',{})).json() as any;
+    expect(catalog.catalog[0].source).toBe('Cached');
+    qFixture.offline=false;
+    const {qwenModels}=await import('../backend/qwenwork');
+    const {fallbackModels,qwenAlias}=await import('../backend/qwenwork-options');
+    const fallback=qwenModels({catalog:fallbackModels});
+    expect(fallback).toHaveLength(10);
+    expect(fallback.find(x=>x.id==='glm-5.3')).toMatchObject({toggle:true,effort:'low',aliases:['pro']});
+    const alias={...models.get('qwenwork/chat')!,upstreamId:'qwen3.8-flash',id:'qwenwork/qwen3.8-flash'};
+    expect(qwenAlias('qwenwork/flash',[alias])).toBe(alias);
+    expect(qwenAlias('flash',[alias])).toBeUndefined();
+    const key=settings.keys[0];
+    const access=key.models;
+    try{
+      key.models=['qwenwork/messages'];
+      const denied=await post('/v1/chat/completions',{model:'qwenwork:CHAT',messages:[{role:'user',content:'Hi'}]},key.value);
+      expect(denied.status).toBe(403);
+      await denied.body?.cancel();
+    }finally{key.models=access;}
     qFixture.limited='first';
     expect(await chat('qwenwork/chat')).toContain('Chat answer');
     expect(qFixture.last).toBe('second');expect(a.cooldown).toBeGreaterThan(Date.now());
     expect(await (await post('/admin/qwenwork/capacity',{id:'chat'})).json()).toEqual({available:1,total:2});
+    qFixture.remaining=0;await send('balance',{uid:'second'});
+    expect(await (await post('/admin/qwenwork/capacity',{id:'chat'})).json()).toEqual({available:0,total:2});
     await send('invalidate',{uid:'second'});expect(qPool().accounts[1].session).toBeUndefined();
     await send('remove',{uid:'second'});expect(qPool().accounts).toHaveLength(1);
   }finally{

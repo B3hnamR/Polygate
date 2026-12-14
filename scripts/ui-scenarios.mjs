@@ -280,7 +280,11 @@ await step('QwenWork direct sign-in, quota, scheduling, catalog, routing and Pla
   await expect(qw.getByRole('link',{name:'Continue in browser'})).toHaveAttribute('href',/^https:\/\/gateway\.qwenwork\.ai\/users\/sign-in/);
   await expect(qw.getByText('120 / 200')).toBeVisible({timeout:8000});
   await expect(qw.getByText('Example plan')).toBeVisible();
-  await click('Manage');await click('Refresh quota');await click('Check balance');
+  await qw.getByText('QwenWork settings',{exact:true}).click();
+  await qw.getByLabel('Request interval (ms)').fill('750');
+  await click('Save settings');await expect(qw.getByText('Settings saved.',{exact:true})).toBeVisible();
+  await qw.getByText('QwenWork settings',{exact:true}).click();
+  await click('Manage');await expect(qw.getByText('Last 30 days',{exact:true})).toBeVisible();await click('Refresh quota');await click('Check balance');
   await expect(qw.getByRole('status')).toContainText('balance 75');
   await click('Use account');
   await expect(qw.getByText('Selected',{exact:true})).toBeVisible();

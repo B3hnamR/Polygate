@@ -1,4 +1,4 @@
-export const qFixture={rejectOnce:false,id:'first',verifier:'',base:'https://api1.qwenwork.ai',refreshes:0,mints:0,exchanges:0,limited:'',last:''};
+export const qFixture={remaining:120,offline:false,rejectOnce:false,id:'first',verifier:'',base:'https://api1.qwenwork.ai',refreshes:0,mints:0,exchanges:0,limited:'',last:''};
 export function qResponse(url:URL,init?:RequestInit){
   const headers=new Headers(init?.headers);
   const auth=headers.get('authorization');
@@ -15,7 +15,8 @@ export function qResponse(url:URL,init?:RequestInit){
     }
     if(!auth?.startsWith('Bearer device-'))return fail();
     if(path==='/api/v1/adapter/user/balance')return Response.json({data:{balance:75,token:'private'}});
-    if(path==='/api/v1/adapter/user/account-context')return Response.json({data:{plan:{name:'Example plan'},quota:{remaining:120,total:200}}});
+    if(path==='/api/v1/adapter/user/account-context')return Response.json({data:{plan:{name:'Example plan'},quota:{remaining:qFixture.remaining,total:200}}});
+    if(path==='/api/desktop/chat-modes'&&qFixture.offline)return new Response('',{status:503});
     if(path==='/api/desktop/chat-modes')return Response.json({catalog:[
       {key:'chat',enable:true,max_input_tokens:1000},
       {key:'chat',frontier:true,max_input_tokens:64000,is_vl:true,price_factor:0.2},
