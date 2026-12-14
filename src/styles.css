@@ -1262,6 +1262,15 @@ nav.ag-q-tabs{flex-direction:row;align-items:center}.agent-folder-trust>p.subtle
 .area-count{display:inline-grid;place-items:center;min-width:21px;height:19px;padding:0 6px;border-radius:var(--r-pill);background:var(--accent);color:var(--on-accent);font:700 var(--fs-xs)/1 var(--font);font-style:normal;font-variant-numeric:tabular-nums}
 .header-divider{width:1px;height:22px;background:var(--line-strong);margin:0 2px}
 .header-actions .icon-only{padding:0 11px}
+@media(min-width:1121px){
+  .page-header .header-actions{flex:0 0 auto;max-width:70%;gap:8px}
+  .header-actions .area-button{padding-inline:10px;gap:6px}
+}
+@media(min-width:901px) and (max-width:1279px){
+  .header-actions:has(.area-button:nth-of-type(3)) .area-button span{display:none}
+  .header-actions .area-button{padding-inline:10px}
+  .page-header .header-actions{gap:8px;flex-shrink:0;max-width:64%}
+}
 @media (max-width:900px){.header-divider{display:none}.area-button span{display:none}}
 
 /* Z.ai area: its own workspace, with its own rail replacing the main one */
