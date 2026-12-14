@@ -123,6 +123,7 @@ export function MiniView({
   const rate = total ? Math.round((100 * success) / total) : null;
   const online = data.settings.enabled;
   const gs = gatewayState(data);
+  const hasProvider=data.settings.providers.some(p=>p.enabled);
   const inFlight = (data.queue?.active || 0) + (data.queue?.waiting || 0);
   const errCount = data.logs.filter(r => r.status >= 400).length;
   const visibleLogs = filterMiniLogs(data.logs, onlyErrors, 30);
@@ -277,7 +278,7 @@ export function MiniView({
 
     <section className="mini-card" aria-label="Gateway status">
       <div className="mini-line">
-        <Badge state={gs.badge}>{gs.label}</Badge>
+        {gs.state!=='attention'&&<Badge state={gs.badge}>{gs.label}</Badge>}
         {hud && <span className="mini-route-chip" title={data.settings.rotate ? 'Route rotation active' : activeRoute?.name || data.settings.routeId}>
           {data.settings.rotate ? `Rotating · ${data.spread?.length || routes.length}` : activeRoute?.name || data.settings.routeId}
         </span>}
@@ -312,7 +313,7 @@ export function MiniView({
 
       {!hud && renderExitRow()}
 
-      {gs.state === 'attention' && <button type="button" className="mini-warn-btn" onClick={() => onFull(issueTargetPage(data.ready.issues[0]?.page))} title="Open checklist in full window">
+      {gs.state === 'attention' && <button type="button" className="mini-warn-btn" onClick={() => onFull(issueTargetPage(data.ready.issues[0]?.page))} title="Open the affected page in full view">
         <AlertCircle size={13} />
         <span>{firstSentence(data.ready.issues[0]?.message || 'No model or route can answer right now.', 130)}</span>
         <ChevronRight size={13} />
@@ -345,10 +346,10 @@ export function MiniView({
     </section>}
 
     <section className="mini-stats" aria-label="Last 24 hours">
-      <div className="mini-stat"><span>Reqs</span><strong>{total.toLocaleString()}</strong></div>
-      <div className="mini-stat"><span>OK</span><strong className={rate === null ? '' : rate >= 90 ? 'good' : rate >= 70 ? 'warn' : 'bad'}>{rate === null ? '-' : `${rate}%`}</strong></div>
-      <div className="mini-stat"><span>Avg</span><strong>{formatLatencyCompact(latency)}</strong></div>
-      <div className="mini-stat" title={metrics?.tokensPerSecond ? `${metrics.tokensPerSecond} tok/s` : undefined}><span>Speed</span><strong>{metrics?.tokensPerSecond ? `${metrics.tokensPerSecond}/s` : '-'}</strong></div>
+      <div className="mini-stat" tabIndex={0} title="Total requests"><span>Reqs</span><strong>{total.toLocaleString()}</strong></div>
+      <div className="mini-stat" tabIndex={0} title="Successful requests"><span>OK</span><strong className={rate === null ? '' : rate >= 90 ? 'good' : rate >= 70 ? 'warn' : 'bad'}>{rate === null ? '-' : `${rate}%`}</strong></div>
+      <div className="mini-stat" tabIndex={0} title="Average response time"><span>Avg</span><strong>{formatLatencyCompact(latency)}</strong></div>
+      <div className="mini-stat" tabIndex={0} title={metrics?.tokensPerSecond ? `${metrics.tokensPerSecond} tokens per second` : 'Tokens generated per second'}><span>Speed</span><strong>{metrics?.tokensPerSecond ? `${metrics.tokensPerSecond}/s` : '-'}</strong></div>
     </section>
 
     <section className="mini-recent" aria-label="Recent requests">
@@ -390,17 +391,17 @@ export function MiniView({
     </section>
 
     <footer className="mini-foot">
-      <button type="button" className="mini-button" onClick={() => copyWithFeedback('base', base)}>
+      <button type="button" className="mini-button" title="Copy the base URL" onClick={() => copyWithFeedback('base', base)}>
         {copiedTag === 'base' ? <Check size={13} /> : <Copy size={13} />}
         {copiedTag === 'base' ? 'Copied' : 'Base URL'}
       </button>
-      <button type="button" className="mini-button" disabled={!apiKey} onClick={() => copyWithFeedback('key', apiKey)}>
+      <button type="button" className="mini-button" title="Copy the client API key" disabled={!apiKey} onClick={() => copyWithFeedback('key', apiKey)}>
         {copiedTag === 'key' ? <Check size={13} /> : <Copy size={13} />}
         {copiedTag === 'key' ? 'Copied' : 'API key'}
       </button>
-      <button type="button" className="mini-button mini-foot-play" title="Open Playground in full window" onClick={() => onFull('Playground')}>
+      <button type="button" className="mini-button mini-foot-play" title={hasProvider?'Open Playground in full window':'Choose a provider to get started'} onClick={() => onFull(hasProvider?'Playground':'Providers')}>
         <Terminal size={13} />
-        Playground
+        {hasProvider?'Playground':'Providers'}
       </button>
     </footer>
   </div>;
