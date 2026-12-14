@@ -1,4 +1,5 @@
 import {refreshQwen} from './qwenwork-auth';
+import {stopSignupOnShutdown} from './qwenwork-generator';
 import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
 import { withRequestCancel } from './cancel';
@@ -166,7 +167,7 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
     const old=server;server=next;actual=next.port as number;current={...o,port:actual};activeTls=Boolean(current.tls);updateChildOrigins(current.host);old.stop();return actual;
   };
   let closing:Promise<void>|undefined;
-  const close=()=>closing??=(async()=>{clearInterval(timer);clearTimeout(backupPrune);clearTimeout(enginePrune);stopAutoChecks();stopZaiMaintenance();stopDeepaiMaintenance();stopDeepaiFixRouting();closeDeepaiLogins();closeDeepaiProofHelpers();stopClaimScheduler();autoGenerate.stop();stopGeneratorWorker();clearAllCaptchaCards();stopZaiProxyVerify();captchaPool.stop();stopNotifier();stopRecheck();stopPool();logEvent('info','gateway','Polygate is stopping');stopMcp();flushKeys();server.stop(true);stopHttps();stopBridge();closeSocksBridges();stopAgent();await Promise.all([stopWarp(),stopPsiphon(),stopSurfshark(),stopEngine()]);})();
+  const close=()=>closing??=(async()=>{clearInterval(timer);clearTimeout(backupPrune);clearTimeout(enginePrune);stopAutoChecks();stopZaiMaintenance();stopDeepaiMaintenance();stopDeepaiFixRouting();closeDeepaiLogins();closeDeepaiProofHelpers();stopClaimScheduler();autoGenerate.stop();stopGeneratorWorker();stopSignupOnShutdown();clearAllCaptchaCards();stopZaiProxyVerify();captchaPool.stop();stopNotifier();stopRecheck();stopPool();logEvent('info','gateway','Polygate is stopping');stopMcp();flushKeys();server.stop(true);stopHttps();stopBridge();closeSocksBridges();stopAgent();await Promise.all([stopWarp(),stopPsiphon(),stopSurfshark(),stopEngine()]);})();
   if(process.env.POLYGATE_NO_DISCOVERY!=='1')discover().catch(e=>console.error('[catalog]',redactError(String(e))));
   startWarp().catch(e=>console.error('[warp]',redactError(String(e))));
   startPsiphon().catch(e=>console.error('[psiphon]',redactError(String(e))));

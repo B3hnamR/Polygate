@@ -41,6 +41,7 @@ globalThis.fetch = Object.assign(async (input: string | URL | Request, init?: Re
   if (init?.proxy && !isFixtureHost(new URL(init.proxy).hostname)) throw denied(init.proxy);
   if (!isFixtureHost(url.hostname)) {
     if(['gateway.qwenwork.ai','api1.qwenwork.ai'].includes(url.hostname))return qResponse(url,init);
+    if(url.hostname==='qwenwork.ai')return new Response('<!doctype html><html><head><title>QwenWork</title></head><body>'+('qwenwork app shell '.repeat(120))+'</body></html>',{headers:{'content-type':'text/html; charset=utf-8'}});
     if(['www.codebuddy.ai','www.workbuddy.ai','www.workbuddy.cn','copilot.tencent.com'].includes(url.hostname))return buddyResponse(url,init);
     if (url.href === 'https://api.github.com/repos/B3hnamR/Polygate/releases/latest') return Response.json({ draft: false, prerelease: false, tag_name: 'v0.0.0', assets: [] });
     if (harness && url.hostname === 'api.vercel.com') return Response.json({ error: { message: 'Fixture token refused' } }, { status: 403 });

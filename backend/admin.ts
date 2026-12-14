@@ -28,6 +28,7 @@ import { inspectKiloConfig, syncKiloReasoning } from './client-sync';
 import { autoGenerate } from './zai-autogen';
 import { repairStatus, runDoctor, runEnvironmentRepair } from './zai-doctor';
 import { browserStatus, installChromium, installStatus } from './browser';
+import { cancelSignup, signupStatus, startSignup } from './qwenwork-generator';
 import { clearFinishedWorkers, getWorkerDetails, getWorkerLogs, importGeneratedResultFiles, launchManualWorkers, listWorkers, publicGeneratorSettings, removeGeneratorWorker, stopGeneratorWorker, updateGeneratorSettings } from './zai-generator';
 import { clearZaiProxyLists, markZaiProxyOutcome, proxyFilterState, stopZaiProxyVerify, verifyPoolForZaiSignup, zaiProxyStatus } from './zai-proxies';
 import { abandonCaptchaCard, getCaptchaCardImage, listCaptchaCards, publishCaptchaCard, refreshCaptchaCard, resolveCaptchaCard, submitCaptchaCardSolve, waitForCaptchaAction } from './zai-captcha-cards';
@@ -254,6 +255,15 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   if(pathname==='/admin/browser'&&method==='GET')return json(res,200,browserStatus());
   if(pathname==='/admin/browser/install'&&method==='GET')return json(res,200,installStatus());
   if(pathname==='/admin/browser/install'&&method==='POST'){const b=await readJson(req);void installChromium(b.force===true);return json(res,200,installStatus());}
+  if(pathname==='/admin/qwenwork/signup'&&method==='GET')return json(res,200,signupStatus());
+  if(pathname==='/admin/qwenwork/signup'&&method==='POST'){
+    const p=settings.providers.find(p=>p.kind==='qwenwork');
+    if(!p)throw new GatewayError('QwenWork unavailable.',404);
+    const b=await readJson(req);
+    if(b.action==='cancel')return json(res,200,cancelSignup());
+    if(b.action!=='start')throw new GatewayError('Invalid QwenWork signup operation.',400);
+    return json(res,200,await startSignup(p,{source:b.source,vpnPick:typeof b.vpnPick==='string'?b.vpnPick:'',proxy:typeof b.proxy==='string'?b.proxy:'',email:typeof b.email==='string'?b.email:'',password:typeof b.password==='string'?b.password:'',timeoutMinutes:b.timeoutMinutes,headless:b.headless===true}));
+  }
   if(method==='POST'&&['/admin/qwenwork/accounts','/admin/qwenwork/inspect','/admin/qwenwork/capacity'].includes(pathname)){
     const p=settings.providers.find(p=>p.kind==='qwenwork');
     if(!p)throw new GatewayError('QwenWork unavailable.',404);

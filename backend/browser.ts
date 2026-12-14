@@ -132,4 +132,24 @@ export function requireChromium(): string {
   return exe;
 }
 
+// playwright-core is resolved at run time (never bundled into gateway.js): the source checkout uses
+// node_modules, the packaged app ships the same files under resources/playwright.
+export async function loadChromium(): Promise<any> {
+  const roots = [
+    resolve(process.cwd(), 'node_modules', 'playwright-core'),
+    resolve(dirname(import.meta.dir), 'node_modules', 'playwright-core'),
+    ...(typeof (process as any).resourcesPath === 'string' ? [join((process as any).resourcesPath, 'playwright')] : []),
+    resolve(import.meta.dir, 'playwright'),
+  ];
+  for (const root of roots) {
+    const entry = join(root, 'index.mjs');
+    if (!existsSync(entry)) continue;
+    try {
+      const mod = await import(entry);
+      if (mod?.chromium?.launchPersistentContext) return mod.chromium;
+    } catch { /* try the next root */ }
+  }
+  throw new GatewayError('The Playwright browser driver is not available in this build.', 500, 'browser_driver_missing');
+}
+
 export const __browserTest = { chromiumInDir, revisionOf, findPlaywrightCli };

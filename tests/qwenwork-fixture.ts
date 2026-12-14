@@ -1,4 +1,4 @@
-export const qFixture={remaining:120,offline:false,rejectOnce:false,id:'first',verifier:'',base:'https://api1.qwenwork.ai',refreshes:0,mints:0,exchanges:0,limited:'',last:''};
+export const qFixture={remaining:120,offline:false,rejectOnce:false,id:'first',verifier:'',base:'https://api1.qwenwork.ai',refreshes:0,mints:0,exchanges:0,limited:'',last:'',holdPolls:0};
 export function qResponse(url:URL,init?:RequestInit){
   const headers=new Headers(init?.headers);
   const auth=headers.get('authorization');
@@ -8,6 +8,7 @@ export function qResponse(url:URL,init?:RequestInit){
   if(url.hostname==='gateway.qwenwork.ai'){
     if(path==='/api/v1/deviceToken/poll'){
       qFixture.verifier=url.searchParams.get('verifier')||'';
+      if(qFixture.holdPolls>0){qFixture.holdPolls--;return Response.json({});}
       return Response.json({user_id:qFixture.id,user_name:'Fixture '+qFixture.id,token:'device-'+qFixture.id,refresh_token:'refresh-'+qFixture.id,expires_in:3600});
     }
     if(path==='/api/v1/deviceToken/refresh'){
