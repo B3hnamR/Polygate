@@ -166,13 +166,15 @@ function pruneCopies(log){
 // The running-app check comes first: when Polygate already runs, this start only brings it forward and never touches the copy it runs
 // from (refreshing that folder would delete its files from under it). The lock is handed to the copy when this start steps aside.
 // The lock is released before the copy starts, so the copy can take it; the copy is started detached and this start then steps aside.
+// Select the profile before Electron decides which instance owns it.
+if(process.env.POLYGATE_USER_DATA)app.setPath('userData',process.env.POLYGATE_USER_DATA);
 let copy='';
 if(!app.requestSingleInstanceLock())app.quit();
 else if((copy=relocate())){app.releaseSingleInstanceLock();spawn(copy,process.argv.slice(1),{detached:true,stdio:'ignore',env:{...process.env,[RELOCATED]:'1'}}).unref();app.exit(0);}
 else{
 app.on('second-instance',()=>{if(win&&!win.isDestroyed()){if(win.isMinimized())win.restore();win.show();win.focus();}});
 app.whenReady().then(async()=>{
-  if(process.env.POLYGATE_USER_DATA)app.setPath('userData',process.env.POLYGATE_USER_DATA);
+
   Menu.setApplicationMenu(null);app.setAppUserModelId('dev.polygate.desktop');
   const logDir=app.getPath('userData');fs.mkdirSync(logDir,{recursive:true});const logFile=path.join(logDir,'gateway.log');
   // The gateway's output is appended for as long as the app is installed; past 5 MB the old part is set aside (one previous file is kept).

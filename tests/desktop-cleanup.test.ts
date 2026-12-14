@@ -110,10 +110,12 @@ function fixture(options: { exe?: string; inherited?: boolean; failCopy?: boolea
   put(win.join(win.dirname(exe), 'resources', 'ui', 'index.html'), 'ui');
   const env: Record<string, string> = { LOCALAPPDATA: 'C:\\Local', PORTABLE_EXECUTABLE_DIR: 'C:\\Downloads', PORTABLE_EXECUTABLE_FILE: 'C:\\Downloads\\Portable.exe' };
   if (options.inherited !== false) env.POLYGATE_RELOCATED = '1';
+  const startup: string[] = [];
   const app = {
     isPackaged: options.packaged !== false, getVersion: () => version, getPath: () => 'C:\\Roaming',
-    requestSingleInstanceLock: () => true, releaseSingleInstanceLock() {}, exit() {}, quit() {}, on() {},
-    whenReady: () => ({ then() {} }),
+    setPath(name: string, value: string) { startup.push(name + '=' + value); },
+    requestSingleInstanceLock() { startup.push('lock'); return true; }, releaseSingleInstanceLock() {}, exit() {}, quit() {}, on() {},
+    whenReady: () => new Promise<void>(() => {}),
   };
   let now = Date.now();
   const context: any = {
@@ -133,10 +135,17 @@ function fixture(options: { exe?: string; inherited?: boolean; failCopy?: boolea
     },
   };
   const start = () => runInNewContext(mainSource, context);
-  return { put, copy, entries, key, ofs, env, removed, launches, errors, start, prune: () => context.pruneCopies(0), confirm: (window: unknown, result: string) => context.confirmDashboardStartup(window, result) };
+  return { startup, put, copy, entries, key, ofs, env, removed, launches, errors, start, prune: () => context.pruneCopies(0), confirm: (window: unknown, result: string) => context.confirmDashboardStartup(window, result) };
 }
 
 describe('portable cache ownership', () => {
+  test('an isolated profile is selected before checking for another desktop instance', () => {
+    const f = fixture({ packaged: false });
+    f.env.POLYGATE_USER_DATA = 'C:/Temp/isolated';
+    f.start();
+    expect(f.startup).toEqual(['userData=C:/Temp/isolated', 'lock']);
+  });
+
   test('incoming temp executable ignores the flag inherited from the 0.6.5 helper', () => {
     const f = fixture();
     f.put('C:\\Temp\\incoming\\.polygate-copy', `${version} 4 7 1234`);
