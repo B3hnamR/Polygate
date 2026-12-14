@@ -1,3 +1,5 @@
+import * as poolApi from '../backend/deepai-pool';
+import {spyOn} from 'bun:test';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { settings, DEEPAI_ID } from '../backend/state';
 import { enrollDeepaiAccount } from '../backend/deepai-auth';
@@ -484,4 +486,35 @@ test('deepaiChat fails over when an SSE stream opens 200 and emits response.fail
   expect(body).toContain('from-a2-sse');
   expect(a1.failures).toBeGreaterThan(0);
   expect(a2.status).toBe('ok');
+});
+
+test('early stream errors settle the attempt and split CRLF frames return JSON', async () => {
+  const p = makeProvider();
+  resetPool(1);
+  settings.providers = [p];
+  settings.deepai!.maxRetries = 0;
+  const account = enrollDeepaiAccount({apiKey:'dak_fixture_stream',name:'stream',source:'manual'}).account;
+  account.checkInNonce='a'.repeat(32);
+  let failed=0;
+  const run=()=>deepaiChat(p,makeModel(),{messages:[{role:'user',content:'hi'}],stream:true},
+    new AbortController().signal,'direct','fixture',{before(){},failed(){failed++;}} as any);
+  const mock=spyOn(poolApi,'deepaiFetch').mockImplementation(async()=>new Response(new ReadableStream({
+    pull(controller){controller.error(new Error('interrupted'));},
+  }),{headers:{'content-type':'text/event-stream'}}));
+  try{
+    expect((await run()).status).toBe(502);
+    expect(failed).toBe(1);
+    expect(account.failures).toBeGreaterThan(0);
+    mock.mockImplementation(async()=>new Response(new ReadableStream({
+      start(c){
+        for(const chunk of ['data: {"type":"error","error":{"message":"early"}}\r','\n\r','\ndata: [DONE]\n\n'])
+          c.enqueue(new TextEncoder().encode(chunk));
+        c.close();
+      }
+    }),{headers:{'content-type':'text/event-stream'}}));
+    const result=await run();
+    expect(result.status).toBe(502);
+    expect(result.headers.get('content-type')).toBe('application/json; charset=utf-8');
+    expect(await result.json()).toMatchObject({error:{message:'early'}});
+  }finally{mock.mockRestore();}
 });

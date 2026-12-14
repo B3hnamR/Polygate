@@ -154,7 +154,8 @@ async function inspectDeepaiSseStart(res: Response): Promise<{ ok: true; respons
       if (value) {
         buffered.push(value);
         bufferedBytes += value.byteLength;
-        scan += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+        // CR and LF may arrive in different reads.
+        scan = (scan + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n');
       }
       if (done) {
         scan += decoder.decode().replace(/\r\n/g, '\n');
@@ -231,7 +232,7 @@ function wrapResponseBodySlot(res: Response, acct: DeepaiAccount, affinity: stri
           return;
         }
         if (trackSseOutcome && decoder && !sawStreamError) {
-          sseTail += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+          sseTail = (sseTail + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n');
           let nl: number;
           while ((nl = sseTail.indexOf('\n')) >= 0) {
             const line = sseTail.slice(0, nl);
@@ -275,7 +276,10 @@ async function finalizeOkResponse(
   }
   const inspected = await inspectDeepaiSseStart(res);
   if (!inspected.ok) {
-    return { ok: false, rawText: inspected.rawText, status: 502, headers: res.headers };
+    const headers = new Headers({'content-type':'application/json; charset=utf-8'});
+    const retry = res.headers.get('retry-after');
+    if (retry) headers.set('retry-after', retry);
+    return { ok: false, rawText: inspected.rawText, status: 502, headers };
   }
   const converted = isResponses ? await responsesToChatSse(inspected.response, upstreamModelId) : inspected.response;
   return { ok: true, response: wrapResponseBodySlot(converted, acct, affinity, true) };
@@ -615,6 +619,10 @@ export async function deepaiChat(
       };
 
       const prepared = await prepareRequest(outbound);
+      let activeStatus: number;
+      let activeHeaders: Headers;
+      let activeRaw: string;
+
       let res: Response;
       try {
         res = await deepaiFetch(deepaiModelUrl(endpointPath), {
@@ -623,6 +631,21 @@ export async function deepaiChat(
           body: prepared.serialized,
           signal: reqSignal,
         }, activeRouteId);
+        if (res.ok) {
+          const finalized = await finalizeOkResponse(res, acct, affinity, isResponses, model.upstreamId);
+          if (finalized.ok) {
+            slotReleased = true; // Ownership of slot moves to response stream wrapper.
+            return finalized.response;
+          }
+          activeStatus = finalized.status;
+          activeHeaders = finalized.headers;
+          activeRaw = finalized.rawText;
+        } else {
+          activeStatus = res.status;
+          activeHeaders = res.headers;
+          activeRaw = await res.text().catch(() => '');
+        }
+
       } catch (e: any) {
         releaseOnce();
         accounting?.failed();
@@ -631,33 +654,14 @@ export async function deepaiChat(
         if (reqSignal.aborted) throw reqSignal.reason || e;
         acct.failures = (acct.failures || 0) + 1;
         persist();
+        dropStickyAccount(affinity, acct.id);
         if (!sameRetried.has(acct.id)) {
           sameRetried.add(acct.id);
           retrySameId = acct.id;
           continue;
         }
-        dropStickyAccount(affinity, acct.id);
         exclude.add(acct.id);
         continue;
-      }
-
-      let activeStatus: number;
-      let activeHeaders: Headers;
-      let activeRaw: string;
-
-      if (res.ok) {
-        const finalized = await finalizeOkResponse(res, acct, affinity, isResponses, model.upstreamId);
-        if (finalized.ok) {
-          slotReleased = true; // Ownership of slot moves to response stream wrapper.
-          return finalized.response;
-        }
-        activeStatus = finalized.status;
-        activeHeaders = finalized.headers;
-        activeRaw = finalized.rawText;
-      } else {
-        activeStatus = res.status;
-        activeHeaders = res.headers;
-        activeRaw = await res.text().catch(() => '');
       }
 
       let parsedErrUsage: unknown;
