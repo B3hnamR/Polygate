@@ -140,6 +140,7 @@ Pick your platform — everything binds locally by default on **`http://127.0.0.
 3. Follow **Welcome to Polygate** to choose a provider, discover models, test a request and connect your client. Press **Ctrl+K** to find pages, actions and settings or reopen **Setup wizard**. Press **Ctrl+/** for keyboard shortcuts. Choose **Comfortable**, **Compact** or **Dense** under **Settings** to adjust spacing. The tray shows gateway health and lets you pause or resume the gateway. Switch between full and compact windows from the tray or with **Ctrl+Shift+M**.
 4. If startup stalls, check the tray and %LOCALAPPDATA%\Polygate\portable\startup.log. Exit Polygate from the tray before repairing. Hold **Shift** while opening the EXE, or run the EXE with --repair from PowerShell. A repair needs room for a second copy while files are verified. If the download itself is damaged, download it again.
 5. The versioned cache lives in %LOCALAPPDATA%\Polygate\portable. Older builds used %LOCALAPPDATA%\Polygate\app. Your keys and settings are separate in %APPDATA%\Polygate\state (vault.key and settings.vault). Repair replaces application files only.
+6. To launch at sign-in, open **Settings → Desktop app**, enable **Start with Windows**, and confirm. Optionally select **Start minimized** to start in the system tray at sign-in. Both options are off by default. Manual launches open the dashboard. If you move the portable EXE, disable startup first and enable it again from the new location.
 
 > **Unsigned executable:** Windows SmartScreen may prompt before running. Every release publishes a `.sha256` file so you can verify the download checksum before running it.
 
@@ -188,6 +189,12 @@ sudo bash install.sh --update
 ---
 
 ## Connect Your Client
+
+**Live performance** on Overview refreshes every 10 seconds. Use the slider to inspect each of the last 30 minutes. Speed divides output tokens by total request time for successful requests with reported output. Latency averages successful request times. A dash means no sample.
+
+**Observed uptime** uses the last 24 hours of retained requests. Each minute with a successful response or an upstream failure counts once. A minute counts as up if any request succeeded. Idle minutes, cancellations and local errors do not count. No background provider calls are required.
+
+If the network drops, the dashboard keeps drafts and the last known state visible. It retries the gateway while the dashboard is visible and refreshes when the network returns. It never automatically resends a model request as part of reconnection.
 
 Open **Overview** (or **Keys**) to copy your Base URL and default `pg_` client key, then configure any OpenAI- or Anthropic-compatible client.
 
