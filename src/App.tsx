@@ -92,9 +92,30 @@ export function App(){
     document.querySelector<HTMLElement>('.page-header h1')?.focus({preventScroll:true});
     },[page]);
   const setNotice:Notice=useCallback((message,kind='ok')=>setToast(message?{message,kind,seq:++toasts.current}:null),[]);
-  const refresh=useCallback(async()=>{const id=++latest.current;try{const next=await api('/admin/state');if(id===latest.current){setData(next);setError('');}}catch(e:any){if(id===latest.current){if(e.status===401)setAuth('login');else setError(e.message);}}},[]);
+  const [offline,setOffline]=useState(()=>!navigator.onLine);
+  const refresh=useCallback(async()=>{
+    const id=++latest.current;
+    const timeout=AbortSignal.timeout(12000);
+    try{
+      const next=await api('/admin/state',undefined,timeout);
+      if(id===latest.current){setData(next);setError('');}
+    }catch(e:any){
+      if(id!==latest.current)return;
+      if(e.status===401){setError('');setAuth('login');}
+      else setError(timeout.aborted?'Gateway timed out.':e.message||'Gateway unreachable.');
+    }
+  },[]);
+  // Keep the dashboard mounted while disconnected. Local gateways can still
+  // work offline. Only refresh read-only state, never replay a user request.
+  useEffect(()=>{
+    const lost=()=>setOffline(true);
+    const restored=()=>{setOffline(false);if(auth==='ok')void refresh();};
+    window.addEventListener('offline',lost);
+    window.addEventListener('online',restored);
+    return ()=>{window.removeEventListener('offline',lost);window.removeEventListener('online',restored);};
+  },[auth,refresh]);
   // The desktop app signs in with its token; the web dashboard with the password (session cookie).
-  useEffect(()=>{(async()=>{try{if(hasToken()){await api('/admin/session',{});dropToken();setAuth('ok');}else{const who=await api('/admin/whoami');setAuth(who.authenticated?'ok':'login');}}catch(e:any){if(e.status===401)setAuth('login');else{setAuth('ok');setError(e.message);}}})();},[]);
+  useEffect(()=>{(async()=>{try{if(hasToken()){await api('/admin/session',{},AbortSignal.timeout(12000));dropToken();setAuth('ok');}else{const who=await api('/admin/whoami',undefined,AbortSignal.timeout(12000));setAuth(who.authenticated?'ok':'login');}}catch(e:any){if(e.status===401)setAuth('login');else{setAuth('ok');setError(e.message);}}})();},[]);
   useEffect(()=>{if(auth!=='ok')return;return tickWhileVisible(refresh,desktop.compact?2500:4000);},[refresh,auth,desktop.compact]);
   useEffect(()=>{if(!toast)return;const t=setTimeout(()=>setToast(null),toast.kind==='error'?10000:4500);return()=>clearTimeout(t);},[toast]);
   // signal: a cancellable action (its Cancel button aborts it); a cancel is reported as such, never as an error.
@@ -125,7 +146,15 @@ export function App(){
   const zaiProvider=data?.settings.providers.find(p=>p.kind==='zai');
   const deepaiProvider=data?.settings.providers.find(p=>p.kind==='deepai');
   const enableProvider=(p:Provider|undefined,label:string)=>{if(!p)return;void act('provider','/admin/providers',{...p,enabled:true},`${label} enabled`).then(ok=>{if(ok)void act('discover','/admin/discover',{providerId:p.id},'Model catalog refreshed');});};
-  return <>{shortcuts&&!desktop.compact&&<ShortcutHelp desktop={desktop.available} close={()=>setShortcuts(false)}/>}{menu&&data&&!desktop.compact&&<CommandMenu close={()=>setMenu(false)} commands={[
+  const connection=(error||offline)&&<div className="error-banner connection-status" role="status">
+    <AlertCircle size={18}/><span>
+      {offline?'Network offline. Local tools may still work.':error}
+      {error?' Reconnecting to the gateway automatically.':' Checking again when the network returns.'}
+      {error&&data?' Showing the last known state.':''}
+    </span>
+    {error&&<Button onClick={refresh}>Reconnect</Button>}
+  </div>;
+  return <>{(desktop.compact||agentOpen||zaiOpen||deepaiOpen)&&connection}{shortcuts&&!desktop.compact&&<ShortcutHelp desktop={desktop.available} close={()=>setShortcuts(false)}/>}{menu&&data&&!desktop.compact&&<CommandMenu close={()=>setMenu(false)} commands={[
     {label:'Keyboard shortcuts',keywords:'hotkeys help',run:()=>setShortcuts(true)},
     {label:'Setup wizard',run:()=>{remember('setup','started');setFinished(false);setPage('Overview');window.scrollTo(0,0);}},
     {label:'Copy base URL',run:()=>void copy(base)},
@@ -139,7 +168,7 @@ export function App(){
     <Sidebar page={page} data={data} go={setPage} search={()=>setMenu(true)} signOut={signOut}/>
     <main><button className="skip-main" onClick={()=>document.getElementById('page-title')?.focus()}>Skip to page content</button><header className="page-header"><div><div className="breadcrumb">Workspace <ChevronRight size={13}/> {inRouting(page)&&page!=='Routing'&&<>Routing <ChevronRight size={13}/> </>}{(page==='Z.ai'||page==='DeepAI')&&<>Providers <ChevronRight size={13}/> </>}{page}</div><h1 id="page-title" tabIndex={-1}>{page}</h1><p>{descriptions[page]}</p></div><div className="header-actions">{page!=='Z.ai'&&<button type="button" className="area-button" aria-label={`Z.ai (${zaiReady} ready)`} onClick={()=>{zaiFrom.current=page;setPage('Z.ai');}} title="Z.ai accounts, signups, verification inbox, and claims"><Bot size={16}/><span>Z.ai</span>{!!zaiReady&&<i className="area-count">{zaiReady}</i>}</button>}{page!=='DeepAI'&&<button type="button" className="area-button" aria-label={`DeepAI (${deepaiReady} ready)`} onClick={()=>{deepaiFrom.current=page;setPage('DeepAI');}} title="DeepAI Code accounts, PKCE sign-in, Theos quotas, and inference settings"><Cpu size={16}/><span>DeepAI</span>{!!deepaiReady&&<i className="area-count">{deepaiReady}</i>}</button>}<span className="header-divider" aria-hidden="true"/>{desktop.available&&<Button className="icon-only" onClick={()=>desktop.setCompact(true)} title="A small window to keep beside your work (Ctrl+Shift+M)" aria-label="Compact view"><Minimize2 size={15}/></Button>}{data&&<NotificationsMenu unread={data.notices||0} onChange={refresh}/>}{data&&(gs.state==='attention'?<button className="health-action" title={data.ready.issues[0]?.message} aria-label={(setup?'Finish setup':'Open checklist')+' — '+(data.ready.issues[0]?.message||'Gateway needs attention')} onClick={()=>{setPage('Overview');window.scrollTo(0,0);}}>{setup?'Finish setup':'Open checklist'}</button>:<Badge state={gs.badge}>{gs.label}</Badge>)}<Button disabled={!data||!!pending} onClick={()=>act('gateway','/admin/settings',{enabled:!data?.settings.enabled},data?.settings.enabled?'Gateway paused':'Gateway resumed')}>{data?.settings.enabled?<Pause size={15}/>:<Play size={15}/>} {data?.settings.enabled?'Pause gateway':'Resume gateway'}</Button></div></header>
 
-      {error&&<div className="error-banner" role="alert"><AlertCircle size={18}/><span>{error}</span><Button onClick={refresh}>Reconnect</Button></div>}
+      {connection}
       {data&&<UpdateBanner updates={updates} openSettings={()=>{setPage('Settings');window.scrollTo(0,0);}}/>}
       {!data?<div className="loading"><Loader2 className="spin"/> Loading your workspace…</div>:<div className="page-content">
         {page==='Overview'&&setup&&<Setup data={data} go={setPage} base={base} apiKey={key} copy={copy} pending={pending} perform={action} finish={()=>{remember('setup','done');setFinished(true);}}/>}

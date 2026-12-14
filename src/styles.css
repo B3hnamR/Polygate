@@ -1594,3 +1594,6 @@ details[data-set][open]>summary:focus-visible{outline-offset:0}
 .account-search .zai-filter-row{flex:1;min-width:min(100%,200px);margin:0}
 .account-search .zai-filter-row input{width:100%;min-width:0}
 .account-search label{display:flex;align-items:center;gap:6px;font-size:var(--fs-md)}
+.connection-status{overflow-wrap:anywhere;flex-wrap:wrap}
+.connection-status span{flex:1;min-width:min(160px,100%)}
+#root>.connection-status{position:fixed;inset:auto 8px 8px;z-index:60;margin:0;padding:10px;background:var(--surface);box-shadow:0 2px 12px rgb(0 0 0 / .15)}
