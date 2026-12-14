@@ -33,18 +33,89 @@ const section = name => page.locator('section').filter({ has: page.getByRole('he
 const text = () => page.evaluate(() => document.body.innerText);
 await page.goto(`http://127.0.0.1:${port}`); await page.getByLabel('Password', { exact: true }).fill(token); await page.getByRole('button', { name: 'Sign in', exact: true }).click(); await page.getByRole('heading', { name: 'Overview', exact: true, level: 1 }).waitFor();
 await step('wrong password is refused', async () => { await page.getByRole('button', { name: 'Sign out', exact: true }).click(); await page.getByLabel('Password', { exact: true }).fill('nope'); await expectRefusal('/admin/login', 401, /^Incorrect password$/, () => page.getByRole('button', { name: 'Sign in', exact: true }).click()); await page.getByRole('heading', { name: 'Sign in to Polygate', exact: true }).waitFor(); await page.getByLabel('Password', { exact: true }).fill(token); await page.getByRole('button', { name: 'Sign in', exact: true }).click(); await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor(); });
-await step('add an OpenAI-compatible provider', async () => { await go('Providers'); await page.getByRole('button', { name: 'Add provider' }).click(); await page.locator('input[placeholder="My compatible endpoint"]').fill('Mock'); await page.locator('input[type=url]').fill(`http://127.0.0.1:${mport}/v1`); await page.getByRole('button', { name: 'Save provider' }).click(); await page.waitForTimeout(900); if (!/Mock/.test(await text())) throw new Error('provider not listed'); });
+await step('Sidebar groups, pinned actions and icon view persist',async()=>{
+  const rail=page.locator('.gateway-rail');
+  const button=name=>rail.getByRole('button',{name,exact:true});
+  await button('Monitoring').click();
+  await expect(button('Requests')).toBeHidden();
+  await button('Collapse sidebar').click();
+  await expect(button('Requests')).toBeVisible();
+  await page.reload();
+  await button('Expand sidebar').click();
+  await expect(button('Monitoring')).toHaveAttribute('aria-expanded','false');
+  await button('Monitoring').click();
+  await page.setViewportSize({width:390,height:680});
+  await button('Expand sidebar').click();
+  await expect(button('Guide')).toBeInViewport();
+  await expect(button('Settings')).toBeInViewport();
+  await page.keyboard.press('Escape');
+  await expect(button('Expand sidebar')).toBeFocused();
+  await page.setViewportSize({width:1360,height:1000});
+  await expect(button('Collapse sidebar')).toBeVisible();
+});
+await step('Shortcut help and persistent density',async()=>{
+  await page.keyboard.press('Control+/');
+  await page.getByRole('dialog',{name:'Keyboard shortcuts'}).waitFor();
+  await page.keyboard.press('Escape');
+  await go('Settings');
+  const density=page.getByRole('radiogroup',{name:'Layout density'});
+  await density.getByRole('radio',{name:'Dense',exact:true}).click();
+  await page.reload();
+  await expect(density.getByRole('radio',{name:'Dense',exact:true})).toHaveAttribute('aria-checked','true');
+  await expect(page.locator('html')).toHaveAttribute('data-density','dense');
+  await density.getByRole('radio',{name:'Comfortable'}).click();
+  await go('Overview');
+});
+await step('setup, disabled Playground, search and page restore', async () => {
+  await page.getByRole('button',{name:'Choose a provider'}).click();
+  await go('Playground');
+  await page.getByRole('button',{name:'Enable a provider'}).click();
+  await page.getByRole('heading',{name:'Providers',level:1}).waitFor();
+  await page.evaluate(()=>window.scrollTo(0,500));
+  await page.keyboard.press('Control+k');
+  const search=page.getByRole('combobox',{name:'Search pages, settings and actions'});
+  await search.fill('appearance');await search.press('Enter');
+  await page.locator('[data-set="Appearance"] summary').waitFor();
+  await page.getByRole('button',{name:'Collapse all'}).click();
+  await page.getByLabel('Search settings').fill('webhook');
+  await expect(page.locator('[data-set="Alerts"]')).toBeVisible();
+  await expect(page.locator('[data-set="Appearance"]')).toBeHidden();
+  await go('Providers');
+  await expect.poll(()=>page.evaluate(()=>scrollY)).toBe(0);
+  await page.reload();
+  await page.getByRole('heading',{name:'Providers',level:1}).waitFor();
+});
+await step('add an OpenAI-compatible provider', async () => { await go('Providers'); await page.getByRole('button', { name: 'Add provider' }).click(); await page.locator('input[placeholder="My compatible endpoint"]').fill('Mock'); await page.locator('input[type=url]').fill(`http://127.0.0.1:${mport}/v1`); await page.getByRole('dialog').getByRole('button',{name:'Add provider'}).click(); await page.waitForTimeout(900); if (!/Mock/.test(await text())) throw new Error('provider not listed'); });
 await step('Models: refresh catalog lists the mock model', async () => { await go('Models'); await page.getByRole('button', { name: 'Refresh catalog' }).click(); await page.waitForTimeout(2500); if (!/mock-model/.test(await text())) throw new Error('mock-model missing; page: ' + (await text()).slice(0, 160).replace(/\n/g, ' | ')); });
 await step('Models: Check marks it available', async () => { const row = page.locator('tr', { hasText: 'mock-model' }); await row.getByRole('button', { name: 'Check' }).click(); await page.waitForTimeout(3000); if (!/Available/i.test(await row.innerText())) throw new Error('row: ' + (await row.innerText()).replace(/\n/g, ' | ')); });
+await step('Favorites survive navigation',async()=>{
+  await page.getByRole('button',{name:/^Favorite .*mock-model/}).click();
+  await go('Providers');
+  await page.getByLabel('Search providers').fill('Mock');
+  await page.getByLabel('Enabled only').check();
+  await expect(page.locator('.provider-row')).toHaveCount(1);
+  await go('Models');
+  await expect(page.getByRole('button',{name:/^Favorite .*mock-model/})).toHaveAttribute('aria-pressed','true');
+});
+await step('Wizard tests a mock model and completes client setup',async()=>{
+  await go('Overview');
+  const setup=page.getByRole('region',{name:'First steps'});
+  await setup.getByRole('button',{name:'Send test',exact:true}).click();
+  await setup.getByRole('button',{name:'Copy model ID'}).waitFor();
+  await setup.getByRole('button',{name:'I connected my client'}).click();
+  await expect(setup).toHaveCount(0);
+  await expect(page.getByRole('group',{name:'Hourly activity'}).getByRole('button')).toHaveCount(24);
+});
 await step('Playground: a request returns the answer', async () => { await go('Playground'); const box = page.locator('textarea[placeholder^="Ask your model"]'); await box.fill('hello'); await page.locator('main').getByRole('button', { name: 'Send', exact: true }).click(); await page.getByText('mock says hi', { exact: true }).waitFor(); });
 await step('Chains: new chain dialog opens without saving', async () => { await go('Chains'); await page.getByRole('button', { name: 'New chain', exact: true }).click(); const dialog = page.getByRole('dialog', { name: 'New chain', exact: true }); await dialog.waitFor(); await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'hidden' }); });
 await step('WARP: status is on its own page', async () => { await go('WARP'); await page.getByRole('heading', { name: 'Cloudflare WARP', exact: true }).waitFor(); });
 // WARP opens Routing; this visit only reads local status, without keys or server-list updates.
 await step('Surfshark: passive status is on its own page', async () => { await go('Surfshark'); await page.locator('.surfshark-panel').getByRole('heading', { name: 'Surfshark', exact: true, level: 2 }).waitFor(); });
 await step('Requests page lists that request', async () => { await go('Requests'); await page.waitForTimeout(800); if (!/mock/.test(await text())) throw new Error((await text()).slice(0, 200).replace(/\n/g, ' | ')); });
-await step('Routing: add a proxy route, disable and enable it, delete it', async () => { await go('Routing'); await page.getByRole('tab', { name: 'List', exact: true }).click(); await page.getByRole('button', { name: 'Add route', exact: true }).click(); await page.locator('input[placeholder="My network route"]').fill('Dead proxy'); await page.getByLabel(/^Endpoint URL/).fill('http://127.0.0.1:9'); await page.getByRole('button', { name: 'Save route', exact: true }).click(); const row = page.locator('.route-ticket', { has: page.getByText('Dead proxy', { exact: true }) }); await row.waitFor(); const toggle = row.getByRole('switch'); await toggle.setChecked(false); await page.waitForTimeout(700); if (await toggle.isChecked()) throw new Error('disable did not persist'); await toggle.setChecked(true); await row.getByRole('button', { name: /Delete|Remove/ }).click(); const confirm = page.getByRole('dialog'); await confirm.waitFor(); await confirm.getByRole('button', { name: /Delete|Remove/ }).click(); await row.waitFor({ state: 'hidden' }); });
+await step('Routing: add a proxy route, disable and enable it, delete it', async () => { await go('Routing'); await page.getByRole('tab', { name: 'List', exact: true }).click(); await page.getByRole('button', { name: 'Add route', exact: true }).click(); await page.locator('input[placeholder="My network route"]').fill('Dead proxy'); await page.getByLabel(/^Endpoint URL/).fill('http://127.0.0.1:9'); await page.getByRole('button', { name: 'Save route', exact: true }).click(); const row = page.locator('.route-ticket', { has: page.getByText('Dead proxy', { exact: true }) }); await row.waitFor(); await row.getByRole('button',{name:'Disable',exact:true}).click(); await row.getByRole('button',{name:'Enable',exact:true}).click(); await row.getByRole('button',{name:'Disable',exact:true}).waitFor(); await row.getByRole('button', { name: /Delete|Remove/ }).click(); const confirm = page.getByRole('dialog'); await confirm.waitFor(); await confirm.getByRole('button', { name: /Delete|Remove/ }).click(); await row.waitFor({ state: 'hidden' }); });
 await step('Routing: Direct policy radio persists', async () => {
   await go('Routing'); await page.getByRole('tab', { name: 'List', exact: true }).click();
+  await page.locator('.route-advanced > summary').click();
   const group = page.getByRole('radiogroup', { name: 'When to use your own address', exact: true });
   const label = await group.getByRole('radio', { checked: true }).evaluate(e => e.closest('label').querySelector('strong').textContent);
   if (!label) throw new Error('Direct policy has no selected radio');
@@ -53,7 +124,7 @@ await step('Routing: Direct policy radio persists', async () => {
   const save = page.waitForResponse(r => new URL(r.url()).pathname === '/admin/settings' && r.request().method() === 'POST');
   await target.click(); if (!(await save).ok()) throw new Error('Direct policy save failed');
   await expect(target).toBeChecked();
-  await go('Settings'); await go('Routing');
+  await go('Settings'); await go('Routing'); await page.locator('.route-advanced > summary').click();
   await expect(target).toBeChecked();
   const restore = page.waitForResponse(r => new URL(r.url()).pathname === (label === 'Never' ? '/admin/routes/toggle' : '/admin/settings') && r.request().method() === 'POST');
   const original = group.getByRole('radio', { name: new RegExp('^' + label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b') });
@@ -62,14 +133,42 @@ await step('Routing: Direct policy radio persists', async () => {
   await expect(original).toBeChecked();
 });
 await step('Settings: save limits', async () => { await go('Settings'); await section(/^Gateway limits\b/).getByRole('button', { name: 'Save settings', exact: true }).click(); await page.getByText('Gateway settings saved', { exact: true }).waitFor(); });
-await step('Settings: create a key', async () => { const keys = section('Client API keys'); await keys.getByRole('button', { name: 'New key', exact: true }).click(); await keys.getByLabel('Name', { exact: true }).fill('scen key'); await keys.getByRole('button', { name: 'Create key', exact: true }).click(); await keys.getByText('scen key', { exact: true }).waitFor(); });
+await step('Settings: create a key', async () => { const keys = section('Client API keys'); await keys.getByRole('button', { name: 'Create API key', exact: true }).click(); await page.getByPlaceholder('Coding client').fill('scen key'); await page.getByRole('dialog').getByRole('button', { name: 'Create key', exact: true }).click(); await page.getByRole('dialog').getByRole('button',{name:'Done'}).click(); await keys.getByText('scen key', { exact: true }).waitFor(); });
 await step('Settings: wrong current password is refused', async () => { const security = section('Dashboard security'); await security.getByLabel('Current password', { exact: true }).fill('wrong'); await security.getByLabel(/^New password/).fill('Newpassword123!'); await security.getByLabel('Repeat new password', { exact: true }).fill('Newpassword123!'); await expectRefusal('/admin/password', 403, /Current password is incorrect/, () => security.getByRole('button', { name: 'Change password', exact: true }).click()); });
 await step('Settings: webhook rejects a non-URL', async () => { const alerts = section(/^Alerts\b/); await alerts.getByLabel(/^Webhook URL/).fill('not a url'); await expectRefusal('/admin/notify/settings', 400, /^Enter a complete URL including its protocol$/, () => alerts.getByRole('button', { name: 'Save & send test', exact: true }).click()); });
-await step('Relays: both dialogs open, Deploy needs a token, a bad plan check shows an error', async () => { await go('Relays'); for (const n of ['Vercel', 'Netlify']) { await page.getByRole('button', { name: new RegExp('Deploy ' + n) }).click(); const deploy = page.getByRole('button', { name: 'Deploy', exact: true }); if (await deploy.isEnabled()) throw new Error(n + ' Deploy enabled with no token'); await page.getByRole('button', { name: 'Cancel', exact: true }).click(); } await page.getByRole('button', { name: /Deploy Vercel/ }).click(); await page.locator('input[type=password]').fill('x'.repeat(12)); await expectRefusal('/admin/relays/inspect', 400, /Vercel refused the request \(HTTP 403/, () => page.getByRole('button', { name: 'Check my plan', exact: true }).click()); await page.keyboard.press('Escape'); });
-await step('Proxies: a private-only list explains itself', async () => { await go('Proxies'); await page.getByRole('button', { name: 'My proxies and lists', exact: true }).click(); await page.locator('textarea').fill('127.0.0.1:8080\n192.168.1.5:3128'); await page.getByRole('button', { name: 'Check these now', exact: true }).click(); await page.locator('.scan-strip').filter({ hasText: 'No proxy addresses were found.' }).waitFor(); });
+await step('Relays: both dialogs open, Deploy needs a token, a bad plan check shows an error', async () => { await go('Relays'); for (const n of ['Vercel', 'Netlify']) { await page.getByRole('button', { name: new RegExp('Deploy ' + n) }).click(); const deploy = page.getByRole('button', { name: 'Deploy', exact: true }); if (await deploy.isEnabled()) throw new Error(n + ' Deploy enabled with no token'); await page.keyboard.press('Escape'); } await page.getByRole('button', { name: /Deploy Vercel/ }).click(); await page.locator('input[type=password]').fill('x'.repeat(12)); await expectRefusal('/admin/relays/inspect', 400, /Vercel refused the request \(HTTP 403/, () => page.getByRole('button', { name: 'Check my plan', exact: true }).click()); await page.keyboard.press('Escape'); });
+await step('Proxies: a private-only list explains itself', async () => { await go('Proxies'); await page.getByRole('button', { name: 'My proxies and lists', exact: true }).click(); await page.getByLabel('Proxies or links to lists').fill('127.0.0.1:8080\n192.168.1.5:3128'); await page.getByRole('button', { name: 'Check these now', exact: true }).click(); await page.locator('.scan-strip').filter({ hasText: 'No proxy addresses were found.' }).waitFor(); });
 await step('Proxies: tabs and filter respond', async () => { for (const tab of ['Model-ready', 'Failed', 'All']) { await page.getByRole('tab', { name: new RegExp(tab) }).click(); await page.waitForTimeout(200); } await page.locator('input[aria-label="Filter proxies"]').fill('1.2.3'); await page.waitForTimeout(500); });
 await step('Pause and resume the gateway', async () => { await page.getByRole('button', { name: 'Pause gateway' }).click(); await page.waitForTimeout(700); if (!(await page.getByRole('button', { name: 'Resume gateway' }).count())) throw new Error('no Resume after Pause'); await page.getByRole('button', { name: 'Resume gateway' }).click(); await page.waitForTimeout(600); });
-await step('Notifications menu opens and clears', async () => { await page.locator('.header-actions').getByRole('button', { name: /^Notifications(?:, \d+ unread)?$/ }).click(); const dialog = page.getByRole('dialog', { name: 'Notifications', exact: true }); await dialog.waitFor(); const cleared = page.waitForResponse(r => new URL(r.url()).pathname === '/admin/notifications/clear' && r.request().method() === 'POST'); await dialog.getByRole('button', { name: 'Clear', exact: true }).click(); if (!(await cleared).ok()) throw new Error('Notifications clear failed'); await dialog.getByText('Nothing yet.', { exact: false }).waitFor(); await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'hidden' }); });
+await step('Notifications group, filter and dismiss matching entries', async () => {
+  const url = '**/admin/notifications';
+  let items = ['warning','warning','info'].map((type,i) => ({
+    type, id:String(i), title:type==='info'?'Ready':'Offline', message:'Example', time:Date.now(), read:i===2
+  }));
+  await page.route(url, route => route.fulfill({ json:{items, unread:items.filter(i=>!i.read).length} }));
+  await page.route(url+'/dismiss', route => {
+    const {ids} = route.request().postDataJSON();
+    items = items.filter(item=>!ids.includes(item.id));
+    return route.fulfill({json:{ok:true}});
+  });
+  const dialog = page.getByRole('dialog',{name:'Notifications',exact:true});
+  try {
+    await page.locator('.header-actions').getByRole('button',{name:/^Notifications/}).click();
+    await dialog.getByText('Offline \u00d7 2',{exact:true}).waitFor();
+    const filter = dialog.getByLabel('Filter notifications');
+    await filter.selectOption('unread');
+    await dialog.getByText('Ready',{exact:true}).waitFor({state:'hidden'});
+    await dialog.getByRole('button',{name:'Dismiss Offline'}).click();
+    await dialog.getByText('No matching notifications.').waitFor();
+    await filter.selectOption('all');
+    await dialog.getByText('Ready',{exact:true}).waitFor();
+  } finally {
+    await page.keyboard.press('Escape');
+    await page.unroute(url);
+    await page.unroute(url+'/dismiss');
+  }
+});
+await step('Notifications menu opens and clears', async () => { await page.locator('.header-actions').getByRole('button', { name: /^Notifications(?:, \d+ unread)?$/ }).click(); const dialog = page.getByRole('dialog', { name: 'Notifications', exact: true }); await dialog.waitFor(); const cleared = page.waitForResponse(r => new URL(r.url()).pathname === '/admin/notifications/clear' && r.request().method() === 'POST'); await dialog.getByRole('button', { name: 'Clear', exact: true }).click(); if (!(await cleared).ok()) throw new Error('Notifications clear failed'); await dialog.getByText('No notifications yet.', { exact: false }).waitFor(); await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'hidden' }); });
 console.log(results.join('\n')); console.log(errs.length ? '\nnetwork/page problems:\n' + [...new Set(errs)].join('\n') : '\nno network or page errors');
 failures += errs.length;
 } catch (error) { failures++; console.error(error); }

@@ -11,7 +11,7 @@ const token = 'crawl-admin-token';
 const problems = [], log = [];
 let child, browser, current = 'Sign in';
 const pages = ['Overview', 'Models', 'Chains', 'Providers', 'Relays', 'Routing', 'WARP', 'Surfshark', 'Playground', 'Requests', 'Proxies', 'Settings'];
-const safeButtons = new Set(['New key', 'New chain', 'Preview routing']);
+const safeButtons = new Set(['Create API key', 'New chain', 'Preview routing']);
 const safeTabs = new Set(['List', 'Map', 'Model-ready', 'Failed', 'All', 'Server IP address', 'My domain', 'Own certificate']);
 const tabName = label => new RegExp('^' + label + '(?:\\s+\\d[\\d,]*)?$');
 const identity = loc => loc.evaluate(e => JSON.stringify([e.tagName, e.getAttribute('role'), e.getAttribute('aria-label'), e.textContent?.replace(/\s+/g, ' ').trim(), e.getAttribute('type')]));
@@ -21,10 +21,10 @@ async function exerciseControl(page, loc, control) {
   let close;
   if (control.role === 'tab') {
     await loc.evaluate(e => { if (e.getAttribute('aria-selected') !== 'true') throw new Error('Tab was not selected'); });
-  } else if (control.label === 'New key') {
-    const keys = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Client API keys', exact: true }) });
+  } else if (control.label === 'Create API key') {
+    const keys = page.getByRole('dialog',{name:'Create an API key',exact:true});
     await keys.getByRole('button', { name: 'Create key', exact: true }).waitFor();
-    close = async () => { await keys.getByRole('button', { name: 'Cancel', exact: true }).click(); await keys.getByRole('button', { name: 'New key', exact: true }).waitFor(); };
+    close = async () => { await keys.getByRole('button', { name: 'Cancel', exact: true }).click(); await keys.waitFor({state:'hidden'}); };
   } else {
     const dialog = page.getByRole('dialog', { name: control.label, exact: true });
     await dialog.waitFor();

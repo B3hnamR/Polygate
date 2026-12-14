@@ -50,7 +50,7 @@ test('UI harnesses fail closed and the crawler does not select controls by index
   const scenarios = readFileSync(new URL('../scripts/ui-scenarios.mjs', import.meta.url), 'utf8');
   expect(crawl).not.toContain('.nth(');
   expect(crawl).toContain('safeButtons'); expect(crawl).toContain('control.identity');
-  expect(crawl).toContain("control.label === 'New key'");
+  expect(crawl).toContain("control.label === 'Create API key'");
   expect(crawl).toContain("name: 'Create key'");
   expect(crawl).toContain('tabName(control.label)');
   expect(crawl).toContain('process.exitCode = problems.length ? 1 : 0');
@@ -190,6 +190,10 @@ function controlFixture(kind: 'tab' | 'inline' | 'dialog', selected = true, dial
       if (role === 'heading') { expect(kind).toBe('inline'); expect(name).toBe('Client API keys'); return {}; }
       expect(kind).toBe('dialog'); expect(role).toBe('dialog'); expect(name).toBe(dialogName);
       return {
+        getByRole(role:string,{name,exact}:any){
+          expect(role).toBe('button'); expect(exact).toBe(true);
+          return {async waitFor(){calls.push('wait '+name);},async click(){expect(name).toBe('Cancel');calls.push('cancel');}};
+        },
         async waitFor(options?: { state: string }) { calls.push(options?.state === 'hidden' ? 'dialog hidden' : 'dialog visible'); },
         locator(selector: string) { expect(selector).toBe('.preview-result'); return { async waitFor() { calls.push('preview ready'); } }; },
       };
@@ -211,10 +215,10 @@ test('crawler selects tabs without treating them as dialogs or waiting for their
   await expect(exerciseControl(broken.page, broken.loc, { role: 'tab', label: 'Map' })).rejects.toThrow('Tab was not selected');
 });
 
-test('crawler cancels inline key forms and closes only named dialogs, preserving alerts', async () => {
-  const inline = controlFixture('inline');
-  expect(await exerciseControl(inline.page, inline.loc, { role: 'button', label: 'New key' })).toEqual(['new failure']);
-  expect(inline.calls).toEqual(['click', 'wait Create key', 'cancel', 'wait New key']);
+test('crawler cancels key dialogs and closes only named dialogs, preserving alerts', async () => {
+  const inline = controlFixture('dialog',true,'Create an API key');
+  expect(await exerciseControl(inline.page, inline.loc, { role: 'button', label: 'Create API key' })).toEqual(['new failure']);
+  expect(inline.calls).toEqual(['click', 'wait Create key', 'cancel', 'dialog hidden']);
   const dialog = controlFixture('dialog');
   expect(await exerciseControl(dialog.page, dialog.loc, { role: 'button', label: 'New chain' })).toEqual(['new failure']);
   expect(dialog.calls).toEqual(['click', 'dialog visible', 'escape', 'dialog hidden']);
