@@ -1,0 +1,21 @@
+.wb{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--pg-gap)}
+.wb .section-block{margin-bottom:0}
+.wb-bar,.wb-filters,.wb-model,.wb-health{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.wb-bar h2{margin:0}
+.wb .form-section p{margin:10px 0 0;overflow-wrap:anywhere}
+.wb-connect{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto;gap:14px;align-items:end;margin-top:18px}
+.wb .wb-connect .field{margin:0;min-width:0}
+.wb-connect .button{min-height:42px}
+.wb-health{justify-content:space-between;padding:18px 22px;gap:20px}
+.wb-health strong{display:block;font-size:var(--fs-xl);margin-top:5px}
+.wb small{display:block;color:var(--muted);font-size:var(--fs-sm)}
+.wb-filters,.wb-note{padding:0 20px 14px}
+.wb-filters input[type=search]{flex:1;min-width:min(100%,210px)}
+.wb-filters .select{min-width:140px}
+.wb-filters .toggle-row{border:0;gap:12px;padding:0}
+.wb-model{flex-wrap:nowrap;cursor:pointer;overflow-wrap:anywhere;font-weight:600}
+.wb-model input{accent-color:var(--accent)}
+.wb td small{margin-top:5px}
+.wb td .button{padding:5px 9px}
+@media(max-width:1060px){.wb-connect{grid-template-columns:1fr 1fr}.wb-connect .button{grid-column:1/-1;justify-content:center}}
+@media(max-width:650px){.wb-connect{grid-template-columns:minmax(0,1fr)}.wb-health{display:grid;grid-template-columns:1fr 1fr}.wb .wb-bar h2{white-space:normal}}
