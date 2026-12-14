@@ -18,7 +18,10 @@ const count=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0?v:0;
 export function parseWorkbuddyCatalog(doc:any){
   if(!Array.isArray(doc?.data)||!doc.data.length)throw new GatewayError('WorkBuddy returned no models. Check the panel catalog and account availability.',502);
   const seen=new Set<string>();
-  return (doc.data as any[]).map(row=>{
+  const chat=(doc.data as any[]).filter(row=>!row?.image_generation&&!row?.video_generation&&
+    (!Array.isArray(row?.modalities?.output)||row.modalities.output.includes('text')));
+  if(!chat.length)throw new GatewayError('The panel did not list any chat models.',502);
+  return chat.map(row=>{
     const id=text(row?.id);
     if(!id||id!==row.id||id.length>=200||/[\s\x00-\x1f]/.test(id)||seen.has(id))
       throw new GatewayError('WorkBuddy returned an invalid or duplicate model ID.',502);
@@ -26,9 +29,9 @@ export function parseWorkbuddyCatalog(doc:any){
     return {id,name:text(row.name)||id,region:id.startsWith('global:')?'Global':id.startsWith('cn:')?'CN':'Default',
       context_length:count(row.context_length),maxOutput:count(row.max_output_tokens),
       reasoning:row.supports_reasoning===true||row.reasoning===true,
-      tool_call:row.supports_tool_call??row.tool_call??true,
-      ...(row.supports_images===true?{modalities:{input:['text','image']}}:{}),
-      credits:text(row.credits),promo:text(row.promo_label),promoCredits:text(row.promo_credits),
+      tool_call:row.supports_tool_call===true||row.tool_call===true,
+      ...(row.supports_images===true||(Array.isArray(row.modalities?.input)&&row.modalities.input.includes('image'))?{modalities:{input:['text','image']}}:{}),
+      paidVariantOf:text(row.paid_variant_of),credits:text(row.credits),promo:text(row.promo_label),promoCredits:text(row.promo_credits),
       tier:text(row.tier),vendor:text(row.vendor)};
   });
 }
@@ -65,7 +68,7 @@ export async function workbuddyHealth(p:Provider,route:string){
 export async function inspectWorkbuddy(p:Provider){
   const route=routeForProvider(p,'',true).id;
   const [catalog,health]=await Promise.all([workbuddyCatalog(p,route),workbuddyHealth(p,route).catch(()=>null)]);
-  return {catalog,health};
+  return {catalog,health,baseUrl:workbuddyBase(p.baseUrl)};
 }
 export async function workbuddyCapacity(p:Provider,id:string){
   if(!id||id.length>=200)throw new GatewayError('Choose a WorkBuddy model.',400);

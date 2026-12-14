@@ -60,7 +60,8 @@ export async function discover(providerId?: string){
           const catalog=await workbuddyCatalog(p,catalogRoute(p));
           if(!settings.providers.includes(p)||!p.enabled||config!==JSON.stringify([p.baseUrl,p.apiKey,p.selected]))continue;
           const keep=p.selected?.length?new Set(p.selected):null;
-          found=keep?catalog.filter(m=>keep.has(m.id)):catalog;
+          // Explicitly paid alternatives must be chosen by the user.
+          found=catalog.filter(m=>keep?keep.has(m.id):!m.paidVariantOf);
         }
         else if(p.kind==='openai'){
           try{const r=await networkFetch(p.baseUrl.replace(/\/$/,'')+'/models',{headers:p.apiKey?{authorization:`Bearer ${p.apiKey}`}:{},signal:cancellable(15000)},catalogRoute(p));if(!r.ok)throw new Error(`Catalog HTTP ${r.status}`);const data:any=await r.json();const list=data.data||data.models;if(!Array.isArray(list))throw new Error('Catalog response has no model list');found=list;
