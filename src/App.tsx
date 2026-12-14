@@ -1,4 +1,4 @@
-import {CommandMenu,ShortcutHelp,SettingsSearch,sections,recall,remember} from './workspace';
+import {CommandMenu,ShortcutHelp,Setup,SettingsSearch,sections,recall,remember} from './workspace';
 import {Star,Stethoscope} from 'lucide-react';
 import {AppearancePanel} from './appearance-panel';
 import {useState,useEffect,useCallback,useRef,type ReactNode,type CSSProperties} from 'react';
@@ -56,6 +56,15 @@ export function App(){
   const [shortcuts,setShortcuts]=useState(false);
   const [menu,setMenu]=useState(false);
   const [destination,setDestination]=useState('');
+  const [finished,setFinished]=useState(()=>recall('setup')==='done');
+  useEffect(()=>{
+    if(!data||finished)return;
+    const success=data.logs.some(l=>l.status>=200&&l.status<300);
+    if(!recall('setup')&&success){
+      remember('setup','done');setFinished(true);
+    }else if(!recall('setup'))remember('setup','started');
+  },[data,finished]);
+  const setup=!!data&&!finished;
   useEffect(()=>{
     if(!data||desktop.compact)return;
     const shortcut=(e:KeyboardEvent)=>{
@@ -118,6 +127,7 @@ export function App(){
   const enableProvider=(p:Provider|undefined,label:string)=>{if(!p)return;void act('provider','/admin/providers',{...p,enabled:true},`${label} enabled`).then(ok=>{if(ok)void act('discover','/admin/discover',{providerId:p.id},'Model catalog refreshed');});};
   return <>{shortcuts&&!desktop.compact&&<ShortcutHelp desktop={desktop.available} close={()=>setShortcuts(false)}/>}{menu&&data&&!desktop.compact&&<CommandMenu close={()=>setMenu(false)} commands={[
     {label:'Keyboard shortcuts',keywords:'hotkeys help',run:()=>setShortcuts(true)},
+    {label:'Setup wizard',run:()=>{remember('setup','started');setFinished(false);setPage('Overview');window.scrollTo(0,0);}},
     {label:'Copy base URL',run:()=>void copy(base)},
     {label:'Enable a provider',run:()=>setPage('Providers')},
     {label:'Try a request',run:()=>setPage(providersOn?'Playground':'Providers')},
@@ -132,7 +142,8 @@ export function App(){
       {error&&<div className="error-banner" role="alert"><AlertCircle size={18}/><span>{error}</span><Button onClick={refresh}>Reconnect</Button></div>}
       {data&&<UpdateBanner updates={updates} openSettings={()=>{setPage('Settings');window.scrollTo(0,0);}}/>}
       {!data?<div className="loading"><Loader2 className="spin"/> Loading your workspace…</div>:<div className="page-content">
-        {page==='Overview'&&<Overview data={data} base={base} apiKey={key} keyName={usableKey?.name||''} onKeySaved={m=>{setNotice(m);void refresh();}} copy={copy} page={setPage} run={()=>{setSelectedModel('auto');setPage('Playground');}} act={act}/>}
+        {page==='Overview'&&setup&&<Setup data={data} go={setPage} base={base} apiKey={key} copy={copy} pending={pending} perform={action} finish={()=>{remember('setup','done');setFinished(true);}}/>}
+        {page==='Overview'&&<Overview busy={!!pending} setup={setup} data={data} base={base} apiKey={key} keyName={usableKey?.name||''} onKeySaved={m=>{setNotice(m);void refresh();}} copy={copy} page={setPage} run={()=>{setSelectedModel('auto');setPage('Playground');}} act={act}/>}
         {page==='Models'&&<Models data={data} pending={pending} act={act} select={id=>{setSelectedModel(id);setPage('Playground');}}/>}
         {page==='Chains'&&<ChainsPage data={data} copy={copy} notice={setNotice} refresh={refresh} tryChain={name=>{setSelectedModel(name);setPage('Playground');}}/>}
         {page==='Providers'&&<Providers data={data} act={act} action={action} pending={pending} openZai={()=>{zaiFrom.current='Providers';setPage('Z.ai');}} openDeepai={()=>{deepaiFrom.current='Providers';setPage('DeepAI');}}/>}
@@ -156,7 +167,7 @@ export function App(){
   </div>{toastEl}</>;
 }
 
-function Overview({data,base,apiKey,keyName,onKeySaved,copy,page,run,act}:{data:Snapshot;base:string;apiKey:string;keyName:string;onKeySaved:(message:string)=>void;copy:(x:string)=>void;page:(x:Page)=>void;run:()=>void;act:(name:string,path:string,body?:unknown,success?:string)=>Promise<boolean>}){
+function Overview({busy,setup,data,base,apiKey,keyName,onKeySaved,copy,page,run,act}:{busy:boolean;setup:boolean;data:Snapshot;base:string;apiKey:string;keyName:string;onKeySaved:(message:string)=>void;copy:(x:string)=>void;page:(x:Page)=>void;run:()=>void;act:(name:string,path:string,body?:unknown,success?:string)=>Promise<boolean>}){
   const [creating,setCreating]=useState(false);const {data:metrics}=usePoll<OverviewMetrics>('/admin/metrics',10000);const [hideSponsor,setHideSponsor]=useState(()=>{try{return localStorage.getItem('polygate-hide-nexamodel-card')==='1';}catch{return false;}});const dismissSponsor=()=>{setHideSponsor(true);try{localStorage.setItem('polygate-hide-nexamodel-card','1');}catch{}};
   return <>
     <section className="connection-panel"><div className="connection-heading"><div className="section-title"><Code2 size={19}/><h2>Connect your client</h2></div><span className="muted">OpenAI & Anthropic compatible</span></div><div className="connection-fields"><div><span className="input-caption">Base URL</span><button className="copy-value" onClick={()=>copy(base)}><code>{base}</code><Copy size={15}/></button></div><div><span className="input-caption">API key</span>{apiKey?<button className="copy-value" onClick={()=>copy(apiKey)} title="Copy this key"><span className="connection-key"><KeyRound size={15}/><b>{keyName}</b><small>default key</small></span><Copy size={15}/></button>:<div className="copy-value empty"><span className="connection-key"><KeyRound size={15}/><b>No key can be used</b><small>create one, or check Settings</small></span></div>}</div><div className="connection-actions"><Button onClick={()=>setCreating(true)}><Plus size={15}/>Create API key</Button><Button variant="primary" disabled={!apiKey} onClick={run}><Play size={15}/> Try a request</Button></div></div><p className="connection-note subtle">Give each client its own key, with its own limits and models. <button type="button" className="text-button" onClick={()=>page('Settings')}>Manage keys <ChevronRight size={14}/></button></p>{creating&&<KeyDialog data={data} copy={copy} onClose={()=>setCreating(false)} onSaved={onKeySaved}/>}</section>

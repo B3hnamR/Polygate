@@ -61,6 +61,75 @@ export function ShortcutHelp({desktop,close}:{desktop:boolean;close:()=>void}){
   </Dialog>;
 }
 
+export function Setup({data,go,finish,perform,pending,base,apiKey,copy}:{
+  data:Snapshot;go:(page:'Models'|'Providers'|'Playground'|'Settings')=>void;finish:()=>void;
+  perform:(name:string,path:string,body:unknown,success:string)=>Promise<any>;
+  pending:string;base:string;apiKey:string;copy:(value:string)=>void;
+}){
+  const [picked,setPicked]=useState(()=>recall('setup-provider'));
+  const [choice,setChoice]=useState('');
+  const [verified,setVerified]=useState(()=>recall('setup-tested'));
+  const [feedback,setFeedback]=useState('');
+  const [review,setReview]=useState<number|null>(null);
+  const providers=data.settings.providers;
+  const provider=providers.find(p=>p.id===picked)||providers.find(p=>p.enabled)||providers[0];
+  const models=data.models.filter(m=>m.providerId===provider?.id);
+  const model=models.find(m=>m.id===choice)||models.find(m=>m.state==='available')||models[0];
+  const tested=!!model&&(verified===model.id||data.logs.some(l=>l.model===model.id&&l.status>=200&&l.status<300));
+  const progress=!provider?.enabled?0:!model?1:!tested?2:3;
+  const index=Math.min(review??progress,progress);
+  const steps=['Enable a provider','Discover models','Test a request','Connect your client'];
+  const needsSetup=provider&&(['zai','deepai'].includes(provider.kind)||provider.id==='nexamodel'&&!provider.apiKey);
+  async function advance(){
+    setFeedback('');
+    try{
+      if(index===0&&!provider.enabled)await perform('provider','/admin/providers',{...provider,enabled:true},'Provider enabled');
+      if(index===1){
+        await perform('discover','/admin/discover',{providerId:provider.id},'Model catalog refreshed');
+
+      }
+      if(index===2){
+        const result=await perform('probe:'+model.id,'/admin/probe',{id:model.id},'Model checked');
+        if(result.state!=='available'){setFeedback(result.summary||'No answer. Choose another model and try again.');return;}
+        setVerified(model.id);remember('setup-tested',model.id);
+      }
+      setReview(index+1);
+    }catch(e){setFeedback(e instanceof Error?e.message:'Setup could not continue. Try again.');}
+  }
+  return <section className="setup-guide" aria-label="First steps">
+    <div className="setup-title"><h2>Welcome to Polygate</h2><button className="text-button" onClick={finish}>Skip setup</button></div>
+    <ol>{steps.map((step,i)=><li key={step} aria-current={i===index?'step':undefined}>
+      <button disabled={i>progress||!!pending} onClick={()=>{setReview(i);setFeedback('');}}>
+        <span>{i<progress?<Check size={15} aria-label="Done"/>:i+1}</span>{step}
+      </button></li>)}</ol>
+    <div className="setup-next">
+      {index===0&&<>
+        <select aria-label="Setup provider" disabled={!!pending} value={provider?.id||''} onChange={e=>{
+          setPicked(e.target.value);remember('setup-provider',e.target.value);setChoice('');setFeedback('');setReview(0);
+        }}>{providers.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>
+        <button className="text-button" onClick={()=>go('Providers')}>Choose a provider</button>
+        {provider&&<Button variant="primary" disabled={!!pending} onClick={()=>!provider.enabled&&needsSetup?go('Providers'):void advance()}>
+          {provider.enabled?'Continue':needsSetup?'Configure provider':'Enable provider'}<ArrowRight size={15}/></Button>}
+      </>}
+      {index===1&&<><p>Load the models offered by {provider.name}.</p>
+        <Button onClick={()=>go('Providers')}>Provider settings</Button>
+        <Button variant="primary" disabled={!!pending} onClick={()=>void advance()}>{pending?'Discovering…':'Discover models'}</Button></>}
+      {index===2&&<><select aria-label="Test model" value={model.id} disabled={!!pending} onChange={e=>{setChoice(e.target.value);setFeedback('');}}>
+        {models.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select>
+        <p>This sends a small request and may use credits.</p>
+        <Button variant="primary" disabled={!!pending||!data.settings.enabled} onClick={()=>void advance()}>{pending?'Testing…':'Send test'}</Button>
+        {!data.settings.enabled&&<p>Resume the gateway to run the test.</p>}</>}
+      {index===3&&<><p>Paste these values into your client.</p>
+        <Button onClick={()=>copy(base)}>Copy base URL</Button>
+        {apiKey?<Button onClick={()=>copy(apiKey)}>Copy API key</Button>:<Button onClick={()=>go('Settings')}>Create a client key</Button>}
+        <Button onClick={()=>copy(model.id)}>Copy model ID</Button>
+        <Button variant="primary" disabled={!apiKey} onClick={finish}>I connected my client</Button></>}
+      {index===1&&review===2&&!model&&!feedback&&<p role="alert">No models found yet. Check the provider settings and try again.</p>}
+      {feedback&&<p role="alert">{feedback}</p>}
+    </div>
+  </section>;
+}
+
 export function SettingsSearch({target}:{target:string}) {
   const [query,setQuery]=useState('');
   const input=useRef<HTMLInputElement>(null);
