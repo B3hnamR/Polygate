@@ -1537,6 +1537,8 @@ details[data-set][open]>summary:focus-visible{outline-offset:0}
 .overview-actions,.notice-filter,.shortcut-list>div{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .overview-actions{margin-bottom:var(--pg-gap)}
 .notice-filter,.shortcut-list>div{justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--line)}
+.notify-menu li>div{min-width:0;overflow-wrap:anywhere;flex:1}
+.notify-menu li button{align-self:flex-start}
 .shortcut-list dd{margin:0}
 .shortcut-list kbd{font:500 var(--fs-sm) var(--mono);background:var(--canvas);padding:4px 8px;border-radius:var(--r-xs)}
 .live-overview{display:grid;grid-template-columns:minmax(0,2fr) minmax(230px,1fr);gap:var(--pg-gap);margin-bottom:var(--pg-inset)}
@@ -1556,6 +1558,8 @@ details[data-set][open]>summary:focus-visible{outline-offset:0}
   .live-overview{grid-template-columns:1fr}
 }
 @media(max-width:650px){
+  .notify-menu{position:fixed;inset:10vh 10px auto;width:auto;max-height:80dvh}
+  .notify-head{flex-wrap:wrap}
   .setup-next .button{width:100%}
   .ap-seg{flex-wrap:wrap}
   .live-overview>.rail-section,.traffic-chart{padding:12px}

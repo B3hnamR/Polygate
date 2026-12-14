@@ -34,7 +34,7 @@ import { deployRelay, inspectVercel, removeFromPlatform } from './relay-deploy';
 import { relayReport } from './metrics';
 import { metrics, usage } from './metrics';
 import { createBackup, restoreBackup } from './backup';
-import { notices, markAllRead, clearNotices, testWebhook } from './notifications';
+import { notices, markAllRead, dismissNotices, clearNotices, testWebhook } from './notifications';
 import { httpsStatus, httpsApply, httpsDisable, httpsRenew } from './https';
 import { clientIp, serverConfig, requirePassword } from './auth';
 import { previewRouting, needsOf } from './plan';
@@ -696,6 +696,12 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   // --- notifications ---
   if(pathname==='/admin/notifications'&&method==='GET')return json(res,200,notices());
   if(pathname==='/admin/notifications/read'&&method==='POST'){markAllRead();return json(res,200,{ok:true});}
+  if(pathname==='/admin/notifications/dismiss'&&method==='POST'){
+    const {ids}=await readJson(req);
+    if(!Array.isArray(ids)||ids.length>100||!ids.every(id=>typeof id==='string'))throw new GatewayError('Choose notifications to dismiss',400);
+    dismissNotices(ids);
+    return json(res,200,{ok:true});
+  }
   if(pathname==='/admin/notifications/clear'&&method==='POST'){clearNotices();return json(res,200,{ok:true});}
   if(pathname==='/admin/notify/settings'&&method==='POST'){
     const b=await readJson(req);const current=settings.notify?.webhookUrl||'';

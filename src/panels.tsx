@@ -26,10 +26,37 @@ type Notice1={id:string;title:string;message:string;type:'info'|'success'|'warni
 export function NotificationsMenu({unread,onChange}:{unread:number;onChange:()=>void}){
   const [open,setOpen]=useState(false);const {data,reload}=usePoll<{items:Notice1[];unread:number}>('/admin/notifications',5000,open);const box=useRef<HTMLDivElement>(null);
   useEffect(()=>{if(!open)return;const close=(e:MouseEvent)=>{if(box.current&&!box.current.contains(e.target as Node))setOpen(false);};const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'){setOpen(false);box.current?.querySelector<HTMLButtonElement>('.bell')?.focus();}};document.addEventListener('mousedown',close);document.addEventListener('keydown',escape);return()=>{document.removeEventListener('mousedown',close);document.removeEventListener('keydown',escape);};},[open]);
-  const run=async(path:string)=>{try{await api(path,{});await reload();onChange();}catch{/* the list refreshes on the next poll */}};
+  const [filter,setFilter]=useState('all');
+  const [error,setError]=useState('');
+  const groups=new Map<string,Notice1[]>();
+  for(const item of data?.items||[]){
+    if(filter==='unread'?item.read:filter!=='all'&&item.type!==filter)continue;
+    const key=JSON.stringify([item.type,item.title,item.message]);
+    const group=groups.get(key);
+    if(group)group.push(item);else groups.set(key,[item]);
+  }
+  const run=async(path:string,body:unknown={})=>{
+    setError('');
+    try{await api(path,body);await reload();onChange();}catch(e){setError(errorOf(e));}
+  };
   return <div className="notify" ref={box}><button className="icon-button bell" aria-label={`Notifications${unread?`, ${unread} unread`:''}`} aria-expanded={open} onClick={()=>setOpen(!open)}><Bell size={17}/>{unread>0&&<span className="bell-count">{unread>9?'9+':unread}</span>}</button>
     {open&&<div className="notify-menu" role="dialog" aria-label="Notifications"><div className="notify-head"><strong>Notifications</strong><span className="toolbar-spacer"/><button className="text-button" onClick={()=>run('/admin/notifications/read')}>Mark all read</button><button className="text-button" onClick={()=>run('/admin/notifications/clear')}>Clear</button></div>
-      {data?.items.length?<ul>{data.items.map(n=><li key={n.id} className={`${n.type} ${n.read?'':'unread'}`}><i/><div><strong>{n.title}</strong><p>{n.message}</p><small>{when(n.time)}</small></div></li>)}</ul>:<p className="notify-empty">Nothing yet. Route, model and WARP changes show up here.</p>}</div>}</div>;
+      <div className="notice-filter">
+        <select aria-label="Filter notifications" value={filter} onChange={e=>setFilter(e.target.value)}>
+          <option value="all">All notifications</option><option value="unread">Unread</option>
+          <option value="error">Errors</option><option value="warning">Warnings</option>
+          <option value="success">Success</option><option value="info">Information</option>
+        </select>
+        <span className="subtle">{data?.unread||0} unread</span>
+      </div>
+      {error&&<p role="alert">{error}</p>}
+      {groups.size?<ul>{Array.from(groups.values(),group=>{
+        const n=group[0];
+        return <li key={n.id} className={n.type+(group.some(item=>!item.read)?' unread':'')}><i/>
+          <div><strong>{n.title}{group.length>1?' × '+group.length:''}</strong><p>{n.message}</p><small>{when(n.time)}</small></div>
+          <button className="icon-button" aria-label={'Dismiss '+n.title} title="Dismiss this group" onClick={()=>run('/admin/notifications/dismiss',{ids:group.map(item=>item.id)})}><X size={15}/></button>
+        </li>;
+      })}</ul>:<p className="notify-empty">{filter==='all'?'No notifications yet.':'No matching notifications.'}</p>}</div>}</div>;
 }
 // ---------- Cloudflare WARP ----------
 type WarpInfo={engine:string;state:string;busy:boolean;port:number;helper:{path:string;installed:boolean;kind:string};egress:null|{ip:string;colo:string;warp:string;loc?:string};tunnels:{port:number;egressIp:string;endpoint:string;since:number;cooling:boolean}[];progress:{percent:number;stage:string;message:string};lastError:string;autoStart:boolean;pool:number;rotateMinutes:number;platform:string;canRotate:boolean;canSetHelper?:boolean;config:{helperPath:string;endpoint:string;split:string};install:{kind:string;automatic:boolean;note:string}};

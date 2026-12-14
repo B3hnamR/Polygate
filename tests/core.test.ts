@@ -945,6 +945,10 @@ test('Notifications are stored, de-duplicated and delivered to a webhook', async
     await until(() => hooks.length >= 1 || undefined); await Bun.sleep(150);
     expect(notices().items.length).toBe(2); expect(hooks.length).toBe(1); expect(hooks[0].text).toContain('Route down');
     const state = ((await (await adminFetch('/admin/state')).json()) as any); expect(state.settings.notify.webhookUrl).toBe('••••••••'); expect(state.settings.admin).toBeUndefined(); expect(state.notices).toBe(2);
+    const dismissed=notices().items[0].id;
+    expect((await adminFetch('/admin/notifications/dismiss',{ids:[dismissed]})).status).toBe(200);
+    expect(notices().items.some(n=>n.id===dismissed)).toBe(false);
+    expect(notices().unread).toBe(1);
     await adminFetch('/admin/notifications/read', {}); expect(notices().unread).toBe(0);
   } finally { hook.stop(true); settings.notify = undefined; clearNotices(); }
 });

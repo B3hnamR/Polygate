@@ -20,8 +20,13 @@ export function notify(title: string, message: string, type: Notice['type'] = 'i
   logEvent(type === 'error' ? 'error' : type === 'warning' ? 'warn' : 'info', noticeSource(title), `${title}: ${message}`);
 }
 const noticeSource = (title: string) => /warp/i.test(title) ? 'warp' : /https|certificate/i.test(title) ? 'https' : /prox/i.test(title) ? 'proxies' : /kilo|model/i.test(title) ? 'models' : /route|exit/i.test(title) ? 'routes' : /budget|key/i.test(title) ? 'keys' : 'gateway';
-export const notices = () => ({ items: items.slice(0, 50), unread: items.filter(n => !n.read).length });
+export const notices = () => ({ items: items.slice(0, 100), unread: items.filter(n => !n.read).length });
 export function markAllRead() { for (const n of items) n.read = true; save(); }
+export function dismissNotices(ids: string[]) {
+  const dismissed = new Set(ids);
+  items = items.filter(item => !dismissed.has(item.id));
+  save();
+}
 export function clearNotices() { items = []; save(); }
 // force (the test button) ignores the minimum level, so a test is never silently suppressed. Returns how delivery went.
 async function deliver(item: Notice, force = false): Promise<{ ok: boolean; error?: string }> {
