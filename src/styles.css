@@ -268,16 +268,72 @@ tr.clickable{cursor:pointer}tr.clickable:focus-visible{outline:2px solid var(--a
 .chain-editor{display:flex;flex-direction:column;gap:8px}
 .chain-edit-row{display:flex;align-items:center;gap:8px}.chain-edit-row .select{flex:1;min-width:0}
 /* Playground */
-.pg{display:grid;grid-template-columns:minmax(300px,390px) minmax(0,1fr);gap:22px;align-items:start}
-.pg-main{display:flex;flex-direction:column;gap:12px;min-width:0}
-.pg-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.pg-panes{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}.pg.compare .pg-panes{grid-template-columns:repeat(2,minmax(0,1fr))}
-/* Below 1180px the form and the results stack. With nothing to read yet the form comes first and the empty pane stays small; once there is a conversation it comes above the next message. */
-@media(max-width:1180px){.pg{grid-template-columns:minmax(0,1fr)}.pg.has-turns .pg-main{order:-1}.pg:not(.has-turns) .pg-pane{min-height:150px}.pg.compare .pg-panes{grid-template-columns:minmax(0,1fr)}}
-.pg-advanced{margin-top:6px}.pg-advanced>*+*{margin-top:12px}
-.pg-pane{display:flex;flex-direction:column;min-height:420px;max-height:76vh;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
-.pg-pane-head{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line)}.pg-pane-head .select{flex:1;min-width:0}
-.pg-thread{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:14px}
+/* Keep each conversation scrollable while the composer stays in view. */
+main:has(.page-content>div:not([hidden])>.pg){height:100dvh}
+.page-content:has(>div:not([hidden])>.pg){display:flex;flex-direction:column;flex:1 0 auto;min-height:0;padding-bottom:18px}
+.page-content>div:not([hidden]):has(>.pg){display:flex;flex:1;min-height:0}
+.pg{flex:1;min-width:0;display:grid;grid-template-rows:auto minmax(min-content,1fr) auto;grid-template-columns:minmax(0,1fr);gap:16px;container-type:inline-size}
+.pg-toolbar,.pg-buttons,.pg-models,.pg-compose-row,.pg-send,.pg-presets,.pg-quick,.pg-saved{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pg-toolbar{padding-bottom:14px;border-bottom:1px solid var(--line)}
+.pg-models{flex:1 1 200px;min-width:0;max-width:320px;flex-wrap:nowrap}
+.pg.compare .pg-models{max-width:540px;flex-basis:320px}
+.pg-models .select,.pg-saved .select{flex:1;min-width:0}
+.pg-tools{margin-left:auto}
+.pg-tools .button,.pg-presets .button{border-color:transparent;background:transparent;color:var(--text-secondary)}
+.pg-tools .button:enabled:hover,.pg-presets .button:enabled:hover{background:var(--hover);color:var(--text)}
+.pg-panes{contain:size;min-height:160px;display:grid;grid-template-columns:minmax(0,1fr);grid-auto-rows:minmax(0,1fr);gap:14px}
+.pg.compare .pg-panes{grid-template-columns:repeat(2,minmax(0,1fr))}
+.pg-pane{min-width:0;min-height:0;display:flex;flex-direction:column}
+.pg.compare .pg-pane{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg)}
+.pg-pane-head{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.pg-side{padding:3px 7px;background:var(--surface-raised);color:var(--text-secondary);border-radius:var(--r-sm);font:600 var(--fs-sm) var(--mono)}
+.pg-thread{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:16px;display:flex;flex-direction:column;gap:18px}
+.pg-thread>*{flex:none}
+.pg-blank{margin:auto;display:grid;justify-items:center;gap:8px;text-align:center;color:var(--muted)}
+.pg-blank svg{margin-bottom:6px;color:var(--text-secondary)}
+.pg-blank h2{color:var(--text);font-size:var(--fs-xl)}
+.pg-blank p{font-size:var(--fs-md)}
+.pg:not(.compare) .pg-pane,.pg-bottom{width:min(100%,920px);margin-inline:auto}
+.pg-presets,.pg-compose-row{justify-content:space-between}
+.pg-presets{margin-bottom:10px}
+.pg-quick .filter-chip{padding:6px 12px;color:var(--text-secondary);background:var(--surface)}
+.pg-quick .filter-chip:hover{color:var(--text);background:var(--hover)}
+.pg-composer{border:1px solid var(--line-strong);border-radius:var(--r-lg);background:var(--surface);padding:12px}
+.pg-composer:focus-within{border-color:var(--accent)}
+.pg-composer textarea{display:block;width:100%;padding:4px 6px;min-height:58px;max-height:24dvh;field-sizing:content;resize:vertical;border:0;background:transparent;box-shadow:none;font:inherit;line-height:1.55;margin-bottom:8px}
+.pg-composer textarea:focus{outline:none;box-shadow:none}
+.pg-send{margin-left:auto;justify-content:flex-end;flex:1;gap:14px}
+.pg-send .button{flex:none}
+.pg-saved{max-width:100%;flex-wrap:nowrap}
+.pg-saved .select{max-width:220px}
+.pg-options>.field,.pg-options .form-grid{margin-bottom:16px}
+.pg-options .toggle-row:last-child{padding-bottom:0}
+.pg-options .toggle-row{padding-block:12px;border-top:1px solid var(--line)}
+@container(max-width:890px){
+  .pg-tools{margin-left:0}
+  .pg-toolbar .button{padding-inline:9px}
+}
+@container(max-width:670px){
+  .pg-toolbar .pg-models{flex-basis:100%;max-width:none}
+  .pg-toolbar .button{font-size:var(--fs-sm);padding-inline:7px;gap:5px}
+  .pg-buttons,.pg-quick{gap:4px}
+  .pg-quick .filter-chip{padding:5px 8px}
+  .pg-send .subtle{font-size:var(--fs-xs)}
+  .pg-thread{padding:10px}
+}
+@container(max-width:510px){
+  .pg.compare .pg-panes{grid-template-columns:minmax(0,1fr);grid-auto-rows:minmax(180px,1fr);min-height:374px}
+  .pg-tools{width:100%;justify-content:space-between}
+  .pg-tools .button{padding-inline:3px}
+  .pg-tools .button svg{display:none}
+  .pg-hint{display:none}
+  .pg-send{gap:6px}
+  .pg-bottom .pg-saved:has(.select){width:100%}
+}
+@media(max-width:610px){
+  .page-content:has(>div:not([hidden])>.pg){min-height:660px}
+  .page-content:has(>div:not([hidden])>.pg.compare){min-height:880px}
+}
 .pg-msg pre{white-space:pre-wrap;overflow-wrap:anywhere;font:var(--fs-base)/1.75 var(--font);margin:0;color:var(--text-secondary)}
 .pg-msg.user{align-self:flex-end;max-width:88%;padding:10px 14px;border:1px solid var(--accent-2-line);border-radius:var(--r-lg);background:var(--accent-2-soft)}.pg-msg.user pre{color:var(--text)}
 .pg-msg.assistant{display:flex;flex-direction:column;gap:8px}
@@ -286,9 +342,6 @@ tr.clickable{cursor:pointer}tr.clickable:focus-visible{outline:2px solid var(--a
 .pg-error{padding:9px 12px;border:1px solid var(--red-dim);border-radius:var(--r-md);background:var(--red-soft);color:var(--red);font-size:var(--fs-md)}
 .pg-stats{display:flex;flex-wrap:wrap;gap:6px}.pg-stat{padding:1px 8px;border-radius:var(--r-sm);background:var(--surface-raised);color:var(--muted);font-size:var(--fs-sm);font-family:var(--mono)}.pg-stat.warn{background:var(--amber-soft);color:var(--amber)}
 .pg-actions{display:flex;gap:14px}
-.pg-quick{display:flex;flex-wrap:wrap;gap:6px}
-.pg-settings{border:1px solid var(--line);border-radius:var(--r-md);padding:8px 12px}.pg-settings summary{cursor:pointer;color:var(--text-secondary);font-size:var(--fs-md)}.pg-settings[open] summary{margin-bottom:10px}.pg-settings .form-grid{margin-bottom:8px}
-.pg-saved{display:flex;align-items:center;gap:8px}.pg-saved .select{flex:1;min-width:0}
 .pg-code{margin:0;padding:14px;max-height:50vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface-raised);font:var(--fs-md)/1.65 var(--mono)}
 .dialog-body .toggle-row input{width:46px}.dialog-body .toggle-row{margin:0}
 /* Compact view (Windows app) */
@@ -356,7 +409,7 @@ tr.clickable{cursor:pointer}tr.clickable:focus-visible{outline:2px solid var(--a
 .mini-button{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:6px 9px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--surface-raised);color:var(--text);font-size:var(--fs-xs);font-weight:500;white-space:nowrap;cursor:pointer}.mini-button:hover:not(:disabled){border-color:var(--accent-line)}.mini-button:disabled{opacity:.5;cursor:not-allowed}
 .mini-foot-play{padding:6px 10px}
 /* Playground form: the settings box, quick tests, message and saved prompts each need room between them */
-.pg-settings{margin-bottom:14px}.pg-quick{margin-bottom:16px}.pg-saved{margin-top:16px}
+
 
 .deploy-tag.light{background:var(--amber-soft);color:var(--amber)}.relay-advice{margin:10px 0 0;padding:8px 12px;border:1px solid var(--accent-line);border-radius:var(--r-md);background:var(--accent-soft);color:var(--text-secondary);font-size:var(--fs-md)}.relay-advice strong{color:var(--text)}
 /* On a short window the sidebar scrolls, so Guide, Settings and the status line stay reachable */

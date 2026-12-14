@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RoutePreview } from './route-preview';
-import { Brain, BookmarkPlus, Code2, Columns2, Copy, Eraser, Eye, Loader2, RotateCcw, Send, Square, Terminal, Trash2, Wrench } from 'lucide-react';
+import { Brain, BookmarkPlus, Code2, Columns2, Copy, Eraser, Eye, Loader2, RotateCcw, Send, Square, MessageSquare, SlidersHorizontal, Trash2, Wrench } from 'lucide-react';
 import { at, BASE } from './api';
-import { Button, Empty, Field, Select, Toggle, ms, tabKeys, type Snapshot } from './ui';
+import { Button, Field, Select, Toggle, ms, tabKeys, type Snapshot } from './ui';
 import { Dialog } from './mcp';
 import { AUTO_LABEL } from './chains';
 
@@ -110,7 +110,7 @@ function MessageView({ turn, notice }: { turn: Turn; notice: (m: string, kind?: 
     {(turn.content || turn.raw) && <div className="pg-actions"><button className="text-button" onClick={() => void copyText(raw ? turn.raw || '' : turn.content || turn.raw || '', notice)}><Copy size={13} />Copy</button>{turn.raw && <button className={'text-button' + (raw ? ' selected' : '')} onClick={() => setRaw(!raw)}><Code2 size={13} />{raw ? 'Show text' : 'Raw response'}</button>}</div>}
   </div>;
 }
-function PaneView({ turns, running, label, picker, notice }: { turns: Turn[]; running: boolean; label: string; picker?: ReactNode; notice: (m: string, kind?: 'ok' | 'error') => void }) {
+function PaneView({ turns, running, label, side, notice }: { turns: Turn[]; running: boolean; label: string; side?: string; notice: (m: string, kind?: 'ok' | 'error') => void }) {
   // The thread scrolls inside its own box, and only while the reader is at the bottom: scrolling up to read stays put, and a new message of their own follows.
   const thread = useRef<HTMLDivElement>(null); const following = useRef(true);
   // Sending follows the answer again, however far up the reader had scrolled. This is read from the number of messages of their own: the answer's placeholder is added in the
@@ -118,8 +118,15 @@ function PaneView({ turns, running, label, picker, notice }: { turns: Turn[]; ru
   const sent = useRef(0);
   useEffect(() => { const el = thread.current; if (!el) return; const mine = turns.filter(t => t.role === 'user').length; if (mine > sent.current) following.current = true; sent.current = mine; if (following.current) el.scrollTop = el.scrollHeight; }, [turns]);
   return <section className="pg-pane" aria-label={label}>
-    <header className="pg-pane-head">{picker || <strong className="mono truncate" title={label}>{label}</strong>}<span className="toolbar-spacer" />{running && <Loader2 size={14} className="spin" />}</header>
-    <div className="pg-thread" aria-live="polite" ref={thread} onScroll={e => { const el = e.currentTarget; following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48; }}>{turns.length ? turns.map((t, i) => <MessageView key={i} turn={t} notice={notice} />) : <Empty icon={Terminal} title="A response starts here">Pick a model and send a message through the actual gateway. No sample responses are generated.</Empty>}</div>
+    {side && <header className="pg-pane-head">
+      <span className="pg-side">{side}</span><strong className="truncate" title={label}>{Object.hasOwn(AUTO_LABEL,label)?AUTO_LABEL[label]:label}</strong>
+      {running && <Loader2 size={14} className="spin" />}
+    </header>}
+    <div className="pg-thread" aria-live="polite" ref={thread} onScroll={e => { const el = e.currentTarget; following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48; }}>{turns.length ? turns.map((t, i) => <MessageView key={i} turn={t} notice={notice} />) : <div className="pg-blank">
+      <MessageSquare size={28} strokeWidth={1.5} />
+      <h2>{side ? 'Ready for a prompt' : 'Test a model'}</h2>
+      {!side && <p>Write a message below or choose a quick prompt.</p>}
+    </div>}</div>
   </section>;
 }
 export function Playground({ enableProvider, data, apiKey, model, setModel, refresh, notice, active=true }: { enableProvider?:()=>void; data: Snapshot; apiKey: string; model: string; setModel: (x: string) => void; refresh: () => void; notice: (m: string, kind?: 'ok' | 'error') => void; active?:boolean }) {
@@ -131,8 +138,10 @@ export function Playground({ enableProvider, data, apiKey, model, setModel, refr
   const controller = useRef<AbortController | null>(null); const busy = running.some(Boolean); const slots = compare ? 2 : 1;
   const providerReady=data.settings.providers.some(p=>p.enabled);
   const inFlight=useRef(false);
+  const [settingsOpen,setSettingsOpen]=useState(false);
+  const input=useRef<HTMLTextAreaElement>(null);
   const [promptName,setPromptName]=useState<string|null>(null);
-  useEffect(()=>{if(!active){setPreviewing(false);setExporting(false);setPromptName(null);}},[active]);
+  useEffect(()=>{if(!active){setSettingsOpen(false);setPreviewing(false);setExporting(false);setPromptName(null);}},[active]);
   useEffect(() => keep(STORE, { protocol, system, stream, compare, model2, params }), [protocol, system, stream, compare, model2, params]);
   useEffect(() => () => controller.current?.abort(), []);
   const setParam = (patch: Partial<Params>) => setParams(p => ({ ...p, ...patch }));
@@ -168,34 +177,57 @@ export function Playground({ enableProvider, data, apiKey, model, setModel, refr
   const request = buildRequest(protocol, model, system, history.length ? history : [{ role: 'user', content: 'Say hello in five words.' }], params, stream);
   const chatOnly = protocol === 'chat';
   return <div className={`pg${compare ? ' compare' : ''}${turns.some(t => t.length) ? ' has-turns' : ''}`}>
-    <section className="section-block form-section pg-config">
-      <div className="section-title"><Terminal size={19} /><h2>Request</h2></div>
-      <Field label="Model"><Select value={model} onChange={setModel}>{modelOptions(data)}</Select></Field>
-      <div className="pg-quick" aria-label="Quick tests">{QUICK.map(q => <button key={q.label} type="button" className="filter-chip" onClick={() => { setDraft(q.prompt); if (q.tool) { setProtocol('chat'); setParam({ tool: true }); } }}>{q.label}</button>)}</div>
-      <Field label={turns[0].length ? 'Next message' : 'Message'}><textarea className="prompt-input" rows={6} value={draft} onChange={e => setDraft(e.target.value)} placeholder="Ask your model something…" onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); send(); } }} /></Field>
-      <div className="form-actions"><span className="subtle">{!providerReady?'Your draft will stay here while you set up a provider.':apiKey ? 'Ctrl + Enter to send' : 'No usable client key. Add one in Settings.'}</span>{busy ? <Button onClick={() => controller.current?.abort()}><Square size={14} />Cancel</Button> : !providerReady?<Button variant="primary" onClick={enableProvider}>Enable a provider</Button>: <Button variant="primary" disabled={!draft.trim() || !apiKey} onClick={send}><Send size={15} />Send</Button>}</div>
-      <div className="pg-saved"><Select aria-label="Saved prompts" value={picked} onChange={v => { const p = prompts.find(x => x.name === v); if (p) { setPicked(v); setSystem(p.system); setDraft(p.prompt); } }}><option value="" disabled>{prompts.length ? 'Saved prompts' : 'No saved prompts yet'}</option>{prompts.map(p => <option key={p.name} value={p.name}>{p.name}</option>)}</Select>
-        <button className="icon-button" aria-label="Save this prompt" title="Save the system instruction and message" disabled={!draft.trim()&&!system.trim()} onClick={()=>setPromptName(draft.trim().slice(0,40))}><BookmarkPlus size={15} /></button><button className="icon-button" aria-label="Delete the chosen saved prompt" title="Delete the chosen saved prompt" disabled={!picked} onClick={removePrompt}><Trash2 size={15} /></button></div>
-      <details className="pg-settings pg-advanced" open={compare || undefined}><summary>Advanced: compare, protocol, system instruction, parameters</summary>
-        <Toggle checked={compare} onChange={setCompare} label="Compare two models" detail="Send each message to a second model too, side by side." />
-        {compare && <Field label="Second model"><Select value={model2} onChange={setModel2}>{modelOptions(data)}</Select></Field>}
+    <div className="pg-toolbar">
+      <div className="pg-models">
+        <Select aria-label="Model" value={model} disabled={busy} onChange={setModel}>{modelOptions(data)}</Select>
+        {compare && <Select aria-label="Second model" value={model2} disabled={busy} onChange={setModel2}>{modelOptions(data)}</Select>}
+      </div>
+      <div className="pg-buttons">
+        <Button aria-pressed={compare} disabled={busy} variant={compare?'primary':''} onClick={()=>setCompare(!compare)}
+          title="Send the same message to two models"><Columns2 size={15}/>Compare</Button>
+        <Button onClick={()=>setSettingsOpen(true)} aria-haspopup="dialog"><SlidersHorizontal size={15}/>Settings</Button>
+      </div>
+      <div className="pg-buttons pg-tools">
+        <Button onClick={()=>setExporting(true)}><Code2 size={15}/>Code</Button>
+        <Button onClick={()=>setPreviewing(true)}><Eye size={15}/>Preview routing</Button>
+        <Button disabled={!turns[0].length&&!turns[1].length} onClick={clear}><Eraser size={15}/>New chat</Button>
+      </div>
+    </div>
+    <div className="pg-panes">
+      {Array.from({length:slots},(_,k)=><PaneView key={k} turns={turns[k]} running={running[k]}
+        side={compare?(k?'B':'A'):undefined} label={k?model2:model} notice={notice}/>)}
+    </div>
+    <div className="pg-bottom">
+      <div className="pg-presets">
+        <div className="pg-quick" role="group" aria-label="Quick tests">{QUICK.map(q => <button key={q.label} type="button" className="filter-chip" aria-label={q.label+" prompt"} onClick={() => { setDraft(q.prompt); input.current?.focus(); if (q.tool) { setProtocol('chat'); setParam({ tool: true }); } }}>{q.label}</button>)}</div>
+        {turns[0].length>0&&<Button disabled={!providerReady||busy||!apiKey} onClick={regenerate}><RotateCcw size={14}/>Try again</Button>}
+      </div>
+      <div className="pg-composer">
+        <textarea ref={input} aria-label="Message" rows={2} value={draft} onChange={e=>setDraft(e.target.value)}
+          placeholder={compare?'Ask both models something…':'Ask your model something…'}
+          onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();send();}}}/>
+        <div className="pg-compose-row">
+          <div className="pg-saved">{prompts.length>0&&<Select aria-label="Saved prompts" value={picked} onChange={v => { const p = prompts.find(x => x.name === v); if (p) { setPicked(v); setSystem(p.system); setDraft(p.prompt); } }}><option value="" disabled>Saved prompts</option>{prompts.map(p => <option key={p.name} value={p.name}>{p.name}</option>)}</Select>}
+        <button className="icon-button" aria-label="Save this prompt" title="Save the system instruction and message" disabled={!draft.trim()&&!system.trim()} onClick={()=>setPromptName(draft.trim().slice(0,40))}><BookmarkPlus size={15} /></button>{picked&&<button className="icon-button" aria-label="Delete the chosen saved prompt" title="Delete the chosen saved prompt" disabled={!picked} onClick={removePrompt}><Trash2 size={15} /></button>}</div>
+          <div className="pg-send"><span className={providerReady&&apiKey?'subtle pg-hint':'subtle'}>{!providerReady?'Your draft will stay here while you set up a provider.':apiKey ? 'Ctrl + Enter to send' : 'No usable client key. Add one in Settings.'}</span>{busy ? <Button onClick={() => controller.current?.abort()}><Square size={14} />Cancel</Button> : !providerReady?<Button variant="primary" onClick={enableProvider}>Enable a provider</Button>: <Button variant="primary" disabled={!draft.trim() || !apiKey} onClick={send}><Send size={15} />Send</Button>}</div>
+        </div>
+      </div>
+    </div>
+    {settingsOpen&&<Dialog title="Playground settings" icon={<SlidersHorizontal size={18}/>} onClose={()=>setSettingsOpen(false)}>
+      <div className="pg-options">
         <Field label="Client protocol"><Select value={protocol} onChange={v => setProtocol(v as Protocol)}><option value="chat">Chat Completions</option><option value="responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option></Select></Field>
         <Field label="System instruction (optional)"><textarea rows={2} value={system} onChange={e => setSystem(e.target.value)} placeholder="Instructions for the model" /></Field>
           <div className="form-grid three">
-            <Field label="Temperature" hint="Blank: the model's own."><input inputMode="decimal" value={params.temperature} onChange={e => setParam({ temperature: e.target.value })} placeholder="default" /></Field>
+            <Field label="Temperature"><input inputMode="decimal" value={params.temperature} onChange={e => setParam({ temperature: e.target.value })} placeholder="default" /></Field>
             <Field label="Top P"><input inputMode="decimal" value={params.topP} onChange={e => setParam({ topP: e.target.value })} placeholder="default" /></Field>
             <Field label="Max tokens"><input type="number" min="1" max="65536" value={params.maxTokens} onChange={e => setParam({ maxTokens: Math.max(1, Math.min(65536, +e.target.value || 1024)) })} /></Field>
           </div>
-          <Toggle checked={stream} onChange={setStream} label="Stream the response" detail="Read text as it arrives. Upstream requests always use streaming." />
-          <Toggle checked={chatOnly && params.tool} onChange={tool => setParam({ tool })} label="Offer a sample tool" detail={chatOnly ? 'Adds a get_weather function, to see whether a model asks to call it.' : 'Chat Completions only.'} />
-          <Toggle checked={chatOnly && params.json} onChange={json => setParam({ json })} label="Ask for JSON" detail={chatOnly ? 'Sets response_format to a JSON object. Mention JSON in your message too.' : 'Chat Completions only.'} />
-      </details>
-    </section>
-    <div className="pg-main">
-      <div className="pg-toolbar"><Columns2 size={15} className={compare ? '' : 'muted'} /><span className="subtle">{compare ? 'Comparing two models' : turns[0].length ? 'Conversation' : 'New conversation'}</span><span className="toolbar-spacer" />
-        <Button disabled={!providerReady || busy || !turns[0].some(t => t.role === 'user')} onClick={regenerate}><RotateCcw size={14} />Try again</Button><Button onClick={() => setExporting(true)}><Code2 size={14} />Code</Button><Button onClick={() => setPreviewing(true)}><Eye size={14} />Preview routing</Button><Button disabled={!turns[0].length && !turns[1].length} onClick={clear}><Eraser size={14} />New chat</Button></div>
-      <div className="pg-panes">{Array.from({ length: slots }, (_, k) => <PaneView key={k} turns={turns[k]} running={running[k]} label={k ? model2 : model} notice={notice} picker={compare ? <Select aria-label={`Model for pane ${k + 1}`} value={k ? model2 : model} onChange={k ? setModel2 : setModel}>{modelOptions(data)}</Select> : undefined} />)}</div>
-    </div>
+          <Toggle checked={stream} onChange={setStream} label="Stream the response" detail="Show text as it arrives." />
+          <Toggle disabled={!chatOnly} checked={chatOnly && params.tool} onChange={tool => setParam({ tool })} label="Offer a sample tool" detail={chatOnly ? 'Let the model request a get_weather call.' : 'Chat Completions only.'} />
+          <Toggle disabled={!chatOnly} checked={chatOnly && params.json} onChange={json => setParam({ json })} label="Ask for JSON" detail={chatOnly ? 'Request a JSON object. Mention JSON in your prompt.' : 'Chat Completions only.'} />
+      </div>
+      <div className="dialog-actions"><Button variant="primary" onClick={()=>setSettingsOpen(false)}>Done</Button></div>
+    </Dialog>}
     {previewing && <RoutePreview data={data} model={model} request={{ protocol, body: request.body }} keyId={data.settings.keys.find(x => x.value === apiKey)?.id} onClose={() => setPreviewing(false)} />}
     {exporting && <ExportDialog request={request} onClose={() => setExporting(false)} notice={notice} />}
     {promptName!==null&&<Dialog title="Save prompt" icon={<BookmarkPlus size={18}/>} onClose={()=>setPromptName(null)}><form onSubmit={e=>{e.preventDefault();savePrompt();}}><Field label="Prompt name"><input autoFocus value={promptName} onChange={e=>setPromptName(e.target.value)}/></Field><div className="dialog-actions"><Button onClick={()=>setPromptName(null)}>Cancel</Button><Button type="submit" variant="primary" disabled={!promptName.trim()}>Save prompt</Button></div></form></Dialog>}
