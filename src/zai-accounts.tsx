@@ -1,3 +1,4 @@
+import {AccountSearch} from './account-search';
 import {accountImportEndpoint} from './account-import';
 import {useState,useEffect,useCallback,useRef} from 'react';
 import {AlertCircle,Check,CheckCircle2,Copy,Download,Gift,KeyRound,Laptop,Loader2,Plus,RefreshCw,RotateCcw,Search,ShieldAlert,Sparkles,Trash2,Users} from 'lucide-react';
@@ -66,6 +67,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
   const [text,setText]=useState('');
   const [bulk,setBulk]=useState(false);
   const [adding,setAdding]=useState(false);
+  const [enabledOnly,setEnabledOnly]=useState(false);
   const [query,setQuery]=useState('');
   const [busy,setBusy]=useState('');
   const [error,setError]=useState('');
@@ -195,6 +197,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
   });
   const qNorm=query.trim().toLowerCase();
   const filteredAccounts=(list?.accounts||[]).filter(a=>{
+    if(enabledOnly&&!a.enabled)return false;
     if(!qNorm)return true;
     return [a.email,a.name,a.id,a.source,a.state,a.problem,a.deathReason].filter(Boolean).join(' ').toLowerCase().includes(qNorm);
   });
@@ -204,7 +207,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
     {!list&&error&&<Button disabled={!!busy} onClick={()=>void run('load',()=>api('/admin/zai'))}>Try again</Button>}
     {!list&&!error&&<div className="loading"><Loader2 className="spin"/> Loading Z.ai accounts…</div>}
     {list&&<>
-      <div className="zai-pool-bar">
+      {list.accounts.length>0&&<><div className="zai-pool-bar">
         <div className="zai-metrics">
           {avail?.withPlan!==undefined&&<span><strong>{avail.withPlan}</strong> with plan</span>}
           {!!exhaustedCount&&<span className="amber"><strong>{exhaustedCount}</strong> exhausted</span>}
@@ -240,7 +243,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
         </div>
         <div className="pool-kpi">
           <span className="pool-kpi-label">Strategy</span>
-          <strong className="pool-kpi-value compact mono" title={poolMode==='single'?'single':strategy}>{poolMode==='single'?'single':strategy}</strong>
+          <strong className="pool-kpi-value compact mono" >{poolMode==='single'?'Single active':STRATEGY_LABELS.find(([id])=>id===strategy)?.[1]||'Automatic'}</strong>
         </div>
       </div>
 
@@ -268,6 +271,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
         })}
       </div>
 
+      </>}
       {avail?.breaker?.open&&<div className="dialog-note error">
         <ShieldAlert size={16}/>
         <p style={{flex:1}}><strong>Edge circuit breaker open:</strong> {avail.breaker.reason||'Upstream WAF / edge block triggered'} (resets {when(avail.breaker.until)}).</p>
@@ -278,20 +282,13 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
         <Button variant="primary" disabled={!!busy||isOAuthRunning} onClick={()=>void startOAuth()}><KeyRound size={14}/>{isOAuthRunning?'Waiting for Sign-in…':'Sign in with Z.ai'}</Button>
         <Button disabled={!!busy} onClick={()=>{setBulk(false);setAdding(!adding);}}><Plus size={14}/>{adding?'Close':'Import Token / Bundle'}</Button>
         {(zcodeApp?.detected||zcodeApp?.loggedIn)&&<Button disabled={!!busy} onClick={()=>void run('app',()=>api('/admin/zai/import-app',{}))} title={zcodeApp.path}><Laptop size={14}/>Import ZCode App ({zcodeApp.count??0})</Button>}
-        <Button disabled={!!busy||!list.accounts.length} onClick={()=>void refreshAll()}><RefreshCw size={14} className={busy==='refall'?'spin':''}/>Refresh Quotas</Button>
+        {list.accounts.length>0&&<><Button disabled={!!busy||!list.accounts.length} onClick={()=>void refreshAll()}><RefreshCw size={14} className={busy==='refall'?'spin':''}/>Refresh Quotas</Button>
         <Button disabled={!!busy||!list.accounts.length} onClick={()=>void run('clmall',()=>api('/admin/zai/claims/start',{}))}><Gift size={14}/>Claim Pending</Button>
         <Button disabled={!!busy||!list.accounts.length} onClick={()=>void purgeUnusable()}><RotateCcw size={14}/>Purge Unusable</Button>
-        <Button disabled={!!busy||!list.accounts.length} onClick={()=>void copyAllShares()}><Download size={14}/>{copied==='all'?'Copied All!':'Export All'}</Button>
+        <Button disabled={!!busy||!list.accounts.length} onClick={()=>void copyAllShares()}><Download size={14}/>{copied==='all'?'Copied All!':'Export All'}</Button></>}
       </div>
 
-      {list.accounts.length>0&&<div className="zai-filter-row">
-        <div className="search">
-          <Search size={15}/>
-          <input type="search" aria-label="Filter Z.ai accounts" placeholder="Filter accounts by email, status, ID…" value={query} onChange={e=>setQuery(e.target.value)}/>
-        </div>
-        {qNorm&&<span className="subtle">{filteredAccounts.length} of {list.accounts.length}</span>}
-      </div>}
-
+      <AccountSearch provider="Z.ai" total={list.accounts.length} count={filteredAccounts.length} query={query} setQuery={setQuery} enabledOnly={enabledOnly} setEnabledOnly={setEnabledOnly}/>
       {oauth&&oauth.state!=='idle'&&(isOAuthRunning||oauth.error||oauth.state==='done')&&<div className={`dialog-note ${oauth.error?'error':oauth.state==='done'?'good':'info'}`}>
         {isOAuthRunning?<Loader2 size={15} className="spin"/>:oauth.error?<AlertCircle size={15}/>:<CheckCircle2 size={15}/>}
         <div style={{flex:1}}>
@@ -324,7 +321,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
 
       <div className="zai-cards">
         {list.accounts.length===0&&<Empty icon={Users} title="No Z.ai accounts yet">{enabled?'Sign in with Z.ai, import from the ZCode App, or run Auto Generate to add accounts.':'Enable Z.ai and add accounts to serve GLM models.'}</Empty>}
-        {list.accounts.length>0&&filteredAccounts.length===0&&<p className="muted" style={{marginTop:8}}>No accounts match &ldquo;{query}&rdquo;.</p>}
+        {list.accounts.length>0&&filteredAccounts.length===0&&<p className="muted" style={{marginTop:8}}>No matching accounts.</p>}
         {filteredAccounts.map(a=>{
           const qEntries=Object.entries(a.quotas||{});
           const errCount=a.errorHistory?.length||0;

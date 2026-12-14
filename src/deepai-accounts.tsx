@@ -1,3 +1,4 @@
+import {AccountSearch} from './account-search';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -136,6 +137,8 @@ export function DeepaiAccounts({
   const [login, setLogin] = useState<LoginStatus | null>(null);
   const [callbackInput, setCallbackInput] = useState('');
   const [addingManual, setAddingManual] = useState(false);
+  const [enabledOnly,setEnabledOnly]=useState(false);
+  const [query,setQuery]=useState('');
   const [manualName, setManualName] = useState('');
   const [manualKey, setManualKey] = useState('');
   const [manualGroup, setManualGroup] = useState('default');
@@ -417,6 +420,8 @@ export function DeepaiAccounts({
       {data && (() => {
         const availableTheos = avail?.availableTheos ?? avail?.totalTheos ?? 0;
         const totalTheos = avail?.totalTheos ?? availableTheos;
+        const filter=query.trim().toLowerCase();
+        const filtered=data.accounts.filter(a=>(!enabledOnly||a.enabled)&&[a.name,a.id,a.group,a.status,a.enabled?'enabled':'disabled'].join(' ').toLowerCase().includes(filter));
         const totalGranted = avail?.totalGranted ?? 0;
         const knownTheos = avail?.knownTheosAccounts ?? 0;
         const withTheos = avail?.withTheosAccounts ?? 0;
@@ -426,7 +431,7 @@ export function DeepaiAccounts({
 
         return (
         <>
-          <div className="pool-kpi-grid">
+          {data.accounts.length>0&&<><div className="pool-kpi-grid">
             <div className="pool-kpi">
               <span className="pool-kpi-label">Accounts</span>
               <strong className="pool-kpi-value">{data.accounts.length}</strong>
@@ -477,6 +482,7 @@ export function DeepaiAccounts({
             );
           })()}
 
+          </>}
           <div className="zai-actions-bar">
             <Button variant="primary" disabled={!!busy || !!login?.running} onClick={() => void startLogin()}>
               <KeyRound size={14} />
@@ -500,7 +506,7 @@ export function DeepaiAccounts({
               <Plus size={14} />
               {addingManual ? 'Close' : 'Add API key'}
             </Button>
-            <Button
+            {(data.accounts.length>0||routing?.running)&&<><Button
               disabled={!!busy || !data.accounts.length}
               onClick={() => void run('probeall', () => api('/admin/deepai/probe-all', {}))}
             >
@@ -526,7 +532,7 @@ export function DeepaiAccounts({
                 Fix Routing
               </Button>
             )}
-          </div>
+          </>}</div>
 
           {showRoutingCard && routing && (
             <div className="deepai-routing-card">
@@ -771,7 +777,9 @@ export function DeepaiAccounts({
             </div>
           )}
 
-          <div className="zai-cards">
+          <AccountSearch provider="DeepAI" total={data.accounts.length} count={filtered.length} query={query} setQuery={setQuery} enabledOnly={enabledOnly} setEnabledOnly={setEnabledOnly}/>
+      <div className="zai-cards">
+            {!!data.accounts.length&&!filtered.length&&<p>No matching accounts.</p>}
             {data.accounts.length === 0 && (
               <Empty icon={KeyRound} title="No DeepAI accounts yet">
                 {enabled
@@ -779,7 +787,7 @@ export function DeepaiAccounts({
                   : 'Enable DeepAI Code above and add accounts to serve DeepAI models.'}
               </Empty>
             )}
-            {data.accounts.map(a => {
+            {filtered.map(a => {
               const quotaActive = a.quotaUntil > Date.now();
               const badgeState =
                 !a.enabled
