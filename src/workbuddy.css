@@ -44,3 +44,14 @@
 .wb-shell .wb-access{padding:16px 20px}
 .wb-shell .qw-settings .qw-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));align-items:end}
 .wb-shell .wb-pool>.wb-scroll{max-height:max(340px,calc(100vh - 350px))}
+
+.qw-signup{padding:16px 20px;display:grid;gap:12px}
+.qw-signup .wb-note,.qw-signup .wb-filters{padding:0}
+.qw-signup-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px 16px;align-items:end}
+.qw-signup-form .field{margin:0;min-width:0}
+.qw-signup-form .button{min-height:42px;justify-content:center}
+.qw-signup-job{display:grid;gap:6px;align-content:start}
+.qw-signup-job details{margin-top:4px}
+.qw-signup-job summary{cursor:pointer;font-weight:600}
+.qw-signup-log{margin:8px 0 0;padding:10px 12px;max-height:200px;overflow:auto;border:1px solid var(--border);border-radius:8px;font-size:var(--fs-sm);white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:650px){.qw-signup-form{grid-template-columns:minmax(0,1fr)}}

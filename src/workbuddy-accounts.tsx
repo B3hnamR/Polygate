@@ -3,6 +3,7 @@ import {Users,RefreshCw,ExternalLink} from 'lucide-react';
 import type {WorkbuddyAccount as BaseAccount} from '../backend/workbuddy-accounts';
 import {Button,Field,Select} from './ui';
 import {QwenDetails} from './qwenwork-controls';
+import {QwenSignup} from './qwenwork-signup';
 import {api} from './api';
 
 type WorkbuddyAccount=BaseAccount & {cooldown?:number;selected?:boolean;exceeded?:boolean;issues?:number};
@@ -72,7 +73,9 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
       setNotice('Account updated.');
     });
   }
-  return <section className="section-block wb-pool">
+  return <>
+  {qwen&&<QwenSignup onAdded={()=>{onChange(true);void run(async()=>{await load();setNotice('Account generated and added to the pool.');});}}/>}
+  <section className="section-block wb-pool">
     <div className="section-top wb-bar"><Users size={18}/><h2>Accounts{accounts?' ('+accounts.length+')':''}</h2><span className="toolbar-spacer"/>
       <Button disabled={busy} onClick={()=>void run(async()=>{await load();setEntries(null);})}><RefreshCw size={15}/>{accounts?'Refresh accounts':'Manage accounts'}</Button>
       {!qwen&&<Select aria-label="Sign-in site" value={site} disabled={busy||!!login} onChange={setSite}>
@@ -115,7 +118,8 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
             <Button disabled={busy||a.disabled} onClick={()=>update(a,a.paused?'resume':'pause')}>{a.paused?'Resume':'Pause'}</Button></div></td></tr>)}
           {!shown?.length&&<tr><td colSpan={5}>No matching accounts.</td></tr>}</tbody></table></div>}
     </>}
-  </section>;
+  </section>
+  </>;
 }
 
 export function PoolScheduling({qwen}:{qwen:boolean}){
