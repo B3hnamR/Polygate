@@ -3,6 +3,8 @@
 (function () {
   var root = document.documentElement;
   var read = function (key) { try { return localStorage.getItem(key) || ''; } catch (e) { return ''; } };
+  var density = read('polygate-density');
+  if (density === 'compact' || density === 'dense') root.setAttribute('data-density', density);
   var dark = false;
   try { dark = matchMedia('(prefers-color-scheme: dark)').matches; } catch (e) { /* no media queries: light */ }
   var mode = read('polygate-mode');

@@ -50,7 +50,14 @@ function moveRadio<T extends { id: string }>(
 }
 
 // Settings > Appearance. Every change applies at once and is kept on this computer.
+const densities=[{id:'comfortable',label:'Comfortable'},{id:'compact',label:'Compact'},{id:'dense',label:'Dense'}];
 export function AppearancePanel() {
+  const [density,setDensity]=useState(document.documentElement.dataset.density||'comfortable');
+  function chooseDensity(id:string){
+    setDensity(id);
+    document.documentElement.dataset.density=id;
+    try{localStorage.setItem('polygate-density',id);}catch{}
+  }
   const [look, setLook] = useState<Appearance>(readAppearance);
   const [systemDark, setSystemDark] = useState(() => { try { return matchMedia('(prefers-color-scheme: dark)').matches; } catch { return false; } });
   const themeRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -66,7 +73,7 @@ export function AppearancePanel() {
   }, []);
   const change = (patch: Partial<Appearance>) => { const next = { ...look, ...patch }; setLook(next); saveAppearance(next); applyAppearance(next); };
   const shown = resolveMode(look.mode, systemDark);
-  const changed = (Object.keys(DEFAULT_APPEARANCE) as (keyof Appearance)[]).some(k => look[k] !== DEFAULT_APPEARANCE[k]);
+  const changed = density!=='comfortable' || (Object.keys(DEFAULT_APPEARANCE) as (keyof Appearance)[]).some(k => look[k] !== DEFAULT_APPEARANCE[k]);
 
   return <section className="section-block form-section ap-panel" aria-labelledby="appearance-heading">
     <h2 id="appearance-heading">Appearance <ApplyTag when="now" /></h2>
@@ -113,6 +120,10 @@ export function AppearancePanel() {
       <Segmented label="Text size" value={look.text} options={TEXT_SIZES} onChange={text => change({ text })} />
     </div>
 
-    {changed && <div className="button-row"><Button onClick={() => change(DEFAULT_APPEARANCE)}>Reset to the default look</Button></div>}
+    <div className="ap-row">
+      <div className="ap-label"><h3>Layout density</h3><p className="subtle">Adjust spacing in tables, navigation, provider cards and forms.</p></div>
+      <Segmented label="Layout density" value={density} options={densities} onChange={chooseDensity}/>
+    </div>
+    {changed && <div className="button-row"><Button onClick={() => {chooseDensity('comfortable');change(DEFAULT_APPEARANCE);}}>Reset to the default look</Button></div>}
   </section>;
 }

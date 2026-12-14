@@ -1513,7 +1513,24 @@ details[data-set][open]>summary:focus-visible{outline-offset:0}
   details[data-set][open]>.section-block>h2:first-child{padding-right:26px}
   details[data-set][open]>.section-block>.section-top:first-child{padding-right:26px;flex-wrap:wrap}
 }
+
+/* Workspace density changes spacing without shrinking type or touch targets. */
+:root{--pg-inset:20px;--pg-gap:16px;--pg-cell:13px}
+:root[data-density=compact]{--pg-inset:15px;--pg-gap:12px;--pg-cell:9px}
+:root[data-density=dense]{--pg-inset:11px;--pg-gap:8px;--pg-cell:6px}
+:root:is([data-density=compact],[data-density=dense]) .page-content{padding-block:var(--pg-inset)}
+:root:is([data-density=compact],[data-density=dense]) :is(.form-section,.connection-panel,.setup-guide){padding:var(--pg-inset)}
+:root:is([data-density=compact],[data-density=dense]) :is(.section-block,.connection-panel,.field,.setup-guide){margin-bottom:var(--pg-gap)}
+:root:is([data-density=compact],[data-density=dense]) :is(td,th){padding:var(--pg-cell) var(--pg-gap)}
+:root:is([data-density=compact],[data-density=dense]) .form-grid{gap:var(--pg-gap)}
+@media(min-width:851px){
+  :root[data-density=compact] .sidebar.gateway-rail{--row-height:32px}
+  :root[data-density=dense] .sidebar.gateway-rail{--row-height:29px}
+}
 .overview-actions,.notice-filter,.shortcut-list>div{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .notice-filter,.shortcut-list>div{justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--line)}
 .shortcut-list dd{margin:0}
 .shortcut-list kbd{font:500 var(--fs-sm) var(--mono);background:var(--canvas);padding:4px 8px;border-radius:var(--r-xs)}
+@media(max-width:650px){
+  .ap-seg{flex-wrap:wrap}
+}
