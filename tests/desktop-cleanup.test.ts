@@ -354,3 +354,29 @@ windowsTest('success and rollback helper launches clear only the inherited reloc
     expect(launched.relocated || '').toBe(''); expect(launched.portable).toBe('fixture portable.exe'); expect(launched.unrelated).toBe('keep');
   }
 }, 65000);
+
+test('tray shows gateway health and posts only the pause or resume setting',async()=>{
+  let enabled=true;
+  const posts:string[]=[];
+  let menu:any[]=[];
+  let tooltip='';
+  const start=mainSource.indexOf('    let health=');
+  const fragment=mainSource.slice(start,mainSource.indexOf('\n    };',mainSource.indexOf('    const refreshTray=',start))+7);
+  const trayActions=runInNewContext(fragment+'\n;({readHealth,toggleGateway})',{
+    port:4317,quitting:false,compact:false,showWindow(){},token:'fixture',AbortSignal,
+    Menu:{buildFromTemplate:(entries:any[])=>entries},
+    tray:{isDestroyed:()=>false,setToolTip:(t:string)=>tooltip=t,setContextMenu:(items:any[])=>menu=items},
+    async fetch(url:string,options:any){
+      if(url.endsWith('/admin/settings')){
+        posts.push(options.body);enabled=JSON.parse(options.body).enabled;return {ok:true};
+      }
+      return {json:async()=>({state:enabled?'ready':'paused',enabled})};
+    }
+  });
+  await trayActions.readHealth();
+  expect(tooltip).toContain('Ready');
+  await menu.find(i=>i.label==='Pause gateway').click();
+  expect(tooltip).toContain('Paused');
+  await menu.find(i=>i.label==='Resume gateway').click();
+  expect(posts).toEqual(['{"enabled":false}','{"enabled":true}']);
+});

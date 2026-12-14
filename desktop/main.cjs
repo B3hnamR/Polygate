@@ -223,7 +223,44 @@ app.whenReady().then(async()=>{
     const sendView=()=>{if(!win.isDestroyed())win.webContents.send('polygate:desktop:view',viewState());};
     // Plain items only: a checkbox item makes Windows reserve a tick column, which pushes every label to the right. The item names the
     // view it switches to instead.
-    const refreshTray=()=>{if(tray&&!tray.isDestroyed())tray.setContextMenu(Menu.buildFromTemplate([{label:'Open Polygate',click:showWindow},{label:compact?'Full view':'Compact view',click:()=>{setCompact(!compact);showWindow();}},{type:'separator'},{label:'Exit',click:()=>app.quit()}]));};
+    let health='Connecting',enabled=null,trayBusy=false,healthSeq=0;
+    async function readHealth(){
+      const seq=++healthSeq;
+      try{
+        const res=await fetch('http://127.0.0.1:'+port+'/readyz',{signal:AbortSignal.timeout(2500),redirect:'error'});
+        const state=await res.json();
+        if(seq!==healthSeq||quitting)return;
+        const label=({ready:'Ready',starting:'Starting',attention:'Needs attention',paused:'Paused'})[state.state];
+        if(!label||typeof state.enabled!=='boolean')throw new Error('Invalid gateway status');
+        if(enabled===state.enabled&&health===label)return;
+        enabled=state.enabled;health=label;
+      }catch{
+        if(seq!==healthSeq||quitting)return;
+        enabled=null;health='Unavailable';
+      }
+      refreshTray();
+    }
+    async function toggleGateway(){
+      if(trayBusy||enabled===null)return;
+      trayBusy=true;refreshTray();
+      try{
+        const res=await fetch('http://127.0.0.1:'+port+'/admin/settings',{method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),
+          headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({enabled:!enabled})});
+        if(!res.ok)throw new Error('Could not update gateway');
+      }catch{dialog.showErrorBox('Gateway unavailable','Open Polygate and check the gateway status before trying again.');}
+      finally{trayBusy=false;await readHealth();refreshTray();}
+    }
+    const refreshTray=()=>{
+      if(!tray||tray.isDestroyed()||quitting)return;
+      tray.setToolTip('Polygate · '+health+' · 127.0.0.1:'+port);
+      tray.setContextMenu(Menu.buildFromTemplate([
+        {label:'Gateway · '+health,enabled:false},
+        {label:'Open Polygate',click:showWindow},
+        {label:enabled===false?'Resume gateway':'Pause gateway',enabled:enabled!==null&&!trayBusy,click:toggleGateway},
+        {label:compact?'Full view':'Compact view',click:()=>{setCompact(!compact);showWindow();}},
+        {type:'separator'},{label:'Exit',click:()=>app.quit()}
+      ]));
+    };
     // Where the window is now is remembered for the view it is in; a maximized full window is remembered as maximized, with its normal size.
     const rememberBounds=()=>{if(win.isDestroyed()||win.isMinimized()||!win.isVisible())return;if(compact)savePrefs({compactBounds:win.getBounds()});else if(!win.isFullScreen())savePrefs({fullMaximized:win.isMaximized(),fullBounds:win.getNormalBounds()});};
     let remember;const rememberSoon=()=>{clearTimeout(remember);remember=setTimeout(rememberBounds,600);};
@@ -250,6 +287,9 @@ app.whenReady().then(async()=>{
     ipcMain.handle('polygate:desktop:set-pinned',fromDashboard(value=>{if(typeof value!=='boolean')throw new Error('Expected true or false');return setPinned(value);}));
     tray=new Tray(nativeImage.createFromPath(trayIconPath));tray.setToolTip(`Polygate · 127.0.0.1:${port}`);
     refreshTray();
+    void readHealth();
+    const healthTimer=setInterval(readHealth,5000);
+    app.once('before-quit',()=>clearInterval(healthTimer));
     tray.on('click',showWindow);
     win.on('close',e=>{
       rememberBounds();
@@ -275,7 +315,7 @@ app.whenReady().then(async()=>{
       fs.writeFileSync(path.join(logDir,'desktop-smoke.json'),JSON.stringify({ok:authenticated&&identity.authenticated&&identity.mode==='desktop'&&updateState.kind==='windows',mode:identity.mode,title:win.getTitle(),url:new URL(win.webContents.getURL()).pathname,updates:{bridge:true,kind:updateState.kind,canInstall:updateState.canInstall,currentVersion:updateState.currentVersion}}));setTimeout(()=>app.quit(),1000);
     }
   }catch(e){dialog.showErrorBox('Could not start Polygate',String(e.message||e));app.quit();}
-});
+}).catch(e=>{dialog.showErrorBox('Polygate startup failed',String(e.message||e));app.quit();});
 app.on('window-all-closed',()=>{if(!quitting)app.quit();});
 app.on('before-quit',event=>{
   if(quitting||!child)return;event.preventDefault();quitting=true;tray?.destroy();
