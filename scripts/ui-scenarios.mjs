@@ -275,6 +275,28 @@ await step('WorkBuddy direct connection, health, model selection, routing and Pl
   await row.getByRole('button',{name:'Playground'}).click();
   await expect(page.locator('.pg-models')).toContainText('workbuddy/global:example');
 });
+await step('QwenWork account generation panel: exit choice and validation',async()=>{
+  await page.locator('.header-actions').getByRole('button',{name:'QwenWork'}).click();
+  const qw=page.locator('.wb-shell');
+  const signup=qw.locator('.qw-signup');
+  await expect(signup.getByRole('heading',{name:'Generate account'})).toBeVisible();
+  await expect(signup.getByLabel('Signup email')).toBeVisible();
+  await expect(signup.getByRole('button',{name:'Start signup'})).toBeEnabled();
+  const pickExit=async label=>{
+    await signup.getByRole('combobox',{name:'Signup exit'}).click();
+    await page.getByRole('option',{name:label,exact:true}).click();
+  };
+  await pickExit('Pinned proxy');
+  await expect(signup.getByLabel('Pinned proxy')).toBeVisible();
+  await expect(signup.getByRole('button',{name:'Start signup'})).toBeDisabled();
+  await signup.getByLabel('Pinned proxy').fill('socks5://127.0.0.1:1080');
+  await signup.getByLabel('Signup email').fill('not-an-email');
+  await expectRefusal('/admin/qwenwork/signup',400,/Invalid signup email/,()=>signup.getByRole('button',{name:'Start signup'}).click());
+  await signup.getByLabel('Signup email').fill('');
+  await pickExit('Direct connection');
+  await expect(signup.getByRole('button',{name:'Start signup'})).toBeEnabled();
+  await qw.getByRole('button',{name:'Back to Polygate'}).click();
+});
 await step('QwenWork direct sign-in, quota, scheduling, catalog, routing and Playground',async()=>{
   await page.locator('.header-actions').getByRole('button',{name:'QwenWork'}).click();
   const qw=page.locator('.wb-shell');
@@ -283,6 +305,7 @@ await step('QwenWork direct sign-in, quota, scheduling, catalog, routing and Pla
   await expect(qw.getByRole('link',{name:'Continue in browser'})).toHaveAttribute('href',/^https:\/\/gateway\.qwenwork\.ai\/users\/sign-in/);
   await expect(qw.getByText('120 / 200')).toBeVisible({timeout:8000});
   await expect(qw.getByText('Example plan')).toBeVisible();
+  await expect(page.locator('.qw-signup')).toHaveCount(1);
   await click('Settings');
   await qw.getByLabel('Request interval (ms)').fill('750');
   await click('Accounts');await click('Settings');
