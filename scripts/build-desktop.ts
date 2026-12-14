@@ -62,7 +62,7 @@ function buildDesktop() {
   if (built.exitCode !== 0) process.exit(built.exitCode || 1);
   const manifest = resourceManifest(root, build.extraResources);
   if (!manifest.has('ui/index.html') || !manifest.has('bin/bun.exe') || !manifest.has('gateway.js') || !manifest.has('LICENSE') || !manifest.has('THIRD_PARTY_NOTICES.md')) throw new Error('Required desktop resources are missing.');
-  const result = Bun.spawnSync(['node', 'node_modules/electron-builder/cli.js', '--win', 'portable', '--x64', `-c.directories.output=${output}`, '--publish', 'never'], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });
+  const result = Bun.spawnSync(['node', 'node_modules/electron-builder/cli.js', '--win', '--dir', '--x64', `-c.directories.output=${output}`, '--publish', 'never'], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });
   if (result.exitCode !== 0) process.exit(result.exitCode || 1);
   const resources = path.join(output, 'win-unpacked/resources');
   verifyResources(resources, manifest);
@@ -70,6 +70,8 @@ function buildDesktop() {
     if (hash(path.join(root, 'node_modules/electron/dist', source)) !== hash(path.join(output, 'win-unpacked', packaged))) throw new Error(`Packaged Electron license differs: ${packaged}`);
   }
   const exe = path.join(output, `Polygate-${version}-Windows-x64.exe`);
+  const wrapper = Bun.spawnSync(['python', 'scripts/portable.py', path.join(output, 'win-unpacked'), exe, version], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });
+  if (wrapper.exitCode !== 0) throw new Error('Portable launcher packaging failed');
   if (!lstatSync(exe).isFile() || lstatSync(exe).isSymbolicLink()) throw new Error('Portable executable must be a regular file.');
   if (statSync(exe).size < 100 * 1024 * 1024) throw new Error('Portable executable is unexpectedly small.');
   writeFileSync(exe + '.sha256', `${hash(exe)}  ${path.basename(exe)}\n`);

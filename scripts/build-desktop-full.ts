@@ -300,7 +300,7 @@ async function buildDesktopFull() {
 
   console.log('[full] Packaging Full Bundled portable executable via electron-builder...');
   const result = Bun.spawnSync(
-    ['node', 'node_modules/electron-builder/cli.js', '--win', 'portable', '--x64', '--config', cfgPath, `-c.directories.output=${output}`, '--publish', 'never'],
+    ['node', 'node_modules/electron-builder/cli.js', '--win', '--dir', '--x64', '--config', cfgPath, `-c.directories.output=${output}`, '--publish', 'never'],
     { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] }
   );
   if (result.exitCode !== 0) process.exit(result.exitCode || 1);
@@ -319,6 +319,8 @@ async function buildDesktopFull() {
   }
 
   const exe = path.join(output, `Polygate-${version}-Windows-x64-Full.exe`);
+  const wrapper = Bun.spawnSync(['python', 'scripts/portable.py', path.join(output, 'win-unpacked'), exe, version], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });
+  if (wrapper.exitCode !== 0) throw new Error('Portable launcher packaging failed');
   if (!lstatSync(exe).isFile() || lstatSync(exe).isSymbolicLink()) throw new Error('Full portable executable must be a regular file.');
   if (statSync(exe).size < 250 * 1024 * 1024) throw new Error('Full portable executable is unexpectedly small.');
   writeFileSync(exe + '.sha256', `${hashFile(exe)}  ${path.basename(exe)}\n`);

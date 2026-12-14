@@ -85,6 +85,10 @@ function relocate(){
   if(!app.isPackaged||process.platform!=='win32'||!process.env.PORTABLE_EXECUTABLE_DIR)return '';
   // Electron's fs reads app.asar as a folder; original-fs copies it as the file it is.
   const ofs=require('original-fs');
+  // The new launcher has already validated this build against its embedded manifest.
+  const launcherDir=process.env.POLYGATE_PORTABLE_CACHE;
+  delete process.env.POLYGATE_PORTABLE_CACHE;
+  if(launcherDir&&samePath(launcherDir,path.dirname(process.execPath))&&samePath(path.dirname(launcherDir),path.join(copyBase(),'..','portable')))return '';
   if(runningCopy(ofs)){verifiedCache=true;return '';}
   // Older update helpers pass this flag into a fresh temp extraction. It is not proof of relocation.
   delete process.env[RELOCATED];
