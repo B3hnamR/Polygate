@@ -36,6 +36,24 @@ export function DoctorPage({ notice }: { notice: Notice }) {
   const { data: repair, reload: reloadRepair } = usePoll<RepairStatus>('/admin/zai/doctor/repair', 2000);
   const { data: kilo, reload: reloadKilo } = usePoll<KiloSyncStatus>('/admin/zai/client-sync', 10000);
   const [busy, setBusy] = useState('');
+  const [results,setResults]=useState<string[]|null>(null);
+  async function diagnose(){
+    setBusy('diagnose');
+    try{
+      const [report,installation,client]=await Promise.all([
+        api('/admin/zai/doctor') as Promise<DoctorReport>,
+        api('/admin/zai/doctor/repair') as Promise<RepairStatus>,
+        api('/admin/zai/client-sync') as Promise<KiloSyncStatus>
+      ]);
+      const fixes=report.checks.filter(c=>!c.ok).map(c=>c.label+(c.optional?' (optional)':'')+' — '+(c.fixHint||c.detail));
+      if(installation.running)fixes.push('Setup is running. Wait for it to finish before checking again.');
+      if(installation.error&&!installation.ok&&!report.ok)fixes.push('Review the last setup error below before retrying.');
+      if(client.needsSync)fixes.push('Review the Kilo changes below, then sync the missing reasoning flags.');
+      if(client.found&&!client.gatewayProviders?.length)fixes.push('To use Kilo, add a Polygate provider to its configuration.');
+      setResults(fixes);
+    }catch(e){notice(e instanceof Error?e.message:'Diagnostics failed. Check the gateway connection.','error');setResults(null);}
+    finally{setBusy('');}
+  }
   const wasRepairing = useRef(false);
   useEffect(() => {
     if (wasRepairing.current && !repair?.running) void reload();
@@ -88,6 +106,11 @@ export function DoctorPage({ notice }: { notice: Notice }) {
           Checks Python <code>genenv</code>, generator dependencies, Playwright Chromium, bundled <code>captcha-mint</code>, Cloudflare Mail Worker sources, and Linux/Windows browser display capabilities.
         </p>
 
+        <Button variant="primary" disabled={!!busy} onClick={()=>void diagnose()}>
+          <Stethoscope size={16}/>{busy==='diagnose'?'Checking…':'Run all diagnostics'}
+        </Button>
+        {results&&<div role="status" className="button-row"><strong>{results.length?'Recommended fixes':'All diagnostics passed'}</strong>
+          {!!results.length&&<ul>{results.map((fix,i)=><li key={i}>{fix}</li>)}</ul>}</div>}
         {!doc && error && (
           <div className="error-banner" role="alert">
             <AlertCircle size={16} />
