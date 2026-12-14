@@ -6,21 +6,21 @@ const source = readFileSync(new URL('../src/playground.tsx', import.meta.url), '
 const between = (start: string, end: string) => { const a = source.indexOf(start), b = source.indexOf(end, a); if (a < 0 || b < 0) throw new Error(`Missing ${start}`); return source.slice(a, b); };
 const transpiler = new Bun.Transpiler({ loader: 'ts' });
 const handlers = (scope: Record<string, unknown>) => {
-  const bindings = { apiKey: 'test-key', inFlight: { current: false }, ...scope };
+  const bindings = { providerReady:true, apiKey: 'test-key', inFlight: { current: false }, ...scope };
   return new Function(...Object.keys(bindings), transpiler.transformSync(between('  function send()', '  function clear()')) + '\nreturn { send, regenerate };')(...Object.values(bindings));
 };
 type Turn = { role: 'user' | 'assistant'; content: string };
 
 // Run start/send/clear together so the lock and controller identities are shared,
 // while the API completion and React's queued state updaters remain controllable.
-function requestHarness(apiKey = 'test-key', compare = false) {
+function requestHarness(apiKey = 'test-key', compare = false, providerReady=true) {
   let turns: Turn[][] = [[], []], running = [false, false], draft = 'hello', refreshes = 0;
   let queueUpdates = false;
   const queued: (() => void)[] = [];
   const controller = { current: null as AbortController | null }, inFlight = { current: false };
   const requests: { signal: AbortSignal; put: (turn: Turn) => void; resolve: () => void; reject: (error: Error) => void }[] = [];
   const bindings = {
-    apiKey, controller, inFlight, compare, slots: compare ? 2 : 1, busy: false,
+    providerReady, apiKey, controller, inFlight, compare, slots: compare ? 2 : 1, busy: false,
     model: 'one', model2: 'two', protocol: 'chat', system: '', params: {}, stream: true,
     draft, turns, AbortController,
     setDraft: (value: string) => { draft = value; },
@@ -132,4 +132,12 @@ test('compare regeneration does not request an empty second conversation', async
   expect(h.turns()[1]).toEqual([]);
   h.requests[0].resolve(); await pending;
   expect(h.inFlight.current).toBe(false);
+});
+
+test('no enabled provider preserves the draft and prevents direct requests',async()=>{
+  const h=requestHarness('key',false,false);
+  h.send();
+  await h.start(conversation('blocked'));
+  expect(h.requests).toHaveLength(0);
+  expect(h.draft()).toBe('hello');
 });

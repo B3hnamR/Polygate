@@ -122,13 +122,14 @@ function PaneView({ turns, running, label, picker, notice }: { turns: Turn[]; ru
     <div className="pg-thread" aria-live="polite" ref={thread} onScroll={e => { const el = e.currentTarget; following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48; }}>{turns.length ? turns.map((t, i) => <MessageView key={i} turn={t} notice={notice} />) : <Empty icon={Terminal} title="A response starts here">Pick a model and send a message through the actual gateway. No sample responses are generated.</Empty>}</div>
   </section>;
 }
-export function Playground({ data, apiKey, model, setModel, refresh, notice, active=true }: { data: Snapshot; apiKey: string; model: string; setModel: (x: string) => void; refresh: () => void; notice: (m: string, kind?: 'ok' | 'error') => void; active?:boolean }) {
+export function Playground({ enableProvider, data, apiKey, model, setModel, refresh, notice, active=true }: { enableProvider?:()=>void; data: Snapshot; apiKey: string; model: string; setModel: (x: string) => void; refresh: () => void; notice: (m: string, kind?: 'ok' | 'error') => void; active?:boolean }) {
   const saved = useRef(load(STORE, { protocol: 'chat' as Protocol, system: '', stream: true, compare: false, model2: 'auto:smart', params: DEFAULTS })).current;
   const [protocol, setProtocol] = useState<Protocol>(saved.protocol); const [system, setSystem] = useState(saved.system); const [stream, setStream] = useState(saved.stream);
   const [compare, setCompare] = useState(saved.compare); const [model2, setModel2] = useState(saved.model2); const [params, setParams] = useState<Params>({ ...DEFAULTS, ...saved.params });
   const [draft, setDraft] = useState(''); const [turns, setTurns] = useState<Turn[][]>([[], []]); const [running, setRunning] = useState([false, false]); const [previewing, setPreviewing] = useState(false); const [exporting, setExporting] = useState(false);
   const [prompts, setPrompts] = useState<{ name: string; system: string; prompt: string }[]>(() => load(PROMPTS, { list: [] as { name: string; system: string; prompt: string }[] }).list); const [picked, setPicked] = useState('');
   const controller = useRef<AbortController | null>(null); const busy = running.some(Boolean); const slots = compare ? 2 : 1;
+  const providerReady=data.settings.providers.some(p=>p.enabled);
   const inFlight=useRef(false);
   const [promptName,setPromptName]=useState<string|null>(null);
   useEffect(()=>{if(!active){setPreviewing(false);setExporting(false);setPromptName(null);}},[active]);
@@ -137,7 +138,7 @@ export function Playground({ data, apiKey, model, setModel, refresh, notice, act
   const setParam = (patch: Partial<Params>) => setParams(p => ({ ...p, ...patch }));
   // `all` already ends with the user's message for every pane; each pane answers with its own model and its own history.
   async function start(all: Turn[][]) {
-    if(inFlight.current||!apiKey)return;inFlight.current=true;
+    if(!providerReady||inFlight.current||!apiKey)return;inFlight.current=true;
     const models = [model, model2]; const ctl = new AbortController(); controller.current = ctl;
     setTurns(all); setRunning([true, compare]);
     await Promise.all(Array.from({ length: slots }, async (_, k) => {
@@ -158,7 +159,7 @@ export function Playground({ data, apiKey, model, setModel, refresh, notice, act
     if(controller.current===ctl){inFlight.current=false;refresh();}
   }
   // Only the panes in use get the message: a prompt sent with one pane must not reach the second model later, when Compare is turned on.
-  function send() { const prompt = draft.trim(); if (!prompt || busy || inFlight.current || !apiKey) return; setDraft(''); void start(turns.map((list, k) => k < slots ? [...list, { role: 'user' as const, content: prompt }] : list)); }
+  function send() { const prompt = draft.trim(); if (!providerReady || !prompt || busy || inFlight.current || !apiKey) return; setDraft(''); void start(turns.map((list, k) => k < slots ? [...list, { role: 'user' as const, content: prompt }] : list)); }
   function regenerate() { const next = turns.map((list, k) => { if (k >= slots) return list; const l = [...list]; while (l.length && l[l.length - 1].role === 'assistant') l.pop(); return l; }); if (next[0].length && !busy) void start(next); }
   function clear() { const ctl = controller.current; controller.current = null;inFlight.current=false; ctl?.abort(); setTurns([[], []]); setRunning([false, false]); }
   function savePrompt() { const name = promptName; if (!name?.trim() || (!draft.trim() && !system.trim())) return; const list = [...prompts.filter(p => p.name !== name.trim()), { name: name.trim(), system, prompt: draft }]; setPrompts(list); keep(PROMPTS, { list }); setPicked(name.trim());setPromptName(null); notice('Prompt saved'); }
@@ -172,7 +173,7 @@ export function Playground({ data, apiKey, model, setModel, refresh, notice, act
       <Field label="Model"><Select value={model} onChange={setModel}>{modelOptions(data)}</Select></Field>
       <div className="pg-quick" aria-label="Quick tests">{QUICK.map(q => <button key={q.label} type="button" className="filter-chip" onClick={() => { setDraft(q.prompt); if (q.tool) { setProtocol('chat'); setParam({ tool: true }); } }}>{q.label}</button>)}</div>
       <Field label={turns[0].length ? 'Next message' : 'Message'}><textarea className="prompt-input" rows={6} value={draft} onChange={e => setDraft(e.target.value)} placeholder="Ask your model something…" onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); send(); } }} /></Field>
-      <div className="form-actions"><span className="subtle">{apiKey ? 'Ctrl + Enter to send' : 'No usable client key. Add one in Settings.'}</span>{busy ? <Button onClick={() => controller.current?.abort()}><Square size={14} />Cancel</Button> : <Button variant="primary" disabled={!draft.trim() || !apiKey} onClick={send}><Send size={15} />Send</Button>}</div>
+      <div className="form-actions"><span className="subtle">{!providerReady?'Your draft will stay here while you set up a provider.':apiKey ? 'Ctrl + Enter to send' : 'No usable client key. Add one in Settings.'}</span>{busy ? <Button onClick={() => controller.current?.abort()}><Square size={14} />Cancel</Button> : !providerReady?<Button variant="primary" onClick={enableProvider}>Enable a provider</Button>: <Button variant="primary" disabled={!draft.trim() || !apiKey} onClick={send}><Send size={15} />Send</Button>}</div>
       <div className="pg-saved"><Select aria-label="Saved prompts" value={picked} onChange={v => { const p = prompts.find(x => x.name === v); if (p) { setPicked(v); setSystem(p.system); setDraft(p.prompt); } }}><option value="" disabled>{prompts.length ? 'Saved prompts' : 'No saved prompts yet'}</option>{prompts.map(p => <option key={p.name} value={p.name}>{p.name}</option>)}</Select>
         <button className="icon-button" aria-label="Save this prompt" title="Save the system instruction and message" disabled={!draft.trim()&&!system.trim()} onClick={()=>setPromptName(draft.trim().slice(0,40))}><BookmarkPlus size={15} /></button><button className="icon-button" aria-label="Delete the chosen saved prompt" title="Delete the chosen saved prompt" disabled={!picked} onClick={removePrompt}><Trash2 size={15} /></button></div>
       <details className="pg-settings pg-advanced" open={compare || undefined}><summary>Advanced: compare, protocol, system instruction, parameters</summary>
@@ -192,7 +193,7 @@ export function Playground({ data, apiKey, model, setModel, refresh, notice, act
     </section>
     <div className="pg-main">
       <div className="pg-toolbar"><Columns2 size={15} className={compare ? '' : 'muted'} /><span className="subtle">{compare ? 'Comparing two models' : turns[0].length ? 'Conversation' : 'New conversation'}</span><span className="toolbar-spacer" />
-        <Button disabled={busy || !turns[0].some(t => t.role === 'user')} onClick={regenerate}><RotateCcw size={14} />Try again</Button><Button onClick={() => setExporting(true)}><Code2 size={14} />Code</Button><Button onClick={() => setPreviewing(true)}><Eye size={14} />Preview routing</Button><Button disabled={!turns[0].length && !turns[1].length} onClick={clear}><Eraser size={14} />New chat</Button></div>
+        <Button disabled={!providerReady || busy || !turns[0].some(t => t.role === 'user')} onClick={regenerate}><RotateCcw size={14} />Try again</Button><Button onClick={() => setExporting(true)}><Code2 size={14} />Code</Button><Button onClick={() => setPreviewing(true)}><Eye size={14} />Preview routing</Button><Button disabled={!turns[0].length && !turns[1].length} onClick={clear}><Eraser size={14} />New chat</Button></div>
       <div className="pg-panes">{Array.from({ length: slots }, (_, k) => <PaneView key={k} turns={turns[k]} running={running[k]} label={k ? model2 : model} notice={notice} picker={compare ? <Select aria-label={`Model for pane ${k + 1}`} value={k ? model2 : model} onChange={k ? setModel2 : setModel}>{modelOptions(data)}</Select> : undefined} />)}</div>
     </div>
     {previewing && <RoutePreview data={data} model={model} request={{ protocol, body: request.body }} keyId={data.settings.keys.find(x => x.value === apiKey)?.id} onClose={() => setPreviewing(false)} />}
