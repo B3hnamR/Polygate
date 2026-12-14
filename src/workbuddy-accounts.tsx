@@ -24,8 +24,6 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
   const [entries,setEntries]=useState<Entry[]|null>(null);
   const [site,setSite]=useState('intl');
   const [login,setLogin]=useState<{state:string;url:string;timeout?:number}|null>(null);
-  const [previous,setPrevious]=useState('');
-  const [strategy,setStrategy]=useState('');
   const selected=accounts?.find(a=>a.uid===uid);
   const shown=accounts?.filter(a=>[a.name,a.uid,a.group,a.remark,a.region,status(a)].join(' ').toLowerCase().includes(filter.toLowerCase()));
   const request=(action:string,data:object={},signal?:AbortSignal)=>api(qwen?'/admin/qwenwork/accounts':'/admin/workbuddy/accounts',{action,...data},signal);
@@ -77,10 +75,6 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
   return <section className="section-block wb-pool">
     <div className="section-top wb-bar"><Users size={18}/><h2>Accounts{accounts?' ('+accounts.length+')':''}</h2><span className="toolbar-spacer"/>
       <Button disabled={busy} onClick={()=>void run(async()=>{await load();setEntries(null);})}><RefreshCw size={15}/>{accounts?'Refresh accounts':'Manage accounts'}</Button>
-      <Button disabled={busy} onClick={()=>void run(async()=>{
-        if(previous){setPrevious('');return;}
-        const r=await request('schedule');setPrevious(r.strategy);setStrategy(r.strategy);
-      })}>Scheduling</Button>
       {!qwen&&<Select aria-label="Sign-in site" value={site} disabled={busy||!!login} onChange={setSite}>
         <option value="intl">Global</option><option value="cn">China</option><option value="workbuddy">WorkBuddy legacy</option>
       </Select>}
@@ -89,16 +83,6 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
     </div>
     {login&&<div className="wb-filters"><a href={login.url} target="_blank" rel="noopener noreferrer">Continue in browser <ExternalLink size={14}/></a>
       Waiting for sign-in… <Button onClick={()=>{setLogin(null);void run(async()=>{await request('cancel',{state:login.state});});}}>Cancel</Button></div>}
-    {previous&&<div className="wb-filters">
-      <Select aria-label="Account scheduling" value={strategy} onChange={setStrategy} disabled={busy}>
-        {Object.entries(qwen?{failover:'Sticky failover',round_robin:'Round robin'}:modes).map(([v,name])=><option key={v} value={v}>{name}</option>)}
-      </Select>
-      <Button disabled={busy||strategy===previous} onClick={()=>void run(async()=>{
-        const r=await request('saveSchedule',{previous,strategy});setPrevious(r.strategy);
-        setNotice('Scheduling saved.');
-      })}>Save scheduling</Button>
-      <small>Applies to all PolyGate clients. {strategy==='weighted'?'Prefer available credits and fewer active requests.':strategy==='round_robin'?'Take turns among eligible accounts.':'Stay on one account while eligible.'}</small>
-    </div>}
     {error&&<div className="wb-note pg-error" role="alert">{error}</div>}
     {notice&&<div className="wb-note" role="status">{notice}</div>}
     {accounts&&<>
@@ -131,5 +115,38 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
             <Button disabled={busy||a.disabled} onClick={()=>update(a,a.paused?'resume':'pause')}>{a.paused?'Resume':'Pause'}</Button></div></td></tr>)}
           {!shown?.length&&<tr><td colSpan={5}>No matching accounts.</td></tr>}</tbody></table></div>}
     </>}
+  </section>;
+}
+
+export function PoolScheduling({qwen}:{qwen:boolean}){
+  const [previous,setPrevious]=useState('');
+  const [strategy,setStrategy]=useState('');
+  const [busy,lock]=useState(false);
+  const [notice,setNotice]=useState('');
+  const [error,warn]=useState('');
+  const request=(action:string,data:object={})=>api(qwen?'/admin/qwenwork/accounts':'/admin/workbuddy/accounts',{action,...data});
+  async function run(fn:()=>Promise<void>){
+    lock(true);warn('');setNotice('');
+    try{await fn();}catch(e){warn((e as Error).message);}finally{lock(false);}
+  }
+  function load(){void run(async()=>{
+    const r=await request('schedule');setPrevious(r.strategy);setStrategy(r.strategy);
+  });}
+  useEffect(load,[]);
+  return <section className="section-block">
+    <div className="section-top wb-bar"><h2>Account scheduling</h2></div>
+    {previous&&<div className="wb-filters">
+      <Select aria-label="Account scheduling" value={strategy} onChange={setStrategy} disabled={busy}>
+        {Object.entries(qwen?{failover:'Sticky failover',round_robin:'Round robin'}:modes).map(([v,name])=><option key={v} value={v}>{name}</option>)}
+      </Select>
+      <Button disabled={busy||strategy===previous} onClick={()=>void run(async()=>{
+        const r=await request('saveSchedule',{previous,strategy});setPrevious(r.strategy);
+        setNotice('Scheduling saved.');
+      })}>Save scheduling</Button>
+      <small>Applies to all PolyGate clients. {strategy==='weighted'?'Prefer available credits and fewer active requests.':strategy==='round_robin'?'Take turns among eligible accounts.':'Stay on one account while eligible.'}</small>
+    </div>}
+    {busy&&!previous&&<p className="wb-note">Loading…</p>}
+    {error&&<div className="wb-note pg-error" role="alert">{error} <Button onClick={load}>Reload</Button></div>}
+    {notice&&<p className="wb-note" role="status">{notice}</p>}
   </section>;
 }

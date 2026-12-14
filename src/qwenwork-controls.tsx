@@ -23,8 +23,10 @@ export function QwenSettings(){
     lock(true);note('');
     try{set(await call('saveSettings',{options:values}));note('Settings saved.');}catch(e){note((e as Error).message);}finally{lock(false);}
   }
-  return <details className="section-block qw-settings" onToggle={e=>{if(e.currentTarget.open&&!values)void load();}}>
-    <summary>QwenWork settings</summary>
+  useEffect(()=>{void load();},[]);
+  return <section className="section-block qw-settings">
+    <h2>Requests and account refresh</h2>
+    {!values&&!busy&&message&&<Button onClick={()=>void load()}>Reload settings</Button>}
     {values&&<>
       <div className="qw-grid">{fields.map(([id,label,min,max])=><Field key={id} label={label}>
         <input type="number" disabled={busy} min={min} max={max} value={Number.isNaN(values[id])?'':values[id]}
@@ -38,7 +40,7 @@ export function QwenSettings(){
       <div className="wb-bar"><Button variant="primary" disabled={busy} onClick={()=>void save()}>Save settings</Button><Button disabled={busy} onClick={()=>void load()}>Revert</Button></div>
     </>}
     {message&&<p role="status">{message}</p>}
-  </details>;
+  </section>;
 }
 type Info={usage:{requests:number;errors:number;input:number;output:number;ms:number};problems:{time:number;operation:string;code:number}[];
   history:{time:string;before:number;after:number;delta:number}[];plan:Record<string,string|number|boolean>;balance:Record<string,number>;

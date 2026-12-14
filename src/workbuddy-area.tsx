@@ -1,12 +1,12 @@
 import {useEffect,useRef,useState} from 'react';
-import {ArrowLeft,Network,RefreshCw,Play} from 'lucide-react';
+import {ArrowLeft,Network,RefreshCw,Play,Users,Box,Settings,CloudCog,BriefcaseBusiness,ChevronRight} from 'lucide-react';
 import {api} from './api';
 import {Button,Select,Toggle,type Snapshot} from './ui';
 import {ProviderRoutesDialog,providerRouteText} from './provider-routes';
 import type {inspectWorkbuddy} from '../backend/workbuddy';
 import type {Provider} from '../backend/types';
 import {QwenSettings} from './qwenwork-controls';
-import {WorkbuddyAccounts} from './workbuddy-accounts';
+import {WorkbuddyAccounts,PoolScheduling} from './workbuddy-accounts';
 import './workbuddy.css';
 
 type BaseReport=Awaited<ReturnType<typeof inspectWorkbuddy>>;
@@ -14,13 +14,23 @@ type Report=Omit<BaseReport,'catalog'>&{catalog:(BaseReport['catalog'][number]&{
 type Props={kind:'qwenwork'|'workbuddy';data:Snapshot;act:(name:string,path:string,body:unknown,success:string)=>Promise<boolean>;pending:string;back:()=>void;play:(id:string)=>void};
 export function WorkbuddyArea(props:Props){
   const provider=props.data.settings.providers.find(p=>p.kind===props.kind);
-  if(!provider)return <Button onClick={props.back}>Back to providers</Button>;
+  if(!provider)return <Button onClick={props.back}>Back to Polygate</Button>;
   return <Panel {...props} provider={provider} key={provider.kind}/>;
 }
 
 function Panel({data,provider:p,act,pending,back,play}:Props&{provider:Provider}){
   const qwen=p.kind==='qwenwork';
   const name=qwen?'QwenWork':'WorkBuddy';
+  const Icon=qwen?CloudCog:BriefcaseBusiness;
+  const tabs=[
+    {label:'Accounts',icon:Users,description:'Manage your '+name+' accounts and check available credits.'},
+    {label:'Models',icon:Box,description:'Choose which '+name+' models to make available through PolyGate.'},
+    {label:'Settings',icon:Settings,description:'Control how PolyGate uses your '+name+' accounts.'}
+  ] as const;
+  const [tab,setTab]=useState<typeof tabs[number]['label']>('Accounts');
+  const [visitedSettings,setVisitedSettings]=useState(false);
+  const title=useRef<HTMLHeadingElement>(null);
+  useEffect(()=>{window.scrollTo(0,0);title.current?.focus({preventScroll:true});},[tab]);
   const [report,setReport]=useState<Report|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -70,18 +80,53 @@ function Panel({data,provider:p,act,pending,back,play}:Props&{provider:Provider}
     finally{setBusy(false);}
   }
   const route=providerRouteText(p,data);
-  return <div className="wb">
-    <div className="wb-bar">
-      <Button onClick={back}><ArrowLeft size={15}/>Providers</Button>
-      <span className="toolbar-spacer"/>
-      {p.enabled&&<Button disabled={locked} onClick={()=>void act('provider','/admin/providers',{...p,enabled:false},name+' disabled')}>Disable {name}</Button>}
-      <Button disabled={locked} onClick={()=>setRouting(true)}><Network size={15}/>Routing</Button>
-    </div>
-    {qwen&&<QwenSettings/>}
+  return <div className="app-shell zai-shell wb-shell">
+    <aside className="sidebar zai-sidebar">
+      <div className="brand zai-brand"><div className="brand-mark"><Icon size={30}/></div>
+        <span>{name}<small>Account pool</small></span></div>
+      <button type="button" className="nav-agent nav-back" onClick={back} aria-label="Back to Polygate" title="Back to Polygate">
+        <ArrowLeft size={18}/><span>Polygate<small>Back to the gateway</small></span>
+      </button>
+      <nav aria-label={name}>
+        {tabs.map(t=><button type="button" key={t.label} title={t.label} aria-label={t.label}
+          className={'nav-item'+(tab===t.label?' active':'')} aria-current={tab===t.label?'page':undefined}
+          onClick={()=>{if(t.label==='Settings')setVisitedSettings(true);setTab(t.label);}}>
+          <t.icon size={18}/><span>{t.label}</span>
+        </button>)}
+      </nav>
+      <div className="sidebar-bottom">
+        <button type="button" className="nav-item" title="Routing" aria-label="Routing" disabled={locked} onClick={()=>setRouting(true)}>
+          <Network size={18}/><span>Routing</span>
+        </button>
+        <div className="local-status"><span className={'status-dot'+(p.enabled?' online':'')}/>
+          <span>{p.enabled?'Provider enabled':'Provider off'}<small>{name}</small></span></div>
+      </div>
+    </aside>
+    <main>
+      <header className="page-header"><div>
+        <div className="breadcrumb">Polygate <ChevronRight size={13}/> {name}</div>
+        <h1 tabIndex={-1} ref={title}>{tab}</h1>
+        <p>{tabs.find(t=>t.label===tab)?.description}</p>
+      </div>
+      {tab==='Accounts'&&<Button onClick={()=>setTab('Models')}>Choose models <ChevronRight size={15}/></Button>}
+      </header>
+      <div className="page-content wb">
+      <div hidden={tab!=='Accounts'}>
     <WorkbuddyAccounts qwen={qwen} onChange={available=>{if(available)void inspect();else{++sequence.current;setBusy(false);setReport(null);setError('');}}}/>
+      </div>
+      {visitedSettings&&<div className="wb" hidden={tab!=='Settings'}>
+        <section className="section-block wb-access wb-bar"><h2>Gateway access</h2><span className="toolbar-spacer"/>
+          {p.enabled?<Button disabled={locked} onClick={()=>void act('provider','/admin/providers',{...p,enabled:false},name+' disabled')}>Disable {name}</Button>:
+            <Button onClick={()=>setTab('Models')}>Choose models to enable</Button>}
+        </section>
+        <PoolScheduling qwen={qwen}/>
+        {qwen&&<QwenSettings/>}
+      </div>}
+      <div className="wb" hidden={tab!=='Models'}>
     <div className="wb-bar"><Button disabled={locked} onClick={()=>void inspect()}><RefreshCw size={15}/>{busy?'Loading…':'Load models'}</Button>
       <span className="subtle">Route · {route}</span></div>
     {error&&<p role="alert" className="pg-error">{error}</p>}
+    {!report&&!busy&&!error&&<p className="wb-note">Sign in on Accounts, then load the catalog to select models.</p>}
     {report&&<>
       {health?<section className="section-block wb-health" aria-label={name+' account health'}>
         <div><small>Active accounts</small><strong>{health.healthy} / {health.total}</strong></div>
@@ -116,6 +161,9 @@ function Panel({data,provider:p,act,pending,back,play}:Props&{provider:Provider}
         {!shown.length&&<p className="wb-note">No models match these filters.</p>}
       </section>
     </>}
+      </div>
+      </div>
+    </main>
     {routing&&<ProviderRoutesDialog provider={p} data={data} onClose={()=>setRouting(false)}
       onSave={routes=>act('provider','/admin/providers',{...p,routes},name+' routes saved')}/>}
   </div>;

@@ -36,3 +36,11 @@
 .qw-settings small,.qw-settings .wb-bar{margin-top:12px}
 .qw-bars{display:flex;align-items:end;gap:4px;height:80px;margin:12px 0}
 .qw-bars span{flex:1;max-width:42px;border-radius:4px 4px 0 0}
+
+.wb-shell .wb[hidden]{display:none}
+.wb-shell .page-header>.button{flex-shrink:0}
+.wb-shell .qw-settings h2{margin-bottom:16px}
+.wb-shell .wb{min-width:0;align-content:start}
+.wb-shell .wb-access{padding:16px 20px}
+.wb-shell .qw-settings .qw-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));align-items:end}
+.wb-shell .wb-pool>.wb-scroll{max-height:max(340px,calc(100vh - 350px))}
