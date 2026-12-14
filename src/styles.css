@@ -438,6 +438,23 @@ tr.clickable{cursor:pointer}tr.clickable:focus-visible{outline:2px solid var(--a
 @media(max-width:850px){.backup-grid{grid-template-columns:1fr}}
 .relay-results .table-wrap{margin:0 0 4px}.verdict{font-size:var(--fs-sm)}.verdict.good{color:var(--green)}.verdict.warn{color:var(--amber)}.verdict.bad{color:var(--red)}.verdict.neutral{color:var(--text-secondary)}
 .relay-results td .button{margin-left:6px;padding:3px 9px;font-size:var(--fs-xs)}
+.usage-history{container-type:inline-size}
+.usage-page .usage-history-head{display:grid;grid-template-columns:1fr auto auto;gap:12px 20px}
+.usage-history-title p{margin-top:4px}
+.usage-history .history-range{flex-wrap:nowrap;gap:2px;background:var(--canvas);border:1px solid var(--line);border-radius:var(--r-md);padding:3px}
+.history-range .button{border:none;min-height:32px;padding:5px 12px;justify-content:center;white-space:nowrap}
+.history-range .button:not(.primary){background:transparent;color:var(--muted)}
+.history-range .button:not(.primary):hover{background:var(--hover);color:var(--text)}
+@container(max-width:800px){
+  .usage-page .usage-history-head{grid-template-columns:1fr auto}
+  .usage-history .history-range{grid-row:2;grid-column:1/-1}
+  .history-range .button{flex:1}
+}
+@container(max-width:440px){
+  .usage-page .usage-history-head{grid-template-columns:1fr;padding-inline:14px}
+  .usage-history .history-range{display:grid;grid-template-columns:repeat(2,1fr)}
+  .usage-export{justify-content:center}
+}
 .usage-page .metric-line strong[data-tone=neutral]{color:var(--text)}
 .usage-page .metric-line strong[data-tone=success]{color:var(--green)}
 .usage-page .metric-line strong[data-tone=failure]{color:var(--red)}
