@@ -477,6 +477,10 @@ test('AutoZCoder .txt snapshots import cleanly (single + concatenated bulk) and 
   const prevAccounts = [...settings.zai!.accounts];
   try {
     settings.zai!.accounts = [];
+    const partial = 'email: one@example.test\naccess_token: first\nrefresh_token: first-refresh';
+    const more = 'zcode_user_id: two\nemail: two@example.test\naccess_token: second';
+    expect(zai.splitSnapshotBlocks(partial + '\n' + more)).toEqual([partial, more]);
+    expect(zai.splitSnapshotBlocks(partial + '\n\naccount_id: late')).toHaveLength(1);
     const blocks = zai.splitSnapshotBlocks(`${snapA}\n${snapB}`);
     expect(blocks).toHaveLength(2);
 

@@ -101,6 +101,8 @@ export function splitSnapshotBlocks(text: string): string[] {
   let cur: string[] = [];
   let seenKeys = new Set<string>();
   let hasToken = false;
+  let tokenLine = -1;
+  let possibleStart = -1;
   const flush = () => {
     if (cur.some(l => l.trim() && !l.trim().startsWith('#'))) {
       blocks.push(cur.join('\n').trim());
@@ -108,6 +110,7 @@ export function splitSnapshotBlocks(text: string): string[] {
     cur = [];
     seenKeys = new Set<string>();
     hasToken = false;
+    possibleStart = tokenLine = -1;
   };
   for (const rawLine of text.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
@@ -123,12 +126,28 @@ export function splitSnapshotBlocks(text: string): string[] {
     const m = SNAPSHOT_LINE_RE.exec(trimmed);
     if (m) {
       const k = m[1].toLowerCase();
-      if ((hasToken && seenKeys.has(k)) || (k === 'captured_at' && cur.some(l => l.trim() && !l.trim().startsWith('#')))) {
-        flush();
+      // Defer a possible boundary until another token confirms a new record.
+      // An optional leading field may be absent from the previous snapshot.
+      const token = k === 'access_token' || k === 'token';
+      if (k === 'captured_at' && seenKeys.size) flush();
+      if (hasToken) {
+        if (possibleStart < 0 && (seenKeys.has(k) || ['account_id','zcode_user_id','email','name','device_mid'].includes(k))) {
+          possibleStart = cur.length;
+        }
+        if (token) {
+          const start = possibleStart > tokenLine ? possibleStart : cur.length;
+          const leading = cur.splice(start);
+          flush();
+          cur = leading;
+          for (const line of leading) {
+            const field = SNAPSHOT_LINE_RE.exec(line.trim());
+            if (field) seenKeys.add(field[1].toLowerCase());
+          }
+        }
       }
       cur.push(rawLine);
       seenKeys.add(k);
-      if (k === 'access_token' || k === 'token') hasToken = true;
+      if (token) { hasToken = true; tokenLine = cur.length - 1; }
       continue;
     }
     cur.push(rawLine);
