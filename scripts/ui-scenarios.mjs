@@ -6,6 +6,14 @@ const state = mkdtempSync(path.join(os.tmpdir(), 'polygate-scen-')); const token
 let child, browser, mock; let failures = 0;
 try {
 mock = http.createServer((req, res) => { const chunks = []; req.on('data', d => chunks.push(d)); req.on('end', () => {
+  if(req.url==='/wb/healthz')return res.end(JSON.stringify({service:'workbuddy2api',total:3,healthy:2,realm_servable:{global:true,cn:true}}));
+  if(req.url.startsWith('/wb/v1/capacity?'))return res.end(JSON.stringify({available_accounts:2,model_available_accounts:1}));
+  if(req.url==='/wb/v1/models')return res.end(JSON.stringify({data:[
+    {id:'cn:example',credits:'x0.10',context_length:64000,supports_tool_call:true},
+    {id:'global:example',credits:'x0.15',context_length:128000,supports_reasoning:true},
+    {id:'cn:premium',paid_variant_of:'cn:example',credits:'x1.00'},
+    {id:'global:image',image_generation:true}
+  ]}));
   if (req.url.endsWith('/models')) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ data: [{ id: 'mock-model', context_length: 8000 }, { id: 'second-model', context_length: 8000 }] })); }
   const body = JSON.parse(Buffer.concat(chunks).toString() || '{}'); res.setHeader('content-type', body.stream ? 'text/event-stream' : 'application/json');
   if (body.stream) { res.write('data: ' + JSON.stringify({ id: 'x', choices: [{ index: 0, delta: { role: 'assistant', content: 'mock says hi' } }] }) + '\n\n'); res.write('data: ' + JSON.stringify({ id: 'x', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 4 } }) + '\n\ndata: [DONE]\n\n'); return res.end(); }
@@ -231,6 +239,27 @@ await step('Notifications group, filter and dismiss matching entries', async () 
   }
 });
 await step('Notifications menu opens and clears', async () => { await page.locator('.header-actions').getByRole('button', { name: /^Notifications(?:, \d+ unread)?$/ }).click(); const dialog = page.getByRole('dialog', { name: 'Notifications', exact: true }); await dialog.waitFor(); const cleared = page.waitForResponse(r => new URL(r.url()).pathname === '/admin/notifications/clear' && r.request().method() === 'POST'); await dialog.getByRole('button', { name: 'Clear', exact: true }).click(); if (!(await cleared).ok()) throw new Error('Notifications clear failed'); await dialog.getByText('No notifications yet.', { exact: false }).waitFor(); await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'hidden' }); });
+await step('WorkBuddy panel connection, health, model selection, routing and Playground',async()=>{
+  await go('Providers');
+  await page.getByRole('button',{name:'Open WorkBuddy'}).click();
+  const wb=page.locator('.wb');
+  await wb.getByLabel('Panel API URL').fill(`http://127.0.0.1:${mport}/wb/v1`);
+  await wb.getByRole('button',{name:'Load models'}).click();
+  await expect(wb.getByText('2 / 3',{exact:true})).toBeVisible();
+  await expect(wb.getByText('global:image')).toHaveCount(0);
+  await expect(wb.getByRole('checkbox',{name:'cn:premium'})).not.toBeChecked();
+  await wb.getByRole('checkbox',{name:'cn:example'}).uncheck();
+  await wb.getByRole('button',{name:'Enable and import'}).click();
+  await expect(wb.getByRole('button',{name:'Playground'})).toHaveCount(1);
+  await wb.getByRole('button',{name:'Routing'}).click();
+  await page.getByRole('dialog',{name:'Routes for WorkBuddy'}).waitFor();
+  await page.keyboard.press('Escape');
+  const row=wb.getByRole('row').filter({hasText:'global:example'});
+  await row.getByRole('button',{name:'Capacity'}).click();
+  await expect(row.getByText('1 of 2 available')).toBeVisible();
+  await row.getByRole('button',{name:'Playground'}).click();
+  await expect(page.locator('.pg-models')).toContainText('workbuddy/global:example');
+});
 console.log(results.join('\n')); console.log(errs.length ? '\nnetwork/page problems:\n' + [...new Set(errs)].join('\n') : '\nno network or page errors');
 failures += errs.length;
 } catch (error) { failures++; console.error(error); }
