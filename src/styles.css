@@ -152,6 +152,15 @@ tr.clickable{cursor:pointer}tr.clickable:focus-visible{outline:2px solid var(--a
 .live-toggle{display:inline-flex;align-items:center;gap:7px;min-height:29px;padding:5px 11px;border:1px solid var(--line-strong);border-radius:var(--r-sm);background:var(--surface-raised);color:var(--muted);font-size:var(--fs-sm);font-weight:600}.live-toggle i{width:7px;height:7px;border-radius:50%;background:var(--muted)}
 .live-toggle.on{color:var(--accent);border-color:var(--accent-line);background:var(--accent-soft)}.live-toggle.on i{background:var(--accent);box-shadow:0 0 0 0 var(--accent-line);animation:live-pulse 1.8s ease-out infinite}.live-toggle:hover{color:var(--text)}
 @keyframes live-pulse{0%{box-shadow:0 0 0 0 var(--accent-line)}80%,100%{box-shadow:0 0 0 7px transparent}}
+.logs-toolbar{flex-wrap:wrap}
+.logs-toolbar .search{flex:1 1 200px;min-width:0}
+.logs-tools{display:flex;align-items:center;gap:10px;margin-left:auto;max-width:100%;flex-wrap:wrap}
+@media(max-width:600px){
+  .logs-toolbar .logs-tools{display:grid;width:100%;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .logs-toolbar .logs-tools .select{min-width:0;width:100%}
+  .logs-tools .select:first-child{grid-column:1/-1}
+  .logs-tools .button{justify-content:center;padding-inline:5px}
+}
 .logs-toolbar .search .icon-button{width:24px;height:24px;padding:0}
 .logs-filters{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--table-head)}
 .filter-group{display:flex;flex-wrap:wrap;gap:6px}.filter-group.sources{flex:1;min-width:0}

@@ -145,10 +145,11 @@ export function LogsPage() {
     </div>
     <div className="section-toolbar logs-toolbar">
       <div className="search"><Search size={16} /><input aria-label="Search logs" placeholder="Search logs…" value={input} onChange={e => setInput(e.target.value)} />{input && <button className="icon-button" aria-label="Clear search" onClick={() => setInput('')}><X size={14} /></button>}</div>
-      <Select aria-label="Time range" value={range} onChange={v => { setRange(v); remember('range', v); }}>{RANGES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
-      <span className="toolbar-spacer" />
-      <Select aria-label="Export logs" value={exportFormat} onChange={download}><option value="" disabled>Export…</option><option value="txt">Download as text (.log)</option><option value="json">Download as JSON lines (.ndjson)</option></Select>
-      <Button onClick={() => void clearAll()}><Trash2 size={14} />Clear logs</Button>
+      <div className="logs-tools">
+        <Select aria-label="Time range" value={range} onChange={v => { setRange(v); remember('range', v); }}>{RANGES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
+        <Select aria-label="Export logs" value={exportFormat} onChange={download}><option value="" disabled>Export…</option><option value="txt">Download as text (.log)</option><option value="json">Download as JSON lines (.ndjson)</option></Select>
+        <Button onClick={() => void clearAll()}><Trash2 size={14} />Clear logs</Button>
+      </div>
     </div>
     <div className="logs-filters">
       <div className="filter-group" role="group" aria-label="Level">
