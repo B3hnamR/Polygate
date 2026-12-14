@@ -156,8 +156,11 @@ test('daily usage values are available as exact text in a semantic keyboard-acce
   const daily = [{ day: Date.UTC(2026, 10, 8), requests: 12, errors: 2, input: 12345, output: 6789 }];
   const data = { days: 1, daily, models: [], totals: { requests: 12, errors: 2, input: 12345, output: 6789, activeDays: 1, busiestDay: daily[0].day, busiestRequests: 12 } };
   const code = source('usage.tsx').split('\n').filter(line => !line.startsWith('import ')).join('\n').replace('export function UsagePage', 'function UsagePage') + '\nreturn UsagePage;';
-  const Usage = evaluate(code, { createElement, Fragment, useState: (value: unknown) => [value, () => {}], usePoll: () => ({ data }), Button: 'button', compact: String, ms: String });
+  const Usage = evaluate(code, { createElement, Fragment, useState: (value: unknown) => [value, () => {}], usePoll: (path:string) => ({ data:path.startsWith('/admin/metrics')?{requests:62,successRate:100,errors:0}:data }), Download: 'svg', Button: 'button', compact: String, ms: String });
   const html = renderToStaticMarkup(createElement(Usage));
+  expect(html).toContain('<strong data-tone="success">100%</strong>');
+  expect(html).toContain('<strong data-tone="failure">2</strong>');
+  expect(source('styles.css')).not.toContain('.usage-page .metric-line>div:nth-child(2)');
   expect(html).toContain('<summary>Daily values</summary>'); expect(html).toContain('<caption class="sr-only">Daily usage in UTC</caption>');
   expect(html).toContain('scope="row"'); expect(html).toContain('Input tokens'); expect(html).toContain(daily[0].input.toLocaleString()); expect(html).toContain(daily[0].output.toLocaleString());
 });
