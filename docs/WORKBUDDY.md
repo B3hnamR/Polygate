@@ -11,7 +11,7 @@ PolyGate connects directly to WorkBuddy from TypeScript. No local panel, helper 
 
 The gateway stores account credentials, group labels and balances in the encrypted settings vault. Sign-in, discovery, billing, session refresh and chat use the provider route. The model prefix determines the eligible region. For example, PolyGate sends only the model part of `workbuddy/global:example` to an eligible Global account. Capacity counts enabled accounts whose last catalog included that model. It does not guarantee quota.
 
-**Scheduling** affects PolyGate requests. Weighted favors higher known balances and fewer active requests. Round robin rotates per model and sequential uses the first eligible account. Pause excludes an account from new selections. These policies are local implementations.
+**Settings → Account scheduling** affects PolyGate requests. Weighted favors higher known balances and fewer active requests. Round robin rotates per model and sequential uses the first eligible account. Pause excludes an account from new selections. These policies are local implementations.
 
 Credit history retains up to 100 observed balance changes per account, including top-ups. PolyGate checks at login, on manual refresh and after chat activity at most once per five minutes automatically. The history is not an itemized invoice.
 

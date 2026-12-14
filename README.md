@@ -287,12 +287,12 @@ Ported from **[AutoDeepAI](https://github.com/B3hnamR/AutoDeepAI)** to serve Dee
 
 ## QwenWork
 
-Open **QwenWork** in the top toolbar or under **Providers**. Choose **Add account → Continue in browser** and sign in to your QwenWork account. Leave the dashboard open until authorization finishes. Select models and choose **Enable and import**. The built-in TypeScript provider needs no Python bridge or separate desktop app. It is experimental and disabled by default.
+Open **QwenWork** in the top toolbar or under **Providers**. Its sidebar includes Accounts, Models, Settings and Routing. Use **Back to the gateway** to return to the previous PolyGate page. Choose **Add account → Continue in browser** and sign in to your QwenWork account. Leave the dashboard open until authorization finishes. Select models and choose **Enable and import**. The built-in TypeScript provider needs no Python bridge or separate desktop app. It is experimental and disabled by default.
 
 - **Routing** controls PolyGate's requests for the catalog, account context, sessions and chat. The sign-in page opens in your browser and uses its network settings.
 - **Manage** lets you check the plan, quota and balance, pause an account, clear a cached model session or remove a local account. Credentials are stored in the encrypted vault. Quota history shows changes observed during refreshes.
-- **Scheduling** defaults to sticky failover. It keeps the current account until unavailable. Round robin rotates on each request. Both skip paused accounts, accounts awaiting login, exhausted quotas and active cooldowns. **Next account** selects another eligible account for the next compatible request. Capacity uses the last catalog and does not guarantee credits.
-- **QwenWork settings** controls pacing, cooldowns, sign-in timeout, reasoning effort and automatic refresh. The default refresh interval is 15 minutes while the gateway and provider are enabled. Set it to zero for manual refresh. The credit cooldown doubles after repeated failures up to one hour. Server retry times take priority if longer.
+- **Settings → Account scheduling** defaults to sticky failover. It keeps the current account until unavailable. Round robin rotates on each request. Both skip paused accounts, accounts awaiting login, exhausted quotas and active cooldowns. **Next account** selects another eligible account for the next compatible request. Capacity uses the last catalog and does not guarantee credits.
+- **Settings → Requests and account refresh** controls pacing, cooldowns, sign-in timeout, reasoning effort and automatic refresh. The default refresh interval is 15 minutes while the gateway and provider are enabled. Set it to zero for manual refresh. The credit cooldown doubles after repeated failures up to one hour. Server retry times take priority if longer.
 - **Manage** shows 30 days of account usage, recent errors, reported subscription fields and a graph of observed quota changes. Usage belongs to the account that served the final request. Failed attempts before failover appear in the error history. Balance and quota are separate.
 - Model aliases use the provider prefix, for example `qwenwork/flash`. Existing API key restrictions apply to the resolved model. During a temporary catalog failure, cached models take priority over the built-in fallback. Check availability and cost before using a fallback model.
 - **Load models** reads your account catalog. Model IDs normally look like `qwenwork/<model>`. PolyGate routes Chat Completions and Messages models through their respective upstream formats. Use **Playground** for a real request, which can consume credits.
@@ -301,7 +301,7 @@ This integration uses browser authorization. It does not import cookies, read de
 
 ## WorkBuddy
 
-Open **WorkBuddy** beside DeepAI. Choose a region, select **Add account** and authorize in your browser. Select models and choose **Enable and import**. The experimental TypeScript provider connects directly through PolyGate routing and stores account credentials in the encrypted vault. No separate panel is required.
+Open **WorkBuddy** beside DeepAI. Its sidebar includes Accounts, Models, Settings and Routing. Use **Back to the gateway** to return to the previous PolyGate page. Choose a region, select **Add account** and authorize in your browser. Select models and choose **Enable and import**. The experimental TypeScript provider connects directly through PolyGate routing and stores account credentials in the encrypted vault. No separate panel is required.
 
 See [WorkBuddy setup, features and limits](docs/WORKBUDDY.md).
 
