@@ -2,7 +2,7 @@ import { test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { settings } from '../backend/state';
 import * as socks from '../backend/socks-bridge';
 import { __tunnels, warpTarget, pinWarpTarget, releaseWarpPin, warpPinnedTarget, warpSpent } from '../backend/warp';
-import { networkFetch, routeContext, findRoute, routeForProvider, routeAfter, __setCanarySender, __setExitVerifier } from '../backend/transport';
+import { checkChat, networkFetch, routeContext, findRoute, routeForProvider, routeAfter, __setCanarySender, __setExitVerifier } from '../backend/transport';
 import { newCanaryId, takeExhaustion, takeRefused, takeInconclusive } from '../backend/exhaustion';
 import { initBridge, stopBridge, providerChat } from '../backend/providers';
 
@@ -118,4 +118,15 @@ test('a new generation or changed egress does not inherit the old tunnel exhaust
   expect(warpTarget('free', true)?.port).not.toBe(target.port);
   __tunnels.set(target.port, tunnel(target.port)); __tunnels.delete(target.port === 41001 ? 41002 : 41001);
   expect(warpTarget('free', true)?.port).toBe(target.port);
+});
+
+test('chat checks mark the actual pinned tunnel on either kind of 429', async () => {
+  for (const response of [limit(), new Response('FreeUsageLimitError',{status:429})]) {
+    __tunnels.clear();
+    __tunnels.set(41001,tunnel(41001));
+    __setCanarySender(async () => response);
+    const result = await checkChat(settings.routes[0]);
+    expect(result.until).toBeGreaterThan(Date.now());
+    expect(warpTarget('free',true)).toBeNull();
+  }
 });

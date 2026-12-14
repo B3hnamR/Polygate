@@ -46,7 +46,7 @@ export const spreadRoutes=()=>settings.routes.filter(r=>r.enabled&&(r.kind!=='di
 const directOn=()=>settings.routes.some(r=>r.kind==='direct'&&r.enabled);
 export const isExhausted=(r:Route)=>r.kind!=='warp'&&!!r.exhaustedUntil&&r.exhaustedUntil>now();
 // Counted once, when the mark is first set: the periodic re-asks of an exit that is still used up renew the mark without being new events.
-export function routeExhausted(route:Route,ex:Exhaustion){if(route.kind==='warp'){const target=warpPinnedTarget(route.id);if(target)warpSpent(target,ex.until);return;}if(route.kind==='relay'&&!isExhausted(route))tallyRoute(route.id,ex.refused?'refused':'used_up');route.exhaustedUntil=ex.until;route.status=ex.refused?`Refused by OpenCode; cause unconfirmed (recheck ${resetTime(ex.until)})`:`OpenCode limit/access error (retry after ${resetTime(ex.until)})`;persist();}
+export function routeExhausted(route:Route,ex:Exhaustion,sendId=route.id){if(route.kind==='warp'){const target=warpPinnedTarget(sendId);if(target)warpSpent(target,ex.until);return;}if(route.kind==='relay'&&!isExhausted(route))tallyRoute(route.id,ex.refused?'refused':'used_up');route.exhaustedUntil=ex.until;route.status=ex.refused?`Refused by OpenCode; cause unconfirmed (recheck ${resetTime(ex.until)})`:`OpenCode limit/access error (retry after ${resetTime(ex.until)})`;persist();}
 // A relay is judged like a direct connection only when it says its TLS handshake is Bun's: it runs on Bun, or on Node with Bun's cipher list (relays/netlify-relay.js).
 const trustedRuntime=(v:string|null)=>/^(bun|node-bun-ciphers)/i.test(v||'');
 // A 429 with a countdown is only a suspicion of a used-up exit: a wrong request shape or a TLS client other than Bun's gets the same answer.
@@ -107,10 +107,10 @@ export async function checkChat(route:Route,complete=false,viaId?:string):Promis
   if(r.ok){route.exhaustedUntil=0;route.recheckedAt=0;route.cooldownUntil=0;route.status='healthy';persist();if(!complete){r.body?.cancel().catch(()=>{});return {chat:'ok',model};}const why=await unfinished(r);return {chat:'ok',model,...(why?{unfinished:why}:{})};}
   // Never invent a midnight reset when upstream did not advertise a retry time.
   let seen=await detectExhaustion(r);const text=seen?'':await r.text().catch(()=>'');r.body?.cancel().catch(()=>{});
-  if(!seen&&r.status===429&&FREE_LIMIT_TEXT.test(text)){const ex=refusedExhaustion();routeExhausted(route,ex);return {chat:'refused',until:ex.until,note:'OpenCode returned a limit/access error without a retry time. Cause unconfirmed; rechecking in 15 minutes, not assuming a daily reset.'};}
+  if(!seen&&r.status===429&&FREE_LIMIT_TEXT.test(text)){const ex=refusedExhaustion();routeExhausted(route,ex,sendId);return {chat:'refused',until:ex.until,note:'OpenCode returned a limit/access error without a retry time. Cause unconfirmed; rechecking in 15 minutes, not assuming a daily reset.'};}
   if(!seen)return {chat:'unknown',note:`HTTP ${r.status} ${redactError(text.replace(/\s+/g,' ')).slice(0,140)}`.trim()};
   const ex=route.kind==='relay'&&!trustedRuntime(r.headers.get('x-relay-runtime'))?refusedExhaustion():seen;
-  routeExhausted(route,ex);return {chat:ex.refused?'refused':'used-up',until:ex.until,note:ex.refused?'OpenCode returned a limit/access error, but the relay runtime could not be verified. This does not prove a relay or TLS failure.':'OpenCode returned a limit/access error with Retry-After. The advertised time is not a guaranteed quota reset.'};
+  routeExhausted(route,ex,sendId);return {chat:ex.refused?'refused':'used-up',until:ex.until,note:ex.refused?'OpenCode returned a limit/access error, but the relay runtime could not be verified. This does not prove a relay or TLS failure.':'OpenCode returned a limit/access error with Retry-After. The advertised time is not a guaranteed quota reset.'};
 }
 // Routes marked used up are asked again every few minutes, so a stale mark (an address that recovered, a wrong countdown) does not keep a working exit out of play.
 export function startExitRecheck(){
