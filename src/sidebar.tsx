@@ -125,7 +125,9 @@ export function Sidebar({page,data,go,search,signOut}:Props) {
       </div>
       <a className="rail-sponsor" href={NEXAMODEL_URL} target="_blank" rel="noopener noreferrer"
         title="Sponsored by NexaModel" aria-label="Sponsored by NexaModel">
-        <NexaLogo size={15} tone="rail"/><span>Sponsor · <strong>NexaModel</strong></span><ArrowUpRight size={13}/>
+        <NexaLogo size={26} tone="rail"/>
+        <span><small>Sponsored by</small><strong>NexaModel</strong></span>
+        <ArrowUpRight size={16}/>
       </a>
       <button type="button" className="rail-link rail-search" aria-label="Quick search" aria-keyshortcuts="Control+k Meta+k"
         title="Quick search (Ctrl+K)" onClick={()=>{setDrawer(false);search();}}>
