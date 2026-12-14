@@ -438,7 +438,9 @@ tr.clickable{cursor:pointer}tr.clickable:focus-visible{outline:2px solid var(--a
 @media(max-width:850px){.backup-grid{grid-template-columns:1fr}}
 .relay-results .table-wrap{margin:0 0 4px}.verdict{font-size:var(--fs-sm)}.verdict.good{color:var(--green)}.verdict.warn{color:var(--amber)}.verdict.bad{color:var(--red)}.verdict.neutral{color:var(--text-secondary)}
 .relay-results td .button{margin-left:6px;padding:3px 9px;font-size:var(--fs-xs)}
-.usage-page .metric-line>div:nth-child(2) strong{color:var(--red)}
+.usage-page .metric-line strong[data-tone=neutral]{color:var(--text)}
+.usage-page .metric-line strong[data-tone=success]{color:var(--green)}
+.usage-page .metric-line strong[data-tone=failure]{color:var(--red)}
 .relay-cell{display:flex;flex-direction:column;gap:2px;min-width:200px}.relay-cell .truncate{max-width:360px}
 .relay-results td.relay-main{white-space:normal;width:44%}.relay-results .relay-cell .verdict{white-space:normal}
 .relay-results .section-top{padding:12px 16px;gap:12px;align-items:flex-start;margin-bottom:0}
