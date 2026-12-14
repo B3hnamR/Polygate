@@ -231,6 +231,16 @@ await step('Notifications group, filter and dismiss matching entries', async () 
   }
 });
 await step('Notifications menu opens and clears', async () => { await page.locator('.header-actions').getByRole('button', { name: /^Notifications(?:, \d+ unread)?$/ }).click(); const dialog = page.getByRole('dialog', { name: 'Notifications', exact: true }); await dialog.waitFor(); const cleared = page.waitForResponse(r => new URL(r.url()).pathname === '/admin/notifications/clear' && r.request().method() === 'POST'); await dialog.getByRole('button', { name: 'Clear', exact: true }).click(); if (!(await cleared).ok()) throw new Error('Notifications clear failed'); await dialog.getByText('No notifications yet.', { exact: false }).waitFor(); await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'hidden' }); });
+await step('Freebuff opens the official app without advertising a gateway model',async()=>{
+  await go('Providers');
+  const search=page.getByRole('searchbox',{name:'Search providers'});
+  await search.fill('freebuff');
+  const link=page.getByRole('link',{name:'Open Freebuff in browser'});
+  await expect(link).toHaveAttribute('href','https://freebuff.com/app');
+  await expect(link).toHaveAttribute('target','_blank');
+  await expect(page.locator('.provider-row')).toHaveCount(0);
+  await search.fill('');
+});
 await step('WorkBuddy shortcut, account pool, login, credit history and scheduling',async()=>{
   await page.locator('.header-actions').getByRole('button',{name:'WorkBuddy'}).click();
   const wb=page.locator('.wb');
