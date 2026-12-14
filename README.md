@@ -285,6 +285,17 @@ Ported from **[AutoDeepAI](https://github.com/B3hnamR/AutoDeepAI)** to serve Dee
 
 ---
 
+## WorkBuddy
+
+Open **Providers → WorkBuddy → Open WorkBuddy**. The built-in TypeScript provider connects to an existing [workbuddy2api panel](https://github.com/misakano7545/workbuddy2api-panel). It is disabled by default.
+
+1. Enter the panel API address (default `http://127.0.0.1:7863/v1`) and its API key. Use **Load models** to preview the catalog before enabling the provider.
+2. Select the models you want. **Follow panel catalog** includes new chat models on refresh except entries marked as paid alternatives. Regular models can also spend credits.
+3. Choose **Enable and import**. Check availability with **Capacity** or open **Playground** for a real request. A model such as `workbuddy/global:example` keeps its region when forwarded.
+4. Use **Routing** for the connection from PolyGate to a remote panel. A loopback panel runs on the gateway machine and manages its own connection to WorkBuddy.
+
+See [WorkBuddy setup, features and limits](docs/WORKBUDDY.md).
+
 ## Routing, Exits & Relays
 
 Open **Routing** to bind providers to individual or shared exits, set ordered backup routes, or disable **Direct connection** when your local IP is exhausted or blocked.
