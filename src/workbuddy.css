@@ -19,3 +19,11 @@
 .wb td .button{padding:5px 9px}
 @media(max-width:1060px){.wb-connect{grid-template-columns:1fr 1fr}.wb-connect .button{grid-column:1/-1;justify-content:center}}
 @media(max-width:650px){.wb-connect{grid-template-columns:minmax(0,1fr)}.wb-health{display:grid;grid-template-columns:1fr 1fr}.wb .wb-bar h2{white-space:normal}}
+
+.wb-pool{min-width:0}
+.wb-editor{display:grid;gap:14px;min-width:0;padding:16px 20px;border-block:1px solid var(--border);overflow-wrap:anywhere}
+.wb-editor .field{margin:0;min-width:0;flex:1 1 190px}
+.wb-editor .wb-bar:nth-child(2){align-items:end}
+.wb-pool .wb-scroll{max-height:340px;overflow:auto}
+.wb-pool td:first-child{max-width:320px;overflow-wrap:anywhere;white-space:normal}
+.wb-pool a{color:var(--accent)}

@@ -5,7 +5,14 @@ import { navigateUI } from './ui-navigation.mjs';
 const state = mkdtempSync(path.join(os.tmpdir(), 'polygate-scen-')); const token = 'scen-token';
 let child, browser, mock; let failures = 0;
 try {
+let wbPaused=false;
 mock = http.createServer((req, res) => { const chunks = []; req.on('data', d => chunks.push(d)); req.on('end', () => {
+  if(req.url==='/wb/panel/api/overview')return res.end(JSON.stringify({accounts:[{uid:'user-1',nickname:'Test account',credits:42,credits_total:100,paused:wbPaused}]}));
+  if(req.url.startsWith('/wb/panel/api/accounts/user-1/')){wbPaused=req.url.endsWith('/pause');return res.end('{"ok":true}');}
+  if(req.url.startsWith('/wb/panel/api/credit_history?'))return res.end(JSON.stringify({entries:[{uid:'user-1',time:'2026-01-01T00:00:00Z',before:45,after:42,delta:-3}]}));
+  if(req.url==='/wb/panel/api/login/start')return res.end(JSON.stringify({url:'https://www.codebuddy.ai/login',state:'test'}));
+  if(req.url==='/wb/panel/api/login/poll?state=test')return res.end('{"done":true}');
+  if(req.url==='/wb/panel/api/config')return res.end(JSON.stringify({config:{pool:{selection_strategy:'weighted'}}}));
   if(req.url==='/wb/healthz')return res.end(JSON.stringify({service:'workbuddy2api',total:3,healthy:2,realm_servable:{global:true,cn:true}}));
   if(req.url.startsWith('/wb/v1/capacity?'))return res.end(JSON.stringify({available_accounts:2,model_available_accounts:1}));
   if(req.url==='/wb/v1/models')return res.end(JSON.stringify({data:[
@@ -239,6 +246,19 @@ await step('Notifications group, filter and dismiss matching entries', async () 
   }
 });
 await step('Notifications menu opens and clears', async () => { await page.locator('.header-actions').getByRole('button', { name: /^Notifications(?:, \d+ unread)?$/ }).click(); const dialog = page.getByRole('dialog', { name: 'Notifications', exact: true }); await dialog.waitFor(); const cleared = page.waitForResponse(r => new URL(r.url()).pathname === '/admin/notifications/clear' && r.request().method() === 'POST'); await dialog.getByRole('button', { name: 'Clear', exact: true }).click(); if (!(await cleared).ok()) throw new Error('Notifications clear failed'); await dialog.getByText('No notifications yet.', { exact: false }).waitFor(); await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'hidden' }); });
+await step('WorkBuddy shortcut, account pool, login, credit history and scheduling',async()=>{
+  await page.locator('.header-actions').getByRole('button',{name:'WorkBuddy'}).click();
+  const wb=page.locator('.wb');
+  await wb.getByLabel('Panel API URL').fill(`http://127.0.0.1:${mport}/wb/v1`);
+  const click=name=>wb.getByRole('button',{name,exact:true}).click();
+  await click('Add account');
+  await expect(wb.getByRole('link',{name:'Continue in browser'})).toHaveAttribute('href','https://www.codebuddy.ai/login');
+  await expect(wb.getByText('42 / 100')).toBeVisible({timeout:8000});
+  await click('Pause');await click('Resume');await click('Manage');
+  await click('Credit history');await expect(wb.getByText('-3',{exact:true})).toBeVisible();
+  await click('Scheduling');await expect(wb.getByText('Weighted',{exact:true}).first()).toBeVisible();
+  await click('Providers');
+});
 await step('WorkBuddy panel connection, health, model selection, routing and Playground',async()=>{
   await go('Providers');
   await page.getByRole('button',{name:'Open WorkBuddy'}).click();

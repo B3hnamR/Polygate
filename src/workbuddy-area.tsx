@@ -5,6 +5,7 @@ import {Button,Field,Select,Toggle,type Snapshot} from './ui';
 import {ProviderRoutesDialog,providerRouteText} from './provider-routes';
 import type {inspectWorkbuddy} from '../backend/workbuddy';
 import type {Provider} from '../backend/types';
+import {WorkbuddyAccounts} from './workbuddy-accounts';
 import './workbuddy.css';
 
 type Report=Awaited<ReturnType<typeof inspectWorkbuddy>>;
@@ -18,6 +19,7 @@ export function WorkbuddyArea(props:Props){
 function Panel({data,provider:p,act,pending,back,play}:Props&{provider:Provider}){
   const [base,setBase]=useState(p.baseUrl);
   const [key,setKey]=useState(p.apiKey);
+  const [revision,setRevision]=useState(0);
   const [report,setReport]=useState<Report|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -81,16 +83,17 @@ function Panel({data,provider:p,act,pending,back,play}:Props&{provider:Provider}
     </div>
     <section className="section-block form-section">
       <div className="wb-bar"><Server size={18}/><h2>Panel connection</h2><span className="inline-label">{p.enabled?'Enabled':'Disabled'}</span></div>
-      <p className="subtle">Use the address and API key of your running workbuddy2api panel. Manage accounts and sign-in there.</p>
+      <p className="subtle">Use the address and API key of your running workbuddy2api panel. Account changes apply to the connected panel.</p>
       <div className="wb-connect">
-        <Field label="Panel API URL"><input disabled={locked} value={base} onChange={e=>{setBase(e.target.value);setReport(null);}}/></Field>
+        <Field label="Panel API URL"><input disabled={locked} value={base} onChange={e=>{setRevision(n=>n+1);setBase(e.target.value);setReport(null);}}/></Field>
         <Field label="Panel API key"><input disabled={locked} type="password" autoComplete="off" value={key} placeholder="Optional if the panel allows it"
-          onFocus={e=>e.currentTarget.select()} onChange={e=>{setKey(e.target.value);setReport(null);}}/></Field>
+          onFocus={e=>e.currentTarget.select()} onChange={e=>{setRevision(n=>n+1);setKey(e.target.value);setReport(null);}}/></Field>
         <Button disabled={locked||!base.trim()} onClick={()=>void inspect()}><RefreshCw size={15}/>{busy?'Working…':'Load models'}</Button>
       </div>
       <p className="subtle">{local?'Local panel on the gateway machine. The panel controls its own upstream connection.':'Route to panel: '+route}</p>
       {error&&<p role="alert" className="pg-error">{error}</p>}
     </section>
+    <WorkbuddyAccounts key={revision} baseUrl={base.trim()} apiKey={key.trim()} onChange={()=>{if(report)void inspect();}}/>
     {report&&<>
       {health?<section className="section-block wb-health" aria-label="WorkBuddy account health">
         <div><small>Panel</small><strong>{health.ready?'Ready':'Unavailable'}</strong></div>

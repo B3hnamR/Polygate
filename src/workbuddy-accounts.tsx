@@ -1,0 +1,109 @@
+import {useEffect,useState} from 'react';
+import {Users,RefreshCw,ExternalLink} from 'lucide-react';
+import type {WorkbuddyAccount} from '../backend/workbuddy-accounts';
+import {Button,Field,Select} from './ui';
+import {api} from './api';
+
+type Entry={time:string;before:number|null;after:number|null;delta:number|null};
+type Props={baseUrl:string;apiKey:string;onChange:()=>void};
+const status=(a:WorkbuddyAccount)=>a.disabled?'Disabled':a.paused?'Paused':a.capped?'Daily limit reached':a.cooling?'Cooling down':a.active?a.active+' running':'Active';
+const modes:Record<string,string>={weighted:'Weighted',round_robin:'Round robin',sequential:'Sequential'};
+export function WorkbuddyAccounts({baseUrl,apiKey,onChange}:Props){
+  const [accounts,setAccounts]=useState<WorkbuddyAccount[]|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [notice,setNotice]=useState('');
+  const [filter,setFilter]=useState('');
+  const [uid,setUid]=useState('');
+  const [group,setGroup]=useState('');
+  const [remark,setRemark]=useState('');
+  const [entries,setEntries]=useState<Entry[]|null>(null);
+  const [site,setSite]=useState('intl');
+  const [login,setLogin]=useState<{state:string;url:string}|null>(null);
+  const [previous,setPrevious]=useState('');
+  const [strategy,setStrategy]=useState('');
+  const selected=accounts?.find(a=>a.uid===uid);
+  const shown=accounts?.filter(a=>[a.name,a.uid,a.group,a.remark,a.region,status(a)].join(' ').toLowerCase().includes(filter.toLowerCase()));
+  const request=(action:string,data:object={},signal?:AbortSignal)=>api('/admin/workbuddy/accounts',{baseUrl,apiKey,action,...data},signal);
+  async function load(){
+    const result=await request('list');
+    setAccounts(result.accounts);
+  }
+  async function run(fn:()=>Promise<void>){
+    setBusy(true);setError('');setNotice('');
+    try{await fn();}catch(e){setError((e as Error).message);}finally{setBusy(false);}
+  }
+  useEffect(()=>{
+    if(!login)return;
+    const controller=new AbortController();
+    const until=Date.now()+300000;
+    let timer=setTimeout(poll,3000);
+    async function poll(){
+      try{
+        if(Date.now()>until)throw new Error('Sign-in timed out. Start again.');
+        const result=await request('poll',{state:login!.state},controller.signal);
+        if(controller.signal.aborted)return;
+        if(!result.done){timer=setTimeout(poll,3000);return;}
+        setLogin(null);onChange();
+        void run(async()=>{await load();setNotice('Signed in.');});
+      }catch(e){if(!controller.signal.aborted){setLogin(null);setError((e as Error).message);}}
+    }
+    return ()=>{clearTimeout(timer);controller.abort();};
+  },[login]);
+  function update(a:WorkbuddyAccount,action:string,value?:string){
+    void run(async()=>{
+      await request(action,{uid:a.uid,value});setEntries(null);
+      if(action!=='group'&&action!=='remark')onChange();
+      await load();setNotice('Account updated.');
+    });
+  }
+  return <section className="section-block wb-pool">
+    <div className="section-top wb-bar"><Users size={18}/><h2>Accounts{accounts?' ('+accounts.length+')':''}</h2><span className="toolbar-spacer"/>
+      <Button disabled={busy||!baseUrl} onClick={()=>void run(async()=>{await load();setEntries(null);onChange();})}><RefreshCw size={15}/>{accounts?'Refresh accounts':'Manage accounts'}</Button>
+      <Button disabled={busy||!baseUrl} onClick={()=>void run(async()=>{
+        if(previous){setPrevious('');return;}
+        const r=await request('schedule');setPrevious(r.strategy);setStrategy(r.strategy);
+      })}>Scheduling</Button>
+      <Select aria-label="Sign-in site" value={site} disabled={busy||!!login} onChange={setSite}>
+        <option value="intl">Global</option><option value="cn">China</option><option value="workbuddy">WorkBuddy legacy</option>
+      </Select>
+      <Button variant="primary" disabled={busy||!!login||!baseUrl} onClick={()=>void run(async()=>setLogin(await request('login',{site})))}>Add account</Button>
+    </div>
+    {login&&<div className="wb-filters"><a href={login.url} target="_blank" rel="noopener noreferrer">Continue in browser <ExternalLink size={14}/></a>
+      Waiting for sign-in… <Button onClick={()=>setLogin(null)}>Cancel</Button></div>}
+    {previous&&<div className="wb-filters">
+      <Select aria-label="Account scheduling" value={strategy} onChange={setStrategy} disabled={busy}>
+        {Object.entries(modes).map(([v,name])=><option key={v} value={v}>{name}</option>)}
+      </Select>
+      <Button disabled={busy||strategy===previous} onClick={()=>void run(async()=>{
+        const r=await request('saveSchedule',{previous,strategy});setPrevious(r.strategy);
+        setNotice(r.restart?'Saved. Panel restart required.':'Scheduling saved.');
+      })}>Save scheduling</Button>
+      <small>Applies to all panel clients. {strategy==='weighted'?'Use panel weights.':strategy==='round_robin'?'Take turns among eligible accounts.':'Stay on one account while eligible.'}</small>
+    </div>}
+    {error&&<div className="wb-note pg-error" role="alert">{error}</div>}
+    {notice&&<div className="wb-note" role="status">{notice}</div>}
+    {accounts&&<>
+      {accounts.length?<div className="wb-filters"><input type="search" aria-label="Filter accounts" placeholder="Search accounts, groups or status" value={filter} onChange={e=>setFilter(e.target.value)}/><small>Pool changes affect all panel clients.</small></div>:<p className="wb-note">No accounts yet. Choose a region and add an account.</p>}
+      {selected&&<div className="wb-editor">
+        <div className="wb-bar"><strong>{selected.name}</strong><small>{uid}</small><span className="toolbar-spacer"/><Button onClick={()=>setUid('')}>Close</Button></div>
+        <div className="wb-bar">
+          <Field label="Group"><input maxLength={64} value={group} onChange={e=>setGroup(e.target.value)}/></Field>
+          <Button disabled={busy||group===selected.group} onClick={()=>update(selected,'group',group)}>Save group</Button>
+          <Field label="Note"><input maxLength={256} value={remark} onChange={e=>setRemark(e.target.value)}/></Field>
+          <Button disabled={busy||remark===selected.remark} onClick={()=>update(selected,'remark',remark)}>Save note</Button>
+        </div>
+        <div className="wb-bar"><Button disabled={busy} onClick={()=>update(selected,'balance')}>Refresh balance</Button>
+          <Button disabled={busy} onClick={()=>void run(async()=>setEntries((await request('history',{uid})).entries))}>Credit history</Button></div>
+        {entries&&<div className="table-wrap wb-scroll">{entries.length?<table><caption>Last {entries.length} balance changes</caption><thead><tr><th>Time</th><th>Before</th><th>Change</th><th>After</th></tr></thead>
+          <tbody>{entries.map((e,i)=><tr key={i}><td>{new Date(e.time).toLocaleString()}</td><td>{e.before??'—'}</td><td>{(e.delta??0)>0?'+':''}{e.delta??'—'}</td><td>{e.after??'—'}</td></tr>)}</tbody></table>:'No credit changes recorded.'}</div>}
+      </div>}
+      {!!accounts.length&&<div className="table-wrap wb-scroll"><table><thead><tr><th>Account</th><th>Region</th><th>Available credits</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody>{shown?.map(a=><tr key={a.uid}><td>{a.name}<small>{[a.group,a.remark].filter(Boolean).join(' · ')}</small></td><td>{a.region}</td>
+          <td>{a.total===-1?'Unlimited':a.credits===null||a.credits<0?'Unknown':a.credits.toLocaleString()}{!!a.total&&a.total>0?' / '+a.total.toLocaleString():''}</td><td>{status(a)}</td>
+          <td><div className="wb-bar"><Button disabled={busy} onClick={()=>{setUid(a.uid);setGroup(a.group);setRemark(a.remark);setEntries(null);}}>Manage</Button>
+            <Button disabled={busy||a.disabled} onClick={()=>update(a,a.paused?'resume':'pause')}>{a.paused?'Resume':'Pause'}</Button></div></td></tr>)}
+          {!shown?.length&&<tr><td colSpan={5}>No matching accounts.</td></tr>}</tbody></table></div>}
+    </>}
+  </section>;
+}
