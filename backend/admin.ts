@@ -27,6 +27,7 @@ import { clearBlockedDomains, configureEmailRouting, deployMailWorker, domainDel
 import { inspectKiloConfig, syncKiloReasoning } from './client-sync';
 import { autoGenerate } from './zai-autogen';
 import { repairStatus, runDoctor, runEnvironmentRepair } from './zai-doctor';
+import { browserStatus, installChromium, installStatus } from './browser';
 import { clearFinishedWorkers, getWorkerDetails, getWorkerLogs, importGeneratedResultFiles, launchManualWorkers, listWorkers, publicGeneratorSettings, removeGeneratorWorker, stopGeneratorWorker, updateGeneratorSettings } from './zai-generator';
 import { clearZaiProxyLists, markZaiProxyOutcome, proxyFilterState, stopZaiProxyVerify, verifyPoolForZaiSignup, zaiProxyStatus } from './zai-proxies';
 import { abandonCaptchaCard, getCaptchaCardImage, listCaptchaCards, publishCaptchaCard, refreshCaptchaCard, resolveCaptchaCard, submitCaptchaCardSolve, waitForCaptchaAction } from './zai-captcha-cards';
@@ -250,6 +251,9 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   if(pathname==='/admin/probe/provider'&&method==='POST'){const b=await readJson(req);if(b.stop){stopCheck(String(b.id));return json(res,200,{ok:true});}return json(res,200,startCheck(String(b.id)));}
   if(pathname==='/admin/probe'&&method==='POST'){const b=await readJson(req);const r=await probeResult(String(b.id));return json(res,200,{...r.model,summary:probeSummary(r.model,r.status)});}
   if(pathname==='/admin/model'&&method==='POST'){const b=await readJson(req);const m=models.get(b.id);if(!m)throw new GatewayError('Model not found',404);const priority=b.priority!==undefined?bounded(b.priority,0,1000):m.priority;const score=b.score!==undefined?bounded(b.score,0,100):m.score;m.priority=priority;m.score=score;saveModel(m);return json(res,200,{ok:true});}
+  if(pathname==='/admin/browser'&&method==='GET')return json(res,200,browserStatus());
+  if(pathname==='/admin/browser/install'&&method==='GET')return json(res,200,installStatus());
+  if(pathname==='/admin/browser/install'&&method==='POST'){const b=await readJson(req);void installChromium(b.force===true);return json(res,200,installStatus());}
   if(method==='POST'&&['/admin/qwenwork/accounts','/admin/qwenwork/inspect','/admin/qwenwork/capacity'].includes(pathname)){
     const p=settings.providers.find(p=>p.kind==='qwenwork');
     if(!p)throw new GatewayError('QwenWork unavailable.',404);
