@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('polygateUpdates', {
 });
 contextBridge.exposeInMainWorld('polygateDesktop', {
   getPrefs: () => ipcRenderer.invoke('polygate:desktop:prefs'),
+  setStartup: (enabled, minimized) => ipcRenderer.invoke('polygate:desktop:startup', {enabled, minimized}),
   setCloseToTray: value => ipcRenderer.invoke('polygate:desktop:close-to-tray', value === true),
   // The compact portrait view: a small window to keep beside other work.
   // Settings > Appearance: the title bar follows the chosen mode, and the window opens in the theme's background next time.

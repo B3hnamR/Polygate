@@ -23,7 +23,9 @@ sealed class Portable : Form {
     int previous = -1;
     class Entry { public string name, digest; public long length; }
 
+    readonly bool minimized = Array.IndexOf(Environment.GetCommandLineArgs(), "--login-minimized") >= 0;
     Portable() {
+        if (minimized) { ShowInTaskbar = false; Opacity = 0; }
         Text = "Polygate";
         Icon = Icon.ExtractAssociatedIcon(exe);
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -180,7 +182,10 @@ sealed class Portable : Form {
                     start.EnvironmentVariables["PORTABLE_EXECUTABLE_FILE"] = exe;
                     start.EnvironmentVariables["PORTABLE_EXECUTABLE_DIR"] = Path.GetDirectoryName(exe);
                     start.EnvironmentVariables["POLYGATE_PORTABLE_CACHE"] = folder;
+                    if (minimized) start.Arguments = "--login-minimized";
                     using (var child = Process.Start(start)) {
+                        // A tray-only login has no visible window to wait for.
+                        if (minimized) { Log("Starting in the tray"); return; }
                         var watch = Stopwatch.StartNew();
                         while (!child.WaitForExit(150)) {
                             child.Refresh();

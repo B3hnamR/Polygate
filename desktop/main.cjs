@@ -172,7 +172,7 @@ let copy='';
 if(!app.requestSingleInstanceLock())app.quit();
 else if((copy=relocate())){app.releaseSingleInstanceLock();spawn(copy,process.argv.slice(1),{detached:true,stdio:'ignore',env:{...process.env,[RELOCATED]:'1'}}).unref();app.exit(0);}
 else{
-app.on('second-instance',()=>{if(win&&!win.isDestroyed()){if(win.isMinimized())win.restore();win.show();win.focus();}});
+app.on('second-instance',(_,args)=>{if(args?.includes('--login-minimized'))return;if(win&&!win.isDestroyed()){if(win.isMinimized())win.restore();win.show();win.focus();}});
 app.whenReady().then(async()=>{
 
   Menu.setApplicationMenu(null);app.setAppUserModelId('dev.polygate.desktop');
@@ -211,7 +211,19 @@ app.whenReady().then(async()=>{
     ipcMain.handle('polygate:updates:check',fromDashboard(()=>updater.check(true)));
     ipcMain.handle('polygate:updates:install',fromDashboard(()=>updater.install()));
     ipcMain.handle('polygate:updates:cancel',fromDashboard(()=>updater.cancel()));
-    const desktopPrefs=()=>({closeToTray:prefs.closeToTray!==false});
+    const login=require('./login.cjs').windowsLogin(app,portableTarget(process.env.PORTABLE_EXECUTABLE_FILE,app.isPackaged),async()=>{
+      const answer=await dialog.showMessageBox(win,{type:'question',title:'Windows startup',
+        message:'Start Polygate when you sign in to Windows?',
+        detail:'The gateway will run with your saved settings. You can turn this off in Settings at any time.',
+        buttons:['Cancel','Start with Windows'],defaultId:0,cancelId:0});
+      return answer.response===1;
+    });
+    const minimizedLogin=process.platform==='win32'&&process.argv.includes('--login-minimized');
+    const desktopPrefs=()=>({closeToTray:prefs.closeToTray!==false,startup:login.read()});
+    ipcMain.handle('polygate:desktop:startup',fromDashboard(async value=>{
+      await login.change(value?.enabled,value?.minimized);
+      return desktopPrefs();
+    }));
     ipcMain.handle('polygate:desktop:prefs',fromDashboard(desktopPrefs));
     ipcMain.handle('polygate:desktop:close-to-tray',fromDashboard(value=>{if(typeof value!=='boolean')throw new Error('Expected true or false');savePrefs({closeToTray:value});return desktopPrefs();}));
     // Closing the window keeps the gateway serving clients from the tray, unless that is turned off in Settings; the tray's Exit stops it.
@@ -274,7 +286,7 @@ app.whenReady().then(async()=>{
     // A window sitting in the tray or minimized is brought back first: the view is switched with the window in front of the user, never behind their back.
     const setCompact=value=>{if(value===compact)return viewState();if(win.isMinimized()||!win.isVisible())showWindow();rememberBounds();compact=value;savePrefs({compact});placeWindow();refreshTray();sendView();return viewState();};
     const setPinned=value=>{pinned=value;savePrefs({pinned});if(compact)win.setAlwaysOnTop(pinned,'floating');sendView();return viewState();};
-    const initView=()=>{if(compact)placeWindow();else{const b=placeFull(prefs.fullBounds,areas());if(b)win.setBounds(b);if(prefs.fullMaximized)win.maximize();}};
+    const initView=()=>{if(compact)placeWindow();else{const b=placeFull(prefs.fullBounds,areas());if(b)win.setBounds(b);if(!minimizedLogin&&prefs.fullMaximized)win.maximize();}};
     // The page is told which view it is in whenever the window comes back, so a change made while it was hidden in the tray cannot leave it showing the other layout.
     win.on('show',sendView);win.on('restore',sendView);
     win.on('resized',rememberSoon);win.on('moved',rememberSoon);win.on('maximize',rememberSoon);win.on('unmaximize',rememberSoon);
@@ -303,7 +315,7 @@ app.whenReady().then(async()=>{
     const home=`http://127.0.0.1:${port}/#token=${token}`;let lastGone=0;
     win.webContents.on('render-process-gone',(_,d)=>{fs.writeSync(log,`[desktop] renderer gone: ${d.reason} (${d.exitCode})\n`);if(quitting||d.reason==='clean-exit')return;const soon=lastGone&&Date.now()-lastGone<120000;lastGone=Date.now();if(soon){dialog.showErrorBox('Polygate window crashed',`The window crashed twice in a row. Reopen Polygate. Details are in ${path.join(logDir,'gateway.log')}.`);app.quit();}else win.loadURL(home);});
     initView();
-    await win.loadURL(home);if(process.env.POLYGATE_DESKTOP_SMOKE!=='1')win.show();
+    await win.loadURL(home);if(!minimizedLogin&&process.env.POLYGATE_DESKTOP_SMOKE!=='1')win.show();
     // Do not hold up startup or gateway exit handling while waiting for the renderer.
     void confirmDashboardStartup(win,resultPath);
     if(fs.existsSync(resultPath)){try{const result=JSON.parse(fs.readFileSync(resultPath,'utf8'));fs.unlinkSync(resultPath);if(!result.ok)dialog.showErrorBox('Update could not finish',String(result.error||'Your previous app was kept. Download the latest release to try again.'));}catch{/* An interrupted result file must not prevent startup. */}}

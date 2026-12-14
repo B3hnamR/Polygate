@@ -17,7 +17,7 @@ export function useWorkspaceTab<T extends string>(key:string, initial:T, tabs:{n
 
 export const sections:Record<string,string>={
   Updates:'version release install', Appearance:'theme color font size dark mode layout density compact dense',
-  'Desktop app':'close tray window', Limits:'concurrency queue timeout requests',
+  'Desktop app':'close tray window startup start with Windows minimized login', Limits:'concurrency queue timeout requests',
   'Client keys':'API password tokens budget expiry', Identity:'adaptive provider',
   Security:'dashboard password sign in', HTTPS:'domain certificate TLS',
   Alerts:'webhook notifications', Backup:'export import restore settings'
