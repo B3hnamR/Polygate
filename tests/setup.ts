@@ -31,6 +31,7 @@ if (harness) for (const key of ['POLYGATE_DESKTOP', 'POLYGATE_DASHBOARD_PATH', '
 
 export const isFixtureHost = (host: string) => host === '::1' || host === '[::1]' || (net.isIPv4(host) && host.startsWith('127.'));
 const denied = (target: string) => new Error(`External network denied by test harness: ${target}`);
+import {qResponse} from './qwenwork-fixture';
 import {buddyResponse} from './buddy-fixture';
 const realFetch = globalThis.fetch;
 let traceFixture: ReturnType<typeof Bun.serve> | undefined;
@@ -39,6 +40,7 @@ globalThis.fetch = Object.assign(async (input: string | URL | Request, init?: Re
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (init?.proxy && !isFixtureHost(new URL(init.proxy).hostname)) throw denied(init.proxy);
   if (!isFixtureHost(url.hostname)) {
+    if(['gateway.qwenwork.ai','api1.qwenwork.ai'].includes(url.hostname))return qResponse(url,init);
     if(['www.codebuddy.ai','www.workbuddy.ai','www.workbuddy.cn','copilot.tencent.com'].includes(url.hostname))return buddyResponse(url,init);
     if (url.href === 'https://api.github.com/repos/B3hnamR/Polygate/releases/latest') return Response.json({ draft: false, prerelease: false, tag_name: 'v0.0.0', assets: [] });
     if (harness && url.hostname === 'api.vercel.com') return Response.json({ error: { message: 'Fixture token refused' } }, { status: 403 });

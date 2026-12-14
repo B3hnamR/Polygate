@@ -1,0 +1,83 @@
+import {test,expect} from 'bun:test';
+import {createHash} from 'node:crypto';
+import {preserveTestState} from './setup';
+import {qFixture} from './qwenwork-fixture';
+import {initialSettings,settings,publicSettings,redactError,models,withBuiltIns} from '../backend/state';
+import {startGateway} from '../backend/main';
+import {qPool,qSession} from '../backend/qwenwork-auth';
+import {qwenMessages} from '../backend/qwenwork';
+
+test('QwenWork browser sign-in, model sessions, protocols, quota failover and routes',async()=>{
+  const restore=preserveTestState();
+  const old=process.env.POLYGATE_ADMIN_TOKEN;
+  process.env.POLYGATE_ADMIN_TOKEN='test-qwen-admin';
+  const p=initialSettings().providers.find(p=>p.kind==='qwenwork')!;
+  expect(p.enabled).toBe(false);
+  expect(withBuiltIns({...initialSettings(),providers:[{...p,kind:'openai'}]}).providers.find(x=>x.kind==='qwenwork')?.id).toBe('qwenwork-2');
+  settings.qwenwork=undefined;settings.providers=[p];models.clear();settings.routeId='direct';settings.rotate=false;
+  settings.routes=[{id:'direct',name:'Direct',kind:'direct',enabled:true,url:'',models:[]}];
+  settings.enabled=true;settings.chains=[];
+  const gw=await startGateway(0);
+  try{
+    const base='http://127.0.0.1:'+gw.port;
+    const post=(path:string,data:any,key='test-qwen-admin')=>fetch(base+path,{method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify(data)});
+    const send=(action:string,data:object={})=>post('/admin/qwenwork/accounts',{action,...data});
+    for(const id of ['first','second']){
+      qFixture.id=id;
+      const login=await (await send('login')).json() as any;
+      const cb=new URL(new URL(login.url).searchParams.get('oauth_callback')!);
+      expect(cb.origin).toBe('https://gateway.qwenwork.ai');
+      expect(await (await send('poll',{state:login.state})).json()).toEqual({done:true});
+      expect(createHash('sha256').update(qFixture.verifier).digest('base64url')).toBe(cb.searchParams.get('challenge')!);
+      expect((await send('poll',{state:login.state})).status).toBe(400);
+    }
+    const a=qPool().accounts[0];
+    expect(a.credits).toBe(120);
+    expect(await (await send('checkBalance',{uid:'first'})).json()).toEqual({balance:{balance:75}});
+    expect((await send('saveSchedule',{previous:'failover',strategy:'round_robin'})).status).toBe(200);
+    expect((await send('saveSchedule',{previous:'round_robin',strategy:'failover'})).status).toBe(200);
+    const cancel=await (await send('login')).json() as any;
+    await send('cancel',{state:cancel.state});
+    expect((await send('poll',{state:cancel.state})).status).toBe(400);
+    a.expires=0;
+    expect((await post('/admin/providers',{...p,enabled:true,routes:{ids:['direct']}})).status).toBe(200);
+    expect((await post('/admin/discover',{providerId:p.id})).status).toBe(200);
+    expect(qFixture.refreshes).toBe(1);
+    expect(models.get('qwenwork/chat')).toMatchObject({images:true,context:64000});
+    expect(models.has('qwenwork/hidden')).toBe(false);
+    p.routes!.paused=['direct'];
+    expect((await post('/admin/qwenwork/inspect',{})).status).toBe(503);
+    p.routes!.paused=[];
+    qFixture.base='https://api1.qwenwork.ai.invalid';
+    await expect(qSession(a,'direct')).rejects.toThrow('endpoint');
+    qFixture.base='https://api1.qwenwork.ai';
+    await Promise.all([qSession(a,'direct'),qSession(a,'direct')]);
+    expect(qFixture.mints).toBe(2);
+    a.session!.expires=0;await qSession(a,'direct');expect(qFixture.exchanges).toBe(1);
+    const exposed=JSON.stringify([publicSettings(),await (await send('list')).json(),redactError('refresh-first maas-first device-first')]);
+    for(const secret of ['device-first','refresh-first','maas-first'])expect(exposed).not.toContain(secret);
+    const chat=async(model:string,stream=false)=>(await post('/v1/chat/completions',{model,stream,messages:[{role:'user',content:'Hi'}]},settings.keys[0].value)).text();
+    qFixture.rejectOnce=true;
+    expect(await chat('qwenwork/chat')).toContain('Chat answer');
+    expect(qFixture.mints).toBe(3);
+    expect(qFixture.last).toBe('first');
+    settings.chains=[{id:'qw-chain',name:'qw-chain',enabled:true,models:['qwenwork/messages']}];
+    const events=await chat('qw-chain',true);
+    expect(events).toContain('Messages answer');expect(events).toContain('[DONE]');
+    qFixture.limited='first';
+    expect(await chat('qwenwork/chat')).toContain('Chat answer');
+    expect(qFixture.last).toBe('second');expect(a.cooldown).toBeGreaterThan(Date.now());
+    expect(await (await post('/admin/qwenwork/capacity',{id:'chat'})).json()).toEqual({available:1,total:2});
+    await send('invalidate',{uid:'second'});expect(qPool().accounts[1].session).toBeUndefined();
+    await send('remove',{uid:'second'});expect(qPool().accounts).toHaveLength(1);
+  }finally{
+    await gw.close();restore();
+    if(old===undefined)delete process.env.POLYGATE_ADMIN_TOKEN;else process.env.POLYGATE_ADMIN_TOKEN=old;
+  }
+});
+test('QwenWork Messages maps system, vision and tool results',()=>{
+  const body=qwenMessages('messages',{messages:[{role:'system',content:'Be brief'},{role:'user',content:[{type:'image_url',image_url:{url:'https://example.com/image'}}]},
+    {role:'assistant',tool_calls:[{id:'abc',function:{name:'weather',arguments:'{}'}}]},{role:'tool',tool_call_id:'abc',content:'cold'}]});
+  expect(body.system[0].text).toBe('Be brief');expect(body.messages[0].content[0].type).toBe('image');
+  expect(body.messages[1].content[0].type).toBe('tool_use');expect(body.messages[2].content[0].tool_use_id).toBe('abc');
+});
