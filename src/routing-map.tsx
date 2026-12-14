@@ -27,7 +27,7 @@ const providerNode=(id:string)=>'p:'+id,routeNode=(id:string)=>'r:'+id;
 const readLayout=():Record<string,Point>=>{try{return JSON.parse(localStorage.getItem(LAYOUT_KEY)||'{}')||{};}catch{return {};}};
 const writeLayout=(l:Record<string,Point>)=>{try{localStorage.setItem(LAYOUT_KEY,JSON.stringify(l));}catch{/* storage can be disabled; the layout then lasts until the page closes */}};
 const kindName=(r:Route)=>r.id==='proxy-pool'?'Proxy pool':r.id==='psiphon'?'Psiphon':r.id==='surfshark'?'Surfshark':r.kind==='direct'?'Direct':r.kind==='warp'?'WARP':r.kind==='relay'?(r.deployed?.platform?`Relay · ${r.deployed.platform[0].toUpperCase()+r.deployed.platform.slice(1)}`:'Relay'):'Proxy';
-const providerKind=(p:Provider)=>p.kind==='free'?'Built in · OpenCode Free':p.kind==='kilo'?'Built in · Kilo':p.kind==='zai'?'Built in · Z.ai':p.kind==='deepai'?'Built in · DeepAI':p.kind==='opencode'?'OpenCode server':'OpenAI compatible';
+const providerKind=(p:Provider)=>p.kind==='free'?'Built in · OpenCode Free':p.kind==='kilo'?'Built in · Kilo':p.kind==='zai'?'Built in · Z.ai':p.kind==='workbuddy'?'Built in · WorkBuddy':p.kind==='deepai'?'Built in · DeepAI':p.kind==='opencode'?'OpenCode server':'OpenAI compatible';
 const resting=(r:Route)=>(r.cooldownUntil||0)>Date.now();
 
 function defaults(providers:Provider[],routes:Route[]){
@@ -123,7 +123,7 @@ export function RoutingMap({data,act,pending,notice,go,onTest,onManage,onDelete,
     const set=routesOf(p);if(!set)return;
     if(await confirm(<><strong>{p.name}</strong> will use the route in use, with its spreading and failover, instead of its {set.ids.length===1?'own line':`${set.ids.length} own lines`}.</>,{title:'Follow the route in use',confirm:'Follow it',icon:<Unlink size={18}/>}))saveRoutes(p,null,`${p.name} now follows the route in use`);
   };
-  const toggleProvider=(p:Provider)=>act('provider','/admin/providers',{...p,enabled:!p.enabled},p.enabled?`${p.name} paused`:`${p.name} resumed`).then((ok:boolean)=>{if(ok&&!p.enabled&&(p.kind==='zai'||p.kind==='deepai'))void act('discover','/admin/discover',{providerId:p.id},'Model catalog refreshed');});
+  const toggleProvider=(p:Provider)=>act('provider','/admin/providers',{...p,enabled:!p.enabled},p.enabled?`${p.name} paused`:`${p.name} resumed`).then((ok:boolean)=>{if(ok&&!p.enabled&&(p.kind==='zai'||p.kind==='deepai'||p.kind==='workbuddy'))void act('discover','/admin/discover',{providerId:p.id},'Model catalog refreshed');});
   const toggleRoute=(r:Route)=>act('toggle:'+r.id,'/admin/routes/toggle',{id:r.id,enabled:!r.enabled},r.enabled?`${shortName(r.name)} paused`:`${shortName(r.name)} resumed`);
   const toggleGateway=()=>act('pause','/admin/settings',{enabled:!s.enabled},s.enabled?'Gateway paused':'Gateway resumed');
   const useExit=(r:Route)=>act('route','/admin/settings',{routeId:r.id},`${shortName(r.name)} is now the route in use`);
