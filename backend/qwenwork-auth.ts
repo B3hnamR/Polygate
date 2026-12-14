@@ -3,14 +3,15 @@ import type {Provider,QwenAccount} from './types';
 import {QWEN_BASE,persist,settings} from './state';
 import {networkFetch,routeForProvider} from './transport';
 import {GatewayError} from './queue';
+import {details,options,problem,saveOptions} from './qwenwork-options';
 import {cancellable} from './cancel';
 
 const client={client_id:'cc65e5fc-05bd-4f5d-a4e8-0df19aa3d75a',redirect_uri:'qwenwork://'};
-const pending=new Map<string,{nonce:string;verifier:string;expires:number;busy:boolean}>();
+const pending=new Map<string,{nonce:string;verifier:string;expires:number;busy:boolean;expected?:string}>();
 const renewing=new WeakMap<QwenAccount,Promise<void>>();
 const minting=new WeakMap<QwenAccount,Promise<NonNullable<QwenAccount['session']>>>();
 export const qPool=()=>settings.qwenwork??={accounts:[],strategy:'failover'};
-export const usable=(a:QwenAccount)=>!a.paused&&!a.disabled&&(a.cooldown||0)<=Date.now();
+export const usable=(a:QwenAccount)=>!a.paused&&!a.disabled&&!a.exceeded&&a.credits!==0&&(a.cooldown||0)<=Date.now();
 const bad=()=>new GatewayError('Invalid QwenWork account operation.',400);
 const str=(v:unknown)=>typeof v==='string'?v.trim():'';
 function expires(value:unknown,ttl:number){
@@ -114,30 +115,74 @@ async function quota(a:QwenAccount,route:string){
   const result=await accountRead(a,route,'/api/v1/adapter/user/account-context?include=user,plan,quota');
   const data=result.data??result;
   a.plan=str(data.plan?.name);
-  const remaining=data.quota?.remaining;
+  a.subscription={};
+  for(const [key,value] of Object.entries(data.plan||{})){
+    if(['name','pid','type','status','expires_at','start_at','end_at','renew_at','billing_cycle','auto_renew','tier'].includes(key)&&
+      (typeof value==='number'||typeof value==='boolean'||typeof value==='string'))a.subscription[key]=value;
+  }
+  const remaining=data.quota?.remaining??data.quota?.available??(data.quota?.exceeded===true?0:null);
   if(remaining==null||!Number.isFinite(Number(remaining)))throw new GatewayError('QwenWork did not report remaining quota.',502);
   const n=Number(remaining);
   if(a.credits!==null&&a.credits!==n){
     a.history.unshift({time:new Date().toISOString(),before:a.credits,after:n,delta:n-a.credits});
     a.history=a.history.slice(0,100);
   }
+  a.exceeded=data.quota?.exceeded===true||n<=0;
   a.credits=n;a.total=typeof data.quota.total==='number'?data.quota.total:null;a.checked=Date.now();persist();
+}
+async function readBalance(a:QwenAccount,route:string){
+  const payload=await accountRead(a,route,'/api/v1/adapter/user/balance');
+  const data=payload.data??payload;
+  const fields=Object.entries(data).filter(([k,v])=>['balance','available','remaining','credits','total','used'].includes(k)&&typeof v==='number'&&Number.isFinite(v));
+  if(!fields.length)throw new GatewayError('QwenWork did not report a numeric balance.',502);
+  a.balance=Object.fromEntries(fields) as Record<string,number>;a.balanceChecked=Date.now();persist();
+  return {balance:a.balance};
+}
+const lastPoll=new WeakMap<QwenAccount,number>();
+let refreshing=false;
+export async function refreshQwen(){
+  const p=settings.providers.find(p=>p.kind==='qwenwork'&&p.enabled);
+  const minutes=options().refreshMinutes;
+  if(!p||!settings.enabled||!minutes||refreshing)return;
+  refreshing=true;
+  try{
+    for(const a of qPool().accounts){
+      if(!p.enabled||!settings.enabled||!settings.providers.includes(p))break;
+      if(a.paused||a.disabled||(a.cooldown||0)>Date.now()||Date.now()-(lastPoll.get(a)||0)<minutes*60000)continue;
+      lastPoll.set(a,Date.now());
+      for(const [label,fn] of [['Quota',quota],['Balance',readBalance]] as const){
+        if(a.disabled||a.paused||!qPool().accounts.includes(a))break;
+        try{await fn(a,routeForProvider(p,'',true).id);}
+        catch(e){problem(a,label,e instanceof GatewayError?e.status:502);}
+      }
+    }
+  }finally{refreshing=false;}
 }
 export async function qwenAccounts(p:Provider,b:any){
   const store=qPool();
   const route=()=>routeForProvider(p,'',true).id;
   switch(b.action){
+    case 'settings':return options();
+    case 'saveSettings':return saveOptions(b.options);
+    case 'next':{
+      const current=store.accounts.findIndex(a=>a.uid===(store.next||store.selected));
+      const next=[...store.accounts.slice(current+1),...store.accounts.slice(0,current+1)].find(a=>usable(a)&&a!==store.accounts[current]);
+      if(!next)throw new GatewayError('No other eligible account.',409);
+      store.next=next.uid;store.selected=next.uid;persist();return {ok:true};
+    }
     case 'list':return {accounts:store.accounts.map(a=>({uid:a.uid,name:a.name,group:a.group,remark:a.remark,region:a.plan||'—',
-      paused:a.paused,disabled:a.disabled,credits:a.credits,total:a.total,cooldown:a.cooldown,selected:a.uid===store.selected,active:0}))};
+      paused:a.paused,disabled:a.disabled,credits:a.credits,total:a.total,cooldown:a.cooldown,selected:a.uid===store.selected,active:0,exceeded:a.exceeded,checked:a.checked,issues:a.problems?.length||0}))};
     case 'login':{
       route();
       if(pending.size>=20)throw new GatewayError('Too many pending QwenWork logins.',429);
       const verifier=randomBytes(48).toString('base64url'),nonce=randomUUID(),state=randomUUID();
       const challenge=createHash('sha256').update(verifier).digest('base64url');
       const callback=QWEN_BASE+'/device/selectAccounts?'+new URLSearchParams({...client,challenge,challenge_method:'S256',nonce,machine_id:randomUUID()});
-      pending.set(state,{nonce,verifier,expires:Date.now()+300000,busy:false});
-      setTimeout(()=>pending.delete(state),300000).unref();
-      return {state,url:QWEN_BASE+'/users/sign-in?'+new URLSearchParams({biz_variant:'qoderwork',oauth_callback:callback})};
+      const timeout=options().loginMinutes*60000;
+      if(b.uid&&!store.accounts.some(a=>a.uid===b.uid))throw bad();
+      pending.set(state,{nonce,verifier,expires:Date.now()+timeout,busy:false,expected:b.uid});
+      setTimeout(()=>pending.delete(state),timeout).unref();
+      return {state,timeout,url:QWEN_BASE+'/users/sign-in?'+new URLSearchParams({biz_variant:'qoderwork',oauth_callback:callback})};
     }
     case 'cancel':pending.delete(b.state);return {ok:true};
     case 'poll':{
@@ -152,6 +197,9 @@ export async function qwenAccounts(p:Provider,b:any){
         if(pending.get(b.state)!==s||qPool()!==store)throw bad();
         const login=identity(d);
         if(!login.uid||!/^[a-zA-Z0-9._:@+-]{1,200}$/.test(login.uid))throw new GatewayError('Missing QwenWork account identity.',502);
+        if(s.expected&&login.uid!==s.expected){
+          pending.delete(b.state);throw new GatewayError('The signed-in account does not match this profile. Choose the matching account in your browser.',409);
+        }
         const old=store.accounts.find(a=>a.uid===login.uid);
         const a:QwenAccount={...login,name:login.name||login.uid,paused:old?.paused??false,disabled:false,
           group:old?.group||'',remark:old?.remark||'',credits:old?.credits??null,total:old?.total??null,history:old?.history||[]};
@@ -168,19 +216,14 @@ export async function qwenAccounts(p:Provider,b:any){
   const a=store.accounts.find(x=>x.uid===b.uid);
   if(!a)throw bad();
   switch(b.action){
+    case 'details':return details(a);
     case 'history':return {entries:a.history};
     case 'balance':await quota(a,route());break;
-    case 'checkBalance':{
-      const payload=await accountRead(a,route(),'/api/v1/adapter/user/balance');
-      const data=payload.data??payload;
-      const fields=Object.entries(data).filter(([k,v])=>['balance','available','remaining','credits','total','used'].includes(k)&&typeof v==='number'&&Number.isFinite(v));
-      if(!fields.length)throw new GatewayError('QwenWork did not report a numeric balance.',502);
-      return {balance:Object.fromEntries(fields)};
-    }
+    case 'checkBalance':return readBalance(a,route());
     case 'pause':case 'resume':a.paused=b.action==='pause';break;
-    case 'activate':if(!usable(a))throw bad();store.selected=a.uid;break;
+    case 'activate':if(!usable(a))throw bad();store.selected=a.uid;store.next=a.uid;break;
     case 'invalidate':delete a.session;break;
-    case 'remove':store.accounts.splice(store.accounts.indexOf(a),1);if(store.selected===a.uid)delete store.selected;break;
+    case 'remove':store.accounts.splice(store.accounts.indexOf(a),1);if(store.selected===a.uid)delete store.selected;if(store.next===a.uid)delete store.next;break;
     case 'group':case 'remark':
       if(typeof b.value!=='string'||b.value.length>256)throw bad();
       if(b.action==='group')a.group=b.value.trim();else a.remark=b.value.trim();break;

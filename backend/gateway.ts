@@ -4,6 +4,7 @@ import { authenticate, checkTokenRate, modelAllowed, reserveTokens } from './key
 import { AdmissionQueue, GatewayError } from './queue';
 import { toChat, fromChat, collect, stream, observeSse, lfBody, type Protocol } from './protocols';
 import { rankedModels, providerChat, sessionFor } from './providers';
+import {qwenAlias} from './qwenwork-options';
 import { routeForProvider, routeAfter, exhaustedRouteAfter, providerPicksAgain, providerSwitches, networkFetch, kiloLimitRoute, takeExitRegion } from './transport';
 import { exitGroupOf } from './exit-group';
 import { exhaustionOf, takeExhaustion, takeRefused, takeInconclusive, resetTime, type Exhaustion } from './exhaustion';
@@ -54,7 +55,7 @@ function chosenModels(requested:string,key:ApiKey|undefined,needs:Needs,skipped:
     const eligible=autoOrder(requested,ranked);
     if(!eligible.length)throw new GatewayError('No models are ready. Refresh the catalog or wait for cooldowns.',503,'models_unavailable');return pickFrom(eligible,settings.fallback?3:1,key,needs,skipped);
   }
-  const exact=models.get(requested)||all.find(m=>m.upstreamId===requested);if(!exact)throw new GatewayError('Unknown model. Use a model from /v1/models.',404,'model_not_found');
+  const exact=models.get(requested)||all.find(m=>m.upstreamId===requested)||qwenAlias(requested,all);if(!exact)throw new GatewayError('Unknown model. Use a model from /v1/models.',404,'model_not_found');
   if(!providerEnabled(exact))throw new GatewayError('Model belongs to a disabled or removed provider. Enable it in Providers.',404,'model_not_found');
   if(key&&!modelAllowed(key,exact.id))throw new GatewayError('This API key is not allowed to use that model',403,'permission_error');
   if(exact.cooldownUntil>Date.now()){const p=pausedModel(exact.id,exact.cooldownUntil,settings.cooldowns===true);throw new GatewayError(p.message,429,'model_paused',p.retryAfter);}return [exact];
@@ -213,11 +214,11 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           // Revalidation and reservation are synchronous, immediately before each upstream dispatch.
           // Every failed dispatch is settled before a retry, so fallback cannot reset its allowance.
           k=authenticate(req,false);if(!modelAllowed(k,m.id))throw new GatewayError('This API key is not allowed to use that model',403,'permission_error');
-          const tracked=p.kind==='zai'||p.kind==='deepai'||(!!(k.budget||k.tpm)&&['openai','kilo'].includes(p.kind));
+          const tracked=p.kind==='qwenwork'||p.kind==='zai'||p.kind==='deepai'||(!!(k.budget||k.tpm)&&['openai','kilo'].includes(p.kind));
           const attemptInput=Math.ceil(JSON.stringify(chat).length/4);
           // Validate output before adapter preflight. Z.ai and DeepAI estimate input after translation/compaction.
           const allowance=k.budget||k.tpm?outputAllowance(p,m,chat):0;
-          startAttempt(m,route,tracked?0:attemptInput,allowance?(p.kind==='zai'||p.kind==='deepai'?allowance:allowance+attemptInput):0);
+          startAttempt(m,route,tracked?0:attemptInput,allowance?(p.kind==='qwenwork'||p.kind==='zai'||p.kind==='deepai'?allowance:allowance+attemptInput):0);
           const dispatch=() => providerChat(p,m,chat,controller.signal,r.id,sessionFor(k.id,chat.messages,req.headers),requestId,tracked?{
             before(payload,input=Math.ceil(JSON.stringify(payload).length/4),routeName=r.name,acctId=''){
               settleAttempt();

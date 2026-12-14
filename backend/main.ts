@@ -1,3 +1,4 @@
+import {refreshQwen} from './qwenwork-auth';
 import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
 import { withRequestCancel } from './cancel';
@@ -182,6 +183,7 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
   const stopNotifier=startNotifier();
   const stopRecheck=startExitRecheck();
   const stopAutoChecks=startAutoChecks();let last=Date.now();const timer=setInterval(()=>{
+    void refreshQwen().catch(()=>{});
     if(Date.now()-last>=settings.refreshMinutes*60000){last=Date.now();discover().catch(()=>{});}
   },60000);timer.unref();
   if(password.generated)console.log(JSON.stringify({polygateDashboardPassword:{file:password.file}}));
