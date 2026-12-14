@@ -72,7 +72,7 @@ export function WorkbuddyAccounts({onChange}:Props){
       <Button variant="primary" disabled={busy||!!login} onClick={()=>void run(async()=>setLogin(await request('login',{site})))}>Add account</Button>
     </div>
     {login&&<div className="wb-filters"><a href={login.url} target="_blank" rel="noopener noreferrer">Continue in browser <ExternalLink size={14}/></a>
-      Waiting for sign-in… <Button onClick={()=>setLogin(null)}>Cancel</Button></div>}
+      Waiting for sign-in… <Button onClick={()=>{setLogin(null);void run(async()=>{await request('cancel',{state:login.state});});}}>Cancel</Button></div>}
     {previous&&<div className="wb-filters">
       <Select aria-label="Account scheduling" value={strategy} onChange={setStrategy} disabled={busy}>
         {Object.entries(modes).map(([v,name])=><option key={v} value={v}>{name}</option>)}

@@ -10,6 +10,9 @@ const authOrigin=(site:Site)=>site==='cn'?'https://copilot.tencent.com':origins[
 export const region=(a:BuddyAccount)=>a.site==='cn'?'cn':'global';
 export const pool=()=>settings.workbuddy??={accounts:[],strategy:'weighted'};
 export const eligible=(a:BuddyAccount)=>!a.paused&&!a.disabled;
+const expireLogins=()=>{
+  for(const [id,s] of sessions)if(s.expires<=Date.now())sessions.delete(id);
+};
 const invalid=()=>new GatewayError('Invalid WorkBuddy account operation.',400);
 const sessions=new Map<string,{state:string;site:Site;route:string;expires:number;busy:boolean;token?:any}>();
 const refreshes=new WeakMap<BuddyAccount,Promise<void>>();
@@ -36,7 +39,7 @@ function tokens(d:any,old=''){
 }
 export async function authorize(a:BuddyAccount,route:string){
   if(a.expires>Date.now()+60000)return;
-  if(!a.refresh)throw new GatewayError('Sign in to WorkBuddy again.',401);
+  if(!a.refresh){a.disabled=true;persist();throw new GatewayError('Sign in to WorkBuddy again.',401);}
   let task=refreshes.get(a);
   if(!task){
     const original=a.token;
@@ -99,7 +102,7 @@ export async function workbuddyAccounts(p:Provider,b:any){
       const site=b.site as Site;
       if(!Object.hasOwn(origins,site))throw invalid();
       const route=routeForProvider(p,'',true).id;
-      for(const [id,s] of sessions)if(s.expires<Date.now())sessions.delete(id);
+      expireLogins();
       if(sessions.size>=20)throw new GatewayError('Too many pending sign-ins. Wait five minutes.',429);
       const d=await rpc(authOrigin(site)+'/v2/plugin/auth/state?platform='+(site==='cn'?'workbuddy':'workbuddy-ai'),route,{});
       const url=URL.parse(d.authUrl);
@@ -107,8 +110,10 @@ export async function workbuddyAccounts(p:Provider,b:any){
         ||!d.state||typeof d.state!=='string')throw new GatewayError('Unexpected WorkBuddy sign-in link.',502);
       const id=crypto.randomUUID();
       sessions.set(id,{state:d.state,site,route,expires:Date.now()+300000,busy:false});
+      setTimeout(expireLogins,300001).unref();
       return {url:url.href,state:id};
     }
+    case 'cancel':sessions.delete(b.state);return {ok:true};
     case 'poll':{
       const s=sessions.get(b.state);
       if(!s||s.expires<Date.now())throw new GatewayError('Sign-in expired. Start again.',400);
@@ -121,6 +126,7 @@ export async function workbuddyAccounts(p:Provider,b:any){
         if(!s.token?.accessToken)return {done:false};
         const d=await rpc(base+'login/account'+query,s.route,undefined,s.token.accessToken,'',true);
         if(!d)return {done:false};
+        if(sessions.get(b.state)!==s||s.expires<=Date.now()||pool()!==store)throw new GatewayError('Sign-in cancelled.',409);
         if(typeof d.uid!=='string'||!d.uid||d.uid.length>200)throw new GatewayError('Invalid WorkBuddy identity.',502);
         const uid=(s.site==='cn'?'cn:':'global:')+d.uid;
         const old=store.accounts.find(a=>a.uid===uid);

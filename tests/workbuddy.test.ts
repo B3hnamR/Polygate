@@ -38,6 +38,14 @@ test('WorkBuddy direct sign-in, credit history and scheduling',async()=>{
   expect((await send('saveSchedule',{previous:'sequential',strategy:'weighted'})).status).toBe(409);
   expect((await send('saveSchedule',{previous:'weighted',strategy:'round_robin'})).status).toBe(200);
   expect(await (await send('schedule')).json()).toEqual({strategy:'round_robin'});
+  const login=await (await send('login',{site:'intl'})).json() as any;
+  await send('cancel',login);
+  expect((await send('poll',login)).status).toBe(400);
+  const {pool,authorize}=await import('../backend/workbuddy-accounts');
+  const account=pool().accounts[1];account.expires=0;
+  await Promise.all([authorize(account,'direct'),authorize(account,'direct')]);
+  expect(buddyFixture.refreshes).toBe(1);
+  expect(account.refresh).toBe('test-refresh');
 });
 test('WorkBuddy is optional, preserves existing prefixes and rejects malformed catalogs',()=>{
   const existing={...p,kind:'openai' as const,name:'Existing'};

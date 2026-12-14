@@ -1,4 +1,4 @@
-export const buddyFixture={invalid:false,sent:'',credits:45};
+export const buddyFixture={invalid:false,refreshes:0,sent:'',credits:45};
 export function buddyResponse(url:URL,init?:RequestInit){
   const cn=url.hostname.endsWith('.cn')||url.hostname==='copilot.tencent.com';
   const json=(data:any)=>Response.json({code:0,data});
@@ -7,7 +7,7 @@ export function buddyResponse(url:URL,init?:RequestInit){
   if(url.pathname==='/v2/plugin/auth/token')return json({accessToken:'test-access',refreshToken:'test-refresh',expiresIn:3600});
   if(headers.get('authorization')!=='Bearer test-access')return Response.json({}, {status:401});
   if(url.pathname==='/v2/plugin/login/account')return json({uid:'user-1',nickname:'Test account'});
-  if(url.pathname==='/v2/plugin/auth/token/refresh'&&headers.get('x-refresh-token')==='test-refresh')return json({accessToken:'test-access',expiresIn:3600});
+  if(url.pathname==='/v2/plugin/auth/token/refresh'&&headers.get('x-refresh-token')==='test-refresh'){buddyFixture.refreshes++;return json({accessToken:'test-access',expiresIn:3600});}
   if(headers.has('x-refresh-token'))throw new Error('Refresh token leaked');
   if(url.pathname==='/v3/config')return json({models:buddyFixture.invalid?[{}]:[
     {id:'example',credits:cn?'x0.10':'x0.00',maxInputTokens:64000,maxOutputTokens:4096,supportsReasoning:true,supportsImages:true},

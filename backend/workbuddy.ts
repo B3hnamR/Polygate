@@ -46,7 +46,11 @@ export async function workbuddyCatalog(_p:Provider,route:string){
   if(!accounts.length)throw new GatewayError('Add or resume a WorkBuddy account to load models.',400);
   const results=await Promise.allSettled(accounts.map(a=>catalogFor(a,route)));
   const rows=results.flatMap(r=>r.status==='fulfilled'?r.value:[]);
-  if(!rows.length)throw results.find(r=>r.status==='rejected')?.reason||new GatewayError('No available WorkBuddy models.',502);
+  const failed=results.find(r=>r.status==='rejected');
+  // A partial response must not retire another region's saved models.
+  if(failed&&accounts.some((a,i)=>results[i].status==='rejected'&&a.models?.some(id=>!rows.some(m=>m.id===id))))
+    throw failed.reason;
+  if(!rows.length)throw failed?.reason||new GatewayError('No available WorkBuddy models.',502);
   persist();
   return [...new Map(rows.map(m=>[m.id,m])).values()];
 }
