@@ -1,3 +1,4 @@
+import {useState} from 'react';
 import {ChevronRight} from 'lucide-react';
 import {compact,gatewayState,time,type Snapshot} from './ui';
 import {usedUp} from './daypass';
@@ -19,11 +20,11 @@ const localHour=(t:number)=>new Date(t).toLocaleTimeString([],{hour:'2-digit',mi
 // A relay's name carries its deployment name in brackets; the short form is enough in a summary.
 export const shortName=(name:string)=>name.replace(/\s*\([^)]*\)\s*$/,'')||name;
 
-export function DayTicket({data,metrics}:{data:Snapshot;metrics?:OverviewMetrics|null}){
+export function DayTicket({data,metrics,go}:{go?:Go;data:Snapshot;metrics?:OverviewMetrics|null}){
   const gs=gatewayState(data);const m=metrics;
   const busiest=m?.hourly.reduce<{hour:number;requests:number}|null>((b,h)=>!b||h.requests>b.requests?h:b,null);
   const delta=m?change(m.requests,m.previousRequests):'';
-  return <article className="pass day-pass" aria-label="Last 24 hours">
+  return <div className="live-overview"><article className="pass day-pass"  aria-label="Last 24 hours">
     <div className="pass-body">
       <h2 className="day-title">Last 24 hours</h2>
       <div className="day-figures">
@@ -32,13 +33,19 @@ export function DayTicket({data,metrics}:{data:Snapshot;metrics?:OverviewMetrics
         <div><strong>{m?compact(m.inputTokens+m.outputTokens):'-'}</strong><span>tokens{m&&m.inputTokens+m.outputTokens>0&&<small>{compact(m.inputTokens)} in, {compact(m.outputTokens)} out</small>}</span></div>
         <div><strong>{m?seconds(m.p50):'-'}</strong><span>typical answer</span></div>
       </div>
-      {m&&(m.requests?<div className="pass-facts">{m.byModel[0]&&<span>Most used <b>{m.byModel[0].model}</b></span>}{m.byKey[0]&&<span>Busiest client <b>{m.byKey[0].name}</b></span>}{busiest&&busiest.requests>0&&<span>Busiest hour <b>{localHour(busiest.hour)}</b></span>}</div>:<p className="pass-where">No requests yet. Copy the address above into your client, or use Try a request.</p>)}
+      {m&&(m.requests?<div className="pass-facts">{m.byModel[0]&&<span>Most used <b>{m.byModel[0].model}</b></span>}{m.byKey[0]&&<span>Busiest client <b>{m.byKey[0].name}</b></span>}{busiest&&busiest.requests>0&&<span>Busiest hour <b>{localHour(busiest.hour)}</b></span>}</div>:<p className="pass-where">No requests yet. Connect a client or try a message in Playground.</p>)}
     </div>
     <div className="pass-stub">
       <div><span>Right now</span><strong className="pass-count">{data.queue.active}</strong><span>running, {data.queue.waiting} waiting</span></div>
       <div><span>Gateway</span><strong className="pass-state">{gs.label}</strong></div>
     </div>
-  </article>;
+  </article>
+    <section className="traffic-chart">
+      <div className="setup-title"><h2>Request activity</h2><span className="subtle">Hourly · last 24 hours</span></div>
+      <ActivityChart metrics={m}/>
+    </section>
+    {go&&<ExitsSummary data={data} go={go}/>}
+  </div>;
 }
 
 // How many of a provider's models are in each state. Drawn in proportion, and always said in words next to it.
@@ -78,7 +85,7 @@ export function ExitsSummary({data,go}:{data:Snapshot;go:Go}){
   const routes=data.settings.routes;const on=routes.filter(r=>r.enabled);const out=on.filter(r=>usedUp(r));const resting=on.filter(r=>!usedUp(r)&&(r.cooldownUntil||0)>Date.now());
   const current=routes.find(r=>r.id===data.settings.routeId);const soonest=out.map(r=>r.exhaustedUntil!).sort((a,b)=>a-b)[0];const next=data.backup?.find(b=>b.usable);
   const spreading=data.settings.rotate;
-  return <section className="rail-section"><div className="section-top"><h2>Exits</h2><button className="text-button" onClick={()=>go('Routing')}>Manage <ChevronRight size={14}/></button></div>
+  return <section className="rail-section"><div className="section-top"><h2>Active exit</h2><button className="text-button" onClick={()=>go('Routing')}>Manage <ChevronRight size={14}/></button></div>
     <p className="rail-lead">{spreading?<>Spreading over <b>{on.length-out.length-resting.length}</b> exits</>:current?<><b title={current.name}>{shortName(current.name)}</b> in use</>:'No exit selected'}</p>
     <dl className="health-list"><div><dt>Ready</dt><dd className="green">{on.length-out.length-resting.length} of {routes.length}</dd></div>
       {out.length>0&&<div><dt>Used up</dt><dd className="amber" title={out.map(r=>r.name).join(', ')}>{out.length}, next back in {leftUntil(soonest)}</dd></div>}
@@ -99,4 +106,30 @@ export function GatewayFacts({data,metrics}:{data:Snapshot;metrics?:OverviewMetr
     <dl className="health-list"><div><dt>Version</dt><dd>{data.version}</dd></div>{metrics&&<div><dt>Running for</dt><dd>{upFor(metrics.uptimeSeconds)}</dd></div>}
       <div><dt>At once</dt><dd>{max?`${max} requests`:'No limit'}</dd></div>
       <div><dt>Models</dt><dd title={`${counts.available} available of ${counts.total} listed`}>{counts.available} of {counts.total} available</dd></div></dl></section>;
+}
+
+function ActivityChart({metrics}:{metrics?:OverviewMetrics|null}){
+  const [hour,setHour]=useState<number|null>(null);
+  const now=Math.floor(Date.now()/3600000);
+  const hours=Array.from({length:24},(_,i)=>{
+    const stamp=(now-23+i)*3600000;
+    return metrics?.hourly.find(h=>h.hour===stamp)||{hour:stamp,requests:0,errors:0};
+  });
+  const peak=Math.max(1,...hours.map(h=>h.requests));
+  const selected=hours.find(h=>h.hour===hour)||hours[23];
+  const label=(h:typeof selected)=>localHour(h.hour)+' · '+h.requests.toLocaleString()+' requests · '+h.errors.toLocaleString()+' failed';
+  return <>
+    <div className="traffic-bars" role="group" aria-label="Hourly activity" onMouseLeave={()=>setHour(null)}>
+      {hours.map(h=><button key={h.hour} aria-label={label(h)} title={label(h)} onFocus={()=>setHour(h.hour)}
+        onMouseEnter={()=>setHour(h.hour)} onClick={()=>setHour(h.hour)} onBlur={()=>setHour(null)}
+        onKeyDown={e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){
+          e.preventDefault();const next=e.key==='ArrowRight'?e.currentTarget.nextElementSibling:e.currentTarget.previousElementSibling;
+          (next as HTMLElement|null)?.focus();
+        }}}>
+        <i style={{opacity:h.requests?1:0.18,height:Math.max(3,100*h.requests/peak)+'%'}}>{h.errors>0&&<b style={{height:100*h.errors/h.requests+'%'}}/>}</i>
+      </button>)}
+    </div>
+    <div className="traffic-labels"><span>{localHour(hours[0].hour)}</span><span>{localHour(hours[12].hour)}</span><span>Now</span></div>
+    <p className="subtle">{metrics?label(selected):'Loading activity…'}</p>
+  </>;
 }
