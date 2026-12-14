@@ -4,6 +4,7 @@ import { cancellable } from './cancel';
 import { networkFetch, routeContext, routeForProvider } from './transport';
 import { GatewayError } from './queue';
 import { serve } from './serve';
+import {qwenCatalog,qwenChat} from './qwenwork';
 import { workbuddyChat, workbuddyCatalog } from './workbuddy';
 import { kiloCatalog, kiloChat } from './kilo';
 import { zaiCatalog, zaiChat } from './zai';
@@ -55,6 +56,11 @@ export async function discover(providerId?: string){
       try{
         let found:any[]=[];let authoritative=true;
         if(p.kind==='free'){await routeContext.run({routeId:catalogRoute(p),providerKind:'free'},()=>bridge.discoverModels({strict:true}));found=bridge.__getDiscoveryState().activeModels.map((x:any)=>typeof x==='string'?{id:x}:x);}
+        else if(p.kind==='qwenwork'){
+          const catalog=await qwenCatalog(catalogRoute(p));
+          if(!settings.providers.includes(p)||!p.enabled)continue;
+          found=catalog.filter(m=>!p.selected?.length||p.selected.includes(m.id));
+        }
         else if(p.kind==='workbuddy'){
           const config=JSON.stringify([p.baseUrl,p.apiKey,p.selected]);
           const catalog=await workbuddyCatalog(p,catalogRoute(p));
@@ -78,7 +84,7 @@ export async function discover(providerId?: string){
         // Catalogs that fully enumerate their models: anything missing is gone,
         // not merely unlisted, so a retired model is dropped instead of being
         // kept forever as an "unavailable" row the user cannot act on.
-        const freeCatalog=p.kind==='workbuddy'||p.kind==='free'||p.kind==='kilo'||p.kind==='zai'||p.kind==='deepai';
+        const freeCatalog=p.kind==='qwenwork'||p.kind==='workbuddy'||p.kind==='free'||p.kind==='kilo'||p.kind==='zai'||p.kind==='deepai';
         if(!found.length&&p.models.length&&!freeCatalog)found=p.models.map(id=>({id}));
         if(!found.length&&!freeCatalog)throw new Error(p.kind==='opencode'?'List this OpenCode server\'s provider/model IDs in Model IDs':'Provider returned an empty catalog; existing models were kept');
         // A malformed response must not partially replace a previously usable free catalog.
@@ -91,7 +97,7 @@ export async function discover(providerId?: string){
           if(!prior){saveModel({id,upstreamId,providerId:p.id,...info,state:'unchecked',latency:0,score:codingScore(id),priority:p.kind==='kilo'?150:100,failCount:0,cooldownUntil:0,checkedAt:0,error:''});continue;}
           // Catalog facts refresh each pass; priority, score and measured health stay. A model that returns to the catalog is retried.
           const returned=prior.state==='unavailable'&&prior.error===ABSENT;
-          saveModel({...prior,...info,context:info.context||prior.context,output:info.output||prior.output,reasoning:p.kind==='workbuddy'?info.reasoning:info.reasoning||prior.reasoning,...(returned?{state:'unchecked' as const,error:''}:{})});
+          saveModel({...prior,...info,context:info.context||prior.context,output:info.output||prior.output,reasoning:(p.kind==='workbuddy'||p.kind==='qwenwork')?info.reasoning:info.reasoning||prior.reasoning,...(returned?{state:'unchecked' as const,error:''}:{})});
         }
         if(authoritative)for(const m of models.values())if(m.providerId===p.id&&!seen.has(m.id)){
           // A model the user left out of this provider's list is removed, not shown as unavailable.
@@ -135,6 +141,7 @@ export async function providerChat(p:Provider,model:Model,body:any,signal:AbortS
   if(p.kind==='opencode')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>realOpenCode(p,model,body,signal,routeId));
   if(p.kind==='kilo')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>kiloChat(p,model,body,signal,routeId,accounting));
   if(p.kind==='zai')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>zaiChat(p,model,body,signal,accounting));
+  if(p.kind==='qwenwork')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>qwenChat(model.upstreamId,body,signal,routeId,accounting));
   if(p.kind==='workbuddy')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>workbuddyChat(model.upstreamId,body,signal,routeId,accounting));
   if(p.kind==='deepai')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>deepaiChat(p,model,body,signal,routeId,session,accounting));
   const send=(b:any)=>{accounting?.before(b);return networkFetch(p.baseUrl.replace(/\/$/,'')+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',...(p.apiKey?{authorization:`Bearer ${p.apiKey}`}:{})},body:JSON.stringify({...b,model:model.upstreamId,stream:true}),signal},routeId);};
