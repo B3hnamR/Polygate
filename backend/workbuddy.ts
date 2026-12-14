@@ -1,18 +1,10 @@
-import type {Provider} from './types';
+import type {Provider,BuddyAccount} from './types';
+import type {GenerationAccounting} from './providers';
 import {GatewayError} from './queue';
-import {networkFetch,routeForProvider} from './transport';
-import {cancellable} from './cancel';
+import {routeForProvider} from './transport';
+import {active,authorize,balance,completion,config,eligible,pool,region} from './workbuddy-accounts';
+import {persist} from './state';
 
-// The panel exposes separate catalogs per region. Never strip the region or
-// generate cheaper/paid aliases: those IDs have different billing policies.
-export function workbuddyBase(value:string) {
-  let u:URL;
-  try { u=new URL(value); } catch { throw new GatewayError('Enter the WorkBuddy panel URL.',400); }
-  if(!['https:','http:'].includes(u.protocol)||u.username||u.password||u.search||u.hash)
-    throw new GatewayError('Use an HTTP or HTTPS base URL without credentials, query or fragment.',400);
-  const path=u.pathname.replace(/\/+$/,'').replace(/\/(panel|v1)$/,'');
-  return u.origin+path+'/v1';
-}
 const text=(v:unknown)=>typeof v==='string'?v.trim().slice(0,200):'';
 const count=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0?v:0;
 export function parseWorkbuddyCatalog(doc:any){
@@ -20,7 +12,7 @@ export function parseWorkbuddyCatalog(doc:any){
   const seen=new Set<string>();
   const chat=(doc.data as any[]).filter(row=>!row?.image_generation&&!row?.video_generation&&
     (!Array.isArray(row?.modalities?.output)||row.modalities.output.includes('text')));
-  if(!chat.length)throw new GatewayError('The panel did not list any chat models.',502);
+  if(!chat.length)throw new GatewayError('WorkBuddy did not list any chat models.',502);
   return chat.map(row=>{
     const id=text(row?.id);
     if(!id||id!==row.id||id.length>=200||/[\s\x00-\x1f]/.test(id)||seen.has(id))
@@ -35,45 +27,82 @@ export function parseWorkbuddyCatalog(doc:any){
       tier:text(row.tier),vendor:text(row.vendor)};
   });
 }
-export async function panelRead(p:Provider,path:string,route:string,body?:object){
-  const base=workbuddyBase(p.baseUrl);
-  const health=path==='/healthz';
-  let response:Response;
-  try{
-    response=await networkFetch((health||path.startsWith('/panel/api/')?base.slice(0,-3):base)+path,{
-      ...(body?{method:'POST',body:JSON.stringify(body)}:{}),
-      headers:{...(!health&&p.apiKey?{authorization:'Bearer '+p.apiKey}:{}),...(body?{'content-type':'application/json'}:{})},
-      signal:cancellable(health?5000:15000),redirect:'error'
-    },route);
-  }catch(e){
-    if(e instanceof GatewayError)throw e;
-    throw new GatewayError('Cannot reach WorkBuddy. Check the panel address and provider route.',502);
-  }
-  if(!response.ok&&!(health&&response.status===503)){
-    await response.body?.cancel();
-    throw new GatewayError([401,403].includes(response.status)?'WorkBuddy refused the API key. Check your panel API key.':'WorkBuddy returned HTTP '+response.status+'.',502);
-  }
-  try{return {data:await response.json() as any,ok:response.ok};}
-  catch{throw new GatewayError('WorkBuddy returned an invalid response. Check the API base URL.',502);}
+
+async function catalogFor(a:BuddyAccount,route:string){
+  const data=await config(a,route);
+  if(!Array.isArray(data.models))throw new GatewayError('WorkBuddy returned no catalog.',502);
+  const rows=data.models.filter((m:any)=>m&&!m.disabled&&typeof m.id==='string'&&m.id.trim()&&
+    !m.imageGeneration&&!m.videoGeneration&&!m.tags?.some?.((t:string)=>/^(image_generation|video_generation|embedding)$/i.test(t)));
+  const catalog=parseWorkbuddyCatalog({data:rows.map((m:any)=>({...m,id:region(a)+':'+m.id,
+    context_length:m.maxInputTokens||m.contextWindow?.defaultLength,max_output_tokens:m.maxOutputTokens,
+    supports_reasoning:m.supportsReasoning||m.onlyReasoning,supports_tool_call:m.supportsToolCall,supports_images:m.supportsImages,
+    paid_variant_of:m.paidVariantOf||m.paid_variant_of}))});
+  if(!pool().accounts.includes(a)||!eligible(a))return [];
+  a.models=catalog.map(m=>m.id);
+  return catalog;
 }
-export async function workbuddyCatalog(p:Provider,route:string){
-  return parseWorkbuddyCatalog((await panelRead(p,'/models',route)).data);
-}
-export async function workbuddyHealth(p:Provider,route:string){
-  const {data,ok}=await panelRead(p,'/healthz',route);
-  if(data?.service!=='workbuddy2api')throw new GatewayError('This endpoint did not identify itself as workbuddy2api.',502);
-  return {ready:ok,healthy:count(data.healthy),total:count(data.total),lowCredit:count(data.low_credit),
-    zeroCredit:count(data.zero_credit),reauth:count(data.reauth_required),
-    cn:data.realm_servable?.cn===true,global:data.realm_servable?.global===true};
+export async function workbuddyCatalog(_p:Provider,route:string){
+  const accounts=pool().accounts.filter(eligible);
+  if(!accounts.length)throw new GatewayError('Add or resume a WorkBuddy account to load models.',400);
+  const results=await Promise.allSettled(accounts.map(a=>catalogFor(a,route)));
+  const rows=results.flatMap(r=>r.status==='fulfilled'?r.value:[]);
+  if(!rows.length)throw results.find(r=>r.status==='rejected')?.reason||new GatewayError('No available WorkBuddy models.',502);
+  persist();
+  return [...new Map(rows.map(m=>[m.id,m])).values()];
 }
 export async function inspectWorkbuddy(p:Provider){
-  const route=routeForProvider(p,'',true).id;
-  const [catalog,health]=await Promise.all([workbuddyCatalog(p,route),workbuddyHealth(p,route).catch(()=>null)]);
-  return {catalog,health,baseUrl:workbuddyBase(p.baseUrl)};
+  const catalog=await workbuddyCatalog(p,routeForProvider(p,'',true).id);
+  const all=pool().accounts,ready=all.filter(eligible);
+  return {catalog,health:{healthy:ready.length,total:all.length,lowCredit:ready.filter(a=>a.credits!==null&&a.credits>0&&a.credits<10).length,
+    zeroCredit:ready.filter(a=>a.credits===0).length,reauth:all.filter(a=>a.disabled).length,
+    cn:catalog.some(m=>m.region==='CN'),global:catalog.some(m=>m.region==='Global')}};
 }
-export async function workbuddyCapacity(p:Provider,id:string){
-  if(!id||id.length>=200)throw new GatewayError('Choose a WorkBuddy model.',400);
-  const {data}=await panelRead(p,'/capacity?model='+encodeURIComponent(id),routeForProvider(p,id,true).id);
-  if(typeof data?.model_available_accounts!=='number')throw new GatewayError('No model capacity information.',502);
-  return {available:count(data.model_available_accounts),total:count(data.available_accounts)};
+const candidates=(id:string)=>pool().accounts.filter(a=>eligible(a)&&id.startsWith(region(a)+':')&&a.models?.includes(id));
+export function workbuddyCapacity(p:Provider,id:string){
+  routeForProvider(p,id,true);
+  return {available:candidates(id).length,total:pool().accounts.length};
+}
+const cursors=new Map<string,number>();
+function choose(id:string){
+  const list=candidates(id);
+  if(!list.length)throw new GatewayError('No active WorkBuddy account offers this model. Refresh the catalog.',503,'provider_unavailable');
+  if(pool().strategy==='sequential')return list[0];
+  if(pool().strategy==='round_robin'){
+    const index=(cursors.get(id)||0)%list.length;cursors.set(id,index+1);return list[index];
+  }
+  const weights=list.map(a=>Math.sqrt(Math.max(1,a.credits??1))/(1+(active.get(a)||0)));
+  let draw=Math.random()*weights.reduce((a,b)=>a+b,0);
+  return list.find((_,i)=>(draw-=weights[i])<=0)||list[0];
+}
+export async function workbuddyChat(id:string,body:any,signal:AbortSignal,route:string,accounting?:GenerationAccounting){
+  const a=choose(id);
+  active.set(a,(active.get(a)||0)+1);
+  let released=false;
+  function release(){
+    if(released)return;
+    released=true;active.set(a,Math.max(0,(active.get(a)||1)-1));
+    if(pool().accounts.includes(a)&&eligible(a)&&Date.now()-(a.checked||0)>300000){
+      a.checked=Date.now();void balance(a,route).catch(()=>{});
+    }
+  }
+  try{
+    await authorize(a,route);
+    if(!candidates(id).includes(a))throw new GatewayError('WorkBuddy account changed.',503);
+    const payload={...body,model:id.slice(id.indexOf(':')+1),stream:true};
+    if(payload.max_completion_tokens!=null){payload.max_tokens=payload.max_completion_tokens;delete payload.max_completion_tokens;}
+    accounting?.before(payload,undefined,undefined,a.uid);
+    const r=await completion(a,route,payload,signal);
+    if(!r.ok||!r.body){
+      if(r.status===401){a.expires=0;if(!a.refresh)a.disabled=true;persist();}
+      release();return r;
+    }
+    const reader=r.body.getReader();
+    return new Response(new ReadableStream({
+      async pull(controller){
+        try{const item=await reader.read();if(item.done){release();controller.close();}else controller.enqueue(item.value);}
+        catch(e){release();controller.error(e);}
+      },
+      cancel(reason){release();return reader.cancel(reason);}
+    }),{status:r.status,headers:r.headers});
+  }catch(e){release();throw e;}
 }

@@ -4,7 +4,7 @@ import { cancellable } from './cancel';
 import { networkFetch, routeContext, routeForProvider } from './transport';
 import { GatewayError } from './queue';
 import { serve } from './serve';
-import { workbuddyCatalog } from './workbuddy';
+import { workbuddyChat, workbuddyCatalog } from './workbuddy';
 import { kiloCatalog, kiloChat } from './kilo';
 import { zaiCatalog, zaiChat } from './zai';
 import { deepaiCatalog, deepaiChat } from './deepai';
@@ -135,6 +135,7 @@ export async function providerChat(p:Provider,model:Model,body:any,signal:AbortS
   if(p.kind==='opencode')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>realOpenCode(p,model,body,signal,routeId));
   if(p.kind==='kilo')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>kiloChat(p,model,body,signal,routeId,accounting));
   if(p.kind==='zai')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>zaiChat(p,model,body,signal,accounting));
+  if(p.kind==='workbuddy')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>workbuddyChat(model.upstreamId,body,signal,routeId,accounting));
   if(p.kind==='deepai')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>deepaiChat(p,model,body,signal,routeId,session,accounting));
   const send=(b:any)=>{accounting?.before(b);return networkFetch(p.baseUrl.replace(/\/$/,'')+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',...(p.apiKey?{authorization:`Bearer ${p.apiKey}`}:{})},body:JSON.stringify({...b,model:model.upstreamId,stream:true}),signal},routeId);};
   return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>withOutputLimit(model,body,send,accounting));

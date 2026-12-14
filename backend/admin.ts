@@ -14,7 +14,7 @@ import { surfsharkStatus, surfsharkConnect, surfsharkDisconnect, surfsharkUpdate
 import { poolStatus, testPool, stopPoolTest, poolConfig, poolEntries, attachPool, setPoolRole, apiUrl, aliveUrl } from './pool';
 import { createKey, updateKey } from './keys';
 import { workbuddyAccounts } from './workbuddy-accounts';
-import { inspectWorkbuddy, workbuddyBase, workbuddyCapacity } from './workbuddy';
+import { inspectWorkbuddy, workbuddyCapacity } from './workbuddy';
 import { KILO_ID, KILO_BASE } from './kilo';
 import { ZAI_BASE, ZAI_ID, exportAccount, importAccount, publicAccounts, refreshQuota, removeAccount, updateAccount, zaiAccounts } from './zai';
 import { availabilityMatrix, DEFAULT_POOL_SETTINGS, edgeBreaker, exportAllAccounts, purgeDrainedAccounts, zaiState } from './zai-pool';
@@ -253,21 +253,16 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(!p)throw new GatewayError('WorkBuddy provider unavailable.',404);
     const b=await readJson(req);
     if(pathname.endsWith('/capacity'))return json(res,200,await workbuddyCapacity(p,String(b.id||'')));
-    const baseUrl=workbuddyBase(b.baseUrl??p.baseUrl);
-    const reuse=b.apiKey===mask||b.apiKey===undefined;
-    if(reuse&&p.apiKey&&baseUrl!==workbuddyBase(p.baseUrl))throw new GatewayError('Enter the API key again for the new panel address.',400);
-    const connection={...p,baseUrl,apiKey:reuse?p.apiKey:String(b.apiKey).trim()};
-    if(pathname.endsWith('/accounts'))return json(res,200,await workbuddyAccounts(connection,b));
-    return json(res,200,await inspectWorkbuddy(connection));
+    if(pathname.endsWith('/accounts'))return json(res,200,await workbuddyAccounts(p,b));
+    return json(res,200,await inspectWorkbuddy(p));
   }
   if(pathname==='/admin/providers'&&method==='POST'){
     const b=await readJson(req);const old=settings.providers.find(p=>p.id===b.id);
     if(!['free','openai','opencode','kilo','zai','deepai','workbuddy'].includes(b.kind))throw new GatewayError('Unknown provider type',400);
     if(b.kind==='workbuddy'){
       if(old?.kind!=='workbuddy')throw new GatewayError('Use the built-in WorkBuddy provider.',400);
-      b.baseUrl=workbuddyBase(b.baseUrl??old.baseUrl);
-      if(b.apiKey===undefined)b.apiKey=mask;
-      if(old.apiKey&&b.apiKey===mask&&b.baseUrl!==workbuddyBase(old.baseUrl))throw new GatewayError('Enter the API key again for the new panel address.',400);
+      b.baseUrl='https://www.codebuddy.ai';
+      b.apiKey='';
       b.models=[];
     }
     if(b.kind==='zai'&&!old)throw new GatewayError('Z.ai (ZCode) is built in: switch it on and import accounts there',400);
