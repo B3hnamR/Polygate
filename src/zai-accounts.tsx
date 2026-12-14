@@ -1,3 +1,4 @@
+import {accountImportEndpoint} from './account-import';
 import {useState,useEffect,useCallback,useRef} from 'react';
 import {AlertCircle,Check,CheckCircle2,Copy,Download,Gift,KeyRound,Laptop,Loader2,Plus,RefreshCw,RotateCcw,Search,ShieldAlert,Sparkles,Trash2,Users} from 'lucide-react';
 import {api} from './api';
@@ -108,7 +109,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
 
   async function submitImport(e:React.FormEvent){
     e.preventDefault();if(!text.trim())return;
-    const endpoint=bulk||text.includes('\n')||text.trim().startsWith('[')?'/admin/zai/import-bulk':'/admin/zai/import';
+    const endpoint=accountImportEndpoint(text,bulk);
     const r=await run('import',()=>api(endpoint,{text:text.trim()}));
     if(r){
       setText('');setAdding(false);onImported();
