@@ -8,7 +8,7 @@ import {persist} from './state';
 const text=(v:unknown)=>typeof v==='string'?v.trim().slice(0,200):'';
 const count=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>0?v:0;
 export function parseWorkbuddyCatalog(doc:any){
-  if(!Array.isArray(doc?.data)||!doc.data.length)throw new GatewayError('WorkBuddy returned no models. Check the panel catalog and account availability.',502);
+  if(!Array.isArray(doc?.data)||!doc.data.length)throw new GatewayError('WorkBuddy returned no models. Check your account status and model access.',502);
   const seen=new Set<string>();
   const chat=(doc.data as any[]).filter(row=>!row?.image_generation&&!row?.video_generation&&
     (!Array.isArray(row?.modalities?.output)||row.modalities.output.includes('text')));
