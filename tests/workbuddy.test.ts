@@ -15,6 +15,7 @@ const catalog=[
   {id:'cn:paid',paid_variant_of:'cn:example'}
 ];
 let sent='',invalid=false,healthKey:string|null=null;
+let savedConfig:any;
 const panel=Bun.serve({port:0,hostname:'127.0.0.1',async fetch(req){
   const u=new URL(req.url);
   if(u.pathname==='/healthz'){
@@ -22,6 +23,14 @@ const panel=Bun.serve({port:0,hostname:'127.0.0.1',async fetch(req){
     return Response.json({service:'workbuddy2api',healthy:1,total:2,realm_servable:{global:true},other:'omit me'});
   }
   if(req.headers.get('authorization')!=='Bearer fixture-panel-key')return new Response('',{status:401});
+  if(u.pathname==='/panel/api/overview')return Response.json({accounts:[{uid:'a',nickname:'Alice',credits:23,other:'omit'}],private:'omit'});
+  if(u.pathname==='/panel/api/config'){
+    if(req.method==='POST'){savedConfig=await req.json();return Response.json({ok:true});}
+    return Response.json({config:{pool:{selection_strategy:'weighted',extra:true},other:'omit'}});
+  }
+  if(u.pathname==='/panel/api/login/start')return Response.json({url:'https://codebuddy.ai.example.org/',state:'example'});
+  if(u.pathname==='/panel/api/credit_history')return Response.json({entries:[{uid:'a',delta:-2},{uid:'b',delta:-3}]});
+  if(u.pathname==='/panel/api/accounts/a/group'&&req.method==='POST'&&(await req.json() as any).group==='test')return Response.json({ok:true});
   if(u.pathname==='/v1/models')return Response.json({data:invalid?[{}]:catalog});
   if(u.pathname==='/v1/capacity'&&u.searchParams.get('model')==='global:example')
     return Response.json({model_available_accounts:1,available_accounts:2});
@@ -40,6 +49,21 @@ beforeAll(async()=>{
   gateway=await startGateway(0);base='http://127.0.0.1:'+gateway.port;
 });
 afterAll(async()=>{try{await gateway?.close();}finally{panel.stop(true);restore();}});
+test('WorkBuddy account controls limit fields, paths and scheduling changes',async()=>{
+  const send=(action:string,data:object={})=>post('workbuddy/accounts',{action,baseUrl:url,apiKey:'fixture-panel-key',...data});
+  const result=await (await send('list')).json() as any;
+  expect(result.accounts[0]).toMatchObject({name:'Alice',credits:23});
+  expect(JSON.stringify(result)).not.toContain('omit');
+  expect((await send('login',{site:'intl'})).status).toBe(502);
+  expect((await send('pause',{uid:'..'})).status).toBe(400);
+  expect((await send('remove',{uid:'a'})).status).toBe(400);
+  expect((await send('group',{uid:'a',value:'test'})).status).toBe(200);
+  expect(await (await send('history',{uid:'a'})).json()).toMatchObject({entries:[{delta:-2}]});
+  expect(await (await send('schedule')).json()).toEqual({strategy:'weighted'});
+  expect((await send('saveSchedule',{previous:'sequential',strategy:'weighted'})).status).toBe(409);
+  expect((await send('saveSchedule',{previous:'weighted',strategy:'round_robin'})).status).toBe(200);
+  expect(savedConfig).toEqual({pool:{selection_strategy:'round_robin',extra:true},other:'omit'});
+});
 test('WorkBuddy is optional, preserves existing prefixes and rejects malformed catalogs',()=>{
   const existing={...p,kind:'openai' as const,name:'Existing'};
   const migrated=withBuiltIns({...initialSettings(),providers:[existing]});

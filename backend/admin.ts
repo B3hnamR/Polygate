@@ -13,6 +13,7 @@ import { psiphonStatus, psiphonConnect, psiphonDisconnect, psiphonUpdateNodes, r
 import { surfsharkStatus, surfsharkConnect, surfsharkDisconnect, surfsharkUpdateServers, renewSurfshark, setSurfsharkSettings, setSurfsharkKeys, clearSurfsharkKeys, reconcileSurfshark, ROUTE_ID as SURFSHARK } from './surfshark';
 import { poolStatus, testPool, stopPoolTest, poolConfig, poolEntries, attachPool, setPoolRole, apiUrl, aliveUrl } from './pool';
 import { createKey, updateKey } from './keys';
+import { workbuddyAccounts } from './workbuddy-accounts';
 import { inspectWorkbuddy, workbuddyBase, workbuddyCapacity } from './workbuddy';
 import { KILO_ID, KILO_BASE } from './kilo';
 import { ZAI_BASE, ZAI_ID, exportAccount, importAccount, publicAccounts, refreshQuota, removeAccount, updateAccount, zaiAccounts } from './zai';
@@ -247,7 +248,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   if(pathname==='/admin/probe/provider'&&method==='POST'){const b=await readJson(req);if(b.stop){stopCheck(String(b.id));return json(res,200,{ok:true});}return json(res,200,startCheck(String(b.id)));}
   if(pathname==='/admin/probe'&&method==='POST'){const b=await readJson(req);const r=await probeResult(String(b.id));return json(res,200,{...r.model,summary:probeSummary(r.model,r.status)});}
   if(pathname==='/admin/model'&&method==='POST'){const b=await readJson(req);const m=models.get(b.id);if(!m)throw new GatewayError('Model not found',404);const priority=b.priority!==undefined?bounded(b.priority,0,1000):m.priority;const score=b.score!==undefined?bounded(b.score,0,100):m.score;m.priority=priority;m.score=score;saveModel(m);return json(res,200,{ok:true});}
-  if((pathname==='/admin/workbuddy/inspect'||pathname==='/admin/workbuddy/capacity')&&method==='POST'){
+  if((pathname==='/admin/workbuddy/accounts'||pathname==='/admin/workbuddy/inspect'||pathname==='/admin/workbuddy/capacity')&&method==='POST'){
     const p=settings.providers.find(p=>p.kind==='workbuddy');
     if(!p)throw new GatewayError('WorkBuddy provider unavailable.',404);
     const b=await readJson(req);
@@ -255,7 +256,9 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     const baseUrl=workbuddyBase(b.baseUrl??p.baseUrl);
     const reuse=b.apiKey===mask||b.apiKey===undefined;
     if(reuse&&p.apiKey&&baseUrl!==workbuddyBase(p.baseUrl))throw new GatewayError('Enter the API key again for the new panel address.',400);
-    return json(res,200,await inspectWorkbuddy({...p,baseUrl,apiKey:reuse?p.apiKey:String(b.apiKey).trim()}));
+    const connection={...p,baseUrl,apiKey:reuse?p.apiKey:String(b.apiKey).trim()};
+    if(pathname.endsWith('/accounts'))return json(res,200,await workbuddyAccounts(connection,b));
+    return json(res,200,await inspectWorkbuddy(connection));
   }
   if(pathname==='/admin/providers'&&method==='POST'){
     const b=await readJson(req);const old=settings.providers.find(p=>p.id===b.id);

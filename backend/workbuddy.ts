@@ -35,13 +35,14 @@ export function parseWorkbuddyCatalog(doc:any){
       tier:text(row.tier),vendor:text(row.vendor)};
   });
 }
-async function panelRead(p:Provider,path:string,route:string){
+export async function panelRead(p:Provider,path:string,route:string,body?:object){
   const base=workbuddyBase(p.baseUrl);
   const health=path==='/healthz';
   let response:Response;
   try{
-    response=await networkFetch((health?base.slice(0,-3):base)+path,{
-      headers:!health&&p.apiKey?{authorization:'Bearer '+p.apiKey}:{},
+    response=await networkFetch((health||path.startsWith('/panel/api/')?base.slice(0,-3):base)+path,{
+      ...(body?{method:'POST',body:JSON.stringify(body)}:{}),
+      headers:{...(!health&&p.apiKey?{authorization:'Bearer '+p.apiKey}:{}),...(body?{'content-type':'application/json'}:{})},
       signal:cancellable(health?5000:15000),redirect:'error'
     },route);
   }catch(e){
