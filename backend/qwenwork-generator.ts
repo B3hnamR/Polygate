@@ -8,6 +8,7 @@ import { logEvent } from './logbook';
 import { notify } from './notifications';
 import { GatewayError } from './queue';
 import { cancelLogin, pollLogin, qPool, startLogin } from './qwenwork-auth';
+import { isMailReady, pollVerificationCode, pollVerificationLink } from './zai-mail';
 import { persist, redactError, settings, stateDir } from './state';
 import { networkFetch, usableProxy } from './transport';
 import { resolveWorkerExit, type GeneratorIpSource } from './zai-generator';
@@ -317,6 +318,9 @@ async function runSignup(o: {
     say('Complete the sign-up and any captcha in the browser window. PolyGate captures the account automatically.');
   }
 
+  const mailSince = Date.now();
+  let verificationDone = false;
+  let mailAttemptAt = 0;
   while (Date.now() < o.deadline) {
     abort.signal.throwIfAborted();
     const result = await pollLogin(loginState);
@@ -326,10 +330,60 @@ async function runSignup(o: {
       cleanup(o.pool ? 'used' : undefined);
       return;
     }
+    if (o.email && !verificationDone && isMailReady() && Date.now() - mailAttemptAt >= 5000) {
+      mailAttemptAt = Date.now();
+      verificationDone = await enterVerification(page, o.email, mailSince);
+    }
     await new Promise(resolve => setTimeout(resolve, pollInterval()));
   }
   throw new GatewayError('Signup timed out. Start again.', 408);
 }
+
+async function enterVerification(page: SignupPage, email: string, sinceMs: number): Promise<boolean> {
+  try {
+    const codeMail = await pollVerificationCode(email, { timeoutMs: 1500, intervalMs: 750, sinceMs });
+    if (codeMail?.code) {
+      const filled = await page.evaluate(FILL_CODE, codeMail.code);
+      if (filled) { say('Verification code entered.'); return true; }
+    }
+    const linkMail = await pollVerificationLink(email, { timeoutMs: 1500, intervalMs: 750, sinceMs });
+    if (linkMail?.link) {
+      say('Opening the verification link.');
+      await page.goto(linkMail.link, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+      return true;
+    }
+  } catch { /* the inbox or page may be briefly unavailable; keep waiting */ }
+  return false;
+}
+
+const FILL_CODE = (code: string) => {
+  const visible = (el: Element) => !!(el as HTMLElement).offsetParent;
+  const inputs = [...document.querySelectorAll<HTMLInputElement>('input')].filter(visible);
+  const single = inputs.filter(el => (el.getAttribute('maxlength') || '').trim() === '1');
+  const type = (el: HTMLInputElement, value: string) => {
+    el.focus();
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  if (single.length >= code.length) {
+    for (let i = 0; i < code.length; i++) type(single[i], code[i]);
+    return true;
+  }
+  const selectors = [
+    'input[autocomplete="one-time-code"]',
+    'input[placeholder*="verification" i]',
+    'input[placeholder*="code" i]',
+    'input[name*="code" i]',
+    'input[type="tel"]',
+    'input[type="number"]',
+  ];
+  for (const selector of selectors) {
+    const el = inputs.find(input => input.matches(selector));
+    if (el) { type(el, code); return true; }
+  }
+  return false;
+};
 
 const AUTOFILL = (creds: { email: string; password: string }) => {
   const set = (el: HTMLInputElement, value: string) => {
