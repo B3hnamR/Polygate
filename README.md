@@ -285,6 +285,17 @@ Ported from **[AutoDeepAI](https://github.com/B3hnamR/AutoDeepAI)** to serve Dee
 
 ---
 
+## QwenWork
+
+Open **QwenWork** in the top toolbar or under **Providers**. Choose **Add account → Continue in browser** and sign in to your QwenWork account. Leave the dashboard open until authorization finishes. Select models and choose **Enable and import**. The built-in TypeScript provider needs no Python bridge or separate desktop app. It is experimental and disabled by default.
+
+- **Routing** controls PolyGate's requests for the catalog, account context, sessions and chat. The sign-in page opens in your browser and uses its network settings.
+- **Manage** lets you check the plan, quota and balance, pause an account, clear a cached model session or remove a local account. Credentials are stored in the encrypted vault. Quota history shows changes observed during refreshes.
+- **Scheduling** defaults to sticky failover. Round robin is optional. Accounts with exhausted credits or rate limits enter a cooldown. Capacity counts eligible accounts with the model in their last catalog. A positive count does not guarantee available credits.
+- **Load models** reads your account catalog. Model IDs normally look like `qwenwork/<model>`. PolyGate routes Chat Completions and Messages models through their respective upstream formats. Use **Playground** for a real request, which can consume credits.
+
+This integration uses browser authorization. It does not import cookies, read desktop credentials, automate registration or install proxy services. Account access depends on QwenWork and your plan.
+
 ## WorkBuddy
 
 Open **WorkBuddy** beside DeepAI. Choose a region, select **Add account** and authorize in your browser. Select models and choose **Enable and import**. The experimental TypeScript provider connects directly through PolyGate routing and stores account credentials in the encrypted vault. No separate panel is required.
