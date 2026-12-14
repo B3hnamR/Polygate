@@ -87,7 +87,10 @@ const poolTabs:[string,string][]=[['all','All'],['ready','Model-ready'],['api','
 const apiCell=(h:PoolRow['health'],gate:number)=>!h.api?<span className="muted">-</span>:!h.api.ok?<span className="bad-text">No reply</span>:<span className={h.api.latency>gate?'bad-text mono':'mono'} title={h.api.latency>gate?`Slower than the ${gate} ms limit`:'Loaded the OpenCode API'}>{h.api.latency} ms</span>;
 type BackupStep={id:string;name:string;usable:boolean;why:string};
 export function PoolPanel({notice,action,refresh,go,backup}:{notice:Notice;action:Function;refresh:()=>void;go:(page:any)=>void;backup:BackupStep[]}){
-  const {confirm,dialog}=useConfirm();const [tab,setTab]=useState('all');const [query,setQuery]=useState('');const [q,setQ]=useState('');const [proto,setProto]=useState('');const [page,setPage]=useState(1);const [pageSize,setPageSize]=useState(25);
+  const {confirm,dialog}=useConfirm();const [tab,setTab]=useState(()=>{
+    try{return poolTabs.find(([id])=>id===localStorage.getItem('polygate-proxy-tab'))?.[0]||'all';}catch{return 'all';}
+  });
+  useEffect(()=>{try{localStorage.setItem('polygate-proxy-tab',tab);}catch{}},[tab]);const [query,setQuery]=useState('');const [q,setQ]=useState('');const [proto,setProto]=useState('');const [page,setPage]=useState(1);const [pageSize,setPageSize]=useState(25);
   useEffect(()=>{const t=setTimeout(()=>{setQ(query);setPage(1);},300);return()=>clearTimeout(t);},[query]);
   const params=new URLSearchParams({tab,sort:'best',page:String(page),pageSize:String(pageSize)});if(q)params.set('q',q);if(proto)params.set('proto',proto);
   const {data,reload,error}=usePoll<PoolInfo>('/admin/pool?'+params,3500);

@@ -1,3 +1,4 @@
+import {useWorkspaceTab} from './workspace';
 import { useState } from 'react';
 import { ArrowLeft, Bot, ChevronRight, Gift, Globe, Mail, SlidersHorizontal, Stethoscope, Users, Workflow, Wrench } from 'lucide-react';
 import { ZaiAccounts } from './zai-accounts';
@@ -57,7 +58,7 @@ export function ZaiArea({
   goRouting?: () => void;
   initialTab?: ZaiTab;
 }) {
-  const [tab, setTab] = useState<ZaiTab>(initialTab);
+  const [tab, setTab] = useWorkspaceTab('zai-tab',initialTab,TABS);
   const cardsPoll = usePoll<{ count?: number; counts?: { manual?: number; autogen?: number } }>('/admin/zai/captcha-cards', 5000);
   const manualWaiting = cardsPoll.data?.counts?.manual || 0;
   const autogenWaiting = cardsPoll.data?.counts?.autogen || 0;

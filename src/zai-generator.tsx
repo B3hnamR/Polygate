@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AlertCircle, Bot, ChevronRight, Clipboard, Cpu, FileText, KeyRound, Loader2, Pause, Play, Puzzle, RefreshCw, RotateCcw, Square, Terminal, Trash2, Wrench } from 'lucide-react';
 import { api } from './api';
 import { useConfirm } from './confirm';
-import { Badge, Button, Field, Progress, Select, Toggle, usePoll, when } from './ui';
+import { Badge, Button, Field, Progress, Select, Toggle, usePoll, when, tabKeys } from './ui';
 import type { Notice } from './panels';
 import { CaptchaCardsGrid, type CaptchaCardItem } from './zai-captcha-cards';
 
@@ -234,8 +234,10 @@ export function ZaiGeneratorPage({
   const { confirm, dialog } = useConfirm();
   const [busy, setBusy] = useState('');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [viewTab, setViewTab] = useState<'runner' | 'captchas'>('runner');
-  useEffect(() => { setViewTab('runner'); }, [mode]);
+  const savedTab=()=>{try{return localStorage.getItem('polygate-generator-'+mode)==='captchas'?'captchas':'runner';}catch{return 'runner';}};
+  const [viewTab, showTab] = useState<'runner' | 'captchas'>(savedTab);
+  const setViewTab=(tab:'runner'|'captchas')=>{showTab(tab);try{localStorage.setItem('polygate-generator-'+mode,tab);}catch{}};
+  useEffect(() => { showTab(savedTab()); }, [mode]);
 
   // Manual form
   const [manualCount, setManualCount] = useState(1);
@@ -356,11 +358,11 @@ export function ZaiGeneratorPage({
   const strategyIsCards = liveCardsStrategy;
 
   const tabsBar = (
-    <div className="gen-tabs" role="tablist" aria-label={mode === 'autogen' ? 'Auto Generate views' : 'Manual signup views'}>
+    <div className="gen-tabs" role="tablist" onKeyDown={tabKeys} aria-label={mode === 'autogen' ? 'Auto Generate views' : 'Manual signup views'}>
       <button
         type="button"
         role="tab"
-        aria-selected={viewTab === 'runner'}
+        tabIndex={viewTab === 'runner'?0:-1} aria-selected={viewTab === 'runner'}
         className={`gen-tab ${viewTab === 'runner' ? 'active' : ''}`}
         onClick={() => setViewTab('runner')}
       >
@@ -369,7 +371,7 @@ export function ZaiGeneratorPage({
       <button
         type="button"
         role="tab"
-        aria-selected={viewTab === 'captchas'}
+        tabIndex={viewTab === 'captchas'?0:-1} aria-selected={viewTab === 'captchas'}
         className={`gen-tab ${viewTab === 'captchas' ? 'active' : ''}`}
         onClick={() => setViewTab('captchas')}
       >

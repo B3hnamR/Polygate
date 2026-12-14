@@ -1,3 +1,4 @@
+import {useWorkspaceTab} from './workspace';
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, Bot, ChevronRight, Cpu, Loader2, SlidersHorizontal, Users } from 'lucide-react';
 import { api } from './api';
@@ -340,7 +341,7 @@ export function DeepaiArea({
   enablePending?: boolean;
   initialTab?: DeepaiTab;
 }) {
-  const [tab, setTab] = useState<DeepaiTab>(initialTab);
+  const [tab, setTab] = useWorkspaceTab('deepai-tab',initialTab,TABS);
   const provider = data.settings.providers.find(p => p.kind === 'deepai');
   const enabled = !!provider?.enabled;
   const active = TABS.find(t => t.name === tab) || TABS[0];
