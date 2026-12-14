@@ -1,11 +1,12 @@
 // Cloudflare Email Worker for z.ai signup verification mail.
 //
 //   Email Routing (catch-all)  ->  this Worker  ->  KV
-//   GET /inbox?to=<addr>&k=<secret>  ->  {to, from, subject, link, ts}
+//   GET /inbox?to=<addr>&k=<secret>  ->  {to, from, subject, link, code, ts}
 //   GET /inbox?k=<secret>            ->  most recent messages
 //
 // Stores the extracted chat.z.ai verify link so the generator can poll it over HTTP
-// instead of IMAP (no Gmail app password, no third-party inbox).
+// instead of IMAP (no Gmail app password, no third-party inbox). QwenWork signups
+// also mail a numeric verification code; it is extracted alongside the link.
 
 export default {
   async email(message, env, ctx) {
@@ -21,6 +22,7 @@ export default {
       from: message.from,
       subject: message.headers.get('subject') || '',
       link: extractVerifyLink(raw),
+      code: extractVerifyCode(raw),
       ts: Date.now(),
     };
     try {
@@ -35,6 +37,12 @@ export default {
         if (rec.link) {
           await env.MAIL.put('link:' + to, JSON.stringify(rec), { expirationTtl: 3600 });
           await env.MAIL.put('to:' + to, JSON.stringify(rec), { expirationTtl: 3600 });
+        } else if (rec.code) {
+          await env.MAIL.put('code:' + to, JSON.stringify(rec), { expirationTtl: 3600 });
+          const existing = await env.MAIL.get('to:' + to);
+          if (!existing) {
+            await env.MAIL.put('to:' + to, JSON.stringify(rec), { expirationTtl: 3600 });
+          }
         } else {
           const existing = await env.MAIL.get('to:' + to);
           if (!existing) {
@@ -77,8 +85,9 @@ export default {
 
     const to = (url.searchParams.get('to') || '').toLowerCase();
     if (to) {
-      // prefer the dedicated link pointer; fall back to the generic slot
-      const v = (await env.MAIL.get('link:' + to)) || (await env.MAIL.get('to:' + to));
+      // prefer the dedicated link pointer; a code-only verification mail has
+      // its own pointer; fall back to the generic slot
+      const v = (await env.MAIL.get('link:' + to)) || (await env.MAIL.get('code:' + to)) || (await env.MAIL.get('to:' + to));
       return json(v ? JSON.parse(v) : { error: 'none' });
     }
 
@@ -186,8 +195,68 @@ function extractVerifyLink(raw) {
     } else if (encoding && !['7bit', '8bit', 'binary'].includes(encoding)) {
       return null;
     }
-    const match = body.replace(/&amp;/gi, '&').match(/https?:\/\/[^\s"'<>]*verify_email[^\s"'<>]*/i);
+    const match = body.replace(/&amp;/gi, '&').match(/https?:\/\/[^\s"'<>]*(?:verify_email|verify|confirm|activat|token=verify)[^\s"'<>]*/i);
     return match ? match[0].replace(/[)\].,;"']+$/, '') : null;
   }
   return visit(raw.replace(/\r\n/g, '\n'), 0);
+}
+
+function extractVerifyCode(raw) {
+  // QwenWork mails a 6-digit verification code, not only a link. Scan the
+  // decoded text bodies for a standalone 6-digit code.
+  let remaining = 100;
+  let found = null;
+  function scanText(text) {
+    if (found) return;
+    const m = text.replace(/&amp;/gi, '&').match(/(?:^|\D)(\d{6})(?!\d)/);
+    if (m) found = m[1];
+  }
+  function visit(part, depth) {
+    if (depth > 12 || remaining-- <= 0 || found) return;
+    const split = part.indexOf('\n\n');
+    const headers = Object.create(null);
+    let body = part;
+    if (split >= 0) {
+      const head = part.slice(0, split).replace(/\n[ \t]+/g, ' ');
+      for (const line of head.split('\n')) {
+        const match = line.match(/^([\w-]+):[ \t]*(.*)$/);
+        if (match) headers[match[1].toLowerCase()] = match[2];
+      }
+      if (Object.keys(headers).length) body = part.slice(split + 2);
+    }
+    const type = headers['content-type'] || 'text/plain';
+    if (/^multipart\//i.test(type)) {
+      const match = type.match(/;\s*boundary\s*=\s*(?:"([^"\n]+)"|([^;\s]+))/i);
+      const boundary = match && (match[1] || match[2]);
+      if (!boundary || boundary.length > 200) return;
+      let lines = null;
+      for (const line of body.split('\n')) {
+        const delimiter = line.trimEnd();
+        if (delimiter === '--' + boundary || delimiter === '--' + boundary + '--') {
+          if (lines !== null) visit(lines.join('\n'), depth + 1);
+          if (delimiter === '--' + boundary + '--') return;
+          if (remaining <= 0) return;
+          lines = [];
+        } else if (lines !== null) {
+          lines.push(line);
+        }
+      }
+      if (lines !== null) visit(lines.join('\n'), depth + 1);
+      return;
+    }
+    if (!/^text\/(?:plain|html)(?:\s*;|\s*$)/i.test(type)
+        || /^attachment(?:\s*;|\s*$)/i.test(headers['content-disposition'] || '')) return;
+    const encoding = (headers['content-transfer-encoding'] || '').trim().toLowerCase();
+    if (encoding === 'base64') {
+      try { body = atob(body.replace(/[ \t\n]/g, '')); } catch (e) { return; }
+    } else if (encoding === 'quoted-printable') {
+      body = body.replace(/=\n/g, '').replace(/=([0-9a-f]{2})/gi,
+        (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    } else if (encoding && !['7bit', '8bit', 'binary'].includes(encoding)) {
+      return;
+    }
+    scanText(body.replace(/<[^>]+>/g, ' '));
+  }
+  visit(raw.replace(/\r\n/g, '\n'), 0);
+  return found;
 }

@@ -859,6 +859,7 @@ export type InboxMessage = {
   from: string;
   subject: string;
   link: string | null;
+  code?: string | null;
   ts: number;
 };
 
@@ -908,4 +909,31 @@ export async function pollVerificationLink(
 
 export function clearUnusedMailNotice(): void {
   void settings;
+}
+
+export async function pollVerificationCode(
+  email: string,
+  opts: { timeoutMs?: number; intervalMs?: number; sinceMs?: number } = {}
+): Promise<InboxMessage | null> {
+  const target = email.trim().toLowerCase();
+  const timeoutMs = opts.timeoutMs ?? 90_000;
+  const intervalMs = opts.intervalMs ?? 2_500;
+  const since = opts.sinceMs ?? 0;
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() < deadline) {
+    try {
+      const messages = await fetchInboxMessages(target);
+      const match = messages.find(
+        m => m && m.to?.toLowerCase() === target && (!since || m.ts >= since - 5_000) && typeof m.code === 'string' && /^\d{4,8}$/.test(m.code)
+      );
+      if (match) return match;
+    } catch {
+      // Transient inbox read failure: retry until deadline.
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise(resolve => setTimeout(resolve, Math.min(intervalMs, remaining)));
+  }
+  return null;
 }
