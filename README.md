@@ -136,8 +136,10 @@ Pick your platform — everything binds locally by default on **`http://127.0.0.
 <summary><b>Windows: Portable exe variants, SmartScreen note &amp; data paths</b></summary>
 
 1. Choose **Standard** (`Polygate-<version>-Windows-x64.exe`, lightweight) or **Full Bundled** (`Polygate-<version>-Windows-x64-Full.exe`, includes OpenCode 2.3.0 Agent engine, portable Python 3.12 with all 9 generator packages, and Playwright Chromium ready offline) from [Releases](https://github.com/B3hnamR/Polygate/releases/latest).
-2. The first run sets up the bundled runtime, opens the dashboard, and keeps a tray icon (toggle **Compact view** via the tray or `Ctrl+Shift+M`).
-3. Your settings and keys live in `%APPDATA%\Polygate\state` (`vault.key` + `settings.vault`); `%LOCALAPPDATA%\Polygate\app` holds a replaceable copy of the app.
+2. Open the EXE. The launcher shows extraction progress on first use and checks the cached files on later starts. Full needs about 2 GB for the extracted application in addition to the download. Keep the downloaded EXE for launching and repairing the app.
+3. Follow **Welcome to Polygate** to choose a provider, discover models, test a request and connect your client. Press **Ctrl+K** to find pages, actions and settings or reopen **Setup wizard**. Press **Ctrl+/** for keyboard shortcuts. Choose **Comfortable**, **Compact** or **Dense** under **Settings** to adjust spacing. The tray shows gateway health and lets you pause or resume the gateway. Switch between full and compact windows from the tray or with **Ctrl+Shift+M**.
+4. If startup stalls, check the tray and %LOCALAPPDATA%\Polygate\portable\startup.log. Exit Polygate from the tray before repairing. Hold **Shift** while opening the EXE, or run the EXE with --repair from PowerShell. A repair needs room for a second copy while files are verified. If the download itself is damaged, download it again.
+5. The versioned cache lives in %LOCALAPPDATA%\Polygate\portable. Older builds used %LOCALAPPDATA%\Polygate\app. Your keys and settings are separate in %APPDATA%\Polygate\state (vault.key and settings.vault). Repair replaces application files only.
 
 > **Unsigned executable:** Windows SmartScreen may prompt before running. Every release publishes a `.sha256` file so you can verify the download checksum before running it.
 
