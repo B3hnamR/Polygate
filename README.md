@@ -287,12 +287,7 @@ Ported from **[AutoDeepAI](https://github.com/B3hnamR/AutoDeepAI)** to serve Dee
 
 ## WorkBuddy
 
-Open **WorkBuddy** beside DeepAI. After entering the panel address and key, use **Add account** for browser sign-in, **Manage accounts** for balances and history, or **Scheduling** for pool selection. The built-in TypeScript provider connects to an existing [workbuddy2api panel](https://github.com/misakano7545/workbuddy2api-panel). It is disabled by default.
-
-1. Enter the panel API address (default `http://127.0.0.1:7863/v1`) and its API key. Use **Load models** to preview the catalog before enabling the provider.
-2. Select the models you want. **Follow panel catalog** includes new chat models on refresh except entries marked as paid alternatives. Regular models can also spend credits.
-3. Choose **Enable and import**. Check availability with **Capacity** or open **Playground** for a real request. A model such as `workbuddy/global:example` keeps its region when forwarded.
-4. Use **Routing** for the connection from PolyGate to a remote panel. A loopback panel runs on the gateway machine and manages its own connection to WorkBuddy.
+Open **WorkBuddy** beside DeepAI. Choose a region, select **Add account** and authorize in your browser. Select models and choose **Enable and import**. The experimental TypeScript provider connects directly through PolyGate routing and stores account credentials in the encrypted vault. No separate panel is required.
 
 See [WorkBuddy setup, features and limits](docs/WORKBUDDY.md).
 

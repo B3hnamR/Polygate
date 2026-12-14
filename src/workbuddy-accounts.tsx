@@ -5,10 +5,10 @@ import {Button,Field,Select} from './ui';
 import {api} from './api';
 
 type Entry={time:string;before:number|null;after:number|null;delta:number|null};
-type Props={baseUrl:string;apiKey:string;onChange:()=>void};
-const status=(a:WorkbuddyAccount)=>a.disabled?'Disabled':a.paused?'Paused':a.capped?'Daily limit reached':a.cooling?'Cooling down':a.active?a.active+' running':'Active';
+type Props={onChange:(available:boolean)=>void};
+const status=(a:WorkbuddyAccount)=>a.disabled?'Sign in again':a.paused?'Paused':a.active?a.active+' running':'Active';
 const modes:Record<string,string>={weighted:'Weighted',round_robin:'Round robin',sequential:'Sequential'};
-export function WorkbuddyAccounts({baseUrl,apiKey,onChange}:Props){
+export function WorkbuddyAccounts({onChange}:Props){
   const [accounts,setAccounts]=useState<WorkbuddyAccount[]|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -24,15 +24,16 @@ export function WorkbuddyAccounts({baseUrl,apiKey,onChange}:Props){
   const [strategy,setStrategy]=useState('');
   const selected=accounts?.find(a=>a.uid===uid);
   const shown=accounts?.filter(a=>[a.name,a.uid,a.group,a.remark,a.region,status(a)].join(' ').toLowerCase().includes(filter.toLowerCase()));
-  const request=(action:string,data:object={},signal?:AbortSignal)=>api('/admin/workbuddy/accounts',{baseUrl,apiKey,action,...data},signal);
+  const request=(action:string,data:object={},signal?:AbortSignal)=>api('/admin/workbuddy/accounts',{action,...data},signal);
   async function load(){
     const result=await request('list');
-    setAccounts(result.accounts);
+    setAccounts(result.accounts);return result.accounts.some((a:WorkbuddyAccount)=>!a.paused&&!a.disabled);
   }
   async function run(fn:()=>Promise<void>){
     setBusy(true);setError('');setNotice('');
     try{await fn();}catch(e){setError((e as Error).message);}finally{setBusy(false);}
   }
+  useEffect(()=>{void run(load);},[]);
   useEffect(()=>{
     if(!login)return;
     const controller=new AbortController();
@@ -44,7 +45,7 @@ export function WorkbuddyAccounts({baseUrl,apiKey,onChange}:Props){
         const result=await request('poll',{state:login!.state},controller.signal);
         if(controller.signal.aborted)return;
         if(!result.done){timer=setTimeout(poll,3000);return;}
-        setLogin(null);onChange();
+        setLogin(null);onChange(true);
         void run(async()=>{await load();setNotice('Signed in.');});
       }catch(e){if(!controller.signal.aborted){setLogin(null);setError((e as Error).message);}}
     }
@@ -53,21 +54,22 @@ export function WorkbuddyAccounts({baseUrl,apiKey,onChange}:Props){
   function update(a:WorkbuddyAccount,action:string,value?:string){
     void run(async()=>{
       await request(action,{uid:a.uid,value});setEntries(null);
-      if(action!=='group'&&action!=='remark')onChange();
-      await load();setNotice('Account updated.');
+      const available=await load();
+      if(action!=='group'&&action!=='remark')onChange(available);
+      setNotice('Account updated.');
     });
   }
   return <section className="section-block wb-pool">
     <div className="section-top wb-bar"><Users size={18}/><h2>Accounts{accounts?' ('+accounts.length+')':''}</h2><span className="toolbar-spacer"/>
-      <Button disabled={busy||!baseUrl} onClick={()=>void run(async()=>{await load();setEntries(null);onChange();})}><RefreshCw size={15}/>{accounts?'Refresh accounts':'Manage accounts'}</Button>
-      <Button disabled={busy||!baseUrl} onClick={()=>void run(async()=>{
+      <Button disabled={busy} onClick={()=>void run(async()=>{await load();setEntries(null);})}><RefreshCw size={15}/>{accounts?'Refresh accounts':'Manage accounts'}</Button>
+      <Button disabled={busy} onClick={()=>void run(async()=>{
         if(previous){setPrevious('');return;}
         const r=await request('schedule');setPrevious(r.strategy);setStrategy(r.strategy);
       })}>Scheduling</Button>
       <Select aria-label="Sign-in site" value={site} disabled={busy||!!login} onChange={setSite}>
         <option value="intl">Global</option><option value="cn">China</option><option value="workbuddy">WorkBuddy legacy</option>
       </Select>
-      <Button variant="primary" disabled={busy||!!login||!baseUrl} onClick={()=>void run(async()=>setLogin(await request('login',{site})))}>Add account</Button>
+      <Button variant="primary" disabled={busy||!!login} onClick={()=>void run(async()=>setLogin(await request('login',{site})))}>Add account</Button>
     </div>
     {login&&<div className="wb-filters"><a href={login.url} target="_blank" rel="noopener noreferrer">Continue in browser <ExternalLink size={14}/></a>
       Waiting for sign-in… <Button onClick={()=>setLogin(null)}>Cancel</Button></div>}
@@ -77,14 +79,14 @@ export function WorkbuddyAccounts({baseUrl,apiKey,onChange}:Props){
       </Select>
       <Button disabled={busy||strategy===previous} onClick={()=>void run(async()=>{
         const r=await request('saveSchedule',{previous,strategy});setPrevious(r.strategy);
-        setNotice(r.restart?'Saved. Panel restart required.':'Scheduling saved.');
+        setNotice('Scheduling saved.');
       })}>Save scheduling</Button>
-      <small>Applies to all panel clients. {strategy==='weighted'?'Use panel weights.':strategy==='round_robin'?'Take turns among eligible accounts.':'Stay on one account while eligible.'}</small>
+      <small>Applies to all PolyGate clients. {strategy==='weighted'?'Prefer available credits and fewer active requests.':strategy==='round_robin'?'Take turns among eligible accounts.':'Stay on one account while eligible.'}</small>
     </div>}
     {error&&<div className="wb-note pg-error" role="alert">{error}</div>}
     {notice&&<div className="wb-note" role="status">{notice}</div>}
     {accounts&&<>
-      {accounts.length?<div className="wb-filters"><input type="search" aria-label="Filter accounts" placeholder="Search accounts, groups or status" value={filter} onChange={e=>setFilter(e.target.value)}/><small>Pool changes affect all panel clients.</small></div>:<p className="wb-note">No accounts yet. Choose a region and add an account.</p>}
+      {accounts.length?<div className="wb-filters"><input type="search" aria-label="Filter accounts" placeholder="Search accounts, groups or status" value={filter} onChange={e=>setFilter(e.target.value)}/><small>Pool changes affect all PolyGate clients.</small></div>:<p className="wb-note">No accounts yet. Choose a region and add an account.</p>}
       {selected&&<div className="wb-editor">
         <div className="wb-bar"><strong>{selected.name}</strong><small>{uid}</small><span className="toolbar-spacer"/><Button onClick={()=>setUid('')}>Close</Button></div>
         <div className="wb-bar">
@@ -93,7 +95,8 @@ export function WorkbuddyAccounts({baseUrl,apiKey,onChange}:Props){
           <Field label="Note"><input maxLength={256} value={remark} onChange={e=>setRemark(e.target.value)}/></Field>
           <Button disabled={busy||remark===selected.remark} onClick={()=>update(selected,'remark',remark)}>Save note</Button>
         </div>
-        <div className="wb-bar"><Button disabled={busy} onClick={()=>update(selected,'balance')}>Refresh balance</Button>
+        <div className="wb-bar"><Button disabled={busy} onClick={()=>{if(window.confirm('Remove '+selected.name+' and its local credit history from PolyGate?'))update(selected,'remove');}}>Remove account</Button>
+          <Button disabled={busy} onClick={()=>update(selected,'balance')}>Refresh balance</Button>
           <Button disabled={busy} onClick={()=>void run(async()=>setEntries((await request('history',{uid})).entries))}>Credit history</Button></div>
         {entries&&<div className="table-wrap wb-scroll">{entries.length?<table><caption>Last {entries.length} balance changes</caption><thead><tr><th>Time</th><th>Before</th><th>Change</th><th>After</th></tr></thead>
           <tbody>{entries.map((e,i)=><tr key={i}><td>{new Date(e.time).toLocaleString()}</td><td>{e.before??'—'}</td><td>{(e.delta??0)>0?'+':''}{e.delta??'—'}</td><td>{e.after??'—'}</td></tr>)}</tbody></table>:'No credit changes recorded.'}</div>}

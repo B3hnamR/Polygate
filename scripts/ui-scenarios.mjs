@@ -5,22 +5,7 @@ import { navigateUI } from './ui-navigation.mjs';
 const state = mkdtempSync(path.join(os.tmpdir(), 'polygate-scen-')); const token = 'scen-token';
 let child, browser, mock; let failures = 0;
 try {
-let wbPaused=false;
 mock = http.createServer((req, res) => { const chunks = []; req.on('data', d => chunks.push(d)); req.on('end', () => {
-  if(req.url==='/wb/panel/api/overview')return res.end(JSON.stringify({accounts:[{uid:'user-1',nickname:'Test account',credits:42,credits_total:100,paused:wbPaused}]}));
-  if(req.url.startsWith('/wb/panel/api/accounts/user-1/')){wbPaused=req.url.endsWith('/pause');return res.end('{"ok":true}');}
-  if(req.url.startsWith('/wb/panel/api/credit_history?'))return res.end(JSON.stringify({entries:[{uid:'user-1',time:'2026-01-01T00:00:00Z',before:45,after:42,delta:-3}]}));
-  if(req.url==='/wb/panel/api/login/start')return res.end(JSON.stringify({url:'https://www.codebuddy.ai/login',state:'test'}));
-  if(req.url==='/wb/panel/api/login/poll?state=test')return res.end('{"done":true}');
-  if(req.url==='/wb/panel/api/config')return res.end(JSON.stringify({config:{pool:{selection_strategy:'weighted'}}}));
-  if(req.url==='/wb/healthz')return res.end(JSON.stringify({service:'workbuddy2api',total:3,healthy:2,realm_servable:{global:true,cn:true}}));
-  if(req.url.startsWith('/wb/v1/capacity?'))return res.end(JSON.stringify({available_accounts:2,model_available_accounts:1}));
-  if(req.url==='/wb/v1/models')return res.end(JSON.stringify({data:[
-    {id:'cn:example',credits:'x0.10',context_length:64000,supports_tool_call:true},
-    {id:'global:example',credits:'x0.15',context_length:128000,supports_reasoning:true},
-    {id:'cn:premium',paid_variant_of:'cn:example',credits:'x1.00'},
-    {id:'global:image',image_generation:true}
-  ]}));
   if (req.url.endsWith('/models')) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ data: [{ id: 'mock-model', context_length: 8000 }, { id: 'second-model', context_length: 8000 }] })); }
   const body = JSON.parse(Buffer.concat(chunks).toString() || '{}'); res.setHeader('content-type', body.stream ? 'text/event-stream' : 'application/json');
   if (body.stream) { res.write('data: ' + JSON.stringify({ id: 'x', choices: [{ index: 0, delta: { role: 'assistant', content: 'mock says hi' } }] }) + '\n\n'); res.write('data: ' + JSON.stringify({ id: 'x', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 4 } }) + '\n\ndata: [DONE]\n\n'); return res.end(); }
@@ -249,26 +234,23 @@ await step('Notifications menu opens and clears', async () => { await page.locat
 await step('WorkBuddy shortcut, account pool, login, credit history and scheduling',async()=>{
   await page.locator('.header-actions').getByRole('button',{name:'WorkBuddy'}).click();
   const wb=page.locator('.wb');
-  await wb.getByLabel('Panel API URL').fill(`http://127.0.0.1:${mport}/wb/v1`);
   const click=name=>wb.getByRole('button',{name,exact:true}).click();
   await click('Add account');
   await expect(wb.getByRole('link',{name:'Continue in browser'})).toHaveAttribute('href','https://www.codebuddy.ai/login');
-  await expect(wb.getByText('42 / 100')).toBeVisible({timeout:8000});
+  await expect(wb.getByText('45 / 100')).toBeVisible({timeout:8000});
   await click('Pause');await click('Resume');await click('Manage');
-  await click('Credit history');await expect(wb.getByText('-3',{exact:true})).toBeVisible();
+  await click('Credit history');await expect(wb.getByText('No credit changes recorded.',{exact:true})).toBeVisible();
   await click('Scheduling');await expect(wb.getByText('Weighted',{exact:true}).first()).toBeVisible();
   await click('Providers');
 });
-await step('WorkBuddy panel connection, health, model selection, routing and Playground',async()=>{
+await step('WorkBuddy direct connection, health, model selection, routing and Playground',async()=>{
   await go('Providers');
   await page.getByRole('button',{name:'Open WorkBuddy'}).click();
   const wb=page.locator('.wb');
-  await wb.getByLabel('Panel API URL').fill(`http://127.0.0.1:${mport}/wb/v1`);
   await wb.getByRole('button',{name:'Load models'}).click();
-  await expect(wb.getByText('2 / 3',{exact:true})).toBeVisible();
+  await expect(wb.getByText('1 / 1',{exact:true})).toBeVisible();
   await expect(wb.getByText('global:image')).toHaveCount(0);
-  await expect(wb.getByRole('checkbox',{name:'cn:premium'})).not.toBeChecked();
-  await wb.getByRole('checkbox',{name:'cn:example'}).uncheck();
+  await expect(wb.getByRole('checkbox',{name:'global:premium'})).not.toBeChecked();
   await wb.getByRole('button',{name:'Enable and import'}).click();
   await expect(wb.getByRole('button',{name:'Playground'})).toHaveCount(1);
   await wb.getByRole('button',{name:'Routing'}).click();
@@ -276,7 +258,7 @@ await step('WorkBuddy panel connection, health, model selection, routing and Pla
   await page.keyboard.press('Escape');
   const row=wb.getByRole('row').filter({hasText:'global:example'});
   await row.getByRole('button',{name:'Capacity'}).click();
-  await expect(row.getByText('1 of 2 available')).toBeVisible();
+  await expect(row.getByText('1 of 1 available')).toBeVisible();
   await row.getByRole('button',{name:'Playground'}).click();
   await expect(page.locator('.pg-models')).toContainText('workbuddy/global:example');
 });
