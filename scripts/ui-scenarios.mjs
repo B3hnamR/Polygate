@@ -6,7 +6,7 @@ const state = mkdtempSync(path.join(os.tmpdir(), 'polygate-scen-')); const token
 let child, browser, mock; let failures = 0;
 try {
 mock = http.createServer((req, res) => { const chunks = []; req.on('data', d => chunks.push(d)); req.on('end', () => {
-  if (req.url.endsWith('/models')) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ data: [{ id: 'mock-model', context_length: 8000 }] })); }
+  if (req.url.endsWith('/models')) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ data: [{ id: 'mock-model', context_length: 8000 }, { id: 'second-model', context_length: 8000 }] })); }
   const body = JSON.parse(Buffer.concat(chunks).toString() || '{}'); res.setHeader('content-type', body.stream ? 'text/event-stream' : 'application/json');
   if (body.stream) { res.write('data: ' + JSON.stringify({ id: 'x', choices: [{ index: 0, delta: { role: 'assistant', content: 'mock says hi' } }] }) + '\n\n'); res.write('data: ' + JSON.stringify({ id: 'x', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 4 } }) + '\n\ndata: [DONE]\n\n'); return res.end(); }
   res.end(JSON.stringify({ id: 'x', choices: [{ index: 0, message: { role: 'assistant', content: 'mock says hi' }, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 4 } })); }); });
@@ -107,6 +107,33 @@ await step('Wizard tests a mock model and completes client setup',async()=>{
   await expect(page.getByRole('group',{name:'Hourly activity'}).getByRole('button')).toHaveCount(24);
 });
 await step('Playground: a request returns the answer', async () => { await go('Playground'); const box = page.locator('textarea[placeholder^="Ask your model"]'); await box.fill('hello'); await page.locator('main').getByRole('button', { name: 'Send', exact: true }).click(); await page.getByText('mock says hi', { exact: true }).waitFor(); });
+await step('Playground settings, saved prompts and equal comparison panes',async()=>{
+  const pg=page.locator('.pg');
+  const button=name=>pg.getByRole('button',{name,exact:true});
+  await button('New chat').click();
+  await button('Settings').click();
+  const dialog=page.getByRole('dialog',{name:'Playground settings'});
+  await dialog.getByLabel('Temperature').fill('0.4');
+  await dialog.getByRole('button',{name:'Done'}).click();
+  await button('Hello prompt').click();
+  await button('Save this prompt').click();
+  await page.getByRole('dialog',{name:'Save prompt'}).getByRole('button',{name:'Save prompt'}).click();
+  await expect(pg.getByLabel('Saved prompts')).toBeVisible();
+  await button('Compare').click();
+  for(const [name,id] of [['Model','mock/mock-model'],['Second model','mock/second-model']]){
+    await pg.getByRole('combobox',{name,exact:true}).click();
+    await page.getByRole('option',{name:id,exact:true}).click();
+  }
+  const panes=pg.locator('.pg-pane');
+  await expect(panes).toHaveCount(2);
+  const widths=await panes.evaluateAll(items=>items.map(item=>item.clientWidth));
+  if(Math.abs(widths[0]-widths[1])>1)throw new Error('Unequal comparison widths');
+  await pg.locator('textarea').press('Control+Enter');
+  await expect(pg.getByText('mock says hi',{exact:true})).toHaveCount(2);
+  await button('New chat').click();
+  await button('Compare').click();
+  await expect(panes).toHaveCount(1);
+});
 await step('Offline recovery preserves drafts and never resends a model request',async()=>{
   const draft=page.locator('textarea[placeholder^="Ask your model"]');
   await draft.fill('unsent message');
