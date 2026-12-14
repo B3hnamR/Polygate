@@ -107,6 +107,41 @@ await step('Wizard tests a mock model and completes client setup',async()=>{
   await expect(page.getByRole('group',{name:'Hourly activity'}).getByRole('button')).toHaveCount(24);
 });
 await step('Playground: a request returns the answer', async () => { await go('Playground'); const box = page.locator('textarea[placeholder^="Ask your model"]'); await box.fill('hello'); await page.locator('main').getByRole('button', { name: 'Send', exact: true }).click(); await page.getByText('mock says hi', { exact: true }).waitFor(); });
+await step('Offline recovery preserves drafts and never resends a model request',async()=>{
+  const draft=page.locator('textarea[placeholder^="Ask your model"]');
+  await draft.fill('unsent message');
+  let posts=0;
+  const count=req=>{if(req.method()==='POST'&&new URL(req.url()).pathname.includes('/v1/'))posts++;};
+  page.on('request',count);
+  try{
+    await context.setOffline(true);
+    await expect(page.locator('.connection-status')).toContainText('Network offline');
+    const recovered=page.waitForResponse(r=>new URL(r.url()).pathname==='/admin/state'&&r.ok());
+    await context.setOffline(false);
+    await recovered;
+    await expect(page.locator('.connection-status')).toHaveCount(0);
+    const unavailable=r=>r.abort('failed');
+    await page.route('**/admin/state',unavailable);
+    try{
+      await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+      await expect(page.locator('.connection-status')).toContainText('Reconnecting',{timeout:8000});
+    }finally{await page.unroute('**/admin/state',unavailable);}
+    await expect(page.locator('.connection-status')).toHaveCount(0,{timeout:10000});
+    await expect(draft).toHaveValue('unsent message');
+    if(posts)throw new Error('Replayed an unsent message');
+  }finally{await context.setOffline(false);page.off('request',count);}
+});
+await step('Performance timeline and provider history after the mock request',async()=>{
+  await go('Overview');
+  const chart=page.getByRole('region',{name:'Live performance'});
+  await expect(chart.locator('.trend-bars>div')).toHaveCount(60);
+  await expect(page.locator('.uptime-hours').first().locator('i')).toHaveCount(24);
+  const slider=chart.getByRole('slider');
+  await slider.press('Home');
+  await expect(slider).toHaveValue('0');
+  await chart.getByRole('button',{name:'Latest'}).click();
+  await expect(slider).toHaveValue('29');
+});
 await step('Chains: new chain dialog opens without saving', async () => { await go('Chains'); await page.getByRole('button', { name: 'New chain', exact: true }).click(); const dialog = page.getByRole('dialog', { name: 'New chain', exact: true }); await dialog.waitFor(); await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'hidden' }); });
 await step('WARP: status is on its own page', async () => { await go('WARP'); await page.getByRole('heading', { name: 'Cloudflare WARP', exact: true }).waitFor(); });
 // WARP opens Routing; this visit only reads local status, without keys or server-list updates.
