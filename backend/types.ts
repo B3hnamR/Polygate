@@ -7,7 +7,9 @@ export type Provider = { id: string; name: string; kind: 'free' | 'openai' | 'op
   selected?: string[] };
 // Set when Polygate deployed a relay itself: what the platform calls it, so it can be updated or removed there later.
 export type Deployed = { platform: 'vercel' | 'netlify' | 'cloudflare' | 'deno'; name: string; region?: string; siteId?: string; account?: string; team?: string; runtime?: 'bun' | 'node' };
-export type Route = { id: string; name: string; kind: 'direct' | 'proxy' | 'relay' | 'warp'; url: string; token?: string; enabled: boolean; models: string[]; status?: string; latency?: number; cooldownUntil?: number; failures?: number; buffered?: boolean; poolUrls?: string[]; poolCount?: number; managed?: boolean; openUntil?: number; opened?: number; exhaustedUntil?: number; recheckedAt?: number; only?: Provider['kind']; deployed?: Deployed };
+export type Route = { id: string; name: string; kind: 'direct' | 'proxy' | 'relay' | 'warp'; url: string; token?: string; enabled: boolean; models: string[]; status?: string; latency?: number; cooldownUntil?: number; failures?: number; buffered?: boolean; poolUrls?: string[]; poolCount?: number; managed?: boolean; openUntil?: number; opened?: number; exhaustedUntil?: number; recheckedAt?: number; only?: Provider['kind']; deployed?: Deployed;
+  // A temporary exit reserved for one provider signup. Hidden from the dashboard and removed when the signup ends.
+  ephemeral?: boolean };
 // A Z.ai (ZCode coding plan) account imported into Polygate (backend/zai.ts). Tokens stay only in the encrypted settings vault.
 // quotas are per model, from the account's billing balance (resetsAt in ms; 0 = no reset known). exhausted, blocked and modelCaps are per model too.
 export type ZaiErrorEntry = { ts: number; status: number; code: string; message: string; model: string };

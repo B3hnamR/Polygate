@@ -7,7 +7,8 @@ import {details,options,problem,saveOptions} from './qwenwork-options';
 import {cancellable} from './cancel';
 
 const client={client_id:'cc65e5fc-05bd-4f5d-a4e8-0df19aa3d75a',redirect_uri:'qwenwork://'};
-const pending=new Map<string,{nonce:string;verifier:string;expires:number;busy:boolean;expected?:string}>();
+type PendingLogin={nonce:string;verifier:string;expires:number;busy:boolean;expected?:string;route:string};
+const pending=new Map<string,PendingLogin>();
 const renewing=new WeakMap<QwenAccount,Promise<void>>();
 const minting=new WeakMap<QwenAccount,Promise<NonNullable<QwenAccount['session']>>>();
 export const qPool=()=>settings.qwenwork??={accounts:[],strategy:'failover'};
@@ -158,6 +159,42 @@ export async function refreshQwen(){
     }
   }finally{refreshing=false;}
 }
+export function startLogin(p:Provider,expected?:string,routeId?:string){
+  const store=qPool();
+  const route=routeId||routeForProvider(p,'',true).id;
+  if(pending.size>=20)throw new GatewayError('Too many pending QwenWork logins.',429);
+  if(expected&&!store.accounts.some(a=>a.uid===expected))throw bad();
+  const verifier=randomBytes(48).toString('base64url'),nonce=randomUUID(),state=randomUUID();
+  const challenge=createHash('sha256').update(verifier).digest('base64url');
+  const callback=QWEN_BASE+'/device/selectAccounts?'+new URLSearchParams({...client,challenge,challenge_method:'S256',nonce,machine_id:randomUUID()});
+  const timeout=options().loginMinutes*60000;
+  pending.set(state,{nonce,verifier,expires:Date.now()+timeout,busy:false,expected,route});
+  setTimeout(()=>pending.delete(state),timeout).unref();
+  return {state,timeout,url:QWEN_BASE+'/users/sign-in?'+new URLSearchParams({biz_variant:'qoderwork',oauth_callback:callback})};
+}
+export async function pollLogin(state:string){
+  const store=qPool();
+  const s=pending.get(state);
+  if(!s||s.expires<=Date.now())throw new GatewayError('Login expired. Start again.',400);
+  if(s.busy)return {done:false};
+  s.busy=true;
+  try{
+    const d=await request('/api/v1/deviceToken/poll?'+new URLSearchParams({nonce:s.nonce,verifier:s.verifier,challenge_method:'S256'}),s.route);
+    if(!d.token&&!d.device_token)return {done:false};
+    if(pending.get(state)!==s||qPool()!==store)throw bad();
+    const login=identity(d);
+    if(!login.uid||!/^[a-zA-Z0-9._:@+-]{1,200}$/.test(login.uid))throw new GatewayError('Missing QwenWork account identity.',502);
+    if(s.expected&&login.uid!==s.expected){
+      pending.delete(state);throw new GatewayError('The signed-in account does not match this profile. Choose the matching account in your browser.',409);
+    }
+    const old=store.accounts.find(a=>a.uid===login.uid);
+    const a:QwenAccount={...login,name:login.name||login.uid,paused:old?.paused??false,disabled:false,
+      group:old?.group||'',remark:old?.remark||'',credits:old?.credits??null,total:old?.total??null,history:old?.history||[]};
+    if(old)store.accounts[store.accounts.indexOf(old)]=a;else store.accounts.push(a);
+    pending.delete(state);persist();await quota(a,s.route).catch(()=>{});return {done:true};
+  }finally{s.busy=false;}
+}
+export const cancelLogin=(state:string)=>{pending.delete(state);};
 export async function qwenAccounts(p:Provider,b:any){
   const store=qPool();
   const route=()=>routeForProvider(p,'',true).id;
@@ -172,41 +209,9 @@ export async function qwenAccounts(p:Provider,b:any){
     }
     case 'list':return {accounts:store.accounts.map(a=>({uid:a.uid,name:a.name,group:a.group,remark:a.remark,region:a.plan||'—',
       paused:a.paused,disabled:a.disabled,credits:a.credits,total:a.total,cooldown:a.cooldown,selected:a.uid===store.selected,active:0,exceeded:a.exceeded,checked:a.checked,issues:a.problems?.length||0}))};
-    case 'login':{
-      route();
-      if(pending.size>=20)throw new GatewayError('Too many pending QwenWork logins.',429);
-      const verifier=randomBytes(48).toString('base64url'),nonce=randomUUID(),state=randomUUID();
-      const challenge=createHash('sha256').update(verifier).digest('base64url');
-      const callback=QWEN_BASE+'/device/selectAccounts?'+new URLSearchParams({...client,challenge,challenge_method:'S256',nonce,machine_id:randomUUID()});
-      const timeout=options().loginMinutes*60000;
-      if(b.uid&&!store.accounts.some(a=>a.uid===b.uid))throw bad();
-      pending.set(state,{nonce,verifier,expires:Date.now()+timeout,busy:false,expected:b.uid});
-      setTimeout(()=>pending.delete(state),timeout).unref();
-      return {state,timeout,url:QWEN_BASE+'/users/sign-in?'+new URLSearchParams({biz_variant:'qoderwork',oauth_callback:callback})};
-    }
-    case 'cancel':pending.delete(b.state);return {ok:true};
-    case 'poll':{
-      const s=pending.get(b.state);
-      if(!s||s.expires<=Date.now())throw new GatewayError('Login expired. Start again.',400);
-      if(s.busy)return {done:false};
-      s.busy=true;
-      try{
-        const id=route();
-        const d=await request('/api/v1/deviceToken/poll?'+new URLSearchParams({nonce:s.nonce,verifier:s.verifier,challenge_method:'S256'}),id);
-        if(!d.token&&!d.device_token)return {done:false};
-        if(pending.get(b.state)!==s||qPool()!==store)throw bad();
-        const login=identity(d);
-        if(!login.uid||!/^[a-zA-Z0-9._:@+-]{1,200}$/.test(login.uid))throw new GatewayError('Missing QwenWork account identity.',502);
-        if(s.expected&&login.uid!==s.expected){
-          pending.delete(b.state);throw new GatewayError('The signed-in account does not match this profile. Choose the matching account in your browser.',409);
-        }
-        const old=store.accounts.find(a=>a.uid===login.uid);
-        const a:QwenAccount={...login,name:login.name||login.uid,paused:old?.paused??false,disabled:false,
-          group:old?.group||'',remark:old?.remark||'',credits:old?.credits??null,total:old?.total??null,history:old?.history||[]};
-        if(old)store.accounts[store.accounts.indexOf(old)]=a;else store.accounts.push(a);
-        pending.delete(b.state);persist();await quota(a,id).catch(()=>{});return {done:true};
-      }finally{s.busy=false;}
-    }
+    case 'login':return startLogin(p,b.uid);
+    case 'cancel':cancelLogin(b.state);return {ok:true};
+    case 'poll':return pollLogin(b.state);
     case 'schedule':return {strategy:store.strategy};
     case 'saveSchedule':
       if(!['failover','round_robin'].includes(b.strategy))throw bad();
