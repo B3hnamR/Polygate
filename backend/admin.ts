@@ -32,7 +32,7 @@ import { clearDeepaiCleanProxies, DEEPAI_CLEAN_ROUTE_ID, deepaiFixRoutingStatus,
 import { closeDeepaiProofHelpers, isValidProofHelperPath } from './deepai-proof';
 import { deployRelay, inspectVercel, removeFromPlatform } from './relay-deploy';
 import { relayReport } from './metrics';
-import { metrics, usage, performanceHistory } from './metrics';
+import { metrics, usage, performanceHistory, providerHistory } from './metrics';
 import { createBackup, restoreBackup } from './backup';
 import { notices, markAllRead, dismissNotices, clearNotices, testWebhook } from './notifications';
 import { httpsStatus, httpsApply, httpsDisable, httpsRenew } from './https';
@@ -167,7 +167,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     const r=params.get('range');
     const rangeHours=r==='1h'||r==='1'?1:r==='6h'||r==='6'?6:24;
     const now=Date.now(), summary=metrics(now,rangeHours);
-    if(params.get('view')==='overview')return json(res,200,{...summary,performance:performanceHistory(now)});
+    if(params.get('view')==='overview')return json(res,200,{...summary,performance:performanceHistory(now),providerHistory:providerHistory(now)});
     return json(res,200,summary);
   }
   // Settings backup: one passphrase-protected file that can be restored on any computer (see backup.ts). The file is sent to the dashboard to be saved; nothing is written on disk here.

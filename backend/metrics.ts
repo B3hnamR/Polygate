@@ -57,6 +57,32 @@ export function performanceHistory(now:number) {
   });
 }
 
+// Measure availability only in minutes with observed upstream outcomes.
+// A successful request establishes reachability even if another model failed.
+export function providerHistory(now:number) {
+  const end=Math.floor(now/60000), start=end-1439;
+  const samples=rows(`SELECT provider,(minute-?)/60 slot, COUNT(*) observed,SUM(up) healthy FROM (
+      SELECT provider,time/60000 minute,MAX(CASE WHEN status BETWEEN 200 AND 299 THEN 1 ELSE 0 END) up
+      FROM requests WHERE time>=? AND time<=? AND provider<>'' AND status<>499
+        AND (status BETWEEN 200 AND 299 OR fault=1) GROUP BY provider,minute
+    ) GROUP BY provider,slot`,start,start*60000,now);
+  const history=new Map<string,{provider:string;observed:number;healthy:number;hours:{time:number;observed:number;healthy:number}[]}>();
+  for(const sample of samples){
+    const provider=String(sample.provider);
+    let entry=history.get(provider);
+    if(!entry){
+      entry={provider,observed:0,healthy:0,hours:Array.from({length:24},(_,i)=>({time:(start+60*i)*60000,observed:0,healthy:0}))};
+      history.set(provider,entry);
+    }
+    const hour=entry.hours[Number(sample.slot)];
+    hour.observed=Number(sample.observed);
+    hour.healthy=Number(sample.healthy);
+    entry.observed+=hour.observed;
+    entry.healthy+=hour.healthy;
+  }
+  return [...history.values()];
+}
+
 export function metrics(now = Date.now(), rangeHours: 1 | 6 | 24 = 24) {
   const hours = rangeHours === 1 ? 1 : rangeHours === 6 ? 6 : 24;
   const windowMs = hours * hourMs;

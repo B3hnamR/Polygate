@@ -6,7 +6,9 @@ import {usedUp} from './daypass';
 import type {Model,Provider} from '../backend/types';
 
 // The Overview's summary. Every number comes from the request log (/admin/metrics) or the live state; nothing is estimated.
-export type OverviewMetrics={performance?:Minute[];uptimeSeconds:number;requests:number;successRate:number|null;errors:number;inputTokens:number;outputTokens:number;p50:number;
+type HealthHour={time:number;observed:number;healthy:number};
+type HealthHistory={provider:string;observed:number;healthy:number;hours:HealthHour[]};
+export type OverviewMetrics={providerHistory?:HealthHistory[];performance?:Minute[];uptimeSeconds:number;requests:number;successRate:number|null;errors:number;inputTokens:number;outputTokens:number;p50:number;
   hourly:{hour:number;requests:number;errors:number}[];byModel:{model:string;requests:number}[];
   byProvider:{provider:string;requests:number;errors:number;tokens:number;avgMs:number}[];byKey:{name:string;requests:number;tokens:number}[];
   previousRequests:number;failures:{message:string;status:number;count:number;lastAt:number;model:string}[]};
@@ -57,18 +59,36 @@ export function ModelBar({counts}:{counts:ReturnType<typeof stateCounts>}){
   return <span className="model-bar" title={`${counts.available} available, ${counts.unchecked} not checked, ${counts.cooldown} resting, ${counts.unavailable} unavailable`}>{part(counts.available,'ok')}{part(counts.unchecked,'unknown')}{part(counts.cooldown,'rest')}{part(counts.unavailable,'gone')}</span>;
 }
 
+function Uptime({history}:{history?:HealthHistory}){
+  if(!history?.observed)return <small className="muted">No observations</small>;
+  const pct=(healthy:number,total:number)=>healthy===total?'100%':(100*healthy/total).toFixed(1)+'%';
+  return <div className="uptime">
+    <strong>{pct(history.healthy,history.observed)}</strong> <small>{history.observed} min observed</small>
+    <div className="uptime-hours" role="img" aria-label={history.hours.map(h=>localHour(h.time)+' '+(h.observed?pct(h.healthy,h.observed):'no data')).join(', ')}>
+      {history.hours.map(h=><i key={h.time} data-state={!h.observed?'idle':!h.healthy?'down':h.healthy<h.observed?'mixed':'up'}
+        title={localHour(h.time)+' - '+localHour(h.time+3600000)+' · '+(h.observed?h.healthy+' of '+h.observed+' observed minutes up':'No observations')}/>)}
+    </div>
+  </div>;
+}
+
 export function ProviderHealth({data,metrics,go}:{data:Snapshot;metrics?:OverviewMetrics|null;go:Go}){
   const stats=(p:Provider)=>metrics?.byProvider.find(x=>x.provider===p.id);
   const rows=data.settings.providers.filter(p=>p.enabled||stats(p)).sort((a,b)=>Number(b.enabled)-Number(a.enabled)||(stats(b)?.requests||0)-(stats(a)?.requests||0));
   const open=(p:Provider)=>{try{localStorage.setItem('polygate-models-provider',p.id);}catch{/* storage can be disabled */}go('Models');};
   return <section className="section-block overview-card"><div className="section-top"><h2>Providers</h2><button className="text-button" onClick={()=>go('Providers')}>Manage <ChevronRight size={14}/></button></div>
-    <div className="table-wrap"><table className="provider-health"><thead><tr><th>Provider</th><th>Models</th><th className="numeric">Requests</th><th className="numeric">Failed</th><th className="numeric">Typical</th></tr></thead>
+    <div className="table-wrap"><table className="provider-health"><thead><tr><th>Provider</th><th>Observed uptime</th><th>Models</th><th className="numeric">Requests</th><th className="numeric">Failed</th><th className="numeric">Typical</th></tr></thead>
       <tbody>{rows.map(p=>{const counts=stateCounts(data.models.filter(m=>m.providerId===p.id));const s=stats(p);return <tr key={p.id} className="clickable" tabIndex={0} title={`Open ${p.name} on the Models page`} onClick={()=>open(p)} onKeyDown={e=>{if(e.key==='Enter')open(p);}}>
         <td><strong>{p.name}</strong>{!p.enabled&&<small className="muted">Switched off</small>}</td>
+        <td><Uptime history={metrics?.providerHistory?.find(h=>h.provider===p.id)}/></td>
         <td><div className="model-cell"><ModelBar counts={counts}/><small>{counts.total?`${counts.available} of ${counts.total} available`:'None listed'}{counts.unavailable?`, ${counts.unavailable} unavailable`:''}</small></div></td>
         <td className="numeric">{s?s.requests.toLocaleString():'0'}</td>
         <td className="numeric">{s?.errors?<span className="red">{s.errors.toLocaleString()}</span>:<span className="muted">0</span>}</td>
-        <td className="numeric mono">{s?seconds(s.avgMs):'-'}</td></tr>;})}</tbody></table></div></section>;
+        <td className="numeric mono">{s?seconds(s.avgMs):'-'}</td></tr>;})}</tbody></table></div>
+    <details className="uptime-info"><summary>How uptime is measured · last 24 hours</summary>
+      <p>Each bar covers one hour, oldest first. Green means all observed minutes had a successful request, amber means some did, red means none did. Gray means no data.</p>
+      <p>Uptime is the share of observed minutes with at least one success. Only successes and upstream failures count. Idle minutes, cancellations and local errors are excluded.</p>
+    </details>
+  </section>;
 }
 
 // Where the fix for a failure usually is.

@@ -11,3 +11,12 @@
 .trend-time{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:8px;font-size:var(--fs-sm);font-variant-numeric:tabular-nums}
 .trend-time input[type=range]{flex:1;min-width:90px;max-width:220px;accent-color:var(--accent);padding:0}
 @media(max-width:850px){.performance-pair{grid-template-columns:minmax(0,1fr)}}
+.uptime{min-width:118px}
+.uptime-hours{display:flex;gap:2px;height:15px;margin-top:5px}
+.uptime-hours i{flex:1;background:var(--line);border-radius:var(--r-sm)}
+.uptime-hours i[data-state=up]{background:var(--green)}
+.uptime-hours i[data-state=down]{background:var(--red)}
+.uptime-hours i[data-state=mixed]{background:var(--amber)}
+.uptime-info{font-size:var(--fs-sm);color:var(--muted);margin:12px 0}
+.uptime-info summary{cursor:pointer}
+.uptime-info p{margin-top:8px;line-height:1.55}

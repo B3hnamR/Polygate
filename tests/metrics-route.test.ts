@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite';
 import { preserveTestState } from './setup';
 // State folder and POLYGATE_NO_DISCOVERY come from tests/setup.ts.
 const { record, db, migrateHourly } = await import('../backend/state');
-const { metrics, performanceHistory } = await import('../backend/metrics');
+const { metrics, performanceHistory, providerHistory } = await import('../backend/metrics');
 let restore: () => void;
 beforeEach(() => {
   restore = preserveTestState();
@@ -94,4 +94,26 @@ test('performance samples weight output by duration and preserve missing minutes
   expect(history[29]).toMatchObject({requests:2,latency:2000,speed:10});
   expect(history[28]).toMatchObject({requests:1,latency:50,speed:null});
   expect(history[0]).toMatchObject({requests:0,latency:null,speed:null});
+});
+
+test('provider uptime ignores idle time and local errors, counting a mixed minute once',()=>{
+  const now=1800000000000;
+  const request=(minutes:number,status:number,fault:boolean,provider='a')=>record({id:crypto.randomUUID(),time:now-minutes*60000,
+    provider,model:'m/x',protocol:'chat',route:'Direct',status,ms:50,output:0,input:0,error:'',keyId:'k',fault} as any);
+  request(0,200,false);
+  request(0,503,true);
+  request(1,499,true);
+  request(2,429,false);
+  request(60,502,true);
+  request(1439,200,false);
+  request(1440,200,false);
+  request(0,503,true,'b');
+  const results=providerHistory(now);
+  const a=results.find(r=>r.provider==='a')!;
+  expect(a).toMatchObject({healthy:2,observed:3});
+  expect(a.hours).toHaveLength(24);
+  expect(a.hours[0].healthy).toBe(1);
+  expect(a.hours[22]).toMatchObject({healthy:0,observed:1});
+  expect(a.hours[23]).toMatchObject({healthy:1,observed:1});
+  expect(results.find(r=>r.provider==='b')).toMatchObject({healthy:0,observed:1});
 });
