@@ -90,6 +90,8 @@
   .gateway-rail .rail-sponsor>svg:last-child{display:none}
   .gateway-rail .rail-status{gap:5px;padding-left:6px;font-size:var(--fs-2xs)}
 }
+.sidebar.gateway-rail.icons>nav{scrollbar-width:none}
+.sidebar.gateway-rail.icons>nav::-webkit-scrollbar{display:none}
 .sidebar.gateway-rail.icons{--rail-width:60px;padding-inline:8px}
 .gateway-rail.icons+main,.gateway-rail.drawer+main{margin-left:60px}
 .gateway-rail.icons :is(.rail-brand,.rail-link span,.rail-arrow,.rail-heading,kbd,.rail-sponsor span,.rail-sponsor>svg:last-child,.rail-status>span:nth-child(2),.rail-status small){display:none}
