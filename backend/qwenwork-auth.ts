@@ -1,0 +1,190 @@
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
+import type {Provider,QwenAccount} from './types';
+import {QWEN_BASE,persist,settings} from './state';
+import {networkFetch,routeForProvider} from './transport';
+import {GatewayError} from './queue';
+import {cancellable} from './cancel';
+
+const client={client_id:'cc65e5fc-05bd-4f5d-a4e8-0df19aa3d75a',redirect_uri:'qwenwork://'};
+const pending=new Map<string,{nonce:string;verifier:string;expires:number;busy:boolean}>();
+const renewing=new WeakMap<QwenAccount,Promise<void>>();
+const minting=new WeakMap<QwenAccount,Promise<NonNullable<QwenAccount['session']>>>();
+export const qPool=()=>settings.qwenwork??={accounts:[],strategy:'failover'};
+export const usable=(a:QwenAccount)=>!a.paused&&!a.disabled&&(a.cooldown||0)<=Date.now();
+const bad=()=>new GatewayError('Invalid QwenWork account operation.',400);
+const str=(v:unknown)=>typeof v==='string'?v.trim():'';
+function expires(value:unknown,ttl:number){
+  const n=typeof value==='number'?value:Date.parse(str(value));
+  return n>0?(n<1e12?n*1000:n):Date.now()+ttl;
+}
+function identity(d:any){
+  const token=str(d.device_token)||str(d.token);
+  if(!token)throw new GatewayError('QwenWork did not issue an account token.',502);
+  let claims:any={};
+  try{claims=JSON.parse(Buffer.from(token.split('.')[1],'base64url').toString());}catch{}
+  return {token,refresh:str(d.refresh_token),expires:expires(d.expires_at||claims?.exp,(Number(d.expires_in)||604800)*1000),
+    uid:str(d.user_id)||str(claims?.user_id)||str(claims?.sub),name:str(d.user_name)||str(claims?.username)||str(claims?.email)};
+}
+async function request(path:string,route:string,token='',body?:object,extra:Record<string,string>={}){
+  const polling=path.startsWith('/api/v1/deviceToken/poll?');
+  let r:Response;
+  try{
+    r=await networkFetch(QWEN_BASE+path,{method:body?'POST':'GET',body:body?JSON.stringify(body):undefined,
+      headers:{accept:'application/json','content-type':'application/json','x-request-id':randomUUID(),'x-qwenwork-app-mode':'standard',
+        ...(token?{authorization:'Bearer '+token}:{}),...extra},redirect:'error',signal:cancellable(20000)},route);
+  }catch(e){if(e instanceof GatewayError)throw e;throw new GatewayError('Cannot reach QwenWork. Check the provider route.',502);}
+  if(!r.ok){
+    await r.body?.cancel();
+    if(polling&&[404,502,503,504].includes(r.status))return {};
+    throw new GatewayError('QwenWork returned HTTP '+r.status+'.',r.status);
+  }
+  return await r.json().catch(()=>{throw new GatewayError('Invalid QwenWork response.',502);}) as any;
+}
+async function authorize(a:QwenAccount,route:string){
+  if(a.expires>Date.now()+60000)return;
+  let flight=renewing.get(a);
+  if(!flight){
+    flight=(async()=>{
+      try{
+        if(!a.refresh)throw new GatewayError('Sign in to QwenWork again.',401);
+        const d=identity(await request('/api/v1/deviceToken/refresh',route,'',{...client,refresh_token:a.refresh}));
+        if(d.uid&&d.uid!==a.uid)throw new GatewayError('QwenWork account changed. Sign in again.',401);
+        a.token=d.token;a.refresh=d.refresh||a.refresh;a.expires=d.expires;persist();
+      }catch(e){
+        if(e instanceof GatewayError&&[400,401,403].includes(e.status)){a.disabled=true;persist();}
+        throw e;
+      }
+    })().finally(()=>renewing.delete(a));
+    renewing.set(a,flight);
+  }
+  await flight;
+}
+export async function accountRead(a:QwenAccount,route:string,path:string){
+  await authorize(a,route);
+  try{return await request(path,route,a.token);}
+  catch(e){
+    if(!(e instanceof GatewayError)||e.status!==401)throw e;
+    a.expires=0;await authorize(a,route);return request(path,route,a.token);
+  }
+}
+function validBase(s:string){
+  const u=URL.parse(s);
+  if(!u||u.protocol!=='https:'||!/^api\d*\.qwenwork\.ai$/.test(u.hostname)||u.username||u.password||u.port||u.pathname!=='/'||u.search||u.hash)
+    throw new GatewayError('Unexpected QwenWork model endpoint.',502);
+  return u.origin;
+}
+export function qSession(a:QwenAccount,route:string){
+  const previous=minting.get(a);
+  if(previous)return previous;
+  const task=(async()=>{
+    const old=a.session;
+    if(old){
+      validBase(old.base);
+      if(old.expires>Date.now()+60000)return old;
+      const r=await networkFetch(old.base+'/v1/access-tokens/exchange',{method:'POST',redirect:'error',signal:cancellable(15000),
+        headers:{authorization:'Bearer '+old.access,'x-session-id':old.id,'content-type':'application/json'},
+        body:JSON.stringify({ttl_ms:7200000})},route);
+      if(r.ok){
+        const d:any=await r.json();
+        if(str(d.access_token)){
+          a.session={...old,access:d.access_token,expires:expires(d.expires_at_ms||d.expires_at,7200000)};
+          persist();return a.session;
+        }
+      }else{
+        await r.body?.cancel();
+        if(![400,401,403,404].includes(r.status))throw new GatewayError('QwenWork session renewal failed.',r.status);
+      }
+    }
+    const id=old?.id||randomUUID();
+    await authorize(a,route);
+    const mint=()=>request('/api/desktop-sessions',route,a.token,{session_id:id},{'x-qwenwork-user-id':a.uid});
+    let d;
+    try{d=await mint();}catch(e){
+      if(!(e instanceof GatewayError)||e.status!==401)throw e;
+      a.expires=0;await authorize(a,route);d=await mint();
+    }
+    if(!str(d.access_token))throw new GatewayError('QwenWork did not issue a model session.',502);
+    a.session={id:str(d.session_id)||id,access:str(d.access_token),base:validBase(d.base_url||'https://api1.qwenwork.ai'),
+      expires:expires(d.expires_at_ms,Number(d.ttl_ms)||7200000)};
+    persist();return a.session;
+  })().finally(()=>minting.delete(a));
+  minting.set(a,task);return task;
+}
+async function quota(a:QwenAccount,route:string){
+  const result=await accountRead(a,route,'/api/v1/adapter/user/account-context?include=user,plan,quota');
+  const data=result.data??result;
+  a.plan=str(data.plan?.name);
+  const remaining=data.quota?.remaining;
+  if(remaining==null||!Number.isFinite(Number(remaining)))throw new GatewayError('QwenWork did not report remaining quota.',502);
+  const n=Number(remaining);
+  if(a.credits!==null&&a.credits!==n){
+    a.history.unshift({time:new Date().toISOString(),before:a.credits,after:n,delta:n-a.credits});
+    a.history=a.history.slice(0,100);
+  }
+  a.credits=n;a.total=typeof data.quota.total==='number'?data.quota.total:null;a.checked=Date.now();persist();
+}
+export async function qwenAccounts(p:Provider,b:any){
+  const store=qPool();
+  const route=()=>routeForProvider(p,'',true).id;
+  switch(b.action){
+    case 'list':return {accounts:store.accounts.map(a=>({uid:a.uid,name:a.name,group:a.group,remark:a.remark,region:a.plan||'—',
+      paused:a.paused,disabled:a.disabled,credits:a.credits,total:a.total,cooldown:a.cooldown,selected:a.uid===store.selected,active:0}))};
+    case 'login':{
+      route();
+      if(pending.size>=20)throw new GatewayError('Too many pending QwenWork logins.',429);
+      const verifier=randomBytes(48).toString('base64url'),nonce=randomUUID(),state=randomUUID();
+      const challenge=createHash('sha256').update(verifier).digest('base64url');
+      const callback=QWEN_BASE+'/device/selectAccounts?'+new URLSearchParams({...client,challenge,challenge_method:'S256',nonce,machine_id:randomUUID()});
+      pending.set(state,{nonce,verifier,expires:Date.now()+300000,busy:false});
+      setTimeout(()=>pending.delete(state),300000).unref();
+      return {state,url:QWEN_BASE+'/users/sign-in?'+new URLSearchParams({biz_variant:'qoderwork',oauth_callback:callback})};
+    }
+    case 'cancel':pending.delete(b.state);return {ok:true};
+    case 'poll':{
+      const s=pending.get(b.state);
+      if(!s||s.expires<=Date.now())throw new GatewayError('Login expired. Start again.',400);
+      if(s.busy)return {done:false};
+      s.busy=true;
+      try{
+        const id=route();
+        const d=await request('/api/v1/deviceToken/poll?'+new URLSearchParams({nonce:s.nonce,verifier:s.verifier,challenge_method:'S256'}),id);
+        if(!d.token&&!d.device_token)return {done:false};
+        if(pending.get(b.state)!==s||qPool()!==store)throw bad();
+        const login=identity(d);
+        if(!login.uid||!/^[a-zA-Z0-9._:@+-]{1,200}$/.test(login.uid))throw new GatewayError('Missing QwenWork account identity.',502);
+        const old=store.accounts.find(a=>a.uid===login.uid);
+        const a:QwenAccount={...login,name:login.name||login.uid,paused:old?.paused??false,disabled:false,
+          group:old?.group||'',remark:old?.remark||'',credits:old?.credits??null,total:old?.total??null,history:old?.history||[]};
+        if(old)store.accounts[store.accounts.indexOf(old)]=a;else store.accounts.push(a);
+        pending.delete(b.state);persist();await quota(a,id).catch(()=>{});return {done:true};
+      }finally{s.busy=false;}
+    }
+    case 'schedule':return {strategy:store.strategy};
+    case 'saveSchedule':
+      if(!['failover','round_robin'].includes(b.strategy))throw bad();
+      if(store.strategy!==b.previous)throw new GatewayError('Scheduling changed. Reopen scheduling.',409);
+      store.strategy=b.strategy;persist();return {strategy:b.strategy};
+  }
+  const a=store.accounts.find(x=>x.uid===b.uid);
+  if(!a)throw bad();
+  switch(b.action){
+    case 'history':return {entries:a.history};
+    case 'balance':await quota(a,route());break;
+    case 'checkBalance':{
+      const payload=await accountRead(a,route(),'/api/v1/adapter/user/balance');
+      const data=payload.data??payload;
+      const fields=Object.entries(data).filter(([k,v])=>['balance','available','remaining','credits','total','used'].includes(k)&&typeof v==='number'&&Number.isFinite(v));
+      if(!fields.length)throw new GatewayError('QwenWork did not report a numeric balance.',502);
+      return {balance:Object.fromEntries(fields)};
+    }
+    case 'pause':case 'resume':a.paused=b.action==='pause';break;
+    case 'activate':if(!usable(a))throw bad();store.selected=a.uid;break;
+    case 'invalidate':delete a.session;break;
+    case 'remove':store.accounts.splice(store.accounts.indexOf(a),1);if(store.selected===a.uid)delete store.selected;break;
+    case 'group':case 'remark':
+      if(typeof b.value!=='string'||b.value.length>256)throw bad();
+      if(b.action==='group')a.group=b.value.trim();else a.remark=b.value.trim();break;
+    default:throw bad();
+  }
+  persist();return {ok:true};
+}
