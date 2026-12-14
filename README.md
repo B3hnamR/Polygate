@@ -287,7 +287,7 @@ Ported from **[AutoDeepAI](https://github.com/B3hnamR/AutoDeepAI)** to serve Dee
 
 ## WorkBuddy
 
-Open **Providers → WorkBuddy → Open WorkBuddy**. The built-in TypeScript provider connects to an existing [workbuddy2api panel](https://github.com/misakano7545/workbuddy2api-panel). It is disabled by default.
+Open **WorkBuddy** beside DeepAI. After entering the panel address and key, use **Add account** for browser sign-in, **Manage accounts** for balances and history, or **Scheduling** for pool selection. The built-in TypeScript provider connects to an existing [workbuddy2api panel](https://github.com/misakano7545/workbuddy2api-panel). It is disabled by default.
 
 1. Enter the panel API address (default `http://127.0.0.1:7863/v1`) and its API key. Use **Load models** to preview the catalog before enabling the provider.
 2. Select the models you want. **Follow panel catalog** includes new chat models on refresh except entries marked as paid alternatives. Regular models can also spend credits.
