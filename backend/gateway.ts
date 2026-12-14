@@ -72,7 +72,7 @@ function logModelChange(m:Model,before:{state:string;cooldownUntil:number},statu
 function outputAllowance(p:Provider,m:Model,chat:any){
   if(p.kind==='free')throw new GatewayError('Token-limited API keys cannot use OpenCode Free while its bridge retries are not individually accounted. Use a bounded Chat Completions or Z.ai provider, or an unrestricted key.',400,'invalid_request_error');
   if(p.kind==='opencode')throw new GatewayError('Token-limited API keys cannot use OpenCode server sessions: that adapter does not forward an enforceable output limit. Use a bounded Chat Completions provider instead.',400,'invalid_request_error');
-  if((p.kind==='openai'||p.kind==='kilo')&&chat.max_output_tokens!=null)throw new GatewayError('max_output_tokens is a Responses-only output field. For token-limited Chat Completions requests use max_completion_tokens or max_tokens instead.',400,'invalid_request_error');
+  if((p.kind==='openai'||p.kind==='workbuddy'||p.kind==='kilo')&&chat.max_output_tokens!=null)throw new GatewayError('max_output_tokens is a Responses-only output field. For token-limited Chat Completions requests use max_completion_tokens or max_tokens instead.',400,'invalid_request_error');
   // Remote or encoded media expands independently of its JSON descriptor. Text accounting
   // cannot bound that expansion, so limited keys fail closed rather than reserve a tiny URL.
   if(chat.audio!=null||(chat.modalities!=null&&(!Array.isArray(chat.modalities)||chat.modalities.some((mode:any)=>mode!=='text')))||(chat.messages||[]).some((message:any)=>message.audio!=null||message.attachments!=null||(message.content!=null&&typeof message.content!=='string'&&(!Array.isArray(message.content)||message.content.some((part:any)=>part?.type!=='text'||typeof part.text!=='string')))))
@@ -93,7 +93,7 @@ function outputAllowance(p:Provider,m:Model,chat:any){
     const requested=fields.map(field=>chat[field]).filter((value):value is number=>typeof value==='number');
     output=requested.length?Math.max(...requested):m.output;
     // The plain OpenAI adapter clamps every supplied output-limit alias to the learned ceiling.
-    if(p.kind==='openai'&&requested.length&&m.output>0)output=Math.min(output,m.output);
+    if((p.kind==='openai'||p.kind==='workbuddy')&&requested.length&&m.output>0)output=Math.min(output,m.output);
   }
   if(!Number.isSafeInteger(output)||output<=0)throw new GatewayError(`Cannot establish an output token bound for ${m.id} with this token-limited API key. Set max_completion_tokens/max_tokens, or use a provider/model with a known output ceiling (OpenCode servers ignore these request fields).`,400,'invalid_request_error');
   const allowance=output*Math.max(n,chat.best_of??n);

@@ -13,6 +13,7 @@ import { psiphonStatus, psiphonConnect, psiphonDisconnect, psiphonUpdateNodes, r
 import { surfsharkStatus, surfsharkConnect, surfsharkDisconnect, surfsharkUpdateServers, renewSurfshark, setSurfsharkSettings, setSurfsharkKeys, clearSurfsharkKeys, reconcileSurfshark, ROUTE_ID as SURFSHARK } from './surfshark';
 import { poolStatus, testPool, stopPoolTest, poolConfig, poolEntries, attachPool, setPoolRole, apiUrl, aliveUrl } from './pool';
 import { createKey, updateKey } from './keys';
+import { inspectWorkbuddy, workbuddyBase, workbuddyCapacity } from './workbuddy';
 import { KILO_ID, KILO_BASE } from './kilo';
 import { ZAI_BASE, ZAI_ID, exportAccount, importAccount, publicAccounts, refreshQuota, removeAccount, updateAccount, zaiAccounts } from './zai';
 import { availabilityMatrix, DEFAULT_POOL_SETTINGS, edgeBreaker, exportAllAccounts, purgeDrainedAccounts, zaiState } from './zai-pool';
@@ -114,7 +115,7 @@ function chosenRoutes(b: any, old?: Provider): ProviderRoutes | undefined {
   for (const id of ids) {
     const route = settings.routes.find(r => r.id === id);
     if (!route) throw new GatewayError('Provider route does not exist', 400);
-    if (route.only && route.only !== b.kind && !(route.only === 'kilo' && (b.kind === 'openai' || b.kind === 'zai' || b.kind === 'deepai'))) throw new GatewayError('This relay cannot carry that provider: OpenCode refuses a Cloudflare Worker. Choose a Vercel or Netlify relay, Direct, a proxy or WARP.', 400);
+    if (route.only && route.only !== b.kind && !(route.only === 'kilo' && (b.kind === 'openai' || b.kind === 'workbuddy' || b.kind === 'zai' || b.kind === 'deepai'))) throw new GatewayError('This relay cannot carry that provider: OpenCode refuses a Cloudflare Worker. Choose a Vercel or Netlify relay, Direct, a proxy or WARP.', 400);
   }
   const paused = Array.isArray(raw.paused) ? [...new Set<string>(raw.paused.map(String))].filter(id => ids.includes(id)) : [];
   return { ids, spread: raw.spread === true, backups: (b.kind === 'free' || b.kind === 'kilo') && raw.backups === true, ...(paused.length ? { paused } : {}) };
@@ -124,7 +125,7 @@ function chosenRoutes(b: any, old?: Provider): ProviderRoutes | undefined {
 // deleting the last one would otherwise leave no list at all, which means "follow the main route".
 const soleRouteOf = (routeId: string) => settings.providers.filter(p => { const ids = p.routes?.ids?.length ? p.routes.ids : p.routeId ? [p.routeId] : []; const paused = p.routes?.paused || []; return ids.includes(routeId) && !ids.some(id => id !== routeId && !paused.includes(id) && settings.routes.some(r => r.id === id && r.enabled)); });
 // The text before the slash in every model of a provider ("test1/gpt-4"). The user picks it; without one it comes from the provider's name.
-const PREFIX_RESERVED = new Set(['opencode', 'kilo', 'zai', 'deepai', 'nexamodel', 'free', 'auto', 'chain']);
+const PREFIX_RESERVED = new Set(['opencode', 'kilo', 'zai', 'deepai', 'nexamodel', 'workbuddy', 'free', 'auto', 'chain']);
 function providerPrefix(b: any): string {
   const typed = String(b.idPrefix ?? '').trim().toLowerCase();
   if (typed) {
@@ -246,9 +247,26 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   if(pathname==='/admin/probe/provider'&&method==='POST'){const b=await readJson(req);if(b.stop){stopCheck(String(b.id));return json(res,200,{ok:true});}return json(res,200,startCheck(String(b.id)));}
   if(pathname==='/admin/probe'&&method==='POST'){const b=await readJson(req);const r=await probeResult(String(b.id));return json(res,200,{...r.model,summary:probeSummary(r.model,r.status)});}
   if(pathname==='/admin/model'&&method==='POST'){const b=await readJson(req);const m=models.get(b.id);if(!m)throw new GatewayError('Model not found',404);const priority=b.priority!==undefined?bounded(b.priority,0,1000):m.priority;const score=b.score!==undefined?bounded(b.score,0,100):m.score;m.priority=priority;m.score=score;saveModel(m);return json(res,200,{ok:true});}
+  if((pathname==='/admin/workbuddy/inspect'||pathname==='/admin/workbuddy/capacity')&&method==='POST'){
+    const p=settings.providers.find(p=>p.kind==='workbuddy');
+    if(!p)throw new GatewayError('WorkBuddy provider unavailable.',404);
+    const b=await readJson(req);
+    if(pathname.endsWith('/capacity'))return json(res,200,await workbuddyCapacity(p,String(b.id||'')));
+    const baseUrl=workbuddyBase(b.baseUrl??p.baseUrl);
+    const reuse=b.apiKey===mask||b.apiKey===undefined;
+    if(reuse&&p.apiKey&&baseUrl!==workbuddyBase(p.baseUrl))throw new GatewayError('Enter the API key again for the new panel address.',400);
+    return json(res,200,await inspectWorkbuddy({...p,baseUrl,apiKey:reuse?p.apiKey:String(b.apiKey).trim()}));
+  }
   if(pathname==='/admin/providers'&&method==='POST'){
     const b=await readJson(req);const old=settings.providers.find(p=>p.id===b.id);
-    if(!['free','openai','opencode','kilo','zai','deepai'].includes(b.kind))throw new GatewayError('Unknown provider type',400);
+    if(!['free','openai','opencode','kilo','zai','deepai','workbuddy'].includes(b.kind))throw new GatewayError('Unknown provider type',400);
+    if(b.kind==='workbuddy'){
+      if(old?.kind!=='workbuddy')throw new GatewayError('Use the built-in WorkBuddy provider.',400);
+      b.baseUrl=workbuddyBase(b.baseUrl??old.baseUrl);
+      if(b.apiKey===undefined)b.apiKey=mask;
+      if(old.apiKey&&b.apiKey===mask&&b.baseUrl!==workbuddyBase(old.baseUrl))throw new GatewayError('Enter the API key again for the new panel address.',400);
+      b.models=[];
+    }
     if(b.kind==='zai'&&!old)throw new GatewayError('Z.ai (ZCode) is built in: switch it on and import accounts there',400);
     if(b.kind==='deepai'&&!old)throw new GatewayError('DeepAI Code is built in: switch it on and add accounts there',400);
     if(old&&b.kind!==old.kind)throw new GatewayError("A provider's type cannot be changed. Add a new provider instead.",400);
@@ -272,7 +290,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(!settings.routes.some(r=>r.id===routeId&&r.enabled))throw new GatewayError('The network route chosen for this provider is switched off. Choose another.',400);
     return json(res,200,{models:await detectProviderModels({baseUrl,apiKey,routeId})});
   }
-  if(pathname==='/admin/providers/delete'&&method==='POST'){const b=await readJson(req);if(b.id==='opencode'||b.id===KILO_ID||b.id===ZAI_ID||b.id===DEEPAI_ID||b.id===NEXAMODEL_ID)throw new GatewayError('Disable the built-in provider instead of deleting it',400);settings.providers=settings.providers.filter(p=>p.id!==b.id);removeModels(String(b.id));persist();return json(res,200,{ok:true});}
+  if(pathname==='/admin/providers/delete'&&method==='POST'){const b=await readJson(req);if(b.id==='opencode'||b.id===KILO_ID||b.id===ZAI_ID||b.id===DEEPAI_ID||b.id===NEXAMODEL_ID||settings.providers.some(p=>p.id===b.id&&p.kind==='workbuddy'))throw new GatewayError('Disable the built-in provider instead of deleting it',400);settings.providers=settings.providers.filter(p=>p.id!==b.id);removeModels(String(b.id));persist();return json(res,200,{ok:true});}
   // Z.ai (ZCode) accounts & pool management: tokens stay in vault unless explicitly exported.
   if(pathname.startsWith('/admin/zai')){
     const run=async<T>(f:()=>T|Promise<T>)=>{try{return await f();}catch(e:any){if(e instanceof GatewayError)throw e;throw new GatewayError(e.message||String(e),e.status||400,'zai_account');}};

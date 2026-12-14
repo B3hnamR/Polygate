@@ -2,7 +2,7 @@
 // backups: OpenCode Free only, also use the backup exits when every route in the list is used up. No list means the provider follows the route in use.
 // paused: routes kept in the list, in their place, but not used until they are resumed.
 export type ProviderRoutes = { ids: string[]; spread?: boolean; backups?: boolean; paused?: string[] };
-export type Provider = { id: string; name: string; kind: 'free' | 'openai' | 'opencode' | 'kilo' | 'zai' | 'deepai'; enabled: boolean; baseUrl: string; apiKey: string; models: string[]; routeId: string; routes?: ProviderRoutes; autoCheckMinutes?: number;
+export type Provider = { id: string; name: string; kind: 'free' | 'openai' | 'opencode' | 'kilo' | 'zai' | 'deepai' | 'workbuddy'; enabled: boolean; baseUrl: string; apiKey: string; models: string[]; routeId: string; routes?: ProviderRoutes; autoCheckMinutes?: number;
   // The models of the server's own list that the user chose to show. Absent: every model it reports, including new ones.
   selected?: string[] };
 // Set when Polygate deployed a relay itself: what the platform calls it, so it can be updated or removed there later.

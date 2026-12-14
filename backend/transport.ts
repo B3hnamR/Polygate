@@ -156,7 +156,7 @@ async function judgeExhaustion(routeId:string,viaRelay:boolean,response:Response
 // Where a request goes when its route's exit is used up: a pool proxy that just proved itself clean, else the next healthy route.
 // Some relays carry one provider only (the Cloudflare Worker forwards to Kilo and refuses every other host), so they are skipped for any other.
 // A relay forwards to any public HTTPS host. The one limit is a relay marked `only`: a Cloudflare Worker is refused by OpenCode Free, so it carries Kilo, Z.ai and the providers the user added, not OpenCode.
-const carries=(r:Route,kind?:string)=>!r.only||r.only===kind||(r.only==='kilo'&&(kind==='openai'||kind==='zai'||kind==='deepai'));
+const carries=(r:Route,kind?:string)=>!r.only||r.only===kind||(r.only==='kilo'&&(kind==='openai'||kind==='workbuddy'||kind==='zai'||kind==='deepai'));
 export function exhaustedAlternative(current:Route,excluded:readonly string[]=[],kind?:string):Route|undefined{
   if(settings.exhaustedFailover===false)return;
   // Kilo's limit is not OpenCode's allowance, so the pool's clean-for-OpenCode standby means nothing for it: the next usable exit in the failover order.
@@ -693,7 +693,7 @@ function testProvider(route:Route,providerId?:string):Provider|undefined{
   const enabled=settings.providers.filter(p=>p.enabled&&(p.kind!=='zai'||!!settings.zai?.accounts?.some(a=>a.enabled))&&(p.kind!=='deepai'||!!settings.deepai?.accounts?.some(a=>a.enabled)));
   const chosen=providerId?enabled.find(p=>p.id===providerId):route.only?enabled.find(p=>p.kind===route.only):undefined;
   if(providerId&&!chosen)throw new GatewayError('That provider is not enabled',400);
-  if(chosen&&route.only&&chosen.kind!==route.only&&!(route.only==='kilo'&&(chosen.kind==='openai'||chosen.kind==='zai'||chosen.kind==='deepai')))throw new GatewayError(`This relay carries ${route.only==='kilo'?'Kilo':route.only} only, so it cannot be tested with ${chosen.name}`,400);
+  if(chosen&&route.only&&chosen.kind!==route.only&&!(route.only==='kilo'&&(chosen.kind==='openai'||chosen.kind==='workbuddy'||chosen.kind==='zai'||chosen.kind==='deepai')))throw new GatewayError(`This relay carries ${route.only==='kilo'?'Kilo':route.only} only, so it cannot be tested with ${chosen.name}`,400);
   if(!chosen&&route.only)throw new GatewayError(`This relay carries ${route.only==='kilo'?'Kilo':route.only} only; enable that provider to test it`,400);
   return chosen&&chosen.kind!=='free'?chosen:undefined;
 }

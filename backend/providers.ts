@@ -4,6 +4,7 @@ import { cancellable } from './cancel';
 import { networkFetch, routeContext, routeForProvider } from './transport';
 import { GatewayError } from './queue';
 import { serve } from './serve';
+import { workbuddyCatalog } from './workbuddy';
 import { kiloCatalog, kiloChat } from './kilo';
 import { zaiCatalog, zaiChat } from './zai';
 import { deepaiCatalog, deepaiChat } from './deepai';
@@ -54,6 +55,13 @@ export async function discover(providerId?: string){
       try{
         let found:any[]=[];let authoritative=true;
         if(p.kind==='free'){await routeContext.run({routeId:catalogRoute(p),providerKind:'free'},()=>bridge.discoverModels({strict:true}));found=bridge.__getDiscoveryState().activeModels.map((x:any)=>typeof x==='string'?{id:x}:x);}
+        else if(p.kind==='workbuddy'){
+          const config=JSON.stringify([p.baseUrl,p.apiKey,p.selected]);
+          const catalog=await workbuddyCatalog(p,catalogRoute(p));
+          if(!settings.providers.includes(p)||!p.enabled||config!==JSON.stringify([p.baseUrl,p.apiKey,p.selected]))continue;
+          const keep=p.selected?.length?new Set(p.selected):null;
+          found=keep?catalog.filter(m=>keep.has(m.id)):catalog;
+        }
         else if(p.kind==='openai'){
           try{const r=await networkFetch(p.baseUrl.replace(/\/$/,'')+'/models',{headers:p.apiKey?{authorization:`Bearer ${p.apiKey}`}:{},signal:cancellable(15000)},catalogRoute(p));if(!r.ok)throw new Error(`Catalog HTTP ${r.status}`);const data:any=await r.json();const list=data.data||data.models;if(!Array.isArray(list))throw new Error('Catalog response has no model list');found=list;
             // Only the models the user chose from the server's list; the ones typed under Model IDs are added below either way.
@@ -69,7 +77,7 @@ export async function discover(providerId?: string){
         // Catalogs that fully enumerate their models: anything missing is gone,
         // not merely unlisted, so a retired model is dropped instead of being
         // kept forever as an "unavailable" row the user cannot act on.
-        const freeCatalog=p.kind==='free'||p.kind==='kilo'||p.kind==='zai'||p.kind==='deepai';
+        const freeCatalog=p.kind==='workbuddy'||p.kind==='free'||p.kind==='kilo'||p.kind==='zai'||p.kind==='deepai';
         if(!found.length&&p.models.length&&!freeCatalog)found=p.models.map(id=>({id}));
         if(!found.length&&!freeCatalog)throw new Error(p.kind==='opencode'?'List this OpenCode server\'s provider/model IDs in Model IDs':'Provider returned an empty catalog; existing models were kept');
         // A malformed response must not partially replace a previously usable free catalog.
@@ -82,7 +90,7 @@ export async function discover(providerId?: string){
           if(!prior){saveModel({id,upstreamId,providerId:p.id,...info,state:'unchecked',latency:0,score:codingScore(id),priority:p.kind==='kilo'?150:100,failCount:0,cooldownUntil:0,checkedAt:0,error:''});continue;}
           // Catalog facts refresh each pass; priority, score and measured health stay. A model that returns to the catalog is retried.
           const returned=prior.state==='unavailable'&&prior.error===ABSENT;
-          saveModel({...prior,...info,context:info.context||prior.context,output:info.output||prior.output,reasoning:info.reasoning||prior.reasoning,...(returned?{state:'unchecked' as const,error:''}:{})});
+          saveModel({...prior,...info,context:info.context||prior.context,output:info.output||prior.output,reasoning:p.kind==='workbuddy'?info.reasoning:info.reasoning||prior.reasoning,...(returned?{state:'unchecked' as const,error:''}:{})});
         }
         if(authoritative)for(const m of models.values())if(m.providerId===p.id&&!seen.has(m.id)){
           // A model the user left out of this provider's list is removed, not shown as unavailable.

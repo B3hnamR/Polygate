@@ -47,15 +47,22 @@ const deepaiProvider = (): Provider => ({ id: DEEPAI_ID, name: 'DeepAI Code', ki
 export const NEXAMODEL_ID = 'nexamodel';
 export const NEXAMODEL_BASE = 'https://api.nexamodel.app/v1';
 const nexamodelProvider = (): Provider => ({ id: NEXAMODEL_ID, name: 'NexaModel (Sponsored)', kind: 'openai', enabled: false, baseUrl: NEXAMODEL_BASE, apiKey: '', models: [], routeId: '' });
-// Settings saved before a built-in provider existed get it added (Kilo enabled, behind OpenCode in auto; Z.ai, DeepAI, and NexaModel off) without touching anything else.
-// The built-ins always come first, in this order (OpenCode, Kilo, Z.ai, DeepAI, NexaModel), then the providers the user added, in the order they were added.
-const BUILT_IN_ORDER: Record<string, number> = { free: 0, kilo: 1, zai: 2, deepai: 3 };
-const builtInRank = (p: Provider) => p.id === NEXAMODEL_ID ? 4 : (BUILT_IN_ORDER[p.kind] ?? 5);
+// Preserve custom provider IDs created before WorkBuddy became a built-in.
+function workbuddyProvider(existing: Provider[]=[]): Provider {
+  let id='workbuddy';
+  for(let n=2;existing.some(p=>p.id===id);n++)id='workbuddy-'+n;
+  return {id,name:'WorkBuddy',kind:'workbuddy',enabled:false,baseUrl:'http://127.0.0.1:7863/v1',apiKey:'',models:[],routeId:''};
+}
+// Settings saved before a built-in provider existed get it added (Kilo enabled, behind OpenCode in auto; Z.ai, DeepAI, NexaModel and WorkBuddy off) without touching anything else.
+// The built-ins always come first, in this order (OpenCode, Kilo, Z.ai, DeepAI, NexaModel, WorkBuddy), then the providers the user added, in the order they were added.
+const BUILT_IN_ORDER: Record<string, number> = { free: 0, kilo: 1, zai: 2, deepai: 3, workbuddy: 5 };
+const builtInRank = (p: Provider) => p.id === NEXAMODEL_ID ? 4 : (BUILT_IN_ORDER[p.kind] ?? 6);
 export const withBuiltIns = (s: Settings): Settings => {
   const missing = [
     ...(s.providers.some(p => p.id === KILO_ID) ? [] : [kiloProvider()]),
     ...(s.providers.some(p => p.id === ZAI_ID) ? [] : [zaiProvider()]),
     ...(s.providers.some(p => p.id === DEEPAI_ID) ? [] : [deepaiProvider()]),
+    ...(s.providers.some(p => p.kind === 'workbuddy') ? [] : [workbuddyProvider(s.providers)]),
     ...(s.providers.some(p => p.id === NEXAMODEL_ID) ? [] : [nexamodelProvider()]),
   ];
   const providers = [...s.providers, ...missing].map((p, i) => ({ p, i })).sort((a, b) => builtInRank(a.p) - builtInRank(b.p) || a.i - b.i).map(x => x.p);
@@ -64,7 +71,7 @@ export const withBuiltIns = (s: Settings): Settings => {
 export const initialSettings = (): Settings => ({
   enabled: true, maxConcurrent: 0, noLimitDefaults: true, maxQueue: 32, timeoutMs: 120000, retries: 1, fallback: true,
   strategy: 'single', rotate: false, routeId: 'direct', refreshMinutes: 60, autoProbe: false, warpProxyPort: 40000,
-  providers: [{ id: 'opencode', name: 'OpenCode Free', kind: 'free', enabled: true, baseUrl: '', apiKey: '', models: [], routeId: '' }, kiloProvider(), zaiProvider(), deepaiProvider(), nexamodelProvider()],
+  providers: [{ id: 'opencode', name: 'OpenCode Free', kind: 'free', enabled: true, baseUrl: '', apiKey: '', models: [], routeId: '' }, kiloProvider(), zaiProvider(), deepaiProvider(), nexamodelProvider(), workbuddyProvider()],
   routes: [{ id: 'direct', name: 'Direct connection', kind: 'direct', url: '', enabled: true, models: [] }],
   keys: [{ id: crypto.randomUUID(), name: 'Local client', value: 'pg_' + randomBytes(24).toString('hex'), enabled: true, limit: 0 }]
 });
