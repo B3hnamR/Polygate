@@ -62,7 +62,7 @@ export function ShortcutHelp({desktop,close}:{desktop:boolean;close:()=>void}){
 }
 
 export function Setup({data,go,finish,perform,pending,base,apiKey,copy}:{
-  data:Snapshot;go:(page:'Models'|'Providers'|'Playground'|'Settings'|'WorkBuddy')=>void;finish:()=>void;
+  data:Snapshot;go:(page:'Models'|'Providers'|'Playground'|'Settings'|'WorkBuddy'|'QwenWork')=>void;finish:()=>void;
   perform:(name:string,path:string,body:unknown,success:string)=>Promise<any>;
   pending:string;base:string;apiKey:string;copy:(value:string)=>void;
 }){
@@ -79,7 +79,7 @@ export function Setup({data,go,finish,perform,pending,base,apiKey,copy}:{
   const progress=!provider?.enabled?0:!model?1:!tested?2:3;
   const index=Math.min(review??progress,progress);
   const steps=['Enable a provider','Discover models','Test a request','Connect your client'];
-  const needsSetup=provider&&(['zai','deepai','workbuddy'].includes(provider.kind)||provider.id==='nexamodel'&&!provider.apiKey);
+  const needsSetup=provider&&(['zai','deepai','workbuddy','qwenwork'].includes(provider.kind)||provider.id==='nexamodel'&&!provider.apiKey);
   async function advance(){
     setFeedback('');
     try{
@@ -108,7 +108,7 @@ export function Setup({data,go,finish,perform,pending,base,apiKey,copy}:{
           setPicked(e.target.value);remember('setup-provider',e.target.value);setChoice('');setFeedback('');setReview(0);
         }}>{providers.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>
         <button className="text-button" onClick={()=>go('Providers')}>Choose a provider</button>
-        {provider&&<Button variant="primary" disabled={!!pending} onClick={()=>!provider.enabled&&needsSetup?go(provider.kind==='workbuddy'?'WorkBuddy':'Providers'):void advance()}>
+        {provider&&<Button variant="primary" disabled={!!pending} onClick={()=>!provider.enabled&&needsSetup?go(provider.kind==='qwenwork'?'QwenWork':provider.kind==='workbuddy'?'WorkBuddy':'Providers'):void advance()}>
           {provider.enabled?'Continue':needsSetup?'Configure provider':'Enable provider'}<ArrowRight size={15}/></Button>}
       </>}
       {index===1&&<><p>Load the models offered by {provider.name}.</p>

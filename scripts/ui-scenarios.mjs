@@ -272,6 +272,27 @@ await step('WorkBuddy direct connection, health, model selection, routing and Pl
   await row.getByRole('button',{name:'Playground'}).click();
   await expect(page.locator('.pg-models')).toContainText('workbuddy/global:example');
 });
+await step('QwenWork direct sign-in, quota, scheduling, catalog, routing and Playground',async()=>{
+  await page.locator('.header-actions').getByRole('button',{name:'QwenWork'}).click();
+  const qw=page.locator('.wb');
+  const click=name=>qw.getByRole('button',{name,exact:true}).click();
+  await click('Add account');
+  await expect(qw.getByRole('link',{name:'Continue in browser'})).toHaveAttribute('href',/^https:\/\/gateway\.qwenwork\.ai\/users\/sign-in/);
+  await expect(qw.getByText('120 / 200')).toBeVisible({timeout:8000});
+  await expect(qw.getByText('Example plan')).toBeVisible();
+  await click('Manage');await click('Refresh quota');await click('Check balance');
+  await expect(qw.getByRole('status')).toContainText('balance 75');
+  await click('Use account');
+  await expect(qw.getByText('Selected',{exact:true})).toBeVisible();
+  await click('Close');await click('Scheduling');
+  await expect(qw.getByText('Sticky failover',{exact:true}).first()).toBeVisible();
+  await click('Enable and import');
+  await expect(qw.getByRole('button',{name:'Playground'})).toHaveCount(2);
+  await click('Routing');await page.getByRole('dialog',{name:'Routes for QwenWork'}).waitFor();
+  await page.keyboard.press('Escape');
+  await qw.getByRole('row').filter({hasText:'messages'}).getByRole('button',{name:'Playground'}).click();
+  await expect(page.locator('.pg-models')).toContainText('qwenwork/messages');
+});
 console.log(results.join('\n')); console.log(errs.length ? '\nnetwork/page problems:\n' + [...new Set(errs)].join('\n') : '\nno network or page errors');
 failures += errs.length;
 } catch (error) { failures++; console.error(error); }

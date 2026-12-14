@@ -96,7 +96,7 @@ export function Sidebar({page,data,go,search,signOut}:Props) {
   }
   function link([name,Icon]:Item){
     const parent=name==='Routing';
-    const current=page===name||(page==='WorkBuddy'&&name==='Providers');
+    const current=page===name||((page==='WorkBuddy'||page==='QwenWork')&&name==='Providers');
     return <div key={name}>
       <button type="button" className="rail-link" aria-label={name} title={name==='Guide'?'Guide & architecture':name}
         aria-current={current?'page':undefined} aria-expanded={parent?routing:undefined}
