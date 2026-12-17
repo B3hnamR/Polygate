@@ -20,7 +20,7 @@
 </p>
 
 <p>
-  <a href="#try-080-beta">🧪 Try 0.8.0-beta</a> ·
+  <a href="#try-080-beta">🧪 Try 0.8.0-beta.2</a> ·
   <a href="#quick-start">🚀 Quick Start</a> ·
   <a href="#showcase">🖼️ Showcase</a> ·
   <a href="#connect-your-client">🔌 Client API</a> ·
@@ -149,7 +149,7 @@ Pick your platform — everything binds locally by default on **`http://127.0.0.
 | **🐳 Docker** | `git clone https://github.com/B3hnamR/Polygate.git && cd Polygate && docker compose up -d --build` | Persistent `/data` volume, Chromium + Playwright ready |
 
 <a id="try-080-beta"></a>
-### 🧪 Try `0.8.0-beta` from source (Windows PowerShell)
+### 🧪 Try `0.8.0-beta.2` from source (Windows PowerShell)
 
 Test the latest beta right away **without losing your existing accounts, keys, or settings**:
 
