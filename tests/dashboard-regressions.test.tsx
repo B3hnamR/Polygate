@@ -156,7 +156,7 @@ test('daily usage values are available as exact text in a semantic keyboard-acce
   const daily = [{ day: Date.UTC(2026, 10, 8), requests: 12, errors: 2, input: 12345, output: 6789 }];
   const data = { days: 1, daily, models: [], totals: { requests: 12, errors: 2, input: 12345, output: 6789, activeDays: 1, busiestDay: daily[0].day, busiestRequests: 12 } };
   const code = source('usage.tsx').split('\n').filter(line => !line.startsWith('import ')).join('\n').replace('export function UsagePage', 'function UsagePage') + '\nreturn UsagePage;';
-  const Usage = evaluate(code, { createElement, Fragment, useState: (value: unknown) => [value, () => {}], usePoll: (path:string) => ({ data:path.startsWith('/admin/metrics')?{requests:62,successRate:100,errors:0}:data }), Download: 'svg', Button: 'button', compact: String, ms: String });
+  const Usage = evaluate(code, { createElement, Fragment, recall:()=>'', remember:()=>{}, useEffect:()=>{}, useState: (value: unknown) => [typeof value==='function'?value():value, () => {}], usePoll: (path:string) => ({ data:path.startsWith('/admin/metrics')?{requests:62,successRate:100,errors:0}:data }), Download: 'svg', Button: 'button', compact: String, ms: String });
   const html = renderToStaticMarkup(createElement(Usage));
   expect(html).toContain('<strong data-tone="success">100%</strong>');
   expect(html).toContain('<strong data-tone="failure">2</strong>');
@@ -170,4 +170,24 @@ test('chain and request grids fit their container and rail focus uses contrastin
   expect(css).toContain('minmax(min(340px,100%),1fr)'); expect(css).toContain('minmax(min(320px,100%),1fr)');
   expect(css).toContain('.sidebar :is(button,a,input,select,textarea):focus-visible{outline:2px solid var(--rail-ink)');
   expect(css).toContain('.provider-row{flex-wrap:wrap}.provider-description{flex-basis:100%;min-width:0}');
+});
+
+test('client templates keep provider prefixes and distinguish the Anthropic root from the OpenAI URL',()=>{
+  const text=between(source('client-connect.tsx'),'export function clientConfig','export function ClientConnect').replace('export function','function');
+  const template=evaluate(text+'\nreturn clientConfig;', {});
+  const make=(client:string,shell='PowerShell')=>template(client,shell,'http://localhost:9999/root/v1','test-only','sample/my-model');
+  expect(make('Claude Code').config).toContain("ANTHROPIC_BASE_URL='http://localhost:9999/root'");
+  expect(make('Codex').config).toContain('wire_api = "responses"');
+  expect(JSON.parse(make('OpenCode').config).providers.polygate.models.local.modelID).toBe('sample/my-model');
+  expect(JSON.parse(make('Cursor / OpenAI').config).baseURL).toEndWith('/root/v1');
+  for(const shell of ['PowerShell','CMD','macOS / Linux'])expect(make('cURL',shell).config).toContain('sample/my-model');
+});
+test('pool status filters separate access, exhausted quota, paused accounts and cooldowns',()=>{
+  const text=between(source('pool-controls.tsx'),'export function poolStatus','export function usePoolControls').replace('export function','function');
+  const status=evaluate(text+'\nreturn poolStatus;', {});
+  expect(status({disabled:true})).toBe('Needs attention');
+  expect(status({enabled:false})).toBe('Paused');
+  expect(status({credits:0})).toBe('Exhausted');
+  expect(status({cooldown:Date.now()+10000})).toBe('Cooling down');
+  expect(status({ready:true})).toBe('Ready');
 });
