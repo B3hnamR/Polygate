@@ -169,8 +169,12 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
   }
 
   async function purgeUnusable(){
-    if(!await confirm('Remove dead accounts, confirmed suspended accounts, and accounts with no remaining quota or pending refill? Their saved credentials will be removed.',{title:'Purge unusable accounts',confirm:'Purge'}))return;
-    const r=await run('purge',()=>api('/admin/zai/purge-drained',{includeDead:true}));
+    const candidates=(list?.accounts||[]).filter(a=>a.suspended||a.state==='dead'||a.state==='exhausted').map(a=>({id:a.id,name:accountLabel(a)}));
+    if(!candidates.length){setNote({kind:'info',text:'No unusable accounts found.'});return;}
+    if(!await confirm(<><p>Remove these accounts and their saved credentials? Accounts that recover before removal will be kept.</p>
+      <ul>{candidates.map(a=><li key={a.id}>{a.name} · {a.id.slice(0,8)}</li>)}</ul></>,{title:'Review unusable accounts',confirm:'Remove reviewed'}))return;
+    const reviewed=candidates.map(a=>a.id);
+    const r=await run('purge',()=>api('/admin/zai/purge-drained',{includeDead:true,reviewed}));
     if(r){
       const removed=Number(r.removed??r.count??0);
       const kept=Number(r.unknownStateKept??0);
@@ -286,7 +290,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
         {(zcodeApp?.detected||zcodeApp?.loggedIn)&&<Button disabled={!!busy} onClick={()=>void run('app',()=>api('/admin/zai/import-app',{}))} title={zcodeApp.path}><Laptop size={14}/>Import ZCode App ({zcodeApp.count??0})</Button>}
         {list.accounts.length>0&&<><Button disabled={!!busy||!list.accounts.length} onClick={()=>void refreshAll()}><RefreshCw size={14} className={busy==='refall'?'spin':''}/>Refresh Quotas</Button>
         <Button disabled={!!busy||!list.accounts.length} onClick={()=>void run('clmall',()=>api('/admin/zai/claims/start',{}))}><Gift size={14}/>Claim Pending</Button>
-        <Button disabled={!!busy||!list.accounts.length} onClick={()=>void purgeUnusable()}><RotateCcw size={14}/>Purge Unusable</Button>
+        <Button disabled={!!busy||!list.accounts.length} onClick={()=>void purgeUnusable()}><RotateCcw size={14}/>Review unusable</Button>
         <Button disabled={!!busy||!list.accounts.length} onClick={()=>void copyAllShares()}><Download size={14}/>{copied==='all'?'Copied All!':'Export All'}</Button></>}
       </div>
 

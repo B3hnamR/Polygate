@@ -143,9 +143,13 @@ export function QwenAccounts({enabled,onChange,onImported}:{onImported:()=>void;
   }
 
   async function purgeUnusable(){
-    if(!await confirm('Remove zero-credit and disabled (re-auth) QwenWork accounts? Their saved credentials will be removed.',{title:'Purge unusable accounts',confirm:'Purge'}))return;
+    const candidates=accounts.filter(isDead).map(a=>({id:a.uid,name:a.name}));
+    if(!candidates.length){setNote({kind:'info',text:'No unusable accounts found.'});return;}
+    if(!await confirm(<><p>Remove these accounts and their saved credentials? Accounts that recover before removal will be kept.</p>
+      <ul>{candidates.map(a=><li key={a.id}>{a.name} · {a.id.slice(0,8)}</li>)}</ul></>,{title:'Review unusable accounts',confirm:'Remove reviewed'}))return;
+    const reviewed=candidates.map(a=>a.id);
     const r=await run('purge',async()=>{
-      const res=await req('purgeUnusable');
+      const res=await req('purgeUnusable',{reviewed});
       await load();
       return res;
     });
@@ -310,7 +314,7 @@ export function QwenAccounts({enabled,onChange,onImported}:{onImported:()=>void;
             <RefreshCw size={14} className={busy==='refall'?'spin':''}/>Refresh Quotas
           </Button>
           <Button disabled={!!busy} onClick={()=>void purgeUnusable()}>
-            <RotateCcw size={14}/>Purge Unusable
+            <RotateCcw size={14}/>Review unusable
           </Button>
           <Button disabled={!!busy} onClick={()=>void exportAll()}>
             <Download size={14}/>{copied==='all'?'Copied All!':'Export All'}

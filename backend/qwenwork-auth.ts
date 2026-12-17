@@ -263,9 +263,10 @@ export async function qwenAccounts(p:Provider,b:any){
     case 'purgeUnusable':{
       let removed=0,unknownStateKept=0;
       const kept:QwenAccount[]=[];
+      const reviewed=b.reviewed===undefined?null:new Set(Array.isArray(b.reviewed)?b.reviewed:[]);
       const removedUids=new Set<string>();
       for(const a of store.accounts){
-        if(a.disabled||a.exceeded||a.credits===0){removed++;removedUids.add(a.uid);}
+        if((!reviewed||reviewed.has(a.uid))&&(a.disabled||a.exceeded||a.credits===0)){removed++;removedUids.add(a.uid);}
         else{if(a.credits===null)unknownStateKept++;kept.push(a);}
       }
       if(removed){

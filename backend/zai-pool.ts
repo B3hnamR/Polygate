@@ -813,14 +813,14 @@ export function availabilityMatrix(now = Date.now()) {
   };
 }
 
-export function purgeDrainedAccounts(includeDead = false): { removed: number; count: number; ids: string[]; unknownStateKept: number } {
+export function purgeDrainedAccounts(includeDead = false, reviewed?: Set<string>): { removed: number; count: number; ids: string[]; unknownStateKept: number } {
   const z = zaiState();
   const now = Date.now();
   const removedIds: string[] = [];
   let unknownStateKept = 0;
   z.accounts = z.accounts.filter(a => {
     const st = accountPoolState(a, now);
-    const drop = isAccountSuspended(a) || st === 'exhausted' || (includeDead && isAccountTrulyDead(a, now));
+    const drop = (!reviewed || reviewed.has(a.id)) && (isAccountSuspended(a) || st === 'exhausted' || (includeDead && isAccountTrulyDead(a, now)));
     if (drop) {
       removedIds.push(a.id);
       if (z.active === a.id) z.active = '';
