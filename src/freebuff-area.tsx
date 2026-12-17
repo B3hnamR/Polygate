@@ -235,6 +235,7 @@ function WorkspaceTab({
         </section>
       )}
 
+      {dirty&&<div className="unsaved-edits"><span>Unsaved changes</span><Button disabled={!!busy} onClick={()=>{setForm(f=>({...f,cookie:''}));setDirty(false);}}>Discard</Button></div>}
       <form onSubmit={e => void save(e)} style={{ marginBottom: 18 }}>
         {error && (
           <div className="dialog-note error" role="alert" style={{ marginBottom: 12 }}>
@@ -592,6 +593,7 @@ function DeviceWorkerTab({
         </div>
       </section>
 
+      {dirty&&<div className="unsaved-edits"><span>Unsaved changes</span><Button disabled={!!busy} onClick={()=>{setForm(f=>({...f,bearerToken:''}));setDirty(false);}}>Discard</Button></div>}
       <form onSubmit={e => void save(e)}>
         {error && (
           <div className="dialog-note error" role="alert" style={{ marginBottom: 12 }}>
@@ -870,6 +872,7 @@ function ModelsProtocolTab({
 
   return (
     <div className="zai-box">
+      {dirty&&<div className="unsaved-edits"><span>Unsaved changes</span><Button disabled={!!busy} onClick={()=>setDirty(false)}>Discard</Button></div>}
       {dialog}
       <div className="dialog-note info" style={{ marginBottom: 14 }}>
         <AlertCircle size={15} />

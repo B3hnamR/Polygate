@@ -13,18 +13,21 @@ const fields=[
 const call=(action:string,data:object={})=>api('/admin/qwenwork/accounts',{action,...data});
 export function QwenSettings(){
   const [values,set]=useState<QOptions>();
+  const [saved,baseline]=useState<QOptions>();
+  const changed=JSON.stringify(saved)!==JSON.stringify(values);
   const [message,note]=useState('');
   const [busy,lock]=useState(false);
   async function load(){
     lock(true);note('');
-    try{set(await call('settings'));}catch(e){note((e as Error).message);}finally{lock(false);}
+    try{const initial=await call('settings');set(initial);baseline(initial);}catch(e){note((e as Error).message);}finally{lock(false);}
   }
   async function save(){
     lock(true);note('');
-    try{set(await call('saveSettings',{options:values}));note('Settings saved.');}catch(e){note((e as Error).message);}finally{lock(false);}
+    try{const next=await call('saveSettings',{options:values});set(next);baseline(next);note('Settings saved.');}catch(e){note((e as Error).message);}finally{lock(false);}
   }
   useEffect(()=>{void load();},[]);
   return <section className="section-block qw-settings">
+    {changed&&<div className="unsaved-edits"><span>Unsaved changes</span><Button disabled={busy} onClick={()=>{set(saved);note('');}}>Discard</Button></div>}
     <h2>Requests and account refresh</h2>
     {!values&&!busy&&message&&<Button onClick={()=>void load()}>Reload settings</Button>}
     {values&&<>

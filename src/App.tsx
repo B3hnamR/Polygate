@@ -139,7 +139,7 @@ export function App(){
   const act=(name:string,path:string,body:unknown={},success='Saved',signal?:AbortSignal)=>action(name,path,body,success,signal).then(()=>true,()=>false);
   const copy=async(value:string)=>{try{await navigator.clipboard.writeText(value);setNotice('Copied to clipboard');}catch{setNotice('Clipboard unavailable. Select and copy the value.','error');}};
   const base=location.origin+BASE+'/v1';
-  async function signOut(){try{await api('/admin/logout',{});++latest.current;dropToken();setData(null);setAuth('login');}catch(e:any){setNotice(e.message||'Could not sign out. Try again.','error');}}
+  async function signOut(){try{await api('/admin/logout',{});++latest.current;dropToken();try{sessionStorage.removeItem('pg-playground-draft');}catch{}setData(null);setAuth('login');}catch(e:any){setNotice(e.message||'Could not sign out. Try again.','error');}}
   const serverMode=data?.server?.mode==='server';const gs=gatewayState(data??undefined);
   // The first key that can actually be used: a disabled or expired first key made Overview and Playground fail with 401.
   const usable=(k:{enabled:boolean;expiresAt?:number;budget?:number;used?:number})=>k.enabled&&(!k.expiresAt||k.expiresAt>Date.now())&&!(k.budget&&(k.used||0)>=k.budget);
@@ -184,8 +184,8 @@ export function App(){
     </span>
     {error&&<Button onClick={refresh}>Reconnect</Button>}
   </div>;
-  const currentPool=[zaiProvider,deepaiProvider,qwenProvider,workbuddyProvider,freebuffProvider][poolNames.findIndex(name=>name===page)];
   const pools=[zaiProvider,deepaiProvider,qwenProvider,workbuddyProvider,freebuffProvider];
+  const currentPool=pools[poolNames.findIndex(name=>name===page)];
   const totals=[zaiAvail?.total,deepaiAvail?.total,data?.poolCounts?.qwenTotal,data?.poolCounts?.workbuddyTotal,freebuffAvail?.total];
   const counts=[zaiReady,deepaiReady,qwenReady,workbuddyReady,freebuffReady];
   const problems=poolNames.flatMap((name,i)=>pools[i]?.enabled&&totals[i]!=null&&!counts[i]?[{name,message:totals[i]?'No accounts ready. Check quota, sign-in or paused accounts.':'Add your first account.'}]:[]);
@@ -202,7 +202,7 @@ export function App(){
     ...data.models.map(m=>({label:'Try '+m.id,keywords:m.name+' model playground',run:()=>{setSelectedModel(m.id);setPage('Playground');}})),
     ...Object.entries(sections).filter(([n])=>n==='Desktop app'?desktop.available:!['Security','HTTPS'].includes(n)||serverMode)
       .map(([n,keywords])=>({label:'Settings / '+n,keywords,run:()=>jump(n)}))
-  ]}/>}<PoolNavigation.Provider value={{page,counts:[zaiReady,deepaiReady,qwenReady,workbuddyReady,freebuffReady],switchTo:setPage,route:()=>setPage('Routing'),busy:!!pending,enabled:!!currentPool?.enabled,toggle:()=>{
+  ]}/>}<PoolNavigation.Provider value={{page,counts,switchTo:setPage,route:()=>setPage('Routing'),busy:!!pending,enabled:!!currentPool?.enabled,toggle:()=>{
     if(!currentPool)return;
     if(currentPool.enabled)void act('provider','/admin/providers',{...currentPool,enabled:false},page+' disabled');
     else enableProvider(currentPool,page);
@@ -214,6 +214,10 @@ export function App(){
       {data&&<UpdateBanner updates={updates} openSettings={()=>{setPage('Settings');window.scrollTo(0,0);}}/>}
       {!data?<div className="loading"><Loader2 className="spin"/> Loading your workspace…</div>:<div className="page-content">
         {page==='Overview'&&setup&&<Setup connect={setConnect} data={data} go={setPage} base={base} apiKey={key} copy={copy} pending={pending} perform={action} finish={()=>{remember('setup','done');setFinished(true);}}/>}
+        {page==='Overview'&&!!data.inboxWarnings?.length&&<section className="section-block pool-attention">{data.inboxWarnings.map(kind=>{
+          const name=kind==='zai'?'Z.ai':'QwenWork';
+          return <div key={kind}><strong>{name}</strong><span>Verify the configured inbox before using email sign-in.</span><Button onClick={()=>{remember(kind+'-tab','Email setup');setPage(name);}}>Check email setup</Button></div>;
+        })}</section>}
         {page==='Overview'&&problems.length>0&&<section className="section-block pool-attention"><h2>Needs attention</h2>{problems.map(({name,message})=><div key={name}><strong>{name}</strong><span>{message}</span><Button onClick={()=>{remember(name.replace('.','').toLowerCase()+'-tab','Accounts');setPage(name);}}>Review {name}</Button></div>)}</section>}
         {page==='Overview'&&<Overview connect={()=>setConnect(selectedModel)} busy={!!pending} setup={setup} data={data} base={base} apiKey={key} keyName={usableKey?.name||''} onKeySaved={m=>{setNotice(m);void refresh();}} copy={copy} page={setPage} onManageKeys={()=>jump('Client keys')} run={()=>{setSelectedModel('auto');setPage('Playground');}} act={act}/>}
         {page==='Models'&&<Models data={data} pending={pending} act={act} select={id=>{setSelectedModel(id);setPage('Playground');}}/>}

@@ -372,6 +372,8 @@ export function ZaiMailPage({ notice, scope = 'zai' }: { notice: Notice; scope?:
   return (
     <>
       {dialog}
+      {(dirty||tempTfDirty||lolDirty)&&<div className="unsaved-edits"><span>Unsaved changes</span>
+        <Button disabled={!!busy} onClick={()=>{setDirty(false);setTempTfDirty(false);setLolDirty(false);clearCloudflareSession();setProbe(null);}}>Discard</Button></div>}
       <fieldset className="stack-lg" disabled={!!busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <legend className="sr-only">Email setup</legend>
       {scope === 'qwenwork' && <section className="section-block form-section">
