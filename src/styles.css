@@ -1707,9 +1707,11 @@ details[data-set][open]>summary:focus-visible{outline-offset:0}
 .fb-tool-output{max-height:420px;overflow:auto;padding:12px 14px;border-radius:var(--r-sm);background:var(--canvas);border:1px solid var(--line);font:var(--fs-xs)/1.65 var(--mono);color:var(--text-secondary);white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
 @media(max-width:650px){.fb-economy-row{min-width:0}.fb-details-grid{grid-template-columns:1fr}}
 
-.pool-picker{flex:none;margin:0 12px 12px 0}
-.sidebar .brand.pool-switch{width:100%;margin:0;padding:7px 6px;border:0;border-radius:var(--r-md);background:transparent;text-align:left;cursor:pointer}
-.pool-switch>span{min-width:0;overflow-wrap:anywhere}
+.pool-picker{flex:none;margin:0 12px 12px 0;container-type:inline-size}
+.sidebar .brand.pool-switch{width:100%;margin:0;padding:7px 5px;gap:6px;border:0;border-radius:var(--r-md);background:transparent;text-align:left;cursor:pointer;font-size:min(var(--fs-d1),10.3cqi)}
+.pool-switch .brand-mark,.pool-switch .brand-mark svg{width:min(28px,14cqi);height:min(28px,14cqi);flex:none}
+.pool-switch>span{min-width:0;white-space:nowrap}
+.pool-switch small{white-space:normal}
 .pool-switch>svg{margin-left:auto;flex:none;color:var(--rail-ink2)}
 .pool-switch[aria-expanded=true]>svg{transform:rotate(180deg)}
 .pool-picker-options{margin-top:5px;padding:4px;border:1px solid color-mix(in srgb,var(--rail-ink) 15%,transparent);border-radius:var(--r-md);background:color-mix(in srgb,var(--rail-ink) 3%,var(--rail))}
