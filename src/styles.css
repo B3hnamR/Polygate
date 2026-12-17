@@ -1707,11 +1707,22 @@ details[data-set][open]>summary:focus-visible{outline-offset:0}
 .fb-tool-output{max-height:420px;overflow:auto;padding:12px 14px;border-radius:var(--r-sm);background:var(--canvas);border:1px solid var(--line);font:var(--fs-xs)/1.65 var(--mono);color:var(--text-secondary);white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
 @media(max-width:650px){.fb-economy-row{min-width:0}.fb-details-grid{grid-template-columns:1fr}}
 
-.zai-brand{position:relative;padding-right:24px}
-.pool-switch{position:absolute;inset:0;display:flex;justify-content:flex-end;align-items:center;padding-right:6px;border-radius:var(--r-md)}
-.pool-switch select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
-.pool-switch:hover{background:color-mix(in srgb,currentColor 6%,transparent)}
-.pool-switch:focus-within{outline:2px solid currentColor}
+.pool-picker{flex:none;margin:0 12px 12px 0}
+.sidebar .brand.pool-switch{width:100%;margin:0;padding:7px 6px;border:0;border-radius:var(--r-md);background:transparent;text-align:left;cursor:pointer}
+.pool-switch>span{min-width:0;overflow-wrap:anywhere}
+.pool-switch>svg{margin-left:auto;flex:none;color:var(--rail-ink2)}
+.pool-switch[aria-expanded=true]>svg{transform:rotate(180deg)}
+.pool-picker-options{margin-top:5px;padding:4px;border:1px solid color-mix(in srgb,var(--rail-ink) 15%,transparent);border-radius:var(--r-md);background:color-mix(in srgb,var(--rail-ink) 3%,var(--rail))}
+.pool-caption,.pool-picker-option{display:flex;align-items:center;gap:7px;padding:7px 8px}
+.pool-caption{justify-content:space-between;font:600 var(--fs-2xs)/1.4 var(--font);letter-spacing:.06em;text-transform:uppercase;color:var(--rail-ink2)}
+.pool-picker-option{width:100%;min-height:36px;border:0;background:transparent;color:var(--rail-ink);border-radius:var(--r-sm);font:500 var(--fs-sm)/1.3 var(--font);cursor:pointer}
+.pool-picker-option small{margin-left:auto;color:var(--rail-ink2);font:500 var(--fs-xs)/1.3 var(--font);font-variant-numeric:tabular-nums}
+.pool-picker-option i{width:7px;height:7px;flex:none;border-radius:50%;border:1px solid var(--rail-ink2)}
+.pool-picker-option i[data-state=ready]{background:var(--green);border-color:transparent}
+.pool-picker-option i[data-state=empty]{background:var(--amber);border-color:transparent}
+.pool-picker-option[aria-current]{background:color-mix(in srgb,var(--rail-ink) 11%,transparent);font-weight:650}
+.sidebar .pool-switch:hover,.pool-picker-option:hover{background:color-mix(in srgb,var(--rail-ink) 7%,transparent)}
+@media(max-width:850px){.pool-picker{margin-right:0}}
 .pool-menu,.pool-shade{display:none}
 @media(max-width:850px){
  .zai-shell .pool-menu{display:flex;align-items:center;gap:8px;margin:12px 16px 0;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-md);color:var(--text);background:var(--panel)}
@@ -1746,7 +1757,7 @@ body:has(.mini) .connection-status{position:fixed;inset:auto 10px 68px;z-index:6
 .unsaved-edits{display:flex;align-items:center;justify-content:space-between;gap:14px;position:sticky;top:8px;z-index:4;padding:8px 14px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--canvas);box-shadow:0 4px 14px #0001}
 
 .wb-shell h1[tabindex="-1"]:focus{outline:none}
-.zai-sidebar .brand:has(.pool-switch:focus-within){outline:2px solid currentColor}
+
 
 .mini{overflow-y:auto}
 .mini .mini-foot{position:sticky;bottom:0;background:var(--canvas);z-index:2}

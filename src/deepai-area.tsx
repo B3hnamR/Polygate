@@ -350,14 +350,14 @@ export function DeepaiArea({
   return (
     <div className="app-shell zai-shell">
       <PoolSidebar>
-        <div className="brand zai-brand"><PoolSwitch/>
+        <PoolSwitch>
           <div className="brand-mark">
             <Cpu size={30} />
           </div>
           <span>
             DeepAI<small>DeepAI Code pool</small>
           </span>
-        </div>
+        </PoolSwitch>
         <button
           type="button"
           className="nav-agent nav-back"

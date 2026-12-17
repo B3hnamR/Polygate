@@ -249,12 +249,27 @@ await step('Provider switcher, Freebuff panels, narrow drawer and return path',a
     await page.getByRole('navigation',{name:'Freebuff'}).getByRole('button',{name,exact:true}).click();
     await expect(page.getByRole('heading',{level:1,name,exact:true})).toBeVisible();
   }
-  await page.getByLabel('Switch provider',{exact:true}).selectOption('DeepAI');
+  const switcher=page.getByRole('button',{name:'Switch provider',exact:true});
+  await switcher.click();
+  const choices=page.locator('.pool-picker-option');
+  await expect(choices).toHaveCount(5);
+  await expect(page.locator('.pool-picker-option[aria-current]')).toContainText('Freebuff');
+  await page.keyboard.press('ArrowDown');
+  await expect(choices.first()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(switcher).toBeFocused();
+  await switcher.click();
+  await expect(page.locator('.pool-picker-options')).toHaveJSProperty('scrollHeight',await page.locator('.pool-picker-options').evaluate(el=>el.clientHeight));
+  await page.getByRole('button',{name:/^DeepAI,/}).click();
   const previous=page.viewportSize();
   try{
     await page.setViewportSize({width:480,height:800});
     await page.getByRole('button',{name:'Provider menu'}).click();
-    await page.getByLabel('Switch provider',{exact:true}).selectOption('Z.ai');
+    await switcher.click();
+    await page.keyboard.press('Escape');
+    await expect(switcher).toBeVisible();
+    await switcher.click();
+    await page.getByRole('button',{name:/^Z.ai,/}).click();
     await page.getByRole('button',{name:'Provider menu'}).click();
     await page.getByRole('button',{name:'Back to Polygate'}).click();
   }finally{await page.setViewportSize(previous);}

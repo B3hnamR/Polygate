@@ -70,10 +70,10 @@ export function ZaiArea({
   return (
     <div className="app-shell zai-shell">
       <PoolSidebar>
-        <div className="brand zai-brand"><PoolSwitch/>
+        <PoolSwitch>
           <div className="brand-mark"><Bot size={30} /></div>
           <span>Z.ai<small>ZCode gateway</small></span>
-        </div>
+        </PoolSwitch>
         <button type="button" className="nav-agent nav-back" onClick={onBack} title="Leave the Z.ai workspace" aria-label="Back to Polygate">
           <ArrowLeft size={18} /><span>Polygate<small>Back to the gateway</small></span>
         </button>

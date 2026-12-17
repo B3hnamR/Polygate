@@ -1238,14 +1238,14 @@ export function FreebuffArea({
   return (
     <div className="app-shell zai-shell">
       <PoolSidebar>
-        <div className="brand zai-brand"><PoolSwitch/>
+        <PoolSwitch>
           <div className="brand-mark">
             <FolderCode size={30} />
           </div>
           <span>
             Freebuff<small>Accounts &amp; Workspace</small>
           </span>
-        </div>
+        </PoolSwitch>
         <button
           type="button"
           className="nav-agent nav-back"

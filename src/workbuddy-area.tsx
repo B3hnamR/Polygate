@@ -107,8 +107,8 @@ function Panel({data,notice=(()=>{}),provider:p,act,pending,back,play}:Props&{pr
 
   return <div className="app-shell zai-shell wb-shell">
     <PoolSidebar>
-      <div className="brand zai-brand"><PoolSwitch/><div className="brand-mark"><Icon size={30}/></div>
-        <span>{name}<small>{qwen?'QwenWork gateway':'Account pool'}</small></span></div>
+      <PoolSwitch><div className="brand-mark"><Icon size={30}/></div>
+        <span>{name}<small>{qwen?'QwenWork gateway':'Account pool'}</small></span></PoolSwitch>
       <button type="button" className="nav-agent nav-back" onClick={back} aria-label="Back to Polygate" title="Back to Polygate">
         <ArrowLeft size={18}/><span>Polygate<small>Back to the gateway</small></span>
       </button>

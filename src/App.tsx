@@ -202,7 +202,7 @@ export function App(){
     ...data.models.map(m=>({label:'Try '+m.id,keywords:m.name+' model playground',run:()=>{setSelectedModel(m.id);setPage('Playground');}})),
     ...Object.entries(sections).filter(([n])=>n==='Desktop app'?desktop.available:!['Security','HTTPS'].includes(n)||serverMode)
       .map(([n,keywords])=>({label:'Settings / '+n,keywords,run:()=>jump(n)}))
-  ]}/>}<PoolNavigation.Provider value={{page,counts,switchTo:setPage,route:()=>setPage('Routing'),busy:!!pending,enabled:!!currentPool?.enabled,toggle:()=>{
+  ]}/>}<PoolNavigation.Provider value={{page,counts,totals,active:pools.map(p=>!!p?.enabled),switchTo:setPage,route:()=>setPage('Routing'),busy:!!pending,enabled:!!currentPool?.enabled,toggle:()=>{
     if(!currentPool)return;
     if(currentPool.enabled)void act('provider','/admin/providers',{...currentPool,enabled:false},page+' disabled');
     else enableProvider(currentPool,page);
