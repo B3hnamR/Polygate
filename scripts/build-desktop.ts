@@ -34,6 +34,13 @@ export function resourceManifest(root: string, resources: Resource[]) {
 
 export function verifyResources(resources: string, manifest: Map<string, string>) {
   const actual = files(resources);
+  if (manifest.has('playwright/cli.js')) {
+    for (const entry of ['browsers.json','index.js','index.mjs']) {
+      if (!manifest.has('playwright/' + entry)) throw new Error('Missing Playwright dependency: ' + entry);
+    }
+    const smoke = Bun.spawnSync([path.join(resources,'bin','bun.exe'),path.join(resources,'playwright','cli.js'),'install','--help'],{cwd:resources});
+    if (smoke.exitCode !== 0) throw new Error('Packaged browser installer failed: ' + smoke.stderr.toString());
+  }
   for (const [file, expected] of manifest) {
     if (!actual.includes(file) || hash(path.join(resources, file)) !== expected) throw new Error(`Packaged file differs: ${file}`);
   }

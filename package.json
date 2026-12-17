@@ -179,7 +179,7 @@
       {
         "from": "node_modules/playwright-core",
         "to": "playwright",
-        "filter": ["cli.js", "lib/**", "package.json", "LICENSE", "NOTICE", "bin/**"]
+        "filter": ["**/*"]
       },
       {
         "from": "build/captcha-mint.js",
