@@ -1,33 +1,49 @@
 import {useEffect,useRef,useState} from 'react';
-import {ArrowLeft,Network,RefreshCw,Play,Users,Box,Settings,CloudCog,BriefcaseBusiness,ChevronRight} from 'lucide-react';
+import {ArrowLeft,Bot,Box,BriefcaseBusiness,ChevronRight,CloudCog,Mail,Network,Play,RefreshCw,Settings,Users,Workflow,Wrench} from 'lucide-react';
 import {api} from './api';
 import {Button,Select,Toggle,type Snapshot} from './ui';
 import {ProviderRoutesDialog,providerRouteText} from './provider-routes';
 import type {inspectWorkbuddy} from '../backend/workbuddy';
 import type {Provider} from '../backend/types';
+import type {Notice} from './panels';
 import {QwenSettings} from './qwenwork-controls';
+import {QwenSignup} from './qwenwork-signup';
+import {ZaiMailPage} from './zai-mail';
+import {QwenAccounts} from './qwenwork-accounts';
 import {WorkbuddyAccounts,PoolScheduling} from './workbuddy-accounts';
 import './workbuddy.css';
 
 type BaseReport=Awaited<ReturnType<typeof inspectWorkbuddy>>;
 type Report=Omit<BaseReport,'catalog'>&{catalog:(BaseReport['catalog'][number]&{aliases?:string[];toggle?:boolean;effort?:string;source?:string})[]};
-type Props={kind:'qwenwork'|'workbuddy';data:Snapshot;act:(name:string,path:string,body:unknown,success:string)=>Promise<boolean>;pending:string;back:()=>void;play:(id:string)=>void};
+type Props={kind:'qwenwork'|'workbuddy';data:Snapshot;notice?:Notice;act:(name:string,path:string,body:unknown,success:string)=>Promise<boolean>;pending:string;back:()=>void;play:(id:string)=>void};
+
+type QwenTab='Accounts'|'Models'|'Settings'|'Manual signup'|'Auto Generate'|'Email setup';
+const QWEN_TABS:{label:QwenTab;group:'Pool'|'Generation'|'Setup';icon:any;description:string}[]=[
+  {label:'Accounts',group:'Pool',icon:Users,description:'Your pooled QwenWork accounts, plans, quotas, and routing.'},
+  {label:'Models',group:'Pool',icon:Box,description:'Choose which QwenWork models to make available through PolyGate.'},
+  {label:'Settings',group:'Pool',icon:Settings,description:'Pool scheduling, request pacing, cooldowns, and reasoning defaults.'},
+  {label:'Manual signup',group:'Generation',icon:Wrench,description:'Run single or batch browser signups through your PolyGate routes.'},
+  {label:'Auto Generate',group:'Generation',icon:Bot,description:'Goal-driven generation with concurrency, failure limits, and Cloudflare mail.'},
+  {label:'Email setup',group:'Setup',icon:Mail,description:'Connect a Cloudflare domain to the verification inbox.'},
+];
+const QWEN_GROUPS:('Pool'|'Generation'|'Setup')[]=['Pool','Generation','Setup'];
+
 export function WorkbuddyArea(props:Props){
   const provider=props.data.settings.providers.find(p=>p.kind===props.kind);
   if(!provider)return <Button onClick={props.back}>Back to Polygate</Button>;
   return <Panel {...props} provider={provider} key={provider.kind}/>;
 }
 
-function Panel({data,provider:p,act,pending,back,play}:Props&{provider:Provider}){
+function Panel({data,notice=(()=>{}),provider:p,act,pending,back,play}:Props&{provider:Provider}){
   const qwen=p.kind==='qwenwork';
   const name=qwen?'QwenWork':'WorkBuddy';
   const Icon=qwen?CloudCog:BriefcaseBusiness;
-  const tabs=[
-    {label:'Accounts',icon:Users,description:'Manage your '+name+' accounts and check available credits.'},
-    {label:'Models',icon:Box,description:'Choose which '+name+' models to make available through PolyGate.'},
-    {label:'Settings',icon:Settings,description:'Control how PolyGate uses your '+name+' accounts.'}
-  ] as const;
-  const [tab,setTab]=useState<typeof tabs[number]['label']>('Accounts');
+  const wbTabs=[
+    {label:'Accounts' as const,icon:Users,description:'Manage your WorkBuddy accounts and check available credits.'},
+    {label:'Models' as const,icon:Box,description:'Choose which WorkBuddy models to make available through PolyGate.'},
+    {label:'Settings' as const,icon:Settings,description:'Control how PolyGate uses your WorkBuddy accounts.'}
+  ];
+  const [tab,setTab]=useState<QwenTab>('Accounts');
   const [visitedSettings,setVisitedSettings]=useState(false);
   const title=useRef<HTMLHeadingElement>(null);
   useEffect(()=>{window.scrollTo(0,0);title.current?.focus({preventScroll:true});},[tab]);
@@ -80,23 +96,33 @@ function Panel({data,provider:p,act,pending,back,play}:Props&{provider:Provider}
     finally{setBusy(false);}
   }
   const route=providerRouteText(p,data);
+  const openTab=(next:QwenTab)=>{if(next==='Settings')setVisitedSettings(true);setTab(next);};
+  const description=qwen?QWEN_TABS.find(t=>t.label===tab)?.description:wbTabs.find(t=>t.label===tab)?.description;
+
   return <div className="app-shell zai-shell wb-shell">
     <aside className="sidebar zai-sidebar">
       <div className="brand zai-brand"><div className="brand-mark"><Icon size={30}/></div>
-        <span>{name}<small>Account pool</small></span></div>
+        <span>{name}<small>{qwen?'QwenWork gateway':'Account pool'}</small></span></div>
       <button type="button" className="nav-agent nav-back" onClick={back} aria-label="Back to Polygate" title="Back to Polygate">
         <ArrowLeft size={18}/><span>Polygate<small>Back to the gateway</small></span>
       </button>
       <nav aria-label={name}>
-        {tabs.map(t=><button type="button" key={t.label} title={t.label} aria-label={t.label}
+        {qwen?QWEN_GROUPS.map(group=><div key={group} className="zai-nav-group">
+          <div className="zai-nav-label">{group}</div>
+          {QWEN_TABS.filter(t=>t.group===group).map(t=><button type="button" key={t.label} title={t.label} aria-label={t.label}
+            className={'nav-item'+(tab===t.label?' active':'')} aria-current={tab===t.label?'page':undefined}
+            onClick={()=>openTab(t.label)}>
+            <t.icon size={18}/><span>{t.label}</span>
+          </button>)}
+        </div>):wbTabs.map(t=><button type="button" key={t.label} title={t.label} aria-label={t.label}
           className={'nav-item'+(tab===t.label?' active':'')} aria-current={tab===t.label?'page':undefined}
-          onClick={()=>{if(t.label==='Settings')setVisitedSettings(true);setTab(t.label);}}>
+          onClick={()=>openTab(t.label)}>
           <t.icon size={18}/><span>{t.label}</span>
         </button>)}
       </nav>
       <div className="sidebar-bottom">
         <button type="button" className="nav-item" title="Routing" aria-label="Routing" disabled={locked} onClick={()=>setRouting(true)}>
-          <Network size={18}/><span>Routing</span>
+          {qwen?<Workflow size={18}/>:<Network size={18}/>}<span>Routing</span>
         </button>
         <div className="local-status"><span className={'status-dot'+(p.enabled?' online':'')}/>
           <span>{p.enabled?'Provider enabled':'Provider off'}<small>{name}</small></span></div>
@@ -106,18 +132,25 @@ function Panel({data,provider:p,act,pending,back,play}:Props&{provider:Provider}
       <header className="page-header"><div>
         <div className="breadcrumb">Polygate <ChevronRight size={13}/> {name}</div>
         <h1 tabIndex={-1} ref={title}>{tab}</h1>
-        <p>{tabs.find(t=>t.label===tab)?.description}</p>
+        <p>{description}</p>
       </div>
-      {tab==='Accounts'&&<Button onClick={()=>setTab('Models')}>Choose models <ChevronRight size={15}/></Button>}
+      {tab==='Accounts'&&<Button onClick={()=>openTab('Models')}>Choose models <ChevronRight size={15}/></Button>}
       </header>
       <div className="page-content wb">
+        {qwen&&!p.enabled&&tab!=='Models'&&<div className="dialog-note info">
+          <CloudCog size={16}/>
+          <p style={{flex:1}}>The QwenWork provider is turned off. Signups and pool management still run, but gateway requests will not use it until models are enabled.</p>
+          <Button variant="primary" onClick={()=>openTab('Models')}>Choose models</Button>
+        </div>}
       <div hidden={tab!=='Accounts'}>
-    <WorkbuddyAccounts qwen={qwen} onChange={available=>{if(available)void inspect();else{++sequence.current;setBusy(false);setReport(null);setError('');}}}/>
+    {qwen
+      ?<QwenAccounts enabled={p.enabled} onChange={available=>{if(available)void inspect();else{++sequence.current;setBusy(false);setReport(null);setError('');}}}/>
+      :<WorkbuddyAccounts qwen={false} onChange={available=>{if(available)void inspect();else{++sequence.current;setBusy(false);setReport(null);setError('');}}}/>}
       </div>
       {visitedSettings&&<div className="wb" hidden={tab!=='Settings'}>
         <section className="section-block wb-access wb-bar"><h2>Gateway access</h2><span className="toolbar-spacer"/>
           {p.enabled?<Button disabled={locked} onClick={()=>void act('provider','/admin/providers',{...p,enabled:false},name+' disabled')}>Disable {name}</Button>:
-            <Button onClick={()=>setTab('Models')}>Choose models to enable</Button>}
+            <Button onClick={()=>openTab('Models')}>Choose models to enable</Button>}
         </section>
         <PoolScheduling qwen={qwen}/>
         {qwen&&<QwenSettings/>}
@@ -162,6 +195,9 @@ function Panel({data,provider:p,act,pending,back,play}:Props&{provider:Provider}
       </section>
     </>}
       </div>
+      {qwen&&tab==='Manual signup'&&<QwenSignup mode="manual" goEmail={()=>openTab('Email setup')} onAdded={()=>{void api('/admin/qwenwork/accounts',{action:'list'}).then(r=>r.accounts?.some((a:any)=>!a.paused&&!a.disabled)&&void inspect()).catch(()=>{});}}/>}
+      {qwen&&tab==='Auto Generate'&&<QwenSignup mode="autogen" goEmail={()=>openTab('Email setup')} onAdded={()=>{void api('/admin/qwenwork/accounts',{action:'list'}).then(r=>r.accounts?.some((a:any)=>!a.paused&&!a.disabled)&&void inspect()).catch(()=>{});}}/>}
+      {qwen&&tab==='Email setup'&&<ZaiMailPage notice={notice} scope="qwenwork"/>}
       </div>
     </main>
     {routing&&<ProviderRoutesDialog provider={p} data={data} onClose={()=>setRouting(false)}

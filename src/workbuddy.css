@@ -9,7 +9,8 @@
 .wb-health{justify-content:space-between;padding:18px 22px;gap:20px}
 .wb-health strong{display:block;font-size:var(--fs-xl);margin-top:5px}
 .wb small{display:block;color:var(--muted);font-size:var(--fs-sm)}
-.wb-filters,.wb-note{padding:0 20px 14px}
+.wb-filters,.wb-note:not(.pg-error){padding:0 20px 14px}
+.wb-note.pg-error{margin:0 20px 14px}
 .wb-filters input[type=search]{flex:1;min-width:min(100%,210px)}
 .wb-filters .select{min-width:140px}
 .wb-filters .toggle-row{border:0;gap:12px;padding:0}
@@ -21,7 +22,7 @@
 @media(max-width:650px){.wb-connect{grid-template-columns:minmax(0,1fr)}.wb-health{display:grid;grid-template-columns:1fr 1fr}.wb .wb-bar h2{white-space:normal}}
 
 .wb-pool{min-width:0}
-.wb-editor{display:grid;gap:14px;min-width:0;padding:16px 20px;border-block:1px solid var(--border);overflow-wrap:anywhere}
+.wb-editor{display:grid;gap:14px;min-width:0;padding:16px 20px;border-block:1px solid var(--line);overflow-wrap:anywhere}
 .wb-editor .field{margin:0;min-width:0;flex:1 1 190px}
 .wb-editor .wb-bar:nth-child(2){align-items:end}
 .wb-pool .wb-scroll{max-height:340px;overflow:auto}
@@ -35,7 +36,7 @@
 .qw-grid .field{margin:0;min-width:0}
 .qw-settings small,.qw-settings .wb-bar{margin-top:12px}
 .qw-bars{display:flex;align-items:end;gap:4px;height:80px;margin:12px 0}
-.qw-bars span{flex:1;max-width:42px;border-radius:4px 4px 0 0}
+.qw-bars span{flex:1;max-width:42px;border-radius:var(--r-sm) var(--r-sm) 0 0}
 
 .wb-shell .wb[hidden]{display:none}
 .wb-shell .page-header>.button{flex-shrink:0}
@@ -44,14 +45,3 @@
 .wb-shell .wb-access{padding:16px 20px}
 .wb-shell .qw-settings .qw-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));align-items:end}
 .wb-shell .wb-pool>.wb-scroll{max-height:max(340px,calc(100vh - 350px))}
-
-.qw-signup{padding:16px 20px;display:grid;gap:12px}
-.qw-signup .wb-note,.qw-signup .wb-filters{padding:0}
-.qw-signup-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px 16px;align-items:end}
-.qw-signup-form .field{margin:0;min-width:0}
-.qw-signup-form .button{min-height:42px;justify-content:center}
-.qw-signup-job{display:grid;gap:6px;align-content:start}
-.qw-signup-job details{margin-top:4px}
-.qw-signup-job summary{cursor:pointer;font-weight:600}
-.qw-signup-log{margin:8px 0 0;padding:10px 12px;max-height:200px;overflow:auto;border:1px solid var(--border);border-radius:8px;font-size:var(--fs-sm);white-space:pre-wrap;overflow-wrap:anywhere}
-@media(max-width:650px){.qw-signup-form{grid-template-columns:minmax(0,1fr)}}

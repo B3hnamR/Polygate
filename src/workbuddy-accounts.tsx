@@ -2,8 +2,8 @@ import {useEffect,useState} from 'react';
 import {Users,RefreshCw,ExternalLink} from 'lucide-react';
 import type {WorkbuddyAccount as BaseAccount} from '../backend/workbuddy-accounts';
 import {Button,Field,Select} from './ui';
+import {useConfirm} from './confirm';
 import {QwenDetails} from './qwenwork-controls';
-import {QwenSignup} from './qwenwork-signup';
 import {api} from './api';
 
 type WorkbuddyAccount=BaseAccount & {cooldown?:number;selected?:boolean;exceeded?:boolean;issues?:number};
@@ -25,6 +25,7 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
   const [entries,setEntries]=useState<Entry[]|null>(null);
   const [site,setSite]=useState('intl');
   const [login,setLogin]=useState<{state:string;url:string;timeout?:number}|null>(null);
+  const {confirm,dialog}=useConfirm();
   const selected=accounts?.find(a=>a.uid===uid);
   const shown=accounts?.filter(a=>[a.name,a.uid,a.group,a.remark,a.region,status(a)].join(' ').toLowerCase().includes(filter.toLowerCase()));
   const request=(action:string,data:object={},signal?:AbortSignal)=>api(qwen?'/admin/qwenwork/accounts':'/admin/workbuddy/accounts',{action,...data},signal);
@@ -68,20 +69,40 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
   function update(a:WorkbuddyAccount,action:string,value?:string){
     void run(async()=>{
       await request(action,{uid:a.uid,value});setEntries(null);
+      if(action==='remove')setUid('');
       const available=await load();bump(x=>x+1);
       if(['remove','pause','resume','balance'].includes(action))onChange(available);
       setNotice('Account updated.');
     });
   }
+  const now=Date.now();
+  const readyCount=accounts?.filter(a=>!a.paused&&!a.disabled&&!a.exceeded&&a.credits!==0&&(a.cooldown||0)<=now).length||0;
+  const coolingCount=accounts?.filter(a=>!a.disabled&&(a.paused||(a.cooldown||0)>now)).length||0;
+  const zeroOrReauthCount=accounts?.filter(a=>a.disabled||a.exceeded||a.credits===0).length||0;
   return <>
-  {qwen&&<QwenSignup onAdded={()=>{onChange(true);void run(async()=>{await load();setNotice('Account generated and added to the pool.');});}}/>}
+  {dialog}
+  {qwen&&accounts&&<section className="section-block wb-health" aria-label="QwenWork account summary">
+    <div><small>Accounts</small><strong>{accounts.length}</strong></div>
+    <div><small>Ready</small><strong className="green">{readyCount}</strong></div>
+    <div><small>Cooling / Paused</small><strong>{coolingCount}</strong></div>
+    <div><small>Zero / Re-auth</small><strong>{zeroOrReauthCount}</strong></div>
+  </section>}
   <section className="section-block wb-pool">
     <div className="section-top wb-bar"><Users size={18}/><h2>Accounts{accounts?' ('+accounts.length+')':''}</h2><span className="toolbar-spacer"/>
-      <Button disabled={busy} onClick={()=>void run(async()=>{await load();setEntries(null);})}><RefreshCw size={15}/>{accounts?'Refresh accounts':'Manage accounts'}</Button>
+      <Button disabled={busy} onClick={()=>void run(async()=>{
+        if(qwen&&accounts?.length){
+          const r=await request('refreshAll');
+          await load();
+          setEntries(null);
+          setNotice(r.failed?`Refreshed ${r.refreshed} of ${r.total} accounts (${r.failed} failed).`:`Refreshed ${r.refreshed} accounts.`);
+        }else{
+          await load();setEntries(null);
+        }
+      })}><RefreshCw size={15} className={busy?'spin':''}/>{accounts?'Refresh accounts':'Manage accounts'}</Button>
       {!qwen&&<Select aria-label="Sign-in site" value={site} disabled={busy||!!login} onChange={setSite}>
         <option value="intl">Global</option><option value="cn">China</option><option value="workbuddy">WorkBuddy legacy</option>
       </Select>}
-      {qwen&&<Button disabled={busy||!accounts?.some(a=>!a.selected&&!a.paused&&!a.disabled&&!a.exceeded&&(a.cooldown||0)<=Date.now())} onClick={()=>void run(async()=>{await request('next');await load();setNotice('Next eligible account selected.');})}>Next account</Button>}
+      {qwen&&<Button disabled={busy||!accounts?.some(a=>!a.selected&&!a.paused&&!a.disabled&&!a.exceeded&&a.credits!==0&&(a.cooldown||0)<=Date.now())} onClick={()=>void run(async()=>{await request('next');await load();setNotice('Next eligible account selected.');})}>Next account</Button>}
       <Button variant="primary" disabled={busy||!!login} onClick={()=>void run(async()=>setLogin(await request('login',{site})))}>Add account</Button>
     </div>
     {login&&<div className="wb-filters"><a href={login.url} target="_blank" rel="noopener noreferrer">Continue in browser <ExternalLink size={14}/></a>
@@ -98,13 +119,13 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
           <Field label="Note"><input maxLength={256} value={remark} onChange={e=>setRemark(e.target.value)}/></Field>
           <Button disabled={busy||remark===selected.remark} onClick={()=>update(selected,'remark',remark)}>Save note</Button>
         </div>
-        <div className="wb-bar"><Button disabled={busy} onClick={()=>{if(window.confirm('Remove '+selected.name+' and its local credit history from PolyGate?'))update(selected,'remove');}}>Remove account</Button>
+        <div className="wb-bar"><Button disabled={busy} onClick={()=>void (async()=>{if(await confirm(<>Remove <strong>{selected.name}</strong> and its local credit history from PolyGate?</>,{title:'Remove account',confirm:'Remove account'}))update(selected,'remove');})()}>Remove account</Button>
           <Button disabled={busy||selected.disabled} onClick={()=>update(selected,'balance')}>{qwen?'Refresh quota':'Refresh balance'}</Button>
           {qwen&&<><Button disabled={busy||selected.disabled} onClick={()=>void run(async()=>{
             const {balance}=await request('checkBalance',{uid});bump(x=>x+1);
             setNotice(selected.name+' · '+Object.entries(balance).map(([field,value])=>field+' '+value).join(' · '));
           })}>Check balance</Button>
-          <Button disabled={busy||selected.disabled||selected.paused||selected.selected||selected.exceeded||(selected.cooldown||0)>Date.now()} onClick={()=>update(selected,'activate')}>Use account</Button>
+          <Button disabled={busy||selected.disabled||selected.paused||selected.selected||selected.exceeded||selected.credits===0||(selected.cooldown||0)>Date.now()} onClick={()=>update(selected,'activate')}>Use account</Button>
           <Button disabled={busy} onClick={()=>update(selected,'invalidate')}>Clear model session</Button></>}
           <Button disabled={busy} onClick={()=>void run(async()=>setEntries((await request('history',{uid})).entries))}>Credit history</Button></div>
         {qwen&&<QwenDetails key={uid} uid={uid} revision={revision}/>}

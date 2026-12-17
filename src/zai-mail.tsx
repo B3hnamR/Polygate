@@ -28,6 +28,9 @@ type MailSnapshot = {
   blockedDomains: string[];
   usableDomains: string[];
   ready: boolean;
+  mailProvider?: 'cloudflare' | 'temptf' | 'tempmail_lol';
+  temptf?: { providers: string[]; dot: boolean; plus: boolean };
+  tempmailLol?: { apiKey: string; apiKeySet: boolean; domain: string; community: boolean };
 };
 
 type RoutingConflict = {
@@ -40,15 +43,40 @@ type RoutingConflict = {
   error: string;
 };
 
-export function ZaiMailPage({ notice }: { notice: Notice }) {
-  const { data, reload, error } = usePoll<MailSnapshot>('/admin/zai/mail', 5000);
+const MAIL_ENDPOINTS = {
+  zai: {
+    base: '/admin/zai/mail',
+    deploy: '/admin/zai/mail/deploy',
+    route: '/admin/zai/mail/route',
+    test: '/admin/zai/mail/test',
+    delivery: '/admin/zai/mail/delivery',
+    preflight: '/admin/zai/mail/preflight',
+    clearBlocked: '/admin/zai/mail/blocked/clear',
+  },
+  qwenwork: {
+    base: '/admin/qwenwork/mail',
+    deploy: '/admin/qwenwork/mail/deploy',
+    route: '/admin/qwenwork/mail/route',
+    test: '/admin/qwenwork/mail/test',
+    delivery: '/admin/qwenwork/mail/delivery',
+    preflight: '/admin/qwenwork/mail/preflight',
+    clearBlocked: '/admin/qwenwork/mail/blocked/clear',
+  },
+} as const;
+
+export function ZaiMailPage({ notice, scope = 'zai' }: { notice: Notice; scope?: 'zai' | 'qwenwork' }) {
+  const routes = MAIL_ENDPOINTS[scope];
+  const base = routes.base;
+  const label = scope === 'qwenwork' ? 'QwenWork' : 'Z.ai';
+  const fallbackWorker = scope === 'qwenwork' ? 'qwen-mail' : 'zai-mail';
+  const { data, reload, error } = usePoll<MailSnapshot>(routes.base, 5000);
   const [form, setForm] = useState({
     cfAuthMode: 'token' as 'token' | 'global',
     cfApiToken: '',
     cfEmail: '',
     cfGlobalKey: '',
     cfAccountId: '',
-    workerName: 'zai-mail',
+    workerName: fallbackWorker,
     inboxUrl: '',
     inboxSecret: '',
     rotateDomains: true,
@@ -64,6 +92,12 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
   const { confirm, dialog } = useConfirm();
   const [preflight, setPreflight] = useState<Preflight | null>(null);
   const [accounts, setAccounts] = useState<Preflight['accounts']>([]);
+  const [tempTf, setTempTf] = useState<{ providers: string[]; dot: boolean; plus: boolean }>({ providers: ['outlook', 'hotmail', 'gmail'], dot: true, plus: true });
+  const [tempTfDirty, setTempTfDirty] = useState(false);
+  const [tempTfTest, setTempTfTest] = useState<{ stats: { totalFormatted: string; totalReceived: number; accounts: Record<string, number> }; sampleEmail: string } | null>(null);
+  const [lolForm, setLolForm] = useState<{ apiKey: string; domain: string; community: boolean }>({ apiKey: '', domain: '', community: false });
+  const [lolDirty, setLolDirty] = useState(false);
+  const [lolTest, setLolTest] = useState<{ usage: { tier: string; limit: number; used: number; remaining: number; scopedOnly?: boolean }; sampleEmail: string } | null>(null);
 
   function clearPreflightOnly() {
     setPreflight(null);
@@ -89,14 +123,20 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
         cfEmail: data.cfEmail || '',
         cfGlobalKey: '',
         cfAccountId: data.cfAccountId || '',
-        workerName: data.workerName || 'zai-mail',
+        workerName: data.workerName || fallbackWorker,
         inboxUrl: data.inboxUrl || '',
         inboxSecret: '',
         rotateDomains: data.rotateDomains !== false,
         activeDomain: data.activeDomain || '',
       });
     }
-  }, [data, dirty]);
+    if (data?.temptf && !tempTfDirty) {
+      setTempTf(data.temptf);
+    }
+    if (data?.tempmailLol && !lolDirty) {
+      setLolForm({ apiKey: '', domain: data.tempmailLol.domain || '', community: Boolean(data.tempmailLol.community) });
+    }
+  }, [data, dirty, tempTfDirty, lolDirty]);
 
   async function run<T = any>(name: string, path: string, body: unknown, msg = ''): Promise<T | null> {
     setBusy(name);
@@ -118,13 +158,13 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
       cfAuthMode: form.cfAuthMode,
       cfAccountId: form.cfAccountId.trim(),
       cfEmail: form.cfEmail.trim(),
-      workerName: form.workerName.trim() || 'zai-mail',
+      workerName: form.workerName.trim() || fallbackWorker,
       inboxUrl: form.inboxUrl.trim(),
     };
     if (form.cfApiToken.trim()) payload.cfApiToken = form.cfApiToken.trim();
     if (form.cfGlobalKey.trim()) payload.cfGlobalKey = form.cfGlobalKey.trim();
     if (form.inboxSecret.trim()) payload.inboxSecret = form.inboxSecret.trim();
-    const res = await run('save', '/admin/zai/mail', payload, 'Email settings saved');
+    const res = await run('save', base, payload, 'Email settings saved');
     if (res) {
       setDirty(false);
       setForm(f => ({ ...f, cfApiToken: '', cfGlobalKey: '', inboxSecret: '' }));
@@ -134,14 +174,14 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
   async function deployWorker() {
     const payload: Record<string, any> = {
       cfAuthMode: form.cfAuthMode,
-      workerName: form.workerName.trim() || 'zai-mail',
+      workerName: form.workerName.trim() || fallbackWorker,
       cfAccountId: form.cfAccountId.trim(),
       cfEmail: form.cfEmail.trim(),
     };
     if (form.cfApiToken.trim()) payload.cfApiToken = form.cfApiToken.trim();
     if (form.cfGlobalKey.trim()) payload.cfGlobalKey = form.cfGlobalKey.trim();
     if (form.inboxSecret.trim()) payload.inboxSecret = form.inboxSecret.trim();
-    const res = await run<any>('deploy', '/admin/zai/mail/deploy', payload);
+    const res = await run<any>('deploy', `${base}/deploy`, payload);
     if (res) {
       setProbe(res.probe || null);
       notice(res.ok ? `Mail Worker deployed at ${res.workerUrl}` : res.error || 'Worker deployed; waiting on propagation', res.ok ? 'ok' : 'error');
@@ -162,18 +202,18 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
       return;
     }
     const next = [...data.domains, ...fresh.map(domain => ({ domain, enabled: true }))];
-    const res = await run('add-dom', '/admin/zai/mail', { domains: next, activeDomain: data.activeDomain || fresh[0] }, 'Domains saved');
+    const res = await run('add-dom', base, { domains: next, activeDomain: data.activeDomain || fresh[0] }, 'Domains saved');
     if (res) setNewDomain('');
   }
 
   async function removeDomain(domain: string) {
     if (!data) return;
     if (!await confirm(
-      <>Remove <strong>{domain}</strong> from Z.ai email setup? Its saved routing and delivery verification status will be cleared (Cloudflare DNS and routing rules are not deleted).</>,
+      <>Remove <strong>{domain}</strong> from {label} email setup? Its saved routing and delivery verification status will be cleared (Cloudflare DNS and routing rules are not deleted).</>,
       { title: 'Remove domain', confirm: 'Remove' },
     )) return;
     const next = data.domains.filter(d => d.domain !== domain);
-    await run('rm-dom', '/admin/zai/mail', { domains: next }, `Removed ${domain}`);
+    await run('rm-dom', base, { domains: next }, `Removed ${domain}`);
   }
 
   async function routeDomain(domain: string, replaceExisting = false, fingerprint = '') {
@@ -186,7 +226,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
     };
     if (form.cfApiToken.trim()) payload.cfApiToken = form.cfApiToken.trim();
     if (form.cfGlobalKey.trim()) payload.cfGlobalKey = form.cfGlobalKey.trim();
-    const res = await run<any>('route:' + domain, '/admin/zai/mail/route', payload);
+    const res = await run<any>('route:' + domain, `${base}/route`, payload);
     if (!res) return;
     if (res.needsConfirmation) {
       setConflict(res);
@@ -197,7 +237,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
   }
 
   async function testInbox() {
-    const res = await run<any>('test', '/admin/zai/mail/test', {
+    const res = await run<any>('test', `${base}/test`, {
       ...(form.inboxUrl.trim() ? { inboxUrl: form.inboxUrl.trim() } : {}),
       ...(form.inboxSecret.trim() ? { inboxSecret: form.inboxSecret.trim() } : {}),
     });
@@ -213,17 +253,17 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
       cfAuthMode: form.cfAuthMode,
       cfAccountId: form.cfAccountId.trim(),
       cfEmail: form.cfEmail.trim(),
-      workerName: form.workerName.trim() || 'zai-mail',
+      workerName: form.workerName.trim() || fallbackWorker,
       inboxUrl: form.inboxUrl.trim(),
     };
     if (form.cfApiToken.trim()) payload.cfApiToken = form.cfApiToken.trim();
     if (form.cfGlobalKey.trim()) payload.cfGlobalKey = form.cfGlobalKey.trim();
     if (form.inboxSecret.trim()) payload.inboxSecret = form.inboxSecret.trim();
-    const saved = await run<MailSnapshot>('save', '/admin/zai/mail', payload, 'Inbox URL saved');
+    const saved = await run<MailSnapshot>('save', base, payload, 'Inbox URL saved');
     if (!saved) return;
     setDirty(false);
     setForm(f => ({ ...f, cfApiToken: '', cfGlobalKey: '', inboxSecret: '', inboxUrl: saved.inboxUrl || f.inboxUrl }));
-    const res = await run<any>('test', '/admin/zai/mail/test', {});
+    const res = await run<any>('test', `${base}/test`, {});
     if (res) {
       setProbe(res);
       notice(res.ok ? `Inbox answered cleanly (${res.count ?? 0} queued messages)` : res.error || 'Inbox test failed', res.ok ? 'ok' : 'error');
@@ -231,12 +271,12 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
   }
 
   async function checkDelivery(domain: string) {
-    const res = await run<Delivery>('delivery:' + domain, '/admin/zai/mail/delivery', { domain });
+    const res = await run<Delivery>('delivery:' + domain, routes.delivery, { domain });
     if (res) notice(res.ok ? `Cloudflare delivery configuration verified for ${domain}` : res.error || 'Delivery configuration not verified', res.ok ? 'ok' : 'error');
   }
 
   async function checkPreflight() {
-    const res = await run<Preflight>('preflight', '/admin/zai/mail/preflight', credentials());
+    const res = await run<Preflight>('preflight', routes.preflight, credentials());
     if (res) { setPreflight(res); setAccounts(res.accounts); }
   }
 
@@ -257,11 +297,165 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
     );
   }
 
+  const activeProvider: 'cloudflare' | 'temptf' | 'tempmail_lol' =
+    scope === 'qwenwork' && (data.mailProvider === 'temptf' || data.mailProvider === 'tempmail_lol') ? data.mailProvider : 'cloudflare';
+  const showCloudflare = scope !== 'qwenwork' || activeProvider === 'cloudflare';
+  const lolReady = Boolean(data.tempmailLol?.apiKeySet);
+  const TEMPTF_OPTS = [
+    { id: 'outlook', label: 'outlook.com' },
+    { id: 'hotmail', label: 'hotmail.com' },
+    { id: 'gmail', label: 'gmail.com' },
+    { id: 'high.edu.pl', label: 'high.edu.pl' },
+  ];
+
+  async function saveMailProvider(mailProvider: 'cloudflare' | 'temptf' | 'tempmail_lol') {
+    const nameMap = { temptf: 'temp.tf', tempmail_lol: 'TempMail.lol (v3)', cloudflare: 'Cloudflare Mail' };
+    const res = await run('provider', `${base}/provider`, { mailProvider }, `Email source switched to ${nameMap[mailProvider]}`);
+    if (res) { setTempTfDirty(false); setLolDirty(false); }
+  }
+
+  async function saveTempTf() {
+    const res = await run('temptf-save', `${base}/provider`, { mailProvider: 'temptf', temptf: tempTf }, 'temp.tf settings saved');
+    if (res) setTempTfDirty(false);
+  }
+
+  async function testTempTf() {
+    const res = await run<any>('temptf-test', `${base}/temptf/test`, { temptf: tempTf, previewEmail: true });
+    if (res?.ok) {
+      setTempTfTest({ stats: res.stats, sampleEmail: res.sampleEmail || '' });
+      notice(res.sampleEmail ? `temp.tf ready (${res.sampleEmail})` : 'temp.tf answered cleanly');
+    }
+  }
+
+  async function saveTempMailLol() {
+    const payload: Record<string, any> = { domain: lolForm.domain.trim(), community: lolForm.community };
+    if (lolForm.apiKey.trim()) payload.apiKey = lolForm.apiKey.trim();
+    const res = await run('lol-save', `${base}/provider`, { mailProvider: 'tempmail_lol', tempmailLol: payload }, 'TempMail.lol v3 settings saved');
+    if (res) {
+      setLolDirty(false);
+      setLolForm(f => ({ ...f, apiKey: '' }));
+    }
+  }
+
+  async function clearTempMailLolKey() {
+    const res = await run('lol-clear', `${base}/provider`, { tempmailLol: { clearApiKey: true } }, 'TempMail.lol API key cleared');
+    if (res) {
+      setLolDirty(false);
+      setLolForm(f => ({ ...f, apiKey: '' }));
+      setLolTest(null);
+    }
+  }
+
+  async function testTempMailLol() {
+    const payload: Record<string, any> = { domain: lolForm.domain.trim(), community: lolForm.community };
+    if (lolForm.apiKey.trim()) payload.apiKey = lolForm.apiKey.trim();
+    const res = await run<any>('lol-test', `${base}/tempmail-lol/test`, { tempmailLol: payload, previewEmail: true });
+    if (res?.ok) {
+      setLolTest({ usage: res.usage, sampleEmail: res.sampleEmail || '' });
+      notice(res.sampleEmail ? `TempMail.lol ready (${res.sampleEmail})` : 'TempMail.lol API key verified');
+    }
+  }
+
   return (
     <>
       {dialog}
       <fieldset className="stack-lg" disabled={!!busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <legend className="sr-only">Email setup</legend>
+      {scope === 'qwenwork' && <section className="section-block form-section">
+        <div className="section-top">
+          <div className="section-title"><Mail size={19} /><h2>Email Source</h2></div>
+          <Badge state={activeProvider === 'temptf' || (activeProvider === 'tempmail_lol' ? lolReady : data.ready) ? 'healthy' : 'cooldown'}>
+            {activeProvider === 'temptf'
+              ? 'temp.tf ready'
+              : activeProvider === 'tempmail_lol'
+                ? (lolReady ? 'TempMail.lol ready' : 'API key required')
+                : (data.ready ? 'Cloudflare ready' : 'Setup required')}
+          </Badge>
+        </div>
+        <p className="subtle">Choose how QwenWork Manual Signup and Auto Generate create verification emails.</p>
+        <div className="chip-row" style={{ marginTop: 8 }}>
+          <button type="button" className={`button ${activeProvider === 'temptf' ? 'primary' : ''}`}
+            aria-pressed={activeProvider === 'temptf'} disabled={!!busy} onClick={() => void saveMailProvider('temptf')}>
+            temp.tf (Instant — no setup)
+          </button>
+          <button type="button" className={`button ${activeProvider === 'tempmail_lol' ? 'primary' : ''}`}
+            aria-pressed={activeProvider === 'tempmail_lol'} disabled={!!busy} onClick={() => void saveMailProvider('tempmail_lol')}>
+            TempMail.lol (API v3)
+          </button>
+          <button type="button" className={`button ${activeProvider === 'cloudflare' ? 'primary' : ''}`}
+            aria-pressed={activeProvider === 'cloudflare'} disabled={!!busy} onClick={() => void saveMailProvider('cloudflare')}>
+            Cloudflare Mail Worker
+          </button>
+        </div>
+        {activeProvider === 'tempmail_lol' && <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--line)' }}>
+          <div className="form-grid">
+            <Field label="TempMail.lol API Key (v3)" hint="Required (free or paid account) from tempmail.lol/en/api — primary or scoped key with inboxes:create">
+              <input type="password" aria-label="TempMail.lol API key"
+                placeholder={lolReady ? '•••••••• (saved)' : 'tempmail.2026... or tempmail.sk....'}
+                value={lolForm.apiKey} onChange={e => { setLolDirty(true); setLolForm({ ...lolForm, apiKey: e.target.value }); }} />
+            </Field>
+            <Field label="Domain (optional)" hint="Leave empty for a random pool domain, or enter a custom domain verified on your TempMail.lol account">
+              <input aria-label="TempMail.lol domain" placeholder="Random domain"
+                value={lolForm.domain} onChange={e => { setLolDirty(true); setLolForm({ ...lolForm, domain: e.target.value }); }} />
+            </Field>
+          </div>
+          <div style={{ marginTop: 10 }}>
+            <Toggle checked={lolForm.community} disabled={!!busy}
+              onChange={v => { setLolDirty(true); setLolForm({ ...lolForm, community: v }); }}
+              label="Prefer community domains" detail="Passes community=true when creating v3 inboxes." />
+          </div>
+          <div className="form-actions" style={{ marginTop: 12 }}>
+            <Button variant="primary" disabled={!!busy} onClick={() => void saveTempMailLol()}>Save TempMail.lol settings</Button>
+            <Button disabled={!!busy || (!lolForm.apiKey.trim() && !lolReady)} onClick={() => void testTempMailLol()}>Test API Key</Button>
+            {lolReady && <Button disabled={!!busy} onClick={() => void clearTempMailLolKey()}>Clear saved key</Button>}
+          </div>
+          {lolTest && <div className="dialog-note" style={{ marginTop: 10 }}>
+            <CheckCircle2 size={16} />
+            <div style={{ flex: 1 }}>
+              {lolTest.sampleEmail && <p>Sample v3 inbox created &amp; cleaned up: <span className="mono">{lolTest.sampleEmail}</span></p>}
+              <p className="subtle">
+                Tier: {lolTest.usage.tier}
+                {lolTest.usage.scopedOnly ? ' (scoped key)' : ` · remaining quota: ${lolTest.usage.remaining} / ${lolTest.usage.limit}`}
+              </p>
+            </div>
+          </div>}
+        </div>}
+        {activeProvider === 'temptf' && <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--line)' }}>
+          <div className="field">
+            <span>Allowed temp.tf providers</span>
+            <div className="chip-row" style={{ marginTop: 6 }}>
+              {TEMPTF_OPTS.map(opt => {
+                const on = tempTf.providers.includes(opt.id);
+                return <button key={opt.id} type="button" className={`button ${on ? 'primary' : ''}`} aria-pressed={on}
+                  disabled={!!busy} onClick={() => {
+                    const next = on ? tempTf.providers.filter(x => x !== opt.id) : [...tempTf.providers, opt.id];
+                    if (!next.length) return;
+                    setTempTfDirty(true);
+                    setTempTf({ ...tempTf, providers: next });
+                  }}>{opt.label}</button>;
+              })}
+            </div>
+          </div>
+          <div style={{ marginTop: 10 }}>
+            <Toggle checked={tempTf.dot} disabled={!!busy} onChange={v => { setTempTfDirty(true); setTempTf({ ...tempTf, dot: v }); }}
+              label="Gmail dot-trick variants" detail="Enables dotted Gmail aliases (dot=1) when gmail.com is selected." />
+            <Toggle checked={tempTf.plus} disabled={!!busy} onChange={v => { setTempTfDirty(true); setTempTf({ ...tempTf, plus: v }); }}
+              label="Plus-addressing aliases" detail="Enables +tag email variants (plus=1) for larger pools." />
+          </div>
+          <div className="form-actions" style={{ marginTop: 12 }}>
+            <Button variant="primary" disabled={!!busy} onClick={() => void saveTempTf()}>Save temp.tf settings</Button>
+            <Button disabled={!!busy} onClick={() => void testTempTf()}>Test temp.tf</Button>
+          </div>
+          {tempTfTest && <div className="dialog-note" style={{ marginTop: 10 }}>
+            <CheckCircle2 size={16} />
+            <div style={{ flex: 1 }}>
+              {tempTfTest.sampleEmail && <p>Sample address: <span className="mono">{tempTfTest.sampleEmail}</span></p>}
+              <p className="subtle">Pool capacity: outlook={tempTfTest.stats.accounts.outlook ?? '?'}, hotmail={tempTfTest.stats.accounts.hotmail ?? '?'}, gmail={tempTfTest.stats.accounts.gmail ?? '?'}, high.edu.pl={tempTfTest.stats.accounts.highEduPl ?? '?'}</p>
+            </div>
+          </div>}
+        </div>}
+      </section>}
+      {showCloudflare && <>
       <section className="section-block form-section">
         <div className="section-top">
           <div className="section-title"><Globe size={19} /><h2>1. Signup domains</h2></div>
@@ -274,12 +468,12 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
           <Button variant="primary" disabled={!!busy || !newDomain.trim()} onClick={() => void addDomain()}><Plus size={14} /> Add domains</Button>
         </div>
         {data.domains.length > 0 && <p className="subtle">Saved: {data.domains.map(d => d.domain).join(', ')}</p>}
-        {(/\.ir(?:[,\s]|$)/i.test(newDomain) || data.domains.some(d => /\.ir$/i.test(d.domain))) &&
+        {scope === 'zai' && (/\.ir(?:[,\s]|$)/i.test(newDomain) || data.domains.some(d => /\.ir$/i.test(d.domain))) &&
           <p className="subtle" role="status">Z.ai does not accept .ir domains for signups. Keep this domain if needed, but use another for registration.</p>}
         <Toggle checked={data.rotateDomains} disabled={!!busy} onChange={v => {
           if (busy) return;
-          void run('rot', '/admin/zai/mail', { rotateDomains: v }, v ? 'Domain rotation enabled' : 'Using primary domain only');
-        }} label="Rotate across verified domains" detail="Only domains with verified delivery and no Z.ai block are usable. Choose the primary domain below for single-domain mode." />
+          void run('rot', base, { rotateDomains: v }, v ? 'Domain rotation enabled' : 'Using primary domain only');
+        }} label="Rotate across verified domains" detail={scope === 'qwenwork' ? 'Only domains with verified delivery are usable. Choose the primary domain below for single-domain mode.' : 'Only domains with verified delivery and no Z.ai block are usable. Choose the primary domain below for single-domain mode.'} />
       </section>
       <section className="section-block form-section">
         <div className="section-top">
@@ -397,7 +591,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
         <p className="subtle">Deploy once, then retry the inbox test without redeploying. A working inbox does not yet prove domain delivery.</p>
         <div className="form-grid">
           <Field label="Worker name" hint="Created or updated on your workers.dev subdomain">
-            <input value={form.workerName} onChange={e => { setDirty(true); setForm(f => ({ ...f, workerName: e.target.value })); }} placeholder="zai-mail" />
+            <input value={form.workerName} onChange={e => { setDirty(true); setForm(f => ({ ...f, workerName: e.target.value })); }} placeholder={fallbackWorker} />
           </Field>
           <Field label="Worker Inbox URL" hint="Set automatically when you deploy; bare domains normalize to /inbox">
             <input
@@ -506,7 +700,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
                 <tr>
                   <th>Domain</th>
                   <th>Status</th>
-                  <th>Blocked by Z.ai</th>
+                  <th>Blocked by {label}</th>
                   <th />
                 </tr>
               </thead>
@@ -533,7 +727,7 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
                       <td>
                         <div className="row-actions">
                           {!isActive && (
-                            <Button disabled={!!busy} onClick={() => void run('act:' + d.domain, '/admin/zai/mail', { activeDomain: d.domain })}>
+                            <Button disabled={!!busy} onClick={() => void run('act:' + d.domain, base, { activeDomain: d.domain })}>
                               Set Primary
                             </Button>
                           )}
@@ -585,18 +779,19 @@ export function ZaiMailPage({ notice }: { notice: Notice }) {
             <AlertCircle size={16} />
             <div style={{ flex: 1 }}>
               <p>
-                <strong>Blocked by Z.ai:</strong> <span className="mono">{data.blockedDomains.join(', ')}</span>
+                <strong>Blocked by {label}:</strong> <span className="mono">{data.blockedDomains.join(', ')}</span>
               </p>
               <p className="subtle" style={{ marginTop: 4 }}>
-                Z.ai rejected signups using {data.blockedDomains.length === 1 ? 'this domain' : 'these domains'}. Switch to another domain or clear the list to retry.
+                {label} rejected signups using {data.blockedDomains.length === 1 ? 'this domain' : 'these domains'}. Switch to another domain or clear the list to retry.
               </p>
-              <Button style={{ marginTop: 8 }} disabled={!!busy} onClick={async () => { if (await confirm('Clear the list of Z.ai blocked domains?', { title: 'Clear blocked domains', confirm: 'Clear' })) void run('clear-blk', '/admin/zai/mail/blocked/clear', {}, 'Cleared blocked domain list'); }}>
+              <Button style={{ marginTop: 8 }} disabled={!!busy} onClick={async () => { if (await confirm(`Clear the list of ${label} blocked domains?`, { title: 'Clear blocked domains', confirm: 'Clear' })) void run('clear-blk', `${base}/blocked/clear`, {}, 'Cleared blocked domain list'); }}>
                 Clear blocked domains
               </Button>
             </div>
           </div>
         )}
       </section>
+      </>}
     </fieldset>
     </>
   );

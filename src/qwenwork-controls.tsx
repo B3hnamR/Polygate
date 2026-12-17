@@ -68,7 +68,7 @@ export function QwenDetails({uid,revision}:{uid:string;revision:number}){
       <div><small>Quota checked · {date(info.checked)}</small>Login expires · {date(info.expires)}<br/>Model session expires · {date(info.sessionExpires)}</div>
     </div>
     <div><strong>Quota changes</strong>
-      {bars.length?<><div className="qw-bars">{bars.map((e,i)=><span key={i} title={new Date(e.time).toLocaleString()+' · '+e.delta} style={{height:Math.max(3,100*Math.abs(e.delta)/max)+'%',background:e.delta>0?'var(--good,#26a778)':'var(--accent)'}}/>)}</div>
+      {bars.length?<><div className="qw-bars">{bars.map((e,i)=><span key={i} title={new Date(e.time).toLocaleString()+' · '+e.delta} style={{height:Math.max(3,100*Math.abs(e.delta)/max)+'%',background:e.delta>0?'var(--green)':'var(--accent)'}}/>)}</div>
       <small>Observed decreases · {bars.reduce((sum,e)=>sum+Math.max(0,-e.delta),0).toLocaleString()} · Latest {bars.length} changes, including top-ups. Open credit history for exact values.</small></>:<small>Changes appear after the reported quota changes.</small>}
     </div>
     <details><summary>Recent account errors ({info.problems.length})</summary>
