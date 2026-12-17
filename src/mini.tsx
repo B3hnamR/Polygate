@@ -105,8 +105,11 @@ export function MiniView({
     surfshark: data.surfsharkEnabled ? { enabled: true } : data.settings.surfshark,
   });
   const [switching,setSwitching]=useState('');
+  const routeGeneration=useRef(0);
+  useEffect(()=>()=>{routeGeneration.current++;},[]);
   async function switchRoute(id:string){
     if(!['warp','psiphon','surfshark'].includes(id)){onRoute(id);return;}
+    const generation=++routeGeneration.current;
     setWorking(true);
     try{
       const connected=async()=>{
@@ -114,11 +117,12 @@ export function MiniView({
         return id==='warp'?status.state==='connected':!!status.running;
       };
       if(!await connected()){
+        if(generation!==routeGeneration.current)return;
         setSwitching(id);
         await api('/admin/'+id+'/connect',{});
         if(!await connected())throw new Error('Connection is not ready. Your previous route is still selected.');
       }
-      onRoute(id);
+      if(generation===routeGeneration.current)onRoute(id);
     }catch(error){notice(error instanceof Error?error.message:'Could not connect','error');}
     finally{setWorking(false);setSwitching('');}
   }
@@ -318,7 +322,7 @@ export function MiniView({
       {!hud && <div className="mini-field">
         <div className="mini-field-head">
           <span className="subtle">Route</span>
-          {routes.length > 1 && <button type="button" className={`mini-chip-toggle${data.settings.rotate ? ' on' : ''}`} aria-pressed={!!data.settings.rotate} disabled={busy} onClick={() => onRotate(!data.settings.rotate)}>
+          {routes.length > 1 && <button type="button" className={`mini-chip-toggle${data.settings.rotate ? ' on' : ''}`} aria-pressed={!!data.settings.rotate} disabled={busy||working} onClick={() => onRotate(!data.settings.rotate)}>
             {data.settings.rotate ? 'Rotate on' : 'Rotate off'}
           </button>}
         </div>
@@ -344,7 +348,7 @@ export function MiniView({
 
     {poolCardsCount > 0 && <section className={`mini-pools${poolCardsCount === 1 ? ' single' : ''}`} aria-label="Account pools">
        {extras.map(name=><button type="button" className="mini-pool-card" key={name} onClick={()=>onFull(name)}>
-        <div className="mini-pool-top"><strong>{name}</strong><span className="mini-pool-count">{(name==='WorkBuddy'?data.poolCounts?.workbuddy:data.poolCounts?.qwenwork)??0} ready</span></div>
+        <div className="mini-pool-top"><strong>{name}</strong><span className="mini-pool-count">{(name==='WorkBuddy'?data.poolCounts?.workbuddy:data.poolCounts?.qwenwork)??0}/{(name==='WorkBuddy'?data.poolCounts?.workbuddyTotal:data.poolCounts?.qwenTotal)??0}</span></div>
       </button>)}
       {zaiEnabled && <button type="button" className="mini-pool-card" onClick={() => onFull('Z.ai')} title="Open Z.ai accounts & quotas in full window">
         <div className="mini-pool-top">

@@ -35,7 +35,8 @@ export function ClientConnect({data,base,initial,defaultKey,close,copy}:{data:Sn
   const [result,setResult]=useState('');
   const keys=data.settings.keys.filter(k=>k.enabled&&k.value&&(!k.expiresAt||k.expiresAt>Date.now())&&(!k.budget||(k.used||0)<k.budget));
   const key=keys.find(k=>k.id===keyId);
-  const models=data.models.filter(m=>!key?.models?.length||key.models.some(g=>g===m.id||g===m.upstreamId&&key.modelGrantKinds?.[g]!=='qualified'));
+  const enabled=new Set(data.settings.providers.filter(p=>p.enabled).map(p=>p.id));
+  const models=data.models.filter(m=>enabled.has(m.providerId)&&(!key?.models?.length||key.models.some(g=>g===m.id||g===m.upstreamId&&key.modelGrantKinds?.[g]!=='qualified')));
   const model=models.find(m=>m.id===choice)?.id||models[0]?.id||(!key?.models?.length?'auto':'');
   function generate(secret:string){
     try{return clientConfig(client,shell,base,secret,model);}

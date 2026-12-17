@@ -54,7 +54,7 @@ export function ShortcutHelp({desktop,close}:{desktop:boolean;close:()=>void}){
   const shortcuts=[
     ['Quick search','Ctrl + K'],['Keyboard shortcuts','Ctrl + /'],['Close dialog','Esc'],
     ['Send a Playground message','Ctrl + Enter'],['Move between tabs','← / →'],
-    ...(desktop?[['Switch compact view','Ctrl + Shift + M'],['Pause or resume in compact view','Ctrl + P']]:[])
+    ...(desktop?[['Provider workspaces in fixed order','Ctrl + 1–5'],['Switch compact view','Ctrl + Shift + M'],['Pause or resume in compact view','Ctrl + P']]:[])
   ];
   return <Dialog title="Keyboard shortcuts" icon={<Keyboard size={18}/>} onClose={close}>
     <dl className="shortcut-list">{shortcuts.map(([name,keys])=><div key={name}><dt>{name}</dt><dd><kbd>{keys}</kbd></dd></div>)}</dl>
@@ -94,7 +94,7 @@ export function Setup({data,go,finish,perform,pending,base,apiKey,copy,connect}:
         if(result.state!=='available'){setFeedback(result.summary||'No answer. Choose another model and try again.');return;}
         setVerified(model.id);remember('setup-tested',model.id);
       }
-      setReview(index+1);
+      setReview(index===0&&model?2:index+1);
     }catch(e){setFeedback(e instanceof Error?e.message:'Setup could not continue. Try again.');}
   }
   return <section className="setup-guide" aria-label="First steps">
@@ -108,7 +108,7 @@ export function Setup({data,go,finish,perform,pending,base,apiKey,copy,connect}:
         <Select aria-label="Setup provider" disabled={!!pending} value={provider?.id||''} onChange={v=>{
           setPicked(v);remember('setup-provider',v);setChoice('');setFeedback('');setReview(0);
         }}>{providers.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</Select>
-        <button className="text-button" onClick={()=>go('Providers')}>Choose a provider</button>
+        <button className="text-button" onClick={()=>go('Providers')}>Browse providers</button>
         {provider&&<Button variant="primary" disabled={!!pending} onClick={()=>!provider.enabled&&needsSetup?go(provider.kind==='zai'?'Z.ai':provider.kind==='deepai'?'DeepAI':provider.kind==='qwenwork'?'QwenWork':provider.kind==='workbuddy'?'WorkBuddy':provider.kind==='freebuff'?'Freebuff':'Providers'):void advance()}>
           {provider.enabled?'Continue':needsSetup?'Configure provider':'Enable provider'}<ArrowRight size={15}/></Button>}
       </>}

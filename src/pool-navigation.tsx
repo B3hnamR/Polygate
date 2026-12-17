@@ -15,8 +15,11 @@ export function PoolSidebar({children}:{children:ReactNode}){
     const main=ref.current?.parentElement?.querySelector('main');
     if(main)main.inert=true;
     ref.current?.querySelector('select')?.focus();
+    const narrow=window.matchMedia('(max-width:850px)');
+    const resize=()=>{if(!narrow.matches)setOpen(false);};
+    narrow.addEventListener('change',resize);
     window.addEventListener('keydown',close);
-    return ()=>{window.removeEventListener('keydown',close);if(main)main.inert=false;};
+    return ()=>{narrow.removeEventListener('change',resize);window.removeEventListener('keydown',close);if(main)main.inert=false;};
   },[open]);
   return <>
     <button className="pool-menu" ref={button} aria-expanded={open} onClick={()=>setOpen(!open)}><Menu size={17}/> Provider menu</button>

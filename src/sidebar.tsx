@@ -110,7 +110,7 @@ export function Sidebar({page,data,go,search,signOut}:Props) {
     </div>;
   }
   const action=iconOnly?'Expand sidebar':'Collapse sidebar';
-  const state=status.state==='ready'?'Gateway ready':status.label;
+  const state=status.state==='ready'?'Ready':status.label;
   return <>
     {drawer&&<div className="rail-shade" aria-hidden="true" onClick={()=>{setDrawer(false);toggle.current?.focus();}}/>}
     <aside ref={rail} className={'sidebar gateway-rail'+(iconOnly?' icons':'')+(drawer?' drawer':'')} aria-label="Polygate">

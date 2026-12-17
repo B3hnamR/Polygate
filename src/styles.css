@@ -1742,3 +1742,13 @@ body:has(.mini) .connection-status{position:fixed;inset:auto 10px 68px;z-index:6
 .pool-attention{padding:18px}
 .pool-attention>div{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .pool-attention>div span{flex:1 1 200px}
+
+.unsaved-edits{display:flex;align-items:center;justify-content:space-between;gap:14px;position:sticky;top:8px;z-index:4;padding:8px 14px;border:1px solid var(--line);border-radius:8px;background:var(--canvas);box-shadow:0 4px 14px #0001}
+
+.wb-shell h1[tabindex="-1"]:focus{outline:none}
+.zai-sidebar .brand:has(.pool-switch:focus-within){outline:2px solid currentColor}
+
+.mini{overflow-y:auto}
+.mini .mini-foot{position:sticky;bottom:0;background:var(--canvas);z-index:2}
+.mini .mini-pool-top{width:100%}
+.mini .mini-pool-top strong{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
