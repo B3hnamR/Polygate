@@ -189,14 +189,25 @@ export async function qwenChat(id:string,chat:any,signal:AbortSignal,route:strin
     await pace(a,signal);
     if(!candidates(id).includes(a)||session!==a.session)continue;
     accounting?.before(payload,undefined,undefined,accountKey(a));
-    const r=await networkFetch(session.base+(messages?'/v1/messages':'/v1/chat/completions'),{
-      method:'POST',signal,redirect:'error',body:JSON.stringify(payload),
-      headers:qwenApiHeaders(session.access,session.id,messages),
-    },route).catch(e=>{if(!signal.aborted)problem(a,'Connection',502);throw e;});
+    let r:Response;
+    try{
+      r=await networkFetch(session.base+(messages?'/v1/messages':'/v1/chat/completions'),{
+        method:'POST',signal,redirect:'error',body:JSON.stringify(payload),
+        headers:qwenApiHeaders(session.access,session.id,messages),
+      },route);
+    }catch(e){
+      accounting?.failed();
+      if(!signal.aborted){
+        problem(a,'Connection',502);
+        if(a!==order.at(-1))continue;
+      }
+      throw e;
+    }
     const htmlWaf=r.ok&&(r.headers.get('content-type')||'').toLowerCase().includes('text/html');
     if(!r.ok||htmlWaf)problem(a,htmlWaf?'WAF':'Chat',htmlWaf?502:r.status);
     if(htmlWaf){
-      await r.body?.cancel().catch(()=>{});
+      await r.body?.cancel().catch(()=>{});accounting?.failed();
+      if(a!==order.at(-1))continue;
       return new Response(JSON.stringify({error:{message:'QwenWork returned an HTML WAF challenge page.',type:'server_error',code:'waf_challenge'}}),{
         status:502,
         headers:{'content-type':'application/json'},
@@ -212,7 +223,7 @@ export async function qwenChat(id:string,chat:any,signal:AbortSignal,route:strin
     if(rawErr)try{details=JSON.parse(rawErr);}catch{}
     const errCode=String(details?.error?.code??details?.code??'');
     const empty=r.status===402||/balance_insufficient|insufficient[_ ]balance|insufficient[_ ]quota|quota[_ ]exceeded|balance is not enough|out of credits/i.test(errCode+' '+rawErr);
-    if(!empty&&![401,429].includes(r.status))return r;
+    if(!empty&&![401,429].includes(r.status)){accounting?.failed();return r;}
     if(r.status===401){
       if(a.session===session)delete a.session;
       if(!retried.has(a)){
@@ -227,7 +238,7 @@ export async function qwenChat(id:string,chat:any,signal:AbortSignal,route:strin
       a.cooldown=Date.now()+1000*Math.max(seconds,retry);
     }
     persist();
-    if(a===order.at(-1))return r;
+    if(a===order.at(-1)){accounting?.failed();return r;}
     await r.body?.cancel();accounting?.failed();
   }
   throw new GatewayError('QwenWork account availability changed. Retry the request.',503);

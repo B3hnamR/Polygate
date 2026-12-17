@@ -25,7 +25,9 @@ type VerifiedMailDomain = ZaiMailDomain & { delivery?: MailDeliveryStatus; deliv
 type VerifiedMailSettings = ZaiMailSettings & { domains?: VerifiedMailDomain[] };
 
 const mailWorkerSource = mailWorkerModule as unknown as string;
-let mailRevision = 0;
+const mailRevisions: Record<MailScope, number> = { zai: 0, qwenwork: 0 };
+const bumpMailRevision = (scope: MailScope = currentMailScope()) => ++mailRevisions[scope];
+const mailRevisionOf = (scope: MailScope = currentMailScope()) => mailRevisions[scope];
 const deliveryRequests = new Map<string, number>();
 
 export const __mailTiming = { verifyDelayMs: 2500 };
@@ -302,7 +304,7 @@ export function updateMailSettings(patch: Record<string, any>) {
   }
   if (currentMailScope() === 'qwenwork') (settings.qwenwork ??= { accounts: [], strategy: 'failover' }).mail = mail;
   else zaiState().mail = mail;
-  mailRevision++;
+  bumpMailRevision();
   persist();
   return publicMailSettings(mail);
 }
@@ -448,7 +450,7 @@ export async function domainDeliveryStatus(rawDomain: string, override?: CfAuthO
   const scope = currentMailScope();
   const reqKey = `${scope}:${domain}`;
   const fingerprint = entry ? deliveryFingerprint(mail, entry) : '';
-  const revision = mailRevision;
+  const revision = mailRevisionOf(scope);
   const request = (deliveryRequests.get(reqKey) || 0) + 1;
   deliveryRequests.set(reqKey, request);
   const auth: CfAuthOverride = { cfAuthMode: mail.cfAuthMode, cfApiToken: mail.cfApiToken,
@@ -495,7 +497,7 @@ export async function domainDeliveryStatus(rawDomain: string, override?: CfAuthO
     const value = override[key];
     return value === undefined || value === MASK || value === current[key] || (!value && !current[key]);
   });
-  if (live && revision === mailRevision && request === deliveryRequests.get(reqKey) && fingerprint === deliveryFingerprint(current, live) && sameAuth) {
+  if (live && revision === mailRevisionOf(scope) && request === deliveryRequests.get(reqKey) && fingerprint === deliveryFingerprint(current, live) && sameAuth) {
     if (out.ok) {
       if (live.routingStatus !== 'routed' && live.routingStatus !== 'active' && live.routingStatus !== 'ready') {
         live.routingStatus = 'routed';
@@ -632,7 +634,7 @@ export async function deployMailWorker(opts: CfAuthOverride & { workerName?: str
   const scope = currentMailScope();
   const fallbackName = defaultWorkerName(scope);
   const mail = mailState(scope);
-  const initialRevision = mailRevision;
+  const initialRevision = mailRevisionOf(scope);
   const workerName = (opts.workerName || mail.workerName || fallbackName)
     .trim()
     .toLowerCase()
@@ -674,13 +676,12 @@ export async function deployMailWorker(opts: CfAuthOverride & { workerName?: str
   );
   form.append('index.js', new Blob([mailWorkerSource], { type: 'application/javascript+module' }), 'index.js');
 
-  if (initialRevision !== mailRevision) throw new GatewayError('Mail settings changed while preparing deployment. Review settings and retry.', 409);
+  if (initialRevision !== mailRevisionOf(scope)) throw new GatewayError('Mail settings changed while preparing deployment. Review settings and retry.', 409);
 
   // A failed or partially propagated redeploy must not retain an old inbox/delivery verdict.
   mail.inboxOk = false;
   for (const d of mail.domains || []) { delete d.delivery; delete d.deliveryFingerprint; }
-  mailRevision++;
-  const deployRevision = mailRevision;
+  const deployRevision = bumpMailRevision(scope);
   persist();
 
   await cfCall('PUT', `/accounts/${accountId}/workers/scripts/${encodeURIComponent(workerName)}`, {
@@ -697,7 +698,7 @@ export async function deployMailWorker(opts: CfAuthOverride & { workerName?: str
   const savedCustom = isCustomInboxUrl(mail.inboxUrl) ? normalizeInboxUrl(mail.inboxUrl!) : '';
   const inboxUrl = savedCustom || `${workerUrl}/inbox`;
 
-  if (deployRevision !== mailRevision) throw new GatewayError('Worker deployed, but mail settings changed during deployment. Saved settings were not replaced; review and test the inbox.', 409);
+  if (deployRevision !== mailRevisionOf(scope)) throw new GatewayError('Worker deployed, but mail settings changed during deployment. Saved settings were not replaced; review and test the inbox.', 409);
 
   mail.cfAccountId = accountId;
   mail.workerName = workerName;
@@ -765,8 +766,8 @@ export async function configureEmailRouting(
   const domain = normalizeDomain(rawDomain);
   if (!validDomain(domain)) throw new GatewayError('Enter a valid domain name (for example, example.com)', 400);
 
-  mailRevision++;
-  const routingRevision = mailRevision;
+  const routingScope = currentMailScope();
+  const routingRevision = bumpMailRevision(routingScope);
   const prior = mail.domains?.find(d => normalizeDomain(d.domain) === domain);
   if (prior) { delete prior.delivery; delete prior.deliveryFingerprint; persist(); }
 
@@ -855,7 +856,7 @@ export async function configureEmailRouting(
   if (JSON.stringify(ruleSemantics(readBack)) !== JSON.stringify(expected)) {
     throw new GatewayError('Cloudflare catch-all rule did not read back pointing at the worker', 502);
   }
-  if (routingRevision !== mailRevision) throw new GatewayError('Mail settings changed during routing. Review and check delivery again.', 409);
+  if (routingRevision !== mailRevisionOf(routingScope)) throw new GatewayError('Mail settings changed during routing. Review and check delivery again.', 409);
 
   mail.domains ??= [];
   let entry = mail.domains.find(d => normalizeDomain(d.domain) === domain);

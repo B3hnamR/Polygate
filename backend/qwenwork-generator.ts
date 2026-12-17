@@ -714,7 +714,7 @@ function cleanupWorker(rec: WorkerRecord, poolOutcome?: 'used' | 'bad'): void {
   const inboxToken = rec.inboxToken;
   rec.inboxToken = undefined;
   if (rec.mailProvider === 'tempmail_lol' && inboxToken) {
-    void tempMailLolDeleteInbox(inboxToken).catch(() => {});
+    void tempMailLolDeleteInbox(inboxToken, { apiKey: qwenTempMailLolSettings().apiKey, routeId: rec.routeId }).catch(() => {});
   }
   settings.routes = settings.routes.filter(r => r.id !== rec.routeId);
   persist();
@@ -901,7 +901,7 @@ export async function startSignup(p: Provider, opts: SignupOptions = {}): Promis
     }
     login = startLogin(p, undefined, routeId, minutes * 60000, { requireCredits: true });
   } catch (e) {
-    if (inboxToken) void tempMailLolDeleteInbox(inboxToken).catch(() => {});
+    if (inboxToken) void tempMailLolDeleteInbox(inboxToken, { apiKey: qwenTempMailLolSettings().apiKey, routeId }).catch(() => {});
     settings.routes = settings.routes.filter(r => r.id !== routeId);
     persist();
     try { rmSync(profileDir, { recursive: true, force: true }); } catch {}
@@ -972,18 +972,20 @@ export async function startSignupBatch(
 
   const stagger = Number(process.env.POLYGATE_QWEN_SIGNUP_POLL_MS) > 0 ? 15 : BATCH_STAGGER_MS;
   const pendingPromises = new Set<Promise<void>>();
-  const attach = (id: string) => {
+  const track = (id: string) => {
     const rec = workers.get(id);
-    if (!rec) return Promise.resolve();
-    return new Promise<void>(resolve => {
+    if (!rec || isTerminal(rec.job.state)) return;
+    let doneP!: Promise<void>;
+    doneP = new Promise<void>(resolve => {
       const prevDone = rec.onDone;
       rec.onDone = doneJob => {
         prevDone?.(doneJob);
         resolve();
       };
-    });
+    }).finally(() => pendingPromises.delete(doneP));
+    pendingPromises.add(doneP);
   };
-  pendingPromises.add(attach(first.id));
+  track(first.id);
 
   const runner = (async () => {
     let remaining = count - 1;
@@ -998,8 +1000,7 @@ export async function startSignupBatch(
       try {
         const next = await startSignup(p, { ...opts, allowConcurrent: true });
         started.push(next.job);
-        const doneP = attach(next.job.id).finally(() => pendingPromises.delete(doneP));
-        pendingPromises.add(doneP);
+        track(next.job.id);
       } catch (e: any) {
         logEvent('warn', 'qwenwork-signup', `Batch worker failed to launch: ${e?.message || e}`);
       }
@@ -1187,7 +1188,11 @@ async function enterVerification(rec: WorkerRecord, page: SignupPage, email: str
     }
     if (rec.mailProvider === 'tempmail_lol') {
       if (!rec.inboxToken) return false;
-      const hit = await pollTempMailLolVerification(rec.inboxToken, { sinceMs, routeId: rec.routeId });
+      const hit = await pollTempMailLolVerification(rec.inboxToken, {
+        sinceMs,
+        apiKey: qwenTempMailLolSettings().apiKey,
+        routeId: rec.routeId,
+      });
       if (!hit) return false;
       // Cache immediately because GET /v3/inboxes/:token/emails consumes returned messages on read.
       rec.pendingVerification = { code: hit.code, link: hit.link };
@@ -1209,7 +1214,10 @@ async function enterVerification(rec: WorkerRecord, page: SignupPage, email: str
       rec.pendingVerification = { link: linkMail.link };
       return await applyVerificationHit(rec, page, rec.pendingVerification, '');
     }
-  } catch { /* the inbox or page may be briefly unavailable; keep waiting */ }
+  } catch (e) {
+    if (e instanceof GatewayError && e.status === 410) throw e;
+    /* the inbox or page may be briefly unavailable; keep waiting */
+  }
   return false;
 }
 

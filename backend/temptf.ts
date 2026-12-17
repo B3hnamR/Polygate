@@ -84,11 +84,17 @@ async function tempTfRequest<T>(
     signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),
   });
 
-  let resp = await doFetch(url, buildInit());
-  // Retry once through the worker's PolyGate exit route on 429 so concurrent workers don't exhaust one IP's 60 req/min limit.
-  if (resp.status === 429 && opts.routeId && !opts.fetchImpl && !tempTfFetchOverride) {
-    await resp.body?.cancel().catch(() => {});
-    resp = await networkFetch(url, { ...buildInit(), polygateQuiet: true } as any, opts.routeId);
+  let resp: Response;
+  try {
+    resp = await doFetch(url, buildInit());
+    // Retry once through the worker's PolyGate exit route on 429 so concurrent workers don't exhaust one IP's 60 req/min limit.
+    if (resp.status === 429 && opts.routeId && !opts.fetchImpl && !tempTfFetchOverride) {
+      await resp.body?.cancel().catch(() => {});
+      resp = await networkFetch(url, { ...buildInit(), polygateQuiet: true } as any, opts.routeId);
+    }
+  } catch (e: any) {
+    if (e instanceof GatewayError) throw e;
+    throw new GatewayError(`temp.tf request failed: ${e?.message || e}`, 502);
   }
 
   if (resp.status === 429) {
@@ -103,7 +109,12 @@ async function tempTfRequest<T>(
     const detail = await parseErrorDetail(resp);
     throw new GatewayError(`temp.tf HTTP ${resp.status}${detail ? `: ${detail}` : ''}`, resp.status >= 500 ? 502 : resp.status);
   }
-  return await resp.json() as T;
+  const text = await resp.text().catch(() => '');
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new GatewayError('temp.tf returned non-JSON response (service may be unavailable or rate-limited).', 502);
+  }
 }
 
 /** Query temp.tf service statistics for selected providers and aliases. */
@@ -172,7 +183,7 @@ function messagePlainText(msg: TempTfMessage): string {
 export function extractTempTfCode(msg: TempTfMessage): string | null {
   const text = messagePlainText(msg);
   if (!text) return null;
-  const hinted = text.match(/(?:code|otp|verification|verify|passcode|pin|验证码)[^\d#]{0,80}(?<!#|\d)(\d{6})(?!\d)/i);
+  const hinted = text.match(/(?:code|otp|verification|verify|passcode|pin|验证码)[\s\S]{0,80}?(?<!#|\d)(\d{6})(?!\d)/i);
   if (hinted) return hinted[1];
   const fallback = text.match(/(?:^|[^\d#])(\d{6})(?!\d)/);
   return fallback ? fallback[1] : null;

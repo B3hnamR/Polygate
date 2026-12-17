@@ -205,14 +205,14 @@ export async function tempMailLolCreateInbox(
 /** Fetch emails received since `sinceMs` from a TempMail.lol v3 inbox (`GET /v3/inboxes/:token/emails`). */
 export async function tempMailLolFetchEmails(
   token: string,
-  opts: { sinceMs?: number; limit?: number; routeId?: string; fetchImpl?: typeof fetch } = {}
+  opts: { sinceMs?: number; limit?: number; apiKey?: string; routeId?: string; fetchImpl?: typeof fetch } = {}
 ): Promise<{ emails: TempMailLolEmail[]; expired: boolean }> {
   const qs = new URLSearchParams();
   if (opts.sinceMs && opts.sinceMs > 0) qs.set('since', String(Math.floor(opts.sinceMs)));
   qs.set('limit', String(opts.limit ?? 20));
   const { data } = await tempMailLolRequest<{ emails?: unknown; expired?: unknown }>(
     `/inboxes/${encodeURIComponent(token)}/emails?${qs.toString()}`,
-    { routeId: opts.routeId, fetchImpl: opts.fetchImpl, timeoutMs: 12_000 }
+    { apiKey: opts.apiKey, routeId: opts.routeId, fetchImpl: opts.fetchImpl, timeoutMs: 12_000 }
   );
   return {
     emails: Array.isArray(data?.emails) ? (data.emails as TempMailLolEmail[]) : [],
@@ -223,11 +223,12 @@ export async function tempMailLolFetchEmails(
 /** Best-effort deletion of a TempMail.lol v3 inbox when signup ends or cancels. */
 export async function tempMailLolDeleteInbox(
   token: string,
-  opts: { routeId?: string; fetchImpl?: typeof fetch } = {}
+  opts: { apiKey?: string; routeId?: string; fetchImpl?: typeof fetch } = {}
 ): Promise<void> {
   if (!token) return;
   await tempMailLolRequest(`/inboxes/${encodeURIComponent(token)}`, {
     method: 'DELETE',
+    apiKey: opts.apiKey,
     routeId: opts.routeId,
     fetchImpl: opts.fetchImpl,
     timeoutMs: 8_000,
@@ -259,7 +260,7 @@ function messagePlainText(msg: TempMailLolEmail): string {
 export function extractTempMailLolCode(msg: TempMailLolEmail): string | null {
   const text = messagePlainText(msg);
   if (!text) return null;
-  const hinted = text.match(/(?:code|otp|verification|verify|passcode|pin|验证码)[^\d#]{0,80}(?<!#|\d)(\d{6})(?!\d)/i);
+  const hinted = text.match(/(?:code|otp|verification|verify|passcode|pin|验证码)[\s\S]{0,80}?(?<!#|\d)(\d{6})(?!\d)/i);
   if (hinted) return hinted[1];
   const fallback = text.match(/(?:^|[^\d#])(\d{6})(?!\d)/);
   return fallback ? fallback[1] : null;
@@ -277,16 +278,20 @@ export function extractTempMailLolLink(msg: TempMailLolEmail): string | null {
 /** Poll a TempMail.lol v3 inbox once for the newest verification code or link. */
 export async function pollTempMailLolVerification(
   token: string,
-  opts: { sinceMs?: number; routeId?: string; fetchImpl?: typeof fetch } = {}
+  opts: { sinceMs?: number; apiKey?: string; routeId?: string; fetchImpl?: typeof fetch } = {}
 ): Promise<{ code?: string; link?: string; from?: string; subject?: string } | null> {
   const minTs = opts.sinceMs ? Math.max(0, opts.sinceMs - 60_000) : 0;
   const res = await tempMailLolFetchEmails(token, {
     sinceMs: minTs,
     limit: 20,
+    apiKey: opts.apiKey,
     routeId: opts.routeId,
     fetchImpl: opts.fetchImpl,
   });
-  if (!res.emails.length) return null;
+  if (!res.emails.length) {
+    if (res.expired) throw new GatewayError('TempMail.lol inbox expired before verification email arrived.', 410);
+    return null;
+  }
   const sorted = [...res.emails].sort((a, b) => Number(b.date || 0) - Number(a.date || 0));
   for (const msg of sorted) {
     const code = extractTempMailLolCode(msg);

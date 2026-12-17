@@ -217,10 +217,12 @@ export async function pollLogin(state:string):Promise<{done:boolean;uid?:string;
           reason:a.credits===0||a.exceeded?'Skipped · 0 credits':'Skipped · credits unverified',
         };
       }
-      if(old)store.accounts[store.accounts.indexOf(old)]=a;else store.accounts.push(a);
+      const oldIdx=store.accounts.findIndex(x=>x.uid===login.uid);
+      if(oldIdx>=0)store.accounts[oldIdx]=a;else store.accounts.push(a);
       persist();return {done:true,uid:a.uid,name:a.name,credits:a.credits};
     }
-    if(old)store.accounts[store.accounts.indexOf(old)]=a;else store.accounts.push(a);
+    const oldIdx=store.accounts.findIndex(x=>x.uid===login.uid);
+    if(oldIdx>=0)store.accounts[oldIdx]=a;else store.accounts.push(a);
     pending.delete(state);persist();await quota(a,s.route).catch(()=>{});return {done:true,uid:a.uid,name:a.name,credits:a.credits};
   }finally{s.busy=false;}
 }

@@ -45,6 +45,7 @@ export const DEFAULT_QWEN_AUTOGEN_CONFIG: QwenAutoGenConfig = {
   vpnMode: 'spread',
   vpnPick: '',
   pinnedProxy: '',
+  mailProvider: undefined,
   domain: '',
   timeoutMinutes: 10,
   failureLimit: 5,
@@ -117,6 +118,7 @@ export class QwenAutoGenController {
   private finishedAt = 0;
   private provider?: Provider;
   private loopTimer?: ReturnType<typeof setTimeout>;
+  private starting = false;
 
   constructor(hooks: QwenAutoGenHooks = {}) {
     this.hooks = hooks;
@@ -170,43 +172,48 @@ export class QwenAutoGenController {
   }
 
   async start(p: Provider, override?: Partial<QwenAutoGenConfig>): Promise<QwenAutoGenSnapshot> {
-    if (ACTIVE_STATUSES.has(this.status)) {
+    if (this.starting || ACTIVE_STATUSES.has(this.status)) {
       throw new GatewayError('QwenWork Auto Generate is already active. Stop or pause it first.', 409);
     }
-    const cfg = override ? this.updateConfig(override) : this.savedConfig();
-    if (cfg.sources.includes('pin') && !/^https?:\/\/|^socks[45][ah]?:\/\//.test(cfg.pinnedProxy.trim())) {
-      throw new GatewayError('Pinned proxy must be an http(s) or socks URL.', 400);
-    }
-    if (this.hooks.preflight) {
-      await this.hooks.preflight(cfg);
-    } else {
-      requireChromium();
-      const mailSource = cfg.mailProvider || qwenMailProvider();
-      if (mailSource === 'cloudflare' && !withMailScope('qwenwork', () => isMailReady() && usableMailDomains().length > 0)) {
-        throw new GatewayError('Configure and verify your Cloudflare mail inbox (QwenWork → Email setup) before starting QwenWork Auto Generate.', 409);
+    this.starting = true;
+    try {
+      const cfg = override ? this.updateConfig(override) : this.savedConfig();
+      if (cfg.sources.includes('pin') && !/^https?:\/\/|^socks[45][ah]?:\/\//.test(cfg.pinnedProxy.trim())) {
+        throw new GatewayError('Pinned proxy must be an http(s) or socks URL.', 400);
       }
-      if (mailSource === 'tempmail_lol' && !qwenTempMailLolReady()) {
-        throw new GatewayError('Save your TempMail.lol API key (QwenWork → Email setup) before starting QwenWork Auto Generate.', 409);
+      if (this.hooks.preflight) {
+        await this.hooks.preflight(cfg);
+      } else {
+        requireChromium();
+        const mailSource = cfg.mailProvider || qwenMailProvider();
+        if (mailSource === 'cloudflare' && !withMailScope('qwenwork', () => isMailReady() && usableMailDomains().length > 0)) {
+          throw new GatewayError('Configure and verify your Cloudflare mail inbox (QwenWork → Email setup) before starting QwenWork Auto Generate.', 409);
+        }
+        if (mailSource === 'tempmail_lol' && !qwenTempMailLolReady()) {
+          throw new GatewayError('Save your TempMail.lol API key (QwenWork → Email setup) before starting QwenWork Auto Generate.', 409);
+        }
+        const exit = await resolveQwenExit(cfg.sources, { pinnedProxy: cfg.pinnedProxy, vpnMode: cfg.vpnMode, vpnPick: cfg.vpnPick, checkOnly: true });
+        if (!exit) throw new GatewayError('None of the chosen PolyGate exits are ready right now.', 409);
       }
-      const exit = await resolveQwenExit(cfg.sources, { pinnedProxy: cfg.pinnedProxy, vpnMode: cfg.vpnMode, vpnPick: cfg.vpnPick, checkOnly: true });
-      if (!exit) throw new GatewayError('None of the chosen PolyGate exits are ready right now.', 409);
-    }
 
-    this.provider = p;
-    this.runId = randomUUID().slice(0, 8);
-    this.runConfig = cfg;
-    this.status = 'running';
-    this.reason = '';
-    this.counts = { attempts: 0, completedAttempts: 0, succeeded: 0, failed: 0, consecutiveFailures: 0 };
-    this.active.clear();
-    this.readyAt = {};
-    this.events = [];
-    this.startedAt = Date.now();
-    this.finishedAt = 0;
-    this.pushEvent(`Auto Generate started (${cfg.mode === 'goal' ? `target ${cfg.target}` : `${cfg.attemptLimit} attempts`}, ${cfg.concurrency} parallel).`);
-    logEvent('info', 'qwenwork-signup', `QwenWork Auto Generate started (${this.runId})`);
-    this.scheduleLoop(10);
-    return this.snapshot();
+      this.provider = p;
+      this.runId = randomUUID().slice(0, 8);
+      this.runConfig = cfg;
+      this.status = 'running';
+      this.reason = '';
+      this.counts = { attempts: 0, completedAttempts: 0, succeeded: 0, failed: 0, consecutiveFailures: 0 };
+      this.active.clear();
+      this.readyAt = {};
+      this.events = [];
+      this.startedAt = Date.now();
+      this.finishedAt = 0;
+      this.pushEvent(`Auto Generate started (${cfg.mode === 'goal' ? `target ${cfg.target}` : `${cfg.attemptLimit} attempts`}, ${cfg.concurrency} parallel).`);
+      logEvent('info', 'qwenwork-signup', `QwenWork Auto Generate started (${this.runId})`);
+      this.scheduleLoop(10);
+      return this.snapshot();
+    } finally {
+      this.starting = false;
+    }
   }
 
   pause(): QwenAutoGenSnapshot {
@@ -296,13 +303,14 @@ export class QwenAutoGenController {
     if (this.status === 'running') {
       const openReady = Array.from({ length: this.runConfig.concurrency }, (_, i) => i)
         .some(i => ![...this.active.values()].some(s => s.slotIndex === i) && (this.readyAt[i] || 0) <= Date.now());
-      this.scheduleLoop(openReady && this.budgetRemaining() && !this.targetReached() ? 25 : Math.max(100, soonestDelay));
+      const goalAtCapacity = this.runConfig.mode === 'goal' && this.counts.succeeded + this.active.size >= this.runConfig.target;
+      this.scheduleLoop(openReady && this.budgetRemaining() && !this.targetReached() && !goalAtCapacity ? 25 : Math.max(250, soonestDelay));
     }
   }
 
   private async launchSlot(slotIndex: number): Promise<void> {
     if (!this.provider) return;
-    const key = `slot-${this.counts.attempts}`;
+    const key = `${this.runId}-slot-${this.counts.attempts}`;
     const slot = { slotIndex, stop: () => {}, cancelled: false };
     this.active.set(key, slot);
     const onDone = (doneJob: SignupJob) => this.finishSlot(key, doneJob.state === 'complete', doneJob.state === 'cancelled', doneJob.message);
@@ -332,7 +340,7 @@ export class QwenAutoGenController {
         slot.stop();
       }
     } catch (e: any) {
-      this.finishSlot(key, false, false, e?.message || 'Failed to launch worker');
+      this.finishSlot(key, false, slot.cancelled, e?.message || 'Failed to launch worker');
     }
   }
 

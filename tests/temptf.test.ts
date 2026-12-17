@@ -82,4 +82,12 @@ test('extractTempTfCode and extractTempTfLink decode HTML and ignore stale times
 
   const hit = await pollTempTfVerification('test@outlook.com', { sinceMs: now - 10_000, fetchImpl: fakeFetch });
   expect(hit?.code).toBe('654321');
+
+  expect(extractTempTfCode({
+    subject: 'Verification code',
+    body: 'This code expires in 10 minutes: 948271',
+  })).toBe('948271');
+
+  const html200 = (async () => new Response('<html>blocked</html>', { status: 200, headers: { 'content-type': 'text/html' } })) as unknown as typeof fetch;
+  await expect(tempTfNewEmail(undefined, html200)).rejects.toThrow(/non-JSON response/i);
 });

@@ -310,6 +310,7 @@ test('QwenAutoGenController validates config, tracks goal completion, and enforc
     const p = provider();
     expect(() => validateQwenAutoGenConfig({ mode: 'goal', target: 5, attemptLimit: 2 })).toThrow(/attemptLimit/);
     expect(() => validateQwenAutoGenConfig({ concurrency: 9 })).toThrow(/concurrency/);
+    expect(validateQwenAutoGenConfig({ mailProvider: 'tempmail_lol' }).mailProvider).toBe('tempmail_lol');
 
     let seq = 0;
     let shouldFail = false;

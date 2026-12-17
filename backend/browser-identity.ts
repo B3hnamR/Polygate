@@ -233,32 +233,46 @@ export function identityLogLine(id: BrowserIdentity): string {
 }
 
 export function baseScript(id: BrowserIdentity): string {
+  const navTarget = `typeof Navigator !== 'undefined' ? Navigator.prototype : navigator`;
+  const langs = id.locale.toLowerCase().startsWith('en') ? [id.locale] : [id.locale, 'en'];
   return `
-Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-Object.defineProperty(navigator, 'vendor', { get: () => 'Google Inc.' });
-Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });
-Object.defineProperty(navigator, 'languages', { get: () => [${JSON.stringify(id.locale)}, 'en'] });
+Object.defineProperty(${navTarget}, 'webdriver', { get: () => undefined, configurable: true });
+Object.defineProperty(${navTarget}, 'vendor', { get: () => 'Google Inc.', configurable: true });
+Object.defineProperty(${navTarget}, 'platform', { get: () => 'Win32', configurable: true });
+Object.defineProperty(${navTarget}, 'languages', { get: () => ${JSON.stringify(langs)}, configurable: true });
 
 window.chrome = {
     app: { isInstalled: false },
     runtime: {}
 };
 
-Object.defineProperty(navigator, 'plugins', {
+Object.defineProperty(${navTarget}, 'plugins', {
+    configurable: true,
     get: () => {
-        const arr = [
+        const items = [
             { name: 'PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format', length: 1 },
             { name: 'Chrome PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format', length: 1 },
             { name: 'Chromium PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format', length: 1 },
             { name: 'Microsoft Edge PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format', length: 1 },
             { name: 'WebKit built-in PDF', filename: 'internal-pdf-viewer', description: 'Portable Document Format', length: 1 }
         ];
-        return arr;
+        if (typeof PluginArray !== 'undefined') {
+            const list = Object.create(PluginArray.prototype);
+            for (var i = 0; i < items.length; i++) {
+                list[i] = items[i];
+                list[items[i].name] = items[i];
+            }
+            Object.defineProperty(list, 'length', { value: items.length });
+            list.item = function (idx) { return items[idx] || null; };
+            list.namedItem = function (n) { return list[n] || null; };
+            return list;
+        }
+        return items;
     }
 });
 
-Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => ${id.hardwareConcurrency} });
-Object.defineProperty(navigator, 'deviceMemory', { get: () => ${id.deviceMemory} });
+Object.defineProperty(${navTarget}, 'hardwareConcurrency', { get: () => ${id.hardwareConcurrency}, configurable: true });
+Object.defineProperty(${navTarget}, 'deviceMemory', { get: () => ${id.deviceMemory}, configurable: true });
 `;
 }
 
@@ -293,73 +307,67 @@ export function noiseScript(id: BrowserIdentity): string {
     } catch (e) {}
     return img;
   };
+  function jitterCanvasCopy(src) {
+    if (!src || !src.width || !src.height) return null;
+    var ctx = src.getContext('2d');
+    if (!ctx) return null;
+    var copy = document.createElement('canvas');
+    copy.width = src.width;
+    copy.height = src.height;
+    var copyCtx = copy.getContext('2d');
+    if (!copyCtx) return null;
+    var img = origGetImageData.apply(ctx, [0, 0, src.width, src.height]);
+    var jitterByte = makeJitter(CS);
+    var d = img.data;
+    for (var i = 0; i < d.length; i += 997) d[i] = jitterByte(d[i]);
+    copyCtx.putImageData(img, 0, 0);
+    return copy;
+  }
   var origToDataURL = HTMLCanvasElement.prototype.toDataURL;
   HTMLCanvasElement.prototype.toDataURL = function () {
     try {
-      var ctx = this.getContext('2d');
-      if (ctx) {
-        var img = origGetImageData.apply(ctx, [0, 0, Math.max(1, this.width), Math.max(1, this.height)]);
-        var jitterByte = makeJitter(CS);
-        var d = img.data;
-        for (var i = 0; i < d.length; i += 997) d[i] = jitterByte(d[i]);
-        ctx.putImageData(img, 0, 0);
-      }
+      var copy = jitterCanvasCopy(this);
+      if (copy) return origToDataURL.apply(copy, arguments);
     } catch (e) {}
     return origToDataURL.apply(this, arguments);
   };
   var origToBlob = HTMLCanvasElement.prototype.toBlob;
   HTMLCanvasElement.prototype.toBlob = function (cb) {
     try {
-      var ctx = this.getContext('2d');
-      if (ctx) {
-        var img = origGetImageData.apply(ctx, [0, 0, Math.max(1, this.width), Math.max(1, this.height)]);
-        var jitterByte = makeJitter(CS);
-        var d = img.data;
-        for (var i = 0; i < d.length; i += 997) d[i] = jitterByte(d[i]);
-        ctx.putImageData(img, 0, 0);
-      }
+      var copy = jitterCanvasCopy(this);
+      if (copy) return origToBlob.apply(copy, arguments);
     } catch (e) {}
     return origToBlob.apply(this, arguments);
   };
 
-  function patchGL(proto, consts) {
+  function patchGL(proto) {
     var origReadPixels = proto.readPixels;
     proto.readPixels = function () {
       origReadPixels.apply(this, arguments);
       try {
-        var jitterByte = makeJitter(CS);
         var px = arguments[6];
-        if (px && px.length) {
+        if (px && typeof px.length === 'number' && px.length > 0) {
+          var jitterByte = makeJitter(CS);
           for (var i = 0; i < px.length; i += 251) px[i] = jitterByte(px[i]);
         }
       } catch (e) {}
     };
-    var origGetParameter = proto.getParameter;
-    proto.getParameter = function (p) {
-      if (consts.indexOf(p) !== -1) {
-        var v = origGetParameter.apply(this, arguments);
-        try {
-          if (typeof v === 'string' && v.length > 8) {
-            var i = WS % (v.length - 2);
-            return v.slice(0, i) + String.fromCharCode(v.charCodeAt(i + 1)) +
-                   String.fromCharCode(v.charCodeAt(i)) + v.slice(i + 2);
-          }
-        } catch (e) {}
-        return v;
-      }
-      return origGetParameter.apply(this, arguments);
-    };
   }
-  try { patchGL(WebGLRenderingContext.prototype, [37445, 37446]); } catch (e) {}
-  try { patchGL(WebGL2RenderingContext.prototype, [37445, 37446]); } catch (e) {}
+  try { patchGL(WebGLRenderingContext.prototype); } catch (e) {}
+  try { patchGL(WebGL2RenderingContext.prototype); } catch (e) {}
 
   try {
     var AC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
     if (AC) {
+      var jitteredAudio = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
       var origGetChannelData = AudioBuffer.prototype.getChannelData;
       AudioBuffer.prototype.getChannelData = function () {
         var arr = origGetChannelData.apply(this, arguments);
         try {
+          if (jitteredAudio) {
+            if (jitteredAudio.has(arr)) return arr;
+            jitteredAudio.add(arr);
+          }
           var aRand = mulberry32(AS);
           for (var i = 0; i < arr.length; i += 411) {
             arr[i] = arr[i] + (aRand() - 0.5) * 1e-7;

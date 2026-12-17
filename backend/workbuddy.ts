@@ -33,7 +33,7 @@ async function catalogFor(a:BuddyAccount,route:string){
   if(!Array.isArray(data.models))throw new GatewayError('WorkBuddy returned no catalog.',502);
   const rows=data.models.filter((m:any)=>m&&!m.disabled&&typeof m.id==='string'&&m.id.trim()&&
     !m.imageGeneration&&!m.videoGeneration&&!m.tags?.some?.((t:string)=>/^(image_generation|video_generation|embedding)$/i.test(t)));
-  const catalog=parseWorkbuddyCatalog({data:rows.map((m:any)=>({...m,id:region(a)+':'+m.id,
+  const catalog=parseWorkbuddyCatalog({data:rows.map((m:any)=>({...m,id:region(a)+':'+m.id.trim(),
     context_length:m.maxInputTokens||m.contextWindow?.defaultLength,max_output_tokens:m.maxOutputTokens,
     supports_reasoning:m.supportsReasoning||m.onlyReasoning,supports_tool_call:m.supportsToolCall,supports_images:m.supportsImages,
     paid_variant_of:m.paidVariantOf||m.paid_variant_of}))});
@@ -61,15 +61,18 @@ export async function inspectWorkbuddy(p:Provider){
     zeroCredit:ready.filter(a=>a.credits===0).length,reauth:all.filter(a=>a.disabled).length,
     cn:catalog.some(m=>m.region==='CN'),global:catalog.some(m=>m.region==='Global')}};
 }
-const candidates=(id:string)=>pool().accounts.filter(a=>eligible(a)&&id.startsWith(region(a)+':')&&a.models?.includes(id));
+const candidates=(id:string)=>pool().accounts.filter(a=>eligible(a)&&a.credits!==0&&id.startsWith(region(a)+':')&&a.models?.includes(id));
 export function workbuddyCapacity(p:Provider,id:string){
   routeForProvider(p,id,true);
   return {available:candidates(id).length,total:pool().accounts.length};
 }
 const cursors=new Map<string,number>();
-function choose(id:string){
-  const list=candidates(id);
-  if(!list.length)throw new GatewayError('No active WorkBuddy account offers this model. Refresh the catalog.',503,'provider_unavailable');
+function choose(id:string,excluded?:Set<BuddyAccount>){
+  const list=candidates(id).filter(a=>!excluded?.has(a));
+  if(!list.length){
+    if(excluded?.size)return null;
+    throw new GatewayError('No active WorkBuddy account offers this model. Refresh the catalog.',503,'provider_unavailable');
+  }
   if(pool().strategy==='sequential')return list[0];
   if(pool().strategy==='round_robin'){
     const index=(cursors.get(id)||0)%list.length;cursors.set(id,index+1);return list[index];
@@ -79,35 +82,67 @@ function choose(id:string){
   return list.find((_,i)=>(draw-=weights[i])<=0)||list[0];
 }
 export async function workbuddyChat(id:string,body:any,signal:AbortSignal,route:string,accounting?:GenerationAccounting,maxOutput?:number){
-  const a=choose(id);
-  active.set(a,(active.get(a)||0)+1);
-  let released=false;
-  function release(){
-    if(released)return;
-    released=true;active.set(a,Math.max(0,(active.get(a)||1)-1));
-    if(pool().accounts.includes(a)&&eligible(a)&&Date.now()-(a.checked||0)>300000){
-      a.checked=Date.now();void balance(a,route).catch(()=>{});
+  const tried=new Set<BuddyAccount>();
+  while(true){
+    const picked=choose(id,tried);
+    if(!picked)throw new GatewayError('No active WorkBuddy account offers this model. Refresh the catalog.',503,'provider_unavailable');
+    const a:BuddyAccount=picked;
+    tried.add(a);
+    let retriedAuth=false;
+    while(true){
+      active.set(a,(active.get(a)||0)+1);
+      let released=false;
+      function release(skipBalance=false){
+        if(released)return;
+        released=true;active.set(a,Math.max(0,(active.get(a)||1)-1));
+        if(!skipBalance&&pool().accounts.includes(a)&&eligible(a)&&Date.now()-(a.checked||0)>300000){
+          a.checked=Date.now();void balance(a,route).catch(()=>{});
+        }
+      }
+      let counted=false;
+      try{
+        await authorize(a,route);
+        if(!candidates(id).includes(a))throw new GatewayError('WorkBuddy account changed.',503);
+        const payload={...body,model:id.slice(id.indexOf(':')+1),stream:true};
+        if(payload.max_completion_tokens!=null){payload.max_tokens=payload.max_completion_tokens;delete payload.max_completion_tokens;}
+        if(maxOutput&&maxOutput>0&&typeof payload.max_tokens==='number'&&payload.max_tokens>maxOutput)payload.max_tokens=maxOutput;
+        counted=true;
+        accounting?.before(payload,undefined,undefined,a.uid);
+        const r=await completion(a,route,payload,signal);
+        if(!r.ok||!r.body){
+          accounting?.failed();
+          if(r.status===401){
+            a.expires=0;
+            if(!retriedAuth&&a.refresh){
+              retriedAuth=true;release(true);
+              await r.body?.cancel().catch(()=>{});
+              try{await authorize(a,route);continue;}catch{a.disabled=true;persist();}
+            }else{
+              a.disabled=true;persist();
+            }
+          }
+          release(true);
+          const hasNext=!!choose(id,tried);
+          if(hasNext&&!signal.aborted&&(r.status===401||r.status===402||r.status===429||r.status>=500)){
+            await r.body?.cancel().catch(()=>{});
+            break;
+          }
+          return r;
+        }
+        const reader=r.body.getReader();
+        return new Response(new ReadableStream({
+          async pull(controller){
+            try{const item=await reader.read();if(item.done){release();controller.close();}else controller.enqueue(item.value);}
+            catch(e){release();controller.error(e);}
+          },
+          cancel(reason){release();return reader.cancel(reason);}
+        }),{status:r.status,headers:r.headers});
+      }catch(e){
+        if(counted)accounting?.failed();
+        release(true);
+        if(!signal.aborted&&choose(id,tried))break;
+        throw e;
+      }
     }
   }
-  try{
-    await authorize(a,route);
-    if(!candidates(id).includes(a))throw new GatewayError('WorkBuddy account changed.',503);
-    const payload={...body,model:id.slice(id.indexOf(':')+1),stream:true};
-    if(payload.max_completion_tokens!=null){payload.max_tokens=payload.max_completion_tokens;delete payload.max_completion_tokens;}
-    if(maxOutput&&maxOutput>0&&typeof payload.max_tokens==='number'&&payload.max_tokens>maxOutput)payload.max_tokens=maxOutput;
-    accounting?.before(payload,undefined,undefined,a.uid);
-    const r=await completion(a,route,payload,signal);
-    if(!r.ok||!r.body){
-      if(r.status===401){a.expires=0;if(!a.refresh)a.disabled=true;persist();}
-      release();return r;
-    }
-    const reader=r.body.getReader();
-    return new Response(new ReadableStream({
-      async pull(controller){
-        try{const item=await reader.read();if(item.done){release();controller.close();}else controller.enqueue(item.value);}
-        catch(e){release();controller.error(e);}
-      },
-      cancel(reason){release();return reader.cancel(reason);}
-    }),{status:r.status,headers:r.headers});
-  }catch(e){release();throw e;}
 }

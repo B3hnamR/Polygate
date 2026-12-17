@@ -113,9 +113,12 @@ export default {
     } while (cursor);
     allNames.sort((a, b) => (a < b ? 1 : -1));   // descending == newest first
     const out = [];
-    for (const name of allNames.slice(0, 100)) {
-      const v = await env.MAIL.get(name);
-      if (v) { try { out.push(JSON.parse(v)); } catch (e) {} }
+    const target = allNames.slice(0, 25);
+    for (let i = 0; i < target.length; i += 10) {
+      const vals = await Promise.all(target.slice(i, i + 10).map(name => env.MAIL.get(name)));
+      for (const v of vals) {
+        if (v) { try { out.push(JSON.parse(v)); } catch (e) {} }
+      }
     }
     out.sort((a, b) => b.ts - a.ts);
     return json(out.slice(0, 20));
