@@ -74,8 +74,16 @@ export function FreebuffToolsTab({
 
   const toolMeta = TOOL_LABELS.find(t => t.id === tool)!;
 
+  const missingRequiredInput =
+    (tool === 'web-search' && !query.trim()) ||
+    (tool === 'web-fetch' && !fetchUrl.trim()) ||
+    (tool === 'docs-search' && !libraryTitle.trim()) ||
+    (tool === 'generate-image' && !imagePrompt.trim()) ||
+    ((tool === 'title' || tool === 'quick-status') && !titlePrompt.trim());
+
   async function runTool(e: React.FormEvent) {
     e.preventDefault();
+    if (missingRequiredInput) return;
     setBusy('tool');
     setError('');
     try {
@@ -293,7 +301,7 @@ export function FreebuffToolsTab({
               )}
 
               <div className="form-actions left" style={{ marginTop: 12 }}>
-                <Button variant="primary" type="submit" disabled={!!busy}>
+                <Button variant="primary" type="submit" disabled={!!busy || missingRequiredInput}>
                   {busy === 'tool' ? <Loader2 size={14} className="spin" /> : <Play size={14} />} Run{' '}
                   {toolMeta.label}
                 </Button>

@@ -113,6 +113,8 @@ export function QwenSignup({mode,onAdded,goEmail}:{mode:'manual'|'autogen';onAdd
   const [minutes,setMinutes]=useState(15);
   const [autoCfg,setAutoCfg]=useState<QwenAutoGenConfig|null>(null);
   const [autoDirty,setAutoDirty]=useState(false);
+  const [autoDrafts,setAutoDrafts]=useState<Record<string,string>>({});
+  const saveTimerRef=useRef<ReturnType<typeof setTimeout>|null>(null);
   const [expanded,setExpanded]=useState<Record<string,boolean>>({});
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -205,16 +207,51 @@ export function QwenSignup({mode,onAdded,goEmail}:{mode:'manual'|'autogen';onAdd
   function install(){
     void run(async()=>{await api('/admin/browser/install',{});await load();});
   }
-  function saveAutoConfig(next:QwenAutoGenConfig){
+  function saveAutoConfig(next:QwenAutoGenConfig,immediate=false){
     setAutoCfg(next);
     setAutoDirty(true);
-    void api('/admin/qwenwork/signup',{action:'autogen-config',config:next})
+    if(saveTimerRef.current)clearTimeout(saveTimerRef.current);
+    const commit=()=>api('/admin/qwenwork/signup',{action:'autogen-config',config:next})
       .then(()=>setAutoDirty(false),e=>setError((e as Error).message));
+    if(immediate){
+      void commit();
+      return;
+    }
+    saveTimerRef.current=setTimeout(()=>{
+      saveTimerRef.current=null;
+      void commit();
+    },400);
   }
+  useEffect(()=>()=>{if(saveTimerRef.current)clearTimeout(saveTimerRef.current);},[]);
+  type AutoNumKey='target'|'attemptLimit'|'concurrency'|'cooldownSeconds'|'failureLimit'|'timeoutMinutes';
+  const numAutoVal=(key:AutoNumKey)=>autoDrafts[key]??String(autoCfg?.[key]??'');
+  const setNumAutoVal=(key:AutoNumKey,raw:string,min:number,max:number)=>{
+    setAutoDrafts(d=>({...d,[key]:raw}));
+    if(!autoCfg||raw.trim()==='')return;
+    const n=Math.floor(Number(raw));
+    if(!Number.isFinite(n))return;
+    const clamped=Math.max(min,Math.min(max,n));
+    const next={...autoCfg,[key]:clamped};
+    if(key==='target')next.attemptLimit=Math.max(next.attemptLimit,clamped);
+    saveAutoConfig(next);
+  };
+  const blurNumAutoVal=(key:AutoNumKey,min:number,max:number)=>{
+    if(!autoCfg)return;
+    const raw=autoDrafts[key];
+    setAutoDrafts(d=>{const {[key]:_ignored,...rest}=d;return rest;});
+    if(raw===undefined)return;
+    const n=Math.floor(Number(raw));
+    const clamped=Number.isFinite(n)&&raw.trim()!==''?Math.max(min,Math.min(max,n)):min;
+    const next={...autoCfg,[key]:clamped};
+    if(key==='target')next.attemptLimit=Math.max(next.attemptLimit,clamped);
+    if(next[key]!==autoCfg[key]||next.attemptLimit!==autoCfg.attemptLimit)saveAutoConfig(next,true);
+  };
   function startAuto(){
+    if(saveTimerRef.current){clearTimeout(saveTimerRef.current);saveTimerRef.current=null;}
     void run(async()=>{
       await api('/admin/qwenwork/signup',{action:'autogen-start',config:autoCfg});
       setAutoDirty(false);
+      setAutoDrafts({});
       await load();
     });
   }
@@ -307,18 +344,18 @@ export function QwenSignup({mode,onAdded,goEmail}:{mode:'manual'|'autogen';onAdd
             <option value="goal">Reach Target Account Count</option>
             <option value="attempts">Fixed Attempt Budget</option>
           </Select></Field>
-          {autoCfg.mode==='goal'&&<Field label="Target Accounts"><input type="number" aria-label="Target accounts" min={1} max={1000} value={autoCfg.target} disabled={busy||autogenActive}
-            onChange={e=>saveAutoConfig({...autoCfg,target:Math.max(1,Number(e.target.value)||1),attemptLimit:Math.max(autoCfg.attemptLimit,Number(e.target.value)||1)})}/></Field>}
-          <Field label="Max Attempts Cap"><input type="number" aria-label="Max attempts" min={1} max={10000} value={autoCfg.attemptLimit} disabled={busy||autogenActive}
-            onChange={e=>saveAutoConfig({...autoCfg,attemptLimit:Math.max(1,Number(e.target.value)||1)})}/></Field>
-          <Field label="Concurrency (browsers)"><input type="number" aria-label="Auto parallel" min={1} max={5} value={autoCfg.concurrency} disabled={busy||autogenActive}
-            onChange={e=>saveAutoConfig({...autoCfg,concurrency:Math.max(1,Math.min(5,Number(e.target.value)||1))})}/></Field>
-          <Field label="Slot Cooldown (sec)"><input type="number" aria-label="Slot cooldown" min={0} max={3600} value={autoCfg.cooldownSeconds} disabled={busy||autogenActive}
-            onChange={e=>saveAutoConfig({...autoCfg,cooldownSeconds:Math.max(0,Number(e.target.value)||0)})}/></Field>
-          <Field label="Consecutive Failure Limit"><input type="number" aria-label="Failure limit" min={1} max={100} value={autoCfg.failureLimit} disabled={busy||autogenActive}
-            onChange={e=>saveAutoConfig({...autoCfg,failureLimit:Math.max(1,Number(e.target.value)||1)})}/></Field>
-          <Field label="Timeout (minutes)"><input type="number" aria-label="Auto timeout" min={1} max={30} value={autoCfg.timeoutMinutes} disabled={busy||autogenActive}
-            onChange={e=>saveAutoConfig({...autoCfg,timeoutMinutes:Math.max(1,Math.min(30,Number(e.target.value)||10))})}/></Field>
+          {autoCfg.mode==='goal'&&<Field label="Target Accounts"><input type="number" aria-label="Target accounts" min={1} max={1000} value={numAutoVal('target')} disabled={busy||autogenActive}
+            onChange={e=>setNumAutoVal('target',e.target.value,1,1000)} onBlur={()=>blurNumAutoVal('target',1,1000)}/></Field>}
+          <Field label="Max Attempts Cap"><input type="number" aria-label="Max attempts" min={1} max={10000} value={numAutoVal('attemptLimit')} disabled={busy||autogenActive}
+            onChange={e=>setNumAutoVal('attemptLimit',e.target.value,1,10000)} onBlur={()=>blurNumAutoVal('attemptLimit',1,10000)}/></Field>
+          <Field label="Concurrency (browsers)"><input type="number" aria-label="Auto parallel" min={1} max={5} value={numAutoVal('concurrency')} disabled={busy||autogenActive}
+            onChange={e=>setNumAutoVal('concurrency',e.target.value,1,5)} onBlur={()=>blurNumAutoVal('concurrency',1,5)}/></Field>
+          <Field label="Slot Cooldown (sec)"><input type="number" aria-label="Slot cooldown" min={0} max={3600} value={numAutoVal('cooldownSeconds')} disabled={busy||autogenActive}
+            onChange={e=>setNumAutoVal('cooldownSeconds',e.target.value,0,3600)} onBlur={()=>blurNumAutoVal('cooldownSeconds',0,3600)}/></Field>
+          <Field label="Consecutive Failure Limit"><input type="number" aria-label="Failure limit" min={1} max={100} value={numAutoVal('failureLimit')} disabled={busy||autogenActive}
+            onChange={e=>setNumAutoVal('failureLimit',e.target.value,1,100)} onBlur={()=>blurNumAutoVal('failureLimit',1,100)}/></Field>
+          <Field label="Timeout (minutes)"><input type="number" aria-label="Auto timeout" min={1} max={30} value={numAutoVal('timeoutMinutes')} disabled={busy||autogenActive}
+            onChange={e=>setNumAutoVal('timeoutMinutes',e.target.value,1,30)} onBlur={()=>blurNumAutoVal('timeoutMinutes',1,30)}/></Field>
           <Field label="Email Source"><Select aria-label="Auto email source" value={activeAutoMail} disabled={busy||autogenActive}
             onChange={v=>saveAutoConfig({...autoCfg,mailProvider:parseMailProvider(v)})}>
             <option value="cloudflare">Cloudflare Mail ({domains.length} domains)</option>

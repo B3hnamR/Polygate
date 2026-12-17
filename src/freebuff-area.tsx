@@ -8,6 +8,7 @@ import {
   FolderCode,
   KeyRound,
   Loader2,
+  Network,
   Play,
   RefreshCw,
   Search,
@@ -1189,6 +1190,7 @@ export function FreebuffArea({
   data,
   notice,
   onBack,
+  goRouting,
   onDiscover,
   onRefresh,
   onEnable,
@@ -1198,6 +1200,7 @@ export function FreebuffArea({
   data: Snapshot;
   notice: Notice;
   onBack: () => void;
+  goRouting?: () => void;
   onDiscover: () => void;
   onRefresh?: () => void;
   onEnable?: () => void;
@@ -1268,6 +1271,18 @@ export function FreebuffArea({
           ))}
         </nav>
         <div className="sidebar-bottom">
+          {goRouting && (
+            <button
+              type="button"
+              className="nav-item"
+              title="Open Routing & exits"
+              aria-label="Routing"
+              onClick={goRouting}
+            >
+              <Network size={18} />
+              <span>Routing</span>
+            </button>
+          )}
           <div className="local-status">
             <span className={`status-dot ${enabled ? 'online' : ''}`} />
             <span>

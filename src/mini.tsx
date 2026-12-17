@@ -32,6 +32,7 @@ import {
   warpLabel,
   zaiQuotaSummary,
   type DeepaiMiniAvail,
+  type FreebuffMiniAvail,
   type MiniTargetPage,
   type ZaiMiniAvail,
 } from './mini-logic';
@@ -72,6 +73,7 @@ export function MiniView({
   notice,
   zaiAvail,
   deepaiAvail,
+  freebuffAvail,
   onToggle,
   onRoute,
   onRotate,
@@ -88,6 +90,7 @@ export function MiniView({
   notice: (message: string, kind?: 'ok' | 'error') => void;
   zaiAvail?: ZaiMiniAvail | null;
   deepaiAvail?: DeepaiMiniAvail | null;
+  freebuffAvail?: FreebuffMiniAvail | null;
   onToggle: () => void;
   onRoute: (id: string) => void;
   onRotate: (value: boolean) => void;
@@ -130,9 +133,13 @@ export function MiniView({
 
   const zaiEnabled = data.settings.providers.some(p => p.kind === 'zai' && p.enabled) || (zaiAvail?.total ?? 0) > 0;
   const deepaiEnabled = data.settings.providers.some(p => p.kind === 'deepai' && p.enabled) || (deepaiAvail?.total ?? 0) > 0;
+  const freebuffEnabled = data.settings.providers.some(p => p.kind === 'freebuff' && p.enabled) || (freebuffAvail?.total ?? 0) > 0;
   const zaiSum = zaiQuotaSummary(zaiAvail);
   const dReady = Math.max(0, Number(deepaiAvail?.ready) || 0);
   const dTotal = Math.max(0, Number(deepaiAvail?.total) || 0);
+  const fbReady = Math.max(0, Number(freebuffAvail?.ready) || 0);
+  const fbTotal = Math.max(0, Number(freebuffAvail?.total) || 0);
+  const poolCardsCount = (zaiEnabled ? 1 : 0) + (deepaiEnabled ? 1 : 0) + (freebuffEnabled ? 1 : 0);
 
   useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
 
@@ -301,10 +308,22 @@ export function MiniView({
               <span>Rotating across {data.spread?.length || routes.length} exits</span>
               <button type="button" className="mini-chip" onClick={() => onFull('Routing')}>Routing <ChevronRight size={12} /></button>
             </div>
-          : <Select disabled={busy} aria-label="Route for requests" value={data.settings.routeId} onChange={id => {
-              if (id === 'warp' && managedExit === 'warp' && warp && warp.state !== 'connected') { notice('WARP is not connected yet: press Connect first.', 'error'); return; }
-              if (id === 'psiphon' && managedExit === 'psiphon' && psiphon && !psiphon.running) { notice('Psiphon is not connected yet: press Connect first.', 'error'); return; }
-              if (id === 'surfshark' && managedExit === 'surfshark' && surfshark && !surfshark.running) { notice('Surfshark is not connected yet: press Connect first.', 'error'); return; }
+          : <Select disabled={busy || working} aria-label="Route for requests" value={data.settings.routeId} onChange={id => {
+              if (id === 'warp') {
+                if (managedExit === 'warp' && warp) { if (warp.state !== 'connected') { notice('WARP is not connected yet: press Connect first.', 'error'); return; } onRoute(id); return; }
+                void api('/admin/warp/status').then((s: any) => { if (s?.state !== 'connected') { notice('WARP is not connected yet: press Connect first.', 'error'); return; } onRoute(id); }).catch(() => onRoute(id));
+                return;
+              }
+              if (id === 'psiphon') {
+                if (managedExit === 'psiphon' && psiphon) { if (!psiphon.running) { notice('Psiphon is not connected yet: press Connect first.', 'error'); return; } onRoute(id); return; }
+                void api('/admin/psiphon/status').then((s: any) => { if (!s?.running) { notice('Psiphon is not connected yet: press Connect first.', 'error'); return; } onRoute(id); }).catch(() => onRoute(id));
+                return;
+              }
+              if (id === 'surfshark') {
+                if (managedExit === 'surfshark' && surfshark) { if (!surfshark.running) { notice('Surfshark is not connected yet: press Connect first.', 'error'); return; } onRoute(id); return; }
+                void api('/admin/surfshark/status').then((s: any) => { if (!s?.running) { notice('Surfshark is not connected yet: press Connect first.', 'error'); return; } onRoute(id); }).catch(() => onRoute(id));
+                return;
+              }
               onRoute(id);
             }}>
               {routes.map(r => <option key={r.id} value={r.id}>{routeOptionLabel(r.name, data.routeInfo?.[r.id])}</option>)}
@@ -320,7 +339,7 @@ export function MiniView({
       </button>}
     </section>
 
-    {(zaiEnabled || deepaiEnabled) && <section className={`mini-pools${zaiEnabled && deepaiEnabled ? '' : ' single'}`} aria-label="Account pools">
+    {poolCardsCount > 0 && <section className={`mini-pools${poolCardsCount === 1 ? ' single' : ''}`} aria-label="Account pools">
       {zaiEnabled && <button type="button" className="mini-pool-card" onClick={() => onFull('Z.ai')} title="Open Z.ai accounts & quotas in full window">
         <div className="mini-pool-top">
           <strong>Z.ai</strong>
@@ -341,6 +360,17 @@ export function MiniView({
         </div>
         <span className="mini-pool-sub mono">
           {dTotal > 0 ? `${formatTheosCompact(deepaiAvail?.availableTheos ?? 0)} Theos` : 'Open DeepAI'}
+        </span>
+      </button>}
+      {freebuffEnabled && <button type="button" className="mini-pool-card" onClick={() => onFull('Freebuff')} title="Open Freebuff accounts & economy in full window">
+        <div className="mini-pool-top">
+          <strong>Freebuff</strong>
+          <span className={`mini-pool-count ${fbReady > 0 ? 'good' : fbTotal > 0 ? 'warn' : 'neutral'}`}>
+            {fbTotal > 0 ? `${fbReady}/${fbTotal}` : '0'}
+          </span>
+        </div>
+        <span className="mini-pool-sub mono">
+          {fbTotal > 0 ? `${Math.round(freebuffAvail?.totalFreebucks ?? 0)} FB` : 'Open Freebuff'}
         </span>
       </button>}
     </section>}

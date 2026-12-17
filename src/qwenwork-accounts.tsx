@@ -3,6 +3,7 @@ import {AlertCircle,Check,CheckCircle2,Download,KeyRound,Loader2,Plus,RefreshCw,
 import {AccountSearch} from './account-search';
 import {api} from './api';
 import {useConfirm} from './confirm';
+import {QwenDetails} from './qwenwork-controls';
 import {Badge,Button,Empty,Field,QuotaRing,Select,when} from './ui';
 
 type ProblemEntry={time:number;operation:string;code:number};
@@ -64,6 +65,7 @@ export function QwenAccounts({enabled,onChange}:{enabled:boolean;onChange:(avail
   const [remarkDraft,setRemarkDraft]=useState('');
   const [entries,setEntries]=useState<BalanceHistory[]|null>(null);
   const [openProblems,setOpenProblems]=useState('');
+  const [revision,setRevision]=useState(0);
   const {confirm,dialog}=useConfirm();
 
   const onChangeRef=useRef(onChange);onChangeRef.current=onChange;
@@ -72,6 +74,7 @@ export function QwenAccounts({enabled,onChange}:{enabled:boolean;onChange:(avail
     const res=await req('list',{},signal) as ListResponse;
     if(signal?.aborted)return;
     setList(res);
+    setRevision(r=>r+1);
     setError('');
     const now=Date.now();
     const avail=res.accounts.some(a=>isReady(a,now));
@@ -365,6 +368,9 @@ export function QwenAccounts({enabled,onChange}:{enabled:boolean;onChange:(avail
                 </div>
               </div>
               <div className="row-actions">
+                {a.disabled&&<Button variant="primary" disabled={!!busy||!!login} onClick={()=>void run('reauth:'+a.uid,async()=>setLogin(await req('login',{uid:a.uid})))}>
+                  <KeyRound size={13}/>Re-auth
+                </Button>}
                 {!a.selected&&isReady(a,now)&&<Button disabled={!!busy} onClick={()=>void run('act:'+a.uid,async()=>{await req('activate',{uid:a.uid});await load();})}>Use</Button>}
                 <Button disabled={!!busy||a.disabled} aria-label={`Refresh quota for ${a.name}`} title="Refresh account quota" onClick={()=>void run('bal:'+a.uid,async()=>{await req('balance',{uid:a.uid});await load();})}>
                   <RefreshCw size={13} className={busy==='bal:'+a.uid?'spin':''}/>
@@ -372,7 +378,7 @@ export function QwenAccounts({enabled,onChange}:{enabled:boolean;onChange:(avail
                 <Button disabled={!!busy} onClick={()=>{setEntries(null);setManageUid(managing?'':a.uid);}}>
                   <SlidersHorizontal size={13}/>{managing?'Close':'Manage'}
                 </Button>
-                <Button disabled={!!busy} onClick={()=>void run('tog:'+a.uid,async()=>{await req(a.paused?'resume':'pause',{uid:a.uid});await load();})}>
+                <Button disabled={!!busy||a.disabled} title={a.disabled?'Re-authenticate this account first':undefined} onClick={()=>void run('tog:'+a.uid,async()=>{await req(a.paused?'resume':'pause',{uid:a.uid});await load();})}>
                   {a.paused?'Resume':'Pause'}
                 </Button>
                 <button className="icon-button danger" aria-label={`Remove ${a.name}`} disabled={!!busy} onClick={async()=>{
@@ -436,6 +442,7 @@ export function QwenAccounts({enabled,onChange}:{enabled:boolean;onChange:(avail
                   <tbody>{entries.map((row,i)=><tr key={i}><td>{new Date(row.time).toLocaleString()}</td><td>{row.before}</td><td>{row.delta>0?`+${row.delta}`:row.delta}</td><td>{row.after}</td></tr>)}</tbody>
                 </table>:<p className="subtle">No recorded balance changes yet.</p>}
               </div>}
+              <div style={{marginTop:12}}><QwenDetails uid={a.uid} revision={revision}/></div>
             </div>}
 
             {!!a.problems?.length&&<div className="zai-err-foot">

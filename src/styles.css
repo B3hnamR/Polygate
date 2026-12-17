@@ -541,8 +541,8 @@ main:has(.page-content>div:not([hidden])>.pg){height:100dvh}
 .apply-tag{display:inline-block;margin-left:10px;padding:2px 9px;border:1px solid var(--line);border-radius:var(--r-pill);font-size:var(--fs-2xs);font-weight:600;letter-spacing:.01em;color:var(--text-secondary);vertical-align:middle;white-space:nowrap}
 .apply-tag.now{color:var(--green);border-color:var(--green-soft)}.apply-tag.restart,.apply-tag.dirty{color:var(--amber);border-color:var(--amber)}
 .form-actions .apply-tag.dirty{margin:0 auto 0 0}
-.settings-nav{position:sticky;top:0;z-index:4;display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 18px;padding:10px 0;background:var(--canvas);border-bottom:1px solid var(--line)}
-[data-set]{scroll-margin-top:64px}
+.settings-nav{position:sticky;top:42px;z-index:4;display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 18px;padding:10px 0;background:var(--canvas);border-bottom:1px solid var(--line)}
+[data-set]{scroll-margin-top:108px}
 /* Recovery checklist and routing preview */
 .recovery{margin-bottom:22px}.recovery h2{display:flex;align-items:center;gap:8px}
 .recovery td strong{display:block}.recovery .sev{display:inline-block;margin-bottom:4px;padding:1px 8px;border-radius:var(--r-pill);font-size:var(--fs-2xs);font-weight:600;border:1px solid var(--line);color:var(--text-secondary)}
@@ -1490,7 +1490,7 @@ a.button{text-decoration:none}
 /* Z.ai grouped sidebar + In-app captcha cards */
 .zai-nav-group{display:flex;flex-direction:column;gap:3px;margin-top:10px}.zai-nav-group:first-child{margin-top:0}
 .zai-nav-label{padding:2px 16px 3px 12px;font-size:var(--fs-2xs);font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--rail-ink2)}
-.zai-nav-badge{margin-left:auto;min-width:18px;height:18px;padding:0 6px;border-radius:var(--r-pill);background:var(--accent);color:var(--on-accent);font-size:var(--fs-2xs);font-weight:700;display:inline-flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+.zai-nav-badge{margin-left:auto;min-width:18px;height:18px;padding:0 6px;border-radius:var(--r-pill);background:color-mix(in srgb,var(--rail-ink) 20%,transparent);color:var(--rail-ink);font-size:var(--fs-2xs);font-weight:700;display:inline-flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
 @media(max-width:850px){.zai-nav-label,.zai-nav-badge{display:none}}
 
 .gen-tabs{display:inline-flex;align-items:center;gap:6px;padding:4px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface);width:fit-content;max-width:100%;flex-wrap:wrap}
@@ -1687,7 +1687,7 @@ details[data-set][open]>summary:focus-visible{outline-offset:0}
 .account-search label{display:flex;align-items:center;gap:6px;font-size:var(--fs-md)}
 .connection-status{overflow-wrap:anywhere;flex-wrap:wrap}
 .connection-status span{flex:1;min-width:min(160px,100%)}
-#root>.connection-status{position:fixed;inset:auto 8px 8px;z-index:60;margin:0;padding:10px;background:var(--surface);box-shadow:0 2px 12px rgb(0 0 0 / .15)}
+#root>.connection-status{position:fixed;inset:auto 8px 54px;z-index:60;margin:0;padding:10px;background:var(--surface);box-shadow:0 2px 12px rgb(0 0 0 / .15)}
 
 /* Freebuff v0.2.39 economy meters, detail drawers, filter pills, and tools output. */
 .fb-chip-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}

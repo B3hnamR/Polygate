@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {ArrowRight, Check, Search, Keyboard} from 'lucide-react';
 import {Dialog} from './mcp';
-import {Button, type Snapshot} from './ui';
+import {Button, Select, type Snapshot} from './ui';
 
 export function recall(key:string) {
   try { return localStorage.getItem('polygate-'+key) || ''; } catch { return ''; }
@@ -62,7 +62,7 @@ export function ShortcutHelp({desktop,close}:{desktop:boolean;close:()=>void}){
 }
 
 export function Setup({data,go,finish,perform,pending,base,apiKey,copy}:{
-  data:Snapshot;go:(page:'Models'|'Providers'|'Playground'|'Settings'|'WorkBuddy'|'QwenWork'|'Freebuff')=>void;finish:()=>void;
+  data:Snapshot;go:(page:'Models'|'Providers'|'Playground'|'Settings'|'Z.ai'|'DeepAI'|'WorkBuddy'|'QwenWork'|'Freebuff')=>void;finish:()=>void;
   perform:(name:string,path:string,body:unknown,success:string)=>Promise<any>;
   pending:string;base:string;apiKey:string;copy:(value:string)=>void;
 }){
@@ -104,18 +104,18 @@ export function Setup({data,go,finish,perform,pending,base,apiKey,copy}:{
       </button></li>)}</ol>
     <div className="setup-next">
       {index===0&&<>
-        <select aria-label="Setup provider" disabled={!!pending} value={provider?.id||''} onChange={e=>{
-          setPicked(e.target.value);remember('setup-provider',e.target.value);setChoice('');setFeedback('');setReview(0);
-        }}>{providers.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>
+        <Select aria-label="Setup provider" disabled={!!pending} value={provider?.id||''} onChange={v=>{
+          setPicked(v);remember('setup-provider',v);setChoice('');setFeedback('');setReview(0);
+        }}>{providers.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</Select>
         <button className="text-button" onClick={()=>go('Providers')}>Choose a provider</button>
-        {provider&&<Button variant="primary" disabled={!!pending} onClick={()=>!provider.enabled&&needsSetup?go(provider.kind==='qwenwork'?'QwenWork':provider.kind==='workbuddy'?'WorkBuddy':provider.kind==='freebuff'?'Freebuff':'Providers'):void advance()}>
+        {provider&&<Button variant="primary" disabled={!!pending} onClick={()=>!provider.enabled&&needsSetup?go(provider.kind==='zai'?'Z.ai':provider.kind==='deepai'?'DeepAI':provider.kind==='qwenwork'?'QwenWork':provider.kind==='workbuddy'?'WorkBuddy':provider.kind==='freebuff'?'Freebuff':'Providers'):void advance()}>
           {provider.enabled?'Continue':needsSetup?'Configure provider':'Enable provider'}<ArrowRight size={15}/></Button>}
       </>}
       {index===1&&<><p>Load the models offered by {provider.name}.</p>
         <Button onClick={()=>go('Providers')}>Provider settings</Button>
         <Button variant="primary" disabled={!!pending} onClick={()=>void advance()}>{pending?'Discovering…':'Discover models'}</Button></>}
-      {index===2&&<><select aria-label="Test model" value={model.id} disabled={!!pending} onChange={e=>{setChoice(e.target.value);setFeedback('');}}>
-        {models.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select>
+      {index===2&&<><Select aria-label="Test model" value={model.id} disabled={!!pending} onChange={v=>{setChoice(v);setFeedback('');}}>
+        {models.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</Select>
         <p>This sends a small request and may use credits.</p>
         <Button variant="primary" disabled={!!pending||!data.settings.enabled} onClick={()=>void advance()}>{pending?'Testing…':'Send test'}</Button>
         {!data.settings.enabled&&<p>Resume the gateway to run the test.</p>}</>}

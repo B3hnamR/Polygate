@@ -13,12 +13,20 @@ export type DeepaiMiniAvail = {
   totalTheos?: number;
   inFlightTotal?: number;
 };
+export type FreebuffMiniAvail = {
+  ready?: number;
+  total?: number;
+  totalFreebucks?: number;
+  totalDailyRemaining?: number;
+};
 export type MiniTargetPage =
   | 'Overview'
   | 'Models'
   | 'Providers'
   | 'Z.ai'
   | 'DeepAI'
+  | 'QwenWork'
+  | 'WorkBuddy'
   | 'Freebuff'
   | 'Proxies'
   | 'Relays'
@@ -37,6 +45,8 @@ const MINI_TARGET_PAGES: readonly MiniTargetPage[] = [
   'Providers',
   'Z.ai',
   'DeepAI',
+  'QwenWork',
+  'WorkBuddy',
   'Freebuff',
   'Proxies',
   'Relays',

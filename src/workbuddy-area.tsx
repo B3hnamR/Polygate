@@ -137,9 +137,9 @@ function Panel({data,notice=(()=>{}),provider:p,act,pending,back,play}:Props&{pr
       {tab==='Accounts'&&<Button onClick={()=>openTab('Models')}>Choose models <ChevronRight size={15}/></Button>}
       </header>
       <div className="page-content wb">
-        {qwen&&!p.enabled&&tab!=='Models'&&<div className="dialog-note info">
-          <CloudCog size={16}/>
-          <p style={{flex:1}}>The QwenWork provider is turned off. Signups and pool management still run, but gateway requests will not use it until models are enabled.</p>
+        {!p.enabled&&tab!=='Models'&&<div className="dialog-note info">
+          {qwen?<CloudCog size={16}/>:<BriefcaseBusiness size={16}/>}
+          <p style={{flex:1}}>The {name} provider is turned off. {qwen?'Signups and pool management still run, but gateway requests':'Account management still runs, but gateway requests'} will not use it until models are enabled.</p>
           <Button variant="primary" onClick={()=>openTab('Models')}>Choose models</Button>
         </div>}
       <div hidden={tab!=='Accounts'}>

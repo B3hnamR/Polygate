@@ -116,6 +116,19 @@ export function ZaiMailPage({ notice, scope = 'zai' }: { notice: Notice; scope?:
   }
 
   useEffect(() => {
+    setDirty(false);
+    setTempTfDirty(false);
+    setLolDirty(false);
+    setPreflight(null);
+    setAccounts([]);
+    setProbe(null);
+    setConflict(null);
+    setTempTfTest(null);
+    setLolTest(null);
+    setNewDomain('');
+  }, [scope]);
+
+  useEffect(() => {
     if (data && !dirty) {
       setForm({
         cfAuthMode: data.cfAuthMode || 'token',
