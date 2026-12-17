@@ -1,3 +1,4 @@
+import {PoolSidebar,PoolActions,PoolSwitch} from './pool-navigation';
 import {useWorkspaceTab} from './workspace';
 import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, Bot, ChevronRight, Cpu, Loader2, SlidersHorizontal, Users } from 'lucide-react';
@@ -348,8 +349,8 @@ export function DeepaiArea({
 
   return (
     <div className="app-shell zai-shell">
-      <aside className="sidebar zai-sidebar">
-        <div className="brand zai-brand">
+      <PoolSidebar>
+        <div className="brand zai-brand"><PoolSwitch/>
           <div className="brand-mark">
             <Cpu size={30} />
           </div>
@@ -386,7 +387,7 @@ export function DeepaiArea({
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <div className="local-status">
+          <PoolActions/><div className="local-status">
             <span className={`status-dot ${enabled ? 'online' : ''}`} />
             <span>
               {enabled ? 'Provider enabled' : 'Provider off'}
@@ -394,7 +395,7 @@ export function DeepaiArea({
             </span>
           </div>
         </div>
-      </aside>
+      </PoolSidebar>
 
       <main>
         <header className="page-header">

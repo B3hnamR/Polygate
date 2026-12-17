@@ -104,6 +104,24 @@ export function MiniView({
     ...data.settings,
     surfshark: data.surfsharkEnabled ? { enabled: true } : data.settings.surfshark,
   });
+  const [switching,setSwitching]=useState('');
+  async function switchRoute(id:string){
+    if(!['warp','psiphon','surfshark'].includes(id)){onRoute(id);return;}
+    setWorking(true);
+    try{
+      const connected=async()=>{
+        const status=await api('/admin/'+id+'/status');
+        return id==='warp'?status.state==='connected':!!status.running;
+      };
+      if(!await connected()){
+        setSwitching(id);
+        await api('/admin/'+id+'/connect',{});
+        if(!await connected())throw new Error('Connection is not ready. Your previous route is still selected.');
+      }
+      onRoute(id);
+    }catch(error){notice(error instanceof Error?error.message:'Could not connect','error');}
+    finally{setWorking(false);setSwitching('');}
+  }
   const [working, setWorking] = useState(false);
   const warpPoll = usePoll<WarpInfo>('/admin/warp/status', working ? 2000 : 6000, managedExit === 'warp');
   const psiphonPoll = usePoll<ExitGroupInfo>('/admin/psiphon/status', working ? 2000 : 6000, managedExit === 'psiphon');
@@ -139,7 +157,8 @@ export function MiniView({
   const dTotal = Math.max(0, Number(deepaiAvail?.total) || 0);
   const fbReady = Math.max(0, Number(freebuffAvail?.ready) || 0);
   const fbTotal = Math.max(0, Number(freebuffAvail?.total) || 0);
-  const poolCardsCount = (zaiEnabled ? 1 : 0) + (deepaiEnabled ? 1 : 0) + (freebuffEnabled ? 1 : 0);
+  const extras = (['QwenWork','WorkBuddy'] as const).filter(name=>data.settings.providers.some(p=>p.kind===name.toLowerCase()&&p.enabled));
+  const poolCardsCount = extras.length + (zaiEnabled ? 1 : 0) + (deepaiEnabled ? 1 : 0) + (freebuffEnabled ? 1 : 0);
 
   useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
 
@@ -308,28 +327,12 @@ export function MiniView({
               <span>Rotating across {data.spread?.length || routes.length} exits</span>
               <button type="button" className="mini-chip" onClick={() => onFull('Routing')}>Routing <ChevronRight size={12} /></button>
             </div>
-          : <Select disabled={busy || working} aria-label="Route for requests" value={data.settings.routeId} onChange={id => {
-              if (id === 'warp') {
-                if (managedExit === 'warp' && warp) { if (warp.state !== 'connected') { notice('WARP is not connected yet: press Connect first.', 'error'); return; } onRoute(id); return; }
-                void api('/admin/warp/status').then((s: any) => { if (s?.state !== 'connected') { notice('WARP is not connected yet: press Connect first.', 'error'); return; } onRoute(id); }).catch(() => onRoute(id));
-                return;
-              }
-              if (id === 'psiphon') {
-                if (managedExit === 'psiphon' && psiphon) { if (!psiphon.running) { notice('Psiphon is not connected yet: press Connect first.', 'error'); return; } onRoute(id); return; }
-                void api('/admin/psiphon/status').then((s: any) => { if (!s?.running) { notice('Psiphon is not connected yet: press Connect first.', 'error'); return; } onRoute(id); }).catch(() => onRoute(id));
-                return;
-              }
-              if (id === 'surfshark') {
-                if (managedExit === 'surfshark' && surfshark) { if (!surfshark.running) { notice('Surfshark is not connected yet: press Connect first.', 'error'); return; } onRoute(id); return; }
-                void api('/admin/surfshark/status').then((s: any) => { if (!s?.running) { notice('Surfshark is not connected yet: press Connect first.', 'error'); return; } onRoute(id); }).catch(() => onRoute(id));
-                return;
-              }
-              onRoute(id);
-            }}>
+          : <Select disabled={busy || working} aria-label="Route for requests" value={data.settings.routeId} onChange={id => void switchRoute(id)}>
               {routes.map(r => <option key={r.id} value={r.id}>{routeOptionLabel(r.name, data.routeInfo?.[r.id])}</option>)}
             </Select>}
       </div>}
 
+      <small className="subtle">{switching?'Connecting to '+switching+'…':!hud&&!data.settings.rotate?'Managed routes connect before switching.':''}</small>
       {!hud && renderExitRow()}
 
       {gs.state === 'attention' && <button type="button" className="mini-warn-btn" onClick={() => onFull(issueTargetPage(data.ready.issues[0]?.page))} title="Open the affected page in full view">
@@ -340,6 +343,9 @@ export function MiniView({
     </section>
 
     {poolCardsCount > 0 && <section className={`mini-pools${poolCardsCount === 1 ? ' single' : ''}`} aria-label="Account pools">
+       {extras.map(name=><button type="button" className="mini-pool-card" key={name} onClick={()=>onFull(name)}>
+        <div className="mini-pool-top"><strong>{name}</strong><span className="mini-pool-count">{(name==='WorkBuddy'?data.poolCounts?.workbuddy:data.poolCounts?.qwenwork)??0} ready</span></div>
+      </button>)}
       {zaiEnabled && <button type="button" className="mini-pool-card" onClick={() => onFull('Z.ai')} title="Open Z.ai accounts & quotas in full window">
         <div className="mini-pool-top">
           <strong>Z.ai</strong>

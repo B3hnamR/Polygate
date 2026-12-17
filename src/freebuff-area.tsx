@@ -1,3 +1,4 @@
+import {PoolSidebar,PoolActions,PoolSwitch} from './pool-navigation';
 import { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
@@ -1233,8 +1234,8 @@ export function FreebuffArea({
 
   return (
     <div className="app-shell zai-shell">
-      <aside className="sidebar zai-sidebar">
-        <div className="brand zai-brand">
+      <PoolSidebar>
+        <div className="brand zai-brand"><PoolSwitch/>
           <div className="brand-mark">
             <FolderCode size={30} />
           </div>
@@ -1283,7 +1284,7 @@ export function FreebuffArea({
               <span>Routing</span>
             </button>
           )}
-          <div className="local-status">
+          <PoolActions/><div className="local-status">
             <span className={`status-dot ${enabled ? 'online' : ''}`} />
             <span>
               {enabled ? 'Provider enabled' : 'Provider off'}
@@ -1291,7 +1292,7 @@ export function FreebuffArea({
             </span>
           </div>
         </div>
-      </aside>
+      </PoolSidebar>
 
       <main>
         <header className="page-header">

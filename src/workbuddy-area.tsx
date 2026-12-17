@@ -1,3 +1,5 @@
+import {useWorkspaceTab} from './workspace';
+import {PoolSidebar,PoolActions,PoolSwitch} from './pool-navigation';
 import {useEffect,useRef,useState} from 'react';
 import {ArrowLeft,Bot,Box,BriefcaseBusiness,ChevronRight,CloudCog,Mail,Network,Play,RefreshCw,Settings,Users,Workflow,Wrench} from 'lucide-react';
 import {api} from './api';
@@ -43,8 +45,8 @@ function Panel({data,notice=(()=>{}),provider:p,act,pending,back,play}:Props&{pr
     {label:'Models' as const,icon:Box,description:'Choose which WorkBuddy models to make available through PolyGate.'},
     {label:'Settings' as const,icon:Settings,description:'Control how PolyGate uses your WorkBuddy accounts.'}
   ];
-  const [tab,setTab]=useState<QwenTab>('Accounts');
-  const [visitedSettings,setVisitedSettings]=useState(false);
+  const [tab,setTab]=useWorkspaceTab<QwenTab>(p.kind+'-tab','Accounts',(qwen?QWEN_TABS:wbTabs).map(t=>({name:t.label})));
+  const [visitedSettings,setVisitedSettings]=useState(tab==='Settings');
   const title=useRef<HTMLHeadingElement>(null);
   useEffect(()=>{window.scrollTo(0,0);title.current?.focus({preventScroll:true});},[tab]);
   const [report,setReport]=useState<Report|null>(null);
@@ -100,8 +102,8 @@ function Panel({data,notice=(()=>{}),provider:p,act,pending,back,play}:Props&{pr
   const description=qwen?QWEN_TABS.find(t=>t.label===tab)?.description:wbTabs.find(t=>t.label===tab)?.description;
 
   return <div className="app-shell zai-shell wb-shell">
-    <aside className="sidebar zai-sidebar">
-      <div className="brand zai-brand"><div className="brand-mark"><Icon size={30}/></div>
+    <PoolSidebar>
+      <div className="brand zai-brand"><PoolSwitch/><div className="brand-mark"><Icon size={30}/></div>
         <span>{name}<small>{qwen?'QwenWork gateway':'Account pool'}</small></span></div>
       <button type="button" className="nav-agent nav-back" onClick={back} aria-label="Back to Polygate" title="Back to Polygate">
         <ArrowLeft size={18}/><span>Polygate<small>Back to the gateway</small></span>
@@ -124,10 +126,10 @@ function Panel({data,notice=(()=>{}),provider:p,act,pending,back,play}:Props&{pr
         <button type="button" className="nav-item" title="Routing" aria-label="Routing" disabled={locked} onClick={()=>setRouting(true)}>
           {qwen?<Workflow size={18}/>:<Network size={18}/>}<span>Routing</span>
         </button>
-        <div className="local-status"><span className={'status-dot'+(p.enabled?' online':'')}/>
+        <PoolActions/><div className="local-status"><span className={'status-dot'+(p.enabled?' online':'')}/>
           <span>{p.enabled?'Provider enabled':'Provider off'}<small>{name}</small></span></div>
       </div>
-    </aside>
+    </PoolSidebar>
     <main>
       <header className="page-header"><div>
         <div className="breadcrumb">Polygate <ChevronRight size={13}/> {name}</div>

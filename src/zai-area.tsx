@@ -1,3 +1,4 @@
+import {PoolSidebar,PoolActions,PoolSwitch} from './pool-navigation';
 import {useWorkspaceTab} from './workspace';
 import { useState } from 'react';
 import { ArrowLeft, Bot, ChevronRight, Gift, Globe, Mail, SlidersHorizontal, Stethoscope, Users, Workflow, Wrench } from 'lucide-react';
@@ -68,8 +69,8 @@ export function ZaiArea({
 
   return (
     <div className="app-shell zai-shell">
-      <aside className="sidebar zai-sidebar">
-        <div className="brand zai-brand">
+      <PoolSidebar>
+        <div className="brand zai-brand"><PoolSwitch/>
           <div className="brand-mark"><Bot size={30} /></div>
           <span>Z.ai<small>ZCode gateway</small></span>
         </div>
@@ -102,12 +103,12 @@ export function ZaiArea({
         <div className="sidebar-bottom">
           {goRouting && <button type="button" className="nav-item" title="Routing" aria-label="Routing" onClick={goRouting}><Workflow size={18} />Routing</button>}
           <button type="button" className="nav-item" title="Doctor" aria-label="Doctor" onClick={goDoctor}><Stethoscope size={18} />Doctor</button>
-          <div className="local-status">
+          <PoolActions/><div className="local-status">
             <span className={`status-dot ${enabled ? 'online' : ''}`} />
             <span>{enabled ? 'Provider enabled' : 'Provider off'}<small>{data.settings.providers.find(p => p.kind === 'zai')?.name || 'Z.ai (ZCode)'}</small></span>
           </div>
         </div>
-      </aside>
+      </PoolSidebar>
 
       <main>
         <header className="page-header">
