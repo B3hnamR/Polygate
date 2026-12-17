@@ -19,6 +19,7 @@ export type MiniTargetPage =
   | 'Providers'
   | 'Z.ai'
   | 'DeepAI'
+  | 'Freebuff'
   | 'Proxies'
   | 'Relays'
   | 'WARP'
@@ -36,6 +37,7 @@ const MINI_TARGET_PAGES: readonly MiniTargetPage[] = [
   'Providers',
   'Z.ai',
   'DeepAI',
+  'Freebuff',
   'Proxies',
   'Relays',
   'WARP',
