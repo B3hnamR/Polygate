@@ -11,15 +11,15 @@ mock = http.createServer((req, res) => { const chunks = []; req.on('data', d => 
   if (body.stream) { res.write('data: ' + JSON.stringify({ id: 'x', choices: [{ index: 0, delta: { role: 'assistant', content: 'mock says hi' } }] }) + '\n\n'); res.write('data: ' + JSON.stringify({ id: 'x', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 4 } }) + '\n\ndata: [DONE]\n\n'); return res.end(); }
   res.end(JSON.stringify({ id: 'x', choices: [{ index: 0, message: { role: 'assistant', content: 'mock says hi' }, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 4 } })); }); });
 await new Promise(r => mock.listen(0, '127.0.0.1', r)); const mport = mock.address().port;
-child = spawn(process.env.BUN_EXE || 'bun', ['--preload', './tests/setup.ts', 'backend/main.ts'], { env: { ...process.env, POLYGATE_HARNESS: '1', POLYGATE_STATE: state, POLYGATE_NO_DISCOVERY: '1', POLYGATE_ADMIN_TOKEN: token, POLYGATE_PORT: '0', POLYGATE_HOST: '127.0.0.1', POLYGATE_UI_DIST: path.resolve('dist') }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+child = spawn(process.env.BUN_EXE || 'bun', ['--preload', './tests/setup.ts', 'backend/main.ts'], { env: { ...process.env, POLYGATE_HARNESS: '1', POLYGATE_STATE: state, POLYGATE_NO_DISCOVERY: '1', POLYGATE_ADMIN_TOKEN: token, POLYGATE_PORT: '0', POLYGATE_HOST: '127.0.0.1', POLYGATE_UI_DIST: path.resolve(process.env.POLYGATE_UI_DIST || 'dist') }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 const port = await new Promise((resolve, reject) => { let b = ''; const timer = setTimeout(() => reject(new Error('Gateway startup timeout')), 30000); const fail = e => { clearTimeout(timer); reject(e); }; child.on('error', fail); child.on('exit', () => fail(new Error('Gateway exited before readiness'))); child.stdout.on('data', d => { b += d; const m = /"polygateReady":true,"port":(\d+)/.exec(b); if (m) { clearTimeout(timer); resolve(Number(m[1])); } }); });
 browser = await chromium.launch(); const context = await browser.newContext({ viewport: { width: 1360, height: 1000 }, serviceWorkers: 'block' });
 await context.route('**/*', route => { const request = route.request(); const u = new URL(request.url()); if (u.origin !== `http://127.0.0.1:${port}` || (u.pathname.startsWith('/admin/surfshark/') && (request.method() !== 'GET' || u.pathname !== '/admin/surfshark/status')) || (request.method() !== 'GET' && /\/admin\/(?:https\/(?:apply|renew)|relays\/(?:deploy|update|delete)|warp\/|proxies\/scan)/.test(u.pathname))) { failures++; return route.abort('blockedbyclient'); } return route.continue(); });
 const page = await context.newPage();
-const results = []; const errs = [];
+page.setDefaultTimeout(9000);const results = []; const errs = [];
 const expectedFailures = new Set();
 page.on('pageerror', e => errs.push('PAGE ERROR ' + String(e).slice(0, 160))); page.on('response', r => { if (r.status() >= 400 && !expectedFailures.delete(`${r.status()} ${new URL(r.url()).pathname}`)) errs.push(`${r.status()} ${r.request().method()} ${r.url().replace(/^.*?:\d+/, '')}`); });
-const step = async (name, fn) => { try { const note = await fn(); results.push(`ok    ${name}${note ? ' - ' + note : ''}`); } catch (e) { failures++; results.push(`FAIL  ${name} - ${String(e.message || e).split('\n')[0].slice(0, 200)}`); await page.keyboard.press('Escape').catch(() => {}); } };
+const step = async (name, fn) => { try { const note = await fn(); results.push(`ok    ${name}${note ? ' - ' + note : ''}`); } catch (e) { failures++; console.error(name,String(e.message||e).slice(0,480));results.push(`FAIL  ${name} - ${String(e.message || e).split('\n')[0].slice(0, 200)}`); await page.keyboard.press('Escape').catch(() => {}); } };
 const expectRefusal = async (endpoint, status, pattern, act) => {
   const before = new Set(await page.locator('[role=alert]:visible, .toast.error:visible, [data-sonner-toast][data-type=error]:visible').allTextContents());
   expectedFailures.add(`${status} ${endpoint}`);
@@ -67,7 +67,7 @@ await step('Shortcut help and persistent density',async()=>{
   await go('Overview');
 });
 await step('setup, disabled Playground, search and page restore', async () => {
-  await page.getByRole('button',{name:'Choose a provider'}).click();
+  await page.getByRole('button',{name:'Browse providers',exact:true}).click();
   await go('Playground');
   await page.getByRole('button',{name:'Enable a provider'}).click();
   await page.getByRole('heading',{name:'Providers',level:1}).waitFor();
@@ -104,6 +104,17 @@ await step('Wizard tests a mock model and completes client setup',async()=>{
   await setup.getByRole('button',{name:'Copy model ID'}).waitFor();
   await setup.getByRole('button',{name:'I connected my client'}).click();
   await expect(setup).toHaveCount(0);
+  await page.getByRole('button',{name:'Client configuration',exact:true}).click();
+  const client=page.getByRole('dialog',{name:'Connect your client'});
+  await expect(client.locator('pre')).toContainText('••••');
+  for (const [tab,text] of [['OpenCode','modelID'],['Codex','wire_api'],['Cursor / OpenAI','baseURL'],['cURL','chat/completions']]){
+    await client.getByRole('button',{name:tab,exact:true}).click();
+    await expect(client.locator('pre')).toContainText(text);
+    await expect(client.locator('pre')).toContainText('••••');
+  }
+  await client.getByRole('button',{name:'Test connection'}).click();
+  await expect(client.getByRole('status')).toContainText('Gateway accepted');
+  await page.keyboard.press('Escape');
   await expect(page.getByRole('group',{name:'Hourly activity'}).getByRole('button')).toHaveCount(24);
 });
 await step('Playground: a request returns the answer', async () => { await go('Playground'); const box = page.locator('textarea[placeholder^="Ask your model"]'); await box.fill('hello'); await page.locator('main').getByRole('button', { name: 'Send', exact: true }).click(); await page.getByText('mock says hi', { exact: true }).waitFor(); });
@@ -231,24 +242,37 @@ await step('Notifications group, filter and dismiss matching entries', async () 
   }
 });
 await step('Notifications menu opens and clears', async () => { await page.locator('.header-actions').getByRole('button', { name: /^Notifications(?:, \d+ unread)?$/ }).click(); const dialog = page.getByRole('dialog', { name: 'Notifications', exact: true }); await dialog.waitFor(); const cleared = page.waitForResponse(r => new URL(r.url()).pathname === '/admin/notifications/clear' && r.request().method() === 'POST'); await dialog.getByRole('button', { name: 'Clear', exact: true }).click(); if (!(await cleared).ok()) throw new Error('Notifications clear failed'); await dialog.getByText('No notifications yet.', { exact: false }).waitFor(); await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'hidden' }); });
-await step('Freebuff opens the official app without advertising a gateway model',async()=>{
+await step('Provider switcher, Freebuff panels, narrow drawer and return path',async()=>{
   await go('Providers');
-  const search=page.getByRole('searchbox',{name:'Search providers'});
-  await search.fill('freebuff');
-  const link=page.getByRole('link',{name:'Open Freebuff in browser'});
-  await expect(link).toHaveAttribute('href','https://freebuff.com/app');
-  await expect(link).toHaveAttribute('target','_blank');
-  await expect(page.locator('.provider-row')).toHaveCount(0);
-  await search.fill('');
+  await page.locator('.provider-topbar').getByRole('button',{name:/Freebuff/}).click();
+  for(const name of ['Accounts','Models & Protocol','Workspace','Device Worker','Tools & Extras']){
+    await page.getByRole('navigation',{name:'Freebuff'}).getByRole('button',{name,exact:true}).click();
+    await expect(page.getByRole('heading',{level:1,name,exact:true})).toBeVisible();
+  }
+  await page.getByLabel('Switch provider',{exact:true}).selectOption('DeepAI');
+  const previous=page.viewportSize();
+  try{
+    await page.setViewportSize({width:480,height:800});
+    await page.getByRole('button',{name:'Provider menu'}).click();
+    await page.getByLabel('Switch provider',{exact:true}).selectOption('Z.ai');
+    await page.getByRole('button',{name:'Provider menu'}).click();
+    await page.getByRole('button',{name:'Back to Polygate'}).click();
+  }finally{await page.setViewportSize(previous);}
+  await expect(page.getByRole('heading',{name:'Providers',level:1})).toBeVisible();
 });
 await step('WorkBuddy shortcut, account pool, login, credit history and scheduling',async()=>{
-  await page.locator('.header-actions').getByRole('button',{name:'WorkBuddy'}).click();
+  await page.locator('.provider-topbar').getByRole('button',{name:'WorkBuddy'}).click();
   const wb=page.locator('.wb-shell');
   const click=name=>wb.getByRole('button',{name,exact:true}).click();
   await click('Add account');
   await expect(wb.getByRole('link',{name:'Continue in browser'})).toHaveAttribute('href','https://www.codebuddy.ai/login');
   await expect(wb.getByText('45 / 100')).toBeVisible({timeout:8000});
-  await click('Pause');await click('Resume');await click('Manage');
+  await click('Select accounts');
+  await click('Select all');
+  await click('Pause (1)');
+  await expect(wb.getByText('1 updated.')).toBeVisible();
+  await click('Done');
+  await click('Resume');await click('Pause');await click('Resume');await click('Manage');
   await click('Credit history');await expect(wb.getByText('No credit changes recorded.',{exact:true})).toBeVisible();
   await click('Settings');await expect(wb.getByText('Weighted',{exact:true}).first()).toBeVisible();
   await click('Accounts');await expect(wb.getByText('No credit changes recorded.',{exact:true})).toBeVisible();
@@ -276,46 +300,39 @@ await step('WorkBuddy direct connection, health, model selection, routing and Pl
   await expect(page.locator('.pg-models')).toContainText('workbuddy/global:example');
 });
 await step('QwenWork account generation panel: exit choice and validation',async()=>{
-  await page.locator('.header-actions').getByRole('button',{name:'QwenWork'}).click();
+  await page.locator('.provider-topbar').getByRole('button',{name:'QwenWork'}).click();
   const qw=page.locator('.wb-shell');
-  const signup=qw.locator('.qw-signup');
-  await expect(signup.getByRole('heading',{name:'Generate account'})).toBeVisible();
-  await expect(signup.getByLabel('Signup email')).toBeVisible();
-  await expect(signup.getByRole('button',{name:'Start signup'})).toBeEnabled();
-  const pickExit=async label=>{
-    await signup.getByRole('combobox',{name:'Signup exit'}).click();
-    await page.getByRole('option',{name:label,exact:true}).click();
-  };
-  await pickExit('Pinned proxy');
-  await expect(signup.getByLabel('Pinned proxy')).toBeVisible();
-  await expect(signup.getByRole('button',{name:'Start signup'})).toBeDisabled();
-  await signup.getByLabel('Pinned proxy').fill('socks5://127.0.0.1:1080');
-  await signup.getByLabel('Signup email').fill('not-an-email');
-  await expectRefusal('/admin/qwenwork/signup',400,/Invalid signup email/,()=>signup.getByRole('button',{name:'Start signup'}).click());
-  await signup.getByLabel('Signup email').fill('');
-  await pickExit('Direct connection');
-  await expect(signup.getByRole('button',{name:'Start signup'})).toBeEnabled();
+  await qw.getByRole('button',{name:'Manual signup',exact:true}).click();
+  await expect(qw.getByLabel('Batch count')).toBeVisible();
+  await qw.getByRole('button',{name:'Pinned Proxy',exact:true}).click();
+  await expect(qw.getByLabel('Pinned proxy',{exact:true})).toBeVisible();
+  await expect(qw.getByRole('button',{name:/Start Manual Signup/})).toBeDisabled();
+  await qw.getByRole('button',{name:'Accounts',exact:true}).click();
   await qw.getByRole('button',{name:'Back to Polygate'}).click();
 });
 await step('QwenWork direct sign-in, quota, scheduling, catalog, routing and Playground',async()=>{
-  await page.locator('.header-actions').getByRole('button',{name:'QwenWork'}).click();
+  await page.locator('.provider-topbar').getByRole('button',{name:'QwenWork'}).click();
   const qw=page.locator('.wb-shell');
   const click=name=>qw.getByRole('button',{name,exact:true}).click();
-  await click('Add account');
-  await expect(qw.getByRole('link',{name:'Continue in browser'})).toHaveAttribute('href',/^https:\/\/gateway\.qwenwork\.ai\/users\/sign-in/);
-  await expect(qw.getByText('120 / 200')).toBeVisible({timeout:8000});
+  await click('Sign in with QwenWork');
+  await expect(qw.getByRole('link',{name:'Open QwenWork Sign-in'})).toHaveAttribute('href',/^https:\/\/gateway\.qwenwork\.ai\/users\/sign-in/);
+  await expect(qw.locator('.zai-card .quota-tile')).toContainText(/120\s*\/ 200/,{timeout:8000});
   await expect(qw.getByText('Example plan')).toBeVisible();
-  await expect(page.locator('.qw-signup')).toHaveCount(1);
+  await expect(qw.getByRole('button',{name:'Manual signup',exact:true})).toBeVisible();
   await click('Settings');
   await qw.getByLabel('Request interval (ms)').fill('750');
   await click('Accounts');await click('Settings');
   await expect(qw.getByLabel('Request interval (ms)')).toHaveValue('750');
+  await expect(qw.getByText('Unsaved changes')).toBeVisible();
+  await click('Discard');
+  await expect(qw.getByLabel('Request interval (ms)')).not.toHaveValue('750');
+  await qw.getByLabel('Request interval (ms)').fill('750');
   await click('Save settings');await expect(qw.getByText('Settings saved.',{exact:true})).toBeVisible();
   await click('Accounts');
-  await click('Manage');await expect(qw.getByText('Last 30 days',{exact:true})).toBeVisible();await click('Refresh quota');await click('Check balance');
-  await expect(qw.getByRole('status')).toContainText('balance 75');
-  await click('Use account');
-  await expect(qw.getByText('Selected',{exact:true})).toBeVisible();
+  await click('Manage');await expect(qw.getByText('Last 30 days',{exact:true})).toBeVisible();await qw.getByRole('button',{name:/^Refresh quota for/}).click();await click('Check balance');
+  await expect(qw.getByText(/balance 75/)).toBeVisible();
+  await click('Use');
+  await expect(qw.locator('.zai-card').getByText('Active',{exact:true})).toBeVisible();
   await click('Close');await click('Settings');
   await expect(qw.getByText('Sticky failover',{exact:true}).first()).toBeVisible();
   await click('Models');
@@ -329,7 +346,7 @@ await step('QwenWork direct sign-in, quota, scheduling, catalog, routing and Pla
   await page.keyboard.press('Escape');
   await qw.getByRole('row').filter({hasText:'messages'}).getByRole('button',{name:'Playground'}).click();
   await expect(page.locator('.pg-models')).toContainText('qwenwork/messages');
-  await page.locator('.header-actions').getByRole('button',{name:'QwenWork'}).click();
+  await page.locator('.provider-topbar').getByRole('button',{name:'QwenWork'}).click();
   await click('Back to Polygate');
   await expect(page.getByRole('heading',{name:'Playground',level:1})).toBeVisible();
 });

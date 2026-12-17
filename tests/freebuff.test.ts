@@ -973,6 +973,11 @@ test('DeviceWorker v3 enforces read_only vs full_tools, plan mode refusal, searc
   // Re-delivery with same operation ID returns cached receipt without overwriting file!
   const replay = await executeDeviceOperationV3(writeOp, cwdCanon, { safetyMode: 'full_tools', journalDir });
   expect(replay).toEqual(first);
+  const receiptQuery={...writeOp,id:'query',request:{method:'receipt',operationId:writeOp.id}};
+  const receipt=await executeDeviceOperationV3(receiptQuery,cwdCanon,{journalDir,runningIds:new Set()});
+  expect(receipt.value).toMatchObject({state:'completed',settled:true});
+  const concurrent=await executeDeviceOperationV3(receiptQuery,cwdCanon,{journalDir,runningIds:new Set(['other'])});
+  expect(concurrent.value.settled).toBe(false);
   expect(require('node:fs').readFileSync(path.join(cwdCanon, 'created.txt'), 'utf8')).toBe('modified-outside');
 
   // str_replace works in full_tools
