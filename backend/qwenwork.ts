@@ -1,3 +1,4 @@
+import {createHash,randomUUID} from 'node:crypto';
 import type {Provider,QwenAccount} from './types';
 import type {GenerationAccounting} from './providers';
 import {GatewayError} from './queue';
@@ -73,16 +74,42 @@ export function qwenCapacity(p:Provider,id:string){
   return {available:candidates(id).length,total:qPool().accounts.length};
 }
 
+const OPENAI_USER_AGENT='opencode/0.47.0-26112401 ai-sdk/provider-utils/4.0.23 runtime/node.js/22';
+const ANTHROPIC_USER_AGENT='opencode/0.47.0-26112401 ai-sdk/provider-utils/4.0.27 runtime/node.js/22';
+const ANTHROPIC_VERSION='2023-06-01';
+const ANTHROPIC_BETA='interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14';
+
+export function qwenApiHeaders(access:string,sessionId:string,messages:boolean,affinity?:string):Record<string,string>{
+  const sessionAffinity=affinity||'ses_'+createHash('sha256').update(sessionId).digest('hex').slice(0,24);
+  return {
+    authorization:'Bearer '+access,
+    'content-type':'application/json',
+    accept:'*/*',
+    'accept-language':'*',
+    'sec-fetch-mode':'cors',
+    'user-agent':messages?ANTHROPIC_USER_AGENT:OPENAI_USER_AGENT,
+    'x-mm-client-request-source':'qwenwork_desktop',
+    'x-mm-device-type':'windows',
+    'x-qwenwork-app-mode':'standard',
+    'x-session-id':sessionId,
+    'x-session-affinity':sessionAffinity,
+    'x-mm-client-request-id':randomUUID(),
+    'x-mm-client-trace-id':randomUUID().replace(/-/g,''),
+    ...(messages?{'x-api-key':access,'anthropic-version':ANTHROPIC_VERSION,'anthropic-beta':ANTHROPIC_BETA}:{}),
+  };
+}
+
 function blocks(content:any){
   if(typeof content==='string')return content?[{type:'text',text:content}]:[];
   if(!Array.isArray(content))return [];
   return content.map((b:any)=>{
-    if(b.type==='text')return {type:'text',text:b.text};
-    if(b.type==='image_url'){
+    if(typeof b==='string')return {type:'text',text:b};
+    if(b?.type==='text'||b?.type==='input_text')return {type:'text',text:String(b.text??'')};
+    if(b?.type==='image_url'){
       const url=b.image_url?.url||b.image_url;
-      const data=/^data:(image\/[\w.+-]+);base64,(.+)$/.exec(url);
+      const data=typeof url==='string'?/^data:(image\/[\w.+-]+);base64,(.+)$/.exec(url):null;
       if(data)return {type:'image',source:{type:'base64',media_type:data[1],data:data[2]}};
-      if(/^https?:\/\//.test(url))return {type:'image',source:{type:'url',url}};
+      if(typeof url==='string'&&/^https?:\/\//.test(url))return {type:'image',source:{type:'url',url}};
     }
     throw new GatewayError('Unsupported QwenWork content block.',400);
   });
@@ -93,12 +120,17 @@ export function qwenMessages(model:string,chat:any){
     let content:any[]=blocks(m.content);
     if(['system','developer'].includes(m.role)){system.push(...content);continue;}
     const role=m.role==='assistant'?'assistant':'user';
-    if(m.role==='tool')content=[{type:'tool_result',tool_use_id:m.tool_call_id,content}];
+    if(m.role==='tool')content=[{type:'tool_result',tool_use_id:m.tool_call_id,content:content.length?content:[{type:'text',text:''}]}];
     for(const call of m.tool_calls||[]){
       let input;
-      try{input=JSON.parse(call.function.arguments||'{}');}catch{throw new GatewayError('Invalid tool arguments.',400);}
-      content.push({type:'tool_use',id:call.id,name:call.function.name,input});
+      try{
+        const raw=call.function?.arguments;
+        input=typeof raw==='string'?JSON.parse(raw||'{}'):raw??{};
+        if(!input||typeof input!=='object'||Array.isArray(input))input={value:input};
+      }catch{throw new GatewayError('Invalid tool arguments.',400);}
+      content.push({type:'tool_use',id:call.id,name:call.function?.name,input});
     }
+    if(!content.length)content=[{type:'text',text:''}];
     if(messages.at(-1)?.role===role)messages.at(-1).content.push(...content);
     else messages.push({role,content});
   }
@@ -126,7 +158,7 @@ async function pace(a:QwenAccount,signal:AbortSignal){
     signal.addEventListener('abort',abort,{once:true});
   });
 }
-export async function qwenChat(id:string,chat:any,signal:AbortSignal,route:string,accounting?:GenerationAccounting){
+export async function qwenChat(id:string,chat:any,signal:AbortSignal,route:string,accounting?:GenerationAccounting,maxOutput?:number){
   const store=qPool(),list=candidates(id);
   if(!list.length)throw new GatewayError('No available QwenWork account for this model. Check quota and cooldowns.',503,'provider_unavailable');
   const manual=store.accounts.findIndex(a=>a.uid===store.next&&list.includes(a));
@@ -147,6 +179,7 @@ export async function qwenChat(id:string,chat:any,signal:AbortSignal,route:strin
     if(meta?.toggle&&input.thinking==null&&input.reasoning_effort)input.thinking=input.reasoning_effort==='none'?{type:'disabled'}:{type:'enabled',clear_thinking:false};
     const payload=messages?qwenMessages(id,input):{...input,model:id,stream:true,stream_options:{...chat.stream_options,include_usage:true}};
     if(payload.max_completion_tokens!=null){payload.max_tokens??=payload.max_completion_tokens;delete payload.max_completion_tokens;}
+    if(maxOutput&&maxOutput>0&&typeof payload.max_tokens==='number'&&payload.max_tokens>maxOutput)payload.max_tokens=maxOutput;
     let session;
     try{session=await qSession(a,route);}catch(e){
       problem(a,'Session',e instanceof GatewayError?e.status:502);
@@ -158,17 +191,27 @@ export async function qwenChat(id:string,chat:any,signal:AbortSignal,route:strin
     accounting?.before(payload,undefined,undefined,accountKey(a));
     const r=await networkFetch(session.base+(messages?'/v1/messages':'/v1/chat/completions'),{
       method:'POST',signal,redirect:'error',body:JSON.stringify(payload),
-      headers:{authorization:'Bearer '+session.access,'x-session-id':session.id,'x-qwenwork-app-mode':'standard','x-mm-client-request-id':crypto.randomUUID(),
-        'content-type':'application/json',accept:'text/event-stream',...(messages?{'x-api-key':session.access,'anthropic-version':'2023-06-01'}:{})}
+      headers:qwenApiHeaders(session.access,session.id,messages),
     },route).catch(e=>{if(!signal.aborted)problem(a,'Connection',502);throw e;});
-    if(!r.ok)problem(a,'Chat',r.status);
+    const htmlWaf=r.ok&&(r.headers.get('content-type')||'').toLowerCase().includes('text/html');
+    if(!r.ok||htmlWaf)problem(a,htmlWaf?'WAF':'Chat',htmlWaf?502:r.status);
+    if(htmlWaf){
+      await r.body?.cancel().catch(()=>{});
+      return new Response(JSON.stringify({error:{message:'QwenWork returned an HTML WAF challenge page.',type:'server_error',code:'waf_challenge'}}),{
+        status:502,
+        headers:{'content-type':'application/json'},
+      });
+    }
     if(r.ok){
       if(store.strategy==='failover'&&store.selected!==a.uid){store.selected=a.uid;persist();}
       if(a.failures||a.cooldown){a.failures=0;a.cooldown=0;persist();}
-      return messages&&r.body?new Response(toOpenAI(r.body,id),{headers:{'content-type':'text/event-stream'}}):r;
+      return messages&&r.body?new Response(toOpenAI(r.body,id,undefined,true,'QwenWork'),{headers:{'content-type':'text/event-stream'}}):r;
     }
-    const details=[400,403,429].includes(r.status)?await r.clone().json().catch(()=>null) as any:null;
-    const empty=r.status===402||(details?.error?.code??details?.code)==='balance_insufficient';
+    const rawErr=[400,403,429].includes(r.status)?await r.clone().text().catch(()=>''):'';
+    let details:any=null;
+    if(rawErr)try{details=JSON.parse(rawErr);}catch{}
+    const errCode=String(details?.error?.code??details?.code??'');
+    const empty=r.status===402||/balance_insufficient|insufficient[_ ]balance|insufficient[_ ]quota|quota[_ ]exceeded|balance is not enough|out of credits/i.test(errCode+' '+rawErr);
     if(!empty&&![401,429].includes(r.status))return r;
     if(r.status===401){
       if(a.session===session)delete a.session;

@@ -7,7 +7,17 @@ import {details,options,problem,saveOptions} from './qwenwork-options';
 import {cancellable} from './cancel';
 
 const client={client_id:'cc65e5fc-05bd-4f5d-a4e8-0df19aa3d75a',redirect_uri:'qwenwork://'};
-type PendingLogin={nonce:string;verifier:string;expires:number;busy:boolean;expected?:string;route:string};
+const CLIENT_HEADERS={
+  'x-qwenwork-version':'2.1.0',
+  'x-qwenwork-release-version':'2.1.0-26120204',
+  'x-qwenwork-build':'26120204',
+  'x-qwenwork-platform':'win32',
+  'x-qwenwork-arch':'x64',
+  'x-qwenwork-channel':'stable',
+  'x-qwenwork-app-mode':'standard',
+  'user-agent':'node',
+};
+type PendingLogin={nonce:string;verifier:string;expires:number;busy:boolean;expected?:string;route:string;requireCredits?:boolean};
 const pending=new Map<string,PendingLogin>();
 const renewing=new WeakMap<QwenAccount,Promise<void>>();
 const minting=new WeakMap<QwenAccount,Promise<NonNullable<QwenAccount['session']>>>();
@@ -32,7 +42,7 @@ async function request(path:string,route:string,token='',body?:object,extra:Reco
   let r:Response;
   try{
     r=await networkFetch(QWEN_BASE+path,{method:body?'POST':'GET',body:body?JSON.stringify(body):undefined,
-      headers:{accept:'application/json','content-type':'application/json','x-request-id':randomUUID(),'x-qwenwork-app-mode':'standard',
+      headers:{accept:'application/json','content-type':'application/json','x-request-id':randomUUID(),...CLIENT_HEADERS,
         ...(token?{authorization:'Bearer '+token}:{}),...extra},redirect:'error',signal:cancellable(20000)},route);
   }catch(e){if(e instanceof GatewayError)throw e;throw new GatewayError('Cannot reach QwenWork. Check the provider route.',502);}
   if(!r.ok){
@@ -61,12 +71,12 @@ async function authorize(a:QwenAccount,route:string){
   }
   await flight;
 }
-export async function accountRead(a:QwenAccount,route:string,path:string){
+export async function accountRead(a:QwenAccount,route:string,path:string,extra:Record<string,string>={}){
   await authorize(a,route);
-  try{return await request(path,route,a.token);}
+  try{return await request(path,route,a.token,undefined,extra);}
   catch(e){
     if(!(e instanceof GatewayError)||e.status!==401)throw e;
-    a.expires=0;await authorize(a,route);return request(path,route,a.token);
+    a.expires=0;await authorize(a,route);return request(path,route,a.token,undefined,extra);
   }
 }
 function validBase(s:string){
@@ -83,19 +93,20 @@ export function qSession(a:QwenAccount,route:string){
     if(old){
       validBase(old.base);
       if(old.expires>Date.now()+60000)return old;
-      const r=await networkFetch(old.base+'/v1/access-tokens/exchange',{method:'POST',redirect:'error',signal:cancellable(15000),
-        headers:{authorization:'Bearer '+old.access,'x-session-id':old.id,'content-type':'application/json'},
-        body:JSON.stringify({ttl_ms:7200000})},route);
-      if(r.ok){
-        const d:any=await r.json();
-        if(str(d.access_token)){
-          a.session={...old,access:d.access_token,expires:expires(d.expires_at_ms||d.expires_at,7200000)};
-          persist();return a.session;
+      try{
+        const r=await networkFetch(old.base+'/v1/access-tokens/exchange',{method:'POST',redirect:'error',signal:cancellable(15000),
+          headers:{authorization:'Bearer '+old.access,'x-session-id':old.id,'content-type':'application/json',...CLIENT_HEADERS},
+          body:JSON.stringify({ttl_ms:7200000})},route);
+        if(r.ok){
+          const d:any=await r.json();
+          if(str(d.access_token)){
+            a.session={...old,access:d.access_token,expires:expires(d.expires_at_ms||d.expires_at,7200000)};
+            persist();return a.session;
+          }
+        }else{
+          await r.body?.cancel();
         }
-      }else{
-        await r.body?.cancel();
-        if(![400,401,403,404].includes(r.status))throw new GatewayError('QwenWork session renewal failed.',r.status);
-      }
+      }catch{}
     }
     const id=old?.id||randomUUID();
     await authorize(a,route);
@@ -112,8 +123,8 @@ export function qSession(a:QwenAccount,route:string){
   })().finally(()=>minting.delete(a));
   minting.set(a,task);return task;
 }
-async function quota(a:QwenAccount,route:string){
-  const result=await accountRead(a,route,'/api/v1/adapter/user/account-context?include=user,plan,quota');
+async function quota(a:QwenAccount,route:string,save=true){
+  const result=await accountRead(a,route,'/api/v1/adapter/user/account-context?include=user,plan,quota',{'user-agent':'qoderwork/2.1.0'});
   const data=result.data??result;
   a.plan=str(data.plan?.name);
   a.subscription={};
@@ -129,10 +140,10 @@ async function quota(a:QwenAccount,route:string){
     a.history=a.history.slice(0,100);
   }
   a.exceeded=data.quota?.exceeded===true||n<=0;
-  a.credits=n;a.total=typeof data.quota.total==='number'?data.quota.total:null;a.checked=Date.now();persist();
+  a.credits=n;a.total=typeof data.quota.total==='number'?data.quota.total:null;a.checked=Date.now();if(save)persist();
 }
 async function readBalance(a:QwenAccount,route:string){
-  const payload=await accountRead(a,route,'/api/v1/adapter/user/balance');
+  const payload=await accountRead(a,route,'/api/v1/adapter/user/balance',{'user-agent':'qoderwork/2.1.0'});
   const data=payload.data??payload;
   const fields=Object.entries(data).filter(([k,v])=>['balance','available','remaining','credits','total','used'].includes(k)&&typeof v==='number'&&Number.isFinite(v));
   if(!fields.length)throw new GatewayError('QwenWork did not report a numeric balance.',502);
@@ -159,7 +170,7 @@ export async function refreshQwen(){
     }
   }finally{refreshing=false;}
 }
-export function startLogin(p:Provider,expected?:string,routeId?:string){
+export function startLogin(p:Provider,expected?:string,routeId?:string,timeoutMs?:number,opts?:{requireCredits?:boolean}){
   const store=qPool();
   const route=routeId||routeForProvider(p,'',true).id;
   if(pending.size>=20)throw new GatewayError('Too many pending QwenWork logins.',429);
@@ -167,12 +178,12 @@ export function startLogin(p:Provider,expected?:string,routeId?:string){
   const verifier=randomBytes(48).toString('base64url'),nonce=randomUUID(),state=randomUUID();
   const challenge=createHash('sha256').update(verifier).digest('base64url');
   const callback=QWEN_BASE+'/device/selectAccounts?'+new URLSearchParams({...client,challenge,challenge_method:'S256',nonce,machine_id:randomUUID()});
-  const timeout=options().loginMinutes*60000;
-  pending.set(state,{nonce,verifier,expires:Date.now()+timeout,busy:false,expected,route});
+  const timeout=timeoutMs??options().loginMinutes*60000;
+  pending.set(state,{nonce,verifier,expires:Date.now()+timeout,busy:false,expected,route,requireCredits:opts?.requireCredits===true});
   setTimeout(()=>pending.delete(state),timeout).unref();
   return {state,timeout,url:QWEN_BASE+'/users/sign-in?'+new URLSearchParams({biz_variant:'qoderwork',oauth_callback:callback})};
 }
-export async function pollLogin(state:string){
+export async function pollLogin(state:string):Promise<{done:boolean;uid?:string;name?:string;credits?:number|null;rejected?:boolean;reason?:string}>{
   const store=qPool();
   const s=pending.get(state);
   if(!s||s.expires<=Date.now())throw new GatewayError('Login expired. Start again.',400);
@@ -188,10 +199,29 @@ export async function pollLogin(state:string){
       pending.delete(state);throw new GatewayError('The signed-in account does not match this profile. Choose the matching account in your browser.',409);
     }
     const old=store.accounts.find(a=>a.uid===login.uid);
-    const a:QwenAccount={...login,name:login.name||login.uid,paused:old?.paused??false,disabled:false,
+    const a:QwenAccount={...old,...login,name:login.name||old?.name||login.uid,paused:old?.paused??false,disabled:false,
       group:old?.group||'',remark:old?.remark||'',credits:old?.credits??null,total:old?.total??null,history:old?.history||[]};
+    if(s.requireCredits){
+      const retryDelayMs=Number(process.env.POLYGATE_QWEN_SIGNUP_POLL_MS)>0?20:2000;
+      let quotaOk=true;
+      try{await quota(a,s.route,false);}catch{quotaOk=false;}
+      if(!quotaOk||a.credits==null||a.credits<=0||a.exceeded===true){
+        await new Promise(r=>setTimeout(r,retryDelayMs));
+        quotaOk=true;
+        try{await quota(a,s.route,false);}catch{quotaOk=false;}
+      }
+      pending.delete(state);
+      if(!quotaOk||a.credits==null||a.credits<=0||a.exceeded===true){
+        return {
+          done:true,rejected:true,uid:a.uid,name:a.name,credits:a.credits??0,
+          reason:a.credits===0||a.exceeded?'Skipped · 0 credits':'Skipped · credits unverified',
+        };
+      }
+      if(old)store.accounts[store.accounts.indexOf(old)]=a;else store.accounts.push(a);
+      persist();return {done:true,uid:a.uid,name:a.name,credits:a.credits};
+    }
     if(old)store.accounts[store.accounts.indexOf(old)]=a;else store.accounts.push(a);
-    pending.delete(state);persist();await quota(a,s.route).catch(()=>{});return {done:true};
+    pending.delete(state);persist();await quota(a,s.route).catch(()=>{});return {done:true,uid:a.uid,name:a.name,credits:a.credits};
   }finally{s.busy=false;}
 }
 export const cancelLogin=(state:string)=>{pending.delete(state);};
@@ -207,11 +237,90 @@ export async function qwenAccounts(p:Provider,b:any){
       if(!next)throw new GatewayError('No other eligible account.',409);
       store.next=next.uid;store.selected=next.uid;persist();return {ok:true};
     }
-    case 'list':return {accounts:store.accounts.map(a=>({uid:a.uid,name:a.name,group:a.group,remark:a.remark,region:a.plan||'—',
-      paused:a.paused,disabled:a.disabled,credits:a.credits,total:a.total,cooldown:a.cooldown,selected:a.uid===store.selected,active:0,exceeded:a.exceeded,checked:a.checked,issues:a.problems?.length||0}))};
+    case 'list':return {
+      strategy:store.strategy,
+      selected:store.selected||'',
+      accounts:store.accounts.map(a=>({uid:a.uid,name:a.name,group:a.group,remark:a.remark,region:a.plan||'—',
+        paused:a.paused,disabled:a.disabled,credits:a.credits,total:a.total,cooldown:a.cooldown,
+        expires:a.expires,hasSession:Boolean(a.session?.access&&a.session?.id),problems:(a.problems||[]).slice(0,5),
+        selected:a.uid===store.selected,active:0,exceeded:a.exceeded,checked:a.checked,issues:a.problems?.length||0})),
+    };
+    case 'refreshAll':{
+      const list=store.accounts.filter(a=>!a.disabled);
+      let refreshed=0,failed=0,cursor=0;
+      await Promise.all(Array.from({length:Math.min(4,list.length)},async()=>{
+        while(cursor<list.length){
+          const a=list[cursor++];
+          try{await quota(a,route(),false);refreshed++;}
+          catch(e){problem(a,'Quota',e instanceof GatewayError?e.status:502);failed++;}
+        }
+      }));
+      persist();
+      return {refreshed,failed,total:list.length};
+    }
+    case 'purgeUnusable':{
+      let removed=0,unknownStateKept=0;
+      const kept:QwenAccount[]=[];
+      const removedUids=new Set<string>();
+      for(const a of store.accounts){
+        if(a.disabled||a.exceeded||a.credits===0){removed++;removedUids.add(a.uid);}
+        else{if(a.credits===null)unknownStateKept++;kept.push(a);}
+      }
+      if(removed){
+        store.accounts=kept;
+        if(store.selected&&removedUids.has(store.selected))delete store.selected;
+        if(store.next&&removedUids.has(store.next))delete store.next;
+        persist();
+      }
+      return {removed,unknownStateKept};
+    }
+    case 'exportAll':return {
+      format:'polygate-qwenwork-accounts',version:1,
+      accounts:store.accounts.map(a=>({
+        user_id:a.uid,user_name:a.name,email:a.remark,account_token:a.token,refresh_token:a.refresh,
+        expires_at:a.expires,group:a.group,disabled:a.disabled,...(a.session?{session:a.session}:{}),
+      })),
+    };
+    case 'import':{
+      const text=typeof b.text==='string'?b.text.trim():'';
+      if(!text)throw new GatewayError('Paste JSON account data to import.',400);
+      let parsed:any;
+      try{parsed=JSON.parse(text);}catch{throw new GatewayError('Invalid JSON payload.',400);}
+      const rawList:any[]=Array.isArray(parsed)?parsed:Array.isArray(parsed?.accounts)?parsed.accounts:[parsed];
+      let imported=0,updated=0,skipped=0;
+      for(const item of rawList){
+        if(!item||typeof item!=='object'){skipped++;continue;}
+        const uid=str(item.user_id||item.uid);
+        const token=str(item.account_token||item.token);
+        if(!uid||!/^[a-zA-Z0-9._:@+-]{1,200}$/.test(uid)||!token){skipped++;continue;}
+        const refresh=str(item.refresh_token||item.refresh);
+        const expRaw=Number(item.expires_at||item.expires||0);
+        const exp=expRaw>0?(expRaw<1e12?expRaw*1000:expRaw):Date.now()+7*86400_000;
+        const rawSess=item.session;
+        const sess=rawSess&&typeof rawSess==='object'&&str(rawSess.id||rawSess.session_id)&&str(rawSess.access||rawSess.access_token)&&str(rawSess.base||rawSess.base_url)
+          ?{id:str(rawSess.id||rawSess.session_id),access:str(rawSess.access||rawSess.access_token),base:str(rawSess.base||rawSess.base_url).replace(/\/+$/,''),expires:expires(rawSess.expires||rawSess.expires_at,7200_000)}
+          :undefined;
+        const oldIdx=store.accounts.findIndex(a=>a.uid===uid);
+        const old=oldIdx>=0?store.accounts[oldIdx]:undefined;
+        const next:QwenAccount={
+          ...(old||{}),uid,
+          name:str(item.user_name||item.name)||old?.name||str(item.email||item.remark)||uid,
+          token,refresh:refresh||old?.refresh||'',expires:exp,
+          group:str(item.group)||old?.group||'',remark:old?.remark||str(item.email||item.remark),
+          paused:old?.paused??false,disabled:Boolean(item.disabled),
+          credits:old?.credits??null,total:old?.total??null,history:old?.history||[],
+          ...((sess||old?.session)?{session:sess||old?.session}:{}),
+        };
+        delete next.problems;delete next.cooldown;delete next.failures;
+        if(oldIdx>=0){store.accounts[oldIdx]=next;updated++;}else{store.accounts.push(next);imported++;}
+      }
+      if(!imported&&!updated)throw new GatewayError('No valid QwenWork accounts found in payload.',400);
+      persist();
+      return {imported,updated,skipped};
+    }
     case 'login':return startLogin(p,b.uid);
     case 'cancel':cancelLogin(b.state);return {ok:true};
-    case 'poll':return pollLogin(b.state);
+    case 'poll':{const r=await pollLogin(b.state);return {done:r.done};}
     case 'schedule':return {strategy:store.strategy};
     case 'saveSchedule':
       if(!['failover','round_robin'].includes(b.strategy))throw bad();

@@ -85,6 +85,10 @@ export const BROWSER_ARGS = [
   '--use-mock-keychain',
 ];
 
+export function browserArgs(headless = false): string[] {
+  return headless ? [...BROWSER_ARGS] : BROWSER_ARGS.filter(a => a !== '--hide-scrollbars' && a !== '--disable-gpu');
+}
+
 export type BrowserIdentity = {
   country: string;
   userAgent: string;
@@ -165,8 +169,8 @@ async function geoJson(fetchImpl: GeoLookup, url: string, proxy?: string, timeou
   } catch { return null; }
 }
 
-export async function exitIpGeo(proxyUrl?: string | null, fetchImpl: GeoLookup = fetch): Promise<{ country: string; timezone: string }> {
-  const key = String(proxyUrl || '__direct__');
+export async function exitIpGeo(proxyUrl?: string | null, fetchImpl: GeoLookup = fetch, fallbackHost?: string): Promise<{ country: string; timezone: string }> {
+  const key = `${proxyUrl || '__direct__'}|${fallbackHost || ''}`;
   const cached = geoCache.get(key);
   if (cached) return cached;
   let country = '', timezone = '';
@@ -177,9 +181,11 @@ export async function exitIpGeo(proxyUrl?: string | null, fetchImpl: GeoLookup =
     timezone = String(data?.timezone || '');
     if (!/^[A-Z]{2}$/.test(country)) country = '';
   }
-  if (!country && proxyUrl && proxyUrl !== '0') {
-    const host = proxyHost(proxyUrl);
-    if (host && publicIpLiteral(host)) {
+  if (!country && ((proxyUrl && proxyUrl !== '0') || fallbackHost)) {
+    const directHost = proxyHost(proxyUrl);
+    const fbHost = fallbackHost ? (proxyHost(fallbackHost) || fallbackHost) : '';
+    const host = publicIpLiteral(directHost) ? directHost : publicIpLiteral(fbHost) ? fbHost : '';
+    if (host) {
       const data = await geoJson(fetchImpl, `http://ip-api.com/json/${encodeURIComponent(host)}?fields=countryCode,timezone`);
       country = String(data?.countryCode || '').toUpperCase();
       timezone = String(data?.timezone || '');
@@ -187,15 +193,21 @@ export async function exitIpGeo(proxyUrl?: string | null, fetchImpl: GeoLookup =
     }
   }
   const result = { country, timezone };
-  geoCache.set(key, result);
+  if (country || timezone) {
+    if (geoCache.size >= 500) {
+      const oldest = geoCache.keys().next().value;
+      if (oldest !== undefined) geoCache.delete(oldest);
+    }
+    geoCache.set(key, result);
+  }
   return result;
 }
 
 export function clearGeoCache(): void { geoCache.clear(); }
 
-export async function makeIdentity(opts: { proxyUrl?: string | null; seed?: number; fetchImpl?: GeoLookup } = {}): Promise<BrowserIdentity> {
+export async function makeIdentity(opts: { proxyUrl?: string | null; fallbackHost?: string; seed?: number; fetchImpl?: GeoLookup } = {}): Promise<BrowserIdentity> {
   const rng = opts.seed !== undefined ? mulberry32(opts.seed) : mulberry32((Math.random() * 0xFFFFFFFF) >>> 0);
-  const { country, timezone } = await exitIpGeo(opts.proxyUrl, opts.fetchImpl);
+  const { country, timezone } = await exitIpGeo(opts.proxyUrl, opts.fetchImpl, opts.fallbackHost);
   const [locale, zones] = LOCALE_TZ[country] || DEFAULT_LOCALE_TZ;
   const tz = timezone || pick(rng, zones);
   const [width, height] = pick(rng, VIEWPORTS);
@@ -261,7 +273,6 @@ export function noiseScript(id: BrowserIdentity): string {
       return ((t ^ t >>> 14) >>> 0) / 4294967296;
     };
   }
-  var cRand = mulberry32(CS);
   function makeJitter(seed) {
     var rand = mulberry32(seed);
     return function (v) {

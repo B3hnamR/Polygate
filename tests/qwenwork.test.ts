@@ -4,8 +4,9 @@ import {preserveTestState} from './setup';
 import {qFixture} from './qwenwork-fixture';
 import {initialSettings,settings,publicSettings,redactError,models,withBuiltIns} from '../backend/state';
 import {startGateway} from '../backend/main';
-import {qPool,qSession} from '../backend/qwenwork-auth';
-import {qwenMessages} from '../backend/qwenwork';
+import {qPool,qSession,startLogin,pollLogin} from '../backend/qwenwork-auth';
+import {qwenApiHeaders,qwenMessages} from '../backend/qwenwork';
+import {toOpenAI} from '../backend/zai';
 
 test('QwenWork browser sign-in, model sessions, protocols, quota failover and routes',async()=>{
   const restore=preserveTestState();
@@ -120,7 +121,41 @@ test('QwenWork browser sign-in, model sessions, protocols, quota failover and ro
 });
 test('QwenWork Messages maps system, vision and tool results',()=>{
   const body=qwenMessages('messages',{messages:[{role:'system',content:'Be brief'},{role:'user',content:[{type:'image_url',image_url:{url:'https://example.com/image'}}]},
-    {role:'assistant',tool_calls:[{id:'abc',function:{name:'weather',arguments:'{}'}}]},{role:'tool',tool_call_id:'abc',content:'cold'}]});
+    {role:'assistant',tool_calls:[{id:'abc',function:{name:'weather',arguments:'{}'}},{id:'arr',function:{name:'list',arguments:'[1,2]'}}]},{role:'tool',tool_call_id:'abc',content:''},{role:'user',content:''}]});
   expect(body.system[0].text).toBe('Be brief');expect(body.messages[0].content[0].type).toBe('image');
-  expect(body.messages[1].content[0].type).toBe('tool_use');expect(body.messages[2].content[0].tool_use_id).toBe('abc');
+  expect(body.messages[1].content[0].type).toBe('tool_use');
+  expect(body.messages[1].content[1].input).toEqual({value:[1,2]});
+  expect(body.messages[2].content[0].tool_use_id).toBe('abc');
+  expect(body.messages[2].content[0].content).toEqual([{type:'text',text:''}]);
+  expect(body.messages[2].content[1]).toEqual({type:'text',text:''});
+});
+
+test('QwenWork WAF headers, timeout override, re-auth metadata preservation and stream provider label',async()=>{
+  const openHeaders=qwenApiHeaders('tok','sess-1',false);
+  expect(openHeaders['user-agent']).toContain('4.0.23');
+  expect(openHeaders['x-mm-client-request-source']).toBe('qwenwork_desktop');
+  expect(openHeaders['x-mm-device-type']).toBe('windows');
+  expect(openHeaders['x-session-affinity']).toMatch(/^ses_/);
+  expect(openHeaders['x-mm-client-trace-id']).toMatch(/^[a-f0-9]{32}$/);
+  const anthHeaders=qwenApiHeaders('tok','sess-1',true);
+  expect(anthHeaders['user-agent']).toContain('4.0.27');
+  expect(anthHeaders['anthropic-beta']).toContain('interleaved-thinking-2025-05-14');
+
+  const badStream=new Response('data: not-json\n\n').body!;
+  await expect(new Response(toOpenAI(badStream,'qwen4-max',undefined,true,'QwenWork')).text()).rejects.toThrow('QwenWork returned malformed SSE data.');
+
+  const restore=preserveTestState();
+  try{
+    const p=initialSettings().providers.find(x=>x.kind==='qwenwork')!;
+    settings.providers=[p];
+    settings.routes=[{id:'direct',name:'Direct',kind:'direct',enabled:true,url:'',models:[]}];
+    settings.routeId='direct';
+    settings.qwenwork={accounts:[{uid:'first',name:'First',token:'old',refresh:'old-r',expires:Date.now()+60000,paused:false,disabled:true,group:'team',remark:'keep me',credits:50,total:100,history:[],plan:'Pro',balance:{balance:50}}],strategy:'failover'};
+    const login=startLogin(p,'first','direct',20*60000);
+    expect(login.timeout).toBe(20*60000);
+    qFixture.id='first';
+    const done=await pollLogin(login.state);
+    expect(done).toMatchObject({done:true,uid:'first'});
+    expect(qPool().accounts[0]).toMatchObject({disabled:false,group:'team',remark:'keep me',balance:{balance:50}});
+  }finally{restore();}
 });

@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test';
 import {
-  BROWSER_ARGS, CHROME_MAJORS, LOCALE_TZ, VIEWPORTS, baseScript, clearGeoCache, exitIpGeo,
+  BROWSER_ARGS, CHROME_MAJORS, LOCALE_TZ, VIEWPORTS, baseScript, browserArgs, clearGeoCache, exitIpGeo,
   identityLogLine, isSocksProxy, makeIdentity, mulberry32, noiseScript, proxyHost, publicIpLiteral, randomUserAgent,
   type GeoLookup,
 } from '../backend/browser-identity';
@@ -140,4 +140,27 @@ test('helpers classify proxies, hosts and public IP literals', () => {
   const ua = randomUserAgent(mulberry32(5));
   expect(CHROME_MAJORS).toContain(Number(ua.split('Chrome/')[1].split('.')[0]));
   expect(BROWSER_ARGS).toContain('--disable-blink-features=AutomationControlled');
+  expect(browserArgs(false)).not.toContain('--hide-scrollbars');
+  expect(browserArgs(false)).not.toContain('--disable-gpu');
+  expect(browserArgs(true)).toContain('--hide-scrollbars');
+  expect(browserArgs(true)).toContain('--disable-gpu');
+});
+
+test('failed geo lookups are not permanently cached and fallbackHost resolves bridged SOCKS exits', async () => {
+  clearGeoCache();
+  let calls = 0;
+  const flaky: GeoLookup = async () => {
+    calls++;
+    if (calls === 1) throw new Error('temporary failure');
+    return Response.json({ countryCode: 'CA', timezone: 'America/Toronto' });
+  };
+  expect(await exitIpGeo('http://198.51.100.7:8080', flaky)).toEqual({ country: '', timezone: '' });
+  expect(await exitIpGeo('http://198.51.100.7:8080', flaky)).toEqual({ country: 'CA', timezone: 'America/Toronto' });
+  expect(calls).toBe(2);
+  clearGeoCache();
+  const socks = await exitIpGeo('http://127.0.0.1:41000', async url => {
+    if (url.includes('/json/8.8.8.8')) return Response.json({ countryCode: 'US', timezone: 'America/New_York' });
+    throw new Error('bridge blocked geo');
+  }, 'socks5://8.8.8.8:1080');
+  expect(socks).toEqual({ country: 'US', timezone: 'America/New_York' });
 });

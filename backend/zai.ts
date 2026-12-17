@@ -318,12 +318,12 @@ export function zaiBody(chat: any, model: string, deviceMid: string, sessionId: 
 
 function zaiUsage(usage: any) {
   const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
-  const cacheRead = n(usage?.cache_read_input_tokens), cacheCreate = n(usage?.cache_creation_input_tokens), input = n(usage?.input_tokens), completion = n(usage?.output_tokens);
+  const cacheRead = n(usage?.cache_read_input_tokens), cacheCreate = n(usage?.cache_creation_input_tokens), input = n(usage?.input_tokens), completion = n(usage?.output_tokens), thinking = n(usage?.thinking_tokens);
   const prompt = input !== undefined || cacheRead !== undefined || cacheCreate !== undefined ? (input ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0) : undefined;
   if (prompt !== undefined || completion !== undefined) {
     return {
       ...(prompt !== undefined ? { prompt_tokens: prompt, prompt_tokens_details: { cached_tokens: cacheRead ?? 0 } } : {}),
-      ...(completion !== undefined ? { completion_tokens: completion } : {}),
+      ...(completion !== undefined ? { completion_tokens: completion, ...(thinking !== undefined ? { completion_tokens_details: { reasoning_tokens: thinking } } : {}) } : {}),
       ...(prompt !== undefined && completion !== undefined ? { total_tokens: prompt + completion } : {}),
     };
   }
@@ -333,7 +333,7 @@ const SSE_BOUNDARY = /\r\n\r\n|\n\n|\r\r|\r\n\n|\n\r\n/;
 const sseData = (block: string) => block.split(/\r\n|\r|\n/)
   .filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n');
 
-export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string, onDone?: () => void, includeUsage = true): ReadableStream<Uint8Array> {
+export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string, onDone?: () => void, includeUsage = true, providerLabel = 'Z.ai'): ReadableStream<Uint8Array> {
   const enc = new TextEncoder(), dec = new TextDecoder();
   let buf = '', stopped = false, settled = false;
   const finish = () => { if (!settled) { settled = true; onDone?.(); } };
@@ -386,15 +386,15 @@ export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string, on
         if (includeUsage && counters) out({ id, object: 'chat.completion.chunk', created, model, choices: [], usage: counters });
         break;
       }
-      case 'error': throw streamFailure(e);
+      case 'error': throw streamFailure(e, providerLabel);
     }
   };
   const processBlock = (raw: string, ctrl: ReadableStreamDefaultController<Uint8Array>): boolean => {
     const data = sseData(raw);
     if (!data.trim() || data === '[DONE]') return false;
     let event: any;
-    try { event = JSON.parse(data); } catch { throw new Error('Z.ai returned malformed SSE data.'); }
-    if (event?.type === 'error' || (!event?.type && event?.error)) throw streamFailure(event);
+    try { event = JSON.parse(data); } catch { throw new Error(`${providerLabel} returned malformed SSE data.`); }
+    if (event?.type === 'error' || (!event?.type && event?.error)) throw streamFailure(event, providerLabel);
     if (!committed && ['message_start', 'ping'].includes(event?.type)) { prelude.push(event); return false; }
     let emitted = false;
     const out = (o: any) => { ctrl.enqueue(frame(o)); emitted = true; };
@@ -414,7 +414,7 @@ export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string, on
           buf += dec.decode();
           if (buf.trim()) { try { processBlock(buf, ctrl); } catch (e) { finish(); ctrl.error(e); return; } buf = ''; }
           finish();
-          if (!stopped) { ctrl.error(Object.assign(new Error("Z.ai's answer ended before it was complete."), { retryable: true })); return; }
+          if (!stopped) { ctrl.error(Object.assign(new Error(`${providerLabel}'s answer ended before it was complete.`), { retryable: true })); return; }
           ctrl.enqueue(enc.encode('data: [DONE]\n\n'));
           ctrl.close();
           return;
@@ -436,10 +436,10 @@ export function toOpenAI(upstream: ReadableStream<Uint8Array>, model: string, on
   });
 }
 
-function streamFailure(event: any) {
+function streamFailure(event: any, providerLabel = 'Z.ai') {
   const error = event.error || event;
   const code = String(error.code || error.type || 'api_error');
-  return Object.assign(new Error(`Z.ai: ${error.message || 'the stream reported an error'} (code ${code})`), {
+  return Object.assign(new Error(`${providerLabel}: ${error.message || 'the stream reported an error'} (code ${code})`), {
     retryable: isOverload(0, code) || ['api_error', 'server_error', 'internal_server_error'].includes(code),
   });
 }

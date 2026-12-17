@@ -108,4 +108,17 @@ test('WorkBuddy inspection, selection, routing and chat preserve region IDs thro
   expect((await post('discover',{providerId:p.id})).status).toBe(502);
   expect(models.has('workbuddy/global:example')).toBe(true);
   expect((await post('providers/delete',{id:p.id})).status).toBe(400);
+
+  // Token-limited keys work with WorkBuddy through GenerationAccounting and respect model.output ceiling.
+  buddyFixture.invalid=false;
+  const limitedKey={id:'wb-lim',name:'limited',value:'pg_wb_lim',enabled:true,limit:0,budget:5000,models:[]};
+  settings.keys.push(limitedKey);
+  try{
+    const lim=await fetch(base+'/v1/chat/completions',{method:'POST',headers:{authorization:'Bearer pg_wb_lim','content-type':'application/json'},
+      body:JSON.stringify({model:'workbuddy/global:example',max_tokens:128,messages:[{role:'user',content:'Budgeted hello'}]})});
+    expect(lim.status).toBe(200);
+    expect(await lim.text()).toContain('Direct answer');
+  }finally{
+    settings.keys=settings.keys.filter(x=>x.id!=='wb-lim');
+  }
 });

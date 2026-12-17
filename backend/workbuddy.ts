@@ -78,7 +78,7 @@ function choose(id:string){
   let draw=Math.random()*weights.reduce((a,b)=>a+b,0);
   return list.find((_,i)=>(draw-=weights[i])<=0)||list[0];
 }
-export async function workbuddyChat(id:string,body:any,signal:AbortSignal,route:string,accounting?:GenerationAccounting){
+export async function workbuddyChat(id:string,body:any,signal:AbortSignal,route:string,accounting?:GenerationAccounting,maxOutput?:number){
   const a=choose(id);
   active.set(a,(active.get(a)||0)+1);
   let released=false;
@@ -94,6 +94,7 @@ export async function workbuddyChat(id:string,body:any,signal:AbortSignal,route:
     if(!candidates(id).includes(a))throw new GatewayError('WorkBuddy account changed.',503);
     const payload={...body,model:id.slice(id.indexOf(':')+1),stream:true};
     if(payload.max_completion_tokens!=null){payload.max_tokens=payload.max_completion_tokens;delete payload.max_completion_tokens;}
+    if(maxOutput&&maxOutput>0&&typeof payload.max_tokens==='number'&&payload.max_tokens>maxOutput)payload.max_tokens=maxOutput;
     accounting?.before(payload,undefined,undefined,a.uid);
     const r=await completion(a,route,payload,signal);
     if(!r.ok||!r.body){
