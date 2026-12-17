@@ -120,3 +120,35 @@ test('pollVerificationCode retrieves the newest code and ignores link-only mail'
     restore();
   }
 });
+
+test('worker ignores CSS hex colors for OTP, targets ?kind=code, and pollVerificationCode accepts single-object worker answers', async () => {
+  const restore = preserveTestState();
+  const realFetch = globalThis.fetch;
+  try {
+    const htmlWithCss = [
+      'Content-Type: text/html',
+      '',
+      '<style>body { color: #000000; background: #123456; }</style>',
+      '<p style="color:#654321">Your verification code is <strong>908172</strong>.</p>',
+    ].join('\r\n');
+    const MAIL = kv();
+    const env = { MAIL, INBOX_SECRET: 'sec' };
+    const send = (raw: string) => {
+      const stream = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(raw)); c.close(); } });
+      return worker.default.email({ to: 'alice@example.com', from: 'noreply@qwenwork.ai', headers: new Headers(), raw: stream }, env);
+    };
+    await send('Content-Type: text/plain\r\n\r\nVerify: https://chat.z.ai/verify_email?t=keep');
+    await send(htmlWithCss);
+    expect(JSON.parse(MAIL.store.get('code:alice@example.com')!).code).toBe('908172');
+
+    updateMailSettings({ inboxUrl: 'https://zai-mail.acme.workers.dev/inbox', inboxSecret: 'sec' });
+    globalThis.fetch = (async (url: any) => worker.default.fetch(new Request(String(url)), env)) as any;
+    const polledCode = await pollVerificationCode('alice@example.com', { timeoutMs: 500, intervalMs: 50 });
+    expect(polledCode?.code).toBe('908172');
+    const polledLink = await pollVerificationLink('alice@example.com', { timeoutMs: 500, intervalMs: 50 });
+    expect(polledLink?.link).toBe('https://chat.z.ai/verify_email?t=keep');
+  } finally {
+    globalThis.fetch = realFetch;
+    restore();
+  }
+});

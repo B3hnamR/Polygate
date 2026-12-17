@@ -37,13 +37,17 @@ export default {
         if (rec.link) {
           await env.MAIL.put('link:' + to, JSON.stringify(rec), { expirationTtl: 3600 });
           await env.MAIL.put('to:' + to, JSON.stringify(rec), { expirationTtl: 3600 });
-        } else if (rec.code) {
+        }
+        if (rec.code) {
           await env.MAIL.put('code:' + to, JSON.stringify(rec), { expirationTtl: 3600 });
-          const existing = await env.MAIL.get('to:' + to);
-          if (!existing) {
-            await env.MAIL.put('to:' + to, JSON.stringify(rec), { expirationTtl: 3600 });
+          if (!rec.link) {
+            const existing = await env.MAIL.get('to:' + to);
+            if (!existing) {
+              await env.MAIL.put('to:' + to, JSON.stringify(rec), { expirationTtl: 3600 });
+            }
           }
-        } else {
+        }
+        if (!rec.link && !rec.code) {
           const existing = await env.MAIL.get('to:' + to);
           if (!existing) {
             await env.MAIL.put('to:' + to, JSON.stringify(rec), { expirationTtl: 3600 });
@@ -85,9 +89,14 @@ export default {
 
     const to = (url.searchParams.get('to') || '').toLowerCase();
     if (to) {
-      // prefer the dedicated link pointer; a code-only verification mail has
-      // its own pointer; fall back to the generic slot
-      const v = (await env.MAIL.get('link:' + to)) || (await env.MAIL.get('code:' + to)) || (await env.MAIL.get('to:' + to));
+      const kind = (url.searchParams.get('kind') || '').toLowerCase();
+      // ?kind=code / ?kind=link lets callers target a specific verification slot;
+      // the default order stays link -> code -> generic to preserve z.ai behavior.
+      const v = kind === 'code'
+        ? (await env.MAIL.get('code:' + to)) || (await env.MAIL.get('to:' + to)) || (await env.MAIL.get('link:' + to))
+        : kind === 'link'
+          ? (await env.MAIL.get('link:' + to)) || (await env.MAIL.get('to:' + to))
+          : (await env.MAIL.get('link:' + to)) || (await env.MAIL.get('code:' + to)) || (await env.MAIL.get('to:' + to));
       return json(v ? JSON.parse(v) : { error: 'none' });
     }
 
@@ -195,7 +204,9 @@ function extractVerifyLink(raw) {
     } else if (encoding && !['7bit', '8bit', 'binary'].includes(encoding)) {
       return null;
     }
-    const match = body.replace(/&amp;/gi, '&').match(/https?:\/\/[^\s"'<>]*(?:verify_email|verify|confirm|activat|token=verify)[^\s"'<>]*/i);
+    const clean = body.replace(/&amp;/gi, '&');
+    const match = clean.match(/https?:\/\/[^\s"'<>]*verify[_-]email[^\s"'<>]*/i)
+      || clean.match(/https?:\/\/[^\s"'<>]*(?:verify|confirm|activat|token=verify)[^\s"'<>]*/i);
     return match ? match[0].replace(/[)\].,;"']+$/, '') : null;
   }
   return visit(raw.replace(/\r\n/g, '\n'), 0);
@@ -208,7 +219,10 @@ function extractVerifyCode(raw) {
   let found = null;
   function scanText(text) {
     if (found) return;
-    const m = text.replace(/&amp;/gi, '&').match(/(?:^|\D)(\d{6})(?!\d)/);
+    const normalized = text.replace(/&amp;/gi, '&').replace(/&nbsp;/gi, ' ');
+    const hinted = normalized.match(/(?:code|otp|verification|verify|passcode|pin|验证码)[^\d#]{0,80}(?<!#|\d)(\d{6})(?!\d)/i);
+    if (hinted) { found = hinted[1]; return; }
+    const m = normalized.match(/(?:^|[^\d#])(\d{6})(?!\d)/);
     if (m) found = m[1];
   }
   function visit(part, depth) {
@@ -255,7 +269,14 @@ function extractVerifyCode(raw) {
     } else if (encoding && !['7bit', '8bit', 'binary'].includes(encoding)) {
       return;
     }
-    scanText(body.replace(/<[^>]+>/g, ' '));
+    const stripped = /^text\/html/i.test(type)
+      ? body
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<!--[\s\S]*?-->/g, ' ')
+          .replace(/<[^>]+>/g, ' ')
+      : body;
+    scanText(stripped);
   }
   visit(raw.replace(/\r\n/g, '\n'), 0);
   return found;

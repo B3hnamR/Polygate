@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -29,7 +30,33 @@ const deliveryRequests = new Map<string, number>();
 
 export const __mailTiming = { verifyDelayMs: 2500 };
 
-export function mailState(): VerifiedMailSettings {
+export type MailScope = 'zai' | 'qwenwork';
+const mailScopeStore = new AsyncLocalStorage<MailScope>();
+export function withMailScope<T>(scope: MailScope, fn: () => T): T {
+  return mailScopeStore.run(scope, fn);
+}
+export function currentMailScope(): MailScope {
+  return mailScopeStore.getStore() || 'zai';
+}
+const defaultWorkerName = (scope = currentMailScope()) => scope === 'qwenwork' ? 'qwen-mail' : 'zai-mail';
+
+export function mailState(scope: MailScope = currentMailScope()): VerifiedMailSettings {
+  if (scope === 'qwenwork') {
+    const q = settings.qwenwork ??= { accounts: [], strategy: 'failover' };
+    if (!q.mail) {
+      q.mail = {
+        cfAuthMode: 'token',
+        workerName: 'qwen-mail',
+        domains: [],
+        rotateDomains: true,
+        blockedDomains: [],
+      };
+    }
+    q.mail.domains ??= [];
+    q.mail.blockedDomains ??= [];
+    if (!q.mail.workerName) q.mail.workerName = 'qwen-mail';
+    return q.mail as VerifiedMailSettings;
+  }
   const z = zaiState();
   if (!z.mail) {
     z.mail = {
@@ -83,11 +110,13 @@ export function domainsInUse(mail = mailState()): string[] {
 
 function blockedDomainsSet(mail = mailState()): Set<string> {
   const blocked = new Set((mail.blockedDomains || []).map(d => normalizeDomain(d)));
-  try {
-    for (const line of readFileSync(join(stateDir, 'zai-generator', 'blocked_domains.txt'), 'utf8').split(/\r?\n/)) {
-      if (line.trim()) blocked.add(normalizeDomain(line.split('\t')[0]));
-    }
-  } catch { /* no worker block ledger yet */ }
+  if (currentMailScope() === 'zai') {
+    try {
+      for (const line of readFileSync(join(stateDir, 'zai-generator', 'blocked_domains.txt'), 'utf8').split(/\r?\n/)) {
+        if (line.trim()) blocked.add(normalizeDomain(line.split('\t')[0]));
+      }
+    } catch { /* no worker block ledger yet */ }
+  }
   return blocked;
 }
 
@@ -115,7 +144,7 @@ export function publicMailSettings(mail = mailState()) {
     cfGlobalKey: mail.cfGlobalKey ? MASK : '',
     cfGlobalKeySet: Boolean(mail.cfGlobalKey),
     cfAccountId: mail.cfAccountId || '',
-    workerName: mail.workerName || 'zai-mail',
+    workerName: mail.workerName || defaultWorkerName(),
     workerUrl: mail.workerUrl || '',
     inboxUrl: mail.inboxUrl || '',
     inboxSecret: mail.inboxSecret ? MASK : '',
@@ -163,7 +192,9 @@ export function markDomainBlocked(rawDomain: string): string[] {
 export function clearBlockedDomains(): string[] {
   const mail = mailState();
   mail.blockedDomains = [];
-  try { unlinkSync(join(stateDir, 'zai-generator', 'blocked_domains.txt')); } catch { /* no ledger yet */ }
+  if (currentMailScope() === 'zai') {
+    try { unlinkSync(join(stateDir, 'zai-generator', 'blocked_domains.txt')); } catch { /* no ledger yet */ }
+  }
   persist();
   return [];
 }
@@ -269,7 +300,8 @@ export function updateMailSettings(patch: Record<string, any>) {
       delete domain.deliveryFingerprint;
     }
   }
-  zaiState().mail = mail;
+  if (currentMailScope() === 'qwenwork') (settings.qwenwork ??= { accounts: [], strategy: 'failover' }).mail = mail;
+  else zaiState().mail = mail;
   mailRevision++;
   persist();
   return publicMailSettings(mail);
@@ -413,10 +445,12 @@ export async function domainDeliveryStatus(rawDomain: string, override?: CfAuthO
   const mail = mailState();
   const domain = normalizeDomain(rawDomain);
   const entry = mail.domains?.find(d => normalizeDomain(d.domain) === domain);
+  const scope = currentMailScope();
+  const reqKey = `${scope}:${domain}`;
   const fingerprint = entry ? deliveryFingerprint(mail, entry) : '';
   const revision = mailRevision;
-  const request = (deliveryRequests.get(domain) || 0) + 1;
-  deliveryRequests.set(domain, request);
+  const request = (deliveryRequests.get(reqKey) || 0) + 1;
+  deliveryRequests.set(reqKey, request);
   const auth: CfAuthOverride = { cfAuthMode: mail.cfAuthMode, cfApiToken: mail.cfApiToken,
     cfEmail: mail.cfEmail, cfGlobalKey: mail.cfGlobalKey, cfAccountId: mail.cfAccountId, ...override };
   const out: MailDeliveryStatus = { domain, ok: false, zoneOk: false, catchAllOk: false, mx: null, checkedAt: Date.now() };
@@ -434,7 +468,7 @@ export async function domainDeliveryStatus(rawDomain: string, override?: CfAuthO
     const sem = ruleSemantics(rule);
     out.catchAllOk = sem.enabled && sem.actions.length === 1 &&
       sem.actions[0].type === 'worker' && sem.actions[0].value.length === 1 &&
-      sem.actions[0].value[0] === (mail.workerName || 'zai-mail') &&
+      sem.actions[0].value[0] === (mail.workerName || defaultWorkerName(scope)) &&
       sem.matchers.length === 1 && sem.matchers[0].type === 'all';
     try {
       const records = await cfList<any>(`/zones/${zone.id}/dns_records?type=MX&name=${encodeURIComponent(domain)}`, auth, 100);
@@ -449,7 +483,7 @@ export async function domainDeliveryStatus(rawDomain: string, override?: CfAuthO
       out.mx = { ok: null, hosts: [], error: scrub(String(e?.message || e), []) };
     }
     out.ok = out.zoneOk && out.catchAllOk && out.mx.ok === true;
-    if (!out.catchAllOk) out.error = `Catch-all is not exclusively routed to worker ${mail.workerName || 'zai-mail'}. Configure routing for this domain.`;
+    if (!out.catchAllOk) out.error = `Catch-all is not exclusively routed to worker ${mail.workerName || defaultWorkerName(scope)}. Configure routing for this domain.`;
     else if (!out.ok) out.error = out.mx.error || 'Could not verify MX records.';
   } catch (e: any) {
     out.error = scrub(String(e?.message || e), []);
@@ -461,7 +495,7 @@ export async function domainDeliveryStatus(rawDomain: string, override?: CfAuthO
     const value = override[key];
     return value === undefined || value === MASK || value === current[key] || (!value && !current[key]);
   });
-  if (live && revision === mailRevision && request === deliveryRequests.get(domain) && fingerprint === deliveryFingerprint(current, live) && sameAuth) {
+  if (live && revision === mailRevision && request === deliveryRequests.get(reqKey) && fingerprint === deliveryFingerprint(current, live) && sameAuth) {
     if (out.ok) {
       if (live.routingStatus !== 'routed' && live.routingStatus !== 'active' && live.routingStatus !== 'ready') {
         live.routingStatus = 'routed';
@@ -485,7 +519,7 @@ export async function mailPreflight(override?: CfAuthOverride) {
   const domains = (mail.domains || []).filter(d => d.enabled !== false);
   checks.push({ name: 'domains', title: 'Signup domains', status: domains.length ? 'ok' : 'fail',
     detail: domains.length ? domains.map(d => d.domain).join(', ') : 'No enabled domain saved.', fix: domains.length ? undefined : 'Add an apex domain hosted in Cloudflare.' });
-  const risky = domains.filter(d => /\.ir$/i.test(d.domain) || (mail.blockedDomains || []).includes(d.domain));
+  const risky = currentMailScope() === 'zai' ? domains.filter(d => /\.ir$/i.test(d.domain) || (mail.blockedDomains || []).includes(d.domain)) : [];
   if (risky.length) checks.push({ name: 'domain-support', title: 'Z.ai domain acceptance', status: 'warn', detail: `${risky.map(d => d.domain).join(', ')} may be refused by Z.ai.`, fix: 'Use another domain for signups.' });
   let accounts: { id: string; name: string }[] = [];
   let accountId = (override?.cfAccountId ?? mail.cfAccountId ?? '').trim().toLowerCase();
@@ -595,13 +629,15 @@ export async function testWorkerInbox(rawUrl?: string, rawSecret?: string): Prom
 }
 
 export async function deployMailWorker(opts: CfAuthOverride & { workerName?: string; inboxSecret?: string } = {}) {
-  const mail = mailState();
+  const scope = currentMailScope();
+  const fallbackName = defaultWorkerName(scope);
+  const mail = mailState(scope);
   const initialRevision = mailRevision;
-  const workerName = (opts.workerName || mail.workerName || 'zai-mail')
+  const workerName = (opts.workerName || mail.workerName || fallbackName)
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'zai-mail';
+    .replace(/^-+|-+$/g, '') || fallbackName;
 
   const accountId = await resolveCfAccountId(opts);
   const subdomainRes = await cfCall<any>('GET', `/accounts/${accountId}/workers/subdomain`, { override: opts });
@@ -613,7 +649,7 @@ export async function deployMailWorker(opts: CfAuthOverride & { workerName?: str
     );
   }
 
-  const kvId = await ensureMailKvNamespace(accountId, 'MAIL', opts);
+  const kvId = await ensureMailKvNamespace(accountId, scope === 'qwenwork' ? 'QWEN_MAIL' : 'MAIL', opts);
   const secret =
     (opts.inboxSecret && opts.inboxSecret !== MASK ? opts.inboxSecret.trim() : '') ||
     mail.inboxSecret ||
@@ -742,7 +778,8 @@ export async function configureEmailRouting(
     throw new GatewayError(`Cloudflare zone for ${zone.name} is "${zone.status}". Complete nameserver delegation at your registrar first.`, 400);
   }
 
-  const worker = mail.workerName || 'zai-mail';
+  const scope = currentMailScope();
+  const worker = mail.workerName || defaultWorkerName(scope);
   const accountId = (opts.cfAccountId ?? mail.cfAccountId ?? '').trim().toLowerCase();
   if (accountId && zone.accountId !== accountId) throw new GatewayError('This zone does not belong to the selected Cloudflare account.', 400);
   const catchAllPath = `/zones/${zone.id}/email/routing/rules/catch_all`;
@@ -768,7 +805,7 @@ export async function configureEmailRouting(
         expectedRule: expected,
         error: opts.confirmationFingerprint
           ? 'Existing catch-all rule changed on Cloudflare; review it again before replacing.'
-          : 'An existing catch-all rule is active on this domain; confirm replacement to point it at the Z.ai mail worker.',
+          : `An existing catch-all rule is active on this domain; confirm replacement to point it at the ${scope === 'qwenwork' ? 'QwenWork' : 'Z.ai'} mail worker.`,
       };
     }
   }
@@ -863,21 +900,28 @@ export type InboxMessage = {
   ts: number;
 };
 
-export async function fetchInboxMessages(toAddress?: string): Promise<InboxMessage[]> {
+export async function fetchInboxMessages(toAddress?: string, kind?: 'link' | 'code'): Promise<InboxMessage[]> {
   const mail = mailState();
   if (!mail.inboxUrl || !mail.inboxSecret) {
     throw new GatewayError('Worker inbox URL or secret is not configured', 400);
   }
   const u = new URL(mail.inboxUrl);
   u.searchParams.set('k', mail.inboxSecret);
-  if (toAddress) u.searchParams.set('to', toAddress);
+  if (toAddress) {
+    u.searchParams.set('to', toAddress);
+    if (kind) u.searchParams.set('kind', kind);
+  }
   const r = await fetch(u.toString(), { signal: AbortSignal.timeout(10_000), redirect: 'manual' });
   if (!r.ok) {
     await r.body?.cancel().catch(() => {});
     throw new GatewayError(`Worker inbox answered HTTP ${r.status}`, r.status === 401 ? 401 : 502);
   }
   const body = await r.json().catch(() => null);
-  return Array.isArray(body) ? (body as InboxMessage[]) : [];
+  if (Array.isArray(body)) return body as InboxMessage[];
+  if (body && typeof body === 'object' && !body.error && typeof body.to === 'string') {
+    return [body as InboxMessage];
+  }
+  return [];
 }
 
 export async function pollVerificationLink(
@@ -892,7 +936,7 @@ export async function pollVerificationLink(
 
   while (Date.now() < deadline) {
     try {
-      const messages = await fetchInboxMessages(target);
+      const messages = await fetchInboxMessages(target, 'link');
       const match = messages.find(
         m => m && m.to?.toLowerCase() === target && (!since || m.ts >= since - 5_000) && typeof m.link === 'string' && m.link.length > 0
       );
@@ -923,7 +967,7 @@ export async function pollVerificationCode(
 
   while (Date.now() < deadline) {
     try {
-      const messages = await fetchInboxMessages(target);
+      const messages = await fetchInboxMessages(target, 'code');
       const match = messages.find(
         m => m && m.to?.toLowerCase() === target && (!since || m.ts >= since - 5_000) && typeof m.code === 'string' && /^\d{4,8}$/.test(m.code)
       );
