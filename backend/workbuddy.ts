@@ -116,13 +116,13 @@ export async function workbuddyChat(id:string,body:any,signal:AbortSignal,route:
             if(!retriedAuth&&a.refresh){
               retriedAuth=true;release(true);
               await r.body?.cancel().catch(()=>{});
-              try{await authorize(a,route);continue;}catch{a.disabled=true;persist();}
+              try{await authorize(a,route);continue;}catch{/* authorize disables only confirmed invalid credentials. */}
             }else{
               a.disabled=true;persist();
             }
           }
           release(true);
-          const hasNext=!!choose(id,tried);
+          const hasNext=candidates(id).some(other=>!tried.has(other));
           if(hasNext&&!signal.aborted&&(r.status===401||r.status===402||r.status===429||r.status>=500)){
             await r.body?.cancel().catch(()=>{});
             break;
@@ -140,7 +140,7 @@ export async function workbuddyChat(id:string,body:any,signal:AbortSignal,route:
       }catch(e){
         if(counted)accounting?.failed();
         release(true);
-        if(!signal.aborted&&choose(id,tried))break;
+        if(!signal.aborted&&candidates(id).some(other=>!tried.has(other)))break;
         throw e;
       }
     }
