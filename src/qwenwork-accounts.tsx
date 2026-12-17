@@ -1,3 +1,4 @@
+import {usePoolControls} from './pool-controls';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {AlertCircle,Check,CheckCircle2,Download,KeyRound,Loader2,Plus,RefreshCw,RotateCcw,SlidersHorizontal,Trash2,Users} from 'lucide-react';
 import {AccountSearch} from './account-search';
@@ -207,6 +208,7 @@ export function QwenAccounts({enabled,onChange}:{enabled:boolean;onChange:(avail
   const activeAccount=accounts.find(a=>a.selected);
 
   const qNorm=query.trim().toLowerCase();
+  const healthTools=usePoolControls('qwenwork',load);
   const filteredAccounts=accounts.filter(a=>{
     if(enabledOnly&&(a.paused||a.disabled))return false;
     if(!qNorm)return true;
@@ -312,6 +314,7 @@ export function QwenAccounts({enabled,onChange}:{enabled:boolean;onChange:(avail
         </>}
       </div>
 
+      {healthTools.controls(filteredAccounts)}
       <AccountSearch provider="QwenWork" total={accounts.length} count={filteredAccounts.length} query={query} setQuery={setQuery} enabledOnly={enabledOnly} setEnabledOnly={setEnabledOnly}/>
 
       {login&&<div className="dialog-note info">
@@ -345,7 +348,7 @@ export function QwenAccounts({enabled,onChange}:{enabled:boolean;onChange:(avail
       <div className="zai-cards">
         {accounts.length===0&&<Empty icon={Users} title="No QwenWork accounts yet">{enabled?'Sign in with QwenWork, import accounts JSON, or run Manual Signup / Auto Generate.':'Add QwenWork accounts and choose models to serve them.'}</Empty>}
         {accounts.length>0&&filteredAccounts.length===0&&<p className="muted" style={{marginTop:8}}>No matching accounts.</p>}
-        {filteredAccounts.map(a=>{
+        {healthTools.apply(filteredAccounts).map(a=>{
           const badge=statusBadge(a,now);
           const dead=isDead(a);
           const expired=!!a.expires&&a.expires<=now;

@@ -1,3 +1,4 @@
+import {usePoolControls} from './pool-controls';
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
@@ -389,6 +390,7 @@ export function FreebuffAccounts({
     }
   }
 
+  const healthTools=usePoolControls('freebuff',reload);
   const accounts = data?.accounts || [];
   const pool = data?.pool;
   const shown = accounts.filter(a => {
@@ -636,6 +638,7 @@ export function FreebuffAccounts({
         </div>
       )}
 
+      {healthTools.controls(shown)}
       <AccountSearch
         provider="Freebuff"
         query={query}
@@ -667,7 +670,7 @@ export function FreebuffAccounts({
                 </tr>
               </thead>
               <tbody>
-                {shown.map(a => {
+                {healthTools.apply(shown).map(a => {
                   const daily = a.freebucks?.daily;
                   const limit = daily?.limit ?? a.dailyLimit;
                   const remaining = daily?.remaining ?? a.dailyRemaining;
@@ -805,7 +808,7 @@ export function FreebuffAccounts({
                                 })
                               }
                             >
-                              {a.enabled ? 'Pause' : 'Enable'}
+                              {a.enabled ? 'Pause' : 'Resume'}
                             </Button>
                             <button
                               type="button"

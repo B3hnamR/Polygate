@@ -1,3 +1,4 @@
+import {usePoolControls} from './pool-controls';
 import {AccountSearch} from './account-search';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -162,6 +163,7 @@ export function DeepaiAccounts({
     }
   }, []);
 
+  const healthTools=usePoolControls('deepai',load);
   const loadRouting = useCallback(async () => {
     try {
       const next = (await api('/admin/deepai/routing')) as DeepaiRoutingStatus;
@@ -777,7 +779,8 @@ export function DeepaiAccounts({
             </div>
           )}
 
-          <AccountSearch provider="DeepAI" total={data.accounts.length} count={filtered.length} query={query} setQuery={setQuery} enabledOnly={enabledOnly} setEnabledOnly={setEnabledOnly}/>
+          {healthTools.controls(filtered)}
+      <AccountSearch provider="DeepAI" total={data.accounts.length} count={filtered.length} query={query} setQuery={setQuery} enabledOnly={enabledOnly} setEnabledOnly={setEnabledOnly}/>
       <div className="zai-cards">
             {!!data.accounts.length&&!filtered.length&&<p>No matching accounts.</p>}
             {data.accounts.length === 0 && (
@@ -787,7 +790,7 @@ export function DeepaiAccounts({
                   : 'Enable DeepAI Code above and add accounts to serve DeepAI models.'}
               </Empty>
             )}
-            {filtered.map(a => {
+            {healthTools.apply(filtered).map(a => {
               const quotaActive = a.quotaUntil > Date.now();
               const badgeState =
                 !a.enabled
@@ -880,7 +883,7 @@ export function DeepaiAccounts({
                           })
                         }
                       >
-                        {a.enabled ? 'Disable' : 'Enable'}
+                        {a.enabled ? 'Pause' : 'Resume'}
                       </Button>
                       <button
                         className="icon-button danger"

@@ -1,3 +1,4 @@
+import {usePoolControls} from './pool-controls';
 import {AccountSearch} from './account-search';
 import {accountImportEndpoint} from './account-import';
 import {useState,useEffect,useCallback,useRef} from 'react';
@@ -195,6 +196,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
     model:id,totalAccounts:list?.accounts.length??0,knownAccounts:0,availableOn:0,cooling:0,capped:0,
     noEntitlement:0,noCredit:0,unavailable:0,knownRemaining:0,knownTotal:0,quotaEligibleEstimate:0,nextReleaseAt:0,
   });
+  const healthTools=usePoolControls('zai',load);
   const qNorm=query.trim().toLowerCase();
   const filteredAccounts=(list?.accounts||[]).filter(a=>{
     if(enabledOnly&&!a.enabled)return false;
@@ -288,6 +290,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
         <Button disabled={!!busy||!list.accounts.length} onClick={()=>void copyAllShares()}><Download size={14}/>{copied==='all'?'Copied All!':'Export All'}</Button></>}
       </div>
 
+      {healthTools.controls(filteredAccounts)}
       <AccountSearch provider="Z.ai" total={list.accounts.length} count={filteredAccounts.length} query={query} setQuery={setQuery} enabledOnly={enabledOnly} setEnabledOnly={setEnabledOnly}/>
       {oauth&&oauth.state!=='idle'&&(isOAuthRunning||oauth.error||oauth.state==='done')&&<div className={`dialog-note ${oauth.error?'error':oauth.state==='done'?'good':'info'}`}>
         {isOAuthRunning?<Loader2 size={15} className="spin"/>:oauth.error?<AlertCircle size={15}/>:<CheckCircle2 size={15}/>}
@@ -322,7 +325,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
       <div className="zai-cards">
         {list.accounts.length===0&&<Empty icon={Users} title="No Z.ai accounts yet">{enabled?'Sign in with Z.ai, import from the ZCode App, or run Auto Generate to add accounts.':'Enable Z.ai and add accounts to serve GLM models.'}</Empty>}
         {list.accounts.length>0&&filteredAccounts.length===0&&<p className="muted" style={{marginTop:8}}>No matching accounts.</p>}
-        {filteredAccounts.map(a=>{
+        {healthTools.apply(filteredAccounts).map(a=>{
           const qEntries=Object.entries(a.quotas||{});
           const errCount=a.errorHistory?.length||0;
           const badge=accountStatusBadge(a);
@@ -353,7 +356,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
                 <Button disabled={!!busy} aria-label={`Refresh quota for ${accountLabel(a)}`} title="Refresh token quota" onClick={()=>void run('ref:'+a.id,()=>api('/admin/zai/refresh',{id:a.id}))}><RefreshCw size={13} className={busy==='ref:'+a.id?'spin':''}/></Button>
                 <Button disabled={!!busy} aria-label={`Copy share bundle for ${accountLabel(a)}`} title="Copy autozcoder-account share bundle" onClick={()=>void copyShare(a.id)}>{copied===a.id?<Check size={13}/>:<Copy size={13}/>}</Button>
                 <Button disabled={!!busy||!a.hasPassword} aria-label={`Copy saved password for ${accountLabel(a)}`} title={a.hasPassword?'Copy saved signup password (gateway computer only)':'No signup password was saved'} onClick={()=>void copyPassword(a.id)}>{copied==='password:'+a.id?<Check size={13}/>:<KeyRound size={13}/>}</Button>
-                <Button disabled={!!busy} onClick={()=>void run('tog:'+a.id,()=>api('/admin/zai/account',{id:a.id,enabled:!a.enabled})).then(r=>{if(r)onImported();})}>{a.enabled?'Disable':'Enable'}</Button>
+                <Button disabled={!!busy} onClick={()=>void run('tog:'+a.id,()=>api('/admin/zai/account',{id:a.id,enabled:!a.enabled})).then(r=>{if(r)onImported();})}>{a.enabled?'Pause':'Resume'}</Button>
                 <button className="icon-button danger" aria-label={`Remove ${accountLabel(a)}`} disabled={!!busy} onClick={async()=>{if(await confirm(<>Remove Z.ai account <strong>{accountLabel(a)}</strong>?</>,{title:'Remove account',confirm:'Remove'}))void run('rm:'+a.id,()=>api('/admin/zai/remove',{id:a.id})).then(r=>{if(r)onImported();});}}><Trash2 size={14}/></button>
               </div>
             </div>

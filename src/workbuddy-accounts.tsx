@@ -1,3 +1,4 @@
+import {usePoolControls} from './pool-controls';
 import {useEffect,useState} from 'react';
 import {Users,RefreshCw,ExternalLink} from 'lucide-react';
 import type {WorkbuddyAccount as BaseAccount} from '../backend/workbuddy-accounts';
@@ -27,6 +28,7 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
   const [login,setLogin]=useState<{state:string;url:string;timeout?:number}|null>(null);
   const {confirm,dialog}=useConfirm();
   const selected=accounts?.find(a=>a.uid===uid);
+  const healthTools=usePoolControls('workbuddy',load);
   const shown=accounts?.filter(a=>[a.name,a.uid,a.group,a.remark,a.region,status(a)].join(' ').toLowerCase().includes(filter.toLowerCase()));
   const request=(action:string,data:object={},signal?:AbortSignal)=>api(qwen?'/admin/qwenwork/accounts':'/admin/workbuddy/accounts',{action,...data},signal);
   async function load(){
@@ -110,6 +112,7 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
     {error&&<div className="wb-note pg-error" role="alert">{error}</div>}
     {notice&&<div className="wb-note" role="status">{notice}</div>}
     {accounts&&<>
+      {healthTools.controls(shown||[])}
       {accounts.length?<div className="wb-filters"><input type="search" aria-label="Filter accounts" placeholder="Search accounts, groups or status" value={filter} onChange={e=>setFilter(e.target.value)}/><small>Pool changes affect all PolyGate clients.</small></div>:<p className="wb-note">No accounts yet. {qwen?'Add an account and authorize in your browser.':'Choose a region and add an account.'}</p>}
       {selected&&<div className="wb-editor">
         <div className="wb-bar"><strong>{selected.name}</strong><small>{uid}</small><span className="toolbar-spacer"/><Button onClick={()=>setUid('')}>Close</Button></div>
@@ -133,7 +136,7 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
           <tbody>{entries.map((e,i)=><tr key={i}><td>{new Date(e.time).toLocaleString()}</td><td>{e.before??'—'}</td><td>{(e.delta??0)>0?'+':''}{e.delta??'—'}</td><td>{e.after??'—'}</td></tr>)}</tbody></table>:'No credit changes recorded.'}</div>}
       </div>}
       {!!accounts.length&&<div className="table-wrap wb-scroll"><table><thead><tr><th>Account</th><th>{qwen?'Plan':'Region'}</th><th>{qwen?'Remaining quota':'Available credits'}</th><th>Status</th><th>Actions</th></tr></thead>
-        <tbody>{shown?.map(a=><tr key={a.uid}><td>{a.name}<small>{[a.group,a.remark].filter(Boolean).join(' · ')}</small></td><td>{a.region}</td>
+        <tbody>{healthTools.apply(shown||[]).map(a=><tr key={a.uid}><td>{a.name}<small>{[a.group,a.remark].filter(Boolean).join(' · ')}</small></td><td>{a.region}</td>
           <td>{a.total===-1?'Unlimited':a.credits===null||a.credits<0?'Unknown':a.credits.toLocaleString()}{!!a.total&&a.total>0?' / '+a.total.toLocaleString():''}</td><td>{status(a)}{!!a.issues&&<small>{a.issues} recent errors</small>}</td>
           <td><div className="wb-bar">{qwen&&a.disabled&&<Button disabled={busy||!!login} onClick={()=>void run(async()=>setLogin(await request('login',{uid:a.uid})))}>Sign in</Button>}<Button disabled={busy} onClick={()=>{setUid(a.uid);setGroup(a.group);setRemark(a.remark);setEntries(null);}}>Manage</Button>
             <Button disabled={busy||a.disabled} onClick={()=>update(a,a.paused?'resume':'pause')}>{a.paused?'Resume':'Pause'}</Button></div></td></tr>)}
