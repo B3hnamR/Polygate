@@ -133,7 +133,8 @@ export function Playground({ enableProvider, data, apiKey, model, setModel, refr
   const saved = useRef(load(STORE, { protocol: 'chat' as Protocol, system: '', stream: true, compare: false, model2: 'auto:smart', params: DEFAULTS })).current;
   const [protocol, setProtocol] = useState<Protocol>(saved.protocol); const [system, setSystem] = useState(saved.system); const [stream, setStream] = useState(saved.stream);
   const [compare, setCompare] = useState(saved.compare); const [model2, setModel2] = useState(saved.model2); const [params, setParams] = useState<Params>({ ...DEFAULTS, ...saved.params });
-  const [draft, setDraft] = useState(''); const [turns, setTurns] = useState<Turn[][]>([[], []]); const [running, setRunning] = useState([false, false]); const [previewing, setPreviewing] = useState(false); const [exporting, setExporting] = useState(false);
+  const [draft, setDraft] = useState(()=>{try{return sessionStorage.getItem('pg-playground-draft')||'';}catch{return '';}});
+  useEffect(()=>{try{if(draft)sessionStorage.setItem('pg-playground-draft',draft);else sessionStorage.removeItem('pg-playground-draft');}catch{}},[draft]); const [turns, setTurns] = useState<Turn[][]>([[], []]); const [running, setRunning] = useState([false, false]); const [previewing, setPreviewing] = useState(false); const [exporting, setExporting] = useState(false);
   const [prompts, setPrompts] = useState<{ name: string; system: string; prompt: string }[]>(() => load(PROMPTS, { list: [] as { name: string; system: string; prompt: string }[] }).list); const [picked, setPicked] = useState('');
   const controller = useRef<AbortController | null>(null); const busy = running.some(Boolean); const slots = compare ? 2 : 1;
   const providerReady=data.settings.providers.some(p=>p.enabled);

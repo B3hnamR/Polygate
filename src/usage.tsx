@@ -1,5 +1,6 @@
+import {recall,remember} from './workspace';
 import {Download} from 'lucide-react';
-import {useState} from 'react';
+import {useState,useEffect} from 'react';
 import {Button,usePoll,compact,ms} from './ui';
 // Usage over time. The request log keeps a week; the daily summary behind this page keeps 400 days (days are UTC days).
 type Group={name:string;requests:number;errors:number;tokens:number;avgMs:number;daily:number[]};
@@ -12,7 +13,8 @@ const date=(t:number,long=false)=>new Date(t).toLocaleDateString([],long?{weekda
 const Spark=({values}:{values:number[]})=>{const peak=Math.max(1,...values);const w=96,h=22;const step=values.length>1?w/(values.length-1):w;
   return <svg className="spark" width={w} height={h} viewBox={`0 0 ${w} ${h}`} aria-hidden="true"><polyline fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" points={values.map((v,i)=>`${(i*step).toFixed(1)},${(h-2-(v/peak)*(h-4)).toFixed(1)}`).join(' ')}/></svg>;};
 export function UsagePage(){
-  const [days,setDays]=useState<number>(30);const [liveRange,setLiveRange]=useState<'1h'|'6h'|'24h'>('24h');
+  const [days,setDays]=useState<number>(()=>[7,30,90,365].includes(+recall('usage-days'))?+recall('usage-days'):30);const [liveRange,setLiveRange]=useState<'1h'|'6h'|'24h'>(()=>recall('usage-window')==='1h'?'1h':recall('usage-window')==='6h'?'6h':'24h');
+  useEffect(()=>{remember('usage-days',String(days));remember('usage-window',liveRange);},[days,liveRange]);
   const [by,setBy]=useState<'models'|'routes'|'keys'|'accounts'>('models');const [metric,setMetric]=useState<'requests'|'tokens'>('requests');
   const {data,error}=usePoll<Usage>(`/admin/usage?days=${days}`,30000);
   const {data:live}=usePoll<any>(`/admin/metrics?range=${liveRange}`,10000);
