@@ -14,7 +14,7 @@ const KEEP_FINISHED_MS = 10 * 60000;
 const AUTO_TICK_MS = 30000;
 const AUTO_BACKOFF_MS = 15 * 60000;
 // Providers with a shared allowance get one check at a time with a pause between them; a server of your own can take a few at once.
-const shared = (p: Provider) => p.kind === 'free' || p.kind === 'kilo' || p.kind === 'zai';
+const shared = (p: Provider) => p.kind === 'free' || p.kind === 'kilo' || p.kind === 'zai' || p.kind === 'freebuff';
 
 type Probe = (id: string, slots?: number) => Promise<{ model: Model; status: number; scope?: 'model' }>;
 let probe: Probe = probeResult;

@@ -62,9 +62,14 @@ import {
   importFreebuffAccounts,
   instanceIdForCookie,
   looksLikeFreebuffCookie,
+  markFreebuffCooldown,
+  markFreebuffOk,
   pickFreebuffAccount,
   publicFreebuffAccount,
+  releaseFreebuffProbe,
 } from '../backend/freebuff-pool';
+import { freebuffCatalog } from '../backend/freebuff';
+import { prepareFreebuffWirePayload, translateFreebuffSseResponse } from '../backend/freebuff-wire';
 import {
   FreebuffWorkspaceClient,
   WorkspaceSseDecoder,
@@ -1054,4 +1059,69 @@ test('explainError reports free_mode_cli_required & chat_moved without exit blam
   expect(expiredSnap.state).toBe('half_open');
   expect(expiredSnap.cooldownSeconds).toBeNull();
   expect(cb.state).toBe('open');
+
+  expect(cb.allow(base + 120_000)).toBe(true);
+  expect(cb.probing).toBe(true);
+  cb.releaseProbe();
+  expect(cb.probing).toBe(false);
+});
+
+test('freebuffCatalog is empty when unconfigured, markFreebuffOk caps score at 0, and read_files fans out multi-path calls', async () => {
+  expect(freebuffCatalog()).toEqual([]);
+
+  const a1 = addFreebuffAccount({ token: 'cb_pat_pool_first_1111', name: 'first', persistVault: false }).account;
+  const a2 = addFreebuffAccount({ token: 'cb_pat_pool_second_222', name: 'second', persistVault: false }).account;
+  for (let i = 0; i < 10; i++) markFreebuffOk(a1.id);
+  expect(publicFreebuffAccount(a1).healthScore).toBe(0);
+  // Both healthy accounts start at 0, so LRU picks first then second without starving second
+  expect(pickFreebuffAccount('bearer')?.id).toBe(a1.id);
+  expect(pickFreebuffAccount('bearer')?.id).toBe(a2.id);
+
+  // releaseFreebuffProbe clears half_open probing lock without penalizing
+  markFreebuffCooldown(a1.id, 1, 'Transient', 1_000);
+  const probed = pickFreebuffAccount('bearer', new Set([a2.id]), 2_500);
+  expect(probed?.id).toBe(a1.id);
+  releaseFreebuffProbe(a1.id);
+  expect(pickFreebuffAccount('bearer', new Set([a2.id]), 2_500)?.id).toBe(a1.id);
+
+  // Wire translation fans out multi-path read_files to single-file client tool and translates end_line accurately
+  const wire = prepareFreebuffWirePayload({
+    model: 'deepseek/deepseek-v4-flash',
+    tools: [{
+      type: 'function',
+      function: {
+        name: 'read',
+        parameters: {
+          type: 'object',
+          properties: { file_path: { type: 'string' }, offset: { type: 'number' }, end_line: { type: 'number' } },
+        },
+      },
+    }],
+    messages: [{ role: 'user', content: 'hi' }],
+  });
+  const sseBody = 'data: ' + JSON.stringify({
+    choices: [{
+      index: 0,
+      delta: {
+        tool_calls: [{
+          index: 0,
+          id: 'call_1',
+          type: 'function',
+          function: {
+            name: 'read_files',
+            arguments: JSON.stringify({ paths: [{ path: 'a.ts', offset: 10, limit: 5 }, { path: 'b.ts' }] }),
+          },
+        }],
+      },
+    }],
+  }) + '\n\ndata: [DONE]\n\n';
+  const translated = translateFreebuffSseResponse(
+    new Response(sseBody, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+    wire.toolPlan,
+  );
+  const text = await translated.text();
+  expect(text).toContain('\\"file_path\\":\\"a.ts\\"');
+  expect(text).toContain('\\"offset\\":10');
+  expect(text).toContain('\\"end_line\\":14');
+  expect(text).toContain('\\"file_path\\":\\"b.ts\\"');
 });

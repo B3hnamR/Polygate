@@ -8,8 +8,17 @@ const percentile = (sorted: number[], p: number) => sorted.length ? sorted[Math.
 const keyName = (id: string) => !id ? 'No key' : settings.keys.find(k => k.id === id)?.name || `Deleted key ${id.slice(0, 6)}`;
 const accountName = (id: string) => {
   if (!id) return '-';
-  const a = settings.zai?.accounts?.find(x => x.id === id);
-  return a?.email || a?.name || `Account ${id.slice(0, 8)}`;
+  const z = settings.zai?.accounts?.find(x => x.id === id);
+  if (z) return z.email || z.name || `Account ${id.slice(0, 8)}`;
+  const d = settings.deepai?.accounts?.find(x => x.id === id);
+  if (d) return d.name || `Account ${id.slice(0, 8)}`;
+  const f = settings.freebuff?.accounts?.find(x => x.id === id);
+  if (f) return f.email || f.name || `Account ${id.slice(0, 8)}`;
+  const q = settings.qwenwork?.accounts?.find(x => x.uid === id);
+  if (q) return q.remark || q.name || `Account ${id.slice(0, 8)}`;
+  const w = settings.workbuddy?.accounts?.find(x => x.uid === id);
+  if (w) return w.remark || w.name || `Account ${id.slice(0, 8)}`;
+  return `Account ${id.slice(0, 8)}`;
 };
 // The message a provider or the gateway gave, without the JSON around it.
 export function failureText(raw: string) {

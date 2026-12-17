@@ -52,14 +52,17 @@ import {
   markFreebuffCooldown,
   markFreebuffFailure,
   markFreebuffOk,
+  peekFreebuffAccount,
   pickFreebuffAccount,
+  releaseFreebuffProbe,
 } from './freebuff-pool';
 import {
   extractWorkspaceOpenAiPrompt,
+  resolveWorkspaceCookie,
   workspaceTurnToOpenAiSse,
 } from './freebuff-workspace';
 import type { GenerationAccounting } from './providers';
-import type { FreebuffTransportMode, Model, Provider } from './types';
+import type { FreebuffAccount, FreebuffTransportMode, Model, Provider } from './types';
 
 export type FreebuffCallerContext = {
   protocol?: string;
@@ -85,6 +88,7 @@ export function effectiveFreebuffTransportKind(): Exclude<FreebuffTransportMode,
 }
 
 export function freebuffCatalog() {
+  if (!effectiveFreebuffTransportKind()) return [];
   const f = freebuffState();
   const mode = f.transportMode || 'auto';
   const wsOnly = f.workspace?.enabled && (mode === 'workspace' || mode === 'auto')
@@ -172,67 +176,67 @@ export async function freebuffChat(
   }
 
   if (transport === 'web_cookie') {
-    const acct = pickFreebuffAccount('cookie');
-    if (!acct) {
-      throw new GatewayError(
-        'No available Freebuff Web Cookie account (none enabled or all cooling down)',
-        503,
-        'provider_unavailable',
-      );
-    }
-    const resolvedModel = resolveFreebuffModel(model.upstreamId, f.fallbackChain);
-    const effort = supportsFreebuffReasoning(resolvedModel) ? body.reasoning_effort ?? null : null;
-    const prompt = messagesToWebPrompt(body.messages || []);
-    accounting?.before({ ...body, model: resolvedModel }, undefined, undefined, acct.id);
-    try {
-      const { response } = await webChatStream({
-        cookie: acct.token,
-        model: resolvedModel,
-        content: prompt,
-        reasoningEffort: effort,
-        webHost: f.webHost,
-        routeId,
-        signal,
-      });
-      markFreebuffOk(acct.id);
-      return response;
-    } catch (e: any) {
-      accounting?.failed();
-      if (e instanceof GatewayError) {
-        if (e.status === 401 || e.status === 403 || e.status === 429) {
-          markFreebuffCooldown(acct.id, 120, e.message);
-        } else {
-          markFreebuffFailure(acct.id, e.message);
-        }
-        return new Response(JSON.stringify({ error: { message: e.message, type: e.type || 'upstream_error' } }), {
-          status: e.status,
-          headers: { 'content-type': 'application/json' },
-        });
+    const tried = new Set<string>();
+    while (true) {
+      const acct = pickFreebuffAccount('cookie', tried);
+      if (!acct) {
+        throw new GatewayError(
+          'No available Freebuff Web Cookie account (none enabled or all cooling down)',
+          503,
+          'provider_unavailable',
+        );
       }
-      markFreebuffFailure(acct.id, String(e?.message || e));
-      throw e;
+      tried.add(acct.id);
+      let touchedUpstream = false;
+      let counted = false;
+      try {
+        const resolvedModel = resolveFreebuffModel(model.upstreamId, f.fallbackChain);
+        const effort = supportsFreebuffReasoning(resolvedModel) ? body.reasoning_effort ?? null : null;
+        const prompt = messagesToWebPrompt(body.messages || []);
+        touchedUpstream = true;
+        counted = true;
+        accounting?.before({ ...body, model: resolvedModel }, undefined, undefined, acct.id);
+        const { response } = await webChatStream({
+          cookie: acct.token,
+          model: resolvedModel,
+          content: prompt,
+          reasoningEffort: effort,
+          webHost: f.webHost,
+          routeId,
+          signal,
+        });
+        markFreebuffOk(acct.id);
+        return response;
+      } catch (e: any) {
+        if (counted) accounting?.failed();
+        if (!touchedUpstream || signal.aborted) {
+          releaseFreebuffProbe(acct.id);
+          throw e;
+        }
+        const hasMore = !!peekFreebuffAccount('cookie', tried);
+        if (e instanceof GatewayError) {
+          if (e.status === 401 || e.status === 403 || e.status === 429) {
+            markFreebuffCooldown(acct.id, 120, e.message);
+          } else {
+            markFreebuffFailure(acct.id, e.message);
+          }
+          if (hasMore && (e.status === 401 || e.status === 403 || e.status === 429 || e.status >= 500)) {
+            continue;
+          }
+          return new Response(JSON.stringify({ error: { message: e.message, type: e.type || 'upstream_error' } }), {
+            status: e.status,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        markFreebuffFailure(acct.id, String(e?.message || e));
+        if (hasMore) continue;
+        throw e;
+      }
     }
   }
 
   // Bearer PAT transport (CLI v0.2.39 catalog + signing + gzip + continuity; faithfully forwards upstream policies)
-  const acct = pickFreebuffAccount('bearer');
-  if (!acct) {
-    throw new GatewayError(
-      'No available Freebuff Bearer PAT account (none enabled or all cooling down)',
-      503,
-      'provider_unavailable',
-    );
-  }
-  const resolvedModel = resolveFreebuffModel(model.upstreamId, f.fallbackChain);
-  if (f.catalogEnabled !== false) {
-    await freebuffCatalogManager.ensureFresh(acct, routeId, signal).catch(() => {});
-  }
-  let target = freebuffCatalogManager.resolveTarget(acct, resolvedModel);
-  const reasoningEffort = supportsFreebuffReasoning(resolvedModel)
-    ? (typeof body.reasoning_effort === 'string' ? body.reasoning_effort : target.row?.defaultEffort)
-    : undefined;
-
-  const buildPayload = (wireModel: string) => {
+  const buildPayloadFor = (wireModel: string, resolvedModel: string) => {
     const p: Record<string, any> = { ...body, model: wireModel };
     if (model.output > 0) {
       if (typeof p.max_tokens === 'number' && p.max_tokens > model.output) {
@@ -248,141 +252,204 @@ export async function freebuffChat(
     return p;
   };
 
-  let payload = buildPayload(target.wireModel);
-  let wire = prepareFreebuffWirePayload(payload, { modelLabel: target.row?.displayName });
-  payload = wire.payload;
-  let toolPlan = wire.toolPlan;
-  accounting?.before({ ...payload, model: resolvedModel }, undefined, undefined, acct.id);
+  const resolveModelForAccount = (acct: FreebuffAccount) => {
+    const req = model.upstreamId.trim();
+    if (req) {
+      const liveTarget = freebuffCatalogManager.resolveTarget(acct, req);
+      const row = liveTarget.row;
+      const reqLow = req.toLowerCase();
+      if (
+        liveTarget.catalogMode &&
+        row &&
+        (row.key === req ||
+          row.handle === req ||
+          row.replacesKeys?.includes(req) ||
+          row.legacyDigests?.some(d => d.toLowerCase() === reqLow) ||
+          row.displayName.toLowerCase() === reqLow)
+      ) {
+        return { resolvedModel: liveTarget.catalogKey || req, target: liveTarget };
+      }
+    }
+    const resolvedModel = resolveFreebuffModel(model.upstreamId, f.fallbackChain);
+    return { resolvedModel, target: freebuffCatalogManager.resolveTarget(acct, resolvedModel) };
+  };
 
-  let runId = '';
-  let finishDeferredToStream = false;
-  const finishOnce = (() => {
-    let finished = false;
-    return () => {
-      if (finished || !runId) return;
-      finished = true;
-      void bearerFinishRun(acct.token, runId, routeId, 1).catch(() => {});
-    };
-  })();
+  const tried = new Set<string>();
+  while (true) {
+    const acct = pickFreebuffAccount('bearer', tried);
+    if (!acct) {
+      throw new GatewayError(
+        'No available Freebuff Bearer PAT account (none enabled or all cooling down)',
+        503,
+        'provider_unavailable',
+      );
+    }
+    tried.add(acct.id);
 
-  const hadActiveSession = freebuffSessions.hasActive(acct.id);
+    let runId = '';
+    let finishDeferredToStream = false;
+    let touchedUpstream = false;
+    let counted = false;
+    const finishOnce = (() => {
+      let finished = false;
+      return () => {
+        if (finished || !runId) return;
+        finished = true;
+        void bearerFinishRun(acct.token, runId, routeId, 1).catch(() => {});
+      };
+    })();
 
-  try {
-    const instanceId = await freebuffSessions.ensureSession(acct, target.catalogKey || resolvedModel, routeId, signal);
-    const agentId = target.catalogMode ? CATALOG_ROOT_AGENT_ID : ROOT_AGENT_ID;
-    runId = await bearerStartRun(acct.token, agentId, routeId, signal);
-    let resp = await bearerChatCompletions(acct.token, payload, runId, instanceId, routeId, signal, {
-      accountId: acct.id,
-      userId: acct.userId,
-      fetchId: target.fetchId,
-      reasoningEffort,
-      useCatalog: target.catalogMode,
-    });
+    try {
+      if (f.catalogEnabled !== false) {
+        touchedUpstream = true;
+        await freebuffCatalogManager.ensureFresh(acct, routeId, signal).catch(() => {});
+      }
+      let { resolvedModel, target } = resolveModelForAccount(acct);
+      const reasoningEffort = supportsFreebuffReasoning(resolvedModel)
+        ? (typeof body.reasoning_effort === 'string' ? body.reasoning_effort : target.row?.defaultEffort)
+        : undefined;
 
-    if (resp.status === 409 && target.catalogMode) {
-      const errText = await resp.clone().text().catch(() => '');
-      let errCode: string | undefined;
-      try {
-        const parsed = JSON.parse(errText);
-        errCode = parsed?.error?.code || parsed?.error || parsed?.code;
-      } catch {}
-      if (errCode === FREEBUFF_CATALOG_STALE_ERROR || isCatalogStaleError(errText)) {
-        const refreshed = await freebuffCatalogManager.refreshAfterStale(acct, routeId, signal);
-        if (refreshed) {
-          target = freebuffCatalogManager.resolveTarget(acct, resolvedModel);
-          payload = buildPayload(target.wireModel);
-          wire = prepareFreebuffWirePayload(payload, { modelLabel: target.row?.displayName });
-          payload = wire.payload;
-          toolPlan = wire.toolPlan;
-          await resp.body?.cancel().catch(() => {});
-          resp = await bearerChatCompletions(acct.token, payload, runId, instanceId, routeId, signal, {
-            accountId: acct.id,
-            userId: acct.userId,
-            fetchId: target.fetchId,
-            reasoningEffort,
-            useCatalog: target.catalogMode,
-          });
+      let payload = buildPayloadFor(target.wireModel, resolvedModel);
+      let wire = prepareFreebuffWirePayload(payload, { modelLabel: target.row?.displayName });
+      payload = wire.payload;
+      let toolPlan = wire.toolPlan;
+
+      const sessionKeyModel = target.catalogKey || resolvedModel;
+      const hadActiveSession = freebuffSessions.hasActive(acct.id, sessionKeyModel);
+      touchedUpstream = true;
+      const instanceId = await freebuffSessions.ensureSession(acct, sessionKeyModel, routeId, signal);
+      const agentId = target.catalogMode ? CATALOG_ROOT_AGENT_ID : ROOT_AGENT_ID;
+      runId = await bearerStartRun(acct.token, agentId, routeId, signal);
+      counted = true;
+      accounting?.before({ ...payload, model: resolvedModel }, undefined, undefined, acct.id);
+      let resp = await bearerChatCompletions(acct.token, payload, runId, instanceId, routeId, signal, {
+        accountId: acct.id,
+        userId: acct.userId,
+        fetchId: target.fetchId,
+        reasoningEffort,
+        useCatalog: target.catalogMode,
+      });
+
+      if (resp.status === 409 && target.catalogMode) {
+        const errText = await resp.clone().text().catch(() => '');
+        let errCode: string | undefined;
+        try {
+          const parsed = JSON.parse(errText);
+          errCode = parsed?.error?.code || parsed?.error || parsed?.code;
+        } catch {}
+        if (errCode === FREEBUFF_CATALOG_STALE_ERROR || isCatalogStaleError(errText)) {
+          const refreshed = await freebuffCatalogManager.refreshAfterStale(acct, routeId, signal);
+          if (refreshed) {
+            ({ resolvedModel, target } = resolveModelForAccount(acct));
+            payload = buildPayloadFor(target.wireModel, resolvedModel);
+            wire = prepareFreebuffWirePayload(payload, { modelLabel: target.row?.displayName });
+            payload = wire.payload;
+            toolPlan = wire.toolPlan;
+            await resp.body?.cancel().catch(() => {});
+            resp = await bearerChatCompletions(acct.token, payload, runId, instanceId, routeId, signal, {
+              accountId: acct.id,
+              userId: acct.userId,
+              fetchId: target.fetchId,
+              reasoningEffort,
+              useCatalog: target.catalogMode,
+            });
+          }
         }
       }
-    }
 
-    if (!resp.ok) {
-      const errSnippet = await resp.clone().text().catch(() => '');
-      let errCode: string | undefined;
-      try {
-        const parsed = JSON.parse(errSnippet);
-        errCode = typeof parsed?.error === 'string' ? parsed.error : parsed?.error?.code || parsed?.code;
-      } catch {}
-      if (isFreebuffDeviceKeyUnknownError(errCode)) {
-        freebuffDeviceSigner.forgetRegistration({
-          token: acct.token,
-          accountId: acct.userId,
-          apiHost: codebuffBaseOf(),
+      if (!resp.ok) {
+        accounting?.failed();
+        const errSnippet = await resp.clone().text().catch(() => '');
+        let errCode: string | undefined;
+        try {
+          const parsed = JSON.parse(errSnippet);
+          errCode = typeof parsed?.error === 'string' ? parsed.error : parsed?.error?.code || parsed?.code;
+        } catch {}
+        if (isFreebuffDeviceKeyUnknownError(errCode)) {
+          freebuffDeviceSigner.forgetRegistration({
+            token: acct.token,
+            accountId: acct.userId,
+            apiHost: codebuffBaseOf(),
+          });
+        }
+        const gate = classifyFreeSessionGate(resp.status, errCode);
+        if (resp.status === 403 && errCode === 'free_mode_cli_required' && !hadActiveSession) {
+          await freebuffSessions.release(acct, routeId).catch(() => {});
+        } else if (gate) {
+          freebuffSessions.clearActive(acct.id);
+        }
+        if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
+          markFreebuffCooldown(acct.id, 120, errCode ? `HTTP ${resp.status} (${errCode})` : `HTTP ${resp.status}`);
+        } else {
+          markFreebuffFailure(acct.id, errCode ? `HTTP ${resp.status} (${errCode})` : `HTTP ${resp.status}`);
+        }
+        const retryable = resp.status === 401 || resp.status === 403 || resp.status === 429 || resp.status >= 500;
+        if (retryable && !signal.aborted && peekFreebuffAccount('bearer', tried)) {
+          await resp.body?.cancel().catch(() => {});
+          continue;
+        }
+        return resp;
+      }
+      markFreebuffOk(acct.id);
+      resp = translateFreebuffSseResponse(resp, toolPlan);
+      if (resp.body && runId) {
+        finishDeferredToStream = true;
+        const reader = resp.body.getReader();
+        const wrapped = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            try {
+              const { done, value } = await reader.read();
+              if (done) {
+                finishOnce();
+                controller.close();
+                return;
+              }
+              controller.enqueue(value);
+            } catch (err) {
+              finishOnce();
+              controller.error(err);
+            }
+          },
+          async cancel(reason) {
+            finishOnce();
+            await reader.cancel(reason).catch(() => {});
+          },
+        });
+        return new Response(wrapped, {
+          status: resp.status,
+          statusText: resp.statusText,
+          headers: resp.headers,
         });
       }
-      const gate = classifyFreeSessionGate(resp.status, errCode);
-      if (resp.status === 403 && errCode === 'free_mode_cli_required' && !hadActiveSession) {
-        await freebuffSessions.release(acct, routeId).catch(() => {});
-      } else if (gate) {
-        freebuffSessions.clearActive(acct.id);
-      }
-      if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
-        markFreebuffCooldown(acct.id, 120, errCode ? `HTTP ${resp.status} (${errCode})` : `HTTP ${resp.status}`);
-      } else {
-        markFreebuffFailure(acct.id, errCode ? `HTTP ${resp.status} (${errCode})` : `HTTP ${resp.status}`);
-      }
       return resp;
-    }
-    markFreebuffOk(acct.id);
-    resp = translateFreebuffSseResponse(resp, toolPlan);
-    if (resp.body && runId) {
-      finishDeferredToStream = true;
-      const reader = resp.body.getReader();
-      const wrapped = new ReadableStream<Uint8Array>({
-        async pull(controller) {
-          try {
-            const { done, value } = await reader.read();
-            if (done) {
-              finishOnce();
-              controller.close();
-              return;
-            }
-            controller.enqueue(value);
-          } catch (err) {
-            finishOnce();
-            controller.error(err);
-          }
-        },
-        async cancel(reason) {
-          finishOnce();
-          await reader.cancel(reason).catch(() => {});
-        },
-      });
-      return new Response(wrapped, {
-        status: resp.status,
-        statusText: resp.statusText,
-        headers: resp.headers,
-      });
-    }
-    return resp;
-  } catch (e: any) {
-    accounting?.failed();
-    if (e instanceof GatewayError) {
-      if (e.status === 401 || e.status === 403 || e.status === 429) {
-        markFreebuffCooldown(acct.id, 120, e.message);
-      } else {
-        markFreebuffFailure(acct.id, e.message);
+    } catch (e: any) {
+      if (counted) accounting?.failed();
+      if (!touchedUpstream || signal.aborted) {
+        releaseFreebuffProbe(acct.id);
+        throw e;
       }
-      return new Response(JSON.stringify({ error: { message: e.message, type: e.type || 'upstream_error' } }), {
-        status: e.status,
-        headers: { 'content-type': 'application/json' },
-      });
-    }
-    markFreebuffFailure(acct.id, String(e?.message || e));
-    throw e;
-  } finally {
-    if (runId && !finishDeferredToStream) {
-      finishOnce();
+      const hasMore = !!peekFreebuffAccount('bearer', tried);
+      if (e instanceof GatewayError) {
+        if (e.status === 401 || e.status === 403 || e.status === 429) {
+          markFreebuffCooldown(acct.id, 120, e.message);
+        } else {
+          markFreebuffFailure(acct.id, e.message);
+        }
+        if (hasMore && (e.status === 401 || e.status === 403 || e.status === 429 || e.status >= 500)) {
+          continue;
+        }
+        return new Response(JSON.stringify({ error: { message: e.message, type: e.type || 'upstream_error' } }), {
+          status: e.status,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      markFreebuffFailure(acct.id, String(e?.message || e));
+      if (hasMore) continue;
+      throw e;
+    } finally {
+      if (runId && !finishDeferredToStream) {
+        finishOnce();
+      }
     }
   }
 }
@@ -404,19 +471,37 @@ export async function runFreebuffThreadCleanup(routeId: string = freebuffRouteId
   return deleted;
 }
 
+function stopFreebuffTimers() {
+  if (keepaliveTimer) {
+    clearInterval(keepaliveTimer);
+    keepaliveTimer = undefined;
+  }
+  if (cleanupTimer) {
+    clearInterval(cleanupTimer);
+    cleanupTimer = undefined;
+  }
+}
+
 export function startFreebuffMaintenance() {
-  stopFreebuffRuntime();
-  if (!freebuffProvider()?.enabled) return;
+  stopFreebuffTimers();
+  if (!freebuffProvider()?.enabled) {
+    freebuffDeviceWorker.stop();
+    return;
+  }
   const f = freebuffState();
   const mode = f.transportMode || 'auto';
   const workspaceActive = mode === 'workspace' || (mode === 'auto' && !!f.workspace?.enabled);
 
   if (workspaceActive && f.workspace?.enabled && f.deviceWorker?.enabled) {
-    void freebuffDeviceWorker.start(freebuffRouteId()).catch(e => {
-      const msg = redactError(String(e?.message || e));
-      freebuffDeviceWorker.setLastError(msg);
-      logEvent('warn', 'freebuff', `Device worker auto-start failed: ${msg}`);
-    });
+    if (!freebuffDeviceWorker.status().running) {
+      void freebuffDeviceWorker.start(freebuffRouteId()).catch(e => {
+        const msg = redactError(String(e?.message || e));
+        freebuffDeviceWorker.setLastError(msg);
+        logEvent('warn', 'freebuff', `Device worker auto-start failed: ${msg}`);
+      });
+    }
+  } else {
+    freebuffDeviceWorker.stop();
   }
 
   if (f.keepalive && !workspaceActive) {
@@ -470,8 +555,12 @@ export async function handleFreebuffToolHttp(
     markFreebuffOk(acct.id);
     jsonFn(res, 200, out);
   } catch (e: any) {
-    if (e instanceof GatewayError && (e.status === 401 || e.status === 403 || e.status === 429)) {
+    if (req.aborted || req.destroyed) {
+      releaseFreebuffProbe(acct.id);
+    } else if (e instanceof GatewayError && (e.status === 401 || e.status === 403 || e.status === 429)) {
       markFreebuffCooldown(acct.id, 120, e.message);
+    } else {
+      markFreebuffFailure(acct.id, String(e?.message || e));
     }
     throw e;
   }
@@ -531,18 +620,32 @@ export async function freebuffRouteCheck(routeId: string): Promise<{ chat: strin
       };
     }
   }
+  const f = freebuffState();
+  if (f.workspace?.enabled) {
+    try {
+      const wsCookie = resolveWorkspaceCookie(f.workspace);
+      await webAuthSession(wsCookie, routeId, AbortSignal.timeout(15_000));
+      return { chat: 'ok', line: 'and Freebuff workspace cookie session check succeeded (no Freebucks spent)' };
+    } catch (e: any) {
+      if (e instanceof GatewayError) {
+        if (e.status === 401 || e.status === 403) {
+          return { chat: 'refused', line: `but Freebuff workspace session check was refused (HTTP ${e.status})` };
+        }
+        if (e.status === 429) {
+          return { chat: 'busy', line: 'but Freebuff was busy (HTTP 429)' };
+        }
+      }
+      return {
+        chat: 'unknown',
+        line: `but Freebuff workspace session check failed (${redactError(String(e?.message || e)).slice(0, 140)})`,
+      };
+    }
+  }
   return { chat: 'ok', line: 'and Freebuff is configured without pooled accounts (skipped paid chat check)' };
 }
 
 export function stopFreebuffRuntime() {
-  if (keepaliveTimer) {
-    clearInterval(keepaliveTimer);
-    keepaliveTimer = undefined;
-  }
-  if (cleanupTimer) {
-    clearInterval(cleanupTimer);
-    cleanupTimer = undefined;
-  }
+  stopFreebuffTimers();
   cancelFreebuffLogin();
   freebuffDeviceWorker.stop();
 }

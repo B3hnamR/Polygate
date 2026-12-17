@@ -78,6 +78,11 @@ export class CircuitBreaker {
     }
   }
 
+  /** Releases an in-flight half-open probe lock when a request aborts locally before touching upstream. */
+  releaseProbe(): void {
+    this.probing = false;
+  }
+
   recordFailure(reason: string, now: number = Date.now()): void {
     this.consecutiveFailures += 1;
     this.lastReason = reason;
@@ -519,8 +524,8 @@ export function freebuffAvailability(now: number = Date.now()) {
   };
 }
 
-/** Picks the healthiest allowed credential of the given kind, breaking ties by LRU. */
-export function pickFreebuffAccount(
+/** Side-effect-free lookup for read-only inspection (e.g. model listing) without claiming half-open probes or advancing LRU. */
+export function peekFreebuffAccount(
   kind: FreebuffCredentialKind,
   excludedIds?: Set<string>,
   now: number = Date.now(),
@@ -541,6 +546,16 @@ export function pickFreebuffAccount(
       bestUsed = used;
     }
   }
+  return chosen;
+}
+
+/** Picks the healthiest allowed credential of the given kind, breaking ties by LRU. */
+export function pickFreebuffAccount(
+  kind: FreebuffCredentialKind,
+  excludedIds?: Set<string>,
+  now: number = Date.now(),
+): FreebuffAccount | null {
+  const chosen = peekFreebuffAccount(kind, excludedIds, now);
   if (chosen) {
     runtimeFor(chosen.id).breaker.allow(now);
     chosen.lastUsed = now;
@@ -548,10 +563,14 @@ export function pickFreebuffAccount(
   return chosen;
 }
 
+export function releaseFreebuffProbe(id: string): void {
+  runtimeFor(id).breaker.releaseProbe();
+}
+
 export function markFreebuffOk(id: string, now: number = Date.now()): void {
   const rt = runtimeFor(id);
   rt.breaker.recordSuccess();
-  rt.score = Math.min(rt.score + 5, 200);
+  rt.score = Math.min(rt.score + 5, 0);
   rt.lastOkAt = now;
   const a = freebuffAccounts().find(x => x.id === id);
   if (a) {

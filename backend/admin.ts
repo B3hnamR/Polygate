@@ -46,7 +46,7 @@ import { startFreebuffMaintenance, stopFreebuffRuntime } from './freebuff';
 import { cancelFreebuffLogin, freebuffLogoutAccount, getFreebuffLoginStatus, startFreebuffLogin } from './freebuff-auth';
 import { freebuffCatalogManager } from './freebuff-catalog';
 import { listFreebuffModels } from './freebuff-models';
-import { addFreebuffAccount, exportFreebuffAccounts, freebuffAccounts, freebuffAvailability, freebuffRouteId, freebuffState, importFreebuffAccounts, pickFreebuffAccount, publicFreebuffAccount, publicFreebuffSettings, removeFreebuffAccount, resetFreebuffBreaker, updateFreebuffAccount } from './freebuff-pool';
+import { addFreebuffAccount, exportFreebuffAccounts, freebuffAccounts, freebuffAvailability, freebuffRouteId, freebuffState, importFreebuffAccounts, peekFreebuffAccount, publicFreebuffAccount, publicFreebuffSettings, removeFreebuffAccount, resetFreebuffBreaker, updateFreebuffAccount } from './freebuff-pool';
 import { freebuffAds, freebuffSessions, probeAllFreebuffAccounts, probeFreebuffAccount, webDeleteThread, webListThreads } from './freebuff-clients';
 import { dispatchFreebuffTool, freebuffFetchProposals } from './freebuff-extras';
 import { freebuffDeviceSigner } from './freebuff-signing';
@@ -183,7 +183,11 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   const method=req.method;
   if(pathname==='/admin/updates'&&method==='GET')return json(res,200,await checkForUpdates());
   if(pathname==='/admin/updates/check'&&method==='POST'){await readJson(req);return json(res,200,await checkForUpdates(true));}
-  if(pathname==='/admin/state'&&method==='GET')return json(res,200,{settings:publicSettings(),surfsharkEnabled:Boolean(settings.surfshark?.enabled),models:rankedModels(),logs:logs(),stats:stats(),queue:{active:queue.active,waiting:queue.waiting.length},identity:identityState(),ready:readiness(),notices:notices().unread,server:{platform:process.platform,mode:serverConfig().desktop?'desktop':'server'},version,runtime:Bun.version,routeInfo:describeRoutes(),backup:backupChain(),spread:settings.rotate?spreadRoutes().map(r=>r.id):[],checks:checkRuns()});
+  if(pathname==='/admin/state'&&method==='GET'){
+    const qReady=(settings.qwenwork?.accounts||[]).filter(a=>!a.paused&&!a.disabled&&!a.exceeded&&a.credits!==0&&(a.cooldown||0)<=Date.now()).length;
+    const wReady=(settings.workbuddy?.accounts||[]).filter(a=>!a.paused&&!a.disabled&&a.credits!==0).length;
+    return json(res,200,{settings:publicSettings(),surfsharkEnabled:Boolean(settings.surfshark?.enabled),poolCounts:{qwenwork:qReady,workbuddy:wReady},models:rankedModels(),logs:logs(),stats:stats(),queue:{active:queue.active,waiting:queue.waiting.length},identity:identityState(),ready:readiness(),notices:notices().unread,server:{platform:process.platform,mode:serverConfig().desktop?'desktop':'server'},version,runtime:Bun.version,routeInfo:describeRoutes(),backup:backupChain(),spread:settings.rotate?spreadRoutes().map(r=>r.id):[],checks:checkRuns()});
+  }
   if(pathname==='/admin/metrics'&&method==='GET'){
     const params=new URL(req.url||'/','http://x').searchParams;
     const r=params.get('range');
@@ -705,11 +709,13 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
       const f=freebuffState();
       let pending=null;
       try{pending=readPendingJournal(resolvePendingPath(f.workspace?.pendingPath));}catch{}
+      const prices=freebuffAccounts().find(a=>a.enabled&&a.freebucks?.prices)?.freebucks?.prices
+        ??freebuffAccounts().find(a=>a.freebucks?.prices)?.freebucks?.prices;
       return {
         accounts:freebuffAccounts().map(a=>publicFreebuffAccount(a)),
         pool:freebuffAvailability(),
         settings:publicFreebuffSettings(),
-        models:listFreebuffModels(new Date(),freebuffCatalogManager.liveRows()),
+        models:listFreebuffModels(new Date(),freebuffCatalogManager.liveRows(),prices),
         catalog:freebuffCatalogManager.summary(),
         deviceKey:freebuffDeviceSigner.status(),
         login:getFreebuffLoginStatus(),
@@ -728,9 +734,12 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
         if(acct.kind!=='bearer')throw new GatewayError('This action applies only to Bearer PAT accounts',400);
         return acct;
       }
-      const acct=pickFreebuffAccount('bearer')||freebuffAccounts().find(a=>a.kind==='bearer');
+      const acct=peekFreebuffAccount('bearer')||freebuffAccounts().find(a=>a.kind==='bearer');
       if(!acct)throw new GatewayError('Add or enable a Freebuff Bearer PAT account first',400);
       return acct;
+    };
+    const syncFreebuffCatalogIfEnabled=()=>{
+      if(settings.providers.some(p=>p.kind==='freebuff'&&p.enabled))void discover(FREEBUFF_ID).catch(()=>{});
     };
     if(pathname==='/admin/freebuff'&&method==='GET')return json(res,200,freebuffPayload());
     if(pathname==='/admin/freebuff/availability'&&method==='GET')return json(res,200,freebuffAvailability());
@@ -750,11 +759,13 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(pathname==='/admin/freebuff/add'&&method==='POST'){
       const b=await readJson(req);
       const r=addFreebuffAccount({token:b.token,name:b.name,kind:b.kind==='cookie'||b.kind==='bearer'?b.kind:undefined});
+      syncFreebuffCatalogIfEnabled();
       return json(res,200,{created:r.created,...freebuffPayload()});
     }
     if(pathname==='/admin/freebuff/import'&&method==='POST'){
       const b=await readJson(req,4*1024*1024);
       const r=importFreebuffAccounts(b.text??b.tokens??b.accounts??b);
+      syncFreebuffCatalogIfEnabled();
       return json(res,200,{...r,...freebuffPayload()});
     }
     if(pathname==='/admin/freebuff/export'&&method==='POST'){
@@ -767,6 +778,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
       const id=knownFreebuff(b.id);
       if(b.resetBreaker===true)resetFreebuffBreaker(id);
       const acct=updateFreebuffAccount(id,{name:typeof b.name==='string'?b.name:undefined,enabled:typeof b.enabled==='boolean'?b.enabled:undefined,kind:b.kind==='cookie'||b.kind==='bearer'?b.kind:undefined});
+      syncFreebuffCatalogIfEnabled();
       return json(res,200,{account:publicFreebuffAccount(acct),...freebuffPayload()});
     }
     if(pathname==='/admin/freebuff/account/logout'&&method==='POST'){
@@ -803,6 +815,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(pathname==='/admin/freebuff/remove'&&method==='POST'){
       const b=await readJson(req);
       removeFreebuffAccount(knownFreebuff(b.id));
+      syncFreebuffCatalogIfEnabled();
       return json(res,200,freebuffPayload());
     }
     if(pathname==='/admin/freebuff/probe'&&method==='POST'){

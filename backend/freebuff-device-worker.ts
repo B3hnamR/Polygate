@@ -601,6 +601,7 @@ async function runCommandSandboxed(opts: {
   workspaceId?: string;
   signal: AbortSignal;
   onBackgroundPid?: (workspaceId: string, pid: number) => void;
+  onBackgroundExit?: (workspaceId: string, pid: number) => void;
 }) {
   let execCwd = opts.cwdCanon;
   if (opts.relCwd && opts.relCwd !== '.') {
@@ -618,16 +619,21 @@ async function runCommandSandboxed(opts: {
     (resolvePromise, rejectPromise) => {
       const child = spawn(shell, shellArgs, {
         cwd: execCwd,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: opts.background ? 'ignore' : ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });
 
       if (opts.background && child.pid) {
-        opts.onBackgroundPid?.(opts.workspaceId || 'default', child.pid);
+        const wsId = opts.workspaceId || 'default';
+        const pid = child.pid;
+        opts.onBackgroundPid?.(wsId, pid);
+        const cleanup = () => opts.onBackgroundExit?.(wsId, pid);
+        child.once('exit', cleanup);
+        child.once('error', cleanup);
         child.unref();
         resolvePromise({
           kind: 'value',
-          value: [{ type: 'json', value: { processId: child.pid, status: 'background_started' } }],
+          value: [{ type: 'json', value: { processId: pid, status: 'background_started' } }],
         });
         return;
       }
@@ -852,6 +858,12 @@ export async function executeDeviceOperationV3(
               set.add(pid);
               opts.backgroundPids.set(wsId, set);
             },
+            onBackgroundExit: (wsId, pid) => {
+              const set = opts.backgroundPids?.get(wsId);
+              if (!set) return;
+              set.delete(pid);
+              if (set.size === 0) opts.backgroundPids?.delete(wsId);
+            },
           });
         }
       } else {
@@ -892,6 +904,7 @@ class FreebuffDeviceWorkerManager {
   private prunedAt = 0;
   private backgroundPids = new Map<string, Set<number>>();
   private pendingOps = new Map<string, AbortController>();
+  private runningOps = new Set<string>();
 
   constructor() {
     registerFreebuffDeviceWorkerProbe(() => this.running);
@@ -969,8 +982,16 @@ class FreebuffDeviceWorkerManager {
       } catch {}
     }
     this.pendingOps.clear();
+    this.runningOps.clear();
     for (const set of this.backgroundPids.values()) {
       for (const pid of set) {
+        if (process.platform === 'win32') {
+          try {
+            const k = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+            k.unref();
+            continue;
+          } catch {}
+        }
         try {
           process.kill(pid);
         } catch {}
@@ -1026,21 +1047,25 @@ class FreebuffDeviceWorkerManager {
     const safetyMode = cfg.safetyMode === 'full_tools' ? 'full_tools' : 'read_only';
 
     try {
-      const capResp = await networkFetch(
-        `${apiBase}/api/v1/cloud/device-execution/capabilities?protocolVersion=3&connect=1`,
-        { method: 'GET', headers: authHeader, signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) },
-        routeId,
-      );
-      const capData: any = await capResp.json().catch(() => null);
-      if (!capResp.ok) throw new Error(`device capabilities failed (${capResp.status})`);
-      if (capData && capData.enabled === false) {
-        throw new Error('Running device execution is disabled for this account');
-      }
-      const useConnect = Boolean(capData?.connect);
-
+      let useConnect: boolean | undefined;
       let attempt = 0;
       while (!signal.aborted) {
         try {
+          if (useConnect === undefined) {
+            const capResp = await networkFetch(
+              `${apiBase}/api/v1/cloud/device-execution/capabilities?protocolVersion=3&connect=1`,
+              { method: 'GET', headers: authHeader, signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) },
+              routeId,
+            );
+            const capData: any = await capResp.json().catch(() => null);
+            if (!capResp.ok) throw new Error(`device capabilities failed (${capResp.status})`);
+            if (capData && capData.enabled === false) {
+              this.setLastError('Running device execution is disabled for this account');
+              break;
+            }
+            useConnect = Boolean(capData?.connect);
+          }
+
           let body: ReadableStream<Uint8Array> | null = null;
           if (this.sessionId && this.sessionToken) {
             const ev = await networkFetch(
@@ -1169,7 +1194,13 @@ class FreebuffDeviceWorkerManager {
           this.setLastError(String(err?.message || err));
           this.state = 'reconnecting';
           const delay = RECONNECT_DELAYS_MS[Math.min(attempt++, RECONNECT_DELAYS_MS.length - 1)];
-          await new Promise(resolve => setTimeout(resolve, delay));
+          await new Promise<void>(resolve => {
+            if (signal.aborted) return resolve();
+            const onAbort = () => { clearTimeout(t); resolve(); };
+            const t = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, delay);
+            (t as { unref?: () => void }).unref?.();
+            signal.addEventListener('abort', onAbort, { once: true });
+          });
         }
       }
     } catch (e: any) {
@@ -1235,12 +1266,26 @@ class FreebuffDeviceWorkerManager {
         if (!authRes.ok) return;
 
         this.pruneJournal();
-        const result = await executeDeviceOperationV3(op, opts.cwdCanon, {
-          safetyMode: opts.safetyMode,
-          journalDir: this.journalDir(),
-          backgroundPids: this.backgroundPids,
-          signal: opSig,
-        });
+        const opSessionId = String(op?.sessionId || this.sessionId || 'session');
+        const opBindingId = String(op?.bindingId || opts.bindingId || 'binding');
+        const runningKey = `${opSessionId}:${opBindingId}:${opId}`;
+        this.runningOps.add(runningKey);
+        let result: any;
+        try {
+          result = await executeDeviceOperationV3(
+            { ...op, sessionId: opSessionId, bindingId: opBindingId },
+            opts.cwdCanon,
+            {
+              safetyMode: opts.safetyMode,
+              journalDir: this.journalDir(),
+              runningIds: this.runningOps,
+              backgroundPids: this.backgroundPids,
+              signal: opSig,
+            },
+          );
+        } finally {
+          this.runningOps.delete(runningKey);
+        }
         this.operationsHandled += 1;
 
         const postRes = await networkFetch(

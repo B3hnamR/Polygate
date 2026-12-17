@@ -5,10 +5,10 @@
  */
 import crypto from 'node:crypto';
 import { GatewayError } from './queue';
-import { redactError, persist } from './state';
+import { FREEBUFF_ID, persist, redactError, settings } from './state';
 import { networkFetch } from './transport';
 import { addFreebuffAccount, freebuffRouteId, freebuffState } from './freebuff-pool';
-import { codebuffBaseOf, probeFreebuffAccount } from './freebuff-clients';
+import { codebuffBaseOf, freebuffSessions, probeFreebuffAccount } from './freebuff-clients';
 import type { FreebuffAccount } from './types';
 
 export const CLI_LOGIN_LOOPBACK_PORT_PARAM = 'loopback_port';
@@ -364,8 +364,15 @@ export async function startFreebuffLogin(opts: {
     return toPublicStatus(flow);
   } catch (e: any) {
     stopFlowHandle(flow);
-    flow.state = 'error';
-    flow.error = redactError(e?.message || String(e), 300);
+    if (flow.state !== 'cancelled') {
+      if (flow.abort.signal.aborted) {
+        flow.state = 'cancelled';
+        flow.error = 'Sign-in cancelled.';
+      } else {
+        flow.state = 'error';
+        flow.error = redactError(e?.message || String(e), 300);
+      }
+    }
     throw e;
   }
 }
@@ -433,7 +440,13 @@ async function pollFreebuffLogin(params: {
             flow.email = email;
             flow.accountId = account.id;
             flow.state = 'done';
-            void probeFreebuffAccount(account, freebuffRouteId()).catch(() => {});
+            void probeFreebuffAccount(account, freebuffRouteId())
+              .then(() => {
+                if (settings.providers?.some(p => p.id === FREEBUFF_ID && p.enabled)) {
+                  return import('./providers').then(m => m.discover(FREEBUFF_ID));
+                }
+              })
+              .catch(() => {});
             return;
           }
         }
@@ -475,6 +488,7 @@ export async function freebuffLogoutAccount(
   if (!resp.ok && resp.status !== 401 && resp.status !== 404) {
     throw new GatewayError(`Freebuff logout HTTP ${resp.status}`, resp.status >= 400 ? resp.status : 502);
   }
+  freebuffSessions.clearActive(acct.id);
   acct.fingerprintId = undefined;
   acct.fingerprintHash = undefined;
   acct.sessionStatus = 'ended';

@@ -760,12 +760,20 @@ async function testRouteOnce(id:string,providerId?:string):Promise<RouteTest>{
     // Reachability: OpenCode's catalog (not counted against any allowance), or the chosen provider's own catalog.
     const catalog=other&&other.kind!=='opencode'&&other.kind!=='zai'&&other.kind!=='deepai'&&other.kind!=='freebuff'?other.baseUrl.replace(/\/$/,'')+'/models':'https://opencode.ai/inference/v1/models';
     const r=(other?.kind==='opencode'||other?.kind==='zai'||other?.kind==='deepai'||other?.kind==='freebuff')?undefined:await networkFetch(catalog,{headers:other?.apiKey?{authorization:`Bearer ${other.apiKey}`}:{},signal:cancellable(15000)},id);await r?.body?.cancel();
-    const reached=r?r.ok:true;const code=r?.status??200;
-    route.status=reached?'healthy':`HTTP ${code}`;route.latency=now()-start;if(code<500){route.failures=0;route.opened=0;route.cooldownUntil=0;}persist();
+    let reached=r?r.ok:true;let code=r?.status??200;
     if(other){
       const check=reached?await chatCheck(route,other):{chat:'unknown',line:`but ${other.name}'s model list answered HTTP ${code}`};
+      if(other.kind==='freebuff'&&check.chat!=='ok'){
+        reached=false;
+        code=check.chat==='refused'?403:check.chat==='busy'?429:502;
+        route.status=check.chat==='unknown'?'unreachable':`HTTP ${code}`;
+      }else{
+        route.status=reached?'healthy':`HTTP ${code}`;
+      }
+      route.latency=now()-start;if(reached&&code<500){route.failures=0;route.opened=0;route.cooldownUntil=0;}persist();
       return tested(route,{ok:reached,status:code,latency:route.latency,buffered:!!route.buffered,chat:check.chat,provider:other.name,model:check.model,summary:`${route.name}: ${reached?'connected, ':'reached, '}${check.line}.`});
     }
+    route.status=reached?'healthy':`HTTP ${code}`;route.latency=now()-start;if(code<500){route.failures=0;route.opened=0;route.cooldownUntil=0;}persist();
     // The model list is not counted against the allowance, so reaching it proves only the connection. A chat request shows whether the Free tier accepts this exit.
     const check:ChatCheck=r!.ok&&!id.startsWith('pool:')&&id!=='proxy-pool'?await checkChat(route,true):{chat:'unknown'};const asked=check.model?` to ${check.model}`:'';
     const summary=check.chat==='ok'&&check.unfinished?`${route.name}: connected, and OpenCode Free accepted a small chat request${asked}, but ${check.unfinished}.`

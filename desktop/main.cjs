@@ -310,7 +310,7 @@ app.whenReady().then(async()=>{
       if(quitting||prefs.closeToTray===false)return;e.preventDefault();win.hide();
       if(!prefs.trayHintShown&&process.platform==='win32'){tray.displayBalloon({iconType:'info',title:'Polygate is still running',content:'Your clients keep working. Open or exit Polygate from this tray icon.'});savePrefs({trayHintShown:true});}
     });
-    win.webContents.setWindowOpenHandler(({url})=>{if(/^https:\/\//.test(url))shell.openExternal(url);return {action:'deny'};});
+    win.webContents.setWindowOpenHandler(({url})=>{if(/^https:\/\//.test(url)||/^http:\/\/127\.0\.0\.1:\d+\/auth\/login\/launch\/[A-Za-z0-9_-]+$/.test(url))shell.openExternal(url);return {action:'deny'};});
     const ses=win.webContents.session,ok=p=>p==='clipboard-sanitized-write';ses.setPermissionRequestHandler((_,p,cb)=>cb(ok(p)));ses.setPermissionCheckHandler((_,p)=>ok(p));
     const pin=e=>{let o;try{o=new URL(e.url).origin;}catch{}if(o!==`http://127.0.0.1:${port}`)e.preventDefault();};
     win.webContents.on('will-navigate',pin);win.webContents.on('will-redirect',pin);

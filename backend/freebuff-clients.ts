@@ -501,6 +501,7 @@ async function buildSignedSessionHeaders(opts: {
   method: 'GET' | 'POST' | 'DELETE';
   url: string;
   routeId: string;
+  body?: string;
   instanceId?: string;
   modelOrHandle?: string;
   takeoverInstanceId?: string;
@@ -550,7 +551,7 @@ async function buildSignedSessionHeaders(opts: {
     if (f.deviceSigningEnabled !== false) {
       const sig = await freebuffDeviceSigner.headers(
         { token: opts.token, accountId: opts.userId, apiHost: codebuffBaseOf() },
-        { method: opts.method, url: opts.url, fetchId: opts.catalogFetchId },
+        { method: opts.method, url: opts.url, body: opts.body, fetchId: opts.catalogFetchId },
         { register: true, routeId: opts.routeId },
       );
       Object.assign(extra, sig);
@@ -616,12 +617,14 @@ export async function bearerAdmitSession(
     const target = useCatalog && cat ? freebuffCatalogManager.resolveTarget(acct as FreebuffAccount, model) : null;
     const wireModel = target?.catalogMode ? target.wireModel : model;
     const url = `${base}${useLegacyEndpoint ? FREEBUFF_SESSION_PATH : FREEBUFF_SESSION_ADMISSION_PATH}`;
+    const body = '{}';
     const headers = await buildSignedSessionHeaders({
       token: acct.token,
       userId: acct.userId,
       method: 'POST',
       url,
       routeId,
+      body,
       instanceId,
       modelOrHandle: wireModel,
       takeoverInstanceId: opts.takeoverInstanceId,
@@ -633,7 +636,7 @@ export async function bearerAdmitSession(
       url,
       ...(await fetchJson(
         url,
-        { method: 'POST', headers, body: '{}', signal: opts.signal ?? cancellable(20_000) },
+        { method: 'POST', headers, body, signal: opts.signal ?? cancellable(20_000) },
         routeId,
       )),
     };
@@ -1022,29 +1025,59 @@ export class FreebuffSessionManager {
     registerFreebuffAccountRemovedHook(id => this.delete(id));
   }
 
-  delete(accountId: string) {
-    this.sessions.delete(accountId);
-    this.inflight.delete(accountId);
+  private keyFor(accountId: string, model?: string): string {
+    const multiSession = freebuffState().multiSession !== false;
+    return multiSession && model ? `${accountId}:${model}` : accountId;
   }
 
-  clearActive(accountId: string) {
-    const s = this.sessions.get(accountId);
-    if (s) {
-      s.status = 'ended';
-      s.instanceId = undefined;
+  private keysForAccount(accountId: string): string[] {
+    const prefix = `${accountId}:`;
+    const keys: string[] = [];
+    for (const k of this.sessions.keys()) {
+      if (k === accountId || k.startsWith(prefix)) keys.push(k);
+    }
+    return keys;
+  }
+
+  delete(accountId: string) {
+    const prefix = `${accountId}:`;
+    for (const k of [...this.sessions.keys()]) {
+      if (k === accountId || k.startsWith(prefix)) this.sessions.delete(k);
+    }
+    for (const k of [...this.inflight.keys()]) {
+      if (k === accountId || k.startsWith(prefix)) this.inflight.delete(k);
     }
   }
 
-  hasActive(accountId: string): boolean {
-    const s = this.sessions.get(accountId);
-    return !!s && s.status === 'active' && !!s.instanceId && (!s.expiresAtMs || Date.now() + 5000 < s.expiresAtMs);
+  clearActive(accountId: string) {
+    for (const k of this.keysForAccount(accountId)) {
+      const s = this.sessions.get(k);
+      if (s) {
+        s.status = 'ended';
+        s.instanceId = undefined;
+      }
+    }
   }
 
-  private entryFor(accountId: string): ManagedSession {
-    let s = this.sessions.get(accountId);
+  hasActive(accountId: string, model?: string): boolean {
+    if (model) {
+      const s = this.sessions.get(this.keyFor(accountId, model));
+      return !!s && s.status === 'active' && !!s.instanceId && (!s.expiresAtMs || Date.now() + 5000 < s.expiresAtMs);
+    }
+    for (const k of this.keysForAccount(accountId)) {
+      const s = this.sessions.get(k);
+      if (s && s.status === 'active' && !!s.instanceId && (!s.expiresAtMs || Date.now() + 5000 < s.expiresAtMs)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private entryFor(key: string): ManagedSession {
+    let s = this.sessions.get(key);
     if (!s) {
       s = { status: 'none', heartbeatCount: 0 };
-      this.sessions.set(accountId, s);
+      this.sessions.set(key, s);
     }
     return s;
   }
@@ -1056,17 +1089,18 @@ export class FreebuffSessionManager {
     signal?: AbortSignal,
     opts?: { takeoverInstanceId?: string; renewalId?: string },
   ): Promise<string> {
+    const key = this.keyFor(acct.id, model);
     if (!opts?.takeoverInstanceId && !opts?.renewalId) {
-      const existing = this.inflight.get(acct.id);
+      const existing = this.inflight.get(key);
       if (existing) return existing;
     }
-    const promise = this.ensureSessionInner(acct, model, routeId, signal, opts).finally(() => {
-      if (this.inflight.get(acct.id) === promise) {
-        this.inflight.delete(acct.id);
+    const promise = this.ensureSessionInner(acct, model, key, routeId, signal, opts).finally(() => {
+      if (this.inflight.get(key) === promise) {
+        this.inflight.delete(key);
       }
     });
     if (!opts?.takeoverInstanceId && !opts?.renewalId) {
-      this.inflight.set(acct.id, promise);
+      this.inflight.set(key, promise);
     }
     return promise;
   }
@@ -1074,14 +1108,20 @@ export class FreebuffSessionManager {
   private async ensureSessionInner(
     acct: FreebuffAccount,
     model: string,
+    key: string,
     routeId: string,
     signal?: AbortSignal,
     opts?: { takeoverInstanceId?: string; renewalId?: string },
   ): Promise<string> {
-    const entry = this.entryFor(acct.id);
+    const entry = this.entryFor(key);
     const now = Date.now();
     if (!opts?.renewalId && !opts?.takeoverInstanceId && entry.status === 'active') {
-      if (entry.instanceId && (!entry.expiresAtMs || now + 5000 < entry.expiresAtMs)) {
+      const modelMismatch =
+        freebuffState().multiSession === false &&
+        entry.model &&
+        model &&
+        entry.model !== model;
+      if (!modelMismatch && entry.instanceId && (!entry.expiresAtMs || now + 5000 < entry.expiresAtMs)) {
         return entry.instanceId;
       }
       entry.status = 'none';
@@ -1129,7 +1169,7 @@ export class FreebuffSessionManager {
         updatedStatus !== 'purchase_claim_released'
       ) {
         entry.instanceId = undefined;
-        return this.ensureSessionInner(acct, model, routeId, signal, {
+        return this.ensureSessionInner(acct, model, key, routeId, signal, {
           ...opts,
           takeoverInstanceId: currentInstanceId,
         });
@@ -1158,27 +1198,35 @@ export class FreebuffSessionManager {
     return this.ensureSession(acct, model, routeId, undefined, { takeoverInstanceId });
   }
 
-  async reuse(acct: FreebuffAccount, routeId: string = freebuffRouteId()) {
-    const entry = this.entryFor(acct.id);
+  async reuse(acct: FreebuffAccount, routeId: string = freebuffRouteId(), model?: string) {
+    const entry = (model ? this.sessions.get(this.keyFor(acct.id, model)) : this.snapshot(acct.id))
+      || this.entryFor(this.keyFor(acct.id, model));
     const iid = entry.instanceId || acct.instanceId;
     if (!iid) throw new GatewayError('No active instance ID to reuse', 400);
     const sess = await bearerReuseSession(acct.token, iid, routeId);
-    this.absorb(entry, sess, entry.model || '');
+    this.absorb(entry, sess, entry.model || model || '');
     parseFreebuffEconomyIntoAccount(acct, sess);
     persist();
     return sess;
   }
 
   async release(acct: FreebuffAccount, routeId: string = freebuffRouteId()) {
-    const entry = this.entryFor(acct.id);
-    const iid = entry.instanceId || acct.instanceId;
-    if (!iid) {
+    const instanceIds = new Set<string>();
+    for (const k of this.keysForAccount(acct.id)) {
+      const s = this.sessions.get(k);
+      if (s?.instanceId) instanceIds.add(s.instanceId);
+    }
+    if (acct.instanceId) instanceIds.add(acct.instanceId);
+    if (!instanceIds.size) {
       this.clearActive(acct.id);
       acct.sessionStatus = 'none';
       persist();
       return true;
     }
-    const ok = await bearerDeleteSession(acct.token, iid, routeId);
+    let ok = true;
+    for (const iid of instanceIds) {
+      ok = (await bearerDeleteSession(acct.token, iid, routeId)) && ok;
+    }
     this.clearActive(acct.id);
     acct.sessionStatus = 'ended';
     acct.instanceId = undefined;
@@ -1221,20 +1269,42 @@ export class FreebuffSessionManager {
   }
 
   async heartbeatAll(routeId: string) {
-    for (const acct of freebuffAccounts()) {
-      if (!acct.enabled || acct.kind !== 'bearer') continue;
-      const entry = this.sessions.get(acct.id);
-      if (!entry?.instanceId || entry.status !== 'active') continue;
+    const accountsById = new Map(freebuffAccounts().map(a => [a.id, a]));
+    const refreshedAds = new Set<string>();
+    for (const [key, entry] of this.sessions.entries()) {
+      const sep = key.indexOf(':');
+      const accountId = sep === -1 ? key : key.slice(0, sep);
+      const acct = accountsById.get(accountId);
+      if (!acct || !acct.enabled || acct.kind !== 'bearer') continue;
+      if (!entry.instanceId || entry.status !== 'active') continue;
       const ok = await bearerHeartbeat(acct.token, entry.instanceId, routeId, true).catch(() => false);
       if (ok) entry.heartbeatCount += 1;
-      if (entry.expiresAtMs && entry.expiresAtMs - Date.now() < 120_000 && entry.expiresAtMs > Date.now()) {
+      if (
+        !refreshedAds.has(accountId) &&
+        entry.expiresAtMs &&
+        entry.expiresAtMs - Date.now() < 120_000 &&
+        entry.expiresAtMs > Date.now()
+      ) {
+        refreshedAds.add(accountId);
         await freebuffAds.refresh(acct.token, routeId).catch(() => false);
       }
     }
   }
 
-  snapshot(accountId: string) {
-    return this.sessions.get(accountId) || null;
+  snapshot(accountId: string, model?: string) {
+    if (model) {
+      return this.sessions.get(this.keyFor(accountId, model)) || null;
+    }
+    const exact = this.sessions.get(accountId);
+    if (exact) return exact;
+    let first: ManagedSession | null = null;
+    for (const k of this.keysForAccount(accountId)) {
+      const s = this.sessions.get(k);
+      if (!s) continue;
+      if (s.status === 'active') return s;
+      if (!first) first = s;
+    }
+    return first;
   }
 }
 

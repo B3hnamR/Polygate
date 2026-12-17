@@ -228,10 +228,16 @@ function toOfficialArgs(officialName: string, argsRaw: any): Record<string, any>
       const path = pickValue(args, ['path', 'file_path', 'filePath', 'filename', 'file']);
       if (typeof path !== 'string' || !path) return args;
       const offset = pickValue(args, ['offset', 'start_line', 'startLine', 'line']);
-      const limit = pickValue(args, ['limit', 'num_lines', 'numLines', 'end_line']);
+      const explicitLimit = pickValue(args, ['limit', 'num_lines', 'numLines']);
+      const endLine = pickValue(args, ['end_line', 'endLine']);
       const entry: any = { path };
       if (typeof offset === 'number') entry.offset = offset;
-      if (typeof limit === 'number') entry.limit = limit;
+      if (typeof explicitLimit === 'number') {
+        entry.limit = explicitLimit;
+      } else if (typeof endLine === 'number') {
+        const start = typeof offset === 'number' && offset >= 1 ? offset : 1;
+        entry.limit = Math.max(1, endLine - start + 1);
+      }
       return { paths: [entry] };
     }
     case 'str_replace': {
@@ -402,7 +408,14 @@ function toClientArgs(officialName: string, argsRaw: any, clientTool?: OpenAiFun
       const out: Record<string, any> = {};
       setClientValue(out, props, ['file_path', 'filePath', 'path', 'filename', 'file'], entry.path);
       if (typeof entry.offset === 'number') setClientValue(out, props, ['offset', 'start_line', 'startLine', 'line'], entry.offset);
-      if (typeof entry.limit === 'number') setClientValue(out, props, ['limit', 'num_lines', 'numLines', 'end_line'], entry.limit);
+      if (typeof entry.limit === 'number') {
+        if (props.has('limit') || props.has('num_lines') || props.has('numLines')) {
+          setClientValue(out, props, ['limit', 'num_lines', 'numLines'], entry.limit);
+        } else if (props.has('end_line') || props.has('endLine')) {
+          const start = typeof entry.offset === 'number' && entry.offset >= 1 ? entry.offset : 1;
+          setClientValue(out, props, ['end_line', 'endLine'], start + entry.limit - 1);
+        }
+      }
       return Object.keys(out).length ? out : args;
     }
     case 'str_replace': {
@@ -561,6 +574,19 @@ function translateOfficialCallToClient(
   const mapping = plan.officialToClient.get(officialName);
   const clientName = mapping?.clientName || officialName;
   const clientTool = mapping?.clientTool;
+  if (
+    officialName === 'read_files' &&
+    clientTool &&
+    Array.isArray(args.paths) &&
+    args.paths.length > 1 &&
+    !toolProps(clientTool).has('paths')
+  ) {
+    return args.paths.map((entry: any, index: number) => ({
+      id: `${id}-${index}`,
+      name: clientName,
+      args: toClientArgs(officialName, { paths: [entry] }, clientTool),
+    }));
+  }
   if (officialName === 'str_replace' && clientTool && args.replacements?.length > 1 && !toolSupportsBulkEdit(clientTool)) {
     return args.replacements.map((replacement: any, index: number) => ({
       id: `${id}-${index}`,
