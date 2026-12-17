@@ -780,7 +780,7 @@ export function DeepaiAccounts({
           )}
 
           {healthTools.controls(filtered)}
-      <AccountSearch provider="DeepAI" total={data.accounts.length} count={filtered.length} query={query} setQuery={setQuery} enabledOnly={enabledOnly} setEnabledOnly={setEnabledOnly}/>
+      <AccountSearch provider="DeepAI" total={data.accounts.length} count={healthTools.apply(filtered).length} query={query} setQuery={setQuery} enabledOnly={enabledOnly} setEnabledOnly={setEnabledOnly}/>
       <div className="zai-cards">
             {!!data.accounts.length&&!filtered.length&&<p>No matching accounts.</p>}
             {data.accounts.length === 0 && (

@@ -645,7 +645,7 @@ export function FreebuffAccounts({
         setQuery={setQuery}
         enabledOnly={enabledOnly}
         setEnabledOnly={setEnabledOnly}
-        count={shown.length}
+        count={healthTools.apply(shown).length}
         total={accounts.length}
       />
 

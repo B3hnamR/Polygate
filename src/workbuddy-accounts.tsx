@@ -9,10 +9,10 @@ import {api} from './api';
 
 type WorkbuddyAccount=BaseAccount & {cooldown?:number;selected?:boolean;exceeded?:boolean;issues?:number};
 type Entry={time:string;before:number|null;after:number|null;delta:number|null};
-type Props={qwen:boolean;onChange:(available:boolean)=>void};
+type Props={onImported?:()=>void;qwen:boolean;onChange:(available:boolean)=>void};
 const status=(a:WorkbuddyAccount)=>a.disabled?'Sign in required':a.paused?'Paused':a.exceeded?'Quota exhausted':(a.cooldown||0)>Date.now()?'Cooling down · '+Math.ceil((a.cooldown!-Date.now())/1000)+'s':a.selected?'Selected':a.active?a.active+' running':'Active';
 const modes:Record<string,string>={weighted:'Weighted',round_robin:'Round robin',sequential:'Sequential'};
-export function WorkbuddyAccounts({onChange,qwen}:Props){
+export function WorkbuddyAccounts({onChange,qwen,onImported}:Props){
   const [revision,bump]=useState(0);
   const [,tick]=useState(0);
   const [accounts,setAccounts]=useState<WorkbuddyAccount[]|null>(null);
@@ -62,7 +62,7 @@ export function WorkbuddyAccounts({onChange,qwen}:Props){
         const result=await request('poll',{state:login!.state},controller.signal);
         if(controller.signal.aborted)return;
         if(!result.done){timer=setTimeout(poll,3000);return;}
-        setLogin(null);onChange(true);
+        setLogin(null);if(onImported)onImported();else onChange(true);
         void run(async()=>{await load();setNotice('Signed in.');});
       }catch(e){if(!controller.signal.aborted){setLogin(null);setError((e as Error).message);}}
     }

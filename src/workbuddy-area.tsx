@@ -79,6 +79,10 @@ function Panel({data,notice=(()=>{}),provider:p,act,pending,back,play}:Props&{pr
     if(p.enabled)void inspect();
     return ()=>{++sequence.current;};
   },[]);
+  async function syncAfterLogin(){
+    if(!qwen)await inspect();
+    if(p.enabled)await act('discover','/admin/discover',{providerId:p.id},name+' catalog refreshed');
+  }
   async function save(){
     if(!report||!chosen.length||locked)return;
     const body={...p,enabled:true,selected:every?[]:chosen.map(m=>m.id)};
@@ -136,18 +140,18 @@ function Panel({data,notice=(()=>{}),provider:p,act,pending,back,play}:Props&{pr
         <h1 tabIndex={-1} ref={title}>{tab}</h1>
         <p>{description}</p>
       </div>
-      {tab==='Accounts'&&<Button onClick={()=>openTab('Models')}>Choose models <ChevronRight size={15}/></Button>}
+      {p.enabled&&tab==='Accounts'&&<Button onClick={()=>openTab('Models')}>Choose models <ChevronRight size={15}/></Button>}
       </header>
       <div className="page-content wb">
         {!p.enabled&&tab!=='Models'&&<div className="dialog-note info">
           {qwen?<CloudCog size={16}/>:<BriefcaseBusiness size={16}/>}
-          <p style={{flex:1}}>The {name} provider is turned off. {qwen?'Signups and pool management still run, but gateway requests':'Account management still runs, but gateway requests'} will not use it until models are enabled.</p>
+          <p style={{flex:1}}>{name} is off. You can manage accounts here. Choose models to start routing requests.</p>
           <Button variant="primary" onClick={()=>openTab('Models')}>Choose models</Button>
         </div>}
       <div hidden={tab!=='Accounts'}>
     {qwen
-      ?<QwenAccounts enabled={p.enabled} onChange={available=>{if(available)void inspect();else{++sequence.current;setBusy(false);setReport(null);setError('');}}}/>
-      :<WorkbuddyAccounts qwen={false} onChange={available=>{if(available)void inspect();else{++sequence.current;setBusy(false);setReport(null);setError('');}}}/>}
+      ?<QwenAccounts onImported={syncAfterLogin} enabled={p.enabled} onChange={available=>{if(available)void inspect();else{++sequence.current;setBusy(false);setReport(null);setError('');}}}/>
+      :<WorkbuddyAccounts onImported={syncAfterLogin} qwen={false} onChange={available=>{if(available)void inspect();else{++sequence.current;setBusy(false);setReport(null);setError('');}}}/>}
       </div>
       {visitedSettings&&<div className="wb" hidden={tab!=='Settings'}>
         <section className="section-block wb-access wb-bar"><h2>Gateway access</h2><span className="toolbar-spacer"/>

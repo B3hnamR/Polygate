@@ -6,11 +6,11 @@ import {remember,recall} from './workspace';
 
 type Row={id?:string;uid?:string;name?:string;email?:string;enabled?:boolean;paused?:boolean;disabled?:boolean;state?:string;status?:string;
   suspended?:boolean;cooldown?:number;quotaUntil?:number;exceeded?:boolean;credits?:number|null;freebucksBalance?:number|null;
-  theos?:{remaining?:number};quotas?:Record<string,{remaining:number}>;lastUsed?:number;checkedAt?:number;expiresAt?:number|string;ready?:boolean};
+  theos?:{remaining?:number};quotas?:Record<string,{remaining:number}>;lastUsed?:number;checkedAt?:number;expires?:number;checked?:number;expiresAt?:number|string;ready?:boolean};
 const states=['All','Ready','Cooling down','Exhausted','Paused','Needs attention'];
 const id=(a:Row)=>a.uid||a.id||'';
 const label=(a:Row)=>a.email||a.name||id(a).slice(0,8);
-const expiry=(a:Row)=>(typeof a.expiresAt==='string'?Date.parse(a.expiresAt):a.expiresAt)||Infinity;
+const expiry=(a:Row)=>(typeof a.expiresAt==='string'?Date.parse(a.expiresAt):a.expiresAt||a.expires)||Infinity;
 const quota=(a:Row)=>a.credits??a.freebucksBalance??a.theos?.remaining??(a.quotas?Object.values(a.quotas).reduce((sum,q)=>sum+q.remaining,0):-1);
 export function poolStatus(a:Row){
   const state=(a.state||a.status||'').toLowerCase();
@@ -18,7 +18,7 @@ export function poolStatus(a:Row){
   if(a.enabled===false||a.paused||state==='paused')return 'Paused';
   if(a.exceeded||a.credits===0||(a.quotaUntil||0)>Date.now()||/exhaust|quota_limited/.test(state))return 'Exhausted';
   if((a.cooldown||0)>Date.now()||/cooling|cooldown/.test(state))return 'Cooling down';
-  if(a.ready===false||/error|unchecked|degraded|failed/.test(state))return 'Needs attention';
+  if(a.ready===false||/error|unknown|unchecked|degraded|failed/.test(state))return 'Needs attention';
   return 'Ready';
 }
 export function usePoolControls(provider:string,reload:()=>Promise<unknown>){
@@ -33,7 +33,7 @@ export function usePoolControls(provider:string,reload:()=>Promise<unknown>){
     const visible=rows.filter(a=>filter==='All'||poolStatus(a)===filter);
     if(sort==='Quota')visible.sort((a,b)=>quota(b)-quota(a));
     if(sort==='Expiration')visible.sort((a,b)=>expiry(a)-expiry(b));
-    if(sort==='Activity')visible.sort((a,b)=>(b.lastUsed||b.checkedAt||0)-(a.lastUsed||a.checkedAt||0));
+    if(sort==='Activity')visible.sort((a,b)=>(b.lastUsed||b.checkedAt||b.checked||0)-(a.lastUsed||a.checkedAt||a.checked||0));
     if(sort==='Name')visible.sort((a,b)=>label(a).localeCompare(label(b)));
     return visible;
   }
@@ -67,7 +67,7 @@ export function usePoolControls(provider:string,reload:()=>Promise<unknown>){
       <div className="pool-strip">{states.map(state=><button type="button" key={state} disabled={busy} aria-pressed={filter===state} onClick={()=>{setFilter(state);remember(provider+'-health',state);pick([]);}}>
         {state} <b>{state==='All'?rows.length:rows.filter(a=>poolStatus(a)===state).length}</b></button>)}</div>
       <div className="pool-strip"><Select aria-label="Sort accounts" disabled={busy} value={sort} onChange={v=>{setSort(v);remember(provider+'-sort',v);}}>
-        {['Default','Name','Quota',...(rows.some(a=>a.expiresAt)?['Expiration']:[]),...(rows.some(a=>a.lastUsed||a.checkedAt)?['Activity']:[])].map(v=><option key={v} value={v}>{v==='Default'?'Default order':v}</option>)}
+        {['Default','Name','Quota',...(rows.some(a=>a.expiresAt||a.expires)?['Expiration']:[]),...(rows.some(a=>a.lastUsed||a.checkedAt||a.checked)?['Activity']:[])].map(v=><option key={v} value={v}>{v==='Default'?'Default order':v}</option>)}
       </Select>
       <Button disabled={busy} onClick={()=>{setSelecting(!selecting);pick([]);}}>{selecting?'Done':'Select accounts'}</Button>
       <span className="subtle" role="status">{busy?'Updating…':message}</span></div>

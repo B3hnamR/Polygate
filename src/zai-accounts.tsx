@@ -291,7 +291,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
       </div>
 
       {healthTools.controls(filteredAccounts)}
-      <AccountSearch provider="Z.ai" total={list.accounts.length} count={filteredAccounts.length} query={query} setQuery={setQuery} enabledOnly={enabledOnly} setEnabledOnly={setEnabledOnly}/>
+      <AccountSearch provider="Z.ai" total={list.accounts.length} count={healthTools.apply(filteredAccounts).length} query={query} setQuery={setQuery} enabledOnly={enabledOnly} setEnabledOnly={setEnabledOnly}/>
       {oauth&&oauth.state!=='idle'&&(isOAuthRunning||oauth.error||oauth.state==='done')&&<div className={`dialog-note ${oauth.error?'error':oauth.state==='done'?'good':'info'}`}>
         {isOAuthRunning?<Loader2 size={15} className="spin"/>:oauth.error?<AlertCircle size={15}/>:<CheckCircle2 size={15}/>}
         <div style={{flex:1}}>

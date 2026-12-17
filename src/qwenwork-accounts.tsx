@@ -50,7 +50,7 @@ function statusBadge(a:QwenAccountRow,now:number){
   return {state:'neutral',label:'Unchecked'} as const;
 }
 
-export function QwenAccounts({enabled,onChange}:{enabled:boolean;onChange:(available:boolean)=>void}){
+export function QwenAccounts({enabled,onChange,onImported}:{onImported:()=>void;enabled:boolean;onChange:(available:boolean)=>void}){
   const [list,setList]=useState<ListResponse|null>(null);
   const [query,setQuery]=useState('');
   const [enabledOnly,setEnabledOnly]=useState(false);
@@ -70,6 +70,7 @@ export function QwenAccounts({enabled,onChange}:{enabled:boolean;onChange:(avail
   const {confirm,dialog}=useConfirm();
 
   const onChangeRef=useRef(onChange);onChangeRef.current=onChange;
+  const refreshCatalog=useRef(false);
   const prevAvailRef=useRef<boolean|null>(null);
   const load=useCallback(async(signal?:AbortSignal)=>{
     const res=await req('list',{},signal) as ListResponse;
@@ -79,7 +80,8 @@ export function QwenAccounts({enabled,onChange}:{enabled:boolean;onChange:(avail
     setError('');
     const now=Date.now();
     const avail=res.accounts.some(a=>isReady(a,now));
-    if(avail!==prevAvailRef.current){
+    if(avail!==prevAvailRef.current||Boolean(avail&&prevAvailRef.current&&refreshCatalog.current)){
+      refreshCatalog.current=false;
       prevAvailRef.current=avail;
       onChangeRef.current(avail);
     }
@@ -100,7 +102,7 @@ export function QwenAccounts({enabled,onChange}:{enabled:boolean;onChange:(avail
       void req('poll',{state:login.state}).then(r=>{
         if(!r.done)return;
         setLogin(null);
-        setNote({kind:'good',text:'Signed in and imported QwenWork account.'});
+        setNote({kind:'good',text:'Signed in and imported QwenWork account.'});refreshCatalog.current=true;onImported();
         void load();
       }).catch(e=>{
         setLogin(null);
@@ -171,10 +173,12 @@ export function QwenAccounts({enabled,onChange}:{enabled:boolean;onChange:(avail
     if(!importText.trim())return;
     const r=await run('import',async()=>{
       const res=await req('import',{text:importText.trim()});
+      refreshCatalog.current=!!(res.imported||res.updated);
       await load();
       return res;
     });
     if(r){
+      if(r.imported||r.updated)onImported();
       setImportText('');
       setAdding(false);
       setNote({kind:'good',text:`Imported ${r.imported} new, updated ${r.updated}${r.skipped?` (${r.skipped} skipped)`:''}.`});
@@ -315,7 +319,7 @@ export function QwenAccounts({enabled,onChange}:{enabled:boolean;onChange:(avail
       </div>
 
       {healthTools.controls(filteredAccounts)}
-      <AccountSearch provider="QwenWork" total={accounts.length} count={filteredAccounts.length} query={query} setQuery={setQuery} enabledOnly={enabledOnly} setEnabledOnly={setEnabledOnly}/>
+      <AccountSearch provider="QwenWork" total={accounts.length} count={healthTools.apply(filteredAccounts).length} query={query} setQuery={setQuery} enabledOnly={enabledOnly} setEnabledOnly={setEnabledOnly}/>
 
       {login&&<div className="dialog-note info">
         <Loader2 size={15} className="spin"/>
@@ -372,7 +376,7 @@ export function QwenAccounts({enabled,onChange}:{enabled:boolean;onChange:(avail
               </div>
               <div className="row-actions">
                 {a.disabled&&<Button variant="primary" disabled={!!busy||!!login} onClick={()=>void run('reauth:'+a.uid,async()=>setLogin(await req('login',{uid:a.uid})))}>
-                  <KeyRound size={13}/>Re-auth
+                  <KeyRound size={13}/>Sign in again
                 </Button>}
                 {!a.selected&&isReady(a,now)&&<Button disabled={!!busy} onClick={()=>void run('act:'+a.uid,async()=>{await req('activate',{uid:a.uid});await load();})}>Use</Button>}
                 <Button disabled={!!busy||a.disabled} aria-label={`Refresh quota for ${a.name}`} title="Refresh account quota" onClick={()=>void run('bal:'+a.uid,async()=>{await req('balance',{uid:a.uid});await load();})}>
