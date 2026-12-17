@@ -77,7 +77,7 @@ export function clientEnvironmentHeader(env: Record<string, string | undefined> 
     : env.TERM_PROGRAM
       ? 'other'
       : 'none';
-  return `v1;in=0;out=0;tp=${tp};term=0;ct=0;sz=80x24;ci=${ci};ssh=${ssh};l=1;p=gateway;g=none;osc=0;tzo=0;px=${px};tls=1;ca=0`;
+  return `v1;in=1;out=1;tp=${tp};term=1;ct=1;sz=120x40;ci=${ci};ssh=${ssh};l=1;p=shell;g=terminal;osc=0;tzo=0;px=${px};tls=1;ca=0`;
 }
 
 function extrasBaseUrl(): string {

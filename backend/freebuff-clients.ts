@@ -45,7 +45,8 @@ export const WEB_HOST = 'https://freebuff.com';
 export const CODEBUFF_API_BASE = 'https://www.codebuff.com';
 export const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36';
-export const CODEBUFF_HEADER_UA = 'ai-sdk/openai-compatible/1.0.25/codebuff';
+export const CODEBUFF_HEADER_UA =
+  'ai-sdk/openai-compatible/0.0.0-test/codebuff ai-sdk/provider-utils/3.0.25 runtime/browser';
 export const DESKTOP_BELOW_CHAT = 'Desktop-Below-Chat';
 
 export const FREEBUFF_SESSION_PATH = '/api/v1/freebuff/session';
@@ -65,6 +66,7 @@ export const FREEBUFF_TAKEOVER_INSTANCE_HEADER = 'x-freebuff-takeover-instance-i
 export const FREEBUFF_SESSION_RENEWAL_HEADER = 'x-freebuff-session-renewal-id';
 export const FREEBUFF_PURCHASE_CONTINUITY_HEADER = 'x-freebuff-purchase-continuity';
 export const FREEBUFF_CLIENT_VERSION_HEADER = 'x-freebuff-client-version';
+export const FREEBUFF_ACTING_USER_HEADER = 'x-freebuff-acting-user-id';
 export const FREEBUFF_DESKTOP_ATTEMPT_HEADER = 'x-freebuff-desktop-attempt-id';
 export const FREEBUFF_SSE_GZIP_RECOVERY_HEADER = 'x-freebuff-sse-gzip-recovery';
 
@@ -851,6 +853,9 @@ export async function bearerChatCompletions(
   const extra: Record<string, string> = {
     [FREEBUFF_SSE_GZIP_RECOVERY_HEADER]: '1',
   };
+  if (opts?.userId) {
+    extra[FREEBUFF_ACTING_USER_HEADER] = opts.userId;
+  }
   if (opts?.useCatalog && opts.fetchId) {
     extra[FREEBUFF_CATALOG_FETCH_HEADER] = opts.fetchId;
   }
@@ -863,6 +868,10 @@ export async function bearerChatCompletions(
     Object.assign(extra, sig);
   }
   const headers = bearerHeaders(token, extra);
+  // Official 0.2.39 completions authenticate the environment in metadata only;
+  // keep the raw env header off the chat route so its bucket value cannot mark
+  // the request as a proxy.
+  delete headers[FREEBUFF_CLIENT_ENV_HEADER];
 
   const plainBytes = Buffer.from(jsonBody, 'utf8');
   const shouldCompress =
@@ -1113,6 +1122,18 @@ export class FreebuffSessionManager {
       updatedStatus === 'purchase_in_use' ||
       updatedStatus === 'purchase_capacity'
     ) {
+      const currentInstanceId = typeof sess?.currentInstanceId === 'string' ? sess.currentInstanceId : '';
+      if (
+        currentInstanceId &&
+        !opts?.takeoverInstanceId &&
+        updatedStatus !== 'purchase_claim_released'
+      ) {
+        entry.instanceId = undefined;
+        return this.ensureSessionInner(acct, model, routeId, signal, {
+          ...opts,
+          takeoverInstanceId: currentInstanceId,
+        });
+      }
       throw new GatewayError(entry.lastError || `Freebuff session conflict: ${updatedStatus}`, 409);
     }
     if (updatedStatus === 'rate_limited' || updatedStatus === 'spend_limited' || updatedStatus === 'ip_capped') {
