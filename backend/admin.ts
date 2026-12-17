@@ -186,7 +186,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   if(pathname==='/admin/state'&&method==='GET'){
     const qReady=(settings.qwenwork?.accounts||[]).filter(a=>!a.paused&&!a.disabled&&!a.exceeded&&a.credits!==0&&(a.cooldown||0)<=Date.now()).length;
     const wReady=(settings.workbuddy?.accounts||[]).filter(a=>!a.paused&&!a.disabled&&a.credits!==0).length;
-    return json(res,200,{settings:publicSettings(),surfsharkEnabled:Boolean(settings.surfshark?.enabled),poolCounts:{qwenwork:qReady,workbuddy:wReady},models:rankedModels(),logs:logs(),stats:stats(),queue:{active:queue.active,waiting:queue.waiting.length},identity:identityState(),ready:readiness(),notices:notices().unread,server:{platform:process.platform,mode:serverConfig().desktop?'desktop':'server'},version,runtime:Bun.version,routeInfo:describeRoutes(),backup:backupChain(),spread:settings.rotate?spreadRoutes().map(r=>r.id):[],checks:checkRuns()});
+    return json(res,200,{settings:publicSettings(),surfsharkEnabled:Boolean(settings.surfshark?.enabled),poolCounts:{qwenwork:qReady,workbuddy:wReady,qwenTotal:settings.qwenwork?.accounts?.length||0,workbuddyTotal:settings.workbuddy?.accounts?.length||0},models:rankedModels(),logs:logs(),stats:stats(),queue:{active:queue.active,waiting:queue.waiting.length},identity:identityState(),ready:readiness(),notices:notices().unread,server:{platform:process.platform,mode:serverConfig().desktop?'desktop':'server'},version,runtime:Bun.version,routeInfo:describeRoutes(),backup:backupChain(),spread:settings.rotate?spreadRoutes().map(r=>r.id):[],checks:checkRuns()});
   }
   if(pathname==='/admin/metrics'&&method==='GET'){
     const params=new URL(req.url||'/','http://x').searchParams;

@@ -61,7 +61,7 @@ export function ShortcutHelp({desktop,close}:{desktop:boolean;close:()=>void}){
   </Dialog>;
 }
 
-export function Setup({data,go,finish,perform,pending,base,apiKey,copy}:{
+export function Setup({data,go,finish,perform,pending,base,apiKey,copy,connect}:{connect:(model:string)=>void;
   data:Snapshot;go:(page:'Models'|'Providers'|'Playground'|'Settings'|'Z.ai'|'DeepAI'|'WorkBuddy'|'QwenWork'|'Freebuff')=>void;finish:()=>void;
   perform:(name:string,path:string,body:unknown,success:string)=>Promise<any>;
   pending:string;base:string;apiKey:string;copy:(value:string)=>void;
@@ -78,7 +78,8 @@ export function Setup({data,go,finish,perform,pending,base,apiKey,copy}:{
   const tested=!!model&&(verified===model.id||data.logs.some(l=>l.model===model.id&&l.status>=200&&l.status<300));
   const progress=!provider?.enabled?0:!model?1:!tested?2:3;
   const index=Math.min(review??progress,progress);
-  const steps=['Enable a provider','Discover models','Test a request','Connect your client'];
+  const steps=['Choose a provider','Test a model','Connect your client'];
+  const stage=(i:number)=>i===0?0:i===1?2:3;
   const needsSetup=provider&&(['zai','deepai','workbuddy','qwenwork','freebuff'].includes(provider.kind)||provider.id==='nexamodel'&&!provider.apiKey);
   async function advance(){
     setFeedback('');
@@ -98,9 +99,9 @@ export function Setup({data,go,finish,perform,pending,base,apiKey,copy}:{
   }
   return <section className="setup-guide" aria-label="First steps">
     <div className="setup-title"><h2>Welcome to Polygate</h2><button className="text-button" onClick={finish}>Skip setup</button></div>
-    <ol>{steps.map((step,i)=><li key={step} aria-current={i===index?'step':undefined}>
-      <button disabled={i>progress||!!pending} onClick={()=>{setReview(i);setFeedback('');}}>
-        <span>{i<progress?<Check size={15} aria-label="Done"/>:i+1}</span>{step}
+    <ol>{steps.map((step,i)=><li key={step} aria-current={i===Math.max(0,index-1)?'step':undefined}>
+      <button disabled={stage(i)>progress||!!pending} onClick={()=>{setReview(stage(i));setFeedback('');}}>
+        <span>{i<Math.max(0,progress-1)?<Check size={15} aria-label="Done"/>:i+1}</span>{step}
       </button></li>)}</ol>
     <div className="setup-next">
       {index===0&&<>
@@ -119,7 +120,7 @@ export function Setup({data,go,finish,perform,pending,base,apiKey,copy}:{
         <p>This sends a small request and may use credits.</p>
         <Button variant="primary" disabled={!!pending||!data.settings.enabled} onClick={()=>void advance()}>{pending?'Testing…':'Send test'}</Button>
         {!data.settings.enabled&&<p>Resume the gateway to run the test.</p>}</>}
-      {index===3&&<><p>Paste these values into your client.</p>
+      {index===3&&<><Button onClick={()=>connect(model.id)}>Client configuration</Button>
         <Button onClick={()=>copy(base)}>Copy base URL</Button>
         {apiKey?<Button onClick={()=>copy(apiKey)}>Copy API key</Button>:<Button onClick={()=>go('Settings')}>Create a client key</Button>}
         <Button onClick={()=>copy(model.id)}>Copy model ID</Button>

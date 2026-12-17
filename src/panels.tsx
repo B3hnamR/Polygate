@@ -23,7 +23,7 @@ export function Login({onDone}:{onDone:()=>void}){
 }
 // ---------- notifications ----------
 type Notice1={id:string;title:string;message:string;type:'info'|'success'|'warning'|'error';time:number;read:boolean};
-export function NotificationsMenu({unread,onChange}:{unread:number;onChange:()=>void}){
+export function NotificationsMenu({unread,onChange,review}:{review:(message:string)=>void;unread:number;onChange:()=>void}){
   const [open,setOpen]=useState(false);const {data,reload}=usePoll<{items:Notice1[];unread:number}>('/admin/notifications',5000,open);const box=useRef<HTMLDivElement>(null);
   useEffect(()=>{if(!open)return;const close=(e:MouseEvent)=>{if(box.current&&!box.current.contains(e.target as Node))setOpen(false);};const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'){setOpen(false);box.current?.querySelector<HTMLButtonElement>('.bell')?.focus();}};document.addEventListener('mousedown',close);document.addEventListener('keydown',escape);return()=>{document.removeEventListener('mousedown',close);document.removeEventListener('keydown',escape);};},[open]);
   const [filter,setFilter]=useState('all');
@@ -53,7 +53,7 @@ export function NotificationsMenu({unread,onChange}:{unread:number;onChange:()=>
       {groups.size?<ul>{Array.from(groups.values(),group=>{
         const n=group[0];
         return <li key={n.id} className={n.type+(group.some(item=>!item.read)?' unread':'')}><i/>
-          <div><strong>{n.title}{group.length>1?' × '+group.length:''}</strong><p>{n.message}</p><small>{when(n.time)}</small></div>
+          <div><strong>{n.title}{group.length>1?' × '+group.length:''}</strong><p>{n.message}</p><small>{when(n.time)}</small>{(n.type==='error'||n.type==='warning')&&<button className="text-button" onClick={()=>{setOpen(false);review(n.title+' '+n.message);}}>Review</button>}</div>
           <button className="icon-button" aria-label={'Dismiss '+n.title} title="Dismiss this group" onClick={()=>run('/admin/notifications/dismiss',{ids:group.map(item=>item.id)})}><X size={15}/></button>
         </li>;
       })}</ul>:<p className="notify-empty">{filter==='all'?'No notifications yet.':'No matching notifications.'}</p>}</div>}</div>;
