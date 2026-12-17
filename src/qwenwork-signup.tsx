@@ -112,7 +112,11 @@ export function QwenSignup({mode,onAdded,goEmail}:{mode:'manual'|'autogen';onAdd
   const [concurrency,setConcurrency]=useState(2);
   const [minutes,setMinutes]=useState(15);
   const [autoCfg,setAutoCfg]=useState<QwenAutoGenConfig|null>(null);
-  const [autoDirty,setAutoDirty]=useState(false);
+  const dirty=useRef(false);
+  const revision=useRef(0);
+  const queued=useRef(Promise.resolve());
+  const pendingSave=useRef<null|(()=>void)>(null);
+  const [saveState,setSaveState]=useState('');
   const [autoDrafts,setAutoDrafts]=useState<Record<string,string>>({});
   const saveTimerRef=useRef<ReturnType<typeof setTimeout>|null>(null);
   const [expanded,setExpanded]=useState<Record<string,boolean>>({});
@@ -129,10 +133,11 @@ export function QwenSignup({mode,onAdded,goEmail}:{mode:'manual'|'autogen';onAdd
 
   async function load(){
     try{
+      const before=revision.current;
       const [b,s]=await Promise.all([api('/admin/browser'),api('/admin/qwenwork/signup')]);
       setBrowser(b);
       setSnap(s as SignupSnap);
-      if((s as SignupSnap).autogen&&!autoDirty)setAutoCfg((s as SignupSnap).autogen!.config);
+      if((s as SignupSnap).autogen&&!dirty.current&&before===revision.current)setAutoCfg((s as SignupSnap).autogen!.config);
       setError('');
     }catch(e){setError((e as Error).message);}
   }
@@ -209,20 +214,26 @@ export function QwenSignup({mode,onAdded,goEmail}:{mode:'manual'|'autogen';onAdd
   }
   function saveAutoConfig(next:QwenAutoGenConfig,immediate=false){
     setAutoCfg(next);
-    setAutoDirty(true);
+    dirty.current=true;
+    const generation=++revision.current;
+    setSaveState('Saving…');
     if(saveTimerRef.current)clearTimeout(saveTimerRef.current);
-    const commit=()=>api('/admin/qwenwork/signup',{action:'autogen-config',config:next})
-      .then(()=>setAutoDirty(false),e=>setError((e as Error).message));
-    if(immediate){
-      void commit();
-      return;
-    }
-    saveTimerRef.current=setTimeout(()=>{
-      saveTimerRef.current=null;
-      void commit();
-    },400);
+    const commit=()=>{
+      pendingSave.current=null;
+      queued.current=queued.current.then(async()=>{
+        try{
+          await api('/admin/qwenwork/signup',{action:'autogen-config',config:next});
+          if(generation===revision.current){dirty.current=false;setSaveState('Saved');}
+        }catch{
+          if(generation===revision.current)setSaveState('Save failed');
+        }
+      });
+    };
+    pendingSave.current=commit;
+    if(immediate)commit();
+    else saveTimerRef.current=setTimeout(commit,400);
   }
-  useEffect(()=>()=>{if(saveTimerRef.current)clearTimeout(saveTimerRef.current);},[]);
+  useEffect(()=>()=>{if(saveTimerRef.current)clearTimeout(saveTimerRef.current);pendingSave.current?.();},[]);
   type AutoNumKey='target'|'attemptLimit'|'concurrency'|'cooldownSeconds'|'failureLimit'|'timeoutMinutes';
   const numAutoVal=(key:AutoNumKey)=>autoDrafts[key]??String(autoCfg?.[key]??'');
   const setNumAutoVal=(key:AutoNumKey,raw:string,min:number,max:number)=>{
@@ -249,8 +260,10 @@ export function QwenSignup({mode,onAdded,goEmail}:{mode:'manual'|'autogen';onAdd
   function startAuto(){
     if(saveTimerRef.current){clearTimeout(saveTimerRef.current);saveTimerRef.current=null;}
     void run(async()=>{
+      pendingSave.current=null;
+      await queued.current;
       await api('/admin/qwenwork/signup',{action:'autogen-start',config:autoCfg});
-      setAutoDirty(false);
+      dirty.current=false;setSaveState('Saved');
       setAutoDrafts({});
       await load();
     });
@@ -316,6 +329,7 @@ export function QwenSignup({mode,onAdded,goEmail}:{mode:'manual'|'autogen';onAdd
     const pct=goalTotal>0?Math.min(100,Math.round((goalCurrent/goalTotal)*100)):0;
 
     return <div className="stack-lg">
+      <div role="status" className="subtle">{saveState} {saveState==='Save failed'&&autoCfg&&<Button onClick={()=>saveAutoConfig(autoCfg,true)}>Retry</Button>}</div>
       {banners}
       <section className="section-block form-section">
         <div className="section-top">
