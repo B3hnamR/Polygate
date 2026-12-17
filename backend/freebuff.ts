@@ -41,6 +41,10 @@ import {
 } from './freebuff-models';
 import { freebuffDeviceSigner, isFreebuffDeviceKeyUnknownError } from './freebuff-signing';
 import {
+  prepareFreebuffWirePayload,
+  translateFreebuffSseResponse,
+} from './freebuff-wire';
+import {
   freebuffAccounts,
   freebuffProvider,
   freebuffRouteId,
@@ -245,6 +249,9 @@ export async function freebuffChat(
   };
 
   let payload = buildPayload(target.wireModel);
+  let wire = prepareFreebuffWirePayload(payload, { modelLabel: target.row?.displayName });
+  payload = wire.payload;
+  let toolPlan = wire.toolPlan;
   accounting?.before({ ...payload, model: resolvedModel }, undefined, undefined, acct.id);
 
   let runId = '';
@@ -284,6 +291,9 @@ export async function freebuffChat(
         if (refreshed) {
           target = freebuffCatalogManager.resolveTarget(acct, resolvedModel);
           payload = buildPayload(target.wireModel);
+          wire = prepareFreebuffWirePayload(payload, { modelLabel: target.row?.displayName });
+          payload = wire.payload;
+          toolPlan = wire.toolPlan;
           await resp.body?.cancel().catch(() => {});
           resp = await bearerChatCompletions(acct.token, payload, runId, instanceId, routeId, signal, {
             accountId: acct.id,
@@ -324,6 +334,7 @@ export async function freebuffChat(
       return resp;
     }
     markFreebuffOk(acct.id);
+    resp = translateFreebuffSseResponse(resp, toolPlan);
     if (resp.body && runId) {
       finishDeferredToStream = true;
       const reader = resp.body.getReader();
