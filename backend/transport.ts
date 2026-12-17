@@ -29,7 +29,7 @@ const coolingDown=(r:Route)=>(!!r.cooldownUntil&&r.cooldownUntil>now())||isExhau
 // so a route that is used up for OpenCode is still the right one for them.
 const exhaustionApplies=(kind?:string)=>!kind||kind==='free';
 // The verified proxy pool is public proxies: a provider on its own server (its key and prompts) never falls back to it unless it is chosen for that provider.
-const publicPool=(r:Route,kind?:string)=>r.id==='proxy-pool'&&!!kind&&kind!=='free'&&kind!=='kilo'&&kind!=='zai'&&kind!=='deepai';
+const publicPool=(r:Route,kind?:string)=>r.id==='proxy-pool'&&!!kind&&kind!=='free'&&kind!=='kilo'&&kind!=='zai'&&kind!=='deepai'&&kind!=='freebuff';
 // Kilo's free tier limits anonymous use per network address. Like OpenCode's allowance it belongs to the exit, not to a model: the exit is set aside
 // for Kilo only (every other provider can still use it) until the pause is over, and Kilo's requests move to another exit meanwhile.
 const kiloLimits=new Map<string,number>();
@@ -41,7 +41,7 @@ const coolingDownFor=(r:Route,kind?:string)=>exhaustionApplies(kind)?coolingDown
 // Out of play for this provider because of an allowance that belongs to the exit's address: OpenCode Free's, or Kilo's.
 const spentFor=(r:Route,kind?:string)=>(exhaustionApplies(kind)&&(isExhausted(r)||(r.kind==='warp'&&!!warpTarget(undefined,true)&&!warpTarget('free',true))))||(kind==='kilo'&&kiloLimited(r));
 // The exits a spread takes turns over, before each request's own filters (provider, model list, health). Shared with the dashboard's list and map.
-export const spreadRoutes=()=>settings.routes.filter(r=>r.enabled&&(r.kind!=='direct'||settings.spreadDirect===true));
+export const spreadRoutes=()=>settings.routes.filter(r=>!r.ephemeral&&r.enabled&&(r.kind!=='direct'||settings.spreadDirect===true));
 // Direct is the route that sends from this computer's own address; switched off, nothing may leave from it.
 const directOn=()=>settings.routes.some(r=>r.kind==='direct'&&r.enabled);
 export const isExhausted=(r:Route)=>r.kind!=='warp'&&!!r.exhaustedUntil&&r.exhaustedUntil>now();
@@ -114,7 +114,7 @@ export async function checkChat(route:Route,complete=false,viaId?:string):Promis
 }
 // Routes marked used up are asked again every few minutes, so a stale mark (an address that recovered, a wrong countdown) does not keep a working exit out of play.
 export function startExitRecheck(){
-  const run=async()=>{for(const r of settings.routes)if(r.enabled&&isExhausted(r)&&!r.status?.startsWith('Refused')&&r.id!=='proxy-pool'&&!exitGroupOf(r.id))await (r.kind==='relay'&&settings.relayRecheck!==false?rerollRelay(r):checkChat(r)).catch(()=>{});};
+  const run=async()=>{for(const r of settings.routes)if(!r.ephemeral&&r.enabled&&isExhausted(r)&&!r.status?.startsWith('Refused')&&r.id!=='proxy-pool'&&!exitGroupOf(r.id))await (r.kind==='relay'&&settings.relayRecheck!==false?rerollRelay(r):checkChat(r)).catch(()=>{});};
   const first=setTimeout(()=>void run(),60000);const timer=setInterval(()=>void run(),10*60000);first.unref?.();timer.unref?.();
   return ()=>{clearTimeout(first);clearInterval(timer);};
 }
@@ -156,7 +156,7 @@ async function judgeExhaustion(routeId:string,viaRelay:boolean,response:Response
 // Where a request goes when its route's exit is used up: a pool proxy that just proved itself clean, else the next healthy route.
 // Some relays carry one provider only (the Cloudflare Worker forwards to Kilo and refuses every other host), so they are skipped for any other.
 // A relay forwards to any public HTTPS host. The one limit is a relay marked `only`: a Cloudflare Worker is refused by OpenCode Free, so it carries Kilo, Z.ai and the providers the user added, not OpenCode.
-const carries=(r:Route,kind?:string)=>!r.only||r.only===kind||(r.only==='kilo'&&(kind==='openai'||kind==='workbuddy'||kind==='qwenwork'||kind==='zai'||kind==='deepai'));
+const carries=(r:Route,kind?:string)=>!r.only||r.only===kind||(r.only==='kilo'&&(kind==='openai'||kind==='workbuddy'||kind==='qwenwork'||kind==='zai'||kind==='deepai'||kind==='freebuff'));
 export function exhaustedAlternative(current:Route,excluded:readonly string[]=[],kind?:string):Route|undefined{
   if(settings.exhaustedFailover===false)return;
   // Kilo's limit is not OpenCode's allowance, so the pool's clean-for-OpenCode standby means nothing for it: the next usable exit in the failover order.
@@ -282,7 +282,7 @@ export const providerPicksAgain = (p: Provider) => { const set = providerRoutes(
 export const providerSwitches = (p: Provider) => !providerPicksAgain(p);
 // Deterministic order used when a connection fails: WARP first, then the other routes in the order they were added, direct only if allowed.
 export function failoverRoutes(current: Route, kind?: string): Route[] {
-  const usable=settings.routes.filter(r=>r.enabled&&r.id!==current.id&&carries(r,kind)&&!publicPool(r,kind)&&!coolingDownFor(r,kind)&&(r.kind!=='direct'||settings.allowDirect===true)&&(r.kind!=='warp'||!!warpTarget())&&groupCan(r,kind));
+  const usable=settings.routes.filter(r=>!r.ephemeral&&r.enabled&&r.id!==current.id&&carries(r,kind)&&!publicPool(r,kind)&&!coolingDownFor(r,kind)&&(r.kind!=='direct'||settings.allowDirect===true)&&(r.kind!=='warp'||!!warpTarget())&&groupCan(r,kind));
   return [...usable.filter(r=>r.kind==='warp'),...usable.filter(r=>r.kind!=='warp'&&r.kind!=='direct'),...usable.filter(r=>r.kind==='direct')];
 }
 // One description of every route, used by the Routing page and the Proxies page so they cannot disagree.
@@ -291,6 +291,7 @@ export type RouteInfo = { role: 'active' | 'backup' | 'off'; label: string; tone
 export function describeRoutes(): Record<string, RouteInfo> {
   const out: Record<string, RouteInfo> = {}; const backupOn = settings.exhaustedFailover !== false;
   for (const r of settings.routes) {
+    if (r.ephemeral) continue;
     const deepaiAttached = r.id === DEEPAI_CLEAN_ROUTE_ID && isDeepaiRouteAttached();
     const role: RouteInfo['role'] = !r.enabled ? 'off' : r.only === 'deepai' ? (deepaiAttached ? 'active' : 'off') : r.id === settings.routeId ? 'active' : backupOn && (r.id === 'proxy-pool' || r.kind !== 'direct' || settings.allowDirect === true) ? 'backup' : 'off';
     let label = r.status || 'Not tested'; let tone: RouteInfo['tone'] = 'neutral'; let detail = '';
@@ -315,7 +316,7 @@ export function backupChain(): { id: string; name: string; usable: boolean; why:
   const add = (r: Route, usable: boolean, why: string) => chain.push({ id: r.id, name: r.name, usable, why });
   const pool = settings.routes.find(r => r.id === 'proxy-pool' && r.id !== current?.id);
   if (pool) { const s = poolSummary(); const ok = pool.enabled && !coolingDown(pool) && s.ready > 0; add(pool, ok, !pool.enabled ? 'disabled' : s.ready ? `${s.ready} model-ready` : 'no clean proxy yet'); }
-  const others = settings.routes.filter(r => r.id !== 'proxy-pool' && r.id !== DEEPAI_CLEAN_ROUTE_ID && (!r.only || r.only === 'free') && r.id !== current?.id && r.kind !== 'direct');
+  const others = settings.routes.filter(r => !r.ephemeral && r.id !== 'proxy-pool' && r.id !== DEEPAI_CLEAN_ROUTE_ID && (!r.only || r.only === 'free') && r.id !== current?.id && r.kind !== 'direct');
   for (const r of [...others.filter(r => r.kind === 'warp'), ...others.filter(r => r.kind !== 'warp')]) { const g = exitGroupOf(r.id); add(r, r.enabled && !coolingDown(r) && (r.kind !== 'warp' || !!warpTarget()) && (!g || g.ready('opencode') > 0), !r.enabled ? 'disabled' : isExhausted(r) ? 'used up today' : coolingDown(r) ? 'cooling down' : r.kind === 'warp' && !warpTarget() ? 'not connected' : g && !g.live() ? 'not connected' : g && !g.ready('opencode') ? `every ${g.unit} used up` : g ? `${g.ready('opencode')} ${g.unit}${g.ready('opencode') > 1 ? 's' : ''} ready` : 'ready'); }
   const direct = settings.routes.find(r => r.kind === 'direct' && r.id !== current?.id); if (direct) add(direct, direct.enabled && settings.allowDirect === true && !coolingDown(direct), !direct.enabled ? 'switched off' : settings.allowDirect === true ? (isExhausted(direct) ? 'used up today' : 'allowed as last resort') : 'not a backup (see Your own address)');
   return chain;
@@ -376,7 +377,7 @@ export function plainRouteError(raw:string,kind?:string):string{
   if(/certificate|CERT_|self.signed|SSL|TLS handshake|unable to verify/i.test(t))return 'Secure connection failed: the certificate or handshake was rejected';
   return t.replace(/^(Type|Syntax)?Error:\s*/i,'').slice(0,160);
 }
-const canStandIn=(route:Route)=>settings.failover!==false&&settings.routes.some(r=>r.id!==route.id&&r.enabled&&!coolingDown(r)&&(r.kind!=='direct'||settings.allowDirect===true||settings.spreadDirect===true)&&(r.kind!=='warp'||!!warpTarget())&&groupCan(r)&&(r.id!=='proxy-pool'||hasCleanStandby()));
+const canStandIn=(route:Route)=>settings.failover!==false&&settings.routes.some(r=>!r.ephemeral&&r.id!==route.id&&r.enabled&&!coolingDown(r)&&(r.kind!=='direct'||settings.allowDirect===true||settings.spreadDirect===true)&&(r.kind!=='warp'||!!warpTarget())&&groupCan(r)&&(r.id!=='proxy-pool'||hasCleanStandby()));
 export function routeFailed(route:Route,reason:string,immediate=false){
   const raw=redactError(reason);route.status=plainRouteError(raw,route.kind);route.failures=(route.failures||0)+1;
   if(route.kind==='relay')tallyRoute(route.id,/redirected \(HTTP \d+\)/i.test(raw)?'redirected':'failed');
@@ -690,14 +691,15 @@ export type RouteTest={ok:boolean;status:number;latency?:number;buffered:boolean
 export type ExitTest={region:string;exitIp:string;ok:boolean;chat:string;latency?:number;summary:string};
 export type PsiphonRegionTest=ExitTest;
 function testProvider(route:Route,providerId?:string):Provider|undefined{
-  const enabled=settings.providers.filter(p=>p.enabled&&(p.kind!=='zai'||!!settings.zai?.accounts?.some(a=>a.enabled))&&(p.kind!=='deepai'||!!settings.deepai?.accounts?.some(a=>a.enabled)));
+  const enabled=settings.providers.filter(p=>p.enabled&&(p.kind!=='zai'||!!settings.zai?.accounts?.some(a=>a.enabled))&&(p.kind!=='deepai'||!!settings.deepai?.accounts?.some(a=>a.enabled))&&(p.kind!=='freebuff'||!!settings.freebuff?.accounts?.some(a=>a.enabled)||!!settings.freebuff?.workspace?.enabled));
   const chosen=providerId?enabled.find(p=>p.id===providerId):route.only?enabled.find(p=>p.kind===route.only):undefined;
   if(providerId&&!chosen)throw new GatewayError('That provider is not enabled',400);
-  if(chosen&&route.only&&chosen.kind!==route.only&&!(route.only==='kilo'&&(chosen.kind==='openai'||chosen.kind==='workbuddy'||chosen.kind==='qwenwork'||chosen.kind==='zai'||chosen.kind==='deepai')))throw new GatewayError(`This relay carries ${route.only==='kilo'?'Kilo':route.only} only, so it cannot be tested with ${chosen.name}`,400);
+  if(chosen&&route.only&&chosen.kind!==route.only&&!(route.only==='kilo'&&(chosen.kind==='openai'||chosen.kind==='workbuddy'||chosen.kind==='qwenwork'||chosen.kind==='zai'||chosen.kind==='deepai'||chosen.kind==='freebuff')))throw new GatewayError(`This relay carries ${route.only==='kilo'?'Kilo':route.only} only, so it cannot be tested with ${chosen.name}`,400);
   if(!chosen&&route.only)throw new GatewayError(`This relay carries ${route.only==='kilo'?'Kilo':route.only} only; enable that provider to test it`,400);
   return chosen&&chosen.kind!=='free'?chosen:undefined;
 }
 async function chatCheck(route:Route,p:Provider):Promise<{chat:string;line:string;model?:string}>{
+  if(p.kind==='freebuff'){const {freebuffRouteCheck}=await import('./freebuff');return freebuffRouteCheck(route.id);}
   const {rankedModels,providerChat,sessionFor}=await import('./providers');const {isAddressLimit}=await import('./kilo');
   const usable=rankedModels().filter(m=>m.providerId===p.id&&m.state!=='unavailable'&&m.cooldownUntil<=Date.now()).sort((a,b)=>(a.state==='available'?0:1)-(b.state==='available'?0:1)||(a.latency||1e9)-(b.latency||1e9));
   const model=usable[0];if(!model)return {chat:'unknown',line:`a chat request could not be sent: no ${p.name} model is ready`};
@@ -756,8 +758,8 @@ async function testRouteOnce(id:string,providerId?:string):Promise<RouteTest>{
   const start=now();
   try{
     // Reachability: OpenCode's catalog (not counted against any allowance), or the chosen provider's own catalog.
-    const catalog=other&&other.kind!=='opencode'&&other.kind!=='zai'&&other.kind!=='deepai'?other.baseUrl.replace(/\/$/,'')+'/models':'https://opencode.ai/inference/v1/models';
-    const r=(other?.kind==='opencode'||other?.kind==='zai'||other?.kind==='deepai')?undefined:await networkFetch(catalog,{headers:other?.apiKey?{authorization:`Bearer ${other.apiKey}`}:{},signal:cancellable(15000)},id);await r?.body?.cancel();
+    const catalog=other&&other.kind!=='opencode'&&other.kind!=='zai'&&other.kind!=='deepai'&&other.kind!=='freebuff'?other.baseUrl.replace(/\/$/,'')+'/models':'https://opencode.ai/inference/v1/models';
+    const r=(other?.kind==='opencode'||other?.kind==='zai'||other?.kind==='deepai'||other?.kind==='freebuff')?undefined:await networkFetch(catalog,{headers:other?.apiKey?{authorization:`Bearer ${other.apiKey}`}:{},signal:cancellable(15000)},id);await r?.body?.cancel();
     const reached=r?r.ok:true;const code=r?.status??200;
     route.status=reached?'healthy':`HTTP ${code}`;route.latency=now()-start;if(code<500){route.failures=0;route.opened=0;route.cooldownUntil=0;}persist();
     if(other){

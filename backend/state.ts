@@ -3,7 +3,7 @@ import { randomBytes, createCipheriv, createDecipheriv, createHmac, timingSafeEq
 import { mkdirSync, existsSync, readFileSync, writeFileSync, renameSync, openSync, writeSync, fsyncSync, closeSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import type { Settings, Model, LogRow, Provider, McpServer } from './types';
+import type { Settings, Model, LogRow, Provider, Route, McpServer } from './types';
 
 // Windows keeps state under %LOCALAPPDATA%; Linux follows XDG (a service sets POLYGATE_STATE explicitly).
 export const stateDir = process.env.POLYGATE_STATE || (process.platform === 'win32' ? path.join(process.env.LOCALAPPDATA || os.homedir(), 'Polygate', 'state') : path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state'), 'polygate'));
@@ -59,9 +59,12 @@ function workbuddyProvider(existing: Provider[]=[]): Provider {
   for(let n=2;existing.some(p=>p.id===id);n++)id='workbuddy-'+n;
   return {id,name:'WorkBuddy',kind:'workbuddy',enabled:false,baseUrl:'https://www.codebuddy.ai',apiKey:'',models:[],routeId:''};
 }
+export const FREEBUFF_ID = 'freebuff';
+export const FREEBUFF_BASE = 'https://freebuff.com';
+const freebuffProvider = (): Provider => ({ id: FREEBUFF_ID, name: 'Freebuff', kind: 'freebuff', enabled: false, baseUrl: FREEBUFF_BASE, apiKey: '', models: [], routeId: '' });
 // Settings saved before a built-in provider existed get it added (Kilo enabled, behind OpenCode in auto; Z.ai, DeepAI, NexaModel and WorkBuddy off) without touching anything else.
-// The built-ins always come first, in this order (OpenCode, Kilo, Z.ai, DeepAI, NexaModel, WorkBuddy), then the providers the user added, in the order they were added.
-const BUILT_IN_ORDER: Record<string, number> = { free: 0, kilo: 1, zai: 2, deepai: 3, workbuddy: 5, qwenwork: 6 };
+// The built-ins always come first, in this order (OpenCode, Kilo, Z.ai, DeepAI, NexaModel, WorkBuddy, QwenWork, Freebuff), then the providers the user added, in the order they were added.
+const BUILT_IN_ORDER: Record<string, number> = { free: 0, kilo: 1, zai: 2, deepai: 3, workbuddy: 5, qwenwork: 6, freebuff: 7 };
 const builtInRank = (p: Provider) => p.id === NEXAMODEL_ID ? 4 : (BUILT_IN_ORDER[p.kind] ?? Number.MAX_SAFE_INTEGER);
 export const withBuiltIns = (s: Settings): Settings => {
   const missing = [
@@ -71,6 +74,7 @@ export const withBuiltIns = (s: Settings): Settings => {
     ...(s.providers.some(p=>p.kind==='qwenwork')?[]:[qwenProvider(s.providers)]),
     ...(s.providers.some(p => p.kind === 'workbuddy') ? [] : [workbuddyProvider(s.providers)]),
     ...(s.providers.some(p => p.id === NEXAMODEL_ID) ? [] : [nexamodelProvider()]),
+    ...(s.providers.some(p => p.id === FREEBUFF_ID) ? [] : [freebuffProvider()]),
   ];
   // Retire the old connector without sending a panel key to WorkBuddy.
   const providers = [...s.providers, ...missing].map(p=>p.kind==='workbuddy'&&(p.apiKey||p.baseUrl!=='https://www.codebuddy.ai')
@@ -80,7 +84,7 @@ export const withBuiltIns = (s: Settings): Settings => {
 export const initialSettings = (): Settings => ({
   enabled: true, maxConcurrent: 0, noLimitDefaults: true, maxQueue: 32, timeoutMs: 120000, retries: 1, fallback: true,
   strategy: 'single', rotate: false, routeId: 'direct', refreshMinutes: 60, autoProbe: false, warpProxyPort: 40000,
-  providers: [{ id: 'opencode', name: 'OpenCode Free', kind: 'free', enabled: true, baseUrl: '', apiKey: '', models: [], routeId: '' }, kiloProvider(), zaiProvider(), deepaiProvider(), nexamodelProvider(), workbuddyProvider(), qwenProvider()],
+  providers: [{ id: 'opencode', name: 'OpenCode Free', kind: 'free', enabled: true, baseUrl: '', apiKey: '', models: [], routeId: '' }, kiloProvider(), zaiProvider(), deepaiProvider(), nexamodelProvider(), workbuddyProvider(), qwenProvider(), freebuffProvider()],
   routes: [{ id: 'direct', name: 'Direct connection', kind: 'direct', url: '', enabled: true, models: [] }],
   keys: [{ id: crypto.randomUUID(), name: 'Local client', value: 'pg_' + randomBytes(24).toString('hex'), enabled: true, limit: 0 }]
 });
@@ -95,7 +99,9 @@ function load(): Settings {
   try {
     const raw = readFileSync(configPath); const iv = raw.subarray(0, 12); const tag = raw.subarray(12, 28);
     const d = createDecipheriv('aes-256-gcm', master, iv); d.setAuthTag(tag);
-    return withBuiltIns({ ...initialSettings(), ...noLimitDefaults(JSON.parse(Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString())) });
+    const loaded = { ...initialSettings(), ...noLimitDefaults(JSON.parse(Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString())) };
+    loaded.routes = Array.isArray(loaded.routes) ? loaded.routes.filter((r: Route) => !r?.ephemeral) : initialSettings().routes;
+    return withBuiltIns(loaded);
   } catch (e: any) {
     // The vault key and the vault no longer belong together (one was replaced or deleted) or the file is damaged. Starting with a clear message and a
     // copy kept aside is better than failing on every launch with a raw crypto error.
@@ -219,7 +225,7 @@ export function recentBaselineDetails(limit = 5) { return (db.query('SELECT id,t
 export function stats() { return db.query('SELECT COUNT(*) total, SUM(CASE WHEN status < 400 THEN 1 ELSE 0 END) success, COALESCE(AVG(ms),0) latency, COALESCE(SUM(input),0) input, COALESCE(SUM(output),0) output FROM requests WHERE time > ?').get(Date.now() - 86400000) as any; }
 export function usagePenalties() { const out = new Map<string, number>(); for (const x of db.query('SELECT model,COUNT(*) n,SUM(fault) errors FROM requests WHERE time>? AND (fault=1 OR status<400) GROUP BY model').all(Date.now()-7*86400000) as {model: string, n: number, errors: number}[]) out.set(x.model, x.n < 5 ? 0 : x.errors/x.n >= .8 ? 8 : x.errors/x.n >= .5 ? 4 : 0); return out; }
 // Surfshark's settings hold the account's WireGuard private key: they never go to the dashboard (its page reads /admin/surfshark/status).
-export function publicSettings() { const { admin, zai, workbuddy: _workbuddy, qwenwork: _qwen, deepai: _deepai, surfshark: _surfshark, ...rest } = settings; return { ...rest, deployTokens: settings.deployTokens ? Object.fromEntries(Object.entries(settings.deployTokens).filter(([, v]) => v).map(([k]) => [k, '••••••••'])) : undefined, notify: settings.notify ? { ...settings.notify, webhookUrl: settings.notify.webhookUrl ? '••••••••' : '' } : undefined, providers: settings.providers.map(p => ({ ...p, apiKey: p.apiKey ? '••••••••' : '' })), routes: settings.routes.filter(r => !r.ephemeral).map(r => ({ ...r, token: r.token ? '••••••••' : '', url: redactUrl(r.url) })), mcp: settings.mcp ? { ...settings.mcp, servers: settings.mcp.servers.map(maskMcp) } : undefined }; }
+export function publicSettings() { const { admin, zai, workbuddy: _workbuddy, qwenwork: _qwen, deepai: _deepai, freebuff: _freebuff, surfshark: _surfshark, ...rest } = settings; return { ...rest, deployTokens: settings.deployTokens ? Object.fromEntries(Object.entries(settings.deployTokens).filter(([, v]) => v).map(([k]) => [k, '••••••••'])) : undefined, notify: settings.notify ? { ...settings.notify, webhookUrl: settings.notify.webhookUrl ? '••••••••' : '' } : undefined, providers: settings.providers.map(p => ({ ...p, apiKey: p.apiKey ? '••••••••' : '' })), routes: settings.routes.filter(r => !r.ephemeral).map(r => ({ ...r, token: r.token ? '••••••••' : '', url: redactUrl(r.url) })), mcp: settings.mcp ? { ...settings.mcp, servers: settings.mcp.servers.map(maskMcp) } : undefined }; }
 const maskValues = (o?: Record<string, string>) => o ? Object.fromEntries(Object.keys(o).map(k => [k, '••••••••'])) : undefined;
 // Remote MCP addresses often carry their key in the query (?api_key=…): those values are secrets too.
 const SECRET_PARAM = /key|token|secret|auth|pass|sig|credential/i;
@@ -227,4 +233,4 @@ export const secretParams = (raw?: string) => { try { return [...new URL(raw || 
 export const maskUrl = (raw: string) => { try { const u = new URL(redactUrl(raw)); for (const [k, v] of [...u.searchParams]) if (SECRET_PARAM.test(k) && v) u.searchParams.set(k, '••••••••'); return u.toString(); } catch { return raw; } };
 export const maskMcp = (s: McpServer): McpServer => ({ ...s, url: s.url ? maskUrl(s.url) : s.url, headers: maskValues(s.headers), env: maskValues(s.env) });
 export function redactUrl(raw: string) { try { const u = new URL(raw); if (u.username || u.password) { u.username='redacted'; u.password='redacted'; } return u.toString(); } catch { return raw; } }
-export function redactError(raw: string, max = 800) { let s = raw; for (const v of [...(settings.qwenwork?.accounts||[]).flatMap(a=>[a.token,a.refresh,a.session?.access]),...(settings.workbuddy?.accounts||[]).flatMap(a=>[a.token,a.refresh]),...settings.providers.map(p=>p.apiKey),...settings.routes.flatMap(r=>[r.token||'',r.url]),...settings.keys.map(k=>k.value),...Object.values(settings.deployTokens||{}),...(settings.mcp?.servers||[]).flatMap(m=>[...Object.values(m.headers||{}),...Object.values(m.env||{}),...secretParams(m.url)]),...(settings.zai?.accounts||[]).flatMap(a=>[a.token,a.refreshToken||'',a.refreshCookie||'',a.chatToken||'',a.password||'']),...(settings.deepai?.accounts||[]).map(a=>a.apiKey),settings.zai?.mail?.cfApiToken||'',settings.zai?.mail?.cfGlobalKey||'',settings.zai?.mail?.inboxSecret||'',settings.zai?.generator?.aiJudge?.apiKey||'',settings.zai?.mail?.inboxSecret||'',...(settings.routes||[]).filter(r=>r.ephemeral).map(r=>r.url),settings.notify?.webhookUrl,settings.surfshark?.privateKey||'',settings.surfshark?.publicKey||'']) if(typeof v === 'string' && v.length>5) s=s.split(v).join('[redacted]'); return s.replace(/(Bearer\s+)[^\s"']+/gi,'$1[redacted]').slice(0,max); }
+export function redactError(raw: string, max = 800) { let s = raw; for (const v of [...(settings.qwenwork?.accounts||[]).flatMap(a=>[a.token,a.refresh,a.session?.access]),...(settings.workbuddy?.accounts||[]).flatMap(a=>[a.token,a.refresh]),...(settings.freebuff?.accounts||[]).flatMap(a=>[a.token,a.fingerprintHash||'']),settings.freebuff?.workspace?.cookie||'',settings.freebuff?.deviceWorker?.bearerToken||'',...settings.providers.map(p=>p.apiKey),...settings.routes.flatMap(r=>[r.token||'',r.url]),...settings.keys.map(k=>k.value),...Object.values(settings.deployTokens||{}),...(settings.mcp?.servers||[]).flatMap(m=>[...Object.values(m.headers||{}),...Object.values(m.env||{}),...secretParams(m.url)]),...(settings.zai?.accounts||[]).flatMap(a=>[a.token,a.refreshToken||'',a.refreshCookie||'',a.chatToken||'',a.password||'']),...(settings.deepai?.accounts||[]).map(a=>a.apiKey),settings.zai?.mail?.cfApiToken||'',settings.zai?.mail?.cfGlobalKey||'',settings.zai?.mail?.inboxSecret||'',settings.qwenwork?.mail?.cfApiToken||'',settings.qwenwork?.mail?.cfGlobalKey||'',settings.qwenwork?.mail?.inboxSecret||'',settings.qwenwork?.tempmailLol?.apiKey||'',settings.zai?.generator?.aiJudge?.apiKey||'',settings.zai?.mail?.inboxSecret||'',...(settings.routes||[]).filter(r=>r.ephemeral).map(r=>r.url),settings.notify?.webhookUrl,settings.surfshark?.privateKey||'',settings.surfshark?.publicKey||'']) if(typeof v === 'string' && v.length>5) s=s.split(v).join('[redacted]'); return s.replace(/(Bearer\s+)[^\s"']+/gi,'$1[redacted]').slice(0,max); }

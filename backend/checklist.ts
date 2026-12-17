@@ -57,7 +57,7 @@ export function checklist(ctx: { providers: Provider[]; known: Model[]; usable: 
   const inUse = (id: string) => settings.routeId === id || providers.some(p => providerRoutes(p)?.ids.includes(id));
   let warpSaid = false;
   const spread = new Set(spreadRoutes().map(r => r.id));
-  for (const r of settings.routes.filter(x => x.enabled)) {
+  for (const r of settings.routes.filter(x => x.enabled && !x.ephemeral)) {
     const used = inUse(r.id) || (settings.rotate && spread.has(r.id));
     if (!used) continue;
     if (r.kind === 'warp' && engineMode() !== 'disabled' && !warpTarget() && !warpSaid) { warpSaid = true; items.push({ id: 'warp_down', severity: 'warning', title: 'Cloudflare WARP is not connected', detail: 'Requests assigned to WARP cannot leave.', page: 'WARP', fix: { label: 'Reconnect WARP', endpoint: '/admin/warp/connect' } }); }

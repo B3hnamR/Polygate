@@ -16,11 +16,12 @@ const checkPassphrase = (value: unknown) => { const p = String(value ?? ''); if 
 
 export function createBackup(rawPassphrase: unknown) {
   const passphrase = checkPassphrase(rawPassphrase);
-  const { admin: _password, ...content } = settings;
+  const { admin: _password, ...rawContent } = settings;
+  const content = { ...rawContent, routes: rawContent.routes.filter(r => !r.ephemeral) };
   const salt = randomBytes(16), iv = randomBytes(12); const c = createCipheriv('aes-256-gcm', key(passphrase, salt), iv);
   const body = Buffer.concat([c.update(JSON.stringify(content)), c.final()]);
   const file = { format: FORMAT, version: 1, created: new Date().toISOString(), app: version, kdf: { name: 'scrypt', ...KDF, salt: salt.toString('base64') }, iv: iv.toString('base64'), tag: c.getAuthTag().toString('base64'), data: body.toString('base64') };
-  return { filename: `polygate-backup-${new Date().toISOString().slice(0, 10)}.pgbackup`, content: JSON.stringify(file), providers: settings.providers.length, routes: settings.routes.length, keys: settings.keys.length };
+  return { filename: `polygate-backup-${new Date().toISOString().slice(0, 10)}.pgbackup`, content: JSON.stringify(file), providers: content.providers.length, routes: content.routes.length, keys: content.keys.length };
 }
 
 // Opens a backup file. A wrong passphrase and a damaged file are told apart only as far as the cipher allows; both say the same thing.
@@ -55,7 +56,7 @@ export function openBackup(raw: unknown, rawPassphrase: unknown): Settings {
     }
     for (const field of ['id', 'name']) if (new Set(m.servers.map((s: any) => s[field])).size !== m.servers.length) throw new GatewayError('The backup contains duplicate MCP servers', 400);
   }
-  const next = withBuiltIns({ ...initialSettings(), ...parsed });
+  const next = withBuiltIns({ ...initialSettings(), ...parsed, routes: parsed.routes.filter((r: any) => !r.ephemeral) });
   if (!next.routes.some(r => r.id === 'direct')) next.routes.unshift(initialSettings().routes[0]);
   return next;
 }
@@ -73,6 +74,20 @@ export function restoreBackup(raw: unknown, passphrase: unknown, canRunLocal: bo
     const keepHelper = settings.deepai?.proofHelper || '';
     const keepMode = settings.deepai?.proofMode === 'helper' ? next.deepai.proofMode : (next.deepai.proofMode === 'helper' ? 'off' : next.deepai.proofMode);
     next.deepai = { ...next.deepai, proofHelper: keepHelper, proofMode: keepMode };
+  }
+  if (!canRunLocal && next.freebuff) {
+    if (settings.freebuff?.deviceWorker) {
+      next.freebuff = { ...next.freebuff, deviceWorker: { ...settings.freebuff.deviceWorker } };
+    } else if (next.freebuff.deviceWorker) {
+      delete next.freebuff.deviceWorker;
+    }
+    if (next.freebuff.workspace) {
+      if (settings.freebuff?.workspace?.pendingPath) {
+        next.freebuff.workspace = { ...next.freebuff.workspace, pendingPath: settings.freebuff.workspace.pendingPath };
+      } else {
+        delete next.freebuff.workspace.pendingPath;
+      }
+    }
   }
   if (!canRunLocal) {
     const local = (settings.mcp?.servers || []).filter(s => s.transport === 'stdio');

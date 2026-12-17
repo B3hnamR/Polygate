@@ -4,7 +4,19 @@ import { resetTime } from './exhaustion';
 export const human = (seconds: number) => { const s = Math.max(0, Math.round(seconds)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h ? `${h} h ${m} min` : m ? `${m} min` : `${s} s`; };
 // The upstream answer, when it is the provider's JSON error, reduced to its useful fields.
 export function upstreamFields(message: string): { type?: string; code?: number; logId?: string; text?: string } {
-  try { const d = JSON.parse(message); const e = d?.error ?? d; return { type: e?.type, code: e?.code, logId: e?.log_id, text: typeof e?.message === 'string' ? e.message : undefined }; } catch { return {}; }
+  try {
+    const d = JSON.parse(message);
+    if (typeof d?.error === 'string') {
+      return {
+        type: d.error,
+        code: typeof d?.code === 'number' ? d.code : undefined,
+        logId: d?.log_id,
+        text: typeof d?.message === 'string' ? d.message : undefined,
+      };
+    }
+    const e = d?.error ?? d;
+    return { type: e?.type, code: e?.code, logId: e?.log_id, text: typeof e?.message === 'string' ? e.message : undefined };
+  } catch { return {}; }
 }
 export type ErrorContext = { status: number; type?: string; message: string; model: string; route: string; switches: number; confirmedClean?: boolean; exhausted?: { until: number; seconds: number; refused?: boolean }; cooldownUntil?: number; cooldownsEnabled: boolean; requestBytes?: number; messages?: number };
 export type Explained = { message: string; code: string; extra: Record<string, unknown>; retryAfter?: number };
@@ -39,6 +51,24 @@ export function explainError(c: ErrorContext): Explained | undefined {
   if (c.status === 401 && /Unauthorized relay request/i.test(up.text || '')) {
     return { code: 'relay_unauthorized', extra: { route: c.route, upstream: { status: c.status, ...up } },
       message: `The relay "${c.route || 'relay'}" rejected the access token Polygate sent (HTTP 401), so nothing can pass through it. The token saved here does not match the one set on the relay. Open the Relays page and correct its token, or deploy the relay again.` };
+  }
+  if (up.type === 'free_mode_cli_required' || /free_mode_cli_required/i.test(c.message)) {
+    return {
+      code: 'free_mode_cli_required',
+      extra: { route: c.route, upstream: { status: c.status, ...up } },
+      message: up.text
+        ? `Freebuff refused this request (HTTP ${c.status} free_mode_cli_required): ${up.text} Switching proxies or routes will not fix this.`
+        : 'Freebuff refused this request (HTTP 403 free_mode_cli_required): Free mode is only available through the official freebuff CLI. Switching proxies or routes will not fix this.',
+    };
+  }
+  if (c.status === 409 && (up.type === 'chat_moved' || /chat_moved/i.test(c.message))) {
+    return {
+      code: 'chat_moved',
+      extra: { route: c.route, upstream: { status: c.status, ...up } },
+      message: up.text
+        ? `Freebuff refused legacy web chat (HTTP 409 chat_moved): ${up.text}`
+        : 'Freebuff refused legacy web chat (HTTP 409 chat_moved).',
+    };
   }
   if (c.status === 403 || c.status === 401) {
     return { code: 'exit_refused', extra: { route: c.route, upstream: { status: c.status, ...up } },

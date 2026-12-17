@@ -25,6 +25,7 @@ import { presentedOpenCodeVersion } from './providers';
 import { zaiRequestContext } from './zai';
 import { DEFAULT_MAX_OUTPUT, MODEL_CAPS } from './zai-pool';
 import { deepaiRequestContext } from './deepai';
+import { effectiveFreebuffTransportKind, freebuffRequestContext } from './freebuff';
 export const queue=new AdmissionQueue(settings.maxConcurrent,settings.maxQueue);
 export async function readJson(req:IncomingMessage,limit=8*1024*1024){let size=0;const chunks:Buffer[]=[];for await(const c of req){size+=c.length;if(size>limit)throw new GatewayError(limit>=1024*1024?`Request exceeds ${limit/1024/1024} MiB`:`Request exceeds ${Math.round(limit/1024)} KiB`,413,'request_too_large');chunks.push(Buffer.from(c));}try{const b=JSON.parse(Buffer.concat(chunks).toString()||'{}');if(!b||typeof b!=='object'||Array.isArray(b))throw new Error();return b;}catch{throw new GatewayError('Request body must be a JSON object',400,'invalid_json');}}
 export function json(res:ServerResponse,status:number,data:any){res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify(data));}
@@ -70,13 +71,21 @@ function logModelChange(m:Model,before:{state:string;cooldownUntil:number},statu
 // These are accounting estimates, not provider tokenizers or billing guarantees. JSON/4 includes
 // tools and image descriptors, but cannot know image tokenization, hidden prompts or reasoning.
 // Output bounds follow the actual adapter; never shrink a client's output to fit a key's quota.
+function isTextContentPart(part:any):boolean{
+  if(part?.type==='text'||part?.type==='input_text')return typeof part.text==='string';
+  if(part?.type==='thinking'||part?.type==='redacted_thinking'||part?.type==='tool_use')return true;
+  if(part?.type==='tool_result'){
+    return part.content==null||typeof part.content==='string'||(Array.isArray(part.content)&&part.content.every(isTextContentPart));
+  }
+  return false;
+}
 function outputAllowance(p:Provider,m:Model,chat:any){
   if(p.kind==='free')throw new GatewayError('Token-limited API keys cannot use OpenCode Free while its bridge retries are not individually accounted. Use a bounded Chat Completions or Z.ai provider, or an unrestricted key.',400,'invalid_request_error');
   if(p.kind==='opencode')throw new GatewayError('Token-limited API keys cannot use OpenCode server sessions: that adapter does not forward an enforceable output limit. Use a bounded Chat Completions provider instead.',400,'invalid_request_error');
-  if((p.kind==='openai'||p.kind==='workbuddy'||p.kind==='qwenwork'||p.kind==='kilo')&&chat.max_output_tokens!=null)throw new GatewayError('max_output_tokens is a Responses-only output field. For token-limited Chat Completions requests use max_completion_tokens or max_tokens instead.',400,'invalid_request_error');
+  if((p.kind==='openai'||p.kind==='workbuddy'||p.kind==='qwenwork'||p.kind==='kilo'||p.kind==='freebuff')&&chat.max_output_tokens!=null)throw new GatewayError('max_output_tokens is a Responses-only output field. For token-limited Chat Completions requests use max_completion_tokens or max_tokens instead.',400,'invalid_request_error');
   // Remote or encoded media expands independently of its JSON descriptor. Text accounting
   // cannot bound that expansion, so limited keys fail closed rather than reserve a tiny URL.
-  if(chat.audio!=null||(chat.modalities!=null&&(!Array.isArray(chat.modalities)||chat.modalities.some((mode:any)=>mode!=='text')))||(chat.messages||[]).some((message:any)=>message.audio!=null||message.attachments!=null||(message.content!=null&&typeof message.content!=='string'&&(!Array.isArray(message.content)||message.content.some((part:any)=>part?.type!=='text'||typeof part.text!=='string')))))
+  if(chat.audio!=null||(chat.modalities!=null&&(!Array.isArray(chat.modalities)||chat.modalities.some((mode:any)=>mode!=='text')))||(chat.messages||[]).some((message:any)=>message.audio!=null||message.attachments!=null||(message.content!=null&&typeof message.content!=='string'&&(!Array.isArray(message.content)||message.content.some((part:any)=>!isTextContentPart(part))))))
     throw new GatewayError('Token-limited API keys currently support text-only input. Image, audio and file inputs need provider-specific token accounting; use a text request or an unrestricted key.',400,'invalid_request_error');
   const fields=['max_output_tokens','max_completion_tokens','max_tokens'];
   for(const field of fields)if(chat[field]!=null&&(!Number.isSafeInteger(chat[field])||chat[field]<=0))throw new GatewayError(`${field} must be a positive integer for a token-limited API key`,400,'invalid_request_error');
@@ -89,6 +98,17 @@ function outputAllowance(p:Provider,m:Model,chat:any){
     const requested=fields.map(field=>chat[field]).filter((value):value is number=>typeof value==='number');
     const ceil=m.output>0?m.output:131072;
     output=requested.length?Math.min(Math.max(...requested),ceil):ceil;
+  }
+  else if(p.kind==='freebuff'){
+    const transport=effectiveFreebuffTransportKind();
+    const ceil=m.output>0?m.output:16384;
+    if(transport==='bearer'){
+      const requested=fields.map(field=>chat[field]).filter((value):value is number=>typeof value==='number');
+      output=requested.length?Math.min(Math.max(...requested),ceil):ceil;
+    }else{
+      // Workspace Agent and legacy web_cookie transports do not accept/enforce client max_tokens.
+      output=ceil;
+    }
   }
   else{
     const requested=fields.map(field=>chat[field]).filter((value):value is number=>typeof value==='number');
@@ -214,11 +234,11 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           // Revalidation and reservation are synchronous, immediately before each upstream dispatch.
           // Every failed dispatch is settled before a retry, so fallback cannot reset its allowance.
           k=authenticate(req,false);if(!modelAllowed(k,m.id))throw new GatewayError('This API key is not allowed to use that model',403,'permission_error');
-          const tracked=p.kind==='qwenwork'||p.kind==='zai'||p.kind==='deepai'||(!!(k.budget||k.tpm)&&['openai','kilo'].includes(p.kind));
+          const tracked=p.kind==='qwenwork'||p.kind==='workbuddy'||p.kind==='zai'||p.kind==='deepai'||p.kind==='freebuff'||(!!(k.budget||k.tpm)&&['openai','kilo'].includes(p.kind));
           const attemptInput=Math.ceil(JSON.stringify(chat).length/4);
           // Validate output before adapter preflight. Z.ai and DeepAI estimate input after translation/compaction.
           const allowance=k.budget||k.tpm?outputAllowance(p,m,chat):0;
-          startAttempt(m,route,tracked?0:attemptInput,allowance?(p.kind==='qwenwork'||p.kind==='zai'||p.kind==='deepai'?allowance:allowance+attemptInput):0);
+          startAttempt(m,route,tracked?0:attemptInput,allowance?(p.kind==='qwenwork'||p.kind==='workbuddy'||p.kind==='zai'||p.kind==='deepai'||p.kind==='freebuff'?allowance:allowance+attemptInput):0);
           const dispatch=() => providerChat(p,m,chat,controller.signal,r.id,sessionFor(k.id,chat.messages,req.headers),requestId,tracked?{
             before(payload,input=Math.ceil(JSON.stringify(payload).length/4),routeName=r.name,acctId=''){
               settleAttempt();
@@ -236,7 +256,9 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
             ?zaiRequestContext.run({nativeAnthropic:protocol==='anthropic'&&!trimmed.length&&!imagesDropped?body:undefined,affinityScope:String(req.headers['x-zcode-affinity-scope']||''),clientKeyId:k.id,clientStream:body.stream===true,includeUsage:protocol==='anthropic'||protocol==='responses'||body.stream_options?.include_usage===true},dispatch)
             :p.kind==='deepai'
               ?deepaiRequestContext.run({protocol,clientKeyId:k.id,sessionAffinity:String(req.headers['x-session-affinity']||req.headers['x-session-id']||''),group:String(req.headers['x-deepai-group']||'')},dispatch)
-              :dispatch());
+              :p.kind==='freebuff'
+                ?freebuffRequestContext.run({protocol,rawBody:body,workspaceId:typeof body.workspace_id==='string'?body.workspace_id:String(req.headers['x-freebuff-workspace-id']||''),clientStream:body.stream===true},dispatch)
+                :dispatch());
           status=upstream.status;region=exitGroupOf(r.id)?takeExitRegion(requestId)||'':'';
           if(upstream.ok){retained=true;break;}
           fault=true;const refusal=await upstream.text();message=refusal.slice(0,4000);const after=upstream.headers.get('retry-after');retryAfter=after||'';const parsed=after?(Number(after)*1000||Date.parse(after)-Date.now()):0;

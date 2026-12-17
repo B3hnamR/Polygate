@@ -182,7 +182,9 @@ app.whenReady().then(async()=>{
   const log=fs.openSync(logFile,'a');
   pruneCopies(log);
   const root=app.isPackaged?process.resourcesPath:path.resolve(__dirname,'..');
-  const exe=app.isPackaged?path.join(root,'bin','bun.exe'):(process.env.BUN_EXE||path.join(process.env.USERPROFILE,'.bun','bin','bun.exe'));
+  const pinnedDevBun=process.platform==='win32'?path.join(root,'build','runtime','1.4.4','windows-x64','bun.exe'):'';
+  const devBun=process.env.BUN_EXE||(pinnedDevBun&&fs.existsSync(pinnedDevBun)?pinnedDevBun:path.join(process.env.USERPROFILE,'.bun','bin','bun.exe'));
+  const exe=app.isPackaged?path.join(root,'bin','bun.exe'):devBun;
   const entry=app.isPackaged?path.join(root,'gateway.js'):path.join(root,'backend','main.ts');
   // Desktop preferences: the API port (clients are set up with it, so it must not change between launches) and what closing the window does.
   const prefsFile=path.join(logDir,'desktop.json');let prefs={};

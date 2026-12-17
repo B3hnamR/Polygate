@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { settings, publicSettings, persist, models, logs, stats, saveModel, removeModels, redactError, requestDetail, recentFailureDetails, recentBaselineDetails, DEEPAI_ID, DEEPAI_BASE, NEXAMODEL_ID } from './state';
+import { settings, publicSettings, persist, models, logs, stats, saveModel, removeModels, redactError, requestDetail, recentFailureDetails, recentBaselineDetails, DEEPAI_ID, DEEPAI_BASE, NEXAMODEL_ID, FREEBUFF_ID, FREEBUFF_BASE } from './state';
 import { json, readJson, queue, probeResult, probeSummary, readiness } from './gateway';
 import { AUTO_CHECK_CHOICES, checkRuns, startCheck, stopCheck } from './model-checks';
 import { discover, identityState, syncIdentity, rankedModels, presentedOpenCodeVersion, detectProviderModels } from './providers';
@@ -23,12 +23,18 @@ import { availabilityMatrix, DEFAULT_POOL_SETTINGS, edgeBreaker, exportAllAccoun
 import { accountPassword, cancelDeviceLogin, detectLocalZcode, getDeviceLoginStatus, importBulkAccounts, importLocalZcodeCredentials, refreshAllQuotas, startDeviceLogin } from './zai-auth';
 import { captchaPool, sidecarMint } from './zai-captcha';
 import { claimBatchStatus, claimScheduleConfig, claimStartForAccount, parseDailyTime, startClaimAll, stopClaimBatch, tickClaimScheduler, weekendWindow } from './zai-claims';
-import { clearBlockedDomains, configureEmailRouting, deployMailWorker, domainDeliveryStatus, mailPreflight, isMailReady, markDomainBlocked, publicMailSettings, testWorkerInbox, updateMailSettings, usableMailDomains } from './zai-mail';
+import { clearBlockedDomains, configureEmailRouting, deployMailWorker, domainDeliveryStatus, mailPreflight, isMailReady, markDomainBlocked, publicMailSettings, testWorkerInbox, updateMailSettings, usableMailDomains, withMailScope } from './zai-mail';
 import { inspectKiloConfig, syncKiloReasoning } from './client-sync';
 import { autoGenerate } from './zai-autogen';
 import { repairStatus, runDoctor, runEnvironmentRepair } from './zai-doctor';
 import { browserStatus, installChromium, installStatus } from './browser';
-import { cancelSignup, signupStatus, startSignup } from './qwenwork-generator';
+import { qwenAutoGen } from './qwenwork-autogen';
+import {
+  cancelSignup, clearFinishedSignupWorkers, publicQwenTempMailLolSettings, qwenMailProvider, qwenTempMailLolSettings,
+  qwenTempTfSettings, removeSignupWorker, signupStatus, startSignup, startSignupBatch, updateQwenMailProvider,
+} from './qwenwork-generator';
+import { normalizeTempMailLolSettings, tempMailLolCreateInbox, tempMailLolDeleteInbox, tempMailLolUsage } from './tempmail-lol';
+import { tempTfNewEmail, tempTfStats } from './temptf';
 import { clearFinishedWorkers, getWorkerDetails, getWorkerLogs, importGeneratedResultFiles, launchManualWorkers, listWorkers, publicGeneratorSettings, removeGeneratorWorker, stopGeneratorWorker, updateGeneratorSettings } from './zai-generator';
 import { clearZaiProxyLists, markZaiProxyOutcome, proxyFilterState, stopZaiProxyVerify, verifyPoolForZaiSignup, zaiProxyStatus } from './zai-proxies';
 import { abandonCaptchaCard, getCaptchaCardImage, listCaptchaCards, publishCaptchaCard, refreshCaptchaCard, resolveCaptchaCard, submitCaptchaCardSolve, waitForCaptchaAction } from './zai-captcha-cards';
@@ -36,6 +42,16 @@ import { availabilityMatrix as deepaiAvailability, deepaiAccounts, deepaiState, 
 import { addManualDeepaiAccount, cancelDeepaiLogin, detectLocalDeepai, fetchDeepaiUsageSummary, getDeepaiLoginStatus, importLocalDeepaiCredentials, probeAllDeepaiAccounts, removeDeepaiAccount, startDeepaiLogin, submitDeepaiLoginCallback, updateDeepaiAccount } from './deepai-auth';
 import { clearDeepaiCleanProxies, DEEPAI_CLEAN_ROUTE_ID, deepaiFixRoutingStatus, removeDeepaiCleanProxy, retestDeepaiCleanProxies, startDeepaiFixRouting, stopDeepaiFixRouting, testDeepaiProxyModel } from './deepai-proxies';
 import { closeDeepaiProofHelpers, isValidProofHelperPath } from './deepai-proof';
+import { startFreebuffMaintenance, stopFreebuffRuntime } from './freebuff';
+import { cancelFreebuffLogin, freebuffLogoutAccount, getFreebuffLoginStatus, startFreebuffLogin } from './freebuff-auth';
+import { freebuffCatalogManager } from './freebuff-catalog';
+import { listFreebuffModels } from './freebuff-models';
+import { addFreebuffAccount, exportFreebuffAccounts, freebuffAccounts, freebuffAvailability, freebuffRouteId, freebuffState, importFreebuffAccounts, pickFreebuffAccount, publicFreebuffAccount, publicFreebuffSettings, removeFreebuffAccount, resetFreebuffBreaker, updateFreebuffAccount } from './freebuff-pool';
+import { freebuffAds, freebuffSessions, probeAllFreebuffAccounts, probeFreebuffAccount, webDeleteThread, webListThreads } from './freebuff-clients';
+import { dispatchFreebuffTool, freebuffFetchProposals } from './freebuff-extras';
+import { freebuffDeviceSigner } from './freebuff-signing';
+import { clearPendingJournal, createConfiguredWorkspaceClient, readPendingJournal, resolvePendingPath, validateWorkspaceConfig } from './freebuff-workspace';
+import { deriveDeviceWorkerBinding, freebuffDeviceWorker, validateDeviceWorkerConfig } from './freebuff-device-worker';
 import { deployRelay, inspectVercel, removeFromPlatform } from './relay-deploy';
 import { relayReport } from './metrics';
 import { metrics, usage, performanceHistory, providerHistory } from './metrics';
@@ -119,8 +135,8 @@ function chosenRoutes(b: any, old?: Provider): ProviderRoutes | undefined {
   }
   for (const id of ids) {
     const route = settings.routes.find(r => r.id === id);
-    if (!route) throw new GatewayError('Provider route does not exist', 400);
-    if (route.only && route.only !== b.kind && !(route.only === 'kilo' && (b.kind === 'openai' || b.kind === 'workbuddy' || b.kind === 'qwenwork' || b.kind === 'zai' || b.kind === 'deepai'))) throw new GatewayError('This relay cannot carry that provider: OpenCode refuses a Cloudflare Worker. Choose a Vercel or Netlify relay, Direct, a proxy or WARP.', 400);
+    if (!route || route.ephemeral) throw new GatewayError('Provider route does not exist', 400);
+    if (route.only && route.only !== b.kind && !(route.only === 'kilo' && (b.kind === 'openai' || b.kind === 'workbuddy' || b.kind === 'qwenwork' || b.kind === 'zai' || b.kind === 'deepai' || b.kind === 'freebuff'))) throw new GatewayError('This relay cannot carry that provider: OpenCode refuses a Cloudflare Worker. Choose a Vercel or Netlify relay, Direct, a proxy or WARP.', 400);
   }
   const paused = Array.isArray(raw.paused) ? [...new Set<string>(raw.paused.map(String))].filter(id => ids.includes(id)) : [];
   return { ids, spread: raw.spread === true, backups: (b.kind === 'free' || b.kind === 'kilo') && raw.backups === true, ...(paused.length ? { paused } : {}) };
@@ -130,7 +146,7 @@ function chosenRoutes(b: any, old?: Provider): ProviderRoutes | undefined {
 // deleting the last one would otherwise leave no list at all, which means "follow the main route".
 const soleRouteOf = (routeId: string) => settings.providers.filter(p => { const ids = p.routes?.ids?.length ? p.routes.ids : p.routeId ? [p.routeId] : []; const paused = p.routes?.paused || []; return ids.includes(routeId) && !ids.some(id => id !== routeId && !paused.includes(id) && settings.routes.some(r => r.id === id && r.enabled)); });
 // The text before the slash in every model of a provider ("test1/gpt-4"). The user picks it; without one it comes from the provider's name.
-const PREFIX_RESERVED = new Set(['opencode', 'kilo', 'zai', 'deepai', 'nexamodel', 'workbuddy', 'qwenwork', 'free', 'auto', 'chain']);
+const PREFIX_RESERVED = new Set(['opencode', 'kilo', 'zai', 'deepai', 'nexamodel', 'workbuddy', 'qwenwork', 'freebuff', 'free', 'auto', 'chain']);
 function providerPrefix(b: any): string {
   const typed = String(b.idPrefix ?? '').trim().toLowerCase();
   if (typed) {
@@ -181,7 +197,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   if(pathname==='/admin/backup/restore'&&method==='POST'){
     const b=await readJson(req,16*1024*1024);requirePassword(req,b.password);const out=restoreBackup(b.content,b.passphrase,canManageLocal(req));
     // A backup carries route flags, not running tunnels. Correct both before yielding to requests or starting any dependent service.
-    closeDeepaiProofHelpers();reconcilePsiphon();reconcileSurfshark();queue.max=settings.maxConcurrent;queue.capacity=settings.maxQueue;queue.drain();
+    closeDeepaiProofHelpers();stopFreebuffRuntime();startFreebuffMaintenance();reconcilePsiphon();reconcileSurfshark();queue.max=settings.maxConcurrent;queue.capacity=settings.maxQueue;queue.drain();
     logEvent('warn','backup',`Settings restored from a backup (${out.providers} providers, ${out.routes} routes, ${out.keys} keys); the previous settings were kept as ${out.kept}`);
     syncMcp();await setPsiphonSettings({}).catch(()=>{});await setSurfsharkSettings({}).catch(()=>{});
     return json(res,200,{ok:true,...out});}
@@ -203,7 +219,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     for(const key of ['enabled','fallback','rotate','autoProbe','failover','allowDirect','cooldowns','trimTools','exhaustedFailover','relayRecheck','catalogDirect','spreadDirect','agentBackups','agentFreeAllowDrift'] as const)if(key in b){if(typeof b[key]!=='boolean')throw new GatewayError('Expected a boolean',400);next[key]=b[key];}
     for(const [key,lo,hi] of [['maxConcurrent',0,64],['maxQueue',0,512],['timeoutMs',1000,600000],['retries',0,2],['refreshMinutes',5,1440],['warpProxyPort',1024,65535],['queueWaitMs',0,120000],['relayRotations',0,10]] as const)if(key in b)(next as any)[key]=bounded(b[key],lo,hi);
     if(b.strategy){if(!['single','round_robin','random','fastest'].includes(b.strategy))throw new GatewayError('Unknown selection strategy',400);next.strategy=b.strategy;}
-    if(b.routeId!==undefined){if(!settings.routes.some(r=>r.id===b.routeId&&r.enabled))throw new GatewayError('Select an enabled route',400);next.routeId=b.routeId;next.managedChoice=undefined;
+    if(b.routeId!==undefined){if(!settings.routes.some(r=>r.id===b.routeId&&r.enabled&&!r.ephemeral))throw new GatewayError('Select an enabled route',400);next.routeId=b.routeId;next.managedChoice=undefined;
       // Remember where requests went, so making the pool "standby only" can give the route back.
       if(b.routeId==='proxy-pool'&&settings.routeId!=='proxy-pool')next.previousRouteId=settings.routeId;
       // The same for Psiphon and Surfshark: when one stops, requests go back to where they went before it.
@@ -252,17 +268,85 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   if(pathname==='/admin/probe/provider'&&method==='POST'){const b=await readJson(req);if(b.stop){stopCheck(String(b.id));return json(res,200,{ok:true});}return json(res,200,startCheck(String(b.id)));}
   if(pathname==='/admin/probe'&&method==='POST'){const b=await readJson(req);const r=await probeResult(String(b.id));return json(res,200,{...r.model,summary:probeSummary(r.model,r.status)});}
   if(pathname==='/admin/model'&&method==='POST'){const b=await readJson(req);const m=models.get(b.id);if(!m)throw new GatewayError('Model not found',404);const priority=b.priority!==undefined?bounded(b.priority,0,1000):m.priority;const score=b.score!==undefined?bounded(b.score,0,100):m.score;m.priority=priority;m.score=score;saveModel(m);return json(res,200,{ok:true});}
-  if(pathname==='/admin/browser'&&method==='GET')return json(res,200,browserStatus());
+  if(pathname==='/admin/browser'&&method==='GET'){const s=browserStatus();return json(res,200,canManageLocal(req)?s:{...s,executable:'',installDir:''});}
   if(pathname==='/admin/browser/install'&&method==='GET')return json(res,200,installStatus());
-  if(pathname==='/admin/browser/install'&&method==='POST'){const b=await readJson(req);void installChromium(b.force===true);return json(res,200,installStatus());}
-  if(pathname==='/admin/qwenwork/signup'&&method==='GET')return json(res,200,signupStatus());
+  if(pathname==='/admin/browser/install'&&method==='POST'){if(!canManageLocal(req))throw new GatewayError('Installing Chromium requires desktop or local manager access',403);const b=await readJson(req);void installChromium(b.force===true);return json(res,200,installStatus());}
+  if(pathname==='/admin/qwenwork/signup'&&method==='GET')return json(res,200,{...signupStatus(),autogen:qwenAutoGen.snapshot()});
   if(pathname==='/admin/qwenwork/signup'&&method==='POST'){
+    if(!canManageLocal(req))throw new GatewayError('Supervised signup browser launch requires desktop or local manager access',403);
     const p=settings.providers.find(p=>p.kind==='qwenwork');
     if(!p)throw new GatewayError('QwenWork unavailable.',404);
     const b=await readJson(req);
-    if(b.action==='cancel')return json(res,200,cancelSignup());
+    if(b.action==='cancel')return json(res,200,cancelSignup(typeof b.id==='string'?b.id:undefined));
+    if(b.action==='remove')return json(res,200,removeSignupWorker(String(b.id||'')));
+    if(b.action==='clear')return json(res,200,clearFinishedSignupWorkers());
+    if(b.action==='autogen-config')return json(res,200,{autogen:qwenAutoGen.updateConfig(b.config)});
+    if(b.action==='autogen-start')return json(res,200,{autogen:await qwenAutoGen.start(p,b.config)});
+    if(b.action==='autogen-pause')return json(res,200,{autogen:qwenAutoGen.pause()});
+    if(b.action==='autogen-resume')return json(res,200,{autogen:qwenAutoGen.resume()});
+    if(b.action==='autogen-stop')return json(res,200,{autogen:qwenAutoGen.stop()});
     if(b.action!=='start')throw new GatewayError('Invalid QwenWork signup operation.',400);
-    return json(res,200,await startSignup(p,{source:b.source,vpnPick:typeof b.vpnPick==='string'?b.vpnPick:'',proxy:typeof b.proxy==='string'?b.proxy:'',email:typeof b.email==='string'?b.email:'',password:typeof b.password==='string'?b.password:'',timeoutMinutes:b.timeoutMinutes,headless:b.headless===true}));
+    const opts={
+      source:b.source,
+      sources:Array.isArray(b.sources)?b.sources:undefined,
+      vpnMode:b.vpnMode==='single'?'single' as const:'spread' as const,
+      vpnPick:typeof b.vpnPick==='string'?b.vpnPick:'',
+      proxy:typeof b.proxy==='string'?b.proxy:'',
+      mailProvider:(b.mailProvider==='temptf'||b.mailProvider==='tempmail_lol'||b.mailProvider==='cloudflare'?b.mailProvider:undefined) as ('cloudflare'|'temptf'|'tempmail_lol'|undefined),
+      domain:typeof b.domain==='string'?b.domain:'',
+      name:typeof b.name==='string'?b.name:'',
+      email:typeof b.email==='string'?b.email:'',
+      password:typeof b.password==='string'?b.password:'',
+      autoCredentials:b.autoCredentials===true,
+      timeoutMinutes:b.timeoutMinutes,
+      headless:b.headless===true,
+    };
+    if((typeof b.count==='number'&&b.count>1)||(typeof b.concurrency==='number'&&b.concurrency>1)){
+      return json(res,200,await startSignupBatch(p,{...opts,count:b.count,concurrency:b.concurrency}));
+    }
+    return json(res,200,await startSignup(p,{...opts,allowConcurrent:b.allowConcurrent===true}));
+  }
+  if(pathname.startsWith('/admin/qwenwork/mail')){
+    if(pathname==='/admin/qwenwork/mail'&&method==='GET')return withMailScope('qwenwork',()=>json(res,200,{...publicMailSettings(),mailProvider:qwenMailProvider(),temptf:qwenTempTfSettings(),tempmailLol:publicQwenTempMailLolSettings()}));
+    if(pathname==='/admin/qwenwork/mail/provider'&&method==='POST'){
+      const b=await readJson(req);
+      const updated=updateQwenMailProvider({
+        ...(b.mailProvider!==undefined?{mailProvider:b.mailProvider}:{}),
+        ...(b.temptf!==undefined?{temptf:b.temptf}:{}),
+        ...(b.tempmailLol!==undefined?{tempmailLol:b.tempmailLol}:{}),
+      });
+      return withMailScope('qwenwork',()=>json(res,200,{...publicMailSettings(),...updated}));
+    }
+    if(pathname==='/admin/qwenwork/mail/temptf/test'&&method==='POST'){
+      const b=await readJson(req);
+      const cfg=b.temptf!==undefined?b.temptf:qwenTempTfSettings();
+      const stats=await tempTfStats(cfg);
+      const sampleEmail=b.previewEmail===true?await tempTfNewEmail(cfg):'';
+      return json(res,200,{ok:true,stats,sampleEmail});
+    }
+    if(pathname==='/admin/qwenwork/mail/tempmail-lol/test'&&method==='POST'){
+      const b=await readJson(req);
+      const cfg=normalizeTempMailLolSettings(b.tempmailLol,qwenTempMailLolSettings());
+      const usage=await tempMailLolUsage(cfg.apiKey);
+      let sampleEmail='';
+      if(b.previewEmail===true||usage.scopedOnly){
+        const inbox=await tempMailLolCreateInbox(cfg,{prefix:'pg-test'});
+        sampleEmail=inbox.address;
+        await tempMailLolDeleteInbox(inbox.token);
+      }
+      return json(res,200,{ok:true,usage,sampleEmail});
+    }
+    if(pathname==='/admin/qwenwork/mail'&&method==='POST'){const b=await readJson(req);return withMailScope('qwenwork',()=>json(res,200,updateMailSettings(b)));}
+    if(pathname==='/admin/qwenwork/mail/delivery'&&method==='POST'){const b=await readJson(req);return withMailScope('qwenwork',async()=>json(res,200,await domainDeliveryStatus(String(b.domain||''),b)));}
+    if(pathname==='/admin/qwenwork/mail/preflight'&&method==='POST'){const b=await readJson(req);return withMailScope('qwenwork',async()=>json(res,200,await mailPreflight(b)));}
+    if(pathname==='/admin/qwenwork/mail/deploy'&&method==='POST'){const b=await readJson(req);return withMailScope('qwenwork',async()=>json(res,200,await deployMailWorker(b)));}
+    if(pathname==='/admin/qwenwork/mail/route'&&method==='POST'){
+      const b=await readJson(req);
+      return withMailScope('qwenwork',async()=>json(res,200,await configureEmailRouting(String(b.domain||''),{...b,replaceExisting:b.replaceExisting===true,confirmationFingerprint:typeof b.confirmationFingerprint==='string'?b.confirmationFingerprint:''})));
+    }
+    if(pathname==='/admin/qwenwork/mail/test'&&method==='POST'){const b=await readJson(req);return withMailScope('qwenwork',async()=>json(res,200,await testWorkerInbox(typeof b.inboxUrl==='string'?b.inboxUrl:undefined,typeof b.inboxSecret==='string'?b.inboxSecret:undefined)));}
+    if(pathname==='/admin/qwenwork/mail/blocked/clear'&&method==='POST'){await readJson(req);return withMailScope('qwenwork',()=>{clearBlockedDomains();return json(res,200,publicMailSettings());});}
+    if(pathname==='/admin/qwenwork/mail/block'&&method==='POST'){const b=await readJson(req);return withMailScope('qwenwork',()=>{markDomainBlocked(String(b.domain||''));return json(res,200,publicMailSettings());});}
   }
   if(method==='POST'&&['/admin/qwenwork/accounts','/admin/qwenwork/inspect','/admin/qwenwork/capacity'].includes(pathname)){
     const p=settings.providers.find(p=>p.kind==='qwenwork');
@@ -281,7 +365,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   }
   if(pathname==='/admin/providers'&&method==='POST'){
     const b=await readJson(req);const old=settings.providers.find(p=>p.id===b.id);
-    if(!['free','openai','opencode','kilo','zai','deepai','workbuddy','qwenwork'].includes(b.kind))throw new GatewayError('Unknown provider type',400);
+    if(!['free','openai','opencode','kilo','zai','deepai','workbuddy','qwenwork','freebuff'].includes(b.kind))throw new GatewayError('Unknown provider type',400);
     if(b.kind==='qwenwork'){
       if(old?.kind!=='qwenwork')throw new GatewayError('Use the built-in QwenWork provider.',400);
       b.baseUrl=QWEN_BASE;b.apiKey='';b.models=[];
@@ -294,16 +378,17 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     }
     if(b.kind==='zai'&&!old)throw new GatewayError('Z.ai (ZCode) is built in: switch it on and import accounts there',400);
     if(b.kind==='deepai'&&!old)throw new GatewayError('DeepAI Code is built in: switch it on and add accounts there',400);
+    if(b.kind==='freebuff'&&!old)throw new GatewayError('Freebuff is built in: switch it on and configure accounts or workspace there',400);
     if(old&&b.kind!==old.kind)throw new GatewayError("A provider's type cannot be changed. Add a new provider instead.",400);
     const routes=chosenRoutes(b,old);
     // The chosen models: left as they are when the request says nothing, cleared (every model) by an empty list.
     const selected:string[]|undefined=b.selected===undefined?old?.selected:Array.isArray(b.selected)?[...new Set<string>(b.selected.filter((x:any)=>typeof x==='string'&&x.length<200))].slice(0,2000):undefined;
     if(b.autoCheckMinutes!==undefined&&!AUTO_CHECK_CHOICES.includes(Number(b.autoCheckMinutes)))throw new GatewayError('Choose how often to check from the list',400);
     if(b.kind==='kilo'&&!old&&settings.providers.some(x=>x.kind==='kilo'))throw new GatewayError('Only one Kilo provider is supported',400);
-    const p:Provider={id:old?.id||(b.kind==='kilo'?KILO_ID:b.kind==='zai'?ZAI_ID:b.kind==='deepai'?DEEPAI_ID:providerPrefix(b)),name:String(b.name||(b.kind==='kilo'?'Kilo Free':b.kind==='deepai'?'DeepAI Code':'New provider')).slice(0,80),kind:b.kind,enabled:b.enabled===undefined?(old?old.enabled:true):b.enabled!==false,baseUrl:b.kind==='free'?'':b.kind==='zai'?ZAI_BASE:b.kind==='deepai'?(b.baseUrl?url(b.baseUrl):(old?.baseUrl||DEEPAI_BASE)):b.kind==='kilo'&&!b.baseUrl?KILO_BASE:url(b.baseUrl),apiKey:b.apiKey===mask?(old?.apiKey||''):String(b.apiKey||''),models:Array.isArray(b.models)?b.models.filter((x:any)=>typeof x==='string'&&x.length<200).slice(0,500):[],routeId:routes?.ids[0]||'',...(routes?{routes}:{}),...(b.autoCheckMinutes!==undefined?{autoCheckMinutes:Number(b.autoCheckMinutes)}:{}),...(selected?.length?{selected}:{})};
+    const p:Provider={id:old?.id||(b.kind==='kilo'?KILO_ID:b.kind==='zai'?ZAI_ID:b.kind==='deepai'?DEEPAI_ID:b.kind==='freebuff'?FREEBUFF_ID:providerPrefix(b)),name:String(b.name||(b.kind==='kilo'?'Kilo Free':b.kind==='deepai'?'DeepAI Code':b.kind==='freebuff'?'Freebuff':'New provider')).slice(0,80),kind:b.kind,enabled:b.enabled===undefined?(old?old.enabled:true):b.enabled!==false,baseUrl:b.kind==='free'?'':b.kind==='zai'?ZAI_BASE:b.kind==='freebuff'?FREEBUFF_BASE:b.kind==='deepai'?(b.baseUrl?url(b.baseUrl):(old?.baseUrl||DEEPAI_BASE)):b.kind==='kilo'&&!b.baseUrl?KILO_BASE:url(b.baseUrl),apiKey:b.apiKey===mask?(old?.apiKey||''):String(b.apiKey||''),models:Array.isArray(b.models)?b.models.filter((x:any)=>typeof x==='string'&&x.length<200).slice(0,500):[],routeId:routes?.ids[0]||'',...(routes?{routes}:{}),...(b.autoCheckMinutes!==undefined?{autoCheckMinutes:Number(b.autoCheckMinutes)}:{}),...(selected?.length?{selected}:{})};
     if(p.kind==='free'&&settings.providers.some(x=>x.kind==='free'&&x.id!==p.id))throw new GatewayError('Only one adaptive Free provider is supported',400);
     if(old&&b.apiKey===mask&&old.apiKey&&p.baseUrl&&old.baseUrl&&!sameServer(p.baseUrl,old.baseUrl))throw new GatewayError('You changed the server address. Enter the API key again so the saved key is not sent to the new server.',400);
-    if(old){if(!routes)delete old.routes;if(!selected?.length)delete old.selected;Object.assign(old,p);}else settings.providers.push(p);persist();return json(res,200,{ok:true,id:p.id});
+    if(old){if(!routes)delete old.routes;if(!selected?.length)delete old.selected;Object.assign(old,p);}else settings.providers.push(p);persist();if(p.kind==='freebuff')startFreebuffMaintenance();return json(res,200,{ok:true,id:p.id});
   }
   // What a compatible server lists, read with the details in the form (a provider being added) or the saved key (one being edited).
   if(pathname==='/admin/providers/detect'&&method==='POST'){
@@ -315,7 +400,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(!settings.routes.some(r=>r.id===routeId&&r.enabled))throw new GatewayError('The network route chosen for this provider is switched off. Choose another.',400);
     return json(res,200,{models:await detectProviderModels({baseUrl,apiKey,routeId})});
   }
-  if(pathname==='/admin/providers/delete'&&method==='POST'){const b=await readJson(req);if(b.id==='opencode'||b.id===KILO_ID||b.id===ZAI_ID||b.id===DEEPAI_ID||b.id===NEXAMODEL_ID||settings.providers.some(p=>p.id===b.id&&(p.kind==='workbuddy'||p.kind==='qwenwork')))throw new GatewayError('Disable the built-in provider instead of deleting it',400);settings.providers=settings.providers.filter(p=>p.id!==b.id);removeModels(String(b.id));persist();return json(res,200,{ok:true});}
+  if(pathname==='/admin/providers/delete'&&method==='POST'){const b=await readJson(req);if(b.id==='opencode'||b.id===KILO_ID||b.id===ZAI_ID||b.id===DEEPAI_ID||b.id===NEXAMODEL_ID||b.id===FREEBUFF_ID||settings.providers.some(p=>p.id===b.id&&(p.kind==='workbuddy'||p.kind==='qwenwork')))throw new GatewayError('Disable the built-in provider instead of deleting it',400);settings.providers=settings.providers.filter(p=>p.id!==b.id);removeModels(String(b.id));persist();return json(res,200,{ok:true});}
   // Z.ai (ZCode) accounts & pool management: tokens stay in vault unless explicitly exported.
   if(pathname.startsWith('/admin/zai')){
     const run=async<T>(f:()=>T|Promise<T>)=>{try{return await f();}catch(e:any){if(e instanceof GatewayError)throw e;throw new GatewayError(e.message||String(e),e.status||400,'zai_account');}};
@@ -615,6 +700,302 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     }
     throw new GatewayError('Endpoint not found',404);
   }
+  if(pathname.startsWith('/admin/freebuff')){
+    const freebuffPayload=()=>{
+      const f=freebuffState();
+      let pending=null;
+      try{pending=readPendingJournal(resolvePendingPath(f.workspace?.pendingPath));}catch{}
+      return {
+        accounts:freebuffAccounts().map(a=>publicFreebuffAccount(a)),
+        pool:freebuffAvailability(),
+        settings:publicFreebuffSettings(),
+        models:listFreebuffModels(new Date(),freebuffCatalogManager.liveRows()),
+        catalog:freebuffCatalogManager.summary(),
+        deviceKey:freebuffDeviceSigner.status(),
+        login:getFreebuffLoginStatus(),
+        ads:freebuffAds.snapshot(),
+        pending,
+        deviceWorker:freebuffDeviceWorker.status(),
+      };
+    };
+    const knownFreebuff=(id:unknown)=>{
+      if(!freebuffAccounts().some(a=>a.id===id))throw new GatewayError('Freebuff account not found',404);
+      return String(id);
+    };
+    const pickBearerOrThrow=(id:unknown)=>{
+      if(id!==undefined&&id!==''){
+        const acct=freebuffAccounts().find(x=>x.id===knownFreebuff(id))!;
+        if(acct.kind!=='bearer')throw new GatewayError('This action applies only to Bearer PAT accounts',400);
+        return acct;
+      }
+      const acct=pickFreebuffAccount('bearer')||freebuffAccounts().find(a=>a.kind==='bearer');
+      if(!acct)throw new GatewayError('Add or enable a Freebuff Bearer PAT account first',400);
+      return acct;
+    };
+    if(pathname==='/admin/freebuff'&&method==='GET')return json(res,200,freebuffPayload());
+    if(pathname==='/admin/freebuff/availability'&&method==='GET')return json(res,200,freebuffAvailability());
+    if(pathname==='/admin/freebuff/login/start'&&method==='POST'){
+      await readJson(req);
+      const login=await startFreebuffLogin({allowLoopback:canManageLocal(req),routeId:freebuffRouteId()});
+      return json(res,200,{...freebuffPayload(),login});
+    }
+    if(pathname==='/admin/freebuff/login/status'&&method==='GET'){
+      return json(res,200,{login:getFreebuffLoginStatus()});
+    }
+    if(pathname==='/admin/freebuff/login/cancel'&&method==='POST'){
+      await readJson(req);
+      const login=cancelFreebuffLogin();
+      return json(res,200,{...freebuffPayload(),login});
+    }
+    if(pathname==='/admin/freebuff/add'&&method==='POST'){
+      const b=await readJson(req);
+      const r=addFreebuffAccount({token:b.token,name:b.name,kind:b.kind==='cookie'||b.kind==='bearer'?b.kind:undefined});
+      return json(res,200,{created:r.created,...freebuffPayload()});
+    }
+    if(pathname==='/admin/freebuff/import'&&method==='POST'){
+      const b=await readJson(req,4*1024*1024);
+      const r=importFreebuffAccounts(b.text??b.tokens??b.accounts??b);
+      return json(res,200,{...r,...freebuffPayload()});
+    }
+    if(pathname==='/admin/freebuff/export'&&method==='POST'){
+      await readJson(req);
+      res.setHeader('cache-control','no-store, private');
+      return json(res,200,exportFreebuffAccounts());
+    }
+    if(pathname==='/admin/freebuff/account'&&method==='POST'){
+      const b=await readJson(req);
+      const id=knownFreebuff(b.id);
+      if(b.resetBreaker===true)resetFreebuffBreaker(id);
+      const acct=updateFreebuffAccount(id,{name:typeof b.name==='string'?b.name:undefined,enabled:typeof b.enabled==='boolean'?b.enabled:undefined,kind:b.kind==='cookie'||b.kind==='bearer'?b.kind:undefined});
+      return json(res,200,{account:publicFreebuffAccount(acct),...freebuffPayload()});
+    }
+    if(pathname==='/admin/freebuff/account/logout'&&method==='POST'){
+      const b=await readJson(req);
+      const acct=pickBearerOrThrow(b.id);
+      await freebuffLogoutAccount(acct,freebuffRouteId());
+      return json(res,200,{ok:true,...freebuffPayload()});
+    }
+    if(pathname==='/admin/freebuff/account/session'&&method==='POST'){
+      const b=await readJson(req);
+      const acct=pickBearerOrThrow(b.id);
+      const routeId=freebuffRouteId();
+      const action=String(b.action||'');
+      const model=String(b.model||'deepseek/deepseek-v4-flash');
+      if(action==='renew'){
+        const instanceId=await freebuffSessions.renew(acct,model,routeId);
+        return json(res,200,{ok:true,instanceId,...freebuffPayload()});
+      }
+      if(action==='takeover'){
+        if(typeof b.takeoverInstanceId!=='string'||!b.takeoverInstanceId.trim())throw new GatewayError('takeoverInstanceId is required',400);
+        const instanceId=await freebuffSessions.takeover(acct,model,b.takeoverInstanceId.trim(),routeId);
+        return json(res,200,{ok:true,instanceId,...freebuffPayload()});
+      }
+      if(action==='reuse'){
+        const session=await freebuffSessions.reuse(acct,routeId);
+        return json(res,200,{ok:true,session,...freebuffPayload()});
+      }
+      if(action==='release'){
+        const released=await freebuffSessions.release(acct,routeId);
+        return json(res,200,{ok:released,...freebuffPayload()});
+      }
+      throw new GatewayError('session action must be renew, takeover, reuse, or release',400);
+    }
+    if(pathname==='/admin/freebuff/remove'&&method==='POST'){
+      const b=await readJson(req);
+      removeFreebuffAccount(knownFreebuff(b.id));
+      return json(res,200,freebuffPayload());
+    }
+    if(pathname==='/admin/freebuff/probe'&&method==='POST'){
+      const b=await readJson(req);
+      const acct=freebuffAccounts().find(x=>x.id===knownFreebuff(b.id))!;
+      const probe=await probeFreebuffAccount(acct);
+      return json(res,200,{probe,...freebuffPayload()});
+    }
+    if(pathname==='/admin/freebuff/probe-all'&&method==='POST'){
+      await readJson(req);
+      const summary=await probeAllFreebuffAccounts();
+      return json(res,200,{summary,...freebuffPayload()});
+    }
+    if(pathname==='/admin/freebuff/catalog/refresh'&&method==='POST'){
+      const b=await readJson(req);
+      const routeId=freebuffRouteId();
+      const targets=b.id?[pickBearerOrThrow(b.id)]:freebuffAccounts().filter(a=>a.enabled&&a.kind==='bearer');
+      if(!targets.length)throw new GatewayError('No enabled Bearer PAT accounts available to fetch catalog',400);
+      let ok=0;let unsupported=0;let error=0;
+      for(const a of targets){
+        const r=await freebuffCatalogManager.fetchForAccount(a,routeId);
+        if(r.kind==='ok')ok++;else if(r.kind==='unsupported')unsupported++;else error++;
+      }
+      if(settings.providers.some(p=>p.kind==='freebuff'&&p.enabled))void discover(FREEBUFF_ID).catch(()=>{});
+      return json(res,200,{result:{ok,unsupported,error},...freebuffPayload()});
+    }
+    if(pathname==='/admin/freebuff/device-key/rotate'&&method==='POST'){
+      if(!canManageLocal(req))throw new GatewayError('Rotating the device signing key requires desktop or local manager access',403);
+      await readJson(req);
+      const rotated=await freebuffDeviceSigner.rotateKey();
+      return json(res,200,{rotated,...freebuffPayload()});
+    }
+    if(pathname==='/admin/freebuff/ads/policy'&&method==='POST'){
+      const b=await readJson(req);
+      const acct=pickBearerOrThrow(b.id);
+      const policy=await freebuffAds.fetchPolicy(acct.token,freebuffRouteId());
+      return json(res,200,{policy,...freebuffPayload()});
+    }
+    if(pathname==='/admin/freebuff/proposals'&&method==='POST'){
+      const b=await readJson(req);
+      const acct=pickBearerOrThrow(b.id);
+      const result=await freebuffFetchProposals(acct.token,{workspace:typeof b.workspace==='string'?b.workspace:undefined,repo:typeof b.repo==='string'?b.repo:undefined},freebuffRouteId());
+      return json(res,200,{result,...freebuffPayload()});
+    }
+    if(pathname==='/admin/freebuff/tools/run'&&method==='POST'){
+      const b=await readJson(req);
+      const acct=pickBearerOrThrow(b.id);
+      const tool=String(b.tool||'');
+      const result=await dispatchFreebuffTool(acct.token,tool,(b.input&&typeof b.input==='object'?b.input:b),freebuffRouteId());
+      return json(res,200,{ok:true,tool,result,...freebuffPayload()});
+    }
+    if(pathname==='/admin/freebuff/ad-refresh'&&method==='POST'){
+      const b=await readJson(req);
+      const acct=freebuffAccounts().find(x=>x.id===knownFreebuff(b.id))!;
+      if(acct.kind!=='bearer')throw new GatewayError('Ad refresh applies only to Bearer PAT accounts',400);
+      const refreshed=await freebuffAds.refresh(acct.token,freebuffRouteId());
+      return json(res,200,{ok:refreshed,...freebuffPayload()});
+    }
+    if(pathname==='/admin/freebuff/threads'&&method==='POST'){
+      const b=await readJson(req);
+      const acct=freebuffAccounts().find(x=>x.id===knownFreebuff(b.id))!;
+      if(acct.kind!=='cookie')throw new GatewayError('Threads belong to Web Cookie accounts',400);
+      const data=await webListThreads(acct.token,freebuffRouteId());
+      return json(res,200,{accountId:acct.id,...data});
+    }
+    if(pathname==='/admin/freebuff/threads/delete'&&method==='POST'){
+      const b=await readJson(req);
+      const acct=freebuffAccounts().find(x=>x.id===knownFreebuff(b.id))!;
+      if(acct.kind!=='cookie')throw new GatewayError('Threads belong to Web Cookie accounts',400);
+      if(typeof b.threadId!=='string'||!b.threadId.trim())throw new GatewayError('threadId is required',400);
+      const deleted=await webDeleteThread(acct.token,b.threadId.trim(),freebuffRouteId());
+      return json(res,200,{ok:true,deleted});
+    }
+    if(pathname==='/admin/freebuff/workspace/reconcile'&&method==='POST'){
+      await readJson(req);
+      const client=createConfiguredWorkspaceClient();
+      const result=await client.reconcilePending(freebuffRouteId());
+      return json(res,200,{result,...freebuffPayload()});
+    }
+    if(pathname==='/admin/freebuff/workspace/clear-pending'&&method==='POST'){
+      await readJson(req);
+      const f=freebuffState();
+      const cleared=clearPendingJournal(resolvePendingPath(f.workspace?.pendingPath));
+      return json(res,200,{cleared,...freebuffPayload()});
+    }
+    if(pathname==='/admin/freebuff/device-worker/derive'&&method==='POST'){
+      if(!canManageLocal(req))throw new GatewayError('Inspecting local folder identity requires desktop or local manager access',403);
+      const b=await readJson(req);
+      const derived=deriveDeviceWorkerBinding({
+        cwd:String(b.cwd||freebuffState().deviceWorker?.cwd||''),
+        apiBase:typeof b.apiBase==='string'?b.apiBase:undefined,
+        bearerAccountId:typeof b.bearerAccountId==='string'?b.bearerAccountId:undefined,
+        installId:typeof b.installId==='string'?b.installId:undefined,
+      });
+      return json(res,200,{ok:true,derived});
+    }
+    if(pathname==='/admin/freebuff/device-worker/start'&&method==='POST'){
+      if(!canManageLocal(req))throw new GatewayError('Starting the local device worker requires desktop or local manager access',403);
+      await readJson(req);
+      const status=await freebuffDeviceWorker.start(freebuffRouteId());
+      return json(res,200,{ok:true,status,...freebuffPayload()});
+    }
+    if(pathname==='/admin/freebuff/device-worker/stop'&&method==='POST'){
+      await readJson(req);
+      const stopped=freebuffDeviceWorker.stop();
+      return json(res,200,{ok:true,stopped,...freebuffPayload()});
+    }
+    if(pathname==='/admin/freebuff/settings'&&method==='POST'){
+      const b=await readJson(req);
+      const f=freebuffState();
+      const topPatch:Partial<typeof f>={};
+      if(b.transportMode!==undefined){
+        if(!['auto','workspace','web_cookie','bearer'].includes(b.transportMode))throw new GatewayError('transportMode must be auto, workspace, web_cookie, or bearer',400);
+        topPatch.transportMode=b.transportMode;
+      }
+      if(b.baseUrl!==undefined)topPatch.baseUrl=b.baseUrl?url(b.baseUrl):'https://www.codebuff.com';
+      if(b.webHost!==undefined)topPatch.webHost=b.webHost?url(b.webHost):FREEBUFF_BASE;
+      if(Array.isArray(b.fallbackChain))topPatch.fallbackChain=b.fallbackChain.map((x:any)=>String(x||'').trim()).filter(Boolean).slice(0,20);
+      if(b.keepalive!==undefined)topPatch.keepalive=!!b.keepalive;
+      if(b.threadCleanupIntervalSec!==undefined)topPatch.threadCleanupIntervalSec=bounded(b.threadCleanupIntervalSec,0,86400);
+      if(b.requestTimeoutMs!==undefined)topPatch.requestTimeoutMs=bounded(b.requestTimeoutMs,1000,600000);
+      if(b.catalogEnabled!==undefined)topPatch.catalogEnabled=!!b.catalogEnabled;
+      if(b.deviceSigningEnabled!==undefined)topPatch.deviceSigningEnabled=!!b.deviceSigningEnabled;
+      if(b.compressRequests!==undefined)topPatch.compressRequests=!!b.compressRequests;
+      if(b.multiSession!==undefined)topPatch.multiSession=!!b.multiSession;
+      if(b.cliVersion!==undefined){
+        const v=String(b.cliVersion||'').trim();
+        if(!v||v.length>32)throw new GatewayError('cliVersion must be 1-32 characters',400);
+        topPatch.cliVersion=v;
+      }
+
+      let nextWs=f.workspace;
+      if(b.workspace&&typeof b.workspace==='object'){
+        const cur=f.workspace||{enabled:false,workspaceId:'',projectId:'',deviceSessionId:'',bindingId:'',instanceId:'',model:'deepseek/deepseek-v4-flash',effort:'high' as const};
+        let pendingPath=cur.pendingPath;
+        if(b.workspace.pendingPath!==undefined){
+          const rawPending=String(b.workspace.pendingPath||'').trim();
+          if(rawPending){
+            if(!canManageLocal(req))throw new GatewayError('Configuring workspace pendingPath requires desktop or local manager access',403);
+            resolvePendingPath(rawPending);
+          }
+          pendingPath=rawPending;
+        }
+        const rawCookie=typeof b.workspace.cookie==='string'?b.workspace.cookie.trim():'';
+        nextWs={
+          ...cur,
+          ...(b.workspace.enabled!==undefined?{enabled:!!b.workspace.enabled}:{}),
+          ...(b.workspace.workspaceId!==undefined?{workspaceId:String(b.workspace.workspaceId||'').trim()}:{}),
+          ...(b.workspace.projectId!==undefined?{projectId:String(b.workspace.projectId||'').trim()}:{}),
+          ...(b.workspace.deviceSessionId!==undefined?{deviceSessionId:String(b.workspace.deviceSessionId||'').trim()}:{}),
+          ...(b.workspace.bindingId!==undefined?{bindingId:String(b.workspace.bindingId||'').trim()}:{}),
+          ...(b.workspace.instanceId!==undefined?{instanceId:String(b.workspace.instanceId||'').trim()}:{}),
+          ...(b.workspace.model!==undefined?{model:String(b.workspace.model||'').trim()}:{}),
+          ...(b.workspace.effort!==undefined?{effort:(['low','medium','high'].includes(b.workspace.effort)?b.workspace.effort:'high') as 'low'|'medium'|'high'}:{}),
+          ...(b.workspace.cookieAccountId!==undefined?{cookieAccountId:String(b.workspace.cookieAccountId||'').trim()}:{}),
+          ...(b.workspace.clearCookie===true?{cookie:''}:rawCookie&&rawCookie!==mask?{cookie:rawCookie}:{}),
+          ...(pendingPath!==undefined?{pendingPath}:{}),
+        };
+        if(nextWs.enabled)validateWorkspaceConfig(nextWs,true);
+      }
+
+      let nextDw=f.deviceWorker;
+      if(b.deviceWorker&&typeof b.deviceWorker==='object'){
+        if(!canManageLocal(req))throw new GatewayError('Configuring the local device worker requires desktop or local manager access',403);
+        const cur=f.deviceWorker||{enabled:false,cwd:'',deviceId:'',bindingId:'',projectId:'',projectName:'Freebuff'};
+        const rawToken=typeof b.deviceWorker.bearerToken==='string'?b.deviceWorker.bearerToken.trim():'';
+        nextDw={
+          ...cur,
+          ...(b.deviceWorker.enabled!==undefined?{enabled:!!b.deviceWorker.enabled}:{}),
+          ...(b.deviceWorker.cwd!==undefined?{cwd:String(b.deviceWorker.cwd||'').trim()}:{}),
+          ...(b.deviceWorker.deviceId!==undefined?{deviceId:String(b.deviceWorker.deviceId||'').trim()}:{}),
+          ...(b.deviceWorker.bindingId!==undefined?{bindingId:String(b.deviceWorker.bindingId||'').trim()}:{}),
+          ...(b.deviceWorker.projectId!==undefined?{projectId:String(b.deviceWorker.projectId||'').trim()}:{}),
+          ...(b.deviceWorker.projectName!==undefined?{projectName:String(b.deviceWorker.projectName||'').trim()||'Freebuff'}:{}),
+          ...(b.deviceWorker.bearerAccountId!==undefined?{bearerAccountId:String(b.deviceWorker.bearerAccountId||'').trim()}:{}),
+          ...(b.deviceWorker.clearBearerToken===true?{bearerToken:''}:rawToken&&rawToken!==mask?{bearerToken:rawToken}:{}),
+          ...(b.deviceWorker.apiBase!==undefined?{apiBase:b.deviceWorker.apiBase?url(b.deviceWorker.apiBase):'https://www.codebuff.com'}:{}),
+          ...(b.deviceWorker.safetyMode!==undefined?{safetyMode:(()=>{const m=b.deviceWorker.safetyMode;if(m!=='read_only'&&m!=='full_tools')throw new GatewayError('deviceWorker.safetyMode must be read_only or full_tools',400);return m;})()}:{}),
+          ...(b.deviceWorker.installId!==undefined?{installId:String(b.deviceWorker.installId||'').trim()}:{}),
+        };
+        if(nextDw.enabled)validateDeviceWorkerConfig(nextDw,true);
+      }
+
+      Object.assign(f,topPatch);
+      if(nextWs!==undefined)f.workspace=nextWs;
+      if(nextDw!==undefined)f.deviceWorker=nextDw;
+      persist();
+      startFreebuffMaintenance();
+      if(settings.providers.some(p=>p.kind==='freebuff'&&p.enabled))void discover(FREEBUFF_ID).catch(()=>{});
+      return json(res,200,{ok:true,...freebuffPayload()});
+    }
+    throw new GatewayError('Endpoint not found',404);
+  }
   if(pathname==='/admin/routes'&&method==='POST'){
     const b=await readJson(req);if(!['proxy','relay','warp'].includes(b.kind))throw new GatewayError('Choose proxy, relay, or WARP',400);
     const old=settings.routes.find(r=>r.id===b.id);if(old&&(old.id==='direct'||old.id==='proxy-pool'||old.id===DEEPAI_CLEAN_ROUTE_ID||old.managed||old.ephemeral))throw new GatewayError('This route is managed by Polygate and cannot be edited',409);
@@ -633,7 +1014,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(!b.enabled&&route.id===settings.routeId)throw new GatewayError('Select another route before disabling this one',409);
     if(!b.enabled){const only=soleRouteOf(route.id);if(only.length)throw new GatewayError(`Select another route before disabling this one: it is the only route chosen for ${only.map(p=>p.name).join(', ')}. Add another route to that provider first.`,409);}
     // Direct can be switched off so requests never leave from this network's own address, but only while another route is on to carry them.
-    if(!b.enabled&&route.id==='direct'&&!settings.routes.some(r=>r.id!=='direct'&&r.enabled))throw new GatewayError('Turn on another route first (a proxy, a relay or WARP): with Direct off, requests need somewhere else to go',409);
+    if(!b.enabled&&route.id==='direct'&&!settings.routes.some(r=>r.id!=='direct'&&r.enabled&&!r.ephemeral))throw new GatewayError('Turn on another route first (a proxy, a relay or WARP): with Direct off, requests need somewhere else to go',409);
     // The Psiphon route is on exactly while Psiphon runs: switching it is connecting or disconnecting Psiphon.
     if(route.id===PSIPHON){await (b.enabled?psiphonConnect():psiphonDisconnect());return json(res,200,{ok:true});}
     if(route.id===SURFSHARK){await (b.enabled?surfsharkConnect():surfsharkDisconnect());return json(res,200,{ok:true});}

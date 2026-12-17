@@ -2,7 +2,7 @@
 // backups: OpenCode Free only, also use the backup exits when every route in the list is used up. No list means the provider follows the route in use.
 // paused: routes kept in the list, in their place, but not used until they are resumed.
 export type ProviderRoutes = { ids: string[]; spread?: boolean; backups?: boolean; paused?: string[] };
-export type Provider = { id: string; name: string; kind: 'free' | 'openai' | 'opencode' | 'kilo' | 'zai' | 'deepai' | 'workbuddy' | 'qwenwork'; enabled: boolean; baseUrl: string; apiKey: string; models: string[]; routeId: string; routes?: ProviderRoutes; autoCheckMinutes?: number;
+export type Provider = { id: string; name: string; kind: 'free' | 'openai' | 'opencode' | 'kilo' | 'zai' | 'deepai' | 'workbuddy' | 'qwenwork' | 'freebuff'; enabled: boolean; baseUrl: string; apiKey: string; models: string[]; routeId: string; routes?: ProviderRoutes; autoCheckMinutes?: number;
   // The models of the server's own list that the user chose to show. Absent: every model it reports, including new ones.
   selected?: string[] };
 // Set when Polygate deployed a relay itself: what the platform calls it, so it can be updated or removed there later.
@@ -115,13 +115,116 @@ export type BuddyAccount={
   group:string; remark:string; paused:boolean; disabled:boolean; credits:number|null; total:number|null;
   history:{time:string;before:number;after:number;delta:number}[]; models?:string[]; checked?:number;
 };
+export type QwenExitSource = 'psiphon' | 'surfshark' | 'routes' | 'pool' | 'warp' | 'direct' | 'pin';
+export type QwenMailProvider = 'cloudflare' | 'temptf' | 'tempmail_lol';
+export type TempTfProvider = 'outlook' | 'hotmail' | 'gmail' | 'high.edu.pl';
+export type TempTfSettings = { providers: TempTfProvider[]; dot: boolean; plus: boolean };
+export type TempMailLolSettings = { apiKey: string; domain: string; community: boolean };
+export type QwenAutoGenConfig = {
+  mode: 'goal' | 'attempts';
+  target: number;
+  attemptLimit: number;
+  concurrency: number;
+  cooldownSeconds: number;
+  sources: QwenExitSource[];
+  vpnMode: 'spread' | 'single';
+  vpnPick: string;
+  pinnedProxy: string;
+  mailProvider?: QwenMailProvider;
+  domain: string;
+  timeoutMinutes: number;
+  failureLimit: number;
+};
 export type QwenAccount=Omit<BuddyAccount,'site'|'models'> & {
   problems?:{time:number;operation:string;code:number}[];subscription?:Record<string,string|number|boolean>;
   balance?:Record<string,number>;balanceChecked?:number;exceeded?:boolean;
   plan?:string; catalog?:Array<{id:string;reasoning:boolean;toggle:boolean;format:string}>; formats?:Record<string,string>; cooldown?:number; failures?:number;
   session?:{id:string;access:string;expires:number;base:string};
 };
-export type Settings = { qwenwork?:{accounts:QwenAccount[];strategy:string;selected?:string;options?:import('./qwenwork-options').QOptions;next?:string}; workbuddy?:{accounts:BuddyAccount[];strategy:string}; chains?: Chain[]; enabled: boolean; maxConcurrent: number; noLimitDefaults?: boolean; maxQueue: number; timeoutMs: number; retries: number; fallback: boolean; strategy: 'single' | 'round_robin' | 'random' | 'fastest'; routeId: string; rotate: boolean; spreadDirect?: boolean; deployTokens?: { vercel?: string; netlify?: string; cloudflare?: string; deno?: string }; deployAccounts?: { cloudflare?: string; deno?: string }; refreshMinutes: number; autoProbe: boolean; warpProxyPort: number; warp?: WarpSettings; psiphon?: PsiphonSettings; surfshark?: SurfsharkSettings; pool?: PoolSettings; failover?: boolean; cooldowns?: boolean; trimTools?: boolean; agentBackups?: boolean; agentFreeAllowDrift?: boolean; checklistAck?: Record<string, string>; exhaustedFailover?: boolean; relayRecheck?: boolean; relayRotations?: number; catalogDirect?: boolean; previousRouteId?: string; defaultKeyId?: string; managedChoice?: string; allowDirect?: boolean; queueWaitMs?: number; notify?: { webhookUrl?: string; minLevel?: 'info' | 'success' | 'warning' | 'error' }; https?: HttpsSettings; mcp?: McpSettings; zai?: ZaiSettings; deepai?: DeepaiSettings; proxyLists?: { builtin: boolean; sources: ProxySource[] }; providers: Provider[]; routes: Route[]; admin?: { password?: { salt: string; hash: string }; epoch?: number }; keys: ApiKey[] };
+export type FreebuffCredentialKind = 'cookie' | 'bearer';
+export type FreebuffTransportMode = 'auto' | 'workspace' | 'web_cookie' | 'bearer';
+export type FreebuffFreebucksSnapshot = {
+  daily?: {
+    limit: number;
+    spent: number;
+    remaining: number;
+    streakBonus?: number;
+    resetAt?: string;
+    note?: string;
+    openHours?: Array<{ amount: number; startsAt: string; endsAt: string }>;
+  };
+  wallet?: {
+    balance: number;
+    monthlyBonus?: number;
+    monthlyUsage?: { limit: number; spent: number; remaining: number };
+    nextBonusAt?: string;
+  };
+  monthlyAllowance?: {
+    limitUsd: number;
+    spentUsd: number;
+    remainingUsd: number;
+    resetAt?: string;
+  };
+  prices?: Record<string, number>;
+  refunds?: Array<{ id: string; daily: number; wallet: number }>;
+};
+export type FreebuffSubscriptionSnapshot = {
+  tierId?: string;
+  displayName?: string;
+  active?: boolean;
+  usage?: {
+    dayUsed: number;
+    dayLimit: number;
+    fiveDayUsed: number;
+    fiveDayLimit: number;
+    monthUsed: number;
+    monthLimit: number;
+    dayPremiumUsed: number;
+    dayPremiumLimit: number;
+    dayResetAt?: string;
+    periodEndsAt?: string;
+  };
+};
+export type FreebuffStreakSnapshot = {
+  streak: number;
+  todayUsed: boolean;
+  todayCredited?: boolean | null;
+  freebucksDailyBonus?: number | null;
+  nextResetAt?: string;
+  timeZone?: string;
+  checkedAt?: number;
+};
+export type FreebuffAccount = {
+  id: string; name: string; kind: FreebuffCredentialKind; token: string; enabled: boolean; addedAt: number;
+  lastUsed?: number; status?: 'ok' | 'error' | 'cooldown' | 'unknown'; lastError?: string; lastErrAt?: number;
+  userId?: string; fingerprintId?: string; fingerprintHash?: string;
+  email?: string; accessTier?: string; countryCode?: string;
+  freebucksBalance?: number; dailyRemaining?: number; dailyLimit?: number; dailyResetAt?: string;
+  freebucks?: FreebuffFreebucksSnapshot;
+  subscription?: FreebuffSubscriptionSnapshot;
+  streak?: FreebuffStreakSnapshot;
+  cloudTurns?: { enabled: boolean; arm: string | null; checkedAt?: number };
+  sessionStatus?: string; instanceId?: string; expiresAt?: string; checkedAt?: number;
+  rateLimitsByModel?: Record<string, any>;
+};
+export type FreebuffWorkspaceSettings = {
+  enabled: boolean; workspaceId: string; projectId: string; deviceSessionId: string; bindingId: string; instanceId: string;
+  model: string; effort: 'low' | 'medium' | 'high'; cookieAccountId?: string; cookie?: string; pendingPath?: string;
+};
+export type FreebuffDeviceWorkerSettings = {
+  enabled: boolean; cwd: string; deviceId: string; bindingId: string; projectId: string; projectName: string;
+  bearerAccountId?: string; bearerToken?: string; apiBase?: string;
+  safetyMode?: 'read_only' | 'full_tools';
+  installId?: string;
+};
+export type FreebuffSettings = {
+  accounts: FreebuffAccount[]; transportMode?: FreebuffTransportMode; baseUrl?: string; webHost?: string;
+  fallbackChain?: string[]; keepalive?: boolean; threadCleanupIntervalSec?: number; requestTimeoutMs?: number;
+  catalogEnabled?: boolean; deviceSigningEnabled?: boolean; compressRequests?: boolean; multiSession?: boolean;
+  cliVersion?: string; installId?: string;
+  workspace?: FreebuffWorkspaceSettings; deviceWorker?: FreebuffDeviceWorkerSettings;
+};
+export type Settings = { qwenwork?:{accounts:QwenAccount[];strategy:string;selected?:string;options?:import('./qwenwork-options').QOptions;next?:string;autogen?:QwenAutoGenConfig;mail?:ZaiMailSettings;mailProvider?:QwenMailProvider;temptf?:TempTfSettings;tempmailLol?:TempMailLolSettings}; workbuddy?:{accounts:BuddyAccount[];strategy:string}; freebuff?: FreebuffSettings; chains?: Chain[]; enabled: boolean; maxConcurrent: number; noLimitDefaults?: boolean; maxQueue: number; timeoutMs: number; retries: number; fallback: boolean; strategy: 'single' | 'round_robin' | 'random' | 'fastest'; routeId: string; rotate: boolean; spreadDirect?: boolean; deployTokens?: { vercel?: string; netlify?: string; cloudflare?: string; deno?: string }; deployAccounts?: { cloudflare?: string; deno?: string }; refreshMinutes: number; autoProbe: boolean; warpProxyPort: number; warp?: WarpSettings; psiphon?: PsiphonSettings; surfshark?: SurfsharkSettings; pool?: PoolSettings; failover?: boolean; cooldowns?: boolean; trimTools?: boolean; agentBackups?: boolean; agentFreeAllowDrift?: boolean; checklistAck?: Record<string, string>; exhaustedFailover?: boolean; relayRecheck?: boolean; relayRotations?: number; catalogDirect?: boolean; previousRouteId?: string; defaultKeyId?: string; managedChoice?: string; allowDirect?: boolean; queueWaitMs?: number; notify?: { webhookUrl?: string; minLevel?: 'info' | 'success' | 'warning' | 'error' }; https?: HttpsSettings; mcp?: McpSettings; zai?: ZaiSettings; deepai?: DeepaiSettings; proxyLists?: { builtin: boolean; sources: ProxySource[] }; providers: Provider[]; routes: Route[]; admin?: { password?: { salt: string; hash: string }; epoch?: number }; keys: ApiKey[] };
 export type LogRow = { id: string; time: number; model: string; provider: string; protocol: string; route: string; status: number; ms: number; input: number; output: number; error: string; keyId: string; fault?: boolean; detail?: string; hasDetail?: number; session?: string; accountId?: string;
   // Tokens by the attempt that used them (a failed model or exit before the one that answered); only for usage totals, not the log row.
   spent?: { model: string; route: string; input: number; output: number }[] };

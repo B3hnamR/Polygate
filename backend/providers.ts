@@ -9,6 +9,7 @@ import { workbuddyChat, workbuddyCatalog } from './workbuddy';
 import { kiloCatalog, kiloChat } from './kilo';
 import { zaiCatalog, zaiChat } from './zai';
 import { deepaiCatalog, deepaiChat } from './deepai';
+import { freebuffCatalog, freebuffChat } from './freebuff';
 import { logEvent } from './logbook';
 import type { Provider, Model } from './types';
 process.env.AUTO_UPDATE='0';
@@ -80,11 +81,12 @@ export async function discover(providerId?: string){
         else if(p.kind==='kilo')found=await kiloCatalog(p,catalogRoute(p));
         else if(p.kind==='zai')found=zaiCatalog();
         else if(p.kind==='deepai')found=await deepaiCatalog(p,catalogRoute(p));
+        else if(p.kind==='freebuff')found=freebuffCatalog();
         else found=p.models.map(id=>({id}));
         // Catalogs that fully enumerate their models: anything missing is gone,
         // not merely unlisted, so a retired model is dropped instead of being
         // kept forever as an "unavailable" row the user cannot act on.
-        const freeCatalog=p.kind==='qwenwork'||p.kind==='workbuddy'||p.kind==='free'||p.kind==='kilo'||p.kind==='zai'||p.kind==='deepai';
+        const freeCatalog=p.kind==='qwenwork'||p.kind==='workbuddy'||p.kind==='free'||p.kind==='kilo'||p.kind==='zai'||p.kind==='deepai'||p.kind==='freebuff';
         if(!found.length&&p.models.length&&!freeCatalog)found=p.models.map(id=>({id}));
         if(!found.length&&!freeCatalog)throw new Error(p.kind==='opencode'?'List this OpenCode server\'s provider/model IDs in Model IDs':'Provider returned an empty catalog; existing models were kept');
         // A malformed response must not partially replace a previously usable free catalog.
@@ -141,9 +143,10 @@ export async function providerChat(p:Provider,model:Model,body:any,signal:AbortS
   if(p.kind==='opencode')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>realOpenCode(p,model,body,signal,routeId));
   if(p.kind==='kilo')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>kiloChat(p,model,body,signal,routeId,accounting));
   if(p.kind==='zai')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>zaiChat(p,model,body,signal,accounting));
-  if(p.kind==='qwenwork')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>qwenChat(model.upstreamId,body,signal,routeId,accounting));
-  if(p.kind==='workbuddy')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>workbuddyChat(model.upstreamId,body,signal,routeId,accounting));
+  if(p.kind==='qwenwork')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>qwenChat(model.upstreamId,body,signal,routeId,accounting,model.output));
+  if(p.kind==='workbuddy')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>workbuddyChat(model.upstreamId,body,signal,routeId,accounting,model.output));
   if(p.kind==='deepai')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>deepaiChat(p,model,body,signal,routeId,session,accounting));
+  if(p.kind==='freebuff')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>freebuffChat(p,model,body,signal,routeId,accounting));
   const send=(b:any)=>{accounting?.before(b);return networkFetch(p.baseUrl.replace(/\/$/,'')+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',...(p.apiKey?{authorization:`Bearer ${p.apiKey}`}:{})},body:JSON.stringify({...b,model:model.upstreamId,stream:true}),signal},routeId);};
   return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>withOutputLimit(model,body,send,accounting));
 }
