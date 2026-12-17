@@ -1269,7 +1269,7 @@ class FreebuffDeviceWorkerManager {
         const opSessionId = String(op?.sessionId || this.sessionId || 'session');
         const opBindingId = String(op?.bindingId || opts.bindingId || 'binding');
         const runningKey = `${opSessionId}:${opBindingId}:${opId}`;
-        this.runningOps.add(runningKey);
+        if (op?.request?.method !== 'receipt') this.runningOps.add(runningKey);
         let result: any;
         try {
           result = await executeDeviceOperationV3(
