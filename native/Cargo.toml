@@ -3,6 +3,11 @@ name = "polygate-v2"
 version = "2.0.0"
 edition = "2024"
 license = "AGPL-3.0-only"
+[lib]
+name = "polygate_vault"
+path = "src/vault_bridge.rs"
+crate-type = ["cdylib"]
+
 [build-dependencies]
 tauri-build = "2"
 [dependencies]

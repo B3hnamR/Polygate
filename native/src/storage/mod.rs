@@ -23,7 +23,7 @@ pub fn verify(root: &Path) -> io::Result<()> {
     if !regular(root, true)? {
         return Ok(());
     }
-    vault::verify(root)
+    vault::load(root).map(drop)
 }
 
 // Run once, after the temporary harness has checked that its profile is empty.

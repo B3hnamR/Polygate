@@ -26,7 +26,7 @@ fn install(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn master(root: &Path) -> io::Result<Vec<u8>> {
+pub(super) fn master(root: &Path) -> io::Result<Vec<u8>> {
     let path = root.join("vault.key");
     if !regular(root, true)? || !regular(&path, false)? {
         return Err(corrupt());

@@ -55,10 +55,6 @@ fn has_revisions(base: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
-pub(super) fn verify(root: &Path) -> io::Result<()> {
-    load(root).map(drop)
-}
-
 // Reassemble in memory only. Do not copy decrypted settings to the worker pipe.
 pub(super) fn load(root: &Path) -> io::Result<Option<serde_json::Value>> {
     read_with_refs(root, &mut Vec::new())

@@ -1,0 +1,86 @@
+//! Synchronous worker boundary. No runtime, process or network startup per save.
+#[path = "storage/crypto.rs"]
+mod crypto;
+#[path = "storage/files.rs"]
+mod files;
+#[path = "storage/layout.rs"]
+mod layout;
+#[path = "storage/vault.rs"]
+mod vault;
+#[path = "storage/vault_write.rs"]
+mod vault_write;
+
+use files::{directory, regular};
+use serde::Deserialize;
+use std::{io, path::Path, slice, str, sync::Mutex};
+
+static WRITER: Mutex<()> = Mutex::new(());
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
+enum Request {
+    Save { settings: serde_json::Value },
+    Snapshot { stamp: u64 },
+}
+
+fn apply(root: &Path, bytes: &[u8]) -> io::Result<()> {
+    if !root.is_absolute() {
+        return Err(crypto::corrupt());
+    }
+    let _guard = WRITER.lock().map_err(|_| crypto::corrupt())?;
+    let master = vault_write::master(root)?;
+    let key = crypto::derive(&master, "vault-bridge/v1");
+    let plain = crypto::open(key.as_ref(), bytes.to_vec())?;
+    let request: Request = serde_json::from_slice(&plain).map_err(|_| crypto::corrupt())?;
+    match request {
+        Request::Save { settings } => vault_write::save(root, settings),
+        Request::Snapshot { stamp } => vault_write::snapshot(root, stamp),
+    }
+}
+
+fn status(result: io::Result<()>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(e) => match e.kind() {
+            io::ErrorKind::InvalidData => 1,
+            io::ErrorKind::AlreadyExists => 2,
+            io::ErrorKind::PermissionDenied => 3,
+            _ => 4,
+        },
+    }
+}
+
+/// # Safety
+/// Both pointers must reference readable, immutable buffers of the indicated
+/// byte length for the call. Neither pointer is retained across the return.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pg_vault_commit_v1(
+    path: *const u8,
+    path_len: u32,
+    packet: *const u8,
+    packet_len: u32,
+) -> i32 {
+    if path.is_null()
+        || packet.is_null()
+        || path_len == 0
+        || packet_len < 28
+        || path_len as usize > isize::MAX as usize
+        || packet_len as usize > isize::MAX as usize
+    {
+        return 1;
+    }
+    std::panic::catch_unwind(|| {
+        // SAFETY: caller provides the two borrowed buffers described above.
+        let (root, bytes) = unsafe {
+            (
+                slice::from_raw_parts(path, path_len as usize),
+                slice::from_raw_parts(packet, packet_len as usize),
+            )
+        };
+        let Ok(root) = str::from_utf8(root) else {
+            return 1;
+        };
+        status(apply(Path::new(root), bytes))
+    })
+    .unwrap_or(5)
+}
