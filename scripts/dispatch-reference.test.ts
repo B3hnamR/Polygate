@@ -1,3 +1,6 @@
+import {outputAllowance} from '../backend/dispatch/allowance';
+import {freebuffState} from '../backend/providers/freebuff/pool';
+import type {Provider,Model} from '../backend/types';
 import {test,expect} from 'bun:test';
 import {referenceFailure,type Failure} from '../backend/dispatch/failure';
 import {debit,type Evidence} from '../backend/dispatch/usage';
@@ -33,6 +36,26 @@ test('export dispatch and metering decisions for the native comparison',async()=
     }
   }
   expect(charges).toHaveLength(144);
+  const bounds=[];
+  const settings=freebuffState();
+  const prior=settings.transportMode;
+  try {
+    for(const mode of ['openai','kilo','deepai','zai','workbuddy','qwenwork','workspace','bearer'] as const){
+      const kind=mode==='workspace'||mode==='bearer'?'freebuff':mode;
+      if(mode==='workspace'||mode==='bearer')settings.transportMode=mode;
+      for(const output of [0,64]){
+        const m={id:'fixture/a',upstreamId:'fixture',output} as Model;
+        for(const limits of [{max_tokens:5},{max_completion_tokens:100},{max_tokens:3,max_completion_tokens:10}]){
+          for(const input of [0,15]){
+            const {allowance,bound}=outputAllowance({kind} as Provider,m,{...limits,n:2,best_of:3});
+            expect(allowance).toBeGreaterThan(0);
+            bounds.push({bound:{...bound,input},expected:allowance+input});
+          }
+        }
+      }
+    }
+  } finally {settings.transportMode=prior;}
+  expect(bounds).toHaveLength(96);
   if(process.env.PG_PARITY_DIR)await Bun.write(process.env.PG_PARITY_DIR+'/dispatch.json',
-    JSON.stringify({decisions,charges}));
+    JSON.stringify({decisions,charges,bounds}));
 });

@@ -14,7 +14,14 @@ struct Charge {
 }
 
 #[derive(Deserialize)]
+struct Limit {
+    bound: super::bounds::Bound,
+    expected: u64,
+}
+
+#[derive(Deserialize)]
 struct Cases {
+    bounds: Vec<Limit>,
     decisions: Vec<Decision>,
     charges: Vec<Charge>,
 }
@@ -34,6 +41,10 @@ fn dispatch_parity() {
     let cases: Cases = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(cases.decisions.len(), 352);
     assert_eq!(cases.charges.len(), 144);
+    assert_eq!(cases.bounds.len(), 96);
+    for (i, case) in cases.bounds.into_iter().enumerate() {
+        assert_eq!(case.bound.amount(), Some(case.expected), "allowance {i}");
+    }
     for case in cases.decisions {
         assert_eq!(
             case.frame.decide(),
