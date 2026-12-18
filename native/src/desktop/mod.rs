@@ -80,7 +80,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .setup(move |app| {
             let gateway = handle
                 .block_on(Gateway::start(&root, &profile, smoke))
-                .map_err(|e| std::io::Error::other(e.to_string()))?;
+                .map_err(|e| {
+                    if !smoke {
+                        rfd::MessageDialog::new()
+                            .set_title("PolyGate v2 could not start")
+                            .set_level(rfd::MessageLevel::Error)
+                            .set_description(format!("{e}\n\nProfile: {}", profile.display()))
+                            .show();
+                    }
+                    std::io::Error::other(e.to_string())
+                })?;
             let origin = crate::gateway::origin(smoke);
             let url = format!("{origin}/#token={}", gateway.token);
             if !smoke {
