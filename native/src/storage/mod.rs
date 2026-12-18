@@ -1,6 +1,7 @@
 pub(crate) mod activity;
 mod crypto;
 mod database;
+mod layout;
 pub(crate) mod models;
 mod vault;
 #[cfg(test)]

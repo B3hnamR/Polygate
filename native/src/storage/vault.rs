@@ -1,5 +1,6 @@
 use super::{
     crypto::{corrupt, derive, open, revision},
+    layout::{POOLS, builtin},
     regular,
 };
 use serde::Deserialize;
@@ -9,10 +10,10 @@ use std::{
     path::Path,
 };
 
-#[derive(Deserialize)]
-struct Reference {
-    folder: String,
-    revision: String,
+#[derive(Deserialize, serde::Serialize, PartialEq)]
+pub(super) struct Reference {
+    pub folder: String,
+    pub revision: String,
 }
 
 fn hex_digest(s: &str) -> bool {
@@ -22,17 +23,7 @@ fn hex_digest(s: &str) -> bool {
 }
 
 fn allowed(s: &str) -> bool {
-    matches!(
-        s,
-        "zai"
-            | "deepai"
-            | "workbuddy"
-            | "qwenwork"
-            | "freebuff"
-            | "kilo"
-            | "opencode"
-            | "nexamodel"
-    ) || s.strip_prefix("custom-").is_some_and(hex_digest)
+    builtin(s) || s.strip_prefix("custom-").is_some_and(hex_digest)
 }
 
 fn read(path: &Path) -> io::Result<Vec<u8>> {
@@ -125,10 +116,8 @@ pub(super) fn load(root: &Path) -> io::Result<Option<serde_json::Value>> {
             return Err(corrupt());
         }
         let mut block: serde_json::Value = serde_json::from_slice(&data).map_err(|_| corrupt())?;
-        if matches!(
-            r.folder.as_str(),
-            "zai" | "deepai" | "qwenwork" | "workbuddy" | "freebuff"
-        ) && let Some(pool) = block.as_object_mut().ok_or_else(corrupt)?.remove("pool")
+        if POOLS.contains(&r.folder.as_str())
+            && let Some(pool) = block.as_object_mut().ok_or_else(corrupt)?.remove("pool")
         {
             manifest[r.folder.as_str()] = pool;
         }
