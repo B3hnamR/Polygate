@@ -1,4 +1,5 @@
-//! Decide what an omission means without receiving model names or credentials.
+use super::capabilities::{Capabilities, Signals};
+// Decide what an omission means without receiving model names or credentials.
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -9,6 +10,7 @@ pub(crate) struct Refresh {
     authoritative: bool,
     now: u64,
     rows: Vec<Previous>,
+    features: Vec<Signals>,
 }
 
 #[derive(Deserialize)]
@@ -29,7 +31,23 @@ pub(crate) enum Action {
     Missing,
 }
 
+#[derive(Serialize)]
+pub(crate) struct Plan {
+    actions: Vec<Action>,
+    capabilities: Vec<Capabilities>,
+}
+
 impl Refresh {
+    pub fn plan(&self) -> Plan {
+        Plan {
+            actions: self.reconcile(),
+            capabilities: self
+                .features
+                .iter()
+                .map(|s| s.resolve(&self.kind))
+                .collect(),
+        }
+    }
     pub fn reconcile(&self) -> Vec<Action> {
         let complete = matches!(
             self.kind.as_str(),
@@ -70,6 +88,7 @@ fn omissions_respect_provider_policy_and_failed_fetches() {
         selected: false,
         authoritative: true,
         now: 7 * 86_400_000,
+        features: vec![],
         rows: vec![
             Previous {
                 seen: true,

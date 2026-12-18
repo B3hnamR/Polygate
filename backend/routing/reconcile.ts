@@ -1,3 +1,4 @@
+import {referenceCapabilities,type Capabilities,type Signals} from './capabilities';
 import type { Model, Provider } from '../types';
 import { forget, listen, nativeEnabled, sendFrame } from '../native-pipe';
 
@@ -9,7 +10,7 @@ const actions = ['update','retry','keep','remove','missing'] as const;
 type Action = typeof actions[number];
 let sequence = 0;
 
-export async function reconciliation(p: Pick<Provider,'kind' | 'selected'>, authoritative: boolean, previous: Pick<Model,'id'|'state'|'error'|'checkedAt'>[], found: Set<string>) {
+export async function reconciliation(p: Pick<Provider,'kind' | 'selected'>, authoritative: boolean, previous: Pick<Model,'id'|'state'|'error'|'checkedAt'>[], found: Set<string>,features:Signals[]=[]) {
   const now = Date.now();
   const selected = !!p.selected?.length;
   const rows = previous.map(m => ({
@@ -19,29 +20,43 @@ export async function reconciliation(p: Pick<Provider,'kind' | 'selected'>, auth
     checked: Number.isSafeInteger(m.checkedAt) && m.checkedAt > 0 ? m.checkedAt : 0,
   }));
   if (!nativeEnabled) {
-    return rows.map((r): Action => {
+    const actions=rows.map((r): Action => {
       if (r.seen) return r.absent ? 'retry' : 'update';
       if (!authoritative) return 'keep';
       if (completeCatalog(p.kind) || selected) return 'remove';
       if (p.kind === 'openai' && r.available && r.checked > now - 7 * 86400000) return 'keep';
       return 'missing';
     });
+    return {actions,capabilities:features.map(s=>referenceCapabilities(p.kind,s))};
   }
   const id = ++sequence;
-  return new Promise<Action[]>((resolve, reject) => {
+  return new Promise<{actions:Action[];capabilities:Capabilities[]}>((resolve, reject) => {
     listen('L' + id, decision => {
       forget('L' + id);
       try {
-        const plan = JSON.parse(decision) as Action[];
+        const {actions:plan,capabilities}=JSON.parse(decision) as {actions:Action[];capabilities:Capabilities[]};
+        if(!Array.isArray(capabilities)||capabilities.length!==features.length)throw Error();
+        const checked=capabilities.map((row,i)=>validate(row,features[i]));
         if (!Array.isArray(plan) || plan.length !== rows.length ||
             !plan.every((action, i) => actions.includes(action) &&
               rows[i].seen === (action === 'update' || action === 'retry') &&
               (authoritative || rows[i].seen || action === 'keep'))) throw Error();
-        resolve(plan);
+        resolve({actions:plan,capabilities:checked});
       } catch {
         reject(Error('Catalog reconciliation failed. Existing models were kept.'));
       }
     });
-    sendFrame('PGL', {id, now, kind:p.kind, authoritative, selected, rows});
+    sendFrame('PGL', {id, now, kind:p.kind, authoritative, selected, rows,features});
   });
+}
+
+function validate(row:Capabilities,input:Signals):Capabilities{
+  const {context,output,reasoning,tools,images,score,priority}=row;
+  const bound=input.knownOutput||input.output||input.priorOutput;
+  if(!Number.isSafeInteger(context)||context<0||!Number.isSafeInteger(output)||output<0||
+     (input.learned && (!output||output>input.learned))||
+     (bound && (!output||output>bound))||(!bound&&!input.learned&&output!==0)||
+     typeof reasoning!=='boolean'||tools!==input.tools||images!==input.images||
+     !Number.isInteger(score)||score<46||score>83||![100,150].includes(priority))throw Error();
+  return {context,output,reasoning,tools,score,priority,...(images!==undefined?{images}:{})};
 }

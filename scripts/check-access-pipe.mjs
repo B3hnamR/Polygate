@@ -97,7 +97,13 @@ try {
       assert.deepEqual(frame.rows.map(r => r.seen), [true,false,false]);
       assert.ok(frame.rows.every(row => !('id' in row)));
       catalog = true;
-      worker.stdin.write('L'+frame.id+' ["retry","keep","missing"]\n');
+      assert.equal(frame.features.length,1);
+      assert.ok(!payload.includes('private-'));
+      assert.equal(frame.features[0].large,true);
+      const plan={actions:['retry','keep','missing'],capabilities:[
+        {output:8192,context:0,reasoning:false,tools:false,images:true,priority:100,score:75}
+      ]};
+      worker.stdin.write('L'+frame.id+' '+JSON.stringify(plan)+'\n');
       continue;
     }
     if (channel === 'R') {

@@ -2,7 +2,7 @@ import type { Model, Provider } from '../types';
 import { reconcileModels, models, settings } from '../state';
 import { absent, completeCatalog, reconciliation } from './reconcile';
 
-import {signals,referenceCapabilities,type Facts} from './capabilities';
+import {signals,type Facts} from './capabilities';
 export {codingScore} from './capabilities';
 
 // A provider may be disabled or edited while its catalog request is in flight.
@@ -46,13 +46,16 @@ export async function applyCatalog(
 
   const previous = [...models.values()].filter(m => m.providerId === p.id);
   const versions = previous.map(m => [m.state, m.checkedAt, m.error, m.output, m.images] as const);
-  const plan = await reconciliation(p, authoritative, previous, new Set(incoming.keys()));
+  const ids=[...incoming.keys()];
+  const {actions,capabilities}=await reconciliation(p,authoritative,previous,new Set(ids),
+    [...incoming.values()].map(item=>item.features));
+  const resolved=new Map(ids.map((id,i)=>[id,capabilities[i]]));
   await reconcileModels(()=>{
     if (!isCurrent() || !settings.providers.includes(p) || !p.enabled || catalogConfig(p) !== config) return;
     const updates: Model[] = [];
     const removed: string[] = [];
     for (const [i, prior] of previous.entries()) {
-      const action = plan[i];
+      const action = actions[i];
       const current = incoming.get(prior.id);
       incoming.delete(prior.id);
       const [state, checkedAt, error, output, images] = versions[i];
@@ -62,14 +65,14 @@ export async function applyCatalog(
       if (action === 'remove') removed.push(prior.id);
       if (action === 'missing') updates.push({...prior, state:'unavailable', error:absent});
       if (current) {
-        const {score,priority,...info}=referenceCapabilities(p.kind,current.features);
+        const {score,priority,...info}=resolved.get(prior.id)!;
         updates.push({...prior,...info,name:current.name,
           ...(action === 'retry' ? {state:'unchecked' as const, error:''} : {})});
       }
     }
-    for (const [id, {upstreamId,name,features}] of incoming) {
+    for (const [id, {upstreamId,name}] of incoming) {
       if (models.has(id)) continue;
-      updates.push({id, upstreamId, providerId:p.id,name,...referenceCapabilities(p.kind,features), state:'unchecked', latency:0,
+      updates.push({id, upstreamId, providerId:p.id,name,...resolved.get(id)!, state:'unchecked', latency:0,
         failCount:0, cooldownUntil:0, checkedAt:0, error:''});
     }
     return {updates,removed};

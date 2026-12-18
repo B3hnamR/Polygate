@@ -1,3 +1,4 @@
+import {signals} from './capabilities';
 import { advance } from './retry';
 import { lookupNative } from './lookup';
 import { absent, reconciliation } from './reconcile';
@@ -34,6 +35,9 @@ export async function verifyRouting() {
     {id:'recent', state:'available' as const, error:'', checkedAt:Date.now()},
     {id:'old', state:'available' as const, error:'', checkedAt:0},
   ];
-  const result = await reconciliation(provider, true, previous, new Set(['back']));
-  assert.deepEqual(result, ['retry','keep','missing']);
+  const result = await reconciliation(provider, true, previous, new Set(['back']),[
+    signals('private-code-70b',{maxOutput:8192,tool_call:false,modalities:{input:['image/png']}}),
+  ]);
+  assert.deepEqual(result.capabilities,[{output:8192,context:0,reasoning:false,tools:false,images:true,priority:100,score:75}]);
+  assert.deepEqual(result.actions, ['retry','keep','missing']);
 }

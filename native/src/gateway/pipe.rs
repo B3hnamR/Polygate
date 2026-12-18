@@ -83,7 +83,7 @@ pub(super) async fn serve(
         } else if let Some(frame) = line.strip_prefix(&catalog) {
             let req: crate::routing::reconcile::Refresh = serde_json::from_str(frame)
                 .map_err(|_| std::io::Error::other("Invalid catalog frame"))?;
-            let reply = serde_json::to_string(&req.reconcile()).map_err(std::io::Error::other)?;
+            let reply = serde_json::to_string(&req.plan()).map_err(std::io::Error::other)?;
             stdin
                 .write_all(format!("L{} {reply}\n", req.id).as_bytes())
                 .await?;
