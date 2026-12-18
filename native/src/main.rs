@@ -2,14 +2,11 @@
 mod analytics;
 mod assets;
 mod gateway;
+mod tray;
 mod window;
 use gateway::{Gateway, ORIGIN};
 use std::{path::PathBuf, sync::Mutex, time::Duration};
-use tauri::{
-    Manager, WebviewUrl, WebviewWindowBuilder,
-    menu::{Menu, MenuItem},
-    tray::TrayIconBuilder,
-};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use window::{Prefs, Settings, desktop};
 fn show(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -82,29 +79,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 .block_on(Gateway::start(&root, &profile, smoke))
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
             let url = format!("{ORIGIN}/#token={}", gateway.token);
+            tray::install(app, gateway.token.clone())?;
             app.manage(Mutex::new(Some(gateway)));
-            let menu = Menu::with_items(
-                app,
-                &[
-                    &MenuItem::with_id(app, "show", "Show PolyGate", true, None::<&str>)?,
-                    &MenuItem::with_id(app, "quit", "Exit", true, None::<&str>)?,
-                ],
-            )?;
-            TrayIconBuilder::new()
-                .icon(app.default_window_icon().unwrap().clone())
-                .tooltip("PolyGate v2")
-                .menu(&menu)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => show(app),
-                    "quit" => app.exit(0),
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if matches!(event, tauri::tray::TrayIconEvent::DoubleClick { .. }) {
-                        show(tray.app_handle())
-                    }
-                })
-                .build(app)?;
             let mut win =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
                     .title("Polygate")
@@ -153,7 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
         })
         .build(tauri::generate_context!())?;
-    app.run(move |app, event| {
+    let code = app.run_return(move |app, event| {
         if matches!(event, tauri::RunEvent::Exit) {
             if let Some(g) = app.try_state::<Mutex<Option<Gateway>>>() {
                 if let Some(mut g) = g.lock().unwrap().take() {
@@ -162,6 +138,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
         }
     });
+    if code != 0 {
+        return Err(format!("Desktop exited with code {code}").into());
+    }
     if smoke && !VERIFIED.load(std::sync::atomic::Ordering::SeqCst) {
         return Err("Smoke failed".into());
     }
