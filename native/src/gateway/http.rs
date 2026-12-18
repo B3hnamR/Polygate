@@ -119,28 +119,10 @@ pub(super) async fn dispatch(
     }
     let upstream = outbound.send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
     let mut headers = upstream.headers().clone();
-    let projection = headers.remove("x-pg-reply");
     if upstream.status() == StatusCode::OK {
-        if let Some(marker) = projection {
-            let format = format.ok_or(StatusCode::BAD_GATEWAY)?;
-            if marker == "completion-stream"
-                && matches!(format, crate::protocol::Format::Completions)
-            {
-                let model = headers
-                    .get("x-polygate-model")
-                    .and_then(|v| v.to_str().ok())
-                    .ok_or(StatusCode::BAD_GATEWAY)?
-                    .to_owned();
-                headers.remove(header::CONTENT_LENGTH);
-                strip(&mut headers);
-                let mut response =
-                    Response::new(super::completion_stream::convert(upstream, model));
-                *response.headers_mut() = headers;
-                return Ok(response);
-            }
-            if marker != "collected" {
-                return Err(StatusCode::BAD_GATEWAY);
-            }
+        if let Some(format) = format
+            && headers.contains_key("x-pg-reply")
+        {
             return super::inference::convert(format, upstream, headers).await;
         }
         if scrape {

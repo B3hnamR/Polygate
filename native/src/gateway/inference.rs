@@ -20,6 +20,22 @@ pub(super) async fn convert(
 ) -> Result<Response, StatusCode> {
     strip(&mut headers);
     headers.remove(header::CONTENT_LENGTH);
+    let marker = headers
+        .remove("x-pg-reply")
+        .ok_or(StatusCode::BAD_GATEWAY)?;
+    if marker == "completion-stream" && matches!(format, Format::Completions) {
+        let model = headers
+            .get("x-polygate-model")
+            .and_then(|v| v.to_str().ok())
+            .ok_or(StatusCode::BAD_GATEWAY)?
+            .to_owned();
+        let mut response = Response::new(super::completion_stream::convert(upstream, model));
+        *response.headers_mut() = headers;
+        return Ok(response);
+    }
+    if marker != "collected" {
+        return Err(StatusCode::BAD_GATEWAY);
+    }
     let collected: Collected = upstream.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
     if !collected.chat.is_object() {
         return Err(StatusCode::BAD_GATEWAY);
