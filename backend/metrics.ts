@@ -29,7 +29,7 @@ export function usageLabels(){
     ...(settings.qwenwork?.accounts||[]).map(a=>a.uid),
     ...(settings.workbuddy?.accounts||[]).map(a=>a.uid)
   ];
-  return {sampleAt:Date.now(),key:Object.fromEntries(settings.keys.map(k=>[k.id,k.name])),account:Object.fromEntries(ids.map(id=>[id,accountName(id)]))};
+  return {sampleAt:Date.now(),uptimeSeconds:Math.round(process.uptime()),keys:settings.keys.map(k => ({ id:k.id, name:k.name,requests:k.requests||0,tokens:k.used||0,budget:k.budget||0,lastUsed:k.lastUsed||0 })),key:Object.fromEntries(settings.keys.map(k=>[k.id,k.name])),account:Object.fromEntries(ids.map(id=>[id,accountName(id)]))};
 }
 // The message a provider or the gateway gave, without the JSON around it.
 export function failureText(raw: string) {

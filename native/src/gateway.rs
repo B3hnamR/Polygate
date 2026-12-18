@@ -196,11 +196,17 @@ async fn dispatch(
         .and_then(|d| d.parse::<usize>().ok())
         .unwrap_or(30);
     let usage = parts.method == "GET" && parts.uri.path() == "/admin/usage";
+    let metrics = parts.method == "GET" && parts.uri.path() == "/admin/metrics";
+    let hours = match query("range").as_deref() {
+        Some("1" | "1h") => 1,
+        Some("6" | "6h") => 6,
+        _ => 24,
+    };
     let history = parts.method == "GET"
         && parts.uri.path() == "/admin/metrics"
         && query("view").as_deref() == Some("overview");
     parts.headers.remove("x-pg-analytics");
-    if usage || history {
+    if usage || metrics {
         parts
             .headers
             .insert("x-pg-analytics", header::HeaderValue::from_static("1"));
@@ -214,7 +220,7 @@ async fn dispatch(
     }
     let upstream = outbound.send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
     let mut headers = upstream.headers().clone();
-    if (usage || history) && upstream.status() == StatusCode::OK {
+    if (usage || metrics) && upstream.status() == StatusCode::OK {
         let mut payload: Value = upstream.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
         let now = payload["sampleAt"]
             .as_i64()
@@ -224,10 +230,14 @@ async fn dispatch(
                 .await
                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         } else {
-            payload.as_object_mut().unwrap().remove("sampleAt");
-            crate::analytics::history(&backend.db, now, &mut payload)
+            payload = crate::summary::summary(&backend.db, hours, now, &payload)
                 .await
                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            if history {
+                crate::analytics::history(&backend.db, now, &mut payload)
+                    .await
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            }
         }
         headers.remove(header::CONTENT_LENGTH);
         strip(&mut headers);

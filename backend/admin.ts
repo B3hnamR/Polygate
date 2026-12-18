@@ -195,8 +195,8 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     const params=new URL(req.url||'/','http://x').searchParams;
     const r=params.get('range');
     const rangeHours=r==='1h'||r==='1'?1:r==='6h'||r==='6'?6:24;
+    if(req.headers['x-pg-analytics']==='1')return json(res,200,usageLabels());
     const now=Date.now(), summary=metrics(now,rangeHours);
-    if(req.headers['x-pg-analytics']==='1')return json(res,200,{...summary,sampleAt:now});
     if(params.get('view')==='overview')return json(res,200,{...summary,performance:performanceHistory(now),providerHistory:providerHistory(now)});
     return json(res,200,summary);
   }

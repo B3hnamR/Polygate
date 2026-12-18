@@ -4,6 +4,10 @@ window.addEventListener('DOMContentLoaded',async()=>{
    if(!document.querySelector('main h1'))continue;
    const res=await fetch('/admin/state');
    if(!res.ok||!(await res.json()).settings)continue;
+   const stats=await (await fetch('/admin/metrics?view=overview')).json();
+   if(stats.performance.length!==30||stats.rangeHours!==24||stats.key)throw Error('Overview metrics failed');
+   const usage=await (await fetch('/admin/usage?days=7')).json();
+   if(usage.daily.length!==7||usage.account)throw Error('Usage failed');
    const d=window.polygateDesktop;
    await d.getPrefs();
    if(!(await d.setCompact(true)).compact)throw Error('Compact failed');

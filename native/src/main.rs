@@ -2,6 +2,7 @@
 mod analytics;
 mod assets;
 mod gateway;
+mod summary;
 mod tray;
 mod window;
 use gateway::{Gateway, ORIGIN};

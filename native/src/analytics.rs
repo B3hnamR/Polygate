@@ -18,7 +18,7 @@ pub async fn open(profile: &Path) -> sqlx::Result<SqlitePool> {
         .connect_with(options)
         .await
 }
-fn display_name(kind: &str, id: &str, labels: &Value) -> String {
+pub(crate) fn display_name(kind: &str, id: &str, labels: &Value) -> String {
     match kind {
         "key" if id.is_empty() => "No key".into(),
         _ if id.is_empty() => "-".into(),
