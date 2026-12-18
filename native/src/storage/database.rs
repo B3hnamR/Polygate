@@ -11,13 +11,13 @@ const HOUR: i64 = 3_600_000;
 
 pub(crate) async fn prepare(root: &Path) -> sqlx::Result<()> {
     if !super::regular(root, true)? {
-        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+            std::fs::DirBuilder::new().mode(0o700).create(root)?;
         }
-        builder.create(root)?;
+        #[cfg(not(unix))]
+        std::fs::create_dir(root)?;
     }
     for name in [
         "activity.sqlite",
