@@ -58,3 +58,6 @@ pub(crate) fn reply(frame: &str) -> std::io::Result<String> {
     let result = serde_json::to_string(&request.plan()).map_err(std::io::Error::other)?;
     Ok(format!("C{} {result}\n", request.id))
 }
+
+#[cfg(test)]
+mod tests;
