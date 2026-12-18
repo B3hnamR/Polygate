@@ -1,4 +1,4 @@
-import {nativeClear,nativeRecord} from './storage/native-activity';
+import {drainHistory,nativeClear,nativeRecord} from './storage/native-activity';
 import {activityStore} from './storage/activity';
 import {nativeWrite} from './storage/model-writer';
 import {nativeEnabled} from './native-pipe';
@@ -163,8 +163,11 @@ export function tallyRoute(routeId: string, outcome: 'ok' | 'refused' | 'used_up
     if (Date.now() - lastOutcomePrune > 3600000) { lastOutcomePrune = Date.now(); db.query('DELETE FROM route_outcomes WHERE day < ?').run(Math.floor(Date.now() / 86400000) - 90); }
   } catch { /* a counter is never worth failing a request */ }
 }
-export const { models, saveModel, removeModel, removeModels, commitCatalog, reconcileModels, changeModels, learnOutput, resetCooldowns } = !readOnly && databaseReady()
+export const { drainModels, models, saveModel, removeModel, removeModels, commitCatalog, reconcileModels, changeModels, learnOutput, resetCooldowns } = !readOnly && databaseReady()
   ? modelStore(db,nativeWrite,takeSnapshot()) : modelStore(db);
+export async function drainStorage(){
+  await Promise.all([drainModels(),drainHistory()]);
+}
 export const clearRequests=!readOnly && databaseReady() ? nativeClear : ()=>db.exec('DELETE FROM requests');
 export const record=!readOnly && databaseReady() ? nativeRecord : activityStore(db);
 // One agent session's model requests, from the request log (kept a week): how many, how many failed, tokens, and the routes they took.

@@ -111,5 +111,5 @@ export function modelStore(db: Database, write?:ModelWriter, initial?:Model[]) {
       : undefined);
   }
 
-  return {models,saveModel,removeModel,removeModels,commitCatalog,reconcileModels,changeModels,learnOutput,resetCooldowns};
+  return {drainModels:enqueue.drain,models,saveModel,removeModel,removeModels,commitCatalog,reconcileModels,changeModels,learnOutput,resetCooldowns};
 }

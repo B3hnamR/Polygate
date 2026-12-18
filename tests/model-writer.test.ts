@@ -47,10 +47,16 @@ test('queued edits read committed state and a failed patch preserves the publish
   try {
     const first=store.changeModels(()=>({priority:40}),m);
     const second=store.changeModels(()=>({score:80}),m);
+    let drained=false;
+    const drain=store.drainModels().then(()=>{drained=true;});
     await Promise.resolve();
+    expect(drained).toBe(false);
     expect(writes.length).toBe(1);
     expect(m.priority).toBe(10);
     gate.resolve();
+    await drain;
+    expect(drained).toBe(true);
+    expect(writes.length).toBe(2);
     await Promise.all([first,second]);
     expect(writes[1]).toMatchObject({priority:40,score:80});
     expect(store.models.get(m.id)).toBe(m);

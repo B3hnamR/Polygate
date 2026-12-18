@@ -3,6 +3,7 @@ import {decision} from '../dispatch/decision';
 
 let sequence=0;
 let tail=Promise.resolve();
+export const drainHistory=()=>tail;
 
 // Only fields already approved for the request log cross this channel.
 // Send one entry at a time and never replay an ambiguous commit.

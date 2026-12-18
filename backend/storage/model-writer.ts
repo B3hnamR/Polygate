@@ -14,10 +14,11 @@ export const nativeWrite:ModelWriter=async (models,removed)=>{
 
 export function orderedWrites(write:ModelWriter|undefined){
   let tail=Promise.resolve();
-  return (operation:()=>void|Promise<void>)=>{
+  const enqueue=(operation:()=>void|Promise<void>)=>{
     if(!write)return operation();
     const pending=tail.then(operation);
     tail=pending.catch(()=>{});
     return pending;
   };
+  return Object.assign(enqueue,{drain:()=>tail});
 }

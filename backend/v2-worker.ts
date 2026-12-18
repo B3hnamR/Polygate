@@ -1,4 +1,5 @@
 // The parent's anonymous stdin pipe closes on normal shutdown and on a crash.
+import { listen } from './native-pipe';
 import { prepareDatabase } from './storage/native-init';
 await prepareDatabase();
 const inputSecret=process.env.POLYGATE_V2_INPUT;
@@ -22,6 +23,8 @@ async function shutdown() {
   await app.close();
   process.exit(0);
 }
+// Keep the acknowledgement channel open during an orderly desktop exit.
+listen('S',message=>{if(message==='stop')void shutdown();});
 process.stdin.once('end', shutdown);
 process.stdin.resume();
 process.once('SIGTERM', shutdown);
