@@ -25,6 +25,7 @@ pub(super) async fn serve(
     let catalog = format!("PGL {secret} ");
     let exact = format!("PGX {secret} ");
     let routing = format!("PGR {secret} ");
+    let health = format!("PGH {secret} ");
     let attempt = format!("PGD {secret} ");
     let prefix = format!("PGQ {secret} ");
     while let Some(line) = lines.next_line().await? {
@@ -39,6 +40,9 @@ pub(super) async fn serve(
             }
             prepared = true;
             stdin.write_all(b"I ok\n").await?;
+        } else if let Some(frame) = line.strip_prefix(&health) {
+            let reply = super::health::reply(frame)?;
+            stdin.write_all(reply.as_bytes()).await?;
         } else if let Some(frame) = line.strip_prefix(&attempt) {
             let req: super::attempt::Failure = serde_json::from_str(frame)
                 .map_err(|_| std::io::Error::other("Invalid failure decision frame"))?;
