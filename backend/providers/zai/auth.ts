@@ -475,9 +475,10 @@ function saveImportedAccount(x: ReturnType<typeof parseImport>, source: ZaiAccou
     bumpCredentialGeneration(a.id);
   }
   if (!z.accounts.some(acc => acc.id === z.active && acc.enabled)) z.active = a.id;
-  freshZaiModels();
   persist();
-  return { account: publicAccount(old || a), updated: !!old };
+  const result={ account: publicAccount(old || a), updated: !!old };
+  const reset=freshZaiModels();
+  return reset ? reset.then(()=>result) : result;
 }
 
 export async function importBulkAccounts(raw: unknown) {
@@ -545,7 +546,7 @@ export function exportAccount(id: string, opts: { includePassword?: boolean } = 
   };
 }
 
-export function updateAccount(id: string, change: { enabled?: unknown; active?: unknown; name?: unknown; clearBlock?: unknown; clearProblem?: unknown }) {
+export async function updateAccount(id: string, change: { enabled?: unknown; active?: unknown; name?: unknown; clearBlock?: unknown; clearProblem?: unknown }) {
   const z = zaiState();
   const a = z.accounts.find(x => x.id === id);
   if (!a) return undefined;
@@ -560,7 +561,7 @@ export function updateAccount(id: string, change: { enabled?: unknown; active?: 
   if (change.active === true) {
     if (!a.enabled) throw new Error('Switch the account on before making it active.');
     z.active = a.id;
-    freshZaiModels();
+    await freshZaiModels();
   }
   if (change.clearBlock !== undefined) {
     if (typeof change.clearBlock === 'string') {
@@ -570,7 +571,7 @@ export function updateAccount(id: string, change: { enabled?: unknown; active?: 
       a.blocked = {};
       a.modelCaps = {};
     }
-    freshZaiModels();
+    await freshZaiModels();
   }
   if (change.clearProblem === true) {
     delete a.problem;
@@ -580,7 +581,7 @@ export function updateAccount(id: string, change: { enabled?: unknown; active?: 
     a.suspendedUntil = 0;
     a.authStrikes = 0;
     a.quotaStrikes = 0;
-    freshZaiModels();
+    await freshZaiModels();
   }
   persist();
   return publicAccount(a);

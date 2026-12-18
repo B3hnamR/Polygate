@@ -546,7 +546,7 @@ async function registerGeneratedAccountImpl(row: GeneratedRow, opts: Registratio
     if (zaiAccounts().some(a => a.id === id)) return { category: 'duplicate', accountId: id };
     if (!opts.hinted && (!plans.some(p => isStartPlanId(p)) || !qualifiesStart(raw))) return { category: 'no_plan' };
   }
-  const saved = adoptGeneratedAccount(row.email, token, draft.deviceMid, raw ? parseBalance(raw) : undefined);
+  const saved = await adoptGeneratedAccount(row.email, token, draft.deviceMid, raw ? parseBalance(raw) : undefined);
   const account = zaiAccounts().find(a => a.id === saved.account.id)!;
   account.password = row.password;
   account.refreshCookie = row.refreshCookie;

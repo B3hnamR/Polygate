@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
-import { models, persist, saveModel, settings, ZAI_BASE, ZAI_ID } from '../../state';
+import { changeModels, persist, settings, ZAI_BASE, ZAI_ID } from '../../state';
 import { logEvent } from '../../logbook';
 import { notify } from '../../notifications';
 import type { ZaiAccount, ZaiSettings, ZaiStrategy } from '../../types';
@@ -863,12 +863,6 @@ export function exportAllAccounts(opts: { includePassword?: boolean } = {}) {
 }
 
 export function freshZaiModels() {
-  for (const m of models.values()) {
-    if (m.providerId === ZAI_ID && m.state === 'cooldown') {
-      m.state = 'unchecked';
-      m.cooldownUntil = 0;
-      m.error = '';
-      saveModel(m);
-    }
-  }
+  return changeModels(m=>m.providerId===ZAI_ID && m.state==='cooldown'
+    ? {state:'unchecked',cooldownUntil:0,error:''} : undefined);
 }
