@@ -55,9 +55,7 @@ impl Gateway {
         } else {
             "runtime/bun"
         });
-        if !root.join("dist/index.html").is_file() {
-            return Err("Build the React UI before launching".into());
-        }
+
         let mut cmd = Command::new(runtime);
         for (k, _) in std::env::vars_os() {
             if k.to_string_lossy()
@@ -169,6 +167,23 @@ async fn dispatch(
     }
     if parts.uri.authority().is_some() {
         return Err(StatusCode::BAD_REQUEST);
+    }
+    if parts.method == "GET" {
+        if let Some(asset) = crate::assets::serve(parts.uri.path()) {
+            if let Some(origin) = parts.headers.get(header::ORIGIN) {
+                let expected = format!(
+                    "http://{}",
+                    parts.headers[header::HOST].to_str().unwrap_or_default()
+                );
+                if origin != expected.as_str() {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+            }
+            return Ok(asset);
+        }
+        if parts.uri.path().starts_with("/assets/") {
+            return Err(StatusCode::NOT_FOUND);
+        }
     }
     let path = parts.uri.path_and_query().map_or("/", |v| v.as_str());
     strip(&mut parts.headers);
