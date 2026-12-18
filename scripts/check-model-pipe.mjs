@@ -1,3 +1,4 @@
+import {insertHistory} from './activity-parent.mjs';
 // Bun stands in for SQLx here. The worker uses its actual desktop store.
 import {Database} from 'bun:sqlite';
 import assert from 'node:assert/strict';
@@ -22,7 +23,7 @@ const stopped=new Promise((resolve,reject)=>{
   worker.once('error',reject);
 });
 const timer=setTimeout(()=>worker.kill(),15000);
-let db, count=0;
+let db, count=0, history=0;
 try{
   for await(const line of createInterface({input:worker.stdout})){
     if(!line)continue;
@@ -37,6 +38,15 @@ try{
       db.exec('ALTER TABLE requests ADD COLUMN detail TEXT; ALTER TABLE requests ADD COLUMN session TEXT; ALTER TABLE requests ADD COLUMN accountId TEXT');
       db.exec(sql('rollups'));
       worker.stdin.write('I ok 0\n');
+      continue;
+    }
+    if(line.startsWith('PGW synthetic ')){
+      assert.ok(!line.includes('private-value'));
+      const {id,row}=JSON.parse(line.slice('PGW synthetic '.length));
+      assert.equal(id,++history);
+      if(id===1)assert.throws(()=>insertHistory(root,db,row),/rollup error/);
+      else insertHistory(root,db,row);
+      worker.stdin.write('W'+id+(id===1?' failed\n':' ok\n'));
       continue;
     }
     assert.ok(line.startsWith('PGM synthetic '));
@@ -55,8 +65,9 @@ try{
   }
   assert.equal(await stopped,0);
   assert.equal(count,6);
+  assert.equal(history,3);
   assert.deepEqual(db.query('SELECT id FROM models').all(),[]);
-  console.log('Verified six worker writes, cross-connection reads, rollback and recovery.');
+  console.log('Verified six model and three history writes, cross-connection reads, rollback and recovery.');
 }finally{
   clearTimeout(timer);
   if(worker.exitCode===null)worker.kill();
