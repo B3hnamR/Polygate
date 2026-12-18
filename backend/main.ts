@@ -6,7 +6,7 @@ import path from 'node:path';
 import { withRequestCancel } from './cancel';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { settings, stateDir, equal, redactError, resetCooldowns } from './state';
+import { settings, models, stateDir, equal, redactError, resetCooldowns } from './state';
 import { admin } from './admin';
 import { GatewayError } from './queue';
 import { inference, clientKey, readJson, json, readiness } from './gateway';

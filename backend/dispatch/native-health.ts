@@ -42,7 +42,7 @@ export function orderedHealth(model:Model,event:Observation,isCurrent:()=>boolea
     }
     if(!isCurrent() || model.checkedAt!==checkedAt || model.state!==state ||
        model.failCount!==failCount || model.cooldownUntil!==cooldownUntil) return;
-    commit(next);
+    await commit(next);
   };
   const task=prior ? prior.then(run,run) : run();
   tails.set(model,task);

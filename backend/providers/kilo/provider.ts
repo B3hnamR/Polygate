@@ -1,4 +1,4 @@
-import { models, saveModel, redactError, KILO_ID, KILO_BASE } from '../../state';
+import { changeModels, redactError, KILO_ID, KILO_BASE } from '../../state';
 import { networkFetch } from '../../transport';
 import { cancellable } from '../../cancel';
 import type { Provider, Model } from '../../types';
@@ -57,8 +57,9 @@ export async function kiloChat(p: Provider, m: Model, body: any, signal: AbortSi
 // The address-wide anonymous limit, as opposed to one model being busy.
 export const isAddressLimit = (status: number, message: string) => status === 429 && /PROMOTION_MODEL_LIMIT_REACHED/.test(message);
 // Every Kilo model shares the limit, so all of them rest together; one request after the pause tells whether it has lifted.
-export function pauseKilo(providerId: string, message: string, ms = KILO_LIMIT_PAUSE_MS) {
+export async function pauseKilo(providerId: string, message: string, ms = KILO_LIMIT_PAUSE_MS) {
   const until = Date.now() + ms; const note = redactError(message).slice(0, 300);
-  for (const m of models.values()) if (m.providerId === providerId && m.state !== 'unavailable') { m.state = 'cooldown'; m.cooldownUntil = until; m.error = note; saveModel(m); }
+  await changeModels(m=>m.providerId===providerId && m.state!=='unavailable'
+    ? {state:'cooldown',cooldownUntil:until,error:note} : undefined);
   return until;
 }

@@ -1,7 +1,7 @@
 import { applyCatalog, catalogConfig } from './routing/catalog';
 export { codingScore } from './routing/catalog';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { providerData, settings, models, saveModel, usagePenalties, redactError } from './state';
+import { providerData, settings, models, changeModels, usagePenalties, redactError } from './state';
 import { cancellable } from './cancel';
 import { networkFetch, routeContext, routeForProvider } from './transport';
 import { GatewayError } from './queue';
@@ -146,7 +146,7 @@ export async function withOutputLimit(m:Model,body:any,send:(b:any)=>Promise<Res
   const named=namedOutputLimit(text),next=named>0&&named<requested?named:Math.min(8192,requested-1);
   if(next<256||next>=requested)return again();
   const retry=await send({...first,...clamp(first,next)});
-  if(retry.ok){m.output=next;saveModel(m);logEvent('info','models',`${m.id} refused ${requested} output tokens; it was asked again with ${next}, and Polygate keeps that limit for it`,{model:m.id});}
+  if(retry.ok){await changeModels(()=>({output:next}),m);logEvent('info','models',`${m.id} refused ${requested} output tokens; it was asked again with ${next}, and Polygate keeps that limit for it`,{model:m.id});}
   return retry;
 }
 // Usage as the provider reported it: a counter it left out stays out, so accounting never mistakes "not reported" for a reported zero.

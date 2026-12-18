@@ -9,7 +9,7 @@ import { advance } from './routing/retry';
 import { chosenModels } from './routing/select';
 import { nativeEnabled } from './native-pipe';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { settings, models, record, saveModel, redactError } from './state';
+import { settings, models, record, changeModels, redactError } from './state';
 import { authenticate, authorizeClient, authenticateRequest, checkDispatchRate, modelAllowed, reserveDispatch } from './keys';
 import { NativeQueue } from './native-queue';
 import { AdmissionQueue, GatewayError } from './queue';
@@ -89,13 +89,16 @@ export function classifyModel(m:Model,status:number,message:string,latency:numbe
   const error=status<400?'':redactError(formatModelError(message));
   const commit=(next:Health)=>{
     const before={state:m.state,cooldownUntil:m.cooldownUntil};
-    Object.assign(m,next,{checkedAt:event.now,latency,error,lastStatus:status});
-    if(status<400)m.okAt=event.now;
-    saveModel(m);
-    logModelChange(m,before,status);
+    const {checkedAt,failCount}=m;
+    return changeModels(current=>{
+      if(current.checkedAt!==checkedAt || current.failCount!==failCount ||
+         current.state!==before.state || current.cooldownUntil!==before.cooldownUntil)return;
+      return {...next,checkedAt:event.now,latency,error,lastStatus:status,
+        ...(status<400?{okAt:event.now}:{})};
+    },m,()=>logModelChange(m,before,status));
   };
   if(nativeEnabled)return orderedHealth(m,event,()=>models.get(m.id)===m,commit);
-  commit(nextHealth(m,event));
+  return commit(nextHealth(m,event));
 }
 export async function inference(req:IncomingMessage,res:ServerResponse,protocol:Protocol,project=false){
   let k=await authenticateRequest(req);if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
@@ -214,7 +217,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           usage.refuse(refusal);
           // The model refused the images: it is marked as taking none, and the same request goes again with each image replaced by a note, so the
           // conversation keeps working (an agent session otherwise sends the picture with every later message and fails each time).
-          if(!imagesDropped&&needs.images&&refusesImages(status,message)){const w=withoutImages(chat);if(w.count){m.images=false;saveModel(m);chat=w.chat;imagesDropped=true;fault=false;
+          if(!imagesDropped&&needs.images&&refusesImages(status,message)){const w=withoutImages(chat);if(w.count){await changeModels(()=>({images:false}),m);chat=w.chat;imagesDropped=true;fault=false;
             logEvent('info','requests',`${m.id} does not accept images; sent again with ${w.count} image${w.count===1?'':'s'} replaced by a note`,{model:m.id,requestId});attempts++;continue;}}
           // Kilo's anonymous limit covers every Kilo model at once: they all rest together and the rest of this request skips them.
           // The limit belongs to the exit's address, not to the model: that exit is set aside for Kilo and the request moves on to another one.
@@ -228,7 +231,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
             if(alt){switches++;totalSwitches++;notify('Switched network exit',`Kilo's free limit was reached through ${r.name}; Kilo requests moved to ${alt.name}.`,'info','kilo-switched|'+alt.id,600000);r=alt;route=r.name;routeId=r.id;keepRoute=true;attempts++;continue;}
             // A backup may have refused too, while a previously tried group still has locations left.
             if([...partialKiloGroups].some(id=>(exitGroupOf(id)?.ready('kilo')||0)>0)){limited.add(p.id);break;}
-            const until=pauseKilo(p.id,message);limited.add(p.id);retryAfter=String(Math.ceil(KILO_LIMIT_PAUSE_MS/1000));
+            const until=await pauseKilo(p.id,message);limited.add(p.id);retryAfter=String(Math.ceil(KILO_LIMIT_PAUSE_MS/1000));
             const plain=`Kilo's free tier limits anonymous use per network address and has stopped answering from ${switches?'every exit Polygate could try':'this one'}. Polygate rests all Kilo models until ${resetTime(until)} and then tries again. Kilo says a free account continues service: save its API key in the Kilo provider.`;
             notify('Kilo free limit reached',plain,'warning','kilo-limit',3600000);message=plain;break;}
           // The network layer confirmed this exit still has allowance, so the countdown in the answer belongs to a refused request, not to the model.
