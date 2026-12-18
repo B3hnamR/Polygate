@@ -42,10 +42,16 @@ try{
     }
     if(line.startsWith('PGW synthetic ')){
       assert.ok(!line.includes('private-value'));
-      const {id,row,op}=JSON.parse(line.slice('PGW synthetic '.length));
+      const frame=JSON.parse(line.slice('PGW synthetic '.length));
+      const {id,row,op}=frame;
       assert.equal(id,++history);
-      assert.equal(op,id===4?'clear':'append');
+      assert.equal(op,['append','append','append','clear','event','route','route','purge'][id-1]);
       if(op==='clear')db.exec('DELETE FROM requests');
+      else if(op==='event')db.query('INSERT INTO events(time,level,source,message,detail) VALUES (?,?,?,?,?)')
+        .run(frame.time,frame.level,frame.source,frame.message,frame.detail);
+      else if(op==='route')db.query('INSERT INTO route_outcomes VALUES (?,?,?,1) ON CONFLICT(day,route,outcome) DO UPDATE SET n=n+1')
+        .run(Math.floor(frame.time/86400000),frame.route,frame.outcome);
+      else if(op==='purge')db.exec('DELETE FROM events');
       else if(id===1)assert.throws(()=>insertHistory(root,db,row),/rollup error/);
       else insertHistory(root,db,row);
       worker.stdin.write('W'+id+(id===1?' failed\n':' ok\n'));
@@ -67,9 +73,9 @@ try{
   }
   assert.equal(await stopped,0);
   assert.equal(count,6);
-  assert.equal(history,4);
+  assert.equal(history,8);
   assert.deepEqual(db.query('SELECT id FROM models').all(),[]);
-  console.log('Verified six model and four history writes, cross-connection reads, rollback and recovery.');
+  console.log('Verified six model and eight history and telemetry writes, cross-connection reads, rollback and recovery.');
 }finally{
   clearTimeout(timer);
   if(worker.exitCode===null)worker.kill();

@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 
-export async function verifyHistory(db,record){
+export async function verifyHistory(db,record,inject){
   const time=Date.now();
   const entry={id:'first',time,model:'beta',provider:'demo',protocol:'chat',route:'direct',
     status:200,ms:123,input:20,output:7,error:'',keyId:'fixture',accountId:'pool',
     session:'example',detail:'{"v":1}',secret:'private-value',
     spent:[{model:'alpha',route:'retry',input:3,output:1,secret:'private-value'},
       {model:'beta',route:'direct',input:17,output:6}]};
-  db.exec("CREATE TRIGGER stop_account BEFORE INSERT ON usage_accounts_daily BEGIN SELECT RAISE(ABORT,'rollup error'); END");
+  inject.exec("CREATE TRIGGER stop_account BEFORE INSERT ON usage_accounts_daily BEGIN SELECT RAISE(ABORT,'rollup error'); END");
   await assert.rejects(record(entry),/commit/);
   for(const name of ['requests','usage_daily','usage_hourly','usage_keys_daily','usage_accounts_daily'])
     assert.deepEqual(db.query('SELECT * FROM '+name).all(),[]);
-  db.exec('DROP TRIGGER stop_account');
+  inject.exec('DROP TRIGGER stop_account');
   const failure={...entry,id:'second',input:1,output:0,status:503,fault:true,error:'x'.repeat(812),
     spent:[],accountId:undefined,detail:undefined,session:undefined};
   await Promise.all([record(entry),record(failure)]);
