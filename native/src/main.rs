@@ -23,7 +23,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .parent()
         .unwrap()
         .to_path_buf();
-    let temp = if smoke {
+    let fixture = cfg!(debug_assertions) && has("--fixture");
+    let temp = if smoke || fixture {
         Some(tempfile::tempdir()?)
     } else {
         None
@@ -42,6 +43,16 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
+    if fixture {
+        return rt.block_on(async {
+            let mut g = Gateway::start(&root, &profile, true).await?;
+            println!(r#"{{"polygateReady":true,"port":14317}}"#);
+            let mut input = tokio::io::stdin();
+            let _ = tokio::io::copy(&mut input, &mut tokio::io::sink()).await;
+            g.stop().await;
+            Ok(())
+        });
+    }
     if has("--headless") {
         return rt.block_on(async {
             let mut g = Gateway::start(&root, &profile, false).await?;

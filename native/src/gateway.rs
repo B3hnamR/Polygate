@@ -44,7 +44,12 @@ impl Gateway {
         let listener = TcpListener::bind(ADDRESS)
             .await
             .map_err(|e| format!("Cannot bind v2 gateway {ADDRESS}: {e}"))?;
-        let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let fixture = smoke && cfg!(debug_assertions) && std::env::args().any(|a| a == "--fixture");
+        let token = if fixture {
+            std::env::var("V2_TEST_TOKEN")?
+        } else {
+            format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+        };
         let runtime = root.join(if cfg!(windows) {
             "runtime/bun.exe"
         } else {
@@ -61,6 +66,13 @@ impl Gateway {
             {
                 cmd.env_remove(k);
             }
+        }
+        if smoke {
+            cmd.args(["--preload", "./tests/setup.ts"]);
+        }
+        if fixture {
+            std::fs::create_dir(profile.join("state"))?;
+            cmd.env("POLYGATE_HARNESS", "1");
         }
         cmd.current_dir(root)
             .arg("backend/v2-worker.ts")
@@ -168,7 +180,7 @@ async fn dispatch(
     }
     let upstream = outbound.send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
     let mut headers = upstream.headers().clone();
-    if backend.smoke {
+    if backend.smoke && !cfg!(debug_assertions) {
         eprintln!("{} {}", upstream.status(), path.split('?').next().unwrap());
     }
     if let Some(csp) = headers.get_mut(header::CONTENT_SECURITY_POLICY) {
