@@ -3,6 +3,8 @@ mod crypto;
 mod database;
 mod layout;
 pub(crate) mod models;
+#[cfg(test)]
+mod provider_path_tests;
 mod provider_paths;
 mod vault;
 #[cfg(test)]
