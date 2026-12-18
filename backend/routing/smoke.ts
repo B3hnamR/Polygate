@@ -1,3 +1,4 @@
+import { absent, reconciliation } from './reconcile';
 import { strict as assert } from 'node:assert';
 import { selectNative } from './native';
 
@@ -17,4 +18,12 @@ export async function verifyRouting() {
   assert.deepEqual(automatic.reports[0].skipped, [0]);
   const chain = await selectNative({...input, chain:true, steps:[2,'auto:fast','auto:smart']}, rows);
   assert.deepEqual(chain.picks, [2,3]);
+  const provider = {kind:'openai' as const, selected:[]};
+  const previous = [
+    {id:'back', state:'unavailable' as const, error:absent, checkedAt:0},
+    {id:'recent', state:'available' as const, error:'', checkedAt:Date.now()},
+    {id:'old', state:'available' as const, error:'', checkedAt:0},
+  ];
+  const result = await reconciliation(provider, true, previous, new Set(['back']));
+  assert.deepEqual(result, ['retry','keep','missing']);
 }

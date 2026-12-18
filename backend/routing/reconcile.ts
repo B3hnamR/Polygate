@@ -9,7 +9,7 @@ const actions = ['update','retry','keep','remove','missing'] as const;
 type Action = typeof actions[number];
 let sequence = 0;
 
-export async function reconciliation(p: Provider, authoritative: boolean, previous: Model[], found: Set<string>) {
+export async function reconciliation(p: Pick<Provider,'kind' | 'selected'>, authoritative: boolean, previous: Pick<Model,'id'|'state'|'error'|'checkedAt'>[], found: Set<string>) {
   const now = Date.now();
   const selected = !!p.selected?.length;
   const rows = previous.map(m => ({
