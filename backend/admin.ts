@@ -1,3 +1,4 @@
+import {drainHistory} from './storage/native-activity';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -211,6 +212,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     return json(res,200,{ok:true,...out});}
   if(pathname==='/admin/usage'&&method==='GET')return json(res,200,req.headers['x-pg-analytics']==='1'?usageLabels():usage(Number(new URL(req.url||'/','http://x').searchParams.get('days'))));
   if(pathname==='/admin/mcp'||pathname.startsWith('/admin/mcp/'))return mcpAdmin(req,res,pathname);
+  if(method==='GET' && (pathname==='/admin/events'||pathname==='/admin/events/export'))await drainHistory();
   if(pathname==='/admin/events'&&method==='GET')return json(res,200,queryEvents(parseLogQuery(new URL(req.url||'/','http://x').searchParams)));
   if(pathname==='/admin/events/export'&&method==='GET'){
     const params=new URL(req.url||'/','http://x').searchParams;const format=params.get('format')==='json'?'json':'txt';
@@ -218,7 +220,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     res.writeHead(200,{'content-type':format==='json'?'application/x-ndjson; charset=utf-8':'text/plain; charset=utf-8','content-disposition':`attachment; filename="polygate-logs-${stamp}.${format==='json'?'ndjson':'log'}"`,'cache-control':'no-store'});
     res.end(exportEvents(parseLogQuery(params),format));return;
   }
-  if(pathname==='/admin/events/clear'&&method==='POST'){await readJson(req);clearEvents();return json(res,200,{ok:true});}
+  if(pathname==='/admin/events/clear'&&method==='POST'){await readJson(req);await clearEvents();return json(res,200,{ok:true});}
   // Request-shape records (no prompt or completion content) for working out why a request was refused.
   if(pathname==='/admin/request'&&method==='GET'){const id=new URL(req.url||'','http://x').searchParams.get('id')||'';const row=requestDetail(id);if(!row)throw new GatewayError('Request not found',404);return json(res,200,row);}
   if(pathname==='/admin/diagnostics'&&method==='GET'){const q=new URL(req.url||'','http://x').searchParams;return json(res,200,{failures:recentFailureDetails(Math.max(1,Math.min(100,Math.floor(Number(q.get('failures')))||20))),baseline:recentBaselineDetails(Math.max(1,Math.min(20,Math.floor(Number(q.get('baseline')))||5)))});}

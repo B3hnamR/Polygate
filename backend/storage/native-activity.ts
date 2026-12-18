@@ -31,3 +31,24 @@ function submit<T extends {id:number}>(frame:T){
   tail=pending.catch(()=>{});
   return pending;
 }
+
+export function nativePurge(){
+  return submit({op:'purge',id:++sequence});
+}
+
+// Diagnostic telemetry remains best effort. Never recurse into logEvent on
+// storage failure or hold an unlimited backlog if the disk stalls.
+let outstanding=0;
+function telemetry(fields:object){
+  if(outstanding>=1024)return;
+  outstanding++;
+  void submit({...fields,id:++sequence,time:Date.now()})
+    .catch(()=>{}).finally(()=>{outstanding--;});
+}
+
+export function nativeEvent(level:string,source:string,message:string,detail:string|null){
+  telemetry({op:'event',level,source,message,detail});
+}
+export function nativeRoute(route:string,outcome:string){
+  telemetry({op:'route',route,outcome});
+}

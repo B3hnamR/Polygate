@@ -1,4 +1,4 @@
-import {drainHistory,nativeClear,nativeRecord} from './storage/native-activity';
+import {drainHistory,nativeClear,nativeRecord,nativeRoute} from './storage/native-activity';
 import {activityStore} from './storage/activity';
 import {nativeWrite} from './storage/model-writer';
 import {nativeEnabled} from './native-pipe';
@@ -142,6 +142,7 @@ if(!readOnly){prepareProviderData(stateDir);persist();}
 export function equal(a: string, b: string) { const x = Buffer.from(a); const y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); }
 // Inspect a consistent SQLite snapshot in memory; migrations must not modify a live gateway's database.
 const databasePath = path.join(stateDir, 'activity.sqlite');
+export const nativeStorage=!readOnly && databaseReady();
 export const db = readOnly ? (() => {
   if (!existsSync(databasePath)) return new Database(':memory:');
   const source = new Database(databasePath, { readonly: true });
@@ -152,24 +153,25 @@ export const db = readOnly ? (() => {
     snapshot[18] = 1; snapshot[19] = 1;
     return Database.deserialize(snapshot);
   } finally { source.close(); }
-})() : new Database(databasePath, { create: true });
+})() : nativeStorage ? new Database(databasePath,{readonly:true}) : new Database(databasePath, { create: true });
 if (!readOnly && nativeEnabled && !databaseReady()) throw Error('Native database handshake required');
 if (readOnly || !databaseReady()) initializeLegacy(db);
 else db.exec('PRAGMA busy_timeout=1000');
 let lastOutcomePrune = 0;
 export function tallyRoute(routeId: string, outcome: 'ok' | 'refused' | 'used_up' | 'redirected' | 'failed') {
+  if(nativeStorage)return nativeRoute(routeId,outcome);
   try {
     db.query('INSERT INTO route_outcomes (day,route,outcome,n) VALUES (?,?,?,1) ON CONFLICT(day,route,outcome) DO UPDATE SET n=n+1').run(Math.floor(Date.now() / 86400000), routeId, outcome);
     if (Date.now() - lastOutcomePrune > 3600000) { lastOutcomePrune = Date.now(); db.query('DELETE FROM route_outcomes WHERE day < ?').run(Math.floor(Date.now() / 86400000) - 90); }
   } catch { /* a counter is never worth failing a request */ }
 }
-export const { drainModels, models, saveModel, removeModel, removeModels, commitCatalog, reconcileModels, changeModels, learnOutput, resetCooldowns } = !readOnly && databaseReady()
+export const { drainModels, models, saveModel, removeModel, removeModels, commitCatalog, reconcileModels, changeModels, learnOutput, resetCooldowns } = nativeStorage
   ? modelStore(db,nativeWrite,takeSnapshot()) : modelStore(db);
 export async function drainStorage(){
   await Promise.all([drainModels(),drainHistory()]);
 }
-export const clearRequests=!readOnly && databaseReady() ? nativeClear : ()=>db.exec('DELETE FROM requests');
-export const record=!readOnly && databaseReady() ? nativeRecord : activityStore(db);
+export const clearRequests=nativeStorage ? nativeClear : ()=>db.exec('DELETE FROM requests');
+export const record=nativeStorage ? nativeRecord : activityStore(db);
 // One agent session's model requests, from the request log (kept a week): how many, how many failed, tokens, and the routes they took.
 export function sessionUsage(session: string) {
   const t = db.query('SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END),0) errors, COALESCE(SUM(input),0) input, COALESCE(SUM(output),0) output, MAX(time) last FROM requests WHERE session=?').get(session) as any;

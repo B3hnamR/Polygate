@@ -1,19 +1,23 @@
-import { db, redactError } from './state';
+import {nativeEvent,nativePurge} from './storage/native-activity';
+import { db, redactError, nativeStorage } from './state';
 // The Logs page: one timeline of what the gateway did (requests, model and route changes, dashboard actions, sign-ins, WARP, proxies,
 // HTTPS, start and stop) and anything it printed. Entries are redacted before they are stored and kept for 7 days, at most 50,000 rows.
 export type Level = 'info' | 'warn' | 'error';
 export type LogEntry = { id: number; time: number; level: Level; source: string; message: string; detail: unknown };
 export const LEVELS: Level[] = ['info', 'warn', 'error'];
 const KEEP_MS = 7 * 86400000, KEEP_ROWS = 50000, MAX_PAGE = 500, MAX_EXPORT = 50000;
-db.exec('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, level TEXT NOT NULL, source TEXT NOT NULL, message TEXT NOT NULL, detail TEXT); CREATE INDEX IF NOT EXISTS events_time ON events(time);');
-const insert = db.prepare('INSERT INTO events (time,level,source,message,detail) VALUES (?,?,?,?,?)');
+if(!nativeStorage)db.exec('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, level TEXT NOT NULL, source TEXT NOT NULL, message TEXT NOT NULL, detail TEXT); CREATE INDEX IF NOT EXISTS events_time ON events(time);');
+const insert = nativeStorage ? undefined : db.prepare('INSERT INTO events (time,level,source,message,detail) VALUES (?,?,?,?,?)');
 const original = { log: console.log, info: console.info, warn: console.warn, error: console.error };
 let lastPrune = 0, writing = false;
 function store(level: Level, source: string, message: string, detail?: unknown) {
   if (writing) return; writing = true;   // a failure while storing must not log itself again
   try {
     const text = redactError(String(message).trim(), 4000); if (!text) return;
-    insert.run(Date.now(), level, source.toLowerCase().slice(0, 40), text, detail === undefined ? null : redactError(JSON.stringify(detail), 16000));
+    const category=source.toLowerCase().slice(0,40);
+    const metadata=detail===undefined?null:redactError(JSON.stringify(detail),16000);
+    if(!insert)return nativeEvent(level,category,text,metadata);
+    insert.run(Date.now(), level, category, text, metadata);
     if (Date.now() - lastPrune > 60000) { lastPrune = Date.now(); db.query('DELETE FROM events WHERE time < ?').run(Date.now() - KEEP_MS); db.query('DELETE FROM events WHERE id <= (SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?)').run(KEEP_ROWS); }
   } catch { /* logging never breaks the gateway */ } finally { writing = false; }
 }
@@ -67,7 +71,7 @@ export function exportEvents(f: LogQuery, format: 'txt' | 'json') {
   if (format === 'json') return rows.map(r => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : '');
   return rows.map(r => `${new Date(r.time).toISOString()}  ${r.level.toUpperCase().padEnd(5)}  ${r.source.padEnd(10)}  ${r.message}${r.detail ? '  ' + JSON.stringify(r.detail) : ''}`).join('\n') + (rows.length ? '\n' : '');
 }
-export function clearEvents() { db.exec('DELETE FROM events'); }
+export function clearEvents() { if(nativeStorage)return nativePurge(); db.exec('DELETE FROM events'); }
 // Dashboard and manager actions (POST to /admin/…) in plain words, filed under the part of Polygate they change.
 const actions: Record<string, [string, string]> = {
   '/admin/settings': ['settings', 'Gateway settings saved'], '/admin/chains/save': ['chains', 'Model chain saved'], '/admin/chains/delete': ['chains', 'Model chain deleted'], '/admin/password': ['auth', 'Dashboard password changed'], '/admin/signout-all': ['auth', 'Sign-out on every device'],
