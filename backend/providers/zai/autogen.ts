@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { logEvent } from '../../logbook';
 import { notify } from '../../notifications';
 import { GatewayError } from '../../queue';
-import { persist, stateDir, writeFileAtomic } from '../../state';
+import { persist, providerData, writeFileAtomic } from '../../state';
 import type { ZaiAutoGenConfig, ZaiGeneratorSettings } from '../../types';
 import { runDoctor } from './doctor';
 import { generatorState, listWorkers, resolveWorkerExit, spawnGeneratorWorker, stopGeneratorWorker, type GeneratorIpSource } from './generator';
@@ -142,7 +142,7 @@ export class AutoGenerateController {
   private loopDueAt = 0;
 
   constructor(opts: { journalPath?: string; hooks?: AutoGenHooks } = {}) {
-    this.journalPath = opts.journalPath || join(stateDir, 'zai-autogen.json');
+    this.journalPath = opts.journalPath || join(providerData('zai'), 'zai-autogen.json');
     this.hooks = opts.hooks || {};
     this.loadJournal();
   }

@@ -93,7 +93,7 @@ test('bundled Python and Playwright Chromium helpers find only populated directo
     expect(findBundledPythonExe([emptyDir])).toBe('');
     expect(findBundledPlaywrightBrowsersDir([emptyDir, pwEmpty, pwValid])).toBe(pwValid);
     expect(findBundledPlaywrightBrowsersDir([emptyDir, pwEmpty])).toBe('');
-    expect(writablePlaywrightBrowsersDir()).toBe(path.join(stateDir, 'ms-playwright'));
+    expect(writablePlaywrightBrowsersDir()).toBe(path.join(stateDir,'providers','zai','data','ms-playwright'));
     expect(hasRunnablePlaywrightChromium(pwValid)).toBe(false);
     const chromeExe = path.join(pwValid, 'chromium-1200', 'chrome-win64', process.platform === 'win32' ? 'chrome.exe' : 'chrome');
     mkdirSync(path.dirname(chromeExe), { recursive: true });

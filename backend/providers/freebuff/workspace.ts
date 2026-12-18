@@ -18,7 +18,7 @@ import path from 'node:path';
 import { readJson, json } from '../../gateway';
 import { modelAllowed } from '../../keys';
 import { GatewayError } from '../../queue';
-import { FREEBUFF_ID, settings, stateDir } from '../../state';
+import { FREEBUFF_ID, settings, providerData } from '../../state';
 import { networkFetch } from '../../transport';
 import { freebuffAccounts, freebuffProvider, freebuffRouteId, freebuffState } from './pool';
 import type { ApiKey, FreebuffWorkspaceSettings } from '../../types';
@@ -60,21 +60,21 @@ export class WorkspaceTurnError extends Error {
 }
 
 export function defaultPendingPath(): string {
-  return path.join(stateDir, 'freebuff-workspace-pending.json');
+  return path.join(providerData('freebuff'), 'freebuff-workspace-pending.json');
 }
 
-/** Confines `workspace.pendingPath` strictly inside PolyGate's `stateDir`. */
+/** Confines `workspace.pendingPath` strictly inside the Freebuff data directory. */
 export function resolvePendingPath(raw?: string): string {
   const clean = String(raw || '').trim();
   if (!clean) return defaultPendingPath();
   if (clean.includes('\0') || path.isAbsolute(clean) || /^[A-Za-z]:/.test(clean) || clean.startsWith('/') || clean.startsWith('\\')) {
-    throw new GatewayError('workspace.pendingPath must be a relative filename inside the PolyGate state directory', 400);
+    throw new GatewayError('workspace.pendingPath must be a relative filename inside Freebuff data', 400);
   }
-  const root = path.resolve(stateDir);
+  const root = path.resolve(providerData('freebuff'));
   const resolved = path.resolve(root, clean);
   const rel = path.relative(root, resolved);
   if (!rel || rel === '.' || rel.startsWith('..' + path.sep) || rel === '..' || path.isAbsolute(rel)) {
-    throw new GatewayError('workspace.pendingPath must stay inside the PolyGate state directory', 400);
+    throw new GatewayError('workspace.pendingPath must stay inside Freebuff data', 400);
   }
   return resolved;
 }

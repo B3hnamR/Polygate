@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { storedProxies, type Candidate } from '../../proxy-engine';
-import { persist, redactError, stateDir } from '../../state';
+import { persist, redactError, providerData } from '../../state';
 import type { ZaiProxyFilterSettings } from '../../types';
 import { zaiState } from './pool';
 import { findGeneratorDir, resolvePythonExe } from './doctor';
@@ -13,7 +13,7 @@ export type ZaiProxyVerifyJob = {
   startedAt: number; finishedAt: number; error: string;
 };
 
-const dataDir = () => join(stateDir, 'zai-generator');
+const dataDir = () => join(providerData('zai'), 'zai-generator');
 let verifyProcess: ChildProcess | undefined;
 let stopRequested = false;
 let verifyJob: ZaiProxyVerifyJob = { running: false, total: 0, done: 0, verified: 0, failed: 0, startedAt: 0, finishedAt: 0, error: '' };

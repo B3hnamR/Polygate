@@ -26,7 +26,7 @@ import {
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { GatewayError } from '../../queue';
-import { redactError, stateDir } from '../../state';
+import { redactError, providerData } from '../../state';
 import { networkFetch } from '../../transport';
 import {
   freebuffAccounts,
@@ -911,7 +911,7 @@ class FreebuffDeviceWorkerManager {
   }
 
   private journalDir(): string {
-    return path.join(stateDir, 'freebuff-device-journal');
+    return path.join(providerData('freebuff'), 'freebuff-device-journal');
   }
 
   private countJournalEntries(): number {

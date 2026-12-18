@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { logEvent } from '../../logbook';
-import { persist, redactError, stateDir } from '../../state';
+import { persist, redactError, providerData } from '../../state';
 import { findBunExecutable, findMintScript } from './captcha';
 import { zaiState } from './pool';
 
@@ -55,7 +55,7 @@ let repairJob: RepairJob = {
 };
 
 export function genenvDir(): string {
-  return join(stateDir, 'genenv');
+  return join(providerData('zai'), 'genenv');
 }
 
 export function findBundledPythonExe(roots?: string[]): string {
@@ -75,7 +75,7 @@ export function findBundledPythonExe(roots?: string[]): string {
 }
 
 export function writablePlaywrightBrowsersDir(): string {
-  return join(stateDir, 'ms-playwright');
+  return join(providerData('zai'), 'ms-playwright');
 }
 
 const PLAYWRIGHT_CHROME_EXES = new Set([

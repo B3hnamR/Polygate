@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import mailWorkerModule from '../../../resources/mail-worker/src/index.js' with { type: 'text' };
 import { logEvent } from '../../logbook';
 import { GatewayError } from '../../queue';
-import { persist, redactError, settings, stateDir } from '../../state';
+import { persist, redactError, settings, providerData } from '../../state';
 import type { ZaiMailDomain, ZaiMailSettings } from '../../types';
 import { zaiState } from './pool';
 
@@ -114,7 +114,7 @@ function blockedDomainsSet(mail = mailState()): Set<string> {
   const blocked = new Set((mail.blockedDomains || []).map(d => normalizeDomain(d)));
   if (currentMailScope() === 'zai') {
     try {
-      for (const line of readFileSync(join(stateDir, 'zai-generator', 'blocked_domains.txt'), 'utf8').split(/\r?\n/)) {
+      for (const line of readFileSync(join(providerData('zai'), 'zai-generator', 'blocked_domains.txt'), 'utf8').split(/\r?\n/)) {
         if (line.trim()) blocked.add(normalizeDomain(line.split('\t')[0]));
       }
     } catch { /* no worker block ledger yet */ }
@@ -195,7 +195,7 @@ export function clearBlockedDomains(): string[] {
   const mail = mailState();
   mail.blockedDomains = [];
   if (currentMailScope() === 'zai') {
-    try { unlinkSync(join(stateDir, 'zai-generator', 'blocked_domains.txt')); } catch { /* no ledger yet */ }
+    try { unlinkSync(join(providerData('zai'), 'zai-generator', 'blocked_domains.txt')); } catch { /* no ledger yet */ }
   }
   persist();
   return [];

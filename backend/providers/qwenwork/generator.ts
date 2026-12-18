@@ -23,7 +23,7 @@ const qwenMailReady = () => withMailScope('qwenwork', () => isMailReady());
 const qwenUsableDomains = () => withMailScope('qwenwork', () => usableMailDomains());
 const qwenPollCode = (email: string, opts: Parameters<typeof pollVerificationCode>[1]) => withMailScope('qwenwork', () => pollVerificationCode(email, opts));
 const qwenPollLink = (email: string, opts: Parameters<typeof pollVerificationLink>[1]) => withMailScope('qwenwork', () => pollVerificationLink(email, opts));
-import { persist, redactError, settings, stateDir } from '../../state';
+import { persist, redactError, settings, providerData } from '../../state';
 import { surfsharkRegionsReady, surfsharkVirtualRoute } from '../../surfshark';
 import { networkFetch, usableProxy } from '../../transport';
 import { warpTarget } from '../../warp';
@@ -884,7 +884,7 @@ export async function startSignup(p: Provider, opts: SignupOptions = {}): Promis
   settings.routes.push(route);
   persist();
 
-  const profileDir = join(stateDir, 'qwenwork-signup', id);
+  const profileDir = join(providerData('qwenwork'), 'qwenwork-signup', id);
   mkdirSync(profileDir, { recursive: true });
   let inboxToken = '';
   let login: ReturnType<typeof startLogin>;

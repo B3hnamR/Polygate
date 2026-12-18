@@ -7,7 +7,7 @@ import { notify } from '../../notifications';
 import { psiphonRegionsReady, psiphonVirtualRoute } from '../../psiphon';
 import { GatewayError } from '../../queue';
 import { parseSocksUrl, socksBridge } from '../../socks-bridge';
-import { persist, redactError, settings, stateDir, writeFileAtomic } from '../../state';
+import { persist, redactError, settings, providerData, writeFileAtomic } from '../../state';
 import { surfsharkRegionsReady, surfsharkVirtualRoute } from '../../surfshark';
 import type { ZaiAccount, ZaiGeneratorOptions, ZaiGeneratorSettings } from '../../types';
 import { adoptGeneratedAccount, jwtClaims } from './auth';
@@ -141,7 +141,7 @@ export function generatorState(): ZaiGeneratorSettings {
 }
 
 export function generatorOutputDir(): string {
-  const dir = join(stateDir, 'zai-generator');
+  const dir = join(providerData('zai'), 'zai-generator');
   mkdirSync(join(dir, 'results'), { recursive: true });
   return dir;
 }

@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import path from 'node:path';
 import { freebuffRouteId } from './pool';
-import { redactError, stateDir } from '../../state';
+import { redactError, providerData } from '../../state';
 import { networkFetch } from '../../transport';
 
 export const FREEBUFF_DEVICE_KEYS_PATH = '/api/v1/freebuff/device-keys';
@@ -171,7 +171,7 @@ export function isFreebuffDeviceKeyUnknownError(code: string | null | undefined)
 }
 
 export function freebuffDeviceKeyPath(): string {
-  return path.join(stateDir, 'freebuff-device-key.json');
+  return path.join(providerData('freebuff'), 'freebuff-device-key.json');
 }
 
 export function createFreebuffDeviceKeyFileStore(filePath: string = freebuffDeviceKeyPath()): FreebuffDeviceKeyStore {

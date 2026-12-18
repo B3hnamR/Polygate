@@ -12,11 +12,11 @@ import {
 import { fetchList, openTunnel, storedProxies, type Candidate, type Proto } from '../../proxy-engine';
 import { DEEPAI_PROXY_SOURCES } from '../../proxy-sources';
 import { GatewayError } from '../../queue';
-import { persist, redactError, settings, stateDir, writeFileAtomic } from '../../state';
+import { persist, redactError, settings, providerData, writeFileAtomic } from '../../state';
 import type { DeepaiAccount, Route } from '../../types';
 
 export const DEEPAI_CLEAN_ROUTE_ID = 'deepai-proxy-pool';
-export const DEEPAI_CLEAN_PROXIES_FILE = path.join(stateDir, 'proxies', 'deepai_clean_proxies.json');
+export const DEEPAI_CLEAN_PROXIES_FILE = path.join(providerData('deepai'), 'proxies', 'deepai_clean_proxies.json');
 
 const DEEPAI_CHECKIN_PATH = '/deepai_code/theos';
 const MAX_SAVED_CLEAN = 500;

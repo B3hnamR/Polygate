@@ -70,3 +70,19 @@ test('damaged provider vault aborts startup without replacing the index',()=>{
  expect(()=>open().load()).toThrow(ProviderReadError);
  expect(readFileSync(index)).toEqual(original);
 });
+
+import {prepareProviderData,dataPath} from '../backend/storage/provider-paths';
+test('runtime migration is local, repeatable and never overwrites a conflict',()=>{
+ const {root}=fixture();
+ const file=join(root,'freebuff-device-key.json');
+ writeFileSync(file,'example');
+ prepareProviderData(root);
+ prepareProviderData(root);
+ const target=join(dataPath(root,'freebuff'),'freebuff-device-key.json');
+ expect(readFileSync(target,'utf8')).toBe('example');
+ writeFileSync(file,'second');
+ expect(()=>prepareProviderData(root)).toThrow('Neither copy was overwritten');
+ expect(readFileSync(target,'utf8')).toBe('example');
+ expect(readFileSync(file,'utf8')).toBe('second');
+ expect(()=>dataPath(root,'../unsafe' as any)).toThrow();
+});

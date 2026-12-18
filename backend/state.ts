@@ -1,3 +1,4 @@
+import {prepareProviderData,dataPath,type Integration} from './storage/provider-paths';
 import {providerVault,ProviderReadError} from './storage/provider-vault';
 import { Database } from 'bun:sqlite';
 import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
@@ -127,7 +128,8 @@ export function writeVault(value: Settings) {
   if (!existsSync(masterPath)) { mkdirSync(stateDir, { recursive: true, mode: 0o700 }); writeFileSync(masterPath, master, { mode: 0o600, flag: 'wx' }); }
   vault.save(value);
 }
-if(process.env.POLYGATE_READ_ONLY_STATE!=='1')persist();
+export function providerData(kind:Integration){return dataPath(stateDir,kind);}
+if(!readOnly){prepareProviderData(stateDir);persist();}
 export function equal(a: string, b: string) { const x = Buffer.from(a); const y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); }
 // Inspect a consistent SQLite snapshot in memory; migrations must not modify a live gateway's database.
 const databasePath = path.join(stateDir, 'activity.sqlite');
