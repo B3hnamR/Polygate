@@ -39,3 +39,17 @@ fn existing_worker_vault_is_checked_without_writing() {
     fs::remove_file(index).unwrap();
     assert!(verify(root).is_err());
 }
+
+#[test]
+fn first_run_key_is_stable_and_never_replaces_invalid_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault.key");
+    super::ensure_key(dir.path()).unwrap();
+    let first = fs::read(&path).unwrap();
+    assert_eq!(first.len(), 32);
+    super::ensure_key(dir.path()).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), first);
+    fs::write(&path, b"broken").unwrap();
+    assert!(super::ensure_key(dir.path()).is_err());
+    assert_eq!(fs::read(path).unwrap(), b"broken");
+}

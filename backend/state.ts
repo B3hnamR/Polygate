@@ -16,6 +16,7 @@ export const stateDir = process.env.POLYGATE_STATE || (process.platform === 'win
 const readOnly = process.env.POLYGATE_READ_ONLY_STATE === '1';
 if (!readOnly) mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 const masterPath = path.join(stateDir, 'vault.key');
+if (databaseReady() && !existsSync(masterPath)) throw Error('Native vault key missing. Restore the matching v2 profile.');
 if (!existsSync(masterPath) && !readOnly) writeFileSync(masterPath, randomBytes(32), { mode: 0o600, flag: 'wx' });
 const master = existsSync(masterPath) ? readFileSync(masterPath) : randomBytes(32);
 // Written to a temporary file, flushed, then renamed over the old one: a crash leaves the old file or the new one, never half of one.

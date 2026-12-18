@@ -26,7 +26,7 @@ pub(super) async fn serve(
     let prefix = format!("PGQ {secret} ");
     while let Some(line) = lines.next_line().await? {
         if !prepared && line == init {
-            if let Err(e) = crate::storage::database::prepare(&state_dir).await {
+            if let Err(e) = crate::storage::prepare(&state_dir).await {
                 if let Some(sender) = ready.take() {
                     let _ = sender.send(Err(std::io::Error::other(format!(
                         "Cannot initialize activity database: {e}"

@@ -1,5 +1,5 @@
 mod crypto;
-pub(crate) mod database;
+mod database;
 mod vault;
 
 use std::{fs, io, path::Path};
@@ -28,6 +28,36 @@ pub fn verify(root: &Path) -> io::Result<()> {
         return Ok(());
     }
     vault::verify(root)
+}
+
+// Run once, after the temporary harness has checked that its profile is empty.
+pub(crate) async fn prepare(root: &Path) -> sqlx::Result<()> {
+    database::prepare(root).await?;
+    ensure_key(root)?;
+    Ok(())
+}
+
+fn ensure_key(root: &Path) -> io::Result<()> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    use std::io::Write;
+    let path = root.join("vault.key");
+    if regular(&path, false)? {
+        if fs::metadata(path)?.len() != 32 {
+            return Err(crypto::corrupt());
+        }
+        return Ok(());
+    }
+    // Never regenerate a key over an existing manifest or surviving provider shards.
+    verify(root)?;
+    let mut bytes = [0u8; 32];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| io::Error::other("Cannot create the v2 vault key"))?;
+    let mut file = tempfile::NamedTempFile::new_in(root)?;
+    file.write_all(&bytes)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 #[cfg(test)]
