@@ -9,6 +9,10 @@ function modelId(row:unknown){
   return typeof value==='string' && value.trim()?value:null;
 }
 
+export function completeList(list:unknown[]){
+  return list.every(row=>modelId(row)!==null);
+}
+
 // Request-local keys preserve equality without transmitting IDs or raw rows.
 export function project(list:unknown[],choice?:Choice){
   const keys=new Map<string,number>();

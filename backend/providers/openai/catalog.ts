@@ -1,4 +1,4 @@
-import {pickerIds,refreshRows} from './discovery';
+import {completeList,pickerIds,refreshRows} from './discovery';
 import {cancellable} from '../../cancel';
 import {networkFetch} from '../../transport';
 import {GatewayError} from '../../queue';
@@ -31,7 +31,7 @@ export async function compatibleCatalog(p:Provider,route:()=>string){
     if(!p.models.length)throw error;
     return {found:await refreshRows([],p),authoritative:false};
   }
-  return {found:await refreshRows(list,p),authoritative:true};
+  return {found:await refreshRows(list,p),authoritative:completeList(list)};
 }
 
 // The model IDs a compatible server lists at /models, for choosing which ones to show before (or after) the provider is saved.
