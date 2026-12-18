@@ -1,3 +1,5 @@
+import {configureInput,clearInput} from '../backend/native-input';
+import {toChat,type Protocol} from '../backend/protocols';
 import { test, expect, beforeAll, afterAll } from 'bun:test';
 import { preserveTestState } from './setup';
 import { startGateway } from '../backend/main';
@@ -98,6 +100,38 @@ test('Responses and Anthropic hand off only authenticated chat deltas',async()=>
     expect(await ordinary.text()).toContain('event: '+event);
   }
   expect(leaked).toBe(false);
+});
+
+test('input conversion runs after authentication and body limits, and copies no client headers',async()=>{
+  const paths:string[]=[];
+  let wrongHeaders=false;
+  const parent=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
+    const path=new URL(req.url).pathname;
+    paths.push(path);
+    wrongHeaders ||= req.headers.get('x-pg-input')!=='fixture-input' ||
+      req.headers.has('authorization') || req.headers.has('x-pg-projection');
+    const body=await req.json();
+    return Response.json(toChat(body,path.split('/').pop() as Protocol));
+  }});
+  try {
+    configureInput('127.0.0.1:'+parent.port,'fixture-input');
+    const denied=await post('responses',marker,false,'invalid');
+    expect(denied.status).toBe(401);
+    await denied.text();
+    const large=await fetch('http://127.0.0.1:'+gateway.port+'/v1/completions',{
+      method:'POST',headers:{authorization:'Bearer '+settings.keys[0].value,'content-type':'application/json'},
+      body:JSON.stringify({model:'demo/a',prompt:'a'.repeat(8*1024*1024)})});
+    expect(large.status).toBe(413);
+    await large.text();
+    expect(paths.length).toBe(0);
+    for(const path of ['chat/completions','completions','responses','messages']){
+      const r=await post(path);
+      expect(r.status).toBe(200);
+      await r.text();
+    }
+    expect(paths).toEqual(['chat','completions','responses','anthropic'].map(p=>'/_v2/normalize/'+p));
+    expect(wrongHeaders).toBe(false);
+  } finally {clearInput();parent.stop(true);}
 });
 
 test('provider failures keep their original error response',async()=>{
