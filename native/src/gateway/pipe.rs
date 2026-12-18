@@ -24,6 +24,7 @@ pub(super) async fn serve(
     let init = format!("PGI {secret} {{}}");
     let mut prepared = false;
     let mut stopping = false;
+    let compatible = format!("PGC {secret} ");
     let catalog = format!("PGL {secret} ");
     let exact = format!("PGX {secret} ");
     let routing = format!("PGR {secret} ");
@@ -80,6 +81,9 @@ pub(super) async fn serve(
             stdin
                 .write_all(format!("D{} {}\n", req.id, req.decide()).as_bytes())
                 .await?;
+        } else if let Some(frame) = line.strip_prefix(&compatible) {
+            let reply = crate::providers::openai::reply(frame)?;
+            stdin.write_all(reply.as_bytes()).await?;
         } else if let Some(frame) = line.strip_prefix(&catalog) {
             let req: crate::routing::reconcile::Refresh = serde_json::from_str(frame)
                 .map_err(|_| std::io::Error::other("Invalid catalog frame"))?;
