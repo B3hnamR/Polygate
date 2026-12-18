@@ -109,6 +109,23 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
           if(action)logEvent('info',action[0],action[1]);return;
         }catch(e:any){if(action)logEvent('warn',action[0],`${action[2]} failed: ${redactError(e?.message||String(e))}`);throw e;}
       }
+      // Only the parent gateway can request a private projection. Authenticate the client separately.
+      const native=process.env.POLYGATE_V2_PROJECTION;
+      if(native&&equal(String(req.headers['x-pg-projection']||''),native)){
+        if(p==='/v1/models'&&req.method==='GET'){
+          const key=clientKey(req);
+          return json(res,200,{
+            providers:settings.providers.filter(x=>x.enabled).map(x=>x.id),
+            chains:(settings.chains||[]).filter(c=>c.enabled).map(c=>c.name),
+            grants:key.models||[],kinds:key.modelGrantKinds||{},
+            models:[...models.values()].map(m=>({id:m.id,provider:m.providerId,upstream:m.upstreamId||'',unavailable:m.state==='unavailable'}))
+          });
+        }
+        if(p==='/v1/messages/count_tokens'&&req.method==='POST'){
+          clientKey(req);
+          return json(res,200,{authorized:true});
+        }
+      }
       if(p==='/v1/models'&&req.method==='GET'){const k=clientKey(req);return json(res,200,{object:'list',data:[{id:'auto',object:'model',owned_by:'polygate'},...(settings.chains||[]).filter(c=>c.enabled).map(c=>({id:c.name,object:'model',owned_by:'polygate-chain'})),...[...models.values()].filter(m=>settings.providers.some(x=>x.id===m.providerId&&x.enabled)&&m.state!=='unavailable'&&modelAllowed(k,m.id)).map(m=>({id:m.id,object:'model',owned_by:m.providerId}))]});}
       if(req.method==='POST'&&['/v1/chat/completions','/v1/completions','/v1/responses','/v1/messages'].includes(p))return await inference(req,res,p.endsWith('/responses')?'responses':p.endsWith('/messages')?'anthropic':p.endsWith('/completions')&&!p.includes('/chat/')?'completions':'chat');
       if(p==='/v1/messages/count_tokens'&&req.method==='POST'){clientKey(req);const b=await readJson(req);return json(res,200,{input_tokens:Math.ceil(JSON.stringify(b).length/4),estimated:true});}

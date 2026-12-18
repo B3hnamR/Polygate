@@ -56,6 +56,7 @@ impl Gateway {
             "runtime/bun"
         });
 
+        let projection = Uuid::new_v4().simple().to_string();
         let mut cmd = Command::new(runtime);
         for (k, _) in std::env::vars_os() {
             if k.to_string_lossy()
@@ -76,6 +77,7 @@ impl Gateway {
         cmd.current_dir(root)
             .arg("backend/v2-worker.ts")
             .env("POLYGATE_STATE", profile.join("state"))
+            .env("POLYGATE_V2_PROJECTION", &projection)
             .env("POLYGATE_HOST", "127.0.0.1")
             .env("POLYGATE_PORT", "0")
             .env("POLYGATE_DESKTOP", "1")
@@ -114,6 +116,7 @@ impl Gateway {
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
         let state = Backend {
+            projection,
             db: crate::analytics::open(profile).await?,
             url: format!("http://127.0.0.1:{port}"),
             client,
@@ -133,6 +136,7 @@ impl Gateway {
 }
 #[derive(Clone)]
 struct Backend {
+    projection: String,
     db: sqlx::SqlitePool,
     url: String,
     client: reqwest::Client,
@@ -211,15 +215,67 @@ async fn dispatch(
             .headers
             .insert("x-pg-analytics", header::HeaderValue::from_static("1"));
     }
+    let models = parts.method == "GET" && parts.uri.path() == "/v1/models";
+    let count = parts.method == "POST" && parts.uri.path() == "/v1/messages/count_tokens";
+    parts.headers.remove("x-pg-projection");
+    if count || models {
+        parts.headers.insert(
+            "x-pg-projection",
+            backend
+                .projection
+                .parse()
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        );
+    }
+    let mut pending = Some(body);
+    if count {
+        parts.headers.remove(header::CONTENT_LENGTH);
+    }
     let mut outbound = backend
         .client
         .request(parts.method, format!("{}{path}", backend.url))
         .headers(parts.headers);
-    if !body.is_end_stream() {
+    if !count && pending.as_ref().is_some_and(|b| !b.is_end_stream()) {
+        let body = pending.take().unwrap();
         outbound = outbound.body(reqwest::Body::wrap_stream(body.into_data_stream()));
     }
     let upstream = outbound.send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
     let mut headers = upstream.headers().clone();
+    if (models || count) && upstream.status() == StatusCode::OK {
+        let (status, output) = if models {
+            let catalog: crate::catalog::Catalog =
+                upstream.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+            (StatusCode::OK, catalog.list())
+        } else {
+            let approval: Value = upstream.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+            if approval["authorized"] != true {
+                return Err(StatusCode::BAD_GATEWAY);
+            }
+            match axum::body::to_bytes(pending.take().unwrap(), 8 * 1024 * 1024).await {
+                Err(_) => (
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    serde_json::json!({"error":{"type":"request_too_large","message":"Request exceeds 8 MiB"}}),
+                ),
+                Ok(bytes) => match serde_json::from_slice::<Value>(if bytes.is_empty() {
+                    b"{}"
+                } else {
+                    &bytes
+                }) {
+                    Ok(v) if v.is_object() => (StatusCode::OK, crate::catalog::estimate(&v)),
+                    _ => (
+                        StatusCode::BAD_REQUEST,
+                        serde_json::json!({"error":{"type":"invalid_json","message":"Request body must be a JSON object"}}),
+                    ),
+                },
+            }
+        };
+        headers.remove(header::CONTENT_LENGTH);
+        strip(&mut headers);
+        let mut result = Response::new(Body::from(output.to_string()));
+        *result.status_mut() = status;
+        *result.headers_mut() = headers;
+        return Ok(result);
+    }
     if (usage || metrics) && upstream.status() == StatusCode::OK {
         let mut payload: Value = upstream.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
         let now = payload["sampleAt"]
