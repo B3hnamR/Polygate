@@ -45,11 +45,11 @@ export function routingSnapshot(
 }
 
 export async function resolveSnapshot(
-  requested: string, key: ApiKey | undefined, needs: Needs, chain?: Chain
+  requested: string, key: ApiKey | undefined, needs: Needs, chain?: Chain, signal?:AbortSignal
 ) {
   const {input, rows, eligible} = routingSnapshot(requested, key, needs, chain);
   if (!input.steps.length || !rows.length) return { picks: [], reports: [], eligible, retry: referenceRetry(false, 0) };
-  const plan = await selectNative(input, rows);
+  const plan = await selectNative(input, rows, signal);
   const picks = plan.picks.map(i => eligible[i]);
   if (picks.some(m => models.get(m.id) !== m)) {
     throw new GatewayError('The model catalog changed. Retry the request.', 503, 'models_unavailable');
@@ -58,9 +58,9 @@ export async function resolveSnapshot(
 }
 
 export async function planSnapshot(
-  requested: string, key: ApiKey | undefined, needs: Needs, skipped: string[], chain?: Chain
+  requested: string, key: ApiKey | undefined, needs: Needs, skipped: string[], chain?: Chain, signal?:AbortSignal
 ) {
-  const {picks, reports, eligible, retry} = await resolveSnapshot(requested, key, needs, chain);
+  const {picks, reports, eligible, retry} = await resolveSnapshot(requested, key, needs, chain, signal);
   for (const report of reports) {
     const reasons = report.skipped.map(i => {
       const m = eligible[i];

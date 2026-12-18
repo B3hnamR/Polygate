@@ -1,3 +1,4 @@
+import {requestSignal} from '../cancel';
 import { nativeEnabled } from '../native-pipe';
 import { resolveSnapshot } from './snapshot';
 import { settings } from '../state';
@@ -19,7 +20,7 @@ export async function previewRouting(requested: string, key: ApiKey | undefined,
   // An alias (auto, auto:smart, auto:fast) goes through the same selection as a real request; a few models after the chosen ones are shown for context.
   const chain = chainFor(asked);
   const native = nativeEnabled && (chain || AUTO_STEPS.includes(asked))
-    ? await resolveSnapshot(asked, key, needs, chain) : undefined;
+    ? await resolveSnapshot(asked, key, needs, chain,requestSignal()) : undefined;
   let automatic = 0;
   const alias = (name: string, limit: number) => {
     const ordered = autoOrder(name, ranked);
@@ -61,7 +62,7 @@ export async function previewRouting(requested: string, key: ApiKey | undefined,
     }
   } else if (AUTO_STEPS.includes(asked)) { kind = 'auto'; alias(asked, settings.fallback ? 3 : 1); }
   else {
-    const m = await resolveExact(asked);
+    const m = await resolveExact(asked,requestSignal());
     if (!m) rows.push({ id: asked, v: { ok: false, short: 'unknown', reason: 'Polygate does not know a model or chain with this name' }, chosen: false });
     else { const v = judge(m, key, needs, false); rows.push({ id: m.id, m, v, chosen: v.ok }); }
   }

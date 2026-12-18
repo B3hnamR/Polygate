@@ -16,6 +16,7 @@ export function withRequestCancel<T>(res: ServerResponse, _req: IncomingMessage,
   // 'close' also fires after a normal answer; only a connection that closes before the answer was written is a cancel.
   const closed = () => { if (!res.writableEnded) c.abort(cancelledError()); };
   res.once('close', closed);
+  if (res.destroyed) closed();
   return current.run(entry, fn).finally(() => { entry.open = false; res.off('close', closed); });
 }
 const live = () => { const e = current.getStore(); return e?.open ? e.signal : undefined; };

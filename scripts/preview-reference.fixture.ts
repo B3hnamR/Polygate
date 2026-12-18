@@ -14,6 +14,7 @@ mock.module('../backend/native-pipe', () => ({
   forget:(id:string) => listeners.delete(id),
   sendFrame:(channel:string, frame:{id:number}) => {
     const reply = responses.shift();
+    if(reply===undefined)return;
     listeners.get(channel.slice(2) + frame.id)?.(JSON.stringify(reply));
   },
 }));
@@ -60,4 +61,15 @@ test('malformed indices and unauthorized retry policies fail closed', async () =
   await expect(previewRouting('shared', undefined, needs)).rejects.toThrow('lookup unavailable');
   await expect(previewRouting('auto', undefined, needs)).rejects.toThrow('selection unavailable');
   expect(listeners.size).toBe(0);
+});
+
+test('cancelled exact and automatic lookups drop pending listeners',async()=>{
+  for(const name of ['auto','shared']){
+    const controller=new AbortController();
+    const pending=chosenModels(name,undefined,needs,[],controller.signal);
+    expect(listeners.size).toBe(1);
+    controller.abort(new Error('client left'));
+    await expect(pending).rejects.toThrow('client left');
+    expect(listeners.size).toBe(0);
+  }
 });

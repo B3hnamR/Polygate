@@ -17,7 +17,7 @@ import { exitGroupOf } from './exit-group';
 import { exhaustionOf, takeExhaustion, takeRefused, takeInconclusive, resetTime, type Exhaustion } from './exhaustion';
 import { notify } from './notifications';
 import { logEvent } from './logbook';
-import { requestSignal } from './cancel';
+import { withRequestCancel, requestSignal } from './cancel';
 import { KILO_ID, KILO_LIMIT_PAUSE_MS, KILO_MODEL_PAUSE_MS, isAddressLimit, pauseKilo } from './providers/kilo/provider';
 import { explainError } from './explain';
 import { describeBody, describeHeaders, takeAttempts, egressInfo } from './diagnostics';
@@ -144,7 +144,11 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
   let k=await authenticateRequest(req);if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
   const requestId=crypto.randomUUID();const body=await readJson(req);const {chat:askedChat,needs}=await normalizeInput(body,protocol,res);let chat=askedChat;
   // Shape of what the client sent (sizes, counts, header names; no content), kept with the request for later diagnosis.
-  const clientShape={headers:describeHeaders(Object.entries(req.headers).map(([k,v])=>[k,String(v)] as [string,string])),body:describeBody(body,Number(req.headers['content-length'])||JSON.stringify(body).length)};const skipped:string[]=[];let {picks:candidates,retry:retryPlan}=await chosenModels(chat.model,k,needs,skipped);const chain=chainFor(chat.model);const hops:string[]=[...skipped];
+  const clientShape={headers:describeHeaders(Object.entries(req.headers).map(([k,v])=>[k,String(v)] as [string,string])),body:describeBody(body,Number(req.headers['content-length'])||JSON.stringify(body).length)};const skipped:string[]=[];
+  let {picks:candidates,retry:retryPlan}=await withRequestCancel(res,req,()=>
+    chosenModels(chat.model,k,needs,skipped,requestSignal()));
+  const chain=chainFor(chat.model);
+  const hops:string[]=[...skipped];
   // The agent on OpenCode Free: only while the bridge presents the engine's own OpenCode version, so its tools are not swapped (agent-engine.ts).
   // 403, not 409: the engine retries a 409 for over a minute (like a 429 or a 5xx) before showing the reason.
   if(k.agent&&candidates.some(m=>settings.providers.find(p=>p.id===m.providerId)?.kind==='free')){const why=freeIdentityProblem(presentedOpenCodeVersion());if(why)throw new GatewayError(why,403,'agent_engine_outdated');}
@@ -180,7 +184,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     release=await queue.acquire(k.id,k.limit,controller.signal,settings.queueWaitMs||0);
     k=authenticate(req,false);await checkDispatchRate(k,controller.signal);
     if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
-    skipped.length=0;({picks:candidates,retry:retryPlan}=await chosenModels(askedChat.model,k,needs,skipped));hops.splice(0,hops.length,...skipped);used=candidates[0];
+    skipped.length=0;({picks:candidates,retry:retryPlan}=await chosenModels(askedChat.model,k,needs,skipped,controller.signal));hops.splice(0,hops.length,...skipped);used=candidates[0];
     if(k.agent&&candidates.some(m=>settings.providers.find(p=>p.id===m.providerId)?.kind==='free')){const why=freeIdentityProblem(presentedOpenCodeVersion());if(why)throw new GatewayError(why,403,'agent_engine_outdated');}
     let upstream:Response|undefined;
     const limited=new Set<string>();

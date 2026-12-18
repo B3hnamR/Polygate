@@ -35,7 +35,7 @@ export function exactSnapshot(requested: string) {
   return {matches, rows};
 }
 
-export async function resolveExact(requested: string) {
+export async function resolveExact(requested: string,signal?:AbortSignal) {
   if (!nativeEnabled) {
     const direct = models.get(requested);
     if (direct) return direct;
@@ -44,7 +44,7 @@ export async function resolveExact(requested: string) {
   }
   const {matches, rows} = exactSnapshot(requested);
   if (!rows.length) return;
-  const index = await lookupNative(rows);
+  const index = await lookupNative(rows,signal);
   if (index === null) return;
   const model = matches[index];
   if (models.get(model.id) !== model) {

@@ -43,8 +43,8 @@ function reference(requested: string, key: ApiKey | undefined, needs: Needs, ski
   return out;
 }
 
-async function exactModel(requested: string, key?: ApiKey) {
-  const exact = await resolveExact(requested);
+async function exactModel(requested: string, key?: ApiKey, signal?:AbortSignal) {
+  const exact = await resolveExact(requested,signal);
   if (!exact) throw new GatewayError('Unknown model. Use a model from /v1/models.', 404, 'model_not_found');
   const provider = exact.providerId;
   if (!settings.providers.some(p => p.id === provider && p.enabled)) {
@@ -65,14 +65,15 @@ function referencePlan(requested: string, key: ApiKey | undefined, needs: Needs,
   return {picks, retry:referenceRetry(!!chain, picks.length)};
 }
 
-export async function chosenModels(requested: string, key: ApiKey | undefined, needs: Needs, skipped: string[]) {
+export async function chosenModels(requested: string, key: ApiKey | undefined, needs: Needs, skipped: string[], signal?:AbortSignal) {
+  signal?.throwIfAborted();
   const chain = chainFor(requested);
   if (chain && !chain.enabled) {
     throw new GatewayError(`The chain "${chain.name}" is switched off in Polygate.`, 404, 'model_not_found');
   }
-  if (!chain && !AUTO_STEPS.includes(requested)) return exactModel(requested, key);
+  if (!chain && !AUTO_STEPS.includes(requested)) return exactModel(requested, key,signal);
   const plan = nativeEnabled
-    ? await planSnapshot(requested, key, needs, skipped, chain)
+    ? await planSnapshot(requested, key, needs, skipped, chain,signal)
     : referencePlan(requested, key, needs, skipped, chain);
   if (plan.picks.length) return plan;
   if (chain) emptyChain(chain);
