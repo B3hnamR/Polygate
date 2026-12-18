@@ -3,6 +3,8 @@ mod crypto;
 mod database;
 pub(crate) mod models;
 mod vault;
+#[cfg(test)]
+mod vault_parity;
 
 use std::{fs, io, path::Path};
 
