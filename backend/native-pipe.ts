@@ -34,7 +34,7 @@ export function listen(id: string, reply: Reply) {
 
 export function forget(id: string) { replies.delete(id); }
 
-export function sendFrame(channel: 'PGC' | 'PGQ' | 'PGT' | 'PGA' | 'PGI' | 'PGR' | 'PGL' | 'PGX' | 'PGD' | 'PGH' | 'PGM' | 'PGW', frame: object) {
+export function sendFrame(channel: 'PGF' | 'PGC' | 'PGQ' | 'PGT' | 'PGA' | 'PGI' | 'PGR' | 'PGL' | 'PGX' | 'PGD' | 'PGH' | 'PGM' | 'PGW', frame: object) {
   if (closed) return;
   process.stdout.write('\n' + channel + ' ' + secret + ' ' + JSON.stringify(frame) + '\n');
 }

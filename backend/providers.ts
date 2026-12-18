@@ -1,5 +1,4 @@
-import {workbuddySelection} from './providers/workbuddy/selection';
-import {qwenSelection} from './providers/qwenwork/selection';
+import {poolSelection} from './providers/pool-selection';
 import { applyCatalog, beginCatalog } from './routing/catalog';
 export { codingScore } from './routing/catalog';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -61,8 +60,8 @@ export async function discover(providerId?: string){
       try{
         let found:any[]=[];let authoritative=true;
         if(p.kind==='free'){await routeContext.run({routeId:catalogRoute(p),providerKind:'free'},()=>bridge.discoverModels({strict:true}));found=bridge.__getDiscoveryState().activeModels.map((x:any)=>typeof x==='string'?{id:x}:x);}
-        else if(p.kind==='qwenwork')found=qwenSelection(await qwenCatalog(catalogRoute(p)),p.selected);
-        else if(p.kind==='workbuddy')found=workbuddySelection(await workbuddyCatalog(p,catalogRoute(p)),p.selected);
+        else if(p.kind==='qwenwork')found=await poolSelection(p.kind,await qwenCatalog(catalogRoute(p)),p.selected);
+        else if(p.kind==='workbuddy')found=await poolSelection(p.kind,await workbuddyCatalog(p,catalogRoute(p)),p.selected);
         else if(p.kind==='openai')({found,authoritative}=await compatibleCatalog(p,()=>catalogRoute(p)));
         else if(p.kind==='kilo')found=await kiloCatalog(p,catalogRoute(p));
         else if(p.kind==='zai')found=zaiCatalog();
