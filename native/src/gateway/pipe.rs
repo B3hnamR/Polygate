@@ -22,6 +22,7 @@ pub(super) async fn serve(
     let tokens = format!("PGT {secret} ");
     let init = format!("PGI {secret} {{}}");
     let mut prepared = false;
+    let catalog = format!("PGL {secret} ");
     let routing = format!("PGR {secret} ");
     let prefix = format!("PGQ {secret} ");
     while let Some(line) = lines.next_line().await? {
@@ -36,6 +37,13 @@ pub(super) async fn serve(
             }
             prepared = true;
             stdin.write_all(b"I ok\n").await?;
+        } else if let Some(frame) = line.strip_prefix(&catalog) {
+            let req: crate::routing::reconcile::Refresh = serde_json::from_str(frame)
+                .map_err(|_| std::io::Error::other("Invalid catalog frame"))?;
+            let reply = serde_json::to_string(&req.reconcile()).map_err(std::io::Error::other)?;
+            stdin
+                .write_all(format!("L{} {reply}\n", req.id).as_bytes())
+                .await?;
         } else if let Some(frame) = line.strip_prefix(&routing) {
             let req: crate::routing::Request = serde_json::from_str(frame)
                 .map_err(|_| std::io::Error::other("Invalid model selection frame"))?;
