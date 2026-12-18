@@ -90,7 +90,13 @@ try {
     }
     if (reply === null) {
       assert.equal(frame.op, 'settle');
-      assert.equal(frame.tokens, charges.shift());
+      const expected=charges.shift();
+      if(expected===20){
+        assert.equal(frame.tokens,undefined);
+        assert.deepEqual(frame.evidence,{estimated:30,characters:14,
+          reported:{input:12,output:8},terminal:{input:12,output:8}});
+        assert.ok(!payload.includes('private-'));
+      }else assert.equal(frame.tokens, expected);
     } else {
       worker.stdin.write(channel + frame.id + ' ' + reply + '\n');
     }

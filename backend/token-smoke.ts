@@ -1,3 +1,4 @@
+import {AttemptUsage} from './dispatch/usage';
 import { strict as assert } from 'node:assert';
 import { checkNativeRate, reserveNative } from './native-tokens';
 import type { ApiKey } from './types';
@@ -22,7 +23,12 @@ export async function verifyTokenLedger() {
   const first = reserve(70);
   await assert.rejects(reserve(31), {status: 429, type: 'insufficient_quota'});
   const hold = await first;
-  hold.settle(20);
+  const usage=new AttemptUsage();
+  usage.begin(hold,30,'private-model','private-route');
+  usage.delta({content:'private-output'});
+  usage.observe({prompt_tokens:12,completion_tokens:8},true);
+  usage.complete=true;
+  usage.settle();
   hold.settle(50);
   assert.deepEqual(charges, [20]);
   await assert.rejects(reserve(81), {status: 429, type: 'insufficient_quota'});

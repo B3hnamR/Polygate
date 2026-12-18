@@ -1,3 +1,4 @@
+import type { Evidence } from './dispatch/usage';
 import type { ApiKey } from './types';
 import { forget, listen, sendFrame } from './native-pipe';
 import { GatewayError } from './queue';
@@ -45,12 +46,12 @@ export async function reserveNative(key: ApiKey, amount: number, record: (id:str
   const keyId = key.id;
   const id = await request(key, amount, target);
   let settled = false;
-  return {amount, settle(tokens: number) {
+  return {amount, settle(tokens: number, evidence?:Evidence) {
     if (settled) return;
     settled = true;
     const debit = valid(tokens) ? tokens : amount;
     // The next reserve frame follows this settlement and includes the updated used counter.
-    sendFrame('PGT', {op:'settle', id, now:Date.now(), tokens:debit});
+    sendFrame('PGT', {op:'settle', id, now:Date.now(), ...(evidence ? {evidence} : {tokens:debit})});
     record(keyId, debit);
   }};
 }
