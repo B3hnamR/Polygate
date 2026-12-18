@@ -42,3 +42,42 @@ pub(super) fn revision(key: &[u8], plaintext: &[u8]) -> String {
     }
     result
 }
+
+pub(super) fn seal(key: &[u8], plaintext: &[u8]) -> io::Result<Vec<u8>> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut nonce = [0u8; 12];
+    SystemRandom::new()
+        .fill(&mut nonce)
+        .map_err(|_| corrupt())?;
+    let key = aead::UnboundKey::new(&aead::AES_256_GCM, key).map_err(|_| corrupt())?;
+    let mut out = Vec::with_capacity(28 + plaintext.len());
+    out.extend_from_slice(&nonce);
+    out.resize(28, 0);
+    out.extend_from_slice(plaintext);
+    let tag = aead::LessSafeKey::new(key)
+        .seal_in_place_separate_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::empty(),
+            &mut out[28..],
+        )
+        .map_err(|_| corrupt())?;
+    out[12..28].copy_from_slice(tag.as_ref());
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn encrypted_envelope_matches_worker_layout() {
+        let key = [42; 32];
+        for plain in [b"".as_slice(), b"fixture payload".as_slice()] {
+            let mut raw = seal(&key, plain).unwrap();
+            assert_eq!(raw.len(), 28 + plain.len());
+            assert_ne!(raw, seal(&key, plain).unwrap());
+            assert_eq!(open(&key, raw.clone()).unwrap(), plain);
+            raw[12] ^= 1;
+            assert!(open(&key, raw).is_err());
+        }
+    }
+}
