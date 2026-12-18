@@ -1,5 +1,5 @@
 use crate::storage::{
-    activity::Entry,
+    activity::history::{Clocks, History},
     models::{self, Batch},
 };
 
@@ -13,13 +13,6 @@ enum Write {
     Models(Batch),
     Request(History),
     Invalid(&'static str, u64),
-}
-
-#[derive(serde::Deserialize)]
-#[serde(tag = "op", rename_all = "lowercase")]
-enum History {
-    Append(Box<Entry>),
-    Clear { id: u64 },
 }
 
 // Keep SQLite lock waits off the admission and settlement loop. The worker
@@ -43,7 +36,7 @@ impl Writer {
         let (send, mut batches) = mpsc::channel::<Write>(2);
         let (results, replies) = mpsc::channel(2);
         tokio::spawn(async move {
-            let mut last_prune = 0;
+            let mut clocks = Clocks::default();
             while let Some(write) = batches.recv().await {
                 let (prefix, id, commit) = match write {
                     Write::Invalid(prefix, id) => {
@@ -57,17 +50,11 @@ impl Writer {
                         continue;
                     }
                     Write::Models(batch) => ("M", batch.id, batch.commit(&mut db).await),
-                    Write::Request(History::Clear { id }) => (
+                    Write::Request(history) => (
                         "W",
-                        id,
-                        sqlx::query("DELETE FROM requests")
-                            .execute(&mut db)
-                            .await
-                            .map(|_| ()),
+                        history.id(),
+                        history.commit(&mut db, &mut clocks).await,
                     ),
-                    Write::Request(History::Append(entry)) => {
-                        ("W", entry.id, entry.commit(&mut db, &mut last_prune).await)
-                    }
                 };
                 let status = if commit.is_ok() { "ok" } else { "failed" };
                 if results
