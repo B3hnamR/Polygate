@@ -1,5 +1,6 @@
+import {providerVault,ProviderReadError} from './storage/provider-vault';
 import { Database } from 'bun:sqlite';
-import { randomBytes, createCipheriv, createDecipheriv, createHmac, timingSafeEqual } from 'node:crypto';
+import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, existsSync, readFileSync, writeFileSync, renameSync, openSync, writeSync, fsyncSync, closeSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -94,15 +95,15 @@ export function noLimitDefaults(s: any) {
   if (!s || s.noLimitDefaults) return s;
   return { ...s, noLimitDefaults: true, ...(s.maxConcurrent === 4 ? { maxConcurrent: 0 } : {}), ...(Array.isArray(s.keys) ? { keys: s.keys.map((k: any) => k?.limit === 4 ? { ...k, limit: 0 } : k) } : {}) };
 }
+const vault=providerVault(stateDir,master,writeFileAtomic);
 function load(): Settings {
   if (!existsSync(configPath)) return initialSettings();
   try {
-    const raw = readFileSync(configPath); const iv = raw.subarray(0, 12); const tag = raw.subarray(12, 28);
-    const d = createDecipheriv('aes-256-gcm', master, iv); d.setAuthTag(tag);
-    const loaded = { ...initialSettings(), ...noLimitDefaults(JSON.parse(Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString())) };
+    const loaded = { ...initialSettings(), ...noLimitDefaults(vault.load()) };
     loaded.routes = Array.isArray(loaded.routes) ? loaded.routes.filter((r: Route) => !r?.ephemeral) : initialSettings().routes;
     return withBuiltIns(loaded);
   } catch (e: any) {
+    if(e instanceof ProviderReadError)throw e;
     // The vault key and the vault no longer belong together (one was replaced or deleted) or the file is damaged. Starting with a clear message and a
     // copy kept aside is better than failing on every launch with a raw crypto error.
     // Inspection (the command line, a health check) never moves the files it was asked to look at, and never runs on defaults it could
@@ -116,6 +117,7 @@ function load(): Settings {
     return initialSettings();
   }
 }
+export const snapshotVault=vault.snapshot;
 export let settings = load();
 export function persist() { writeVault(settings); }
 // Writes the given settings as the vault: complete, flushed to disk, then renamed over the old one, so a crash, a power cut or a full disk
@@ -123,9 +125,7 @@ export function persist() { writeVault(settings); }
 export function writeVault(value: Settings) {
   // Offline management may explicitly save after a read-only import of a fresh installation.
   if (!existsSync(masterPath)) { mkdirSync(stateDir, { recursive: true, mode: 0o700 }); writeFileSync(masterPath, master, { mode: 0o600, flag: 'wx' }); }
-  const iv = randomBytes(12); const c = createCipheriv('aes-256-gcm', master, iv);
-  const body = Buffer.concat([c.update(JSON.stringify(value)), c.final()]);
-  writeFileAtomic(configPath, Buffer.concat([iv, c.getAuthTag(), body]), 0o600);
+  vault.save(value);
 }
 if(process.env.POLYGATE_READ_ONLY_STATE!=='1')persist();
 export function equal(a: string, b: string) { const x = Buffer.from(a); const y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); }

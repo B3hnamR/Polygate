@@ -1,8 +1,8 @@
 import { scryptSync, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
-import { copyFileSync, existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { GatewayError } from './queue';
-import { settings, writeVault, stateDir, initialSettings, withBuiltIns } from './state';
+import { settings, snapshotVault, writeVault, stateDir, initialSettings, withBuiltIns } from './state';
 import { version } from './version';
 import type { Settings } from './types';
 // A backup is the settings (providers and their keys, routes and relay tokens, client keys, chains, MCP servers, preferences) in one file,
@@ -98,7 +98,7 @@ export function restoreBackup(raw: unknown, passphrase: unknown, canRunLocal: bo
   if (settings.https) next.https = settings.https; else delete next.https;
   const keep = settings.admin; if (keep) next.admin = keep; else delete next.admin;
   const before = path.join(stateDir, 'settings.vault.before-restore-' + Date.now());
-  const vault = path.join(stateDir, 'settings.vault'); if (existsSync(vault)) copyFileSync(vault, before);
+  const vault = path.join(stateDir, 'settings.vault'); if (existsSync(vault)) snapshotVault(before);
   // The candidate is written to disk first. Only once it is saved does it replace the running settings, so a failed write changes nothing:
   // requests keep the settings they had, and no later save can make a half-applied restore permanent.
   writeVault(next);
