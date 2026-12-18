@@ -1,0 +1,28 @@
+use crate::protocol::sse::Decoder;
+use axum::body::Body;
+use futures_util::stream::try_unfold;
+
+// Poll the worker only as the client drains its body. Dropping this stream also
+// drops the reqwest response, which propagates disconnects to the worker.
+pub(super) fn convert(upstream: reqwest::Response, model: String) -> Body {
+    let state = (upstream, Decoder::default(), model, false);
+    Body::from_stream(try_unfold(
+        state,
+        |(mut response, mut decoder, model, eof)| async move {
+            if eof {
+                return Ok::<_, reqwest::Error>(None);
+            }
+            loop {
+                let chunk = response.chunk().await?;
+                let end = chunk.is_none();
+                let out = decoder.push(&model, chunk.as_deref().unwrap_or_default(), end);
+                if !out.is_empty() {
+                    return Ok(Some((out, (response, decoder, model, end))));
+                }
+                if end {
+                    return Ok(None);
+                }
+            }
+        },
+    ))
+}

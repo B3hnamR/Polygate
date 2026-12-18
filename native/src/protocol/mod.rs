@@ -2,6 +2,7 @@ mod anthropic;
 mod common;
 mod completions;
 mod responses;
+pub(crate) mod sse;
 
 use serde_json::Value;
 

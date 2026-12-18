@@ -2,6 +2,7 @@ mod access;
 mod admission;
 mod assets;
 mod catalog;
+mod completion_stream;
 mod grants;
 mod http;
 mod inference;
