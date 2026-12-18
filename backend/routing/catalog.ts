@@ -1,5 +1,5 @@
 import type { Model, Provider } from '../types';
-import { commitCatalog, models, settings } from '../state';
+import { reconcileModels, models, settings } from '../state';
 import { absent, completeCatalog, reconciliation } from './reconcile';
 
 export function codingScore(id: string) {
@@ -55,30 +55,32 @@ export async function applyCatalog(
   const previous = [...models.values()].filter(m => m.providerId === p.id);
   const versions = previous.map(m => [m.state, m.checkedAt, m.error] as const);
   const plan = await reconciliation(p, authoritative, previous, new Set(incoming.keys()));
-  if (!settings.providers.includes(p) || !p.enabled || catalogConfig(p) !== config) return;
-  const updates: Model[] = [];
-  const removed: string[] = [];
-  for (const [i, prior] of previous.entries()) {
-    const action = plan[i];
-    const current = incoming.get(prior.id);
-    incoming.delete(prior.id);
-    const [state, checkedAt, error] = versions[i];
-    // An intervening health check or another discovery wins over stale decisions.
-    if (models.get(prior.id) !== prior || prior.state !== state ||
-        prior.checkedAt !== checkedAt || prior.error !== error) continue;
-    if (action === 'remove') removed.push(prior.id);
-    if (action === 'missing') updates.push({...prior, state:'unavailable', error:absent});
-    if (current) {
-      const {info} = current;
-      updates.push({...prior, ...info, context:info.context || prior.context, output:info.output || prior.output,
-        reasoning: p.kind === 'workbuddy' || p.kind === 'qwenwork' ? info.reasoning : info.reasoning || prior.reasoning,
-        ...(action === 'retry' ? {state:'unchecked' as const, error:''} : {})});
+  await reconcileModels(()=>{
+    if (!settings.providers.includes(p) || !p.enabled || catalogConfig(p) !== config) return;
+    const updates: Model[] = [];
+    const removed: string[] = [];
+    for (const [i, prior] of previous.entries()) {
+      const action = plan[i];
+      const current = incoming.get(prior.id);
+      incoming.delete(prior.id);
+      const [state, checkedAt, error] = versions[i];
+      // An intervening health check or another discovery wins over stale decisions.
+      if (models.get(prior.id) !== prior || prior.state !== state ||
+          prior.checkedAt !== checkedAt || prior.error !== error) continue;
+      if (action === 'remove') removed.push(prior.id);
+      if (action === 'missing') updates.push({...prior, state:'unavailable', error:absent});
+      if (current) {
+        const {info} = current;
+        updates.push({...prior, ...info, context:info.context || prior.context, output:info.output || prior.output,
+          reasoning: p.kind === 'workbuddy' || p.kind === 'qwenwork' ? info.reasoning : info.reasoning || prior.reasoning,
+          ...(action === 'retry' ? {state:'unchecked' as const, error:''} : {})});
+      }
     }
-  }
-  for (const [id, {upstreamId, info}] of incoming) {
-    if (models.has(id)) continue;
-    updates.push({id, upstreamId, providerId:p.id, ...info, state:'unchecked', latency:0,
-      score:codingScore(id), priority:p.kind==='kilo'?150:100, failCount:0, cooldownUntil:0, checkedAt:0, error:''});
-  }
-  commitCatalog(updates, removed);
+    for (const [id, {upstreamId, info}] of incoming) {
+      if (models.has(id)) continue;
+      updates.push({id, upstreamId, providerId:p.id, ...info, state:'unchecked', latency:0,
+        score:codingScore(id), priority:p.kind==='kilo'?150:100, failCount:0, cooldownUntil:0, checkedAt:0, error:''});
+    }
+    return {updates,removed};
+  });
 }

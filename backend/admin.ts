@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { settings, publicSettings, persist, models, logs, stats, saveModel, removeModels, redactError, requestDetail, recentFailureDetails, recentBaselineDetails, DEEPAI_ID, DEEPAI_BASE, NEXAMODEL_ID, FREEBUFF_ID, FREEBUFF_BASE } from './state';
+import { settings, publicSettings, persist, models, logs, stats, changeModels, resetCooldowns, removeModels, redactError, requestDetail, recentFailureDetails, recentBaselineDetails, DEEPAI_ID, DEEPAI_BASE, NEXAMODEL_ID, FREEBUFF_ID, FREEBUFF_BASE } from './state';
 import { json, readJson, queue, probeResult, probeSummary, readiness } from './gateway';
 import { AUTO_CHECK_CHOICES, checkRuns, startCheck, stopCheck } from './model-checks';
 import { discover, identityState, syncIdentity, rankedModels, presentedOpenCodeVersion, detectProviderModels } from './providers';
@@ -234,7 +234,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
       if((b.routeId===PSIPHON||b.routeId===SURFSHARK)&&settings.routeId!==b.routeId)next.previousRouteId=settings.routeId;}
     // Everything is validated before anything is applied, so a rejected request never half-applies.
     // Turning cooldowns off also releases models that are cooling down now, so the change takes effect immediately.
-    if(next.cooldowns===false)for(const m of models.values())if(m.cooldownUntil||m.state==='cooldown'){m.cooldownUntil=0;m.failCount=0;if(m.state==='cooldown')m.state='unchecked';saveModel(m);}
+    if(next.cooldowns===false)await resetCooldowns();
     Object.assign(settings,next);queue.max=settings.maxConcurrent;queue.capacity=settings.maxQueue;queue.drain();
     // Folder backups switched off: the copies only they kept are removed (once an hour old); turn records keep theirs.
     if(next.agentBackups===false)pruneAgentBackups(true);
@@ -282,7 +282,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   if(pathname==='/admin/identity/refresh'&&method==='POST')return json(res,200,await syncIdentity());
   if(pathname==='/admin/probe/provider'&&method==='POST'){const b=await readJson(req);if(b.stop){stopCheck(String(b.id));return json(res,200,{ok:true});}return json(res,200,startCheck(String(b.id)));}
   if(pathname==='/admin/probe'&&method==='POST'){const b=await readJson(req);const r=await probeResult(String(b.id));return json(res,200,{...r.model,summary:probeSummary(r.model,r.status)});}
-  if(pathname==='/admin/model'&&method==='POST'){const b=await readJson(req);const m=models.get(b.id);if(!m)throw new GatewayError('Model not found',404);const priority=b.priority!==undefined?bounded(b.priority,0,1000):m.priority;const score=b.score!==undefined?bounded(b.score,0,100):m.score;m.priority=priority;m.score=score;saveModel(m);return json(res,200,{ok:true});}
+  if(pathname==='/admin/model'&&method==='POST'){const b=await readJson(req);const m=models.get(b.id);if(!m)throw new GatewayError('Model not found',404);const priority=b.priority!==undefined?bounded(b.priority,0,1000):m.priority;const score=b.score!==undefined?bounded(b.score,0,100):m.score;await changeModels(()=>({...(b.priority!==undefined?{priority}:{}),...(b.score!==undefined?{score}:{})}),m);return json(res,200,{ok:true});}
   if(pathname==='/admin/browser'&&method==='GET'){const s=browserStatus();return json(res,200,canManageLocal(req)?s:{...s,executable:'',installDir:''});}
   if(pathname==='/admin/browser/install'&&method==='GET')return json(res,200,installStatus());
   if(pathname==='/admin/browser/install'&&method==='POST'){if(!canManageLocal(req))throw new GatewayError('Installing Chromium requires desktop or local manager access',403);const b=await readJson(req);void installChromium(b.force===true);return json(res,200,installStatus());}
@@ -415,7 +415,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     if(!settings.routes.some(r=>r.id===routeId&&r.enabled))throw new GatewayError('The network route chosen for this provider is switched off. Choose another.',400);
     return json(res,200,{models:await detectProviderModels({baseUrl,apiKey,routeId})});
   }
-  if(pathname==='/admin/providers/delete'&&method==='POST'){const b=await readJson(req);if(b.id==='opencode'||b.id===KILO_ID||b.id===ZAI_ID||b.id===DEEPAI_ID||b.id===NEXAMODEL_ID||b.id===FREEBUFF_ID||settings.providers.some(p=>p.id===b.id&&(p.kind==='workbuddy'||p.kind==='qwenwork')))throw new GatewayError('Disable the built-in provider instead of deleting it',400);settings.providers=settings.providers.filter(p=>p.id!==b.id);removeModels(String(b.id));persist();return json(res,200,{ok:true});}
+  if(pathname==='/admin/providers/delete'&&method==='POST'){const b=await readJson(req);if(b.id==='opencode'||b.id===KILO_ID||b.id===ZAI_ID||b.id===DEEPAI_ID||b.id===NEXAMODEL_ID||b.id===FREEBUFF_ID||settings.providers.some(p=>p.id===b.id&&(p.kind==='workbuddy'||p.kind==='qwenwork')))throw new GatewayError('Disable the built-in provider instead of deleting it',400);await removeModels(String(b.id));settings.providers=settings.providers.filter(p=>p.id!==b.id);persist();return json(res,200,{ok:true});}
   // Z.ai (ZCode) accounts & pool management: tokens stay in vault unless explicitly exported.
   if(pathname.startsWith('/admin/zai')){
     const run=async<T>(f:()=>T|Promise<T>)=>{try{return await f();}catch(e:any){if(e instanceof GatewayError)throw e;throw new GatewayError(e.message||String(e),e.status||400,'zai_account');}};
