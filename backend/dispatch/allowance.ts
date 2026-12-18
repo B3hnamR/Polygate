@@ -28,7 +28,9 @@ export function outputAllowance(p:Provider,m:Model,chat:any){
   if(!Number.isSafeInteger(n)||n<1)throw new GatewayError('n must be a positive integer for a token-limited API key',400,'invalid_request_error');
   if(chat.best_of!=null&&(!Number.isSafeInteger(chat.best_of)||chat.best_of<n))throw new GatewayError('best_of must be an integer at least n for a token-limited API key',400,'invalid_request_error');
   let output:number;
-  if(p.kind==='zai'){const ceil=MODEL_CAPS[m.upstreamId]?.maxOutput??DEFAULT_MAX_OUTPUT;output=Math.min(chat.max_tokens??chat.max_completion_tokens??ceil,ceil);}
+  let ceiling=Number.isSafeInteger(m.output)&&m.output>0?m.output:0;
+  let fixed=false;
+  if(p.kind==='zai'){const ceil=MODEL_CAPS[m.upstreamId]?.maxOutput??DEFAULT_MAX_OUTPUT;ceiling=ceil;output=Math.min(chat.max_tokens??chat.max_completion_tokens??ceil,ceil);}
   else if(p.kind==='deepai'){
     const requested=fields.map(field=>chat[field]).filter((value):value is number=>typeof value==='number');
     const ceil=m.output>0?m.output:131072;
@@ -42,6 +44,7 @@ export function outputAllowance(p:Provider,m:Model,chat:any){
       output=requested.length?Math.min(Math.max(...requested),ceil):ceil;
     }else{
       // Workspace Agent and legacy web_cookie transports do not accept/enforce client max_tokens.
+      fixed=true;
       output=ceil;
     }
   }
@@ -54,5 +57,14 @@ export function outputAllowance(p:Provider,m:Model,chat:any){
   if(!Number.isSafeInteger(output)||output<=0)throw new GatewayError(`Cannot establish an output token bound for ${m.id} with this token-limited API key. Set max_completion_tokens/max_tokens, or use a provider/model with a known output ceiling (OpenCode servers ignore these request fields).`,400,'invalid_request_error');
   const allowance=output*Math.max(n,chat.best_of??n);
   if(!Number.isSafeInteger(allowance))throw new GatewayError('Requested output token allowance is too large',400,'invalid_request_error');
-  return allowance;
+  const bound:OutputBound={kind:p.kind,ceiling,fixed,n,best:chat.best_of??n,
+    max:chat.max_tokens??undefined,completion:chat.max_completion_tokens??undefined,
+    output:chat.max_output_tokens??undefined};
+  return {allowance,bound};
 }
+
+export type OutputBound={
+  kind:Provider['kind'];ceiling:number;fixed:boolean;n:number;best:number;
+  max?:number;completion?:number;output?:number;
+};
+export type ReservationBound=OutputBound & {input:number};

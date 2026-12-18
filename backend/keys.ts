@@ -1,3 +1,4 @@
+import type {ReservationBound} from './dispatch/allowance';
 import { nativeAccess } from './native-access';
 import { nativeEnabled } from './native-pipe';
 import { checkNativeRate, reserveNative } from './native-tokens';
@@ -95,8 +96,8 @@ export async function checkDispatchRate(key: ApiKey,signal?:AbortSignal) {
   checkTokenRate(key);
 }
 
-export function reserveDispatch(key: ApiKey, amount: number, model: string,signal?:AbortSignal) {
-  return nativeEnabled ? reserveNative(key, amount, recordUsage, {model, upstream: models.get(model)?.upstreamId},signal) : reserveTokens(key, amount);
+export function reserveDispatch(key: ApiKey, amount: number, model: string,signal?:AbortSignal,bound?:ReservationBound) {
+  return nativeEnabled ? reserveNative(key, amount, recordUsage, {model, upstream: models.get(model)?.upstreamId},signal,bound) : reserveTokens(key, amount);
 }
 
 // Admission can wait behind other requests: recheck tokens without consuming RPM a second time.

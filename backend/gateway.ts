@@ -1,4 +1,4 @@
-import {outputAllowance} from './dispatch/allowance';
+import {outputAllowance,type ReservationBound} from './dispatch/allowance';
 import { failureDecision } from './dispatch/failure';
 import { AttemptUsage } from './dispatch/usage';
 import { dispatchDeadline } from './dispatch/deadline';
@@ -106,9 +106,9 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
   let streamFailed=false,pipeFinished=false;
   let pipeController:AbortController|undefined;
   const usage=new AttemptUsage();
-  const startAttempt=async (m:Model,route:string,input:number,amount:number)=>{
+  const startAttempt=async (m:Model,route:string,input:number,amount:number,bound?:ReservationBound)=>{
     const {id,budget,tpm}=k;
-    const hold=await reserveDispatch(k,amount,m.id,controller.signal);
+    const hold=await reserveDispatch(k,amount,m.id,controller.signal,bound);
     try {
       if(controller.signal.aborted)throw controller.signal.reason;
       k=authenticate(req,false);
@@ -171,8 +171,11 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           const tracked=p.kind==='qwenwork'||p.kind==='workbuddy'||p.kind==='zai'||p.kind==='deepai'||p.kind==='freebuff'||(!!(k.budget||k.tpm)&&['openai','kilo'].includes(p.kind));
           const attemptInput=Math.ceil(JSON.stringify(chat).length/4);
           // Validate output before adapter preflight. Z.ai and DeepAI estimate input after translation/compaction.
-          const allowance=k.budget||k.tpm?outputAllowance(p,m,chat):0;
-          await startAttempt(m,route,tracked?0:attemptInput,allowance?(p.kind==='qwenwork'||p.kind==='workbuddy'||p.kind==='zai'||p.kind==='deepai'||p.kind==='freebuff'?allowance:allowance+attemptInput):0);
+          const limit=k.budget||k.tpm?outputAllowance(p,m,chat):undefined;
+          const preflight=['qwenwork','workbuddy','zai','deepai','freebuff'].includes(p.kind);
+          const estimated=preflight?0:attemptInput;
+          await startAttempt(m,route,tracked?0:attemptInput,limit?estimated+limit.allowance:0,
+            limit?{...limit.bound,input:estimated}:undefined);
           const dispatch=() => providerChat(p,m,chat,controller.signal,r.id,sessionFor(k.id,chat.messages,req.headers),requestId,tracked?{
             async before(payload,input=Math.ceil(JSON.stringify(payload).length/4),routeName=r.name,acctId=''){
               usage.settle();
@@ -182,7 +185,9 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
               // The first hold covered preflight without consumption. Each generation owns a hold;
               // a failed internal generation is debited before the next callback can reserve.
               route=routeName;if(acctId)accountId=acctId;
-              await startAttempt(m,routeName,input,k.budget||k.tpm?input+outputAllowance(p,m,payload):0);
+              const limit=k.budget||k.tpm?outputAllowance(p,m,payload):undefined;
+              await startAttempt(m,routeName,input,limit?input+limit.allowance:0,
+                limit?{...limit.bound,input}:undefined);
             },
             failed:usage.settle
           }:undefined);

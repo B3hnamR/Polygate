@@ -16,7 +16,8 @@ export async function verifyTokenLedger() {
     charges.push(tokens);
   };
   const target = {model: 'one/a', upstream: 'a'};
-  const reserve = (amount: number) => reserveNative(key, amount, record, target);
+  const bound=(ceiling:number)=>({kind:'openai' as const,ceiling,input:0,n:1,best:1,fixed:false});
+  const reserve = (amount: number) => reserveNative(key, amount, record, target,undefined,bound(amount));
   key.models = ['two/a'];
   await assert.rejects(reserve(70), {status: 403, type: 'permission_error'});
   key.models = ['one/a'];
@@ -41,10 +42,10 @@ export async function verifyTokenLedger() {
   const other={...key,id:'smoke-other'};
   await checkNativeRate(other);
   const controller=new AbortController();
-  const pending=reserveNative(other,100,record,target,controller.signal);
+  const pending=reserveNative(other,100,record,target,controller.signal,bound(100));
   controller.abort(new Error('cancel during hold'));
   await assert.rejects(pending,/cancel during hold/);
-  await assert.rejects(reserveNative(other,100,record,target,controller.signal),/cancel during hold/);
+  await assert.rejects(reserveNative(other,100,record,target,controller.signal,bound(100)),/cancel during hold/);
   await checkNativeRate(other);
   assert.deepEqual(charges,[20,80]);
 }

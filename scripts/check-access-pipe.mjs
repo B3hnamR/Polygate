@@ -94,6 +94,7 @@ try {
       assert.equal(frame.presented === frame.keys[1].tag, reply !== 'invalid');
       assert.equal(frame.count, ![8, 3, 0].includes(access.length));
     } else if (frame.op === 'reserve') {
+      assert.deepEqual(frame.bound,{kind:'openai',ceiling:frame.amount,input:0,n:1,best:1,fixed:false});
       assert.equal(frame.permission.model, 'one/a');
       assert.deepEqual(frame.permission.grants, [reply === 'forbidden' ? 'two/a' : 'one/a']);
     }
