@@ -2,6 +2,8 @@
 //! in that snapshot, never credentials, messages, account IDs or route URLs.
 mod automatic;
 mod capabilities;
+#[cfg(test)]
+mod capability_tests;
 pub(crate) mod exact;
 pub(crate) mod reconcile;
 mod retry;
