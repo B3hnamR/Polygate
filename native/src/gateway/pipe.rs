@@ -23,6 +23,7 @@ pub(super) async fn serve(
     let init = format!("PGI {secret} {{}}");
     let mut prepared = false;
     let catalog = format!("PGL {secret} ");
+    let exact = format!("PGX {secret} ");
     let routing = format!("PGR {secret} ");
     let prefix = format!("PGQ {secret} ");
     while let Some(line) = lines.next_line().await? {
@@ -43,6 +44,13 @@ pub(super) async fn serve(
             let reply = serde_json::to_string(&req.reconcile()).map_err(std::io::Error::other)?;
             stdin
                 .write_all(format!("L{} {reply}\n", req.id).as_bytes())
+                .await?;
+        } else if let Some(frame) = line.strip_prefix(&exact) {
+            let req: crate::routing::exact::Lookup = serde_json::from_str(frame)
+                .map_err(|_| std::io::Error::other("Invalid model lookup frame"))?;
+            let reply = serde_json::to_string(&req.resolve()).map_err(std::io::Error::other)?;
+            stdin
+                .write_all(format!("X{} {reply}\n", req.id).as_bytes())
                 .await?;
         } else if let Some(frame) = line.strip_prefix(&routing) {
             let req: crate::routing::Request = serde_json::from_str(frame)

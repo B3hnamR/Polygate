@@ -1,6 +1,7 @@
 //! The worker supplies an eligible catalog snapshot. Reply only with positions
 //! in that snapshot, never credentials, messages, account IDs or route URLs.
 mod automatic;
+pub(crate) mod exact;
 pub(crate) mod reconcile;
 #[cfg(test)]
 mod tests;
