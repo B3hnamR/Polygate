@@ -42,7 +42,7 @@ pub(super) async fn api(
     let mut result = Response::new(Body::from(output.to_string()));
     *result.status_mut() = status;
     *result.headers_mut() = headers;
-    return Ok(result);
+    Ok(result)
 }
 
 pub(super) async fn report(
@@ -76,5 +76,5 @@ pub(super) async fn report(
     strip(&mut headers);
     let mut result = Response::new(Body::from(payload.to_string()));
     *result.headers_mut() = headers;
-    return Ok(result);
+    Ok(result)
 }

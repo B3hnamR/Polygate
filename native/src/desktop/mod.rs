@@ -120,25 +120,23 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Ok(())
         })
         .on_window_event(|w, e| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
-                if w.state::<Settings>()
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e
+                && w.state::<Settings>()
                     .1
                     .lock()
                     .is_ok_and(|prefs| prefs.close)
-                    && w.hide().is_ok()
-                {
-                    api.prevent_close();
-                }
+                && w.hide().is_ok()
+            {
+                api.prevent_close();
             }
         })
         .build(tauri::generate_context!())?;
     let code = app.run_return(move |app, event| {
-        if matches!(event, tauri::RunEvent::Exit) {
-            if let Some(g) = app.try_state::<Mutex<Option<Gateway>>>() {
-                if let Some(mut g) = g.lock().unwrap().take() {
-                    rt.block_on(g.stop());
-                }
-            }
+        if matches!(event, tauri::RunEvent::Exit)
+            && let Some(g) = app.try_state::<Mutex<Option<Gateway>>>()
+            && let Some(mut g) = g.lock().unwrap().take()
+        {
+            rt.block_on(g.stop());
         }
     });
     if code != 0 {

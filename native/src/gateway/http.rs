@@ -121,16 +121,16 @@ pub(super) async fn dispatch(
                 .await;
         }
     }
-    if let Some(csp) = headers.get_mut(header::CONTENT_SECURITY_POLICY) {
-        if let Ok(v) = csp.to_str() {
-            *csp = v
-                .replace(
-                    "connect-src 'self';",
-                    "connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost;",
-                )
-                .parse()
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        }
+    if let Some(csp) = headers.get_mut(header::CONTENT_SECURITY_POLICY)
+        && let Ok(v) = csp.to_str()
+    {
+        *csp = v
+            .replace(
+                "connect-src 'self';",
+                "connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost;",
+            )
+            .parse()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     }
     strip(&mut headers);
     let mut result = Response::builder()

@@ -96,13 +96,13 @@ impl Gateway {
         let mut lines = BufReader::new(worker.stdout.take().unwrap()).lines();
         let port = timeout(Duration::from_secs(45), async {
             while let Some(line) = lines.next_line().await? {
-                if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                    if v["polygateReady"] == true && v["host"] == "127.0.0.1" && v["https"] == false
-                    {
-                        if let Some(port) = v["port"].as_u64().filter(|n| (1..=65535).contains(n)) {
-                            return Ok::<u64, std::io::Error>(port);
-                        }
-                    }
+                if let Ok(v) = serde_json::from_str::<Value>(&line)
+                    && v["polygateReady"] == true
+                    && v["host"] == "127.0.0.1"
+                    && v["https"] == false
+                    && let Some(port) = v["port"].as_u64().filter(|n| (1..=65535).contains(n))
+                {
+                    return Ok::<u64, std::io::Error>(port);
                 }
             }
             Err(std::io::Error::other(
