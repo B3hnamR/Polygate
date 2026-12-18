@@ -5,7 +5,7 @@ import priorPaths from './provider-layout.json';
 export type Integration = keyof typeof priorPaths;
 
 export function dataPath(root: string, kind: Integration) {
-  if (!Object.hasOwn(priorPaths, kind)) throw Error('Unknown provider');
+  if (!/^[a-z0-9]+$/.test(kind) || !Object.hasOwn(priorPaths, kind)) throw Error('Unknown provider');
   return join(root, 'providers', kind, 'data');
 }
 
@@ -22,9 +22,12 @@ export function prepareProviderData(root: string) {
   const moves:[string,string][]=[];
   const base = ensureChild(root, 'providers');
   for (const kind of Object.keys(priorPaths) as Integration[]) {
+    if(!/^[a-z0-9]+$/.test(kind))throw Error('Invalid provider folder');
     const data = ensureChild(ensureChild(base, kind), 'data');
     for (const relative of priorPaths[kind]) {
-      const nested=relative.includes('/');
+      const nested=relative.startsWith('proxies/');
+      const leaf=nested?relative.slice(8):relative;
+      if(leaf==='.'||leaf==='..'||!/^[a-zA-Z0-9._-]+$/.test(leaf))throw Error('Invalid provider data path');
       if(nested){
         const parent=lstatSync(join(root,'proxies'),{throwIfNoEntry:false});
         if(!parent)continue;
