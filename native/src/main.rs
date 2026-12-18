@@ -20,10 +20,17 @@ fn show(app: &tauri::AppHandle) {
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let has = |s: &str| std::env::args().any(|a| a == s);
     let smoke = has("--smoke");
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .to_path_buf();
+    let root = if cfg!(debug_assertions) {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf()
+    } else {
+        std::env::current_exe()?
+            .parent()
+            .ok_or("Missing program directory")?
+            .to_path_buf()
+    };
     let fixture = cfg!(debug_assertions) && has("--fixture");
     let temp = if smoke || fixture {
         Some(tempfile::tempdir()?)

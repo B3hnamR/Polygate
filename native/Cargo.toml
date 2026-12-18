@@ -34,3 +34,7 @@ winreg='0.55'
 version='0.8'
 default-features=false
 features=['sqlite','runtime-tokio']
+
+[profile.release]
+strip="symbols"
+opt-level=2

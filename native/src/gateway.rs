@@ -78,6 +78,7 @@ impl Gateway {
             .arg("backend/v2-worker.ts")
             .env("POLYGATE_STATE", profile.join("state"))
             .env("POLYGATE_V2_PROJECTION", &projection)
+            .env("POLYGATE_APP_DIR", root)
             .env("POLYGATE_HOST", "127.0.0.1")
             .env("POLYGATE_PORT", "0")
             .env("POLYGATE_DESKTOP", "1")

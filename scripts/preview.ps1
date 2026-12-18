@@ -1,0 +1,39 @@
+# Local, unpacked Windows preview. Never uploads, tags or publishes.
+$ErrorActionPreference='Stop'
+Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
+$root=(Get-Location).Path
+$env:CARGO_TARGET_DIR=Join-Path $root 'native/target'
+$env:PATH=(Split-Path (rustup which --toolchain stable rustc))+';'+$root+'\runtime;'+$env:PATH
+if((git status --porcelain --untracked-files=no)){throw 'Commit changes before producing a reproducible preview.'}
+$revision=git rev-parse --short HEAD
+if ($LASTEXITCODE){throw 'Cannot determine revision'}
+$output=Join-Path $root ("build\preview-"+$revision+"-"+(Get-Date -Format 'yyyyMMdd-HHmmss'))
+if(Test-Path -LiteralPath $output){throw 'Output already exists'}
+if (!(Test-Path node_modules/.bin/vite.cmd)){npm.cmd ci --ignore-scripts; if($LASTEXITCODE){exit $LASTEXITCODE}}
+$runtime=Join-Path $root 'runtime/bun.exe'
+if ((Get-FileHash $runtime).Hash -ne 'CB1D8E6564E655E49D30CEAD359750A1CBBD12F42651CAA4B62244D7BD93C244'){throw 'Unexpected Bun runtime'}
+& $runtime run build:ui
+if ($LASTEXITCODE){throw 'UI build failed'}
+cargo build --manifest-path native/Cargo.toml --release --locked -j 6
+if ($LASTEXITCODE){throw 'Native build failed'}
+New-Item -ItemType Directory -Path $output | Out-Null
+$archive=Join-Path $output 'files.tar'
+git archive -o $archive HEAD backend vendor relays resources LICENSE THIRD_PARTY_NOTICES.md package.json desktop/releases.cjs tests/setup.ts tests/qwenwork-fixture.ts tests/buddy-fixture.ts
+if ($LASTEXITCODE){throw 'Resource selection failed'}
+tar -xf $archive -C $output
+if ($LASTEXITCODE){throw 'Resource extraction failed'}
+Remove-Item -LiteralPath $archive
+New-Item -ItemType Directory -Path "$output\runtime","$output\node_modules" | Out-Null
+Copy-Item -LiteralPath $runtime -Destination "$output\runtime\bun.exe"
+Copy-Item -LiteralPath node_modules/playwright-core -Destination "$output\node_modules\playwright-core" -Recurse
+Push-Location -LiteralPath "$output\vendor\captcha-mint"
+try {
+  & $runtime install --frozen-lockfile --ignore-scripts
+  if ($LASTEXITCODE){throw 'Compatibility dependency restore failed'}
+} finally { Pop-Location }
+$exe=Join-Path $output 'PolyGate-v2.exe'
+Copy-Item -LiteralPath native/target/release/polygate-v2.exe -Destination $exe
+$test=Start-Process -FilePath $exe -ArgumentList '--smoke' -WorkingDirectory $env:TEMP -Wait -PassThru -WindowStyle Hidden
+if ($test.ExitCode -ne 0){throw "Preview smoke failed ($($test.ExitCode))"}
+Get-FileHash -LiteralPath $exe | Select-Object -ExpandProperty Hash | Set-Content -LiteralPath "$exe.sha256" -Encoding ASCII
+Write-Output "Verified local preview: $exe"
