@@ -7,7 +7,7 @@ use axum::{
 };
 #[derive(Clone)]
 pub(super) struct Backend {
-    pub(super) address: &'static str,
+    pub(super) address: String,
     pub(super) input_secret: String,
     pub(super) projection: String,
     pub(super) db: sqlx::SqlitePool,
@@ -39,7 +39,7 @@ pub(super) async fn dispatch(
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .is_none_or(|v| {
-            v != backend.address && v != backend.address.replace("127.0.0.1", "localhost")
+            v != backend.address.as_str() && v != backend.address.replace("127.0.0.1", "localhost")
         })
     {
         return Err(StatusCode::FORBIDDEN);

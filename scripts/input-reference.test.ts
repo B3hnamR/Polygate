@@ -1,3 +1,6 @@
+import {EventEmitter} from 'node:events';
+import type {ServerResponse} from 'node:http';
+import {configureInput,clearInput,normalizeInput} from '../backend/native-input';
 import {needsOf} from '../backend/plan';
 import {test,expect} from 'bun:test';
 import {toChat,type Protocol} from '../backend/protocols';
@@ -58,4 +61,31 @@ test('reference request normalization and errors for every wire format',async()=
     expect(cases.filter(c=>c.status===200)).toHaveLength(8);
     if(process.env.PG_PARITY_DIR) await Bun.write(process.env.PG_PARITY_DIR+'/inputs.json',JSON.stringify(cases));
   }finally{adapters.config.agentPreamble=prior;}
+});
+
+if(process.env.PG_INPUT_TEST_PARENT) test('real worker adapter against isolated Axum listener',async()=>{
+  const prior=adapters.config.agentPreamble;
+  adapters.config.agentPreamble='off';
+  configureInput(process.env.PG_INPUT_TEST_PARENT!,'synthetic-input');
+  try{
+    await Promise.all(vectors.map(async ([kind,body])=>{
+      const response=new EventEmitter() as unknown as ServerResponse;
+      let chat;
+      try {chat=toChat(body,kind);}
+      catch(e:any){
+        await expect(normalizeInput(body,kind,response)).rejects.toMatchObject({
+          message:e.message,status:e.status,type:e.type,
+        });
+        return;
+      }
+      const result=await normalizeInput(body,kind,response);
+      expect(result).toEqual({chat,needs:needsOf(chat)});
+      expect(response.listenerCount('close')).toBe(0);
+    }));
+    adapters.config.agentPreamble='fixture preamble';
+    const body={model,system:'client',messages:[message]};
+    const chat=toChat(body,'anthropic');
+    const result=await normalizeInput(body,'anthropic',new EventEmitter() as unknown as ServerResponse);
+    expect(result).toEqual({chat,needs:needsOf(chat)});
+  }finally{clearInput();adapters.config.agentPreamble=prior;}
 });

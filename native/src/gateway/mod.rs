@@ -5,6 +5,8 @@ mod catalog;
 mod grants;
 mod http;
 mod inference;
+#[cfg(test)]
+mod input_loopback;
 mod normalize;
 mod pipe;
 mod reply_stream;
@@ -132,7 +134,7 @@ impl Gateway {
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
         let state = Backend {
-            address,
+            address: address.into(),
             projection,
             input_secret,
             db: crate::analytics::open(profile).await?,
