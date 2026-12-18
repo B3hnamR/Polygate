@@ -35,7 +35,7 @@ test('export automatic and chain results from an isolated reference catalog', as
         const key = {id:'fixture', name:'Fixture', enabled:true, value:'', limit:0, agent:!fallback,
           models:catalog.filter(m=>m.id!=='demo/17').map(m=>m.id)};
         const {input,rows,eligible} = routingSnapshot(requested,key,needs,requested==='custom'?chain:undefined);
-        const picked = await chosenModels(requested,key,needs,[]);
+        const {picks:picked} = await chosenModels(requested,key,needs,[]);
         const expected = picked.map(m=>eligible.indexOf(m));
         expect(expected.every(i=>i>=0)).toBe(true);
         expect(picked.length).toBeGreaterThan(0);

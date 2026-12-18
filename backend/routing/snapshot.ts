@@ -1,3 +1,4 @@
+import { referenceRetry } from './retry';
 import { AUTO_STEPS, modelFor } from '../chains';
 import { logEvent } from '../logbook';
 import { modelAllowed } from '../keys';
@@ -47,19 +48,19 @@ export async function resolveSnapshot(
   requested: string, key: ApiKey | undefined, needs: Needs, chain?: Chain
 ) {
   const {input, rows, eligible} = routingSnapshot(requested, key, needs, chain);
-  if (!input.steps.length || !rows.length) return { picks: [], reports: [], eligible };
+  if (!input.steps.length || !rows.length) return { picks: [], reports: [], eligible, retry: referenceRetry(false, 0) };
   const plan = await selectNative(input, rows);
   const picks = plan.picks.map(i => eligible[i]);
   if (picks.some(m => models.get(m.id) !== m)) {
     throw new GatewayError('The model catalog changed. Retry the request.', 503, 'models_unavailable');
   }
-  return {picks, reports: plan.reports, eligible};
+  return {picks, reports: plan.reports, eligible, retry:plan.retry};
 }
 
 export async function planSnapshot(
   requested: string, key: ApiKey | undefined, needs: Needs, skipped: string[], chain?: Chain
 ) {
-  const {picks, reports, eligible} = await resolveSnapshot(requested, key, needs, chain);
+  const {picks, reports, eligible, retry} = await resolveSnapshot(requested, key, needs, chain);
   for (const report of reports) {
     const reasons = report.skipped.map(i => {
       const m = eligible[i];
@@ -73,5 +74,5 @@ export async function planSnapshot(
       if (report.extra) skipped.push('+' + report.extra + ' more');
     }
   }
-  return picks;
+  return {picks, retry};
 }

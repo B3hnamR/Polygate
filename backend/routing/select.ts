@@ -1,3 +1,4 @@
+import { referenceRetry } from './retry';
 import { settings } from '../state';
 import { rankedModels } from '../providers';
 import { resolveExact } from './exact';
@@ -56,7 +57,12 @@ async function exactModel(requested: string, key?: ApiKey) {
     const p = pausedModel(exact.id, exact.cooldownUntil, settings.cooldowns === true);
     throw new GatewayError(p.message, 429, 'model_paused', p.retryAfter);
   }
-  return [exact];
+  return {picks:[exact], retry:referenceRetry(false, 1)};
+}
+
+function referencePlan(requested: string, key: ApiKey | undefined, needs: Needs, skipped: string[], chain?: Chain) {
+  const picks = reference(requested, key, needs, skipped, chain);
+  return {picks, retry:referenceRetry(!!chain, picks.length)};
 }
 
 export async function chosenModels(requested: string, key: ApiKey | undefined, needs: Needs, skipped: string[]) {
@@ -65,10 +71,10 @@ export async function chosenModels(requested: string, key: ApiKey | undefined, n
     throw new GatewayError(`The chain "${chain.name}" is switched off in Polygate.`, 404, 'model_not_found');
   }
   if (!chain && !AUTO_STEPS.includes(requested)) return exactModel(requested, key);
-  const picks = nativeEnabled
+  const plan = nativeEnabled
     ? await planSnapshot(requested, key, needs, skipped, chain)
-    : reference(requested, key, needs, skipped, chain);
-  if (picks.length) return picks;
+    : referencePlan(requested, key, needs, skipped, chain);
+  if (plan.picks.length) return plan;
   if (chain) emptyChain(chain);
   throw new GatewayError('No models are ready. Refresh the catalog or wait for cooldowns.', 503, 'models_unavailable');
 }

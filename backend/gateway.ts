@@ -1,3 +1,4 @@
+import { advance } from './routing/retry';
 import { chosenModels } from './routing/select';
 import { nativeEnabled } from './native-pipe';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -139,7 +140,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
   let k=await authenticateRequest(req);if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
   const requestId=crypto.randomUUID();const body=await readJson(req);let chat=toChat(body,protocol);const askedChat=chat;
   // Shape of what the client sent (sizes, counts, header names; no content), kept with the request for later diagnosis.
-  const clientShape={headers:describeHeaders(Object.entries(req.headers).map(([k,v])=>[k,String(v)] as [string,string])),body:describeBody(body,Number(req.headers['content-length'])||JSON.stringify(body).length)};const needs=needsOf(chat);const skipped:string[]=[];let candidates=await chosenModels(chat.model,k,needs,skipped);const chain=chainFor(chat.model);const hops:string[]=[...skipped];const controller=new AbortController();(req as any).signal=controller.signal;
+  const clientShape={headers:describeHeaders(Object.entries(req.headers).map(([k,v])=>[k,String(v)] as [string,string])),body:describeBody(body,Number(req.headers['content-length'])||JSON.stringify(body).length)};const needs=needsOf(chat);const skipped:string[]=[];let {picks:candidates,retry:retryPlan}=await chosenModels(chat.model,k,needs,skipped);const chain=chainFor(chat.model);const hops:string[]=[...skipped];const controller=new AbortController();(req as any).signal=controller.signal;
   // The agent on OpenCode Free: only while the bridge presents the engine's own OpenCode version, so its tools are not swapped (agent-engine.ts).
   // 403, not 409: the engine retries a 409 for over a minute (like a 429 or a 5xx) before showing the reason.
   if(k.agent&&candidates.some(m=>settings.providers.find(p=>p.id===m.providerId)?.kind==='free')){const why=freeIdentityProblem(presentedOpenCodeVersion());if(why)throw new GatewayError(why,403,'agent_engine_outdated');}
@@ -188,7 +189,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     release=await queue.acquire(k.id,k.limit,controller.signal,settings.queueWaitMs||0);
     k=authenticate(req,false);await checkDispatchRate(k);
     if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
-    skipped.length=0;candidates=await chosenModels(askedChat.model,k,needs,skipped);hops.splice(0,hops.length,...skipped);used=candidates[0];
+    skipped.length=0;({picks:candidates,retry:retryPlan}=await chosenModels(askedChat.model,k,needs,skipped));hops.splice(0,hops.length,...skipped);used=candidates[0];
     if(k.agent&&candidates.some(m=>settings.providers.find(p=>p.id===m.providerId)?.kind==='free')){const why=freeIdentityProblem(presentedOpenCodeVersion());if(why)throw new GatewayError(why,403,'agent_engine_outdated');}
     let upstream:Response|undefined;
     const limited=new Set<string>();
@@ -309,7 +310,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
         if(!later)break;
         spent??={ex:exhausted,message,status,used,route,routeId};exhausted=undefined;upstream=undefined;continue;
       }
-      if(status!==429&&status<500&&!(chain&&[401,403,404,410].includes(status))&&!(candidates.length>1&&[404,410].includes(status)))break; // "auto" also moves on from a model the provider says is gone
+      if(controller.signal.aborted || !advance(retryPlan,status))break;
     }
     if(!tried)throw new GatewayError('No enabled provider can serve this request',503,'models_unavailable');
     // A later attempt or candidate answered, so the failures before it are not recorded against this request or its model.
