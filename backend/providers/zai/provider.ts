@@ -716,7 +716,7 @@ async function zaiChatOnce(
     for (let attempt = 1; ; attempt++) {
       const route = routeForProvider(p, model);
       const credentials = credentialKey(a);
-      accounting?.before({ ...chat, max_tokens: body.max_tokens }, input, route.name, a.id);
+      await accounting?.before({ ...chat, max_tokens: body.max_tokens }, input, route.name, a.id);
       const r = await inspectStreamStart(await fetchZai(url, { method: 'POST', headers: clientHeaders(a.token, a.deviceMid, false, { sessionId, anthropicBeta: ctx?.nativeAnthropic?.['anthropic-beta'] }), body: JSON.stringify(body), signal, polygateQuiet: true }, route.id));
       const isJson = /application\/json/i.test(r.headers.get('content-type') || '');
       if (r.ok && !isJson && r.body) {
@@ -810,7 +810,7 @@ async function zaiChatOnce(
 
       for (let overloadTry = 1; ; overloadTry++) {
         await paceZai(signal);
-        accounting?.before({ ...chat, max_tokens: body.max_tokens }, input, route.name, a.id);
+        await accounting?.before({ ...chat, max_tokens: body.max_tokens }, input, route.name, a.id);
 
         let r: Response;
         try {

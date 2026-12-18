@@ -143,7 +143,7 @@ export async function deepaiChat(
           affinity,
           ...(callProof ? { proof: callProof } : {}),
         });
-        accounting?.before(reqPayload, inputEst, activeRouteName, acct.id);
+        await accounting?.before(reqPayload, inputEst, activeRouteName, acct.id);
         return { serialized, headers };
       };
 

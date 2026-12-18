@@ -1,3 +1,5 @@
+import { nativeEnabled } from './native-pipe';
+import { checkNativeRate, reserveNative } from './native-tokens';
 import type { IncomingMessage } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { settings, models, persist, equal } from './state';
@@ -53,10 +55,28 @@ export function authenticate(req: IncomingMessage, count = false): ApiKey {
   const now = Date.now(); const cutoff = now - 60000;
   const reqs = (reqWindow.get(key.id) || []).filter(t => t > cutoff);
   if (key.rpm && reqs.length >= key.rpm) throw limited(`Request rate limit of ${key.rpm}/min reached for this key`, Math.max(1, Math.ceil((reqs[0] + 60000 - now) / 1000)));
-  checkTokenRate(key);
+  if (!nativeEnabled) checkTokenRate(key);
   reqs.push(now); reqWindow.set(key.id, reqs);
   key.requests = (key.requests || 0) + 1; key.lastUsed = now; saveSoon(); return key;
 }
+// Revalidate after the pipe round trip before consuming the RPM slot.
+export async function authenticateRequest(req: IncomingMessage) {
+  if (nativeEnabled) {
+    const key = authenticate(req, false);
+    await checkNativeRate(key);
+  }
+  return authenticate(req, true);
+}
+
+export async function checkDispatchRate(key: ApiKey) {
+  if (nativeEnabled) return checkNativeRate(key);
+  checkTokenRate(key);
+}
+
+export function reserveDispatch(key: ApiKey, amount: number) {
+  return nativeEnabled ? reserveNative(key, amount, recordUsage) : reserveTokens(key, amount);
+}
+
 // Admission can wait behind other requests: recheck tokens without consuming RPM a second time.
 export function checkTokenRate(key: ApiKey) {
   const now = Date.now(); const toks = (tokenWindow.get(key.id) || []).filter(e => e.t > now - 60000);
@@ -99,7 +119,7 @@ export const modelAllowed = (key: ApiKey, model: string) => !key.models?.length 
 export function recordUsage(keyId: string, tokens: number) {
   const key = settings.keys.find(k => k.id === keyId); if (!key) return;
   key.used = Math.min(Number.MAX_SAFE_INTEGER, (key.used || 0) + tokens);
-  if (tokens > 0) { const list = tokenWindow.get(keyId) || []; list.push({ t: Date.now(), n: tokens }); tokenWindow.set(keyId, list); }
+  if (!nativeEnabled && tokens > 0) { const list = tokenWindow.get(keyId) || []; list.push({ t: Date.now(), n: tokens }); tokenWindow.set(keyId, list); }
   saveSoon();
 }
 const whole = (v: unknown, lo: number, hi: number, label: string) => {

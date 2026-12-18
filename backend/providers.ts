@@ -134,7 +134,7 @@ const catalogRoute=(p:Provider)=>routeForProvider(p,'',true).id;
 // Optional inference-only accounting. before() is synchronous and may reject dispatch; failed()
 // preserves usage from a consumed refusal before the adapter changes/retries its payload.
 // Adapters that translate the prompt can supply its input estimate and the route selected for this dispatch.
-export type GenerationAccounting={before:(chat:any,inputTokens?:number,routeName?:string,accountId?:string)=>void;failed:(usage?:unknown)=>void};
+export type GenerationAccounting={before:(chat:any,inputTokens?:number,routeName?:string,accountId?:string)=>void | Promise<void>;failed:(usage?:unknown)=>void};
 export async function providerChat(p:Provider,model:Model,body:any,signal:AbortSignal,routeId:string,session:string,requestId='',accounting?:GenerationAccounting):Promise<Response>{
   if(p.kind==='free'){
     if(!bridgeUrl||!bridgeSecret)throw new GatewayError('The internal Free bridge is not running',503,'provider_unavailable');
@@ -147,7 +147,7 @@ export async function providerChat(p:Provider,model:Model,body:any,signal:AbortS
   if(p.kind==='workbuddy')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>workbuddyChat(model.upstreamId,body,signal,routeId,accounting,model.output));
   if(p.kind==='deepai')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>deepaiChat(p,model,body,signal,routeId,session,accounting));
   if(p.kind==='freebuff')return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>freebuffChat(p,model,body,signal,routeId,accounting));
-  const send=(b:any)=>{accounting?.before(b);return networkFetch(p.baseUrl.replace(/\/$/,'')+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',...(p.apiKey?{authorization:`Bearer ${p.apiKey}`}:{})},body:JSON.stringify({...b,model:model.upstreamId,stream:true}),signal},routeId);};
+  const send=async (b:any)=>{await accounting?.before(b);return networkFetch(p.baseUrl.replace(/\/$/,'')+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',...(p.apiKey?{authorization:`Bearer ${p.apiKey}`}:{})},body:JSON.stringify({...b,model:model.upstreamId,stream:true}),signal},routeId);};
   return routeContext.run({routeId,requestId:requestId||undefined,providerKind:p.kind},()=>withOutputLimit(model,body,send,accounting));
 }
 const OUTPUT_KEYS=['max_tokens','max_completion_tokens','max_output_tokens'];

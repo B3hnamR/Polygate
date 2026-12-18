@@ -166,7 +166,7 @@ export async function freebuffChat(
       ...(ctx?.workspaceId && sourceBody.workspace_id === undefined ? { workspace_id: ctx.workspaceId } : {}),
     };
     const prompt = extractWorkspaceOpenAiPrompt(wsBody, wsCfg, { allowImplicitWorkspaceId: true });
-    accounting?.before({ ...body, model: wsCfg.model });
+    await accounting?.before({ ...body, model: wsCfg.model });
     try {
       return await workspaceTurnToOpenAiSse(prompt, routeId, signal);
     } catch (e) {
@@ -195,7 +195,7 @@ export async function freebuffChat(
         const prompt = messagesToWebPrompt(body.messages || []);
         touchedUpstream = true;
         counted = true;
-        accounting?.before({ ...body, model: resolvedModel }, undefined, undefined, acct.id);
+        await accounting?.before({ ...body, model: resolvedModel }, undefined, undefined, acct.id);
         const { response } = await webChatStream({
           cookie: acct.token,
           model: resolvedModel,
@@ -321,7 +321,7 @@ export async function freebuffChat(
       const agentId = target.catalogMode ? CATALOG_ROOT_AGENT_ID : ROOT_AGENT_ID;
       runId = await bearerStartRun(acct.token, agentId, routeId, signal);
       counted = true;
-      accounting?.before({ ...payload, model: resolvedModel }, undefined, undefined, acct.id);
+      await accounting?.before({ ...payload, model: resolvedModel }, undefined, undefined, acct.id);
       let resp = await bearerChatCompletions(acct.token, payload, runId, instanceId, routeId, signal, {
         accountId: acct.id,
         userId: acct.userId,

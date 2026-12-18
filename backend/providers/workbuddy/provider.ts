@@ -107,7 +107,7 @@ export async function workbuddyChat(id:string,body:any,signal:AbortSignal,route:
         if(payload.max_completion_tokens!=null){payload.max_tokens=payload.max_completion_tokens;delete payload.max_completion_tokens;}
         if(maxOutput&&maxOutput>0&&typeof payload.max_tokens==='number'&&payload.max_tokens>maxOutput)payload.max_tokens=maxOutput;
         counted=true;
-        accounting?.before(payload,undefined,undefined,a.uid);
+        await accounting?.before(payload,undefined,undefined,a.uid);
         const r=await completion(a,route,payload,signal);
         if(!r.ok||!r.body){
           accounting?.failed();

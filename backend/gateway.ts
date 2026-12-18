@@ -1,7 +1,7 @@
 import { nativeEnabled } from './native-pipe';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { settings, models, record, saveModel, redactError } from './state';
-import { authenticate, checkTokenRate, modelAllowed, reserveTokens } from './keys';
+import { authenticate, authenticateRequest, checkDispatchRate, modelAllowed, reserveDispatch } from './keys';
 import { NativeQueue } from './native-queue';
 import { AdmissionQueue, GatewayError } from './queue';
 import { toChat, fromChat, collect, stream, observeSse, lfBody, type Protocol } from './protocols';
@@ -165,7 +165,7 @@ export function classifyModel(m:Model,status:number,message:string,latency:numbe
   saveModel(m);logModelChange(m,before,status);
 }
 export async function inference(req:IncomingMessage,res:ServerResponse,protocol:Protocol){
-  let k=authenticate(req,true);if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
+  let k=await authenticateRequest(req);if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
   const requestId=crypto.randomUUID();const body=await readJson(req);let chat=toChat(body,protocol);const askedChat=chat;
   // Shape of what the client sent (sizes, counts, header names; no content), kept with the request for later diagnosis.
   const clientShape={headers:describeHeaders(Object.entries(req.headers).map(([k,v])=>[k,String(v)] as [string,string])),body:describeBody(body,Number(req.headers['content-length'])||JSON.stringify(body).length)};const needs=needsOf(chat);const skipped:string[]=[];let candidates=chosenModels(chat.model,k,needs,skipped);const chain=chainFor(chat.model);const hops:string[]=[...skipped];const controller=new AbortController();(req as any).signal=controller.signal;
@@ -181,9 +181,21 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
   const cancel=()=>{if(!res.writableEnded)controller.abort(new GatewayError('Client disconnected',499,'client_closed_request'));};res.on('close',cancel);
   let release:(()=>void)|undefined;let used=candidates[0];let route='';const start=Date.now();let status=500;let message='';let input=0,output=0;
   let complete=false,streamFailed=false,pipeFinished=false;let pipeController:AbortController|undefined;let outputChars=0;let reportedInput=0,reportedOutput=0;let finalUsage:{input:number;output:number}|undefined;
-  let reservation:(ReturnType<typeof reserveTokens>&{input:number;model:string;route:string})|undefined;let settledInput=0,settledOutput=0;const usedBy:{model:string;route:string;input:number;output:number}[]=[];
-  const startAttempt=(m:Model,route:string,input:number,amount:number)=>{
-    reservation={...reserveTokens(k,amount),input,model:m.id,route};
+  let reservation:(Awaited<ReturnType<typeof reserveDispatch>>&{input:number;model:string;route:string})|undefined;let settledInput=0,settledOutput=0;const usedBy:{model:string;route:string;input:number;output:number}[]=[];
+  const startAttempt=async (m:Model,route:string,input:number,amount:number)=>{
+    const {id,budget,tpm}=k;
+    const hold=await reserveDispatch(k,amount);
+    try {
+      if(controller.signal.aborted)throw controller.signal.reason;
+      k=authenticate(req,false);
+      if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
+      if(k.id!==id || !modelAllowed(k,m.id))throw new GatewayError('This API key is not allowed to use that model',403,'permission_error');
+      if(k.budget!==budget || k.tpm!==tpm)throw new GatewayError('Token limits changed. Retry the request.',429,'rate_limit_error',1);
+    } catch (error) {
+      hold.settle(0);
+      throw error;
+    }
+    reservation={...hold,input,model:m.id,route};
     outputChars=reportedInput=reportedOutput=0;finalUsage=undefined;complete=false;
   };
   const counter=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0?v:undefined;
@@ -203,7 +215,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
   let spent:{ex:Exhaustion;message:string;status:number;used:typeof used;route:string;routeId:string}|undefined;
   try{
     release=await queue.acquire(k.id,k.limit,controller.signal,settings.queueWaitMs||0);
-    k=authenticate(req,false);checkTokenRate(k);
+    k=authenticate(req,false);await checkDispatchRate(k);
     if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
     skipped.length=0;candidates=chosenModels(askedChat.model,k,needs,skipped);hops.splice(0,hops.length,...skipped);used=candidates[0];
     if(k.agent&&candidates.some(m=>settings.providers.find(p=>p.id===m.providerId)?.kind==='free')){const why=freeIdentityProblem(presentedOpenCodeVersion());if(why)throw new GatewayError(why,403,'agent_engine_outdated');}
@@ -235,16 +247,16 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           // A tool list OpenCode refused earlier goes out already trimmed; never for the agent, whose model must see every tool it may call.
           if(!trimmed.length&&settings.trimTools!==false&&!k.agent&&knownTrim(p.id,chat)){const t=coreOnly(chat);if(t){trimmedFor=p.id;trimmed=t.dropped;chat=t.chat;}}
           if(controller.signal.aborted)throw controller.signal.reason;
-          // Revalidation and reservation are synchronous, immediately before each upstream dispatch.
+          // Revalidate permissions after the native hold and before each upstream dispatch.
           // Every failed dispatch is settled before a retry, so fallback cannot reset its allowance.
           k=authenticate(req,false);if(!modelAllowed(k,m.id))throw new GatewayError('This API key is not allowed to use that model',403,'permission_error');
           const tracked=p.kind==='qwenwork'||p.kind==='workbuddy'||p.kind==='zai'||p.kind==='deepai'||p.kind==='freebuff'||(!!(k.budget||k.tpm)&&['openai','kilo'].includes(p.kind));
           const attemptInput=Math.ceil(JSON.stringify(chat).length/4);
           // Validate output before adapter preflight. Z.ai and DeepAI estimate input after translation/compaction.
           const allowance=k.budget||k.tpm?outputAllowance(p,m,chat):0;
-          startAttempt(m,route,tracked?0:attemptInput,allowance?(p.kind==='qwenwork'||p.kind==='workbuddy'||p.kind==='zai'||p.kind==='deepai'||p.kind==='freebuff'?allowance:allowance+attemptInput):0);
+          await startAttempt(m,route,tracked?0:attemptInput,allowance?(p.kind==='qwenwork'||p.kind==='workbuddy'||p.kind==='zai'||p.kind==='deepai'||p.kind==='freebuff'?allowance:allowance+attemptInput):0);
           const dispatch=() => providerChat(p,m,chat,controller.signal,r.id,sessionFor(k.id,chat.messages,req.headers),requestId,tracked?{
-            before(payload,input=Math.ceil(JSON.stringify(payload).length/4),routeName=r.name,acctId=''){
+            async before(payload,input=Math.ceil(JSON.stringify(payload).length/4),routeName=r.name,acctId=''){
               settleAttempt();
               if(controller.signal.aborted)throw controller.signal.reason;
               k=authenticate(req,false);if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
@@ -252,7 +264,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
               // The first hold covered preflight without consumption. Each generation owns a hold;
               // a failed internal generation is debited before the next callback can reserve.
               route=routeName;if(acctId)accountId=acctId;
-              startAttempt(m,routeName,input,k.budget||k.tpm?input+outputAllowance(p,m,payload):0);
+              await startAttempt(m,routeName,input,k.budget||k.tpm?input+outputAllowance(p,m,payload):0);
             },
             failed:settleAttempt
           }:undefined);

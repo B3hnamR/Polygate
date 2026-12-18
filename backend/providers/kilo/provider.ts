@@ -41,7 +41,7 @@ async function asUnavailable(r: Response): Promise<Response> {
   return new Response(text, { status: 404, headers: { 'content-type': r.headers.get('content-type') || 'application/json' } });
 }
 export async function kiloChat(p: Provider, m: Model, body: any, signal: AbortSignal, routeId: string, accounting?: GenerationAccounting): Promise<Response> {
-  const send = (b: any) => { accounting?.before(b); return networkFetch(base(p) + '/chat/completions', { method: 'POST', headers: headers(p), body: JSON.stringify({ ...b, model: m.upstreamId, stream: true }), signal }, routeId); };
+  const send = async (b: any) => { await accounting?.before(b); return networkFetch(base(p) + '/chat/completions', { method: 'POST', headers: headers(p), body: JSON.stringify({ ...b, model: m.upstreamId, stream: true }), signal }, routeId); };
   let r = await send(body);
   if (r.status === 400) {
     // A request asking for more output than the model allows is refused with 400; the same request with a smaller ceiling usually passes.

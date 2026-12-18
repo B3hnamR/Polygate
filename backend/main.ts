@@ -22,7 +22,7 @@ import { startPoolMaintenance } from './pool';
 import { startExitRecheck } from './transport';
 import { prometheus, scrapeState } from './metrics';
 import { httpsRuntime, startHttps, stopHttps } from './https';
-import { authenticate, flushKeys, modelAllowed } from './keys';
+import { authenticate, authenticateRequest, flushKeys, modelAllowed } from './keys';
 import { version } from './version';
 import { closeSocksBridges } from './socks-bridge';
 import { logEvent, captureConsole, adminAction } from './logbook';
@@ -143,7 +143,7 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
       if(p==='/v1/deepai/find_service'&&req.method==='POST'){clientKey(req);return await handleDeepaiFindService(req,res);}
       if(p==='/v1/deepai/theos'&&req.method==='GET'){clientKey(req);return await handleDeepaiTheosExtension(req,res,url);}
       if(p==='/v1/deepai/usage'&&req.method==='GET'){clientKey(req);return await handleDeepaiUsageExtension(req,res,url);}
-      if((p==='/v1/agent/turns'||p==='/v1/freebuff/agent/turns')&&req.method==='POST'){const k=authenticate(req,true);return await handleFreebuffAgentTurn(req,res,k);}
+      if((p==='/v1/agent/turns'||p==='/v1/freebuff/agent/turns')&&req.method==='POST'){const k=await authenticateRequest(req);return await handleFreebuffAgentTurn(req,res,k);}
       const freebuffTools:Record<string,FreebuffHostedToolName>={'/v1/freebuff/tools/web-search':'web-search','/v1/freebuff/tools/web-fetch':'web-fetch','/v1/freebuff/tools/docs-search':'docs-search','/v1/freebuff/tools/generate-image':'generate-image','/v1/freebuff/title':'title','/v1/freebuff/quick-status':'quick-status'};
       if(req.method==='POST'&&Object.hasOwn(freebuffTools,p)){clientKey(req);return await handleFreebuffToolHttp(req,res,freebuffTools[p],readJson,json);}
       if(req.method==='GET'&&!p.startsWith('/v1/')){

@@ -188,7 +188,7 @@ export async function qwenChat(id:string,chat:any,signal:AbortSignal,route:strin
     }
     await pace(a,signal);
     if(!candidates(id).includes(a)||session!==a.session)continue;
-    accounting?.before(payload,undefined,undefined,accountKey(a));
+    await accounting?.before(payload,undefined,undefined,accountKey(a));
     let r:Response;
     try{
       r=await networkFetch(session.base+(messages?'/v1/messages':'/v1/chat/completions'),{
