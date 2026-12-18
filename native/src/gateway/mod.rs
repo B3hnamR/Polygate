@@ -1,13 +1,14 @@
+mod admission;
 mod assets;
 mod catalog;
 mod http;
+mod pipe;
 mod responses;
 use axum::Router;
 use http::{Backend, dispatch};
-use serde_json::Value;
+
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
     net::TcpListener,
     process::{Child, Command},
     time::timeout,
@@ -26,19 +27,21 @@ pub const ORIGIN: &str = "http://127.0.0.1:14317";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub struct Gateway {
     worker: Child,
+    pipe: tokio::task::JoinHandle<()>,
     server: tokio::task::JoinHandle<()>,
     pub token: String,
 }
 impl Drop for Gateway {
     fn drop(&mut self) {
         self.server.abort();
+        self.pipe.abort();
         let _ = self.worker.start_kill();
     }
 }
 impl Gateway {
     pub async fn stop(&mut self) {
         self.server.abort();
-        drop(self.worker.stdin.take());
+        self.pipe.abort();
         if timeout(Duration::from_secs(5), self.worker.wait())
             .await
             .is_err()
@@ -64,6 +67,7 @@ impl Gateway {
         });
 
         let projection = Uuid::new_v4().simple().to_string();
+        let queue_secret = Uuid::new_v4().simple().to_string();
         let mut cmd = Command::new(runtime);
         for (k, _) in std::env::vars_os() {
             if k.to_string_lossy()
@@ -85,6 +89,7 @@ impl Gateway {
             .arg("backend/v2-worker.ts")
             .env("POLYGATE_STATE", profile.join("state"))
             .env("POLYGATE_V2_PROJECTION", &projection)
+            .env("POLYGATE_V2_QUEUE", &queue_secret)
             .env("POLYGATE_APP_DIR", root)
             .env("POLYGATE_HOST", "127.0.0.1")
             .env("POLYGATE_PORT", "0")
@@ -101,24 +106,15 @@ impl Gateway {
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
         let mut worker = cmd.spawn()?;
-        let mut lines = BufReader::new(worker.stdout.take().unwrap()).lines();
-        let port = timeout(Duration::from_secs(45), async {
-            while let Some(line) = lines.next_line().await? {
-                if let Ok(v) = serde_json::from_str::<Value>(&line)
-                    && v["polygateReady"] == true
-                    && v["host"] == "127.0.0.1"
-                    && v["https"] == false
-                    && let Some(port) = v["port"].as_u64().filter(|n| (1..=65535).contains(n))
-                {
-                    return Ok::<u64, std::io::Error>(port);
-                }
+        let stdout = worker.stdout.take().unwrap();
+        let stdin = worker.stdin.take().unwrap();
+        let (ready, port) = tokio::sync::oneshot::channel();
+        let pipe = tokio::spawn(async move {
+            if let Err(e) = pipe::serve(stdout, stdin, queue_secret, ready).await {
+                eprintln!("Worker pipe closed: {e}");
             }
-            Err(std::io::Error::other(
-                "Compatibility worker exited before readiness",
-            ))
-        })
-        .await??;
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+        });
+        let port = timeout(Duration::from_secs(45), port).await??;
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -138,6 +134,7 @@ impl Gateway {
         });
         Ok(Self {
             worker,
+            pipe,
             server,
             token,
         })

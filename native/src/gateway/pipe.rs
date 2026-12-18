@@ -1,0 +1,50 @@
+use super::admission::{Command, Queue};
+use serde_json::Value;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{ChildStdin, ChildStdout},
+    sync::oneshot,
+};
+
+pub(super) async fn serve(
+    stdout: ChildStdout,
+    mut stdin: ChildStdin,
+    secret: String,
+    ready: oneshot::Sender<u16>,
+) -> std::io::Result<()> {
+    let mut lines = BufReader::new(stdout).lines();
+    let mut ready = Some(ready);
+    let mut queue = Queue::default();
+    let prefix = format!("PGQ {secret} ");
+    while let Some(line) = lines.next_line().await? {
+        if let Some(frame) = line.strip_prefix(&prefix) {
+            let command: Command = serde_json::from_str(frame)
+                .map_err(|_| std::io::Error::other("Invalid admission frame"))?;
+            let acquisition = match &command {
+                Command::Acquire { id, .. } => Some(*id),
+                _ => None,
+            };
+            let replies = queue.apply(command);
+            if let Some(id) = acquisition
+                && replies.is_empty()
+            {
+                stdin
+                    .write_all(format!("{id} waiting\n").as_bytes())
+                    .await?;
+            }
+            for (id, ok) in replies {
+                stdin.write_all(format!("{id} {ok}\n").as_bytes()).await?;
+            }
+        } else if ready.is_some()
+            && let Ok(v) = serde_json::from_str::<Value>(&line)
+            && v["polygateReady"] == true
+            && v["host"] == "127.0.0.1"
+            && v["https"] == false
+            && let Some(port) = v["port"].as_u64().filter(|n| (1..=65535).contains(n))
+            && let Some(sender) = ready.take()
+        {
+            let _ = sender.send(port as u16);
+        }
+    }
+    Ok(())
+}
