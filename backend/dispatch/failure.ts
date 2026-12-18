@@ -1,4 +1,5 @@
-import {forget, listen, nativeEnabled, sendFrame} from '../native-pipe';
+import {decision} from './decision';
+import {nativeEnabled} from '../native-pipe';
 import {GatewayError} from '../queue';
 
 export type Failure = {
@@ -31,27 +32,14 @@ export async function failureDecision(input:Failure,signal:AbortSignal):Promise<
   signal.throwIfAborted();
   if(!nativeEnabled) return referenceFailure(input);
   const id=++sequence;
-  const key='D'+id;
   const {kind,status,refused,remaining,pool,chain,later}=input;
   if(!Number.isInteger(status) || status<0 || status>65535) throw unavailable();
-  const decision=await new Promise<Decision>((resolve,reject)=>{
-    const cleanup=()=>{
-      forget(key);
-      signal.removeEventListener('abort',cancel);
-    };
-    const cancel=()=>{cleanup();reject(signal.reason);};
-    signal.addEventListener('abort',cancel,{once:true});
-    listen(key,value=>{
-      cleanup();
-      const blocked=refused || status===401 || status===403;
-      if(value==='reject' || (value==='finish' && kind!=='route')
-        ||(value==='retry' && remaining && (kind==='transport'||(kind==='http' && status>=500 && !blocked)))
-        ||(value==='repeat' && remaining && kind==='http' && pool && blocked)
-        ||(value==='next' && kind==='route' && later)) resolve(value);
-      else reject(unavailable());
-    });
-    sendFrame('PGD',{id,kind,status,refused,remaining,pool,chain,later});
-  });
+  const value=await decision('PGD',{id,kind,status,refused,remaining,pool,chain,later},signal);
   signal.throwIfAborted();
-  return decision;
+  const blocked=refused || status===401 || status===403;
+  if(value==='reject' || (value==='finish' && kind!=='route')
+    ||(value==='retry' && remaining && (kind==='transport'||(kind==='http' && status>=500 && !blocked)))
+    ||(value==='repeat' && remaining && kind==='http' && pool && blocked)
+    ||(value==='next' && kind==='route' && later)) return value;
+  throw unavailable();
 }

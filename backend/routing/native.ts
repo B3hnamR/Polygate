@@ -2,7 +2,7 @@ import { validRetry, type Retry } from './retry';
 import type { Model } from '../types';
 import type { Needs } from '../plan';
 import { GatewayError } from '../queue';
-import { forget, listen, sendFrame } from '../native-pipe';
+import {decision} from '../dispatch/decision';
 
 export type Step = number | 'auto' | 'auto:smart' | 'auto:fast';
 type Report = {selected: number[]; skipped: number[]; extra: number; relaxed: boolean};
@@ -29,23 +29,18 @@ export function candidate(m: Model, penalty: number, routed: boolean) {
   };
 }
 
-export function selectNative(input: Input, rows: ReturnType<typeof candidate>[]) {
+export async function selectNative(input: Input, rows: ReturnType<typeof candidate>[],signal?:AbortSignal) {
   const id = ++sequence;
   const valid = (i: number) => Number.isSafeInteger(i) && i >= 0 && i < rows.length;
-  return new Promise<Plan>((resolve, reject) => {
-    listen('R' + id, decision => {
-      forget('R' + id);
-      try {
-        const plan = JSON.parse(decision) as Plan;
-        if (!validRetry(plan.retry, input.chain, plan.picks.length) || !plan.picks.every(valid) || plan.reports.length !== input.steps.filter(s => typeof s === "string").length
-          || !plan.reports.every(r => typeof r.relaxed === "boolean" && r.selected.every(i => valid(i) && plan.picks.includes(i)) &&
-          r.skipped.every(valid) && Number.isSafeInteger(r.extra) && r.extra >= 0
-        )) throw unavailable();
-        resolve(plan);
-      } catch {
-        reject(unavailable());
-      }
-    });
-    sendFrame('PGR', {id, ...input, rows});
-  });
+  const reply=await decision('PGR',{id,...input,rows},signal);
+  signal?.throwIfAborted();
+  try {
+    const plan=JSON.parse(reply) as Plan;
+    if (!validRetry(plan.retry,input.chain,plan.picks.length) || !plan.picks.every(valid)
+      || plan.reports.length!==input.steps.filter(s=>typeof s==='string').length
+      || !plan.reports.every(r=>typeof r.relaxed==='boolean'
+        && r.selected.every(i=>valid(i)&&plan.picks.includes(i))
+        && r.skipped.every(valid)&&Number.isSafeInteger(r.extra)&&r.extra>=0)) throw unavailable();
+    return plan;
+  } catch {throw unavailable();}
 }
