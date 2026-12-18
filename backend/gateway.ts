@@ -1,3 +1,5 @@
+import { orderedHealth } from './dispatch/native-health';
+import type { Health } from './dispatch/health';
 import { nextHealth } from './dispatch/health';
 import {outputAllowance,type ReservationBound} from './dispatch/allowance';
 import { failureDecision } from './dispatch/failure';
@@ -78,14 +80,22 @@ export function formatModelError(raw:string,depth=0):string{
   }
   return text;
 }
-export function classifyModel(m:Model,status:number,message:string,latency:number,retryAfter=0){const before={state:m.state,cooldownUntil:m.cooldownUntil};m.checkedAt=Date.now();m.latency=latency;m.error=status<400?'':redactError(formatModelError(message));
-  // What the latest check or request got, and when the model last answered: a temporary failure moves the state without erasing either.
-  m.lastStatus=status;if(status<400)m.okAt=m.checkedAt;const wait=Number.isFinite(retryAfter)?retryAfter:0;
-  Object.assign(m,nextHealth(m,{
+export function classifyModel(m:Model,status:number,message:string,latency:number,retryAfter=0){
+  const event={
     status, quota:/quota|capacity|rate.?limit/i.test(message), cooldowns:settings.cooldowns===true,
-    firstPause:m.providerId===KILO_ID?KILO_MODEL_PAUSE_MS:15*60000, retryAfter:wait, now:Date.now(),
-  }));
-  saveModel(m);logModelChange(m,before,status);
+    firstPause:m.providerId===KILO_ID?KILO_MODEL_PAUSE_MS:15*60000,
+    retryAfter:Number.isFinite(retryAfter)?retryAfter:0, now:Date.now(),
+  };
+  const error=status<400?'':redactError(formatModelError(message));
+  const commit=(next:Health)=>{
+    const before={state:m.state,cooldownUntil:m.cooldownUntil};
+    Object.assign(m,next,{checkedAt:event.now,latency,error,lastStatus:status});
+    if(status<400)m.okAt=event.now;
+    saveModel(m);
+    logModelChange(m,before,status);
+  };
+  if(nativeEnabled)return orderedHealth(m,event,()=>models.get(m.id)===m,commit);
+  commit(nextHealth(m,event));
 }
 export async function inference(req:IncomingMessage,res:ServerResponse,protocol:Protocol,project=false){
   let k=await authenticateRequest(req);if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
@@ -240,7 +250,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           const action=await decide('http',status,/abuse|unusual activity|ip.block/i.test(message));
           controller.signal.throwIfAborted();
           if(action==='repeat')continue;
-          if(action!=='retry')classifyModel(m,status,message,Date.now()-t0,retryMs);
+          if(action!=='retry')await classifyModel(m,status,message,Date.now()-t0,retryMs);
           if(action==='reject')throw new GatewayError(message,status,'upstream_error');
           if(action==='finish')break;
           if(settings.failover!==false&&providerSwitches(p)){const alt=routeAfter(p,r,[...exitsTried]);if(alt){r=alt;route=r.name;routeId=r.id;}}
@@ -285,7 +295,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     const answerType=upstream.headers.get('content-type')||'';
     if(!/text\/event-stream/i.test(answerType)&&/json/i.test(answerType)){
       try{upstream=await jsonAsStream(upstream,asked);}
-      catch(e:any){if(!controller.signal.aborted){fault=true;classifyModel(used,e?.status||502,e?.message||String(e),Date.now()-t0);}throw e;}
+      catch(e:any){if(!controller.signal.aborted){fault=true;await classifyModel(used,e?.status||502,e?.message||String(e),Date.now()-t0);}throw e;}
     }
     let ended=false;let done=false;let streamError='';let firstAt=0;const writing=new Set<number>();const finished=new Set<number>();
     const observer=observeSse(raw=>{
@@ -324,7 +334,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
         // The upstream stream ended without a finish or [DONE]: the answer is cut short, so the client gets an error instead of a partial 200.
         if(!controller.signal.aborted&&!ended)throw new GatewayError(message||'Upstream stream ended before a terminal event',502,'upstream_error');
       }catch(e:any){
-        if(!controller.signal.aborted){fault=true;classifyModel(used,e?.status||502,e?.message||String(e),firstAt?firstAt-t0:Date.now()-t0);}
+        if(!controller.signal.aborted){fault=true;await classifyModel(used,e?.status||502,e?.message||String(e),firstAt?firstAt-t0:Date.now()-t0);}
         throw e;
       }
       status=200;
@@ -337,7 +347,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     if(pipeFinished)await piping;else pipeController.abort();
     usage.complete=ended&&pipeFinished&&!streamFailed&&!controller.signal.aborted&&!fault;
     if(controller.signal.aborted){const reason:any=controller.signal.reason;status=reason instanceof GatewayError?reason.status:499;message=reason?.message||'Request cancelled';fault=false;}
-    else classifyModel(used,status,message,firstAt?firstAt-t0:Date.now()-t0);
+    else await classifyModel(used,status,message,firstAt?firstAt-t0:Date.now()-t0);
   }catch(e:any){
     const aborted=controller.signal.aborted;const reason:any=controller.signal.reason;const gateway=aborted&&reason instanceof GatewayError?reason:undefined;
     status=aborted?(gateway?.status??499):(e.status||502);message=redactError(aborted?(reason?.message||e.message||'Request cancelled'):(e.message||String(e)));
@@ -425,13 +435,13 @@ export async function probeResult(id:string,slots=1):Promise<{model:Model;status
     const ex=takeExhaustion(probeId);takeRefused(probeId);takeInconclusive(probeId);
     const after=r.headers.get('retry-after');const wait=after?(Number(after)*1000||Date.parse(after)-Date.now()):0;
     // An exhausted exit says nothing about the model itself, so never put the model into cooldown for it.
-    if(!ex)classifyModel(m,status,error,Date.now()-start,r.ok||!Number.isFinite(wait)?0:Math.max(0,Math.min(wait,86400000)));
+    if(!ex)await classifyModel(m,status,error,Date.now()-start,r.ok||!Number.isFinite(wait)?0:Math.max(0,Math.min(wait,86400000)));
     return {model:m,status,...(!r.ok&&r.headers.get(LIMIT_SCOPE)==='model'?{scope:'model' as const}:{})};
   }catch(e){
     takeExhaustion(probeId);takeRefused(probeId);takeInconclusive(probeId);
     // A full queue or cancelled wait says nothing about the model; only failures after admission are its verdict.
     if(cancel?.aborted)throw cancel.reason;
-    if(release&&!(e instanceof GatewayError))classifyModel(m,timedOut?504:502,String(e),Date.now()-start);
+    if(release&&!(e instanceof GatewayError))await classifyModel(m,timedOut?504:502,String(e),Date.now()-start);
     throw e;
   }finally{clearTimeout(timer);release?.();cancel?.removeEventListener('abort',onCancel);}
 }
