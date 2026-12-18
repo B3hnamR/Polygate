@@ -1,4 +1,8 @@
-use super::vault::load;
+use super::{
+    ensure_key,
+    vault::load,
+    vault_write::{save, snapshot},
+};
 use std::{fs, process::Command};
 
 #[test]
@@ -22,4 +26,26 @@ fn vault_parity() {
     fs::copy(root.join("vault.key"), restored.join("vault.key")).unwrap();
     fs::copy(root.join("restore.vault"), restored.join("settings.vault")).unwrap();
     assert_eq!(load(&restored).unwrap().unwrap(), expected["settings"]);
+
+    let native = temp.path().join("native");
+    fs::create_dir(&native).unwrap();
+    ensure_key(&native).unwrap();
+    save(&native, expected["changed"].clone()).unwrap();
+    snapshot(&native, 1).unwrap();
+    save(&native, expected["settings"].clone()).unwrap();
+    let standalone = temp.path().join("snapshot");
+    fs::create_dir(&standalone).unwrap();
+    fs::copy(native.join("vault.key"), standalone.join("vault.key")).unwrap();
+    fs::copy(
+        native.join("settings.vault.before-restore-1"),
+        standalone.join("settings.vault"),
+    )
+    .unwrap();
+    let reader = Command::new("bun")
+        .current_dir("..")
+        .args(["test", "./scripts/vault-reader.fixture.ts"])
+        .env("PG_VAULT_REFERENCE", temp.path())
+        .status()
+        .unwrap();
+    assert!(reader.success());
 }
