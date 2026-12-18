@@ -16,7 +16,7 @@ mock.module('../backend/native-pipe',()=>({
 
 const {reconciliation}=await import('../backend/routing/reconcile');
 const row={context:0,output:1024,tools:true,reasoning:false,score:50,priority:100};
-const plan={actions:['keep'],capabilities:[row]};
+const plan={actions:['keep' as const],capabilities:[row]};
 function read(reply:unknown){
   wire=typeof reply==='string'?reply:JSON.stringify(reply);
   return reconciliation({kind:'openai'},false,[
