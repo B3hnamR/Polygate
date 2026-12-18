@@ -1,3 +1,4 @@
+import { stylesheet } from './stylesheet';
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { createElement, Fragment } from 'react';
@@ -160,13 +161,13 @@ test('daily usage values are available as exact text in a semantic keyboard-acce
   const html = renderToStaticMarkup(createElement(Usage));
   expect(html).toContain('<strong data-tone="success">100%</strong>');
   expect(html).toContain('<strong data-tone="failure">2</strong>');
-  expect(source('styles.css')).not.toContain('.usage-page .metric-line>div:nth-child(2)');
+  expect(stylesheet()).not.toContain('.usage-page .metric-line>div:nth-child(2)');
   expect(html).toContain('<summary>Daily values</summary>'); expect(html).toContain('<caption class="sr-only">Daily usage in UTC</caption>');
   expect(html).toContain('scope="row"'); expect(html).toContain('Input tokens'); expect(html).toContain(daily[0].input.toLocaleString()); expect(html).toContain(daily[0].output.toLocaleString());
 });
 
 test('chain and request grids fit their container and rail focus uses contrasting rail ink', () => {
-  const css = source('styles.css');
+  const css = stylesheet();
   expect(css).toContain('minmax(min(340px,100%),1fr)'); expect(css).toContain('minmax(min(320px,100%),1fr)');
   expect(css).toContain('.sidebar :is(button,a,input,select,textarea):focus-visible{outline:2px solid var(--rail-ink)');
   expect(css).toContain('.provider-row{flex-wrap:wrap}.provider-description{flex-basis:100%;min-width:0}');

@@ -1,0 +1,47 @@
+/* Logs page: one dense, scannable timeline. Level colour lives on a thin left rail and the level label, never on the whole row. */
+.logs-page .section-top.logs-head{padding:16px 18px 0;margin-bottom:12px;align-items:center}.logs-head .muted{max-width:78ch;line-height:1.7;font-size:var(--fs-md)}.logs-head-actions{display:flex;gap:8px;flex:none}
+.live-toggle{display:inline-flex;align-items:center;gap:7px;min-height:29px;padding:5px 11px;border:1px solid var(--line-strong);border-radius:var(--r-sm);background:var(--surface-raised);color:var(--muted);font-size:var(--fs-sm);font-weight:600}.live-toggle i{width:7px;height:7px;border-radius:50%;background:var(--muted)}
+.live-toggle.on{color:var(--accent);border-color:var(--accent-line);background:var(--accent-soft)}.live-toggle.on i{background:var(--accent);box-shadow:0 0 0 0 var(--accent-line);animation:live-pulse 1.8s ease-out infinite}.live-toggle:hover{color:var(--text)}
+@keyframes live-pulse{0%{box-shadow:0 0 0 0 var(--accent-line)}80%,100%{box-shadow:0 0 0 7px transparent}}
+.logs-toolbar{flex-wrap:wrap}
+.logs-toolbar .search{flex:1 1 200px;min-width:0}
+.logs-tools{display:flex;align-items:center;gap:10px;margin-left:auto;max-width:100%;flex-wrap:wrap}
+@media(max-width:600px){
+  .logs-toolbar .logs-tools{display:grid;width:100%;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .logs-toolbar .logs-tools .select{min-width:0;width:100%}
+  .logs-tools .select:first-child{grid-column:1/-1}
+  .logs-tools .button{justify-content:center;padding-inline:5px}
+}
+.logs-toolbar .search .icon-button{width:24px;height:24px;padding:0}
+.logs-filters{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--table-head)}
+.filter-group{display:flex;flex-wrap:wrap;gap:6px}.filter-group.sources{flex:1;min-width:0}
+.filter-chip{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;padding:4px 6px 4px 10px;border:1px solid var(--line-strong);border-radius:var(--r-pill);background:transparent;color:var(--text-secondary);font-size:var(--fs-sm);transition:background 140ms,border-color 140ms,color 140ms}
+.filter-chip:hover{border-color:var(--accent-line);color:var(--text)}.filter-chip.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent)}
+.filter-chip.level-error svg{color:var(--red)}.filter-chip.level-warn svg{color:var(--amber)}.filter-chip.level-info svg{color:var(--accent-2)}
+.filter-chip.level-error.on{background:var(--red-soft);border-color:var(--red);color:var(--red)}.filter-chip.level-warn.on{background:var(--amber-soft);border-color:var(--amber);color:var(--amber)}
+.filter-count{min-width:22px;padding:1px 6px;border-radius:var(--r-pill);background:var(--surface-raised);color:var(--muted);font-family:var(--mono);font-size:var(--fs-xs);text-align:center}.filter-chip.on .filter-count{background:var(--accent-soft);color:inherit}
+.logs-error{padding:12px 18px 0}.logs-loading{display:flex;align-items:center;justify-content:center;gap:10px;min-height:200px;color:var(--muted);font-size:var(--fs-md)}
+.log-columns,.log-line{display:grid;grid-template-columns:16px 132px 92px 104px minmax(0,1fr);align-items:center;gap:12px}
+.log-columns{padding:9px 18px 9px 15px;border-bottom:1px solid var(--line);color:var(--muted);font-size:var(--fs-xs);letter-spacing:.06em;text-transform:uppercase}
+.log-list{list-style:none;margin:0;padding:0;max-height:min(68vh,900px);overflow-y:auto;overscroll-behavior:contain}
+/* The 3px left edge on log rows (and MCP servers) carries state: warning or error level, connection health. It is never decoration. */
+.log-row{border-bottom:1px solid var(--line);border-left:3px solid transparent}.log-row:last-child{border-bottom:0}
+.log-row.level-warn{border-left-color:var(--amber)}.log-row.level-error{border-left-color:var(--red)}
+.log-row.fresh{animation:log-fresh 1.6s ease-out}@keyframes log-fresh{from{background:var(--accent-soft)}to{background:transparent}}
+.log-line{width:100%;padding:8px 18px 8px 12px;border:0;background:transparent;color:var(--text-secondary);text-align:left;font-size:var(--fs-md);cursor:pointer}
+.log-line:hover{background:var(--hover)}.log-line:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}.log-row.open>.log-line{background:var(--surface-raised)}
+.log-caret{color:var(--muted);transition:transform 140ms}.log-row.open .log-caret{transform:rotate(90deg);color:var(--accent)}
+.log-time{font-family:var(--mono);font-size:var(--fs-sm);color:var(--muted);white-space:nowrap}
+.log-level{display:inline-flex;align-items:center;gap:5px;font-size:var(--fs-sm);color:var(--accent-2)}.level-warn .log-level{color:var(--amber)}.level-error .log-level{color:var(--red)}
+.log-source{justify-self:start;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 8px;border-radius:var(--r-sm);background:var(--surface-raised);color:var(--text-secondary);font-size:var(--fs-sm)}
+.log-message{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}.level-info .log-message{color:var(--text-secondary)}
+.log-row mark{background:var(--selection);color:var(--text);border-radius:var(--r-xs);padding:0 1px}
+.log-detail{padding:4px 18px 16px 43px;background:var(--surface-raised)}
+.log-full{margin:0 0 12px;font-family:var(--mono);font-size:var(--fs-md);line-height:1.7;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere}
+.log-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 18px;margin:0 0 14px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--canvas);font-size:var(--fs-md)}
+.log-facts dt{color:var(--muted)}.log-facts dd{margin:0;color:var(--text-secondary);font-family:var(--mono);font-size:var(--fs-sm);overflow-wrap:anywhere}.log-facts code{white-space:pre-wrap}
+.log-detail-actions{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.logs-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;border-top:1px solid var(--line)}
+@media(max-width:850px){.log-columns{display:none}.log-line{grid-template-columns:16px auto auto minmax(0,1fr);row-gap:4px}.log-message{grid-column:2/-1;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}.log-source{justify-self:end}}
+@media(max-width:600px){.logs-page .section-top.logs-head{flex-direction:column;padding:16px 16px 0}.logs-head-actions{width:100%}.logs-head-actions>*{flex:1;justify-content:center}.logs-filters{padding:12px 16px}.logs-filters .filter-group{flex-basis:100%}.log-detail{padding:4px 14px 14px}.log-facts{grid-template-columns:1fr;gap:2px}.log-facts dd{margin-bottom:8px}.logs-foot{flex-direction:column;align-items:stretch;text-align:center}.log-detail-actions{flex-direction:column;align-items:stretch}}
+@media(prefers-reduced-motion:reduce){.live-toggle.on i,.log-row.fresh{animation:none}}

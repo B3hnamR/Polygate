@@ -1,3 +1,4 @@
+import { stylesheet } from './stylesheet';
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -83,7 +84,7 @@ test('text stays readable in every theme and mode (4.5:1 for text, 3:1 for the a
 });
 
 test('font sizes and corner radii in the stylesheet come from the tokens, so text size and themes reach every screen', () => {
-  const styles = read('src/styles.css');
+  const styles = stylesheet();
   expect(styles.match(/font-size:\d[\d.]*px/g) || []).toEqual([]);
   expect(styles.match(/border-radius:\d+px(?=[;}])/g) || []).toEqual([]);
 });

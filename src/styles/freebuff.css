@@ -1,0 +1,76 @@
+/* Freebuff v0.2.39 economy meters, detail drawers, filter pills, and tools output. */
+.fb-chip-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.fb-pill-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:12px}
+.fb-pill{border:1px solid var(--line);background:var(--surface);color:var(--text-secondary);border-radius:var(--r-pill);padding:4px 11px;font-size:var(--fs-xs);font-weight:600;transition:border-color 120ms,background 120ms,color 120ms}
+.fb-pill:hover:not(:disabled){border-color:var(--line-strong);background:var(--hover);color:var(--text)}
+.fb-pill.active{border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent)}
+.fb-economy-row{display:flex;flex-direction:column;gap:5px;min-width:165px}
+.fb-meter-wrap{display:flex;align-items:center;gap:8px;font-size:var(--fs-xs);font-variant-numeric:tabular-nums}
+.fb-meter{flex:1;min-width:60px;height:6px;border-radius:var(--r-pill);background:var(--line-strong);overflow:hidden}
+.fb-meter-fill{display:block;height:100%;border-radius:inherit;background:var(--green);transition:width .2s ease}
+.fb-meter-fill.warn{background:var(--amber)}
+.fb-meter-fill.bad{background:var(--red)}
+.fb-details-panel{display:flex;flex-direction:column;gap:10px;padding:12px 14px;background:var(--canvas);border-top:1px solid var(--line);font-size:var(--fs-xs)}
+.fb-details-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+.fb-details-grid>div{display:flex;flex-direction:column;gap:2px;min-width:0;overflow-wrap:anywhere}
+.fb-tool-output{max-height:420px;overflow:auto;padding:12px 14px;border-radius:var(--r-sm);background:var(--canvas);border:1px solid var(--line);font:var(--fs-xs)/1.65 var(--mono);color:var(--text-secondary);white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+@media(max-width:650px){.fb-economy-row{min-width:0}.fb-details-grid{grid-template-columns:1fr}}
+
+.pool-picker{flex:none;margin:0 12px 12px 0;container-type:inline-size}
+.sidebar .brand.pool-switch{width:100%;margin:0;padding:7px 5px;gap:6px;border:0;border-radius:var(--r-md);background:transparent;text-align:left;cursor:pointer;font-size:min(var(--fs-d1),10.3cqi)}
+.pool-switch .brand-mark,.pool-switch .brand-mark svg{width:min(28px,14cqi);height:min(28px,14cqi);flex:none}
+.pool-switch>span{min-width:0;white-space:nowrap}
+.pool-switch small{white-space:normal}
+.pool-switch>svg{margin-left:auto;flex:none;color:var(--rail-ink2)}
+.pool-switch[aria-expanded=true]>svg{transform:rotate(180deg)}
+.pool-picker-options{margin-top:5px;padding:4px;border:1px solid color-mix(in srgb,var(--rail-ink) 15%,transparent);border-radius:var(--r-md);background:color-mix(in srgb,var(--rail-ink) 3%,var(--rail))}
+.pool-caption,.pool-picker-option{display:flex;align-items:center;gap:7px;padding:7px 8px}
+.pool-caption{justify-content:space-between;font:600 var(--fs-2xs)/1.4 var(--font);letter-spacing:.06em;text-transform:uppercase;color:var(--rail-ink2)}
+.pool-picker-option{width:100%;min-height:36px;border:0;background:transparent;color:var(--rail-ink);border-radius:var(--r-sm);font:500 var(--fs-sm)/1.3 var(--font);cursor:pointer}
+.pool-picker-option small{margin-left:auto;color:var(--rail-ink2);font:500 var(--fs-xs)/1.3 var(--font);font-variant-numeric:tabular-nums}
+.pool-picker-option i{width:7px;height:7px;flex:none;border-radius:50%;border:1px solid var(--rail-ink2)}
+.pool-picker-option i[data-state=ready]{background:var(--green);border-color:transparent}
+.pool-picker-option i[data-state=empty]{background:var(--amber);border-color:transparent}
+.pool-picker-option[aria-current]{background:color-mix(in srgb,var(--rail-ink) 11%,transparent);font-weight:650}
+.sidebar .pool-switch:hover,.pool-picker-option:hover{background:color-mix(in srgb,var(--rail-ink) 7%,transparent)}
+@media(max-width:850px){.pool-picker{margin-right:0}}
+.pool-menu,.pool-shade{display:none}
+@media(max-width:850px){
+ .zai-shell .pool-menu{display:flex;align-items:center;gap:8px;margin:12px 16px 0;padding:8px 12px;border:1px solid var(--line);border-radius:var(--r-md);color:var(--text);background:var(--surface)}
+ .zai-shell .pool-shade{display:block;position:fixed;inset:0;z-index:101;background:#0008}
+ .zai-shell .zai-sidebar{display:none}
+ .zai-shell .zai-sidebar.pool-open{display:flex;position:fixed;inset:0 auto 0 0;width:min(280px,88vw);height:100dvh;padding:16px;z-index:102;overflow:auto}
+ .zai-shell .pool-open :is(.brand,.nav-item,.nav-agent){display:flex;justify-content:flex-start;width:100%}
+ .zai-shell .pool-open :is(.brand,.nav-item,.nav-agent)>span{display:block}
+ .zai-shell main{margin-left:0;width:100%}
+}
+
+body:has(.mini) .toast.centered{bottom:68px;top:auto;max-width:calc(100vw - 20px)}
+body:has(.mini) .connection-status{position:fixed;inset:auto 10px 68px;z-index:60}
+.mini-pools:has(>:nth-child(4)) .mini-pool-sub{display:none}
+.mini-pools:has(>:nth-child(4)) .mini-pool-card{padding:6px}
+
+.pool-controls{display:grid;gap:8px;margin:12px 0}
+.pool-strip,.client-actions{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+.pool-strip>button[aria-pressed]{border:1px solid var(--line);border-radius:var(--r-md);color:var(--text);background:transparent;padding:6px 10px;cursor:pointer}
+.pool-strip>button[aria-pressed=true]{background:var(--text);color:var(--canvas)}
+.pool-strip b{margin-left:4px;font-variant-numeric:tabular-nums}
+.pool-choices{display:grid;gap:6px;max-height:210px;overflow:auto;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr))}
+.pool-choices label{overflow-wrap:anywhere;cursor:pointer}
+.pool-choices input{width:auto}
+
+.client-config,.pool-attention{display:grid;gap:14px;min-width:0}
+.client-config pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:30vh;overflow:auto;background:var(--canvas);padding:14px;border:1px solid var(--line);border-radius:var(--r-md)}
+.pool-attention{padding:18px}
+.pool-attention>div{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.pool-attention>div span{flex:1 1 200px}
+
+.unsaved-edits{display:flex;align-items:center;justify-content:space-between;gap:14px;position:sticky;top:8px;z-index:4;padding:8px 14px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--canvas);box-shadow:0 4px 14px #0001}
+
+.wb-shell h1[tabindex="-1"]:focus{outline:none}
+
+
+.mini{overflow-y:auto}
+.mini .mini-foot{position:sticky;bottom:0;background:var(--canvas);z-index:2}
+.mini .mini-pool-top{width:100%}
+.mini .mini-pool-top strong{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

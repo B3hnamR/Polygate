@@ -1,0 +1,75 @@
+/* The folder review, grouped: what the agent reads, what is never loaded, and what was skipped. */
+.agent-trust-groups{display:flex;flex-direction:column;gap:6px}.agent-trust-groups>p{margin:0;font-size:var(--fs-xs);line-height:1.55}
+.agent-trust-groups details{border-top:1px solid var(--line);padding-top:6px}.agent-trust-groups ul{margin:4px 0 0;max-height:180px}.agent-trust-groups li{margin:5px 0}
+/* A question from the agent (agent-forms.tsx): one question at a time, choices as cards. */
+.ag-q{display:flex;flex-direction:column;border:1px solid var(--accent-line);border-radius:var(--r-lg);background:var(--surface);box-shadow:var(--lift);overflow:hidden}
+.ag-q-head{display:flex;align-items:center;gap:8px;padding:10px 10px 10px 14px;font-size:var(--fs-xs);font-weight:600;color:var(--accent)}.ag-q-head span{flex:1}.ag-q-head .icon-button{width:26px;height:26px;color:var(--muted)}
+.ag-q-tabs{display:flex;gap:4px;padding:0 10px 8px;overflow-x:auto;scrollbar-width:thin}
+.ag-q-tabs button{flex:none;display:inline-flex;align-items:center;gap:5px;max-width:220px;padding:5px 10px;border:1px solid var(--line);border-radius:var(--r-pill);background:transparent;color:var(--muted);font:600 var(--fs-xs)/1.2 var(--font);cursor:pointer}
+.ag-q-tabs button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ag-q-tabs button.done{color:var(--text-secondary)}.ag-q-tabs button.done svg{color:var(--green)}
+.ag-q-tabs button[aria-current=step]{border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent)}
+.ag-q-body{display:flex;flex-direction:column;gap:10px;padding:6px 14px 12px;border-top:1px solid var(--line);max-height:46vh;overflow:auto}
+.ag-q-chip{align-self:flex-start;margin-top:6px;padding:2px 8px;border-radius:var(--r-sm);background:var(--surface-raised);color:var(--muted);font:700 var(--fs-2xs)/1.5 var(--font);letter-spacing:.04em;text-transform:uppercase}
+.ag-q-text{margin:6px 0 2px;font-size:var(--fs-md);line-height:1.55;font-weight:600;color:var(--text)}.ag-q-text em{font-weight:400;font-style:normal;color:var(--muted);font-size:var(--fs-xs)}
+.ag-q-options{display:flex;flex-direction:column;gap:6px}
+.ag-q-option{display:flex;align-items:flex-start;gap:10px;width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-lg);background:transparent;color:var(--text);text-align:start;cursor:pointer;transition:border-color 120ms,background 120ms}
+.ag-q-option:hover{border-color:var(--line-strong);background:var(--hover)}.ag-q-option:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.ag-q-option[aria-checked=true]{border-color:var(--accent-line);background:var(--accent-soft)}
+.ag-q-mark{flex:none;display:grid;place-items:center;width:17px;height:17px;margin-top:1px;border:1.5px solid var(--line-strong);color:var(--on-accent)}.ag-q-mark.dot{border-radius:50%}.ag-q-mark.box{border-radius:var(--r-sm)}
+.ag-q-option[aria-checked=true] .ag-q-mark{border-color:var(--accent);background:var(--accent)}
+.ag-q-label{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px}.ag-q-label strong{font-size:var(--fs-sm);font-weight:600;overflow-wrap:anywhere}.ag-q-label small{flex-basis:100%;font-size:var(--fs-xs);line-height:1.5;color:var(--muted)}
+.ag-q-rec{padding:1px 7px;border-radius:var(--r-pill);background:var(--accent-soft);color:var(--accent);font:700 calc(10.5px*var(--text-scale))/1.6 var(--font)}
+.ag-q-option kbd{flex:none;min-width:20px;padding:1px 5px;border:1px solid var(--line);border-radius:var(--r-sm);color:var(--muted);font:600 var(--fs-2xs)/1.4 var(--mono);text-align:center}
+.ag-q-other{display:flex;flex-direction:column;gap:6px}.ag-q-input{width:100%;min-width:0;font-size:var(--fs-sm)}
+.ag-q-foot{display:flex;align-items:center;gap:8px;padding:10px 14px;border-top:1px solid var(--line)}.ag-q-foot .button{margin:0}.ag-q-count{font-size:var(--fs-xs);color:var(--muted)}
+.ag-q-note{margin:0;padding:0 14px 10px;font-size:var(--fs-xs)}.ag-q>.pg-error{margin:0 14px 12px}
+@media(max-width:640px){.ag-q-option kbd{display:none}.ag-q-body{max-height:52vh}}
+.agent-trust-title{display:flex;align-items:flex-start;gap:8px;margin:0;font-weight:600;color:var(--text)}.agent-trust-title svg{flex:none;margin-top:2px;color:var(--amber)}.agent-trust-title code{overflow-wrap:anywhere}
+.agent-folder-trust>.subtle{margin:0;font-size:var(--fs-xs);line-height:1.6}.agent-folder-trust>.subtle code{margin:0 3px;overflow-wrap:anywhere}.agent-folder-trust>.button-row{margin:0}
+/* The page-wide nav column and the trust card's flex rows must not reach these. */
+nav.ag-q-tabs{flex-direction:row;align-items:center}.agent-folder-trust>p.subtle{display:block}
+/* The mode and model buttons under the message box: outlined pills, each part of the label readable at a glance. */
+.ag-chip .ag-chip-label{display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden}.ag-chip .ag-chip-label>*{white-space:nowrap}
+.ag-pill{height:30px;padding:0 10px 0 9px;border:1px solid var(--line);border-radius:var(--r-pill);background:var(--surface);color:var(--text);transition:border-color 120ms,background 120ms}
+.ag-pill:hover:not(:disabled),.ag-pill.open{border-color:var(--line-strong);background:var(--surface-raised)}
+.ag-pill:focus-visible{outline:2px solid var(--accent);outline-offset:1px}.ag-pill:disabled{opacity:.6}
+.ag-pill .ag-chip-caret{color:var(--muted)}.ag-pill>svg:first-child{color:var(--text-secondary)}
+.ag-mode-full.ag-pill{border-color:var(--amber);background:var(--amber-soft);color:var(--amber)}.ag-mode-full.ag-pill>svg:first-child{color:var(--amber)}
+.ag-mode-plan.ag-pill>svg:first-child{color:var(--accent)}.ag-mode-accept-edits.ag-pill>svg:first-child,.ag-mode-rules.ag-pill>svg:first-child{color:var(--accent-dim)}
+.ag-composer-row:has(.ag-pill){gap:8px}.ag-model-pill{max-width:340px}.ag-chip-provider{color:var(--muted);font-weight:500}.ag-chip-provider::after{content:'/';margin-left:5px;color:var(--line-strong)}
+.ag-chip-name{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ag-chip-tag{flex:none;padding:1px 6px;border-radius:var(--r-pill);background:var(--accent-soft);color:var(--accent);font:700 calc(10.5px*var(--text-scale))/1.5 var(--font)}
+.ag-mode-menu button{align-items:flex-start}.ag-mode-mark{flex:none;display:grid;place-items:center;width:26px;height:26px;margin-right:2px;border-radius:var(--r-sm);background:var(--surface-raised);color:var(--text-secondary)}
+.ag-mode-menu .ag-mode-full .ag-mode-mark{background:var(--amber-soft);color:var(--amber)}.ag-mode-menu .chosen .ag-mode-mark{color:var(--accent)}
+@media(max-width:640px){.ag-chip-provider{display:none}.ag-model-pill{max-width:180px}}
+.ag-mode-mark svg{margin:0}
+.ag-menu.ag-mode-menu button>.ag-mode-mark{flex:none;width:26px;min-width:26px;display:grid;place-items:center}.ag-menu.ag-mode-menu button{gap:10px}
+/* Agent settings → Appearance: each font shown in itself. */
+.ag-fonts{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px}
+.ag-font{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-lg);background:transparent;color:var(--text);text-align:start;cursor:pointer;transition:border-color 120ms,background 120ms}
+.ag-font:hover{border-color:var(--line-strong);background:var(--hover)}.ag-font.chosen{border-color:var(--accent-line);background:var(--accent-soft)}
+.ag-font-name{display:flex;align-items:center;gap:6px;font-size:var(--fs-md);font-weight:600}.ag-font-name svg{color:var(--accent)}
+.ag-font-sample{font-size:var(--fs-sm);line-height:1.5;color:var(--text-secondary)}.ag-font small{font-size:var(--fs-2xs);color:var(--muted);font-family:var(--font)}
+/* The chosen Agent font reaches plain text and form fields too, not only rules that name var(--font). */
+.ag-app,.ag-app textarea,.ag-app input,.ag-app button,.ag-app select{font-family:var(--font)}
+/* Kinds of work in the conversation (agent.tsx Steps/Step): each has its own colour, set as --k and used by the icon, text and step stripe. */
+.ag-kind-think{--k:var(--kind-think)}.ag-kind-read{--k:var(--kind-read)}.ag-kind-search{--k:var(--kind-search)}.ag-kind-edit{--k:var(--kind-edit)}
+.ag-kind-run{--k:var(--kind-run)}.ag-kind-web{--k:var(--kind-web)}.ag-kind-agent{--k:var(--kind-agent)}.ag-kind-todo{--k:var(--kind-todo)}.ag-kind-other{--k:var(--muted)}
+.ag-kinds{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 14px;min-width:0}
+.ag-kind{display:inline-flex;align-items:center;gap:6px;color:var(--k)}.ag-kind-icon{flex:none;color:var(--k)}
+.ag-line.ag-kind-think>summary{color:var(--k)}
+.ag-line>summary:hover .ag-kind,.ag-line.ag-kind-think>summary:hover{filter:brightness(1.15)}
+.ag-kind-failed{color:var(--red)}
+.agent-tool[class*="ag-kind-"] summary>strong{color:var(--k)}
+/* Messages queued for the end of the turn, just above the message box (agent.tsx QueuedMessages). */
+.ag-queue{margin:0 14px -1px;padding:6px 6px 4px 12px;border:1px solid var(--line);border-bottom:0;border-radius:12px 12px 0 0;background:var(--surface-raised)}
+.ag-queue-head{display:flex;align-items:center;gap:7px;padding:2px 0 4px;font-size:var(--fs-xs);color:var(--text-secondary)}.ag-queue-head svg{flex:none;color:var(--accent)}
+.ag-queue-head strong{font-weight:600}.ag-queue-count{padding:0 6px;border-radius:var(--r-pill);background:var(--accent-soft);color:var(--accent);font:700 var(--fs-2xs)/1.6 var(--font)}
+.ag-queue-head small{margin-left:auto;padding-right:6px;font-size:var(--fs-2xs);color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ag-queue ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;max-height:150px;overflow:auto}
+.ag-queue li{display:flex;align-items:center;gap:10px;min-height:32px;padding:0 0 0 2px;border-top:1px solid var(--line)}
+.ag-queue-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-sm);color:var(--text)}
+.ag-queue-tag{flex:none;font-size:var(--fs-2xs);color:var(--muted)}
+.ag-queue .ag-queue-steer{flex:none;font-size:var(--fs-xs);padding:2px 0;color:var(--accent)}
+.ag-queue .icon-button{flex:none;width:28px;height:28px}
+@media(max-width:640px){.ag-queue{margin:0 4px -1px}.ag-queue-head small{display:none}.ag-queue .ag-queue-steer span{display:none}}
