@@ -81,6 +81,25 @@ test('stream projection carries chat deltas, model identity and terminal framing
   expect(text).toContain('[DONE]');
 });
 
+test('Responses and Anthropic hand off only authenticated chat deltas',async()=>{
+  for (const [path,projection,event] of [
+    ['messages','message-stream','message_start'],
+    ['responses','response-stream','response.created'],
+  ]) {
+    const reply=await post(path,marker,true);
+    expect(reply.headers.get('x-pg-reply')).toBe(projection);
+    expect(reply.headers.get('x-polygate-model')).toBe('demo/a');
+    const data=await reply.text();
+    expect(data).toContain('"delta"');
+    expect(data).toContain('[DONE]');
+    expect(data).not.toContain('event: '+event);
+    const ordinary=await post(path,'forged',true);
+    expect(ordinary.headers.has('x-pg-reply')).toBe(false);
+    expect(await ordinary.text()).toContain('event: '+event);
+  }
+  expect(leaked).toBe(false);
+});
+
 test('provider failures keep their original error response',async()=>{
   fail=true;
   try {
