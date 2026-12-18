@@ -136,7 +136,7 @@ export function classifyModel(m:Model,status:number,message:string,latency:numbe
   else if(status>=500||status===403){m.state='cooldown';m.failCount++;m.cooldownUntil=Date.now()+60000;}
   saveModel(m);logModelChange(m,before,status);
 }
-export async function inference(req:IncomingMessage,res:ServerResponse,protocol:Protocol){
+export async function inference(req:IncomingMessage,res:ServerResponse,protocol:Protocol,project=false){
   let k=await authenticateRequest(req);if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
   const requestId=crypto.randomUUID();const body=await readJson(req);let chat=toChat(body,protocol);const askedChat=chat;
   // Shape of what the client sent (sizes, counts, header names; no content), kept with the request for later diagnosis.
@@ -369,7 +369,11 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
         if(!controller.signal.aborted){fault=true;classifyModel(used,e?.status||502,e?.message||String(e),firstAt?firstAt-t0:Date.now()-t0);}
         throw e;
       }
-      status=200;json(res,200,fromChat(data,protocol,used.id));
+      status=200;
+      if(project){
+        res.setHeader('x-pg-reply','collected');
+        json(res,200,{chat:data,model:used.id});
+      }else json(res,200,fromChat(data,protocol,used.id));
     }
     // A relay may stop reading before the source closes. Never hold admission waiting for that abandoned source.
     if(pipeFinished)await piping;else pipeController.abort();

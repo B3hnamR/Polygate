@@ -136,7 +136,12 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
         }
       }
       if(p==='/v1/models'&&req.method==='GET'){const k=await clientKey(req);return json(res,200,{object:'list',data:[{id:'auto',object:'model',owned_by:'polygate'},...(settings.chains||[]).filter(c=>c.enabled).map(c=>({id:c.name,object:'model',owned_by:'polygate-chain'})),...[...models.values()].filter(m=>settings.providers.some(x=>x.id===m.providerId&&x.enabled)&&m.state!=='unavailable'&&modelAllowed(k,m.id)).map(m=>({id:m.id,object:'model',owned_by:m.providerId}))]});}
-      if(req.method==='POST'&&['/v1/chat/completions','/v1/completions','/v1/responses','/v1/messages'].includes(p))return await inference(req,res,p.endsWith('/responses')?'responses':p.endsWith('/messages')?'anthropic':p.endsWith('/completions')&&!p.includes('/chat/')?'completions':'chat');
+      if(req.method==='POST'&&['/v1/chat/completions','/v1/completions','/v1/responses','/v1/messages'].includes(p)){
+        const protocol=p==='/v1/responses'?'responses':p==='/v1/messages'?'anthropic':p==='/v1/completions'?'completions':'chat';
+        const project=protocol!=='chat'&&!!native&&equal(String(req.headers['x-pg-projection']||''),native);
+        delete req.headers['x-pg-projection'];
+        return await inference(req,res,protocol,project);
+      }
       if(p==='/v1/messages/count_tokens'&&req.method==='POST'){await clientKey(req);const b=await readJson(req);return json(res,200,{input_tokens:Math.ceil(JSON.stringify(b).length/4),estimated:true});}
       if(p==='/v1/audio/transcriptions'&&req.method==='POST'){await clientKey(req);return await handleDeepaiTranscribe(req,res);}
       if(p==='/v1/deepai/web_search'&&req.method==='POST'){await clientKey(req);return await handleDeepaiWebSearch(req,res);}
