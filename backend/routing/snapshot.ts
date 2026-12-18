@@ -17,8 +17,8 @@ function routed(provider: Provider, m: Model) {
   }
 }
 
-export async function planSnapshot(
-  requested: string, key: ApiKey | undefined, needs: Needs, skipped: string[], chain?: Chain
+export function routingSnapshot(
+  requested: string, key: ApiKey | undefined, needs: Needs, chain?: Chain
 ) {
   const now = Date.now();
   const providers = new Map(settings.providers.filter(p => p.enabled).map(p => [p.id, p]));
@@ -33,14 +33,22 @@ export async function planSnapshot(
       if (index >= 0) steps.push(index);
     }
   }
-  if (!steps.length || !eligible.length) return [];
   const automatic = steps.some(s => typeof s === 'string');
   const penalties = automatic ? usagePenalties() : undefined;
   const rows = eligible.map(m => candidate(m, penalties?.get(m.id) ?? 0,
     !automatic || routed(providers.get(m.providerId)!, m)));
-  const plan = await selectNative({
+  const input = {
     steps, agent: !!key?.agent, chain: !!chain, fallback: !!settings.fallback, needs,
-  }, rows);
+  };
+  return {input, rows, eligible};
+}
+
+export async function planSnapshot(
+  requested: string, key: ApiKey | undefined, needs: Needs, skipped: string[], chain?: Chain
+) {
+  const {input, rows, eligible} = routingSnapshot(requested, key, needs, chain);
+  if (!input.steps.length || !rows.length) return [];
+  const plan = await selectNative(input, rows);
   const picks = plan.picks.map(i => eligible[i]);
   if (picks.some(m => models.get(m.id) !== m)) {
     throw new GatewayError('The model catalog changed. Retry the request.', 503, 'models_unavailable');

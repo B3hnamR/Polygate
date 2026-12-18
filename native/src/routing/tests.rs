@@ -76,3 +76,32 @@ fn skip_reasons_stop_at_final_pick() {
     }
     assert_eq!(r.select().picks, [0, 1, 2]);
 }
+
+#[test]
+#[ignore = "requires the compatibility Bun runtime"]
+fn routing_parity() {
+    let dir = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new("bun")
+        .current_dir("..")
+        .args(["test", "./scripts/routing-reference.test.ts"])
+        .env("PG_PARITY_DIR", dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    #[derive(serde::Deserialize)]
+    struct Case {
+        request: Request,
+        expected: Vec<usize>,
+    }
+    let bytes = std::fs::read(dir.path().join("routing.json")).unwrap();
+    let cases: Vec<Case> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(cases.len(), 16);
+    for case in cases {
+        assert_eq!(
+            case.request.select().picks,
+            case.expected,
+            "case {}",
+            case.request.id
+        );
+    }
+}
