@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
 
 const MINUTE: u64 = 60_000;
-const MAX_TOKENS: u64 = (1 << 53) - 1;
+pub(super) const MAX_TOKENS: u64 = (1 << 53) - 1;
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
@@ -29,6 +29,7 @@ pub(super) enum Frame {
         id: u64,
         now: u64,
         tokens: Option<u64>,
+        evidence: Option<super::metering::Evidence>,
     },
 }
 
@@ -129,11 +130,19 @@ impl Ledger {
                 }
                 Some((id, decision))
             }
-            Settle { id, tokens, .. } => {
+            Settle {
+                id,
+                tokens,
+                evidence,
+                ..
+            } => {
                 let (key, amount) = self.holds.remove(&id)?;
                 let a = self.accounts.entry(key).or_default();
                 a.held -= u128::from(amount);
-                let debit = tokens.filter(|n| *n <= MAX_TOKENS).unwrap_or(amount);
+                let debit = match evidence {
+                    Some(sample) => sample.charge(),
+                    None => tokens.filter(|n| *n <= MAX_TOKENS).unwrap_or(amount),
+                };
                 if debit > 0 {
                     a.recent += u128::from(debit);
                     a.charges.push_back((now, debit));

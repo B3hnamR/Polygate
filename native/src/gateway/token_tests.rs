@@ -25,6 +25,7 @@ fn holds_survive_minute_and_settle_once() {
     assert_eq!(ledger.apply(reserve(2, 1, MINUTE)).unwrap().1, "budget");
     for _ in 0..2 {
         ledger.apply(Settle {
+            evidence: None,
             id: 1,
             tokens: Some(20),
             now: MINUTE,
@@ -55,6 +56,7 @@ fn malformed_usage_charges_hold_and_other_keys_stay_independent() {
     let mut ledger = Ledger::default();
     ledger.apply(reserve(1, 100, 0));
     ledger.apply(Settle {
+        evidence: None,
         id: 1,
         tokens: None,
         now: 1,
@@ -80,6 +82,7 @@ fn zero_hold_can_still_record_actual_usage_after_cleanup() {
     let mut ledger = Ledger::default();
     ledger.apply(reserve(1, 0, 0));
     ledger.apply(Settle {
+        evidence: None,
         id: 1,
         tokens: Some(95),
         now: MINUTE,
@@ -88,4 +91,19 @@ fn zero_hold_can_still_record_actual_usage_after_cleanup() {
         ledger.apply(reserve(2, 6, MINUTE)).unwrap().1,
         "allowance:60"
     );
+}
+
+#[test]
+fn metered_hold_is_debited_once_even_if_the_worker_repeats_a_frame() {
+    let mut ledger = Ledger::default();
+    ledger.apply(reserve(1, 100, 0));
+    let frame = serde_json::json!({"op":"settle","id":1,"now":1,"evidence":{
+        "estimated":70,"reported":{"input":0,"output":0},"characters":120
+    }});
+    for _ in 0..2 {
+        ledger.apply(serde_json::from_value(frame.clone()).unwrap());
+    }
+    assert_eq!(ledger.apply(reserve(2, 1, 2)).unwrap().1, "rate:60");
+    assert_eq!(ledger.accounts["a"].recent, 100);
+    assert_eq!(ledger.accounts["a"].held, 0);
 }

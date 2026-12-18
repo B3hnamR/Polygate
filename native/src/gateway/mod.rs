@@ -7,6 +7,7 @@ mod http;
 mod inference;
 #[cfg(test)]
 mod input_loopback;
+mod metering;
 mod normalize;
 mod pipe;
 mod reply_stream;
