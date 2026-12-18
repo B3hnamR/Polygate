@@ -1,3 +1,4 @@
+import {nextHealth} from '../backend/dispatch/health';
 import {outputAllowance} from '../backend/dispatch/allowance';
 import {freebuffState} from '../backend/providers/freebuff/pool';
 import type {Provider,Model} from '../backend/types';
@@ -56,6 +57,19 @@ test('export dispatch and metering decisions for the native comparison',async()=
     }
   } finally {settings.transportMode=prior;}
   expect(bounds).toHaveLength(96);
+  const health=[];
+  for(const status of [200,400,401,403,404,410,429,503]){
+    for(const failCount of [0,1,2,3]){
+      const current={state:'cooldown' as const,failCount,cooldownUntil:123};
+      for(const quota of [true,false])for(const cooldowns of [true,false]){
+        for(const firstPause of [120000,900000])for(const retryAfter of [0,86400000]){
+          const event={status,quota,cooldowns,firstPause,retryAfter,now:100};
+          health.push({current,event,expected:nextHealth(current,event)});
+        }
+      }
+    }
+  }
+  expect(health).toHaveLength(512);
   if(process.env.PG_PARITY_DIR)await Bun.write(process.env.PG_PARITY_DIR+'/dispatch.json',
-    JSON.stringify({decisions,charges,bounds}));
+    JSON.stringify({decisions,charges,bounds,health}));
 });

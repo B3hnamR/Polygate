@@ -20,7 +20,15 @@ struct Limit {
 }
 
 #[derive(Deserialize)]
+struct Transition {
+    current: super::health::Health,
+    event: super::health::Observation,
+    expected: super::health::Health,
+}
+
+#[derive(Deserialize)]
 struct Cases {
+    health: Vec<Transition>,
     bounds: Vec<Limit>,
     decisions: Vec<Decision>,
     charges: Vec<Charge>,
@@ -42,6 +50,10 @@ fn dispatch_parity() {
     assert_eq!(cases.decisions.len(), 352);
     assert_eq!(cases.charges.len(), 144);
     assert_eq!(cases.bounds.len(), 96);
+    assert_eq!(cases.health.len(), 512);
+    for (i, case) in cases.health.into_iter().enumerate() {
+        assert_eq!(case.current.next(case.event), case.expected, "health {i}");
+    }
     for (i, case) in cases.bounds.into_iter().enumerate() {
         assert_eq!(case.bound.amount(), Some(case.expected), "allowance {i}");
     }

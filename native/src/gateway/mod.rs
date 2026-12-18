@@ -7,6 +7,8 @@ mod catalog;
 #[cfg(test)]
 mod dispatch_tests;
 mod grants;
+#[cfg(test)]
+mod health;
 mod http;
 mod inference;
 #[cfg(test)]
