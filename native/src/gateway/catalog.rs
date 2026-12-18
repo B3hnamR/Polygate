@@ -20,20 +20,7 @@ impl Catalog {
     fn permitted(&self, m: &Model) -> bool {
         self.providers.contains(&m.provider)
             && !m.unavailable
-            && (self.grants.is_empty()
-                || m.id == "auto"
-                || m.id.starts_with("auto:")
-                || self.grants.iter().any(|g| {
-                    let upstream = self
-                        .kinds
-                        .get(g)
-                        .map_or_else(|| !g.contains('/'), |kind| kind == "upstream");
-                    if upstream {
-                        g == &m.upstream
-                    } else {
-                        g == &m.id
-                    }
-                }))
+            && super::grants::allowed(&m.id, Some(m.upstream.as_str()), &self.grants, &self.kinds)
     }
     pub fn list(&self) -> Value {
         let row = |id: &str, owner: &str| json!({"id":id,"object":"model","owned_by":owner});

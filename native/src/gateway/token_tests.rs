@@ -4,6 +4,12 @@ fn reserve(id: u64, amount: u64, now: u64) -> super::Frame {
     Reserve {
         id,
         key: "a".into(),
+        permission: super::super::grants::Permission {
+            model: "test/a".into(),
+            upstream: None,
+            grants: vec![],
+            kinds: Default::default(),
+        },
         amount,
         used: 10,
         budget: 110,

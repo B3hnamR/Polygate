@@ -1,6 +1,7 @@
 mod admission;
 mod assets;
 mod catalog;
+mod grants;
 mod http;
 mod pipe;
 mod responses;

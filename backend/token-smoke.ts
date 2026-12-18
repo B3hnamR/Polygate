@@ -14,7 +14,11 @@ export async function verifyTokenLedger() {
     key.used = (key.used || 0) + tokens;
     charges.push(tokens);
   };
-  const reserve = (amount: number) => reserveNative(key, amount, record);
+  const target = {model: 'one/a', upstream: 'a'};
+  const reserve = (amount: number) => reserveNative(key, amount, record, target);
+  key.models = ['two/a'];
+  await assert.rejects(reserve(70), {status: 403, type: 'permission_error'});
+  key.models = ['one/a'];
   const first = reserve(70);
   await assert.rejects(reserve(31), {status: 429, type: 'insufficient_quota'});
   const hold = await first;

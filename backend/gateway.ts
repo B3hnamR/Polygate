@@ -184,7 +184,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
   let reservation:(Awaited<ReturnType<typeof reserveDispatch>>&{input:number;model:string;route:string})|undefined;let settledInput=0,settledOutput=0;const usedBy:{model:string;route:string;input:number;output:number}[]=[];
   const startAttempt=async (m:Model,route:string,input:number,amount:number)=>{
     const {id,budget,tpm}=k;
-    const hold=await reserveDispatch(k,amount);
+    const hold=await reserveDispatch(k,amount,m.id);
     try {
       if(controller.signal.aborted)throw controller.signal.reason;
       k=authenticate(req,false);

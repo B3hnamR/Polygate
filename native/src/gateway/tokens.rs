@@ -19,6 +19,7 @@ pub(super) enum Frame {
         id: u64,
         key: String,
         now: u64,
+        permission: super::grants::Permission,
         amount: u64,
         used: u64,
         budget: u64,
@@ -103,11 +104,15 @@ impl Ledger {
                 id,
                 key,
                 amount,
+                permission,
                 used,
                 budget,
                 tpm,
                 ..
             } => {
+                if !permission.allowed() {
+                    return Some((id, "forbidden".into()));
+                }
                 if amount > MAX_TOKENS || self.holds.contains_key(&id) {
                     return Some((id, "invalid".into()));
                 }
