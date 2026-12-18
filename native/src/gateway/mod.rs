@@ -13,6 +13,8 @@ mod inference;
 #[cfg(test)]
 mod input_loopback;
 mod metering;
+#[cfg(test)]
+mod model_loopback;
 mod model_writer;
 mod normalize;
 mod pipe;

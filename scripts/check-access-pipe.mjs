@@ -10,9 +10,11 @@ const script = `
   import { verifyAccess } from './backend/access-smoke';
   import { verifyTokenLedger } from './backend/token-smoke';
   import { verifyRouting } from './backend/routing/smoke';
-  import { prepareDatabase, databaseReady } from './backend/storage/native-init';
+  import { prepareDatabase, databaseReady, takeSnapshot } from './backend/storage/native-init';
   await Promise.all([prepareDatabase(), prepareDatabase()]);
   if (!databaseReady()) throw Error('Database initialization not acknowledged');
+  const restored=takeSnapshot();
+  if(restored.length!==1 || restored[0].name!=='A model 🌐 with spaces')throw Error('Invalid snapshot');
   await (await import('./backend/dispatch/smoke')).verifyDispatch();
   await verifyRouting();
   await verifyAccess();
@@ -55,7 +57,12 @@ try {
       assert.equal(initialized, false);
       assert.deepEqual(frame, {});
       initialized = true;
-      worker.stdin.write('I ok 0\n');
+      const row=JSON.stringify({id:'demo/a',name:'A model 🌐 with spaces'});
+      const bytes=Buffer.from('I row '+JSON.stringify(row)+'\nI ok 1\n');
+      const cut=bytes.indexOf('🌐')+1;
+      worker.stdin.write(bytes.subarray(0,cut));
+      await new Promise(resolve=>setTimeout(resolve,15));
+      worker.stdin.write(bytes.subarray(cut));
       continue;
     }
     assert.ok(initialized);

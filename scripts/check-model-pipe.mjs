@@ -11,23 +11,9 @@ import {fileURLToPath} from 'node:url';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const dir=mkdtempSync(join(tmpdir(),'pg-model-check-'));
-const script=`
-  import assert from 'node:assert/strict';
-  const {verifyModelWrites}=await import('./backend/storage/model-smoke');
-  const {commitCatalog,models,db}=await import('./backend/state');
-  await verifyModelWrites();
-  const row={id:'fixture/old',providerId:'fixture'};
-  await commitCatalog([row],[]);
-  await assert.rejects(commitCatalog([{...row,id:'fixture/new'}],[row.id]),/commit/);
-  assert.equal(models.get(row.id),row);
-  assert.equal(models.has('fixture/new'),false);
-  assert.deepEqual(db.query('SELECT id FROM models').all(),[{id:row.id}]);
-  await commitCatalog([],[row.id]);
-  assert.equal(models.size,0);
-  process.exit(0);
-`;
+
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('POLYGATE_')));
-const worker=spawn(process.execPath,['--preload','./tests/setup.ts','-e',script],{
+const worker=spawn(process.execPath,['--preload','./tests/setup.ts','./scripts/model-pipe.fixture.mjs'],{
   cwd:root,windowsHide:true,stdio:['pipe','pipe','inherit'],
   env:{...env,POLYGATE_STATE:dir,POLYGATE_HARNESS:'1',PG_V2_SMOKE:'1',POLYGATE_V2_QUEUE:'synthetic'},
 });
@@ -61,7 +47,6 @@ try{
         assert.equal(JSON.parse(data).id,key);
         db.query('INSERT OR REPLACE INTO models VALUES (?,?)').run(key,data);
       }
-      if(id===5)throw Error('synthetic disk failure');
       for(const key of removed)db.query('DELETE FROM models WHERE id=?').run(key);
     });
     if(id===5)assert.throws(()=>apply.immediate(),/synthetic disk failure/);
