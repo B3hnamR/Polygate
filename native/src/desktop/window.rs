@@ -87,7 +87,7 @@ pub async fn desktop(window: WebviewWindow, action: String, value: Value) -> Res
         return Ok(Value::Null);
     }
     if action == "verified" && settings.2 {
-        crate::VERIFIED.store(true, std::sync::atomic::Ordering::SeqCst);
+        super::VERIFIED.store(true, std::sync::atomic::Ordering::SeqCst);
         println!("WebView login, state and compact round trip passed");
         window.app_handle().exit(0);
         return Ok(json!(true));

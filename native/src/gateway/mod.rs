@@ -1,0 +1,136 @@
+mod assets;
+mod catalog;
+mod http;
+mod responses;
+use axum::Router;
+use http::{Backend, dispatch};
+use serde_json::Value;
+use std::{path::Path, process::Stdio, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    net::TcpListener,
+    process::{Child, Command},
+    time::timeout,
+};
+use uuid::Uuid;
+
+pub const ADDRESS: &str = "127.0.0.1:14317";
+pub const ORIGIN: &str = "http://127.0.0.1:14317";
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub struct Gateway {
+    worker: Child,
+    server: tokio::task::JoinHandle<()>,
+    pub token: String,
+}
+impl Drop for Gateway {
+    fn drop(&mut self) {
+        self.server.abort();
+        let _ = self.worker.start_kill();
+    }
+}
+impl Gateway {
+    pub async fn stop(&mut self) {
+        self.server.abort();
+        drop(self.worker.stdin.take());
+        if timeout(Duration::from_secs(5), self.worker.wait())
+            .await
+            .is_err()
+        {
+            let _ = self.worker.kill().await;
+        }
+    }
+    pub async fn start(root: &Path, profile: &Path, smoke: bool) -> Result<Self> {
+        let listener = TcpListener::bind(ADDRESS)
+            .await
+            .map_err(|e| format!("Cannot bind v2 gateway {ADDRESS}: {e}"))?;
+        let fixture = smoke && cfg!(debug_assertions) && std::env::args().any(|a| a == "--fixture");
+        let token = if fixture {
+            std::env::var("V2_TEST_TOKEN")?
+        } else {
+            format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+        };
+        let runtime = root.join(if cfg!(windows) {
+            "runtime/bun.exe"
+        } else {
+            "runtime/bun"
+        });
+
+        let projection = Uuid::new_v4().simple().to_string();
+        let mut cmd = Command::new(runtime);
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("POLYGATE_")
+            {
+                cmd.env_remove(k);
+            }
+        }
+        if smoke {
+            cmd.args(["--preload", "./tests/setup.ts"]);
+        }
+        if smoke {
+            cmd.env("PG_V2_SMOKE", if fixture { "0" } else { "1" });
+            std::fs::create_dir(profile.join("state"))?;
+            cmd.env("POLYGATE_HARNESS", "1");
+        }
+        cmd.current_dir(root)
+            .arg("backend/v2-worker.ts")
+            .env("POLYGATE_STATE", profile.join("state"))
+            .env("POLYGATE_V2_PROJECTION", &projection)
+            .env("POLYGATE_APP_DIR", root)
+            .env("POLYGATE_HOST", "127.0.0.1")
+            .env("POLYGATE_PORT", "0")
+            .env("POLYGATE_DESKTOP", "1")
+            .env("POLYGATE_ADMIN_TOKEN", &token)
+            .env("POLYGATE_UI_DIST", root.join("dist"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true);
+        if smoke {
+            cmd.env("POLYGATE_NO_DISCOVERY", "1")
+                .env("POLYGATE_TEST_MODE", "1");
+        }
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        let mut worker = cmd.spawn()?;
+        let mut lines = BufReader::new(worker.stdout.take().unwrap()).lines();
+        let port = timeout(Duration::from_secs(45), async {
+            while let Some(line) = lines.next_line().await? {
+                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                    if v["polygateReady"] == true && v["host"] == "127.0.0.1" && v["https"] == false
+                    {
+                        if let Some(port) = v["port"].as_u64().filter(|n| (1..=65535).contains(n)) {
+                            return Ok::<u64, std::io::Error>(port);
+                        }
+                    }
+                }
+            }
+            Err(std::io::Error::other(
+                "Compatibility worker exited before readiness",
+            ))
+        })
+        .await??;
+        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        let state = Backend {
+            projection,
+            db: crate::analytics::open(profile).await?,
+            url: format!("http://127.0.0.1:{port}"),
+            client,
+        };
+        let router = Router::new().fallback(dispatch).with_state(state);
+        let server = tokio::spawn(async move {
+            if let Err(e) = axum::serve(listener, router).await {
+                eprintln!("Gateway stopped: {e}");
+            }
+        });
+        Ok(Self {
+            worker,
+            server,
+            token,
+        })
+    }
+}

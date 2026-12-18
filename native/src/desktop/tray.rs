@@ -1,8 +1,5 @@
-use crate::{
-    gateway::{ADDRESS, ORIGIN},
-    show,
-    window::Settings,
-};
+use super::{show, window::Settings};
+use crate::gateway::{ADDRESS, ORIGIN};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tauri::{

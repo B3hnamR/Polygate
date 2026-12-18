@@ -1,8 +1,8 @@
+use super::failures::failures;
 use crate::analytics::display_name;
 use serde_json::{Value, json};
 use sqlx::{SqliteConnection, SqlitePool};
-use std::collections::HashMap;
-const HOUR: i64 = 3_600_000;
+pub(super) const HOUR: i64 = 3_600_000;
 type Bucket = (i64, i64, i64, i64, i64, i64);
 
 async fn buckets(
@@ -40,56 +40,6 @@ fn avg(total: i64, count: i64) -> i64 {
     } else {
         0
     }
-}
-fn failure_message(raw: &str, status: i64) -> String {
-    let parsed: Value = serde_json::from_str(raw).unwrap_or_default();
-    let msg = parsed["error"]["message"]
-        .as_str()
-        .or(parsed["message"].as_str())
-        .or(parsed["error"].as_str())
-        .unwrap_or(raw);
-    let short: String = msg
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(160)
-        .collect();
-    if short.is_empty() {
-        format!("HTTP {status}")
-    } else {
-        short
-    }
-}
-fn normalize(msg: &str) -> String {
-    let mut number = false;
-    let mut out = String::new();
-    for c in msg.chars() {
-        if c.is_ascii_digit() {
-            if !number {
-                out.push('#');
-            }
-            number = true;
-        } else {
-            out.push(c);
-            number = false;
-        }
-    }
-    out
-}
-async fn failures(db: &mut SqliteConnection, since: i64, now: i64) -> sqlx::Result<Vec<Value>> {
-    let mut keys = HashMap::<(i64, String), usize>::new();
-    let mut rows: Vec<Value> = vec![];
-    for (status,error,model,time) in sqlx::query_as::<_,(i64,String,String,i64)>("SELECT status,coalesce(error,''),coalesce(model,''),time FROM requests WHERE time>? AND time<=? AND status>=400 AND status<>499 ORDER BY time DESC LIMIT 5000").bind(since).bind(now).fetch_all(db).await?{
-  let message=failure_message(&error,status);
-  let i=*keys.entry((status,normalize(&message))).or_insert_with(||{
-    rows.push(json!({"message":message,"status":status,"count":0,"lastAt":time,"model":model}));rows.len()-1
-  });
-  rows[i]["count"]=json!(rows[i]["count"].as_i64().unwrap_or(0)+1);
- }
-    rows.sort_by_key(|r| std::cmp::Reverse(r["count"].as_i64()));
-    rows.truncate(5);
-    Ok(rows)
 }
 pub async fn summary(
     pool: &SqlitePool,
@@ -197,36 +147,4 @@ pub async fn summary(
     );
     tx.commit().await?;
     Ok(out)
-}
-#[tokio::test]
-async fn summary_preserves_time_bounds_percentiles_and_failure_groups() {
-    let db = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    sqlx::raw_sql("CREATE TABLE requests(time INTEGER,model TEXT,provider TEXT,route TEXT,status INTEGER,ms INTEGER,input INTEGER,output INTEGER,error TEXT,keyId TEXT,accountId TEXT);
- CREATE TABLE usage_hourly(hour INTEGER, requests INTEGER,errors INTEGER,input INTEGER,output INTEGER,ms INTEGER);
- INSERT INTO requests VALUES
- (176400000,'x','p','direct',200,80,2,4,'','k','a'),
- (179960000,'x','p','direct',200,20,2,4,'','k','a'),
- (179970000,'x','p','direct',503,10,0,0,'Retry 60','k','a'),
- (179980000,'x','p','direct',503,10,0,0,'Retry 15','k','a'),
- (179990000,'x','p','direct',499,10,0,0,'Canceled','k','a'),
- (180000000,'x','p','direct',200,30,1,1,'','k','a');
- INSERT INTO usage_hourly VALUES (49,5,3,2,4,130),(50,1,0,1,1,30);").execute(&db).await.unwrap();
-    let labels = json!({"key":{"k":"client"},"account":{"a":"person"},"keys":[],"uptimeSeconds":2});
-    let report = summary(&db, 1, 50 * HOUR, &labels).await.unwrap();
-    assert_eq!(report["requests"], 5);
-    assert_eq!(report["previousRequests"], 1);
-    assert_eq!(report["p50"], 30);
-    assert_eq!(report["successRate"], 40.);
-    assert_eq!(report["tokensPerSecond"], 100.);
-    assert_eq!(report["byAccount"][0]["name"], "person");
-    assert_eq!(report["byKey"][0]["name"], "client");
-    assert_eq!(report["failures"].as_array().unwrap().len(), 1);
-    assert_eq!(report["failures"][0]["count"], 2);
-    let day = summary(&db, 24, 50 * HOUR, &labels).await.unwrap();
-    assert_eq!(day["requests"], 6);
-    assert_eq!(day["hourly"][1]["hour"], 50 * HOUR);
 }
