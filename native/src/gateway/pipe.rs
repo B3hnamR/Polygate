@@ -24,6 +24,7 @@ pub(super) async fn serve(
     let init = format!("PGI {secret} {{}}");
     let mut prepared = false;
     let mut stopping = false;
+    let pool = format!("PGF {secret} ");
     let compatible = format!("PGC {secret} ");
     let catalog = format!("PGL {secret} ");
     let exact = format!("PGX {secret} ");
@@ -81,6 +82,9 @@ pub(super) async fn serve(
             stdin
                 .write_all(format!("D{} {}\n", req.id, req.decide()).as_bytes())
                 .await?;
+        } else if let Some(frame) = line.strip_prefix(&pool) {
+            let reply = crate::providers::pool::reply(frame)?;
+            stdin.write_all(reply.as_bytes()).await?;
         } else if let Some(frame) = line.strip_prefix(&compatible) {
             let reply = crate::providers::openai::reply(frame)?;
             stdin.write_all(reply.as_bytes()).await?;
