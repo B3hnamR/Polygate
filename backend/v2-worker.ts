@@ -3,6 +3,7 @@ import { prepareDatabase } from './storage/native-init';
 await prepareDatabase();
 const { startGateway } = await import('./main');
 if (process.env.PG_V2_SMOKE === '1') {
+  await (await import('./routing/smoke')).verifyRouting();
   await (await import('./access-smoke')).verifyAccess();
   await (await import('./queue-smoke')).verifyAdmission();
   await (await import('./token-smoke')).verifyTokenLedger();

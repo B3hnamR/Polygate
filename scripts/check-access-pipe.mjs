@@ -9,6 +9,11 @@ const bun = process.platform === 'win32' ? root + 'runtime/bun.exe' : 'bun';
 const script = `
   import { verifyAccess } from './backend/access-smoke';
   import { verifyTokenLedger } from './backend/token-smoke';
+  import { verifyRouting } from './backend/routing/smoke';
+  import { prepareDatabase, databaseReady } from './backend/storage/native-init';
+  await Promise.all([prepareDatabase(), prepareDatabase()]);
+  if (!databaseReady()) throw Error('Database initialization not acknowledged');
+  await verifyRouting();
   await verifyAccess();
   await verifyTokenLedger();
   process.exit(0);
@@ -24,14 +29,34 @@ const stopped = new Promise((resolve, reject) => {
 const timeout = setTimeout(() => worker.kill(), 10000);
 const access = ['invalid', 'invalid', '1:disabled', '1:expired', '1:budget', '1:ok', '1:ok', '1:rpm:60', '1:ok'];
 const tokens = ['forbidden', 'ok', 'budget', null, 'budget', 'allowance:60', 'ok', 'rate:60', null, 'ok'];
+let initialized = false;
+const routing = [
+  {picks:[3],reports:[{skipped:[0],extra:0,relaxed:false}]},
+  {picks:[2,3],reports:[{skipped:[1],extra:0,relaxed:false},{skipped:[0],extra:0,relaxed:false}]}
+];
 const charges = [20, 80];
 try {
   for await (const line of createInterface({input: worker.stdout})) {
     if (!line) continue;
-    const match = /^PG([AT]) synthetic (.+)$/.exec(line);
+    const match = /^PG([ATIR]) synthetic (.+)$/.exec(line);
     assert.ok(match, 'unexpected pipe message');
     const [, channel, payload] = match;
     const frame = JSON.parse(payload);
+    if (channel === 'I') {
+      assert.equal(initialized, false);
+      assert.deepEqual(frame, {});
+      initialized = true;
+      worker.stdin.write('I ok\n');
+      continue;
+    }
+    assert.ok(initialized);
+    if (channel === 'R') {
+      assert.equal(frame.rows.length, 4);
+      assert.equal(frame.needs.tools, true);
+      assert.deepEqual(frame.steps, frame.chain ? [2,'auto:fast','auto:smart'] : ['auto']);
+      worker.stdin.write('R'+frame.id+' '+JSON.stringify(routing.shift())+'\n');
+      continue;
+    }
     const reply = (channel === 'A' ? access : tokens).shift();
     assert.notEqual(reply, undefined);
     if (channel === 'A') {
@@ -53,8 +78,8 @@ try {
     }
   }
   assert.equal(await stopped, 0);
-  assert.equal(access.length + tokens.length + charges.length, 0);
-  console.log('Verified 9 authorization and 10 token frames with scripted replies.');
+  assert.equal(access.length + tokens.length + charges.length + routing.length, 0);
+  console.log('Verified startup, 2 routing, 9 authorization and 10 token frames with scripted replies.');
 } finally {
   clearTimeout(timeout);
   if (worker.exitCode === null) worker.kill();
