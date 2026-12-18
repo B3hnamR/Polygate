@@ -10,7 +10,8 @@ pub(super) async fn serve(
     stdout: ChildStdout,
     mut stdin: ChildStdin,
     secret: String,
-    ready: oneshot::Sender<u16>,
+    ready: oneshot::Sender<std::io::Result<u16>>,
+    state_dir: std::path::PathBuf,
 ) -> std::io::Result<()> {
     let mut lines = BufReader::new(stdout).lines();
     let mut ready = Some(ready);
@@ -19,9 +20,22 @@ pub(super) async fn serve(
     let auth = format!("PGA {secret} ");
     let mut ledger = super::tokens::Ledger::default();
     let tokens = format!("PGT {secret} ");
+    let init = format!("PGI {secret} {{}}");
+    let mut prepared = false;
     let prefix = format!("PGQ {secret} ");
     while let Some(line) = lines.next_line().await? {
-        if let Some(frame) = line.strip_prefix(&auth) {
+        if !prepared && line == init {
+            if let Err(e) = crate::storage::database::prepare(&state_dir).await {
+                if let Some(sender) = ready.take() {
+                    let _ = sender.send(Err(std::io::Error::other(format!(
+                        "Cannot initialize activity database: {e}"
+                    ))));
+                }
+                return Ok(());
+            }
+            prepared = true;
+            stdin.write_all(b"I ok\n").await?;
+        } else if let Some(frame) = line.strip_prefix(&auth) {
             let req: super::access::Request = serde_json::from_str(frame)
                 .map_err(|_| std::io::Error::other("Invalid access frame"))?;
             let id = req.id;
@@ -55,7 +69,8 @@ pub(super) async fn serve(
             for (id, ok) in replies {
                 stdin.write_all(format!("{id} {ok}\n").as_bytes()).await?;
             }
-        } else if ready.is_some()
+        } else if prepared
+            && ready.is_some()
             && let Ok(v) = serde_json::from_str::<Value>(&line)
             && v["polygateReady"] == true
             && v["host"] == "127.0.0.1"
@@ -63,7 +78,7 @@ pub(super) async fn serve(
             && let Some(port) = v["port"].as_u64().filter(|n| (1..=65535).contains(n))
             && let Some(sender) = ready.take()
         {
-            let _ = sender.send(port as u16);
+            let _ = sender.send(Ok(port as u16));
         }
     }
     Ok(())

@@ -91,6 +91,8 @@ for (const name of ['resolve', 'resolve4', 'resolve6', 'resolveAny', 'resolveCna
   (dns.promises as any)[name] = async (host: string) => { throw denied(`DNS ${host}`); };
 }
 
+// The harness must verify the empty directory before native schema creation.
+if (harness && process.env.POLYGATE_V2_QUEUE) await (await import('../backend/storage/native-init')).prepareDatabase();
 const state = await import('../backend/state');
 const { __capturePoolTestState } = await import('../backend/pool');
 const { __captureKeyTestState } = await import('../backend/keys');

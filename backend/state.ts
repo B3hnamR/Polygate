@@ -1,3 +1,4 @@
+import { databaseReady } from './storage/native-init';
 import { initializeLegacy } from './storage/legacy-schema';
 export { migrateHourly } from './storage/legacy-schema';
 import {prepareProviderData,dataPath,type Integration} from './storage/provider-paths';
@@ -146,7 +147,7 @@ export const db = readOnly ? (() => {
     return Database.deserialize(snapshot);
   } finally { source.close(); }
 })() : new Database(databasePath, { create: true });
-initializeLegacy(db);
+if (readOnly || !databaseReady()) initializeLegacy(db);
 let lastOutcomePrune = 0;
 export function tallyRoute(routeId: string, outcome: 'ok' | 'refused' | 'used_up' | 'redirected' | 'failed') {
   try {

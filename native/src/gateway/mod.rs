@@ -113,12 +113,14 @@ impl Gateway {
         let stdout = worker.stdout.take().unwrap();
         let stdin = worker.stdin.take().unwrap();
         let (ready, port) = tokio::sync::oneshot::channel();
+        let state_dir = profile.join("state");
         let pipe = tokio::spawn(async move {
-            if let Err(e) = pipe::serve(stdout, stdin, queue_secret, ready).await {
+            if let Err(e) = pipe::serve(stdout, stdin, queue_secret, ready, state_dir).await {
                 eprintln!("Worker pipe closed: {e}");
             }
         });
-        let port = timeout(Duration::from_secs(45), port).await??;
+        let ready = timeout(Duration::from_secs(45), port).await?;
+        let port = ready.map_err(|_| std::io::Error::other("Worker exited during startup"))??;
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())

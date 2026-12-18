@@ -1,5 +1,7 @@
 // The parent's anonymous stdin pipe closes on normal shutdown and on a crash.
-import { startGateway } from './main';
+import { prepareDatabase } from './storage/native-init';
+await prepareDatabase();
+const { startGateway } = await import('./main');
 if (process.env.PG_V2_SMOKE === '1') {
   await (await import('./access-smoke')).verifyAccess();
   await (await import('./queue-smoke')).verifyAdmission();
