@@ -1,7 +1,7 @@
 import { nativeEnabled } from './native-pipe';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { settings, models, record, saveModel, redactError } from './state';
-import { authenticate, authenticateRequest, checkDispatchRate, modelAllowed, reserveDispatch } from './keys';
+import { authenticate, authorizeClient, authenticateRequest, checkDispatchRate, modelAllowed, reserveDispatch } from './keys';
 import { NativeQueue } from './native-queue';
 import { AdmissionQueue, GatewayError } from './queue';
 import { toChat, fromChat, collect, stream, observeSse, lfBody, type Protocol } from './protocols';
@@ -33,7 +33,7 @@ export const queue = nativeEnabled
   : new AdmissionQueue(settings.maxConcurrent, settings.maxQueue);
 export async function readJson(req:IncomingMessage,limit=8*1024*1024){let size=0;const chunks:Buffer[]=[];for await(const c of req){size+=c.length;if(size>limit)throw new GatewayError(limit>=1024*1024?`Request exceeds ${limit/1024/1024} MiB`:`Request exceeds ${Math.round(limit/1024)} KiB`,413,'request_too_large');chunks.push(Buffer.from(c));}try{const b=JSON.parse(Buffer.concat(chunks).toString()||'{}');if(!b||typeof b!=='object'||Array.isArray(b))throw new Error();return b;}catch{throw new GatewayError('Request body must be a JSON object',400,'invalid_json');}}
 export function json(res:ServerResponse,status:number,data:any){res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify(data));}
-export const clientKey=(req:IncomingMessage)=>authenticate(req,false);
+export const clientKey=(req:IncomingMessage)=>authorizeClient(req);
 // How many times one request may move to another exit after one was used up: every exit gets its turn, within reason (each move can cost a check).
 const maxSwitches=()=>Math.min(10,Math.max(3,settings.routes.filter(r=>r.enabled).length));
 const providerEnabled=(m:Model)=>settings.providers.some(p=>p.id===m.providerId&&p.enabled);

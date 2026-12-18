@@ -22,7 +22,7 @@ import { startPoolMaintenance } from './pool';
 import { startExitRecheck } from './transport';
 import { prometheus, scrapeState } from './metrics';
 import { httpsRuntime, startHttps, stopHttps } from './https';
-import { authenticate, authenticateRequest, flushKeys, modelAllowed } from './keys';
+import { authenticateRequest, flushKeys, modelAllowed } from './keys';
 import { version } from './version';
 import { closeSocksBridges } from './socks-bridge';
 import { logEvent, captureConsole, adminAction } from './logbook';
@@ -122,7 +122,7 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
       const native=process.env.POLYGATE_V2_PROJECTION;
       if(native&&equal(String(req.headers['x-pg-projection']||''),native)){
         if(p==='/v1/models'&&req.method==='GET'){
-          const key=clientKey(req);
+          const key=await clientKey(req);
           return json(res,200,{
             providers:settings.providers.filter(x=>x.enabled).map(x=>x.id),
             chains:(settings.chains||[]).filter(c=>c.enabled).map(c=>c.name),
@@ -131,21 +131,21 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
           });
         }
         if(p==='/v1/messages/count_tokens'&&req.method==='POST'){
-          clientKey(req);
+          await clientKey(req);
           return json(res,200,{authorized:true});
         }
       }
-      if(p==='/v1/models'&&req.method==='GET'){const k=clientKey(req);return json(res,200,{object:'list',data:[{id:'auto',object:'model',owned_by:'polygate'},...(settings.chains||[]).filter(c=>c.enabled).map(c=>({id:c.name,object:'model',owned_by:'polygate-chain'})),...[...models.values()].filter(m=>settings.providers.some(x=>x.id===m.providerId&&x.enabled)&&m.state!=='unavailable'&&modelAllowed(k,m.id)).map(m=>({id:m.id,object:'model',owned_by:m.providerId}))]});}
+      if(p==='/v1/models'&&req.method==='GET'){const k=await clientKey(req);return json(res,200,{object:'list',data:[{id:'auto',object:'model',owned_by:'polygate'},...(settings.chains||[]).filter(c=>c.enabled).map(c=>({id:c.name,object:'model',owned_by:'polygate-chain'})),...[...models.values()].filter(m=>settings.providers.some(x=>x.id===m.providerId&&x.enabled)&&m.state!=='unavailable'&&modelAllowed(k,m.id)).map(m=>({id:m.id,object:'model',owned_by:m.providerId}))]});}
       if(req.method==='POST'&&['/v1/chat/completions','/v1/completions','/v1/responses','/v1/messages'].includes(p))return await inference(req,res,p.endsWith('/responses')?'responses':p.endsWith('/messages')?'anthropic':p.endsWith('/completions')&&!p.includes('/chat/')?'completions':'chat');
-      if(p==='/v1/messages/count_tokens'&&req.method==='POST'){clientKey(req);const b=await readJson(req);return json(res,200,{input_tokens:Math.ceil(JSON.stringify(b).length/4),estimated:true});}
-      if(p==='/v1/audio/transcriptions'&&req.method==='POST'){clientKey(req);return await handleDeepaiTranscribe(req,res);}
-      if(p==='/v1/deepai/web_search'&&req.method==='POST'){clientKey(req);return await handleDeepaiWebSearch(req,res);}
-      if(p==='/v1/deepai/find_service'&&req.method==='POST'){clientKey(req);return await handleDeepaiFindService(req,res);}
-      if(p==='/v1/deepai/theos'&&req.method==='GET'){clientKey(req);return await handleDeepaiTheosExtension(req,res,url);}
-      if(p==='/v1/deepai/usage'&&req.method==='GET'){clientKey(req);return await handleDeepaiUsageExtension(req,res,url);}
+      if(p==='/v1/messages/count_tokens'&&req.method==='POST'){await clientKey(req);const b=await readJson(req);return json(res,200,{input_tokens:Math.ceil(JSON.stringify(b).length/4),estimated:true});}
+      if(p==='/v1/audio/transcriptions'&&req.method==='POST'){await clientKey(req);return await handleDeepaiTranscribe(req,res);}
+      if(p==='/v1/deepai/web_search'&&req.method==='POST'){await clientKey(req);return await handleDeepaiWebSearch(req,res);}
+      if(p==='/v1/deepai/find_service'&&req.method==='POST'){await clientKey(req);return await handleDeepaiFindService(req,res);}
+      if(p==='/v1/deepai/theos'&&req.method==='GET'){await clientKey(req);return await handleDeepaiTheosExtension(req,res,url);}
+      if(p==='/v1/deepai/usage'&&req.method==='GET'){await clientKey(req);return await handleDeepaiUsageExtension(req,res,url);}
       if((p==='/v1/agent/turns'||p==='/v1/freebuff/agent/turns')&&req.method==='POST'){const k=await authenticateRequest(req);return await handleFreebuffAgentTurn(req,res,k);}
       const freebuffTools:Record<string,FreebuffHostedToolName>={'/v1/freebuff/tools/web-search':'web-search','/v1/freebuff/tools/web-fetch':'web-fetch','/v1/freebuff/tools/docs-search':'docs-search','/v1/freebuff/tools/generate-image':'generate-image','/v1/freebuff/title':'title','/v1/freebuff/quick-status':'quick-status'};
-      if(req.method==='POST'&&Object.hasOwn(freebuffTools,p)){clientKey(req);return await handleFreebuffToolHttp(req,res,freebuffTools[p],readJson,json);}
+      if(req.method==='POST'&&Object.hasOwn(freebuffTools,p)){await clientKey(req);return await handleFreebuffToolHttp(req,res,freebuffTools[p],readJson,json);}
       if(req.method==='GET'&&!p.startsWith('/v1/')){
         const root=process.env.POLYGATE_UI_DIST||path.resolve('dist');let decoded:string;try{decoded=decodeURIComponent(p);}catch{throw new GatewayError('Invalid asset path',400);}
         const target=path.resolve(root,'.'+decoded);if(!target.startsWith(path.resolve(root)+path.sep)&&target!==path.resolve(root))throw new GatewayError('Invalid asset path',400);

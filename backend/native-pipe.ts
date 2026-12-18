@@ -1,5 +1,4 @@
-// Multiplex the two request types over one anonymous pipe. Only key IDs and
-// numeric limits cross this boundary. Never send client credentials or prompts.
+// Multiplex admission, token and authorization requests over one anonymous pipe. Use temporary fingerprints and policy metadata. Never send client credentials or prompts.
 const secret = process.env.POLYGATE_V2_QUEUE;
 export const nativeEnabled = Boolean(secret);
 type Reply = (decision: string) => void;
@@ -31,7 +30,7 @@ export function listen(id: string, reply: Reply) {
 
 export function forget(id: string) { replies.delete(id); }
 
-export function sendFrame(channel: 'PGQ' | 'PGT', frame: object) {
+export function sendFrame(channel: 'PGQ' | 'PGT' | 'PGA', frame: object) {
   if (closed) return;
   process.stdout.write('\n' + channel + ' ' + secret + ' ' + JSON.stringify(frame) + '\n');
 }

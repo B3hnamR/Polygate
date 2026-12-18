@@ -8,7 +8,8 @@ import { networkFetch, testRoute } from './transport';
 import { GatewayError } from './queue';
 import { logEvent, queryEvents, type Level } from './logbook';
 import { readiness, json } from './gateway';
-import { authenticate } from './keys';
+import { authenticate, authorizeClient } from './keys';
+import { nativeEnabled } from './native-pipe';
 import { serverConfig, clientIp } from './auth';
 import { version } from './version';
 import type { AgentMcpSelection, ApiKey, McpServer, McpSettings } from './types';
@@ -438,10 +439,17 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse, p: st
   if (!cfg.enabled) throw new GatewayError('The MCP hub is turned off. Turn it on in Polygate, on the MCP page.', 404, 'mcp_disabled');
   const scope = p === '/mcp' || p === '/mcp/' ? '' : decodePath(p.slice(5)).replace(/\/$/, '');
   let key: ApiKey;
-  try { key = authenticate(req, false); }
+  let admitted: AdmittedKey;
+  try {
+    // Capture the original identity before yielding. Rotation can mutate the same object.
+    key = authenticate(req, false);
+    admitted = admitKey(key)!;
+    if (nativeEnabled && (await authorizeClient(req)) !== key) {
+      throw new GatewayError('Client API key changed', 403, 'permission_error');
+    }
+  }
   catch (e: any) { logEvent('warn', 'mcp', `MCP client refused from ${clientIp(req)}: ${e.message}`); throw e; }
   if (scope && scope !== 'polygate' && !cfg.servers.some(s => s.name === scope)) throw new GatewayError(`No MCP server named "${scope}" on this hub`, 404, 'not_found');
-  const admitted = admitKey(key)!;
   // No server-initiated stream: tools changes are picked up when the client lists them again.
   if (req.method === 'GET') { res.writeHead(405, { allow: 'POST, DELETE' }); res.end(); return; }
   if (req.method === 'DELETE') { sessions.delete(String(req.headers['mcp-session-id'] || '')); res.writeHead(204); res.end(); return; }

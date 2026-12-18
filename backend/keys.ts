@@ -1,3 +1,4 @@
+import { nativeAccess } from './native-access';
 import { nativeEnabled } from './native-pipe';
 import { checkNativeRate, reserveNative } from './native-tokens';
 import type { IncomingMessage } from 'node:http';
@@ -45,12 +46,8 @@ export function tokenOf(req: IncomingMessage) {
 export function authenticate(req: IncomingMessage, count = false): ApiKey {
   // A valid key is accepted even from an address that is paused for bad keys: on a desktop, or behind a proxy without the trust flag,
   // every client shares one address, and one misconfigured client must not lock out the others. Only failures are throttled.
-  const ip = clientIp(req); const value = tokenOf(req); const key = value ? settings.keys.find(k => equal(k.value, value)) : undefined;
-  if (!key) { const wait = keyGate.retryAfter(ip); if (wait) throw limited('Too many invalid API keys from this address. Try again later.', wait, 'rate_limited'); keyGate.fail(ip); throw new GatewayError('Invalid gateway API key', 401, 'authentication_error'); }
-  keyGate.clear(ip);
-  if (!key.enabled) throw new GatewayError('This API key is disabled', 403, 'permission_error');
-  if (key.expiresAt && key.expiresAt < Date.now()) throw new GatewayError(`This API key expired on ${new Date(key.expiresAt).toISOString().slice(0, 10)}`, 403, 'key_expired');
-  if (key.budget && (key.used || 0) >= key.budget) { notify('Token budget used up', `Key "${key.name}" reached its ${key.budget.toLocaleString()} token budget.`, 'warning', 'budget-' + key.id, 3600000); throw new GatewayError(`Token budget of ${key.budget.toLocaleString()} reached for this key`, 429, 'insufficient_quota'); }
+  const ip = clientIp(req); const value = tokenOf(req); const matched = value ? settings.keys.find(k => equal(k.value, value)) : undefined;
+  const key = validateKey(ip, matched);
   if (!count) return key;
   const now = Date.now(); const cutoff = now - 60000;
   const reqs = (reqWindow.get(key.id) || []).filter(t => t > cutoff);
@@ -59,14 +56,39 @@ export function authenticate(req: IncomingMessage, count = false): ApiKey {
   reqs.push(now); reqWindow.set(key.id, reqs);
   key.requests = (key.requests || 0) + 1; key.lastUsed = now; saveSoon(); return key;
 }
-// Revalidate after the pipe round trip before consuming the RPM slot.
-export async function authenticateRequest(req: IncomingMessage) {
-  if (nativeEnabled) {
-    const key = authenticate(req, false);
-    await checkNativeRate(key);
-  }
-  return authenticate(req, true);
+// Keep the worker's failure throttle, notifications and final live-state check.
+function validateKey(ip: string, key?: ApiKey) {
+  if (!key) { const wait = keyGate.retryAfter(ip); if (wait) throw limited('Too many invalid API keys from this address. Try again later.', wait, 'rate_limited'); keyGate.fail(ip); throw new GatewayError('Invalid gateway API key', 401, 'authentication_error'); }
+  keyGate.clear(ip);
+  if (!key.enabled) throw new GatewayError('This API key is disabled', 403, 'permission_error');
+  if (key.expiresAt && key.expiresAt < Date.now()) throw new GatewayError(`This API key expired on ${new Date(key.expiresAt).toISOString().slice(0, 10)}`, 403, 'key_expired');
+  if (key.budget && (key.used || 0) >= key.budget) { notify('Token budget used up', `Key "${key.name}" reached its ${key.budget.toLocaleString()} token budget.`, 'warning', 'budget-' + key.id, 3600000); throw new GatewayError(`Token budget of ${key.budget.toLocaleString()} reached for this key`, 429, 'insufficient_quota'); }
+  return key;
 }
+
+export async function authorizeClient(req: IncomingMessage, count = false): Promise<ApiKey> {
+  if (!nativeEnabled) return authenticate(req, count);
+  const ip = clientIp(req);
+  const value = tokenOf(req);
+  const result = await nativeAccess(settings.keys, value, count);
+  if (!result) return validateKey(ip);
+  const {entry, status, wait} = result;
+  // A dashboard edit, rotation or deletion can occur while awaiting Rust.
+  const key = validateKey(ip, settings.keys.find(k => k.id === entry.id && equal(k.value, value)));
+  if (status === 'rpm') throw limited(`Request rate limit of ${entry.rpm}/min reached for this key`, wait);
+  if (status === 'rate') throw limited(`Token rate limit of ${entry.tpm}/min reached for this key`, wait);
+  if (status !== 'ok') throw new GatewayError('Client key access denied', 403, 'permission_error');
+  if (count) {
+    if ((key.rpm || 0) !== entry.rpm || (key.tpm || 0) !== entry.tpm)
+      throw limited('Rate limits changed. Retry the request.', 1);
+    key.requests = (key.requests || 0) + 1;
+    key.lastUsed = Date.now();
+    saveSoon();
+  }
+  return key;
+}
+
+export const authenticateRequest = (req: IncomingMessage) => authorizeClient(req, true);
 
 export async function checkDispatchRate(key: ApiKey) {
   if (nativeEnabled) return checkNativeRate(key);
