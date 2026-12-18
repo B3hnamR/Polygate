@@ -30,7 +30,7 @@ export function listen(id: string, reply: Reply) {
 
 export function forget(id: string) { replies.delete(id); }
 
-export function sendFrame(channel: 'PGQ' | 'PGT' | 'PGA' | 'PGI' | 'PGR' | 'PGL', frame: object) {
+export function sendFrame(channel: 'PGQ' | 'PGT' | 'PGA' | 'PGI' | 'PGR' | 'PGL' | 'PGX', frame: object) {
   if (closed) return;
   process.stdout.write('\n' + channel + ' ' + secret + ' ' + JSON.stringify(frame) + '\n');
 }

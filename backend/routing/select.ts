@@ -1,6 +1,6 @@
-import { settings, models } from '../state';
+import { settings } from '../state';
 import { rankedModels } from '../providers';
-import { qwenAlias } from '../providers/qwenwork/options';
+import { resolveExact } from './exact';
 import { GatewayError } from '../queue';
 import { modelAllowed } from '../keys';
 import { resetTime } from '../exhaustion';
@@ -42,12 +42,8 @@ function reference(requested: string, key: ApiKey | undefined, needs: Needs, ski
   return out;
 }
 
-function exactModel(requested: string, key?: ApiKey) {
-  let exact = models.get(requested);
-  if (!exact) {
-    const all = rankedModels();
-    exact = all.find(m => m.upstreamId === requested) || qwenAlias(requested, all);
-  }
+async function exactModel(requested: string, key?: ApiKey) {
+  const exact = await resolveExact(requested);
   if (!exact) throw new GatewayError('Unknown model. Use a model from /v1/models.', 404, 'model_not_found');
   const provider = exact.providerId;
   if (!settings.providers.some(p => p.id === provider && p.enabled)) {
