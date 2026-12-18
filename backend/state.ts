@@ -1,3 +1,4 @@
+import { modelStore } from './storage/models';
 import { databaseReady } from './storage/native-init';
 import { initializeLegacy } from './storage/legacy-schema';
 export { migrateHourly } from './storage/legacy-schema';
@@ -156,14 +157,7 @@ export function tallyRoute(routeId: string, outcome: 'ok' | 'refused' | 'used_up
     if (Date.now() - lastOutcomePrune > 3600000) { lastOutcomePrune = Date.now(); db.query('DELETE FROM route_outcomes WHERE day < ?').run(Math.floor(Date.now() / 86400000) - 90); }
   } catch { /* a counter is never worth failing a request */ }
 }
-export const models = new Map<string, Model>();
-for (const row of db.query('SELECT data FROM models').all() as {data: string}[]) { try { const m = JSON.parse(row.data); models.set(m.id, m); } catch { /* a damaged row is skipped; the next catalog refresh adds the model again */ } }
-const modelGenerations = new Map<string, number>();
-const modelInstanceGenerations = new WeakMap<Model, number>();
-for (const m of models.values()) modelInstanceGenerations.set(m, 0);
-export function saveModel(m: Model) { const generation = modelGenerations.get(m.id) || 0; const previous = modelInstanceGenerations.get(m); if (previous !== undefined && previous !== generation) return; modelInstanceGenerations.set(m, generation); models.set(m.id, m); db.query('INSERT OR REPLACE INTO models VALUES (?,?)').run(m.id, JSON.stringify(m)); }
-export function removeModel(id: string) { db.query('DELETE FROM models WHERE id=?').run(id); modelGenerations.set(id, (modelGenerations.get(id) || 0) + 1); models.delete(id); }
-export function removeModels(providerId: string) { for (const [id, m] of models) if (m.providerId === providerId) removeModel(id); }
+export const { models, saveModel, removeModel, removeModels, commitCatalog } = modelStore(db);
 let lastPrune = 0;
 export function record(row: LogRow) {
   db.query('INSERT INTO requests (id,time,model,provider,protocol,route,status,ms,input,output,error,keyId,fault,detail,session,accountId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(row.id,row.time,row.model,row.provider,row.protocol,row.route,row.status,row.ms,row.input,row.output,row.error.slice(0,800),row.keyId,row.fault?1:0,row.detail??null,row.session||null,row.accountId||null);
