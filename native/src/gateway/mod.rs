@@ -4,6 +4,7 @@ mod assets;
 mod catalog;
 mod grants;
 mod http;
+mod inference;
 mod pipe;
 mod responses;
 mod tokens;

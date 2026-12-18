@@ -93,7 +93,10 @@ pub(super) async fn dispatch(
     let count = parts.method == "POST" && parts.uri.path() == "/v1/messages/count_tokens";
     parts.headers.remove("x-pg-projection");
     let scrape = parts.method == "GET" && parts.uri.path() == "/metrics";
-    if count || models || scrape {
+    let format = (parts.method == "POST")
+        .then(|| crate::protocol::Format::route(parts.uri.path()))
+        .flatten();
+    if count || models || scrape || format.is_some() {
         parts.headers.insert(
             "x-pg-projection",
             backend
@@ -116,7 +119,15 @@ pub(super) async fn dispatch(
     }
     let upstream = outbound.send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
     let mut headers = upstream.headers().clone();
+    let projection = headers.remove("x-pg-reply");
     if upstream.status() == StatusCode::OK {
+        if let Some(marker) = projection {
+            let format = format.ok_or(StatusCode::BAD_GATEWAY)?;
+            if marker != "collected" {
+                return Err(StatusCode::BAD_GATEWAY);
+            }
+            return super::inference::convert(format, upstream, headers).await;
+        }
         if scrape {
             return responses::scrape(&backend, upstream, headers).await;
         }

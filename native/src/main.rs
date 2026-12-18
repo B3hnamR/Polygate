@@ -2,6 +2,7 @@
 mod analytics;
 mod desktop;
 mod gateway;
+mod protocol;
 mod routing;
 mod storage;
 
