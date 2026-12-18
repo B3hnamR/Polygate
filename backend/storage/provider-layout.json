@@ -1,0 +1,10 @@
+{
+  "zai": ["zai-generator", "zai-autogen.json", "genenv", "ms-playwright"],
+  "deepai": ["proxies/deepai_clean_proxies.json"],
+  "freebuff": ["freebuff-device-key.json", "freebuff-device-journal", "freebuff-workspace-pending.json"],
+  "qwenwork": ["qwenwork-signup"],
+  "workbuddy": [],
+  "opencode": ["bridge", "unused-protocol-settings.json"],
+  "kilo": [],
+  "nexamodel": []
+}

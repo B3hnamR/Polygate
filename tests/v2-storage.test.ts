@@ -93,3 +93,16 @@ test('runtime migration is local, repeatable and never overwrites a conflict', (
   expect(readFileSync(file, 'utf8')).toBe('second');
   expect(() => dataPath(root, '../unsafe' as any)).toThrow();
 });
+
+test('a later provider conflict leaves earlier source files in place',()=>{
+  const {root}=fixture();
+  prepareProviderData(root);
+  const old=join(root,'zai-autogen.json');
+  writeFileSync(old,'first');
+  writeFileSync(join(root,'freebuff-device-key.json'),'old');
+  const target=join(dataPath(root,'freebuff'),'freebuff-device-key.json');
+  writeFileSync(target,'new');
+  expect(()=>prepareProviderData(root)).toThrow('Neither copy was overwritten');
+  expect(readFileSync(old,'utf8')).toBe('first');
+  expect(readFileSync(target,'utf8')).toBe('new');
+});

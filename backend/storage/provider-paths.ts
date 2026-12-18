@@ -1,16 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 
-const priorPaths = {
-  zai: ['zai-generator', 'zai-autogen.json', 'genenv', 'ms-playwright'],
-  deepai: ['proxies/deepai_clean_proxies.json'],
-  freebuff: ['freebuff-device-key.json', 'freebuff-device-journal', 'freebuff-workspace-pending.json'],
-  qwenwork: ['qwenwork-signup'],
-  workbuddy: [],
-  opencode: ['bridge', 'unused-protocol-settings.json'],
-  kilo: [],
-  nexamodel: [],
-} as const;
+import priorPaths from './provider-layout.json';
 export type Integration = keyof typeof priorPaths;
 
 export function dataPath(root: string, kind: Integration) {
@@ -28,23 +19,30 @@ function ensureChild(parent: string, name: string) {
 
 // The only migration source is this v2 profile. Never inspect a sibling installation.
 export function prepareProviderData(root: string) {
+  const moves:[string,string][]=[];
   const base = ensureChild(root, 'providers');
   for (const kind of Object.keys(priorPaths) as Integration[]) {
     const data = ensureChild(ensureChild(base, kind), 'data');
     for (const relative of priorPaths[kind]) {
-      const old = join(root, relative);
-      if (!existsSync(old)) continue;
-      if (
-        lstatSync(old).isSymbolicLink() ||
-        (relative.includes('/') && lstatSync(join(root, 'proxies')).isSymbolicLink())
-      ) {
-        throw Error('Refusing to relocate linked provider data');
+      const nested=relative.includes('/');
+      if(nested){
+        const parent=lstatSync(join(root,'proxies'),{throwIfNoEntry:false});
+        if(!parent)continue;
+        if(!parent.isDirectory()||parent.isSymbolicLink())throw Error('Invalid proxy folder');
       }
-      const target = join(data, relative);
-      if (existsSync(target))
-        throw Error('Both old and new v2 data exist for ' + kind + '. Neither copy was overwritten.');
-      if (relative.includes('/')) ensureChild(data, 'proxies');
-      renameSync(old, target);
+      const old=join(root,relative);
+      const info=lstatSync(old,{throwIfNoEntry:false});
+      if(!info)continue;
+      if(info.isSymbolicLink()||(!info.isDirectory()&&!info.isFile()))throw Error('Refusing to relocate linked provider data');
+      if(nested)ensureChild(data,'proxies');
+      const target=join(data,relative);
+      if(lstatSync(target,{throwIfNoEntry:false}))
+        throw Error('Both old and new v2 data exist for '+kind+'. Neither copy was overwritten.');
+      moves.push([old,target]);
     }
+  }
+  for(const [old,target] of moves){
+    if(lstatSync(target,{throwIfNoEntry:false}))throw Error('Provider destination changed during migration');
+    renameSync(old,target);
   }
 }
