@@ -29,13 +29,14 @@ pub(super) fn completion(chat: &Value, model: &str, stream: bool) -> Option<Valu
         );
     }
     if !stream || !choice.is_null() {
-        let text = if stream {
-            None
+        let content = &choice["message"]["content"];
+        let text = if !stream && !content.is_null() {
+            content.clone()
+        } else if choice["delta"]["content"].is_null() {
+            json!("")
         } else {
-            choice["message"]["content"].as_str()
-        }
-        .or_else(|| choice["delta"]["content"].as_str())
-        .unwrap_or_default();
+            choice["delta"]["content"].clone()
+        };
         let finish = choice["finish_reason"]
             .as_str()
             .or(if stream { None } else { Some("stop") });
