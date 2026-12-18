@@ -1,0 +1,92 @@
+use super::{
+    ensure_key,
+    vault::load,
+    vault_write::{commit, save, snapshot},
+};
+use serde_json::{Value, json};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+fn settings(n: u64) -> Value {
+    json!({"providers":[
+        {"id":"zai","kind":"zai","name":"fixture"},
+        {"id":"../模型","kind":"openai"},
+        {"id":"nexamodel","kind":"openai"},
+        {"id":"opencode","kind":"free"}
+    ],"zai":{"value":n},"deepai":{"value":true},"customOption":"retained"})
+}
+
+fn files(root: &Path, kind: &str) -> Vec<PathBuf> {
+    let mut files = fs::read_dir(root.join("providers").join(kind))
+        .unwrap()
+        .map(|r| r.unwrap().path())
+        .collect::<Vec<_>>();
+    files.sort();
+    files
+}
+
+#[test]
+fn interrupted_switch_cleans_only_new_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ensure_key(root).unwrap();
+    save(root, settings(1)).unwrap();
+    let old = files(root, "zai");
+    let stable = files(root, "deepai");
+    let bytes = fs::read(&stable[0]).unwrap();
+    let manifest = fs::read(root.join("settings.vault")).unwrap();
+    let result = commit(root, settings(2), |_, _| {
+        assert_eq!(files(root, "zai").len(), 2);
+        assert_eq!(load(root)?.unwrap(), settings(1));
+        Err(io::Error::other("simulated replacement failure"))
+    });
+    assert!(result.is_err());
+    assert_eq!(files(root, "zai"), old);
+    assert_eq!(fs::read(root.join("settings.vault")).unwrap(), manifest);
+    save(root, settings(2)).unwrap();
+    assert!(!old[0].exists());
+    assert_eq!(fs::read(&stable[0]).unwrap(), bytes);
+    assert_eq!(load(root).unwrap().unwrap(), settings(2));
+}
+
+#[test]
+fn invalid_inputs_or_lost_key_cannot_replace_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ensure_key(root).unwrap();
+    save(root, settings(1)).unwrap();
+    let index = root.join("settings.vault");
+    let old = fs::read(&index).unwrap();
+    assert!(save(root, json!({"providers":[{}]})).is_err());
+    let file = files(root, "zai").remove(0);
+    let bytes = fs::read(&file).unwrap();
+    fs::write(&file, b"broken").unwrap();
+    assert!(save(root, settings(2)).is_err());
+    assert!(snapshot(root, 1).is_err());
+    fs::write(&file, bytes).unwrap();
+    fs::remove_file(root.join("vault.key")).unwrap();
+    assert!(save(root, settings(2)).is_err());
+    assert!(!root.join("vault.key").exists());
+    assert_eq!(fs::read(index).unwrap(), old);
+}
+
+#[test]
+fn snapshot_is_independent_and_never_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ensure_key(root).unwrap();
+    save(root, settings(1)).unwrap();
+    snapshot(root, 123).unwrap();
+    save(root, settings(2)).unwrap();
+    assert!(snapshot(root, 123).is_err());
+    let restore = tempfile::tempdir().unwrap();
+    fs::copy(root.join("vault.key"), restore.path().join("vault.key")).unwrap();
+    fs::copy(
+        root.join("settings.vault.before-restore-123"),
+        restore.path().join("settings.vault"),
+    )
+    .unwrap();
+    assert_eq!(load(restore.path()).unwrap().unwrap(), settings(1));
+}

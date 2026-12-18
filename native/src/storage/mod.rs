@@ -7,6 +7,8 @@ mod vault;
 #[cfg(test)]
 mod vault_parity;
 mod vault_write;
+#[cfg(test)]
+mod vault_write_tests;
 
 use std::{fs, io, path::Path};
 
