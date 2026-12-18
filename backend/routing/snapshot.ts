@@ -43,17 +43,24 @@ export function routingSnapshot(
   return {input, rows, eligible};
 }
 
-export async function planSnapshot(
-  requested: string, key: ApiKey | undefined, needs: Needs, skipped: string[], chain?: Chain
+export async function resolveSnapshot(
+  requested: string, key: ApiKey | undefined, needs: Needs, chain?: Chain
 ) {
   const {input, rows, eligible} = routingSnapshot(requested, key, needs, chain);
-  if (!input.steps.length || !rows.length) return [];
+  if (!input.steps.length || !rows.length) return { picks: [], reports: [], eligible };
   const plan = await selectNative(input, rows);
   const picks = plan.picks.map(i => eligible[i]);
   if (picks.some(m => models.get(m.id) !== m)) {
     throw new GatewayError('The model catalog changed. Retry the request.', 503, 'models_unavailable');
   }
-  for (const report of plan.reports) {
+  return {picks, reports: plan.reports, eligible};
+}
+
+export async function planSnapshot(
+  requested: string, key: ApiKey | undefined, needs: Needs, skipped: string[], chain?: Chain
+) {
+  const {picks, reports, eligible} = await resolveSnapshot(requested, key, needs, chain);
+  for (const report of reports) {
     const reasons = report.skipped.map(i => {
       const m = eligible[i];
       const reason = lacks(m, needs)?.short ?? 'route unavailable';
