@@ -1,4 +1,4 @@
-use super::{ADDRESS, responses};
+use super::responses;
 use axum::{
     body::{Body, HttpBody},
     extract::{Request, State},
@@ -7,6 +7,7 @@ use axum::{
 };
 #[derive(Clone)]
 pub(super) struct Backend {
+    pub(super) address: &'static str,
     pub(super) projection: String,
     pub(super) db: sqlx::SqlitePool,
     pub(super) url: String,
@@ -36,7 +37,9 @@ pub(super) async fn dispatch(
         .headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
-        .is_none_or(|v| v != ADDRESS && v != "localhost:14317")
+        .is_none_or(|v| {
+            v != backend.address && v != backend.address.replace("127.0.0.1", "localhost")
+        })
     {
         return Err(StatusCode::FORBIDDEN);
     }

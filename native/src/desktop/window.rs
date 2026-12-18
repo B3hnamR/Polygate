@@ -65,7 +65,8 @@ fn startup(enabled: bool, minimized: bool) -> std::io::Result<()> {
 #[tauri::command]
 pub async fn desktop(window: WebviewWindow, action: String, value: Value) -> Result<Value, String> {
     if window.label() != "main"
-        || window.url().map_err(err)?.origin().ascii_serialization() != crate::gateway::ORIGIN
+        || window.url().map_err(err)?.origin().ascii_serialization()
+            != crate::gateway::origin(window.state::<Settings>().2)
     {
         return Err("Unexpected origin".into());
     }

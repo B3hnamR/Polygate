@@ -48,7 +48,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if fixture {
         return rt.block_on(async {
             let mut g = Gateway::start(&root, &profile, true).await?;
-            println!(r#"{{"polygateReady":true,"port":14317}}"#);
+            println!(r#"{{"polygateReady":true,"port":14318}}"#);
             let mut input = tokio::io::stdin();
             let _ = tokio::io::copy(&mut input, &mut tokio::io::sink()).await;
             g.stop().await;
@@ -81,8 +81,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             let gateway = handle
                 .block_on(Gateway::start(&root, &profile, smoke))
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
-            let url = format!("{ORIGIN}/#token={}", gateway.token);
-            tray::install(app, gateway.token.clone())?;
+            let origin = crate::gateway::origin(smoke);
+            let url = format!("{origin}/#token={}", gateway.token);
+            if !smoke {
+                tray::install(app, gateway.token.clone())?;
+            }
             app.manage(Mutex::new(Some(gateway)));
             let mut win =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse()?))
@@ -90,8 +93,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     .data_directory(profile.join("webview"))
                     .visible(false)
                     .disable_drag_drop_handler()
-                    .initialization_script(include_str!("bridge.js"))
-                    .on_navigation(|url| url.origin().ascii_serialization() == ORIGIN)
+                    .initialization_script(include_str!("bridge.js").replace(ORIGIN, origin))
+                    .on_navigation(move |url| url.origin().ascii_serialization() == origin)
                     .on_new_window(|url, _| {
                         if url.scheme() == "https"
                             || (url.scheme() == "http"

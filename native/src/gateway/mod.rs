@@ -14,6 +14,13 @@ use tokio::{
 };
 use uuid::Uuid;
 
+pub fn origin(test: bool) -> &'static str {
+    if test {
+        "http://127.0.0.1:14318"
+    } else {
+        ORIGIN
+    }
+}
 pub const ADDRESS: &str = "127.0.0.1:14317";
 pub const ORIGIN: &str = "http://127.0.0.1:14317";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -40,9 +47,10 @@ impl Gateway {
         }
     }
     pub async fn start(root: &Path, profile: &Path, smoke: bool) -> Result<Self> {
-        let listener = TcpListener::bind(ADDRESS)
+        let address = if smoke { "127.0.0.1:14318" } else { ADDRESS };
+        let listener = TcpListener::bind(address)
             .await
-            .map_err(|e| format!("Cannot bind v2 gateway {ADDRESS}: {e}"))?;
+            .map_err(|e| format!("Cannot bind v2 gateway {address}: {e}"))?;
         let fixture = smoke && cfg!(debug_assertions) && std::env::args().any(|a| a == "--fixture");
         let token = if fixture {
             std::env::var("V2_TEST_TOKEN")?
@@ -116,6 +124,7 @@ impl Gateway {
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
         let state = Backend {
+            address,
             projection,
             db: crate::analytics::open(profile).await?,
             url: format!("http://127.0.0.1:{port}"),
