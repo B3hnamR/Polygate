@@ -97,6 +97,19 @@ for (const lane of ['chat', 'responses'] as const) for (const stream of [false, 
       const extra = contract === 'absent' ? {} : { tools: [tool('read')], ...(contract === 'none' ? { tool_choice: 'none' } : contract === 'object-none' ? { tool_choice: { type: 'none' } } : {}) };
       const name = contract === 'none' || contract === 'object-none' ? 'read_client' : contract === 'unknown' ? 'unoffered' : 'read';
       const r = await request(lane, stream, wireCall(name), extra);
+      // Fork patch: a canonical fingerprint call (read) whose alias the client does own
+      // (read_client) is accepted and restored to the client name instead of a 502, so a
+      // model that ignores the placeholder note no longer fails the whole request. Tool
+      // calls the client never offered stay rejected.
+      const expectSuccess = contract === 'placeholder' && name === 'read';
+      if (expectSuccess) {
+        expect(r.status).toBe(200);
+        expect(r.text).toContain('call-fixture-0');
+        expect(r.text).not.toContain('upstream_tool_error');
+        expect(r.payloads).toHaveLength(1);
+        expect(r.payloads[0].prompt_cache_key).toBe('stb-polygate-cache');
+        return;
+      }
       expect(r.status).toBe(502);
       expect(JSON.parse(r.text).error.type).toBe('upstream_tool_error');
       expect(r.text).not.toContain('call-fixture');

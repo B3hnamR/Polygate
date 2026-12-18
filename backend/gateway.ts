@@ -175,19 +175,22 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
   const armIdle=()=>{clearTimeout(idle);if(!backpressured&&!controller.signal.aborted)idle=setTimeout(()=>controller.abort(new GatewayError('The upstream stopped sending data',504,'timeout')),settings.timeoutMs);};
   const streaming=()=>{clearTimeout(timer);armIdle();ceiling||=setTimeout(()=>controller.abort(new GatewayError('Gateway request deadline exceeded',504,'timeout')),3600000);};
   const cancel=()=>{if(!res.writableEnded)controller.abort(new GatewayError('Client disconnected',499,'client_closed_request'));};res.on('close',cancel);
-  let release:(()=>void)|undefined;let used=candidates[0];let route='';const start=Date.now();let status=500;let message='';let input=0,output=0;
-  let complete=false,streamFailed=false,pipeFinished=false;let pipeController:AbortController|undefined;let outputChars=0;let reportedInput=0,reportedOutput=0;let finalUsage:{input:number;output:number}|undefined;
-  let reservation:(ReturnType<typeof reserveTokens>&{input:number;model:string;route:string})|undefined;let settledInput=0,settledOutput=0;const usedBy:{model:string;route:string;input:number;output:number}[]=[];
+  let release:(()=>void)|undefined;let used=candidates[0];let route='';const start=Date.now();let status=500;let message='';let input=0,output=0,cached=0;
+  let complete=false,streamFailed=false,pipeFinished=false;let pipeController:AbortController|undefined;let outputChars=0;let reportedInput=0,reportedOutput=0,reportedCached=0;let finalUsage:{input:number;output:number;cached?:number}|undefined;
+  let reservation:(ReturnType<typeof reserveTokens>&{input:number;model:string;route:string})|undefined;let settledInput=0,settledOutput=0,settledCached=0;const usedBy:{model:string;route:string;input:number;output:number;cached?:number}[]=[];
   const startAttempt=(m:Model,route:string,input:number,amount:number)=>{
     reservation={...reserveTokens(k,amount),input,model:m.id,route};
-    outputChars=reportedInput=reportedOutput=0;finalUsage=undefined;complete=false;
+    outputChars=reportedInput=reportedOutput=reportedCached=0;finalUsage=undefined;complete=false;
   };
   const counter=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0?v:undefined;
   const settleAttempt=(refusal?:any)=>{
     if(!reservation)return;
     const a=counter(refusal?.prompt_tokens)??counter(refusal?.input_tokens)??(complete&&finalUsage?finalUsage.input:Math.max(reportedInput,reservation.input));
     const b=counter(refusal?.completion_tokens)??counter(refusal?.output_tokens)??(complete&&finalUsage?finalUsage.output:Math.max(reportedOutput,Math.ceil(outputChars/4)));
-    reservation.settle(Math.min(Number.MAX_SAFE_INTEGER,a+b));settledInput+=a;settledOutput+=b;
+    // Fork patch: cached input is part of the gross prompt count, tracked separately so
+    // the log can show gross vs cached without changing what was reported upstream.
+    const c=(complete&&finalUsage?.cached!==undefined)?finalUsage.cached:(refusal?counter(refusal?.prompt_tokens_details?.cached_tokens):undefined)??(complete?(finalUsage?.cached??reportedCached):reportedCached);
+    reservation.settle(Math.min(Number.MAX_SAFE_INTEGER,a+b));settledInput+=a;settledOutput+=b;settledCached+=c;
     if(a||b)usedBy.push({model:reservation.model,route:reservation.route,input:a,output:b});
     reservation=undefined;
   };
@@ -352,7 +355,9 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
       }ended=done||(finished.size>=asked&&writing.size===0);if(!ended)finalUsage=undefined;
         if(d.usage){const a=d.usage.prompt_tokens,b=d.usage.completion_tokens;const validA=typeof a==='number'&&Number.isSafeInteger(Math.ceil(a))&&a>=0,validB=typeof b==='number'&&Number.isSafeInteger(Math.ceil(b))&&b>=0;
           if(validA)reportedInput=Math.max(reportedInput,Math.ceil(a));if(validB)reportedOutput=Math.max(reportedOutput,Math.ceil(b));
-          finalUsage=ended&&validA&&validB?{input:Math.ceil(a),output:Math.ceil(b)}:undefined;
+          const cachedRaw=d.usage.prompt_tokens_details?.cached_tokens;const cachedShare=typeof cachedRaw==='number'&&Number.isSafeInteger(Math.ceil(cachedRaw))&&cachedRaw>=0?Math.ceil(cachedRaw):0;
+          if(validA)reportedCached=Math.max(reportedCached,cachedShare);
+          finalUsage=ended&&validA&&validB?{input:Math.ceil(a),output:Math.ceil(b),cached:cachedShare}:undefined;
         }if(d.error){status=502;fault=true;streamError=message=typeof d.error==='string'?d.error:d.error.message||'Upstream stream error';}}catch{}
       // This ceiling uses the dispatch's input estimate, not an exact cross-provider
       // tokenizer. Provider-reported usage can arrive after consumption; retain it even on abort.
@@ -398,14 +403,14 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
   }
   finally{pipeController?.abort();clearTimeout(timer);clearTimeout(idle);clearTimeout(ceiling);res.removeListener('close',cancel);takeExhaustion(requestId);takeRefused(requestId);takeInconclusive(requestId);
     // Missing or interrupted usage is not free. Estimate JSON text, never SSE framing/metadata; complete reported usage wins.
-    try{settleAttempt();input=settledInput;output=settledOutput;}finally{release?.();}
+    try{settleAttempt();input=settledInput;output=settledOutput;cached=settledCached;}finally{release?.();}
     let detail:string|undefined;
     if(tried){try{
       const ro=settings.routes.find(x=>x.id===routeId)||settings.routes.find(x=>x.name===route);const failed=(fault||!!exhausted)&&status>=400;
       const singleExit=!!ro&&ro.kind!=='warp'&&ro.id!=='proxy-pool'&&!exitGroupOf(ro.id);
       detail=JSON.stringify({v:1,model:used.id,protocol,status,route:{name:route,id:ro?.id||'',kind:ro?.kind||'',...(region?{region}:{})},cooldownsEnabled:settings.cooldowns===true,client:clientShape,upstreamMessage:upstreamMessage||undefined,attempts:takeAttempts(requestId),egress:failed&&singleExit?await egressInfo(ro.id,networkFetch):undefined,exhausted:exhausted?{until:exhausted.until,seconds:exhausted.seconds}:undefined});
     }catch{/* diagnostics never affect the request */}}
-    const ms=Date.now()-start;record({id:requestId,time:Date.now(),model:used.id,provider:used.providerId,protocol,route,status,ms,input,output,error:message,keyId:k.id,fault:fault&&tried,detail,spent:usedBy,accountId:accountId||undefined,
+    const ms=Date.now()-start;record({id:requestId,time:Date.now(),model:used.id,provider:used.providerId,protocol,route,status,ms,input,output,cached,error:message,keyId:k.id,fault:fault&&tried,detail,spent:usedBy,accountId:accountId||undefined,
       // The agent engine names its session in each request; kept for the agent's key only (per-session usage on the Agent page).
       session:k.agent?String(req.headers['x-opencode-session-id']||req.headers['x-session-id']||'').slice(0,80)||undefined:undefined});
     logEvent(status<400||status===499?'info':status>=500?'error':'warn','requests',`${status} ${chain?chain.name+' → ':''}${used.id}${route?` via ${route}${region?' '+region:''}`:''} · ${ms<1000?ms+' ms':(ms/1000).toFixed(1)+' s'}${hops.length?` · skipped ${hops.join(', ')}`:''}${status===499?' · cancelled by the client':status>=400&&message?` · ${message.slice(0,300)}`:''}`,{requestId,protocol,model:used.id,provider:used.providerId,route,status,...(chain?{chain:chain.name,skipped:hops.length?hops:undefined}:{}),durationMs:ms,inputTokens:input,outputTokens:output,key:k.name||k.id,stream:!!body.stream,...(status>=400?{error:message,upstream:upstreamMessage&&upstreamMessage!==message?upstreamMessage:undefined}:{})});}

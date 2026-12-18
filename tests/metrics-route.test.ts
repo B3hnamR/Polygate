@@ -43,7 +43,7 @@ test('upgrading backfills retained requests once, without shrinking existing bus
       INSERT INTO requests VALUES (3600000,200,1,2,10),(3600001,500,3,4,20),(7200000,200,2,3,4)`);
     const snapshot = () => legacy.query('SELECT * FROM usage_hourly ORDER BY hour').all();
     migrateHourly(legacy, 7200000);
-    const expected = [{hour: 1, requests: 2, errors: 1, input: 4, output: 6, ms: 30}, {hour: 2, requests: 1, errors: 0, input: 2, output: 3, ms: 4}];
+    const expected = [{hour: 1, requests: 2, errors: 1, input: 4, output: 6, ms: 30, cached: 0}, {hour: 2, requests: 1, errors: 0, input: 2, output: 3, ms: 4, cached: 0}];
     expect(snapshot()).toEqual(expected);
     migrateHourly(legacy, 7200000);
     expect(snapshot()).toEqual(expected);
