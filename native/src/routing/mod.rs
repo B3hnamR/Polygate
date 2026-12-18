@@ -3,6 +3,7 @@
 mod automatic;
 pub(crate) mod exact;
 pub(crate) mod reconcile;
+mod retry;
 #[cfg(test)]
 mod tests;
 
@@ -59,6 +60,7 @@ pub(crate) struct Request {
 #[derive(Default, Serialize)]
 pub(crate) struct Plan {
     picks: Vec<usize>,
+    retry: retry::Retry,
     reports: Vec<automatic::Report>,
 }
 
@@ -98,6 +100,7 @@ impl Request {
                 }
             }
         }
+        plan.retry = retry::Retry::for_plan(self.chain, plan.picks.len());
         plan
     }
 }
