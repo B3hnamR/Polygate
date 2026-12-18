@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-desktop"
+description = "Use the v2 desktop controls in the local gateway window"
+commands.allow = ["desktop"]

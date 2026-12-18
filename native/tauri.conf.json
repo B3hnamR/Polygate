@@ -1,0 +1,8 @@
+{
+ "productName":"PolyGate v2",
+ "version":"0.8.0-beta.3",
+ "identifier":"dev.polygate.v2",
+ "app":{"windows":[],"security":{"capabilities":[{"identifier":"dashboard","windows":["main"],"remote":{"urls":["http://127.0.0.1:14317/*"]},"permissions":["allow-desktop"]}]}},
+ "bundle":{"active":false,"icon":["../assets/icon.ico","../assets/icon.png"]}
+}
+
