@@ -31,6 +31,7 @@ const access = ['invalid', 'invalid', '1:disabled', '1:expired', '1:budget', '1:
 const tokens = ['forbidden', 'ok', 'budget', null, 'budget', 'allowance:60', 'ok', 'rate:60', null, 'ok'];
 let initialized = false;
 let catalog = false;
+let lookups = 0;
 const routing = [
   {picks:[3],reports:[{skipped:[0],extra:0,relaxed:false}]},
   {picks:[2,3],reports:[{skipped:[1],extra:0,relaxed:false},{skipped:[0],extra:0,relaxed:false}]}
@@ -39,7 +40,7 @@ const charges = [20, 80];
 try {
   for await (const line of createInterface({input: worker.stdout})) {
     if (!line) continue;
-    const match = /^PG([ATIRL]) synthetic (.+)$/.exec(line);
+    const match = /^PG([ATIRLX]) synthetic (.+)$/.exec(line);
     assert.ok(match, 'unexpected pipe message');
     const [, channel, payload] = match;
     const frame = JSON.parse(payload);
@@ -51,6 +52,13 @@ try {
       continue;
     }
     assert.ok(initialized);
+    if (channel === 'X') {
+      assert.deepEqual(frame.rows.map(r => r.canonical), lookups ? [false] : [false,true]);
+      assert.ok(frame.rows.every(row => Object.values(row).every(v =>
+        typeof v === 'boolean' || Number.isFinite(v))));
+      worker.stdin.write('X'+frame.id+' '+(lookups++ ? 'null' : '1')+'\n');
+      continue;
+    }
     if (channel === 'L') {
       assert.equal(catalog,false);
       assert.equal(frame.kind,'openai');
@@ -89,8 +97,9 @@ try {
   }
   assert.equal(await stopped, 0);
   assert.ok(catalog);
+  assert.equal(lookups, 2);
   assert.equal(access.length + tokens.length + charges.length + routing.length, 0);
-  console.log('Verified startup, catalog, 2 routing, 9 authorization and 10 token frames with scripted replies.');
+  console.log('Verified startup, catalog, 2 lookup, 2 routing, 9 authorization and 10 token frames with scripted replies.');
 } finally {
   clearTimeout(timeout);
   if (worker.exitCode === null) worker.kill();
