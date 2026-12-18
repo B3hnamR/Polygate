@@ -60,7 +60,6 @@ import { notices, markAllRead, dismissNotices, clearNotices, testWebhook } from 
 import { httpsStatus, httpsApply, httpsDisable, httpsRenew } from './https';
 import { clientIp, serverConfig, requirePassword } from './auth';
 import { previewRouting } from './routing/preview';
-import { needsOf } from './plan';
 import { normalizeInput } from './native-input';
 import { GatewayError } from './queue';
 import { cleanChain, MAX_CHAINS } from './chains';
@@ -271,7 +270,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     const tokens=Number(b.tokens);let needs={tools:b.tools===true,images:b.images===true,tokens:Number.isFinite(tokens)&&tokens>0?Math.min(Math.round(tokens),5_000_000):0};
     if(b.request&&typeof b.request==='object'){
       const protocol=['chat','responses','anthropic','completions'].includes(b.protocol)?b.protocol:'chat';
-      try { needs=needsOf(await normalizeInput(b.request,protocol,res)); }
+      try { needs=(await normalizeInput(b.request,protocol,res)).needs; }
       catch(e:any){
         if(e instanceof GatewayError && e.status!==400)throw e;
         throw new GatewayError('That request cannot be previewed: '+(e?.message||e),400);

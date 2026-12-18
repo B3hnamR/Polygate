@@ -1,3 +1,4 @@
+import {needsOf} from '../backend/plan';
 import {configureInput,clearInput} from '../backend/native-input';
 import {toChat,type Protocol} from '../backend/protocols';
 import { test, expect, beforeAll, afterAll } from 'bun:test';
@@ -111,7 +112,8 @@ test('input conversion runs after authentication and body limits, and copies no 
     wrongHeaders ||= req.headers.get('x-pg-input')!=='fixture-input' ||
       req.headers.has('authorization') || req.headers.has('x-pg-projection');
     const body=await req.json();
-    return Response.json(toChat(body,path.split('/').pop() as Protocol));
+    const chat=toChat(body,path.split('/').pop() as Protocol);
+    return Response.json({chat,needs:needsOf(chat)});
   }});
   try {
     configureInput('127.0.0.1:'+parent.port,'fixture-input');

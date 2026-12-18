@@ -21,7 +21,7 @@ import { describeBody, describeHeaders, takeAttempts, egressInfo } from './diagn
 import { chainFor } from './chains';
 import { coreOnly, knownTrim, learnTrim, forgetTrim } from './tooltrim';
 import { toolArgRepair } from './toolargs';
-import { needsOf, withoutImages, refusesImages } from './plan';
+import { withoutImages, refusesImages } from './plan';
 import { checklist } from './checklist';
 import { LIMIT_SCOPE, type Model, type ApiKey, type Provider } from './types';
 import { freeIdentityProblem } from './agent-engine';
@@ -139,9 +139,9 @@ export function classifyModel(m:Model,status:number,message:string,latency:numbe
 }
 export async function inference(req:IncomingMessage,res:ServerResponse,protocol:Protocol,project=false){
   let k=await authenticateRequest(req);if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
-  const requestId=crypto.randomUUID();const body=await readJson(req);let chat=await normalizeInput(body,protocol,res);const askedChat=chat;
+  const requestId=crypto.randomUUID();const body=await readJson(req);const {chat:askedChat,needs}=await normalizeInput(body,protocol,res);let chat=askedChat;
   // Shape of what the client sent (sizes, counts, header names; no content), kept with the request for later diagnosis.
-  const clientShape={headers:describeHeaders(Object.entries(req.headers).map(([k,v])=>[k,String(v)] as [string,string])),body:describeBody(body,Number(req.headers['content-length'])||JSON.stringify(body).length)};const needs=needsOf(chat);const skipped:string[]=[];let {picks:candidates,retry:retryPlan}=await chosenModels(chat.model,k,needs,skipped);const chain=chainFor(chat.model);const hops:string[]=[...skipped];const controller=new AbortController();(req as any).signal=controller.signal;
+  const clientShape={headers:describeHeaders(Object.entries(req.headers).map(([k,v])=>[k,String(v)] as [string,string])),body:describeBody(body,Number(req.headers['content-length'])||JSON.stringify(body).length)};const skipped:string[]=[];let {picks:candidates,retry:retryPlan}=await chosenModels(chat.model,k,needs,skipped);const chain=chainFor(chat.model);const hops:string[]=[...skipped];const controller=new AbortController();(req as any).signal=controller.signal;
   // The agent on OpenCode Free: only while the bridge presents the engine's own OpenCode version, so its tools are not swapped (agent-engine.ts).
   // 403, not 409: the engine retries a 409 for over a minute (like a 429 or a 5xx) before showing the reason.
   if(k.agent&&candidates.some(m=>settings.providers.find(p=>p.id===m.providerId)?.kind==='free')){const why=freeIdentityProblem(presentedOpenCodeVersion());if(why)throw new GatewayError(why,403,'agent_engine_outdated');}
