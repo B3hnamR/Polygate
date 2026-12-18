@@ -1,3 +1,4 @@
+import {nativeRecord} from './storage/native-activity';
 import {activityStore} from './storage/activity';
 import {nativeWrite} from './storage/model-writer';
 import {nativeEnabled} from './native-pipe';
@@ -154,6 +155,7 @@ export const db = readOnly ? (() => {
 })() : new Database(databasePath, { create: true });
 if (!readOnly && nativeEnabled && !databaseReady()) throw Error('Native database handshake required');
 if (readOnly || !databaseReady()) initializeLegacy(db);
+else db.exec('PRAGMA busy_timeout=1000');
 let lastOutcomePrune = 0;
 export function tallyRoute(routeId: string, outcome: 'ok' | 'refused' | 'used_up' | 'redirected' | 'failed') {
   try {
@@ -163,7 +165,7 @@ export function tallyRoute(routeId: string, outcome: 'ok' | 'refused' | 'used_up
 }
 export const { models, saveModel, removeModel, removeModels, commitCatalog, reconcileModels, changeModels, learnOutput, resetCooldowns } = !readOnly && databaseReady()
   ? modelStore(db,nativeWrite,takeSnapshot()) : modelStore(db);
-export const record=activityStore(db);
+export const record=!readOnly && databaseReady() ? nativeRecord : activityStore(db);
 // One agent session's model requests, from the request log (kept a week): how many, how many failed, tokens, and the routes they took.
 export function sessionUsage(session: string) {
   const t = db.query('SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END),0) errors, COALESCE(SUM(input),0) input, COALESCE(SUM(output),0) output, MAX(time) last FROM requests WHERE session=?').get(session) as any;
