@@ -1,3 +1,4 @@
+mod access;
 mod admission;
 mod assets;
 mod catalog;
