@@ -80,3 +80,15 @@ test('a later discovery invalidates an older response and route edits invalidate
     expect(newer.current()).toBe(false);
   }finally{restore();}
 });
+
+test('an output learned while metadata is pending wins over a stale response',async()=>{
+  const restore=preserveTestState();
+  try{
+    const {learnOutput}=await import('../backend/state');
+    const {p,m}=setup();
+    const refresh=applyCatalog(p,catalogConfig(p),[{id:'old',maxOutput:8192}],true,()=>undefined);
+    await learnOutput(m,1024);
+    await refresh;
+    expect(models.get(m.id)?.output).toBe(1024);
+  }finally{restore();}
+});
