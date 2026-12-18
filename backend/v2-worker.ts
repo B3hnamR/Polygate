@@ -1,6 +1,13 @@
 // The parent's anonymous stdin pipe closes on normal shutdown and on a crash.
 import { prepareDatabase } from './storage/native-init';
 await prepareDatabase();
+const inputSecret=process.env.POLYGATE_V2_INPUT;
+const parentAddress=process.env.POLYGATE_V2_PARENT;
+delete process.env.POLYGATE_V2_INPUT;
+delete process.env.POLYGATE_V2_PARENT;
+if (!inputSecret || !parentAddress) throw new Error('Missing native request converter');
+const { configureInput }=await import('./native-input');
+configureInput(parentAddress,inputSecret);
 const { startGateway } = await import('./main');
 if (process.env.PG_V2_SMOKE === '1') {
   await (await import('./routing/smoke')).verifyRouting();

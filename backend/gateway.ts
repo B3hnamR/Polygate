@@ -6,7 +6,8 @@ import { settings, models, record, saveModel, redactError } from './state';
 import { authenticate, authorizeClient, authenticateRequest, checkDispatchRate, modelAllowed, reserveDispatch } from './keys';
 import { NativeQueue } from './native-queue';
 import { AdmissionQueue, GatewayError } from './queue';
-import { toChat, fromChat, collect, stream, observeSse, lfBody, type Protocol } from './protocols';
+import { normalizeInput } from './native-input';
+import { fromChat, collect, stream, observeSse, lfBody, type Protocol } from './protocols';
 import { providerChat, sessionFor } from './providers';
 import { routeForProvider, routeAfter, exhaustedRouteAfter, providerPicksAgain, providerSwitches, networkFetch, kiloLimitRoute, takeExitRegion } from './transport';
 import { exitGroupOf } from './exit-group';
@@ -138,7 +139,7 @@ export function classifyModel(m:Model,status:number,message:string,latency:numbe
 }
 export async function inference(req:IncomingMessage,res:ServerResponse,protocol:Protocol,project=false){
   let k=await authenticateRequest(req);if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
-  const requestId=crypto.randomUUID();const body=await readJson(req);let chat=toChat(body,protocol);const askedChat=chat;
+  const requestId=crypto.randomUUID();const body=await readJson(req);let chat=await normalizeInput(body,protocol,res);const askedChat=chat;
   // Shape of what the client sent (sizes, counts, header names; no content), kept with the request for later diagnosis.
   const clientShape={headers:describeHeaders(Object.entries(req.headers).map(([k,v])=>[k,String(v)] as [string,string])),body:describeBody(body,Number(req.headers['content-length'])||JSON.stringify(body).length)};const needs=needsOf(chat);const skipped:string[]=[];let {picks:candidates,retry:retryPlan}=await chosenModels(chat.model,k,needs,skipped);const chain=chainFor(chat.model);const hops:string[]=[...skipped];const controller=new AbortController();(req as any).signal=controller.signal;
   // The agent on OpenCode Free: only while the bridge presents the engine's own OpenCode version, so its tools are not swapped (agent-engine.ts).
