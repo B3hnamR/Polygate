@@ -1,6 +1,6 @@
 //! The worker normalizes CR/LF before relaying chat chunks. Hold bytes until
 //! a complete data event so split UTF-8 code points survive network framing.
-use super::completions::completion;
+use super::{Format, completions::completion, transcript::Transcript};
 use serde_json::Value;
 
 #[derive(Default)]
@@ -8,11 +8,25 @@ pub(crate) struct Decoder {
     line: Vec<u8>,
     data: Vec<u8>,
     done: bool,
+    transcript: Option<Transcript>,
 }
 
 impl Decoder {
+    pub fn new(format: Format) -> Self {
+        Self {
+            transcript: Transcript::new(format),
+            ..Self::default()
+        }
+    }
+
     pub fn push(&mut self, model: &str, bytes: &[u8], eof: bool) -> Vec<u8> {
         let mut out = Vec::new();
+        if self.done {
+            return out;
+        }
+        if let Some(t) = &mut self.transcript {
+            t.begin(model, &mut out);
+        }
         for part in bytes.split_inclusive(|b| *b == b'\n') {
             if self.done {
                 break;
@@ -28,6 +42,12 @@ impl Decoder {
                 self.consume(model, &mut out);
             }
             self.emit(model, &mut out);
+            if !self.done
+                && let Some(t) = &mut self.transcript
+            {
+                t.finish(model, false, &mut out);
+                self.done = true;
+            }
         }
         out
     }
@@ -53,8 +73,17 @@ impl Decoder {
         }
         if self.data == b"[DONE]" {
             self.done = true;
-            out.extend_from_slice(b"data: [DONE]\n\n");
+            if let Some(t) = &mut self.transcript {
+                t.finish(model, true, out);
+            } else {
+                out.extend_from_slice(b"data: [DONE]\n\n");
+            }
         } else if let Ok(chunk) = serde_json::from_slice::<Value>(&self.data) {
+            if let Some(t) = &mut self.transcript {
+                self.done = t.feed(&chunk, out);
+                self.data.clear();
+                return;
+            }
             let item = if !chunk["error"].is_null() {
                 Some(chunk)
             } else {

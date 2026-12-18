@@ -1,8 +1,12 @@
 mod anthropic;
 mod common;
 mod completions;
+mod events;
+mod message_stream;
+mod response_stream;
 mod responses;
 pub(crate) mod sse;
+mod transcript;
 
 use serde_json::Value;
 
