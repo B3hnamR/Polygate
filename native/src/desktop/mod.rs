@@ -42,6 +42,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 .join("PolyGate-v2")
         });
     std::fs::create_dir_all(&profile)?;
+    if smoke && !fixture {
+        crate::storage::vault_smoke::prepare(&profile)?;
+    }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

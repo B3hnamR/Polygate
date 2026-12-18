@@ -6,6 +6,7 @@ pub(crate) mod models;
 mod vault;
 #[cfg(test)]
 mod vault_parity;
+pub(crate) mod vault_smoke;
 mod vault_write;
 #[cfg(test)]
 mod vault_write_tests;
