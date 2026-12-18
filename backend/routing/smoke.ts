@@ -1,3 +1,4 @@
+import { advance } from './retry';
 import { lookupNative } from './lookup';
 import { absent, reconciliation } from './reconcile';
 import { strict as assert } from 'node:assert';
@@ -20,6 +21,9 @@ export async function verifyRouting() {
   assert.deepEqual(automatic.reports[0].skipped, [0]);
   const chain = await selectNative({...input, chain:true, steps:[2,'auto:fast','auto:smart']}, rows);
   assert.deepEqual(chain.picks, [2,3]);
+  assert.equal(advance(chain.retry, 403), true);
+  assert.equal(advance(chain.retry, 400), false);
+  assert.equal(advance(automatic.retry, 503), false);
   const match = {canonical:false, upstream:true, display:false, alias:false,
     cooling:false, priority:1, score:60, latency:50};
   assert.equal(await lookupNative([match, {...match, canonical:true, cooling:true}]), 1);

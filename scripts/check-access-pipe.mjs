@@ -33,8 +33,8 @@ let initialized = false;
 let catalog = false;
 let lookups = 0;
 const routing = [
-  {picks:[3],reports:[{selected:[3],skipped:[0],extra:0,relaxed:false}]},
-  {picks:[2,3],reports:[{selected:[3,2],skipped:[1],extra:0,relaxed:false},{selected:[3],skipped:[0],extra:0,relaxed:false}]}
+  {picks:[3],retry:{statuses:[],server_errors:false},reports:[{selected:[3],skipped:[0],extra:0,relaxed:false}]},
+  {picks:[2,3],retry:{statuses:[404,410,429,401,403],server_errors:true},reports:[{selected:[3,2],skipped:[1],extra:0,relaxed:false},{selected:[3],skipped:[0],extra:0,relaxed:false}]}
 ];
 const charges = [20, 80];
 try {
