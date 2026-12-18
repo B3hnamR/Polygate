@@ -46,3 +46,6 @@ mod tests;
 pub use daily::usage;
 pub use history::history;
 pub use summary::summary;
+
+#[cfg(test)]
+mod parity;
