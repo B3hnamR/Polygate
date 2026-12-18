@@ -1,7 +1,7 @@
 import {expect,test} from 'bun:test';
 import {workbuddySelection} from '../backend/providers/workbuddy/selection';
 import {qwenSelection} from '../backend/providers/qwenwork/selection';
-import {mergeManualIds} from '../backend/providers/openai/catalog';
+import {mergeManualIds} from '../backend/providers/openai/discovery';
 
 const basic={id:'a',context_length:8192};
 const variant={id:'b',paidVariantOf:'a'};
