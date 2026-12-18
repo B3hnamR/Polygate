@@ -7,7 +7,7 @@ import {spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 
@@ -15,6 +15,7 @@ const root=fileURLToPath(new URL('../',import.meta.url));
 const dir=mkdtempSync(join(tmpdir(),'pg-model-check-'));
 
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('POLYGATE_')));
+if(process.argv[2])env.POLYGATE_V2_VAULT=resolve(process.argv[2]);
 const worker=spawn(process.execPath,['--preload','./tests/setup.ts','./scripts/model-pipe.fixture.mjs'],{
   cwd:root,windowsHide:true,stdio:['pipe','pipe','inherit'],
   env:{...env,POLYGATE_STATE:dir,POLYGATE_HARNESS:'1',PG_V2_SMOKE:'1',POLYGATE_V2_QUEUE:'synthetic'},
@@ -77,7 +78,7 @@ try{
   assert.equal(count,6);
   assert.equal(history,8);
   assert.deepEqual(db.query('SELECT id FROM models').all(),[]);
-  console.log('Verified six model and eight history and telemetry writes, cross-connection reads, rollback and recovery.');
+  console.log('Verified six model and eight history and telemetry writes, cross-connection reads, failed restore and snapshot recovery.');
 }finally{
   clearTimeout(timer);
   if(worker.exitCode===null)worker.kill();

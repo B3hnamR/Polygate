@@ -33,4 +33,5 @@ assert.deepEqual(db.query('SELECT source,message FROM events').all(),[{source:'r
 assert.deepEqual(db.query('SELECT route,outcome,n FROM route_outcomes').all(),[{route:'demo',outcome:'ok',n:2}]);
 await clearEvents();
 assert.equal(db.query('SELECT count(*) n FROM events').get().n,0);
+await (await import('./restore-pipe.fixture.mjs')).verifyRestore();
 process.exit(0);
