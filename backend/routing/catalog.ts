@@ -71,7 +71,7 @@ export async function applyCatalog(
       if (action === 'missing') updates.push({...prior, state:'unavailable', error:absent});
       if (current) {
         const {info} = current;
-        updates.push({...prior, ...info, context:info.context || prior.context, output:info.output || prior.output,
+        updates.push({...prior, ...info, context:info.context || prior.context, output:prior.learnedOutput ? Math.min(prior.learnedOutput,info.output||prior.output||prior.learnedOutput) : info.output || prior.output,
           reasoning: p.kind === 'workbuddy' || p.kind === 'qwenwork' ? info.reasoning : info.reasoning || prior.reasoning,
           ...(action === 'retry' ? {state:'unchecked' as const, error:''} : {})});
       }

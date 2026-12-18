@@ -82,7 +82,7 @@ export type DeepaiSettings = {
   contextBodyBytes?: number; bodyCapMode?: 'warn' | 'reject'; presetDesktopShape?: boolean;
   proofMode?: DeepaiProofMode; proofHelper?: string; requestTimeoutMs?: number;
 };
-export type Model = { id: string; upstreamId: string; providerId: string; name: string; context: number; output: number; reasoning: boolean; tools: boolean; images?: boolean; state: 'unchecked' | 'available' | 'cooldown' | 'unavailable'; latency: number; score: number; priority: number; failCount: number; cooldownUntil: number; checkedAt: number; error: string; lastStatus?: number; okAt?: number };
+export type Model = { learnedOutput?: number; id: string; upstreamId: string; providerId: string; name: string; context: number; output: number; reasoning: boolean; tools: boolean; images?: boolean; state: 'unchecked' | 'available' | 'cooldown' | 'unavailable'; latency: number; score: number; priority: number; failCount: number; cooldownUntil: number; checkedAt: number; error: string; lastStatus?: number; okAt?: number };
 // Set by a provider adapter on a refusal that is known to belong to one model's own allowance, so a run over the provider goes on to the next model.
 export const LIMIT_SCOPE = 'x-polygate-limit-scope';
 export type WarpSettings = { engine: 'embedded' | 'disabled'; autoStart: boolean; pool: number; rotateMinutes: number; helperPath: string; endpoint: string; split?: 'auto' | 'off' | 'on' };

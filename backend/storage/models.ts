@@ -97,9 +97,11 @@ export function modelStore(db: Database, write?:ModelWriter, initial?:Model[]) {
       const current=models.get(m.id);
       if(current!==m && instances.has(m))return;
       const row=current??m;
-      return persist([{...row,output}],[],()=>{
-        m.output=output;
-        row.output=output;
+      const learnedOutput=Math.min(row.learnedOutput||output,output);
+      const change={learnedOutput,output:Math.min(row.output||output,learnedOutput)};
+      return persist([{...row,...change}],[],()=>{
+        Object.assign(m,change);
+        Object.assign(row,change);
         if(!current)publish(m);
       });
     });

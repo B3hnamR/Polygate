@@ -48,3 +48,16 @@ test('invalid partial catalog cannot change saved model availability', async () 
     expect(models.get(m.id)?.state).toBe('available');
   } finally { restore(); }
 });
+
+test('refresh preserves learned ceilings and manual ranking but accepts a smaller advertised cap',async()=>{
+  const restore=preserveTestState();
+  try {
+    const {learnOutput}=await import('../backend/state');
+    const {p,m}=setup();
+    await learnOutput(m,4096);
+    await applyCatalog(p,catalogConfig(p),[{id:'old',maxOutput:8192}],true,()=>undefined);
+    expect(models.get(m.id)).toMatchObject({output:4096,learnedOutput:4096,priority:50,score:70});
+    await applyCatalog(p,catalogConfig(p),[{id:'old',maxOutput:1024}],true,()=>undefined);
+    expect(models.get(m.id)?.output).toBe(1024);
+  }finally{restore();}
+});
