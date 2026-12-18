@@ -13,6 +13,7 @@ const script = `
   import { prepareDatabase, databaseReady } from './backend/storage/native-init';
   await Promise.all([prepareDatabase(), prepareDatabase()]);
   if (!databaseReady()) throw Error('Database initialization not acknowledged');
+  await (await import('./backend/dispatch/smoke')).verifyDispatch();
   await verifyRouting();
   await verifyAccess();
   await verifyTokenLedger();
@@ -32,6 +33,7 @@ const tokens = ['forbidden', 'ok', 'budget', null, 'budget', 'allowance:60', 'ok
 let initialized = false;
 let catalog = false;
 let lookups = 0;
+const dispatch = ['retry','finish','reject','finish','next','finish','retry','finish'];
 const routing = [
   {picks:[3],retry:{statuses:[],server_errors:false},reports:[{selected:[3],skipped:[0],extra:0,relaxed:false}]},
   {picks:[2,3],retry:{statuses:[404,410,429,401,403],server_errors:true},reports:[{selected:[3,2],skipped:[1],extra:0,relaxed:false},{selected:[3],skipped:[0],extra:0,relaxed:false}]}
@@ -40,7 +42,7 @@ const charges = [20, 80];
 try {
   for await (const line of createInterface({input: worker.stdout})) {
     if (!line) continue;
-    const match = /^PG([ATIRLX]) synthetic (.+)$/.exec(line);
+    const match = /^PG([ATIRLXD]) synthetic (.+)$/.exec(line);
     assert.ok(match, 'unexpected pipe message');
     const [, channel, payload] = match;
     const frame = JSON.parse(payload);
@@ -52,6 +54,13 @@ try {
       continue;
     }
     assert.ok(initialized);
+    if (channel === 'D') {
+      assert.deepEqual(Object.keys(frame).sort(),['chain','id','kind','later','pool','refused','remaining','status']);
+      const action=dispatch.shift();
+      assert.ok(action);
+      worker.stdin.write('D'+frame.id+' '+action+'\n');
+      continue;
+    }
     if (channel === 'X') {
       assert.deepEqual(frame.rows.map(r => r.canonical), lookups ? [false] : [false,true]);
       assert.ok(frame.rows.every(row => Object.values(row).every(v =>
@@ -104,8 +113,8 @@ try {
   assert.equal(await stopped, 0);
   assert.ok(catalog);
   assert.equal(lookups, 2);
-  assert.equal(access.length + tokens.length + charges.length + routing.length, 0);
-  console.log('Verified startup, catalog, 2 lookup, 2 routing, 9 authorization and 10 token frames with scripted replies.');
+  assert.equal(access.length + tokens.length + charges.length + routing.length + dispatch.length, 0);
+  console.log('Verified startup, catalog, 8 dispatch, 2 lookup, 2 routing, 9 authorization and 10 token frames with scripted replies.');
 } finally {
   clearTimeout(timeout);
   if (worker.exitCode === null) worker.kill();
