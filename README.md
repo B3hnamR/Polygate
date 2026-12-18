@@ -180,9 +180,9 @@ git pull; & "build/runtime/1.4.4/windows-x64/bun.exe" run build:ui; & "build/run
 
 **Managing accounts** — Filter by status or sort by quota, then use **Select accounts** to review and update several accounts. Select all applies to visible matches. Review the names and IDs before removing accounts. For a failed request, open **Requests → Recent errors** to check the provider, routing or a new message in Playground.
 
-4. If startup stalls, check the tray and %LOCALAPPDATA%\Polygate\portable\startup.log. Exit Polygate from the tray before repairing. Hold **Shift** while opening the EXE, or run the EXE with --repair from PowerShell. A repair needs room for a second copy while files are verified. If the download itself is damaged, download it again.
-5. The versioned cache lives in %LOCALAPPDATA%\Polygate\portable. Older builds used %LOCALAPPDATA%\Polygate\app. Your keys and settings are separate in %APPDATA%\Polygate\state (vault.key and settings.vault). Repair replaces application files only.
-6. To launch at sign-in, open **Settings → Desktop app**, enable **Start with Windows**, and confirm. Optionally select **Start minimized** to start in the system tray at sign-in. Both options are off by default. Manual launches open the dashboard. If you move the portable EXE, disable startup first and enable it again from the new location.
+5. If startup stalls, check the tray and %LOCALAPPDATA%\Polygate\portable\startup.log. Exit Polygate from the tray before repairing. Hold **Shift** while opening the EXE, or run the EXE with --repair from PowerShell. A repair needs room for a second copy while files are verified. If the download itself is damaged, download it again.
+6. The versioned cache lives in %LOCALAPPDATA%\Polygate\portable. Older builds used %LOCALAPPDATA%\Polygate\app. Your keys and settings are separate in %APPDATA%\Polygate\state (vault.key and settings.vault). Repair replaces application files only.
+7. To launch at sign-in, open **Settings → Desktop app**, enable **Start with Windows**, and confirm. Optionally select **Start minimized** to start in the system tray at sign-in. Both options are off by default. Manual launches open the dashboard. If you move the portable EXE, disable startup first and enable it again from the new location.
 
 > **Unsigned executable:** Windows SmartScreen may prompt before running. Every release publishes a `.sha256` file so you can verify the download checksum before running it.
 

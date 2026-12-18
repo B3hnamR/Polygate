@@ -17,7 +17,7 @@ export function clientConfig(client:string,shell:string,base:string,key:string,m
   };
   if(client==='Claude Code')return {help:'Run in a terminal with Claude Code installed.',config:[env('ANTHROPIC_BASE_URL',root),env('ANTHROPIC_AUTH_TOKEN',key),env('ANTHROPIC_MODEL',model),'claude'].join('\n')};
   if(client==='Cursor / OpenAI')return {help:'Enter these values in an OpenAI-compatible client. Remote clients need a reachable gateway URL.',config:json({baseURL:base,apiKey:key,model})};
-  if(client==='OpenCode')return {help:'Merge into opencode.jsonc, then set the key in your terminal before starting OpenCode.',config:json({model:'polygate/local',providers:{polygate:{env:['POLYGATE_API_KEY'],package:'@opencode/ai/providers/openai-compatible',settings:{baseURL:base},models:{local:{modelID:model}}}}}),command:env('POLYGATE_API_KEY',key)};
+  if(client==='OpenCode')return {help:'Merge into opencode.jsonc, then set the key in your terminal before starting OpenCode.',config:json({model:'polygate/local',providers:{polygate:{env:['POLYGATE_API_KEY'],package:'@ai-sdk/openai-compatible',settings:{baseURL:base,apiKey:'{env:POLYGATE_API_KEY}'},models:{local:{modelID:model}}}}}),command:env('POLYGATE_API_KEY',key)};
   if(client==='Codex')return {help:'Merge into ~/.codex/config.toml. Set the key in your terminal before starting Codex.',config:'model = '+json(model)+'\nmodel_provider = "polygate"\n\n[model_providers.polygate]\nname = "PolyGate"\nbase_url = '+json(base)+'\nenv_key = "POLYGATE_API_KEY"\nwire_api = "responses"',command:env('POLYGATE_API_KEY',key)};
   const url=base+'/chat/completions';
   const body=JSON.stringify({model,messages:[{role:'user',content:'Hello'}],max_tokens:16});

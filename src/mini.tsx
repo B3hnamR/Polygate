@@ -161,8 +161,13 @@ export function MiniView({
   const dTotal = Math.max(0, Number(deepaiAvail?.total) || 0);
   const fbReady = Math.max(0, Number(freebuffAvail?.ready) || 0);
   const fbTotal = Math.max(0, Number(freebuffAvail?.total) || 0);
-  const extras = (['QwenWork','WorkBuddy'] as const).filter(name=>data.settings.providers.some(p=>p.kind===name.toLowerCase()&&p.enabled));
+  const extras = (['QwenWork', 'WorkBuddy'] as const).filter(name => {
+    const kind = name.toLowerCase();
+    const total = name === 'WorkBuddy' ? (data.poolCounts?.workbuddyTotal ?? 0) : (data.poolCounts?.qwenTotal ?? 0);
+    return data.settings.providers.some(p => p.kind === kind && p.enabled) || total > 0;
+  });
   const poolCardsCount = extras.length + (zaiEnabled ? 1 : 0) + (deepaiEnabled ? 1 : 0) + (freebuffEnabled ? 1 : 0);
+  const routeNote = switching ? 'Connecting to ' + switching + '…' : !hud && !data.settings.rotate ? 'Managed routes connect before switching.' : '';
 
   useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
 
@@ -336,7 +341,7 @@ export function MiniView({
             </Select>}
       </div>}
 
-      <small className="subtle">{switching?'Connecting to '+switching+'…':!hud&&!data.settings.rotate?'Managed routes connect before switching.':''}</small>
+      {routeNote && <small className="subtle">{routeNote}</small>}
       {!hud && renderExitRow()}
 
       {gs.state === 'attention' && <button type="button" className="mini-warn-btn" onClick={() => onFull(issueTargetPage(data.ready.issues[0]?.page))} title="Open the affected page in full view">
@@ -347,9 +352,14 @@ export function MiniView({
     </section>
 
     {poolCardsCount > 0 && <section className={`mini-pools${poolCardsCount === 1 ? ' single' : ''}`} aria-label="Account pools">
-       {extras.map(name=><button type="button" className="mini-pool-card" key={name} onClick={()=>onFull(name)}>
-        <div className="mini-pool-top"><strong>{name}</strong><span className="mini-pool-count">{(name==='WorkBuddy'?data.poolCounts?.workbuddy:data.poolCounts?.qwenwork)??0}/{(name==='WorkBuddy'?data.poolCounts?.workbuddyTotal:data.poolCounts?.qwenTotal)??0}</span></div>
-      </button>)}
+      {extras.map(name => {
+        const ready = (name === 'WorkBuddy' ? data.poolCounts?.workbuddy : data.poolCounts?.qwenwork) ?? 0;
+        const total = (name === 'WorkBuddy' ? data.poolCounts?.workbuddyTotal : data.poolCounts?.qwenTotal) ?? 0;
+        const tone = ready > 0 ? 'good' : total > 0 ? 'warn' : 'neutral';
+        return <button type="button" className="mini-pool-card" key={name} onClick={() => onFull(name)}>
+          <div className="mini-pool-top"><strong>{name}</strong><span className={`mini-pool-count ${tone}`}>{total > 0 ? `${ready}/${total}` : '0'}</span></div>
+        </button>;
+      })}
       {zaiEnabled && <button type="button" className="mini-pool-card" onClick={() => onFull('Z.ai')} title="Open Z.ai accounts & quotas in full window">
         <div className="mini-pool-top">
           <strong>Z.ai</strong>

@@ -170,6 +170,7 @@ test('chain and request grids fit their container and rail focus uses contrastin
   expect(css).toContain('minmax(min(340px,100%),1fr)'); expect(css).toContain('minmax(min(320px,100%),1fr)');
   expect(css).toContain('.sidebar :is(button,a,input,select,textarea):focus-visible{outline:2px solid var(--rail-ink)');
   expect(css).toContain('.provider-row{flex-wrap:wrap}.provider-description{flex-basis:100%;min-width:0}');
+  expect(css).not.toContain('var(--panel)');
 });
 
 test('client templates keep provider prefixes and distinguish the Anthropic root from the OpenAI URL',()=>{
@@ -178,7 +179,10 @@ test('client templates keep provider prefixes and distinguish the Anthropic root
   const make=(client:string,shell='PowerShell')=>template(client,shell,'http://localhost:9999/root/v1','test-only','sample/my-model');
   expect(make('Claude Code').config).toContain("ANTHROPIC_BASE_URL='http://localhost:9999/root'");
   expect(make('Codex').config).toContain('wire_api = "responses"');
-  expect(JSON.parse(make('OpenCode').config).providers.polygate.models.local.modelID).toBe('sample/my-model');
+  const openCode=JSON.parse(make('OpenCode').config);
+  expect(openCode.providers.polygate.package).toBe('@ai-sdk/openai-compatible');
+  expect(openCode.providers.polygate.settings.apiKey).toBe('{env:POLYGATE_API_KEY}');
+  expect(openCode.providers.polygate.models.local.modelID).toBe('sample/my-model');
   expect(JSON.parse(make('Cursor / OpenAI').config).baseURL).toEndWith('/root/v1');
   for(const shell of ['PowerShell','CMD','macOS / Linux'])expect(make('cURL',shell).config).toContain('sample/my-model');
 });
@@ -189,5 +193,7 @@ test('pool status filters separate access, exhausted quota, paused accounts and 
   expect(status({enabled:false})).toBe('Paused');
   expect(status({credits:0})).toBe('Exhausted');
   expect(status({cooldown:Date.now()+10000})).toBe('Cooling down');
+  expect(status({status:'unknown'})).toBe('Ready');
+  expect(status({status:'error'})).toBe('Needs attention');
   expect(status({ready:true})).toBe('Ready');
 });

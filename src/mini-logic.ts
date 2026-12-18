@@ -18,6 +18,8 @@ export type FreebuffMiniAvail = {
   total?: number;
   totalFreebucks?: number;
   totalDailyRemaining?: number;
+  workspaceEnabled?: boolean;
+  deviceWorkerRunning?: boolean;
 };
 export type MiniTargetPage =
   | 'Overview'
