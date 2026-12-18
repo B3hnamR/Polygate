@@ -1,8 +1,8 @@
-import * as poolApi from '../backend/deepai-pool';
+import * as poolApi from '../backend/providers/deepai/pool';
 import {spyOn} from 'bun:test';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { settings, DEEPAI_ID } from '../backend/state';
-import { enrollDeepaiAccount } from '../backend/deepai-auth';
+import { enrollDeepaiAccount } from '../backend/providers/deepai/auth';
 import {
   acquireAccountSlot,
   deepaiAccounts,
@@ -10,8 +10,8 @@ import {
   pickDeepaiAccount,
   releaseAccountSlot,
   resetDeepaiRuntime,
-} from '../backend/deepai-pool';
-import { __resetDeepaiShapeMemory, deepaiChat } from '../backend/deepai';
+} from '../backend/providers/deepai/pool';
+import { __resetDeepaiShapeMemory, deepaiChat } from '../backend/providers/deepai/provider';
 import {
   ShapeMemory,
   chatBodyFallback,
@@ -19,7 +19,7 @@ import {
   ensureSystemMessage,
   responsesToChatSse,
   sanitizeChatToolPairs,
-} from '../backend/deepai-shape';
+} from '../backend/providers/deepai/shape';
 import { GatewayError } from '../backend/queue';
 import type { Model, Provider } from '../backend/types';
 

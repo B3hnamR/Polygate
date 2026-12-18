@@ -20,7 +20,7 @@ import {
   startDeepaiFixRouting,
   testDeepaiProxyModel,
   waitForDeepaiFixRouting,
-} from '../backend/deepai-proxies';
+} from '../backend/providers/deepai/proxies';
 import { backupChain, describeRoutes, viaDeepaiCleanPool } from '../backend/transport';
 import type { Candidate } from '../backend/proxy-engine';
 import type { DeepaiAccount } from '../backend/types';

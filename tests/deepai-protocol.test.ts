@@ -15,7 +15,7 @@ import {
   importLocalDeepaiCredentials,
   startDeepaiLogin,
   submitDeepaiLoginCallback,
-} from '../backend/deepai-auth';
+} from '../backend/providers/deepai/auth';
 import {
   CHECKIN_REFUSED_LOCK_MS,
   availabilityMatrix,
@@ -28,14 +28,14 @@ import {
   ensureCheckIn,
   probeAccountTheos,
   resetDeepaiRuntime,
-} from '../backend/deepai-pool';
+} from '../backend/providers/deepai/pool';
 import {
   __resetHostMachineCache,
   fingerprint,
   machineFingerprintFor,
   newMachineUuid,
-} from '../backend/deepai-machine';
-import { closeDeepaiProofHelpers, proofCallTag, proofCheckIn } from '../backend/deepai-proof';
+} from '../backend/providers/deepai/machine';
+import { closeDeepaiProofHelpers, proofCallTag, proofCheckIn } from '../backend/providers/deepai/proof';
 
 let mockUpstream: ReturnType<typeof Bun.serve>;
 let upstreamOrigin = '';

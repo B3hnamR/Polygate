@@ -8,9 +8,9 @@ import { preserveTestState } from './setup';
 const restore = preserveTestState();
 
 const { activeEngineSource, ENGINE_PACKAGES, ENGINE_VERSION, enginePaths, findBundledEngine } = await import('../backend/agent-engine');
-const { CaptchaTicketPool, findMintScript, tokenizeCommand } = await import('../backend/zai-captcha');
+const { CaptchaTicketPool, findMintScript, tokenizeCommand } = await import('../backend/providers/zai/captcha');
 const { stateDir } = await import('../backend/state');
-const { findBundledPlaywrightBrowsersDir, findBundledPythonExe, hasRunnablePlaywrightChromium, writablePlaywrightBrowsersDir } = await import('../backend/zai-doctor');
+const { findBundledPlaywrightBrowsersDir, findBundledPythonExe, hasRunnablePlaywrightChromium, writablePlaywrightBrowsersDir } = await import('../backend/providers/zai/doctor');
 
 test('bundled Agent engine discovery validates pinned version, package integrity, and sha256 digest', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'pg-bundle-engine-'));

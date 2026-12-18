@@ -13,7 +13,7 @@ import {
   testWorkerInbox,
   updateMailSettings,
   usableMailDomains,
-} from '../backend/zai-mail';
+} from '../backend/providers/zai/mail';
 
 const realFetch = globalThis.fetch;
 const ACCOUNT_ID = '0123456789abcdef0123456789abcdef';

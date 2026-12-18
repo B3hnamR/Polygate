@@ -5,14 +5,14 @@ import { join } from 'node:path';
 import { inspectKiloConfig, stripJsonComments, syncKiloReasoning } from '../backend/client-sync';
 import { addVerified, storedProxies } from '../backend/proxy-engine';
 import { settings } from '../backend/state';
-import { AutoGenerateController, validateAutoGenConfig } from '../backend/zai-autogen';
-import { findGeneratorDir, findMailWorkerDir, playwrightBrowsersDir, runDoctor } from '../backend/zai-doctor';
-import { clearFinishedWorkers, getWorkerDetails, importGeneratedResultFiles, launchManualWorkers, listWorkers, publicGeneratorSettings, pruneGeneratorArtifacts, removeWorkerProfiles, resolveWorkerExit, spawnGeneratorWorker, updateGeneratorSettings } from '../backend/zai-generator';
-import { adoptGeneratedAccount, accountPassword, MAX_ZAI_ACCOUNTS, publicAccounts } from '../backend/zai-auth';
-import { domainDeliveryStatus, mailState, testWorkerInbox, updateMailSettings } from '../backend/zai-mail';
-import { zaiAccounts } from '../backend/zai-pool';
+import { AutoGenerateController, validateAutoGenConfig } from '../backend/providers/zai/autogen';
+import { findGeneratorDir, findMailWorkerDir, playwrightBrowsersDir, runDoctor } from '../backend/providers/zai/doctor';
+import { clearFinishedWorkers, getWorkerDetails, importGeneratedResultFiles, launchManualWorkers, listWorkers, publicGeneratorSettings, pruneGeneratorArtifacts, removeWorkerProfiles, resolveWorkerExit, spawnGeneratorWorker, updateGeneratorSettings } from '../backend/providers/zai/generator';
+import { adoptGeneratedAccount, accountPassword, MAX_ZAI_ACCOUNTS, publicAccounts } from '../backend/providers/zai/auth';
+import { domainDeliveryStatus, mailState, testWorkerInbox, updateMailSettings } from '../backend/providers/zai/mail';
+import { zaiAccounts } from '../backend/providers/zai/pool';
 import { preserveTestState } from './setup';
-import { clearZaiProxyLists, lookupProxyCountries, markZaiProxyOutcome, pickZaiSignupProxy, zaiProxyStatus } from '../backend/zai-proxies';
+import { clearZaiProxyLists, lookupProxyCountries, markZaiProxyOutcome, pickZaiSignupProxy, zaiProxyStatus } from '../backend/providers/zai/proxies';
 
 const realFetch = globalThis.fetch;
 async function setupVerifiedFixtureMail() {
@@ -204,7 +204,7 @@ test('zai-proxies filters used/bad/dead/country lists cleanly and Lookup resolve
   expect(storedProxies().length).toBeGreaterThanOrEqual(2);
 
   await lookupProxyCountries(['1.2.3.4', '5.6.7.8']);
-  const { verifyPoolForZaiSignup } = await import('../backend/zai-proxies');
+  const { verifyPoolForZaiSignup } = await import('../backend/providers/zai/proxies');
   expect((await verifyPoolForZaiSignup()).error).toBe('');
   expect(await pickZaiSignupProxy({ types: 'socks5', countryFilter: 'US' })).toBe('socks5://5.6.7.8:1080');
   await markZaiProxyOutcome('socks5://5.6.7.8:1080', 'used');
@@ -512,7 +512,7 @@ test('four-field token_v2 records are adopted with private password and renewabl
   const grant = 'test-refresh-cookie';
   updateGeneratorSettings({ zcodeautoDir: tempDir });
   // generatorOutputDir is managed by the gateway, not the script directory.
-  const { generatorOutputDir } = await import('../backend/zai-generator');
+  const { generatorOutputDir } = await import('../backend/providers/zai/generator');
   const file = join(generatorOutputDir(), 'results', 'starter-session-test.txt');
   writeFileSync(file, `${email}:${password}:${grant}:${token}\n`);
   const uid = '12345678-1234-4234-8234-123456789abc';

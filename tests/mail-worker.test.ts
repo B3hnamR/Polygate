@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { preserveTestState } from './setup';
 import { settings } from '../backend/state';
-import { pollVerificationCode, pollVerificationLink, updateMailSettings } from '../backend/zai-mail';
+import { pollVerificationCode, pollVerificationLink, updateMailSettings } from '../backend/providers/zai/mail';
 
 const workerSource = readFileSync(path.resolve(import.meta.dir, '..', 'resources', 'mail-worker', 'src', 'index.js'), 'utf8');
 const worker = await import('data:text/javascript;base64,' + Buffer.from(workerSource).toString('base64'));

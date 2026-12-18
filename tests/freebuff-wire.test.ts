@@ -3,7 +3,7 @@ import {
   OFFICIAL_ROOT_TOOL_CATALOG,
   prepareFreebuffWirePayload,
   translateFreebuffSseResponse,
-} from '../backend/freebuff-wire';
+} from '../backend/providers/freebuff/wire';
 
 const READ_TOOL = {
   type: 'function',

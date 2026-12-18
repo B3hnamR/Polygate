@@ -8,8 +8,8 @@ import type { Route, Provider, ProviderRoutes } from './types';
 import { socksBridge, parseSocksUrl } from './socks-bridge';
 import { warpTarget, warpFailure, warpSuccess, warpTargetActive, pinWarpTarget, releaseWarpPin, warpPinnedTarget, warpVirtualRoute, warpSpent } from './warp';
 import { pickPoolProxy, poolReport, virtualPoolRoute, poolExhausted, hasCleanStandby, poolSummary } from './pool';
-import { DEEPAI_CLEAN_ROUTE_ID, deepaiCleanSummary, isDeepaiRouteAttached, pickDeepaiCleanProxy, reportDeepaiCleanProxy } from './deepai-proxies';
-import { looksLikeHtmlBody } from './deepai-pool';
+import { DEEPAI_CLEAN_ROUTE_ID, deepaiCleanSummary, isDeepaiRouteAttached, pickDeepaiCleanProxy, reportDeepaiCleanProxy } from './providers/deepai/proxies';
+import { looksLikeHtmlBody } from './providers/deepai/pool';
 import { exitGroupOf, exitGroups, exitOfVirtual, scopeOfUrl, scopeOfKind, type ExitGroup } from './exit-group';
 // Loaded here so their exit groups are registered before the first request (backend/exit-group.ts).
 import './psiphon';
@@ -699,8 +699,8 @@ function testProvider(route:Route,providerId?:string):Provider|undefined{
   return chosen&&chosen.kind!=='free'?chosen:undefined;
 }
 async function chatCheck(route:Route,p:Provider):Promise<{chat:string;line:string;model?:string}>{
-  if(p.kind==='freebuff'){const {freebuffRouteCheck}=await import('./freebuff');return freebuffRouteCheck(route.id);}
-  const {rankedModels,providerChat,sessionFor}=await import('./providers');const {isAddressLimit}=await import('./kilo');
+  if(p.kind==='freebuff'){const {freebuffRouteCheck}=await import('./providers/freebuff/provider');return freebuffRouteCheck(route.id);}
+  const {rankedModels,providerChat,sessionFor}=await import('./providers');const {isAddressLimit}=await import('./providers/kilo/provider');
   const usable=rankedModels().filter(m=>m.providerId===p.id&&m.state!=='unavailable'&&m.cooldownUntil<=Date.now()).sort((a,b)=>(a.state==='available'?0:1)-(b.state==='available'?0:1)||(a.latency||1e9)-(b.latency||1e9));
   const model=usable[0];if(!model)return {chat:'unknown',line:`a chat request could not be sent: no ${p.name} model is ready`};
   let r:Response;

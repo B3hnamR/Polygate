@@ -15,7 +15,7 @@ const {
   exportAllAccounts,
   looksLikeEdgeBlock,
   purgeDrainedAccounts,
-} = await import('../backend/zai-pool');
+} = await import('../backend/providers/zai/pool');
 const {
   decryptZcodeCredential,
   importBulkAccounts,
@@ -25,7 +25,7 @@ const {
   refreshQuota,
   startDeviceLogin,
   getDeviceLoginStatus,
-} = await import('../backend/zai-auth');
+} = await import('../backend/providers/zai/auth');
 
 const jwt = (claims: Record<string, unknown>) =>
   ['e30', Buffer.from(JSON.stringify(claims)).toString('base64url'), 'sig'].join('.');

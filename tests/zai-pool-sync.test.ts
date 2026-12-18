@@ -5,12 +5,12 @@ import { join, resolve } from 'node:path';
 import { preserveTestState } from './setup';
 import { settings, stateDir } from '../backend/state';
 import type { ZaiAccount } from '../backend/types';
-import { acquireSlot, acquireZaiAccount, accountPoolState, availabilityMatrix, capModel, clearQuotaCap, isAccountSuspended, purgeDrainedAccounts, recordAccountError, releaseSlot, suspendedAccount, unavailableReason } from '../backend/zai-pool';
-import { zcodeDataDir } from '../backend/zai-paths';
-import { AutoGenerateController } from '../backend/zai-autogen';
+import { acquireSlot, acquireZaiAccount, accountPoolState, availabilityMatrix, capModel, clearQuotaCap, isAccountSuspended, purgeDrainedAccounts, recordAccountError, releaseSlot, suspendedAccount, unavailableReason } from '../backend/providers/zai/pool';
+import { zcodeDataDir } from '../backend/providers/zai/paths';
+import { AutoGenerateController } from '../backend/providers/zai/autogen';
 import { childGatewayOrigin, startGateway } from '../backend/main';
-import { publicAccount, refreshQuota } from '../backend/zai-auth';
-import * as generator from '../backend/zai-generator';
+import { publicAccount, refreshQuota } from '../backend/providers/zai/auth';
+import * as generator from '../backend/providers/zai/generator';
 import * as engine from '../backend/agent-engine';
 
 let restore: () => void;
@@ -147,7 +147,7 @@ test('finish_signup_failed is counted but does not pause Auto Generate', async (
 });
 
 test('purge never broadly deletes shared generator outputs or route files', () => {
-  const source = readFileSync(new URL('../backend/zai-pool.ts', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../backend/providers/zai/pool.ts', import.meta.url), 'utf8');
   expect(source).not.toMatch(/rmSync|unlinkSync|readdirSync/);
 });
 
@@ -347,7 +347,7 @@ test('availabilityMatrix separates per-model quota exhaustion from real blocks',
 });
 
 test('clearQuotaCap clears message-matched quota caps and childGatewayOrigin supports HTTPS listeners', async () => {
-  const { capModel: capFn, clearQuotaCap } = await import('../backend/zai-pool');
+  const { capModel: capFn, clearQuotaCap } = await import('../backend/providers/zai/pool');
   const { childGatewayOrigin } = await import('../backend/main');
   const acct = account('msg-cap');
   capFn(acct, 'GLM-5.4', 60_000, 'custom_err', 'Workspace quota exhausted', true);

@@ -2,7 +2,7 @@ import { test, expect, afterAll } from 'bun:test';
 // State folder comes from tests/setup.ts.
 const { settings } = await import('../backend/state');
 const { routeForProvider, routeAfter, exhaustedRouteAfter, steadyExit } = await import('../backend/transport');
-const { balance, zaiChat, timing, ZAI_ID } = await import('../backend/zai');
+const { balance, zaiChat, timing, ZAI_ID } = await import('../backend/providers/zai/provider');
 const { startGateway } = await import('../backend/main');
 
 const route = (id: string, kind: string, extra: any = {}) => ({ id, name: id, kind, url: extra.url ?? (kind === 'proxy' ? 'http://127.0.0.1:9' : 'https://relay.example.test'), enabled: true, models: [], ...extra }) as any;

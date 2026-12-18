@@ -8,9 +8,9 @@ const { startGateway } = await import('../backend/main');
 const { settings, models, removeModels, publicSettings, redactError, DEEPAI_ID } = await import('../backend/state');
 const { discover } = await import('../backend/providers');
 const { createBackup, restoreBackup } = await import('../backend/backup');
-const { enrollDeepaiAccount } = await import('../backend/deepai-auth');
-const { resetDeepaiRuntime } = await import('../backend/deepai-pool');
-const { __resetDeepaiShapeMemory } = await import('../backend/deepai');
+const { enrollDeepaiAccount } = await import('../backend/providers/deepai/auth');
+const { resetDeepaiRuntime } = await import('../backend/providers/deepai/pool');
+const { __resetDeepaiShapeMemory } = await import('../backend/providers/deepai/provider');
 
 const sent: { path: string; method: string; headers: Record<string, string>; body: any }[] = [];
 let theosCalls = 0;

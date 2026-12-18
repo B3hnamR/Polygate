@@ -2,9 +2,9 @@ import { afterAll, afterEach, beforeEach, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import type { Model, Provider } from '../backend/types';
 import { settings, ZAI_ID } from '../backend/state';
-import { affinityMap, getInFlight } from '../backend/zai-pool';
-import { idleUpstream, resetZaiPacing, timing, zaiBody, zaiChat, zaiRequestContext } from '../backend/zai';
-import { DEFAULT_GLM54_REASONING, DISCUSS_BEFORE_DIVERGING, EXECUTION_PACING } from '../backend/zai-reasoning';
+import { affinityMap, getInFlight } from '../backend/providers/zai/pool';
+import { idleUpstream, resetZaiPacing, timing, zaiBody, zaiChat, zaiRequestContext } from '../backend/providers/zai/provider';
+import { DEFAULT_GLM54_REASONING, DISCUSS_BEFORE_DIVERGING, EXECUTION_PACING } from '../backend/providers/zai/reasoning';
 
 const enc = new TextEncoder();
 const frame = (event: any) => `data: ${JSON.stringify(event)}\n\n`;

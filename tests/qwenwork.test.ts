@@ -4,9 +4,9 @@ import {preserveTestState} from './setup';
 import {qFixture} from './qwenwork-fixture';
 import {initialSettings,settings,publicSettings,redactError,models,withBuiltIns} from '../backend/state';
 import {startGateway} from '../backend/main';
-import {qPool,qSession,startLogin,pollLogin} from '../backend/qwenwork-auth';
-import {qwenApiHeaders,qwenMessages} from '../backend/qwenwork';
-import {toOpenAI} from '../backend/zai';
+import {qPool,qSession,startLogin,pollLogin} from '../backend/providers/qwenwork/auth';
+import {qwenApiHeaders,qwenMessages} from '../backend/providers/qwenwork/provider';
+import {toOpenAI} from '../backend/providers/zai/provider';
 
 test('QwenWork browser sign-in, model sessions, protocols, quota failover and routes',async()=>{
   const restore=preserveTestState();
@@ -84,14 +84,14 @@ test('QwenWork browser sign-in, model sessions, protocols, quota failover and ro
     qFixture.remaining=0;await send('balance',{uid:'second'});
     await chat('qwenwork/chat');expect(qFixture.last).toBe('first');
     qFixture.remaining=120;
-    const {refreshQwen}=await import('../backend/qwenwork-auth');
+    const {refreshQwen}=await import('../backend/providers/qwenwork/auth');
     await refreshQwen();expect(qPool().accounts[1].exceeded).toBe(false);
     qFixture.offline=true;
     const catalog=await (await post('/admin/qwenwork/inspect',{})).json() as any;
     expect(catalog.catalog[0].source).toBe('Cached');
     qFixture.offline=false;
-    const {qwenModels}=await import('../backend/qwenwork');
-    const {fallbackModels,qwenAlias}=await import('../backend/qwenwork-options');
+    const {qwenModels}=await import('../backend/providers/qwenwork/provider');
+    const {fallbackModels,qwenAlias}=await import('../backend/providers/qwenwork/options');
     const fallback=qwenModels({catalog:fallbackModels});
     expect(fallback).toHaveLength(10);
     expect(fallback.find(x=>x.id==='glm-5.3')).toMatchObject({toggle:true,effort:'low',aliases:['pro']});

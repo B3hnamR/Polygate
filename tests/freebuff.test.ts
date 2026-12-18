@@ -16,7 +16,7 @@ import {
   modelMetaFor,
   resolveFreebuffModel,
   supportsFreebuffReasoning,
-} from '../backend/freebuff-models';
+} from '../backend/providers/freebuff/models';
 import {
   FreebuffDeviceSigner,
   base64UrlDecode,
@@ -25,32 +25,32 @@ import {
   freebuffDeviceSignaturePayload,
   generateFreebuffDeviceKey,
   isFreebuffDeviceKeyUnknownError,
-} from '../backend/freebuff-signing';
+} from '../backend/providers/freebuff/signing';
 import {
   cliLoginBindProof,
   cliLoginConfirmRedirect,
   startFreebuffLoopbackServer,
   verifyCliLoginBindProof,
-} from '../backend/freebuff-auth';
+} from '../backend/providers/freebuff/auth';
 import {
   FreebuffCatalogManager,
   listableFreebuffCatalogRows,
   parseFreebuffModelCatalog,
-} from '../backend/freebuff-catalog';
+} from '../backend/providers/freebuff/catalog';
 import {
   WebStreamEncoder,
   classifyFreeSessionGate,
   mergeCompactActiveSession,
   newFreebuffCliInstanceId,
   parseFreebuffEconomyIntoAccount,
-} from '../backend/freebuff-clients';
+} from '../backend/providers/freebuff/clients';
 import {
   deviceFolderBinding,
   deviceIdentity,
   executeDeviceOperation,
   executeDeviceOperationV3,
   resolveInCwd,
-} from '../backend/freebuff-device-worker';
+} from '../backend/providers/freebuff/device-worker';
 import {
   CircuitBreaker,
   __resetFreebuffRuntimePool,
@@ -67,9 +67,9 @@ import {
   pickFreebuffAccount,
   publicFreebuffAccount,
   releaseFreebuffProbe,
-} from '../backend/freebuff-pool';
-import { freebuffCatalog } from '../backend/freebuff';
-import { prepareFreebuffWirePayload, translateFreebuffSseResponse } from '../backend/freebuff-wire';
+} from '../backend/providers/freebuff/pool';
+import { freebuffCatalog } from '../backend/providers/freebuff/provider';
+import { prepareFreebuffWirePayload, translateFreebuffSseResponse } from '../backend/providers/freebuff/wire';
 import {
   FreebuffWorkspaceClient,
   WorkspaceSseDecoder,
@@ -77,7 +77,7 @@ import {
   extractWorkspaceOpenAiPrompt,
   resolvePendingPath,
   validateWorkspaceConfig,
-} from '../backend/freebuff-workspace';
+} from '../backend/providers/freebuff/workspace';
 
 const tempRoots: string[] = [];
 

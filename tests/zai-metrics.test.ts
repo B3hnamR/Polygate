@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { metrics, usage } from '../backend/metrics';
 import { db, record, settings } from '../backend/state';
-import { zaiAccounts } from '../backend/zai-pool';
+import { zaiAccounts } from '../backend/providers/zai/pool';
 
 beforeEach(() => {
   db.exec('DELETE FROM requests; DELETE FROM usage_daily; DELETE FROM usage_keys_daily; DELETE FROM usage_accounts_daily; DELETE FROM usage_hourly;');

@@ -15,9 +15,9 @@ import {
   resolveCaptchaCard,
   submitCaptchaCardSolve,
   waitForCaptchaAction,
-} from '../backend/zai-captcha-cards';
-import { validateAutoGenConfig } from '../backend/zai-autogen';
-import { defaultPlaywrightBrowsersDir, hasAnyRunnablePlaywrightChromium } from '../backend/zai-doctor';
+} from '../backend/providers/zai/captcha-cards';
+import { validateAutoGenConfig } from '../backend/providers/zai/autogen';
+import { defaultPlaywrightBrowsersDir, hasAnyRunnablePlaywrightChromium } from '../backend/providers/zai/doctor';
 
 const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const PNG_DATA_URL = `data:image/png;base64,${TINY_PNG_B64}`;

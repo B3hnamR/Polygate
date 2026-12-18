@@ -6,8 +6,8 @@ import path from 'node:path';
 process.env.POLYGATE_ADMIN_TOKEN = 'test-admin-secret';
 const { startGateway } = await import('../backend/main');
 const { settings, models, removeModels, publicSettings, redactError, ZAI_ID } = await import('../backend/state');
-const zai = await import('../backend/zai');
-const zaiPool = await import('../backend/zai-pool');
+const zai = await import('../backend/providers/zai/provider');
+const zaiPool = await import('../backend/providers/zai/pool');
 const fixture = JSON.parse(readFileSync(path.join(import.meta.dir, 'fixtures', 'zcode-stream.json'), 'utf8'));
 
 const jwt = (claims: any) => ['e30', Buffer.from(JSON.stringify(claims)).toString('base64url'), 'sig'].join('.');
@@ -243,7 +243,7 @@ test('pooled auto-rotation rotates around quota exhaustion and 405/3012 blocks s
   delete settings.zai!.accounts[0].modelCaps?.['GLM-5.4'];
 
   modes.clear();
-  const { affinityMap } = await import('../backend/zai-pool');
+  const { affinityMap } = await import('../backend/providers/zai/pool');
   affinityMap.clear();
   await admin('/admin/zai/refresh', { id: A });
   settings.zai!.accounts[0].lastUsed = 1;
@@ -261,7 +261,7 @@ test('pooled auto-rotation rotates around quota exhaustion and 405/3012 blocks s
 });
 
 test('a fragmented quota error before message_start is handled before streaming begins', async () => {
-  const { affinityMap } = await import('../backend/zai-pool');
+  const { affinityMap } = await import('../backend/providers/zai/pool');
   const [first, second] = settings.zai!.accounts;
   settings.zai!.strategy = 'lru';
   first.lastUsed = 1;
@@ -284,7 +284,7 @@ test('a fragmented quota error before message_start is handled before streaming 
 });
 
 test('a block sent as the first stream event parks the model on that account and moves on, like the same block sent as an HTTP error', async () => {
-  const { affinityMap } = await import('../backend/zai-pool');
+  const { affinityMap } = await import('../backend/providers/zai/pool');
   const [first, second] = settings.zai!.accounts;
   settings.zai!.strategy = 'lru';
   first.lastUsed = 1;

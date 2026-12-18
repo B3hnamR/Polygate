@@ -4,11 +4,11 @@ import { dirname, join, resolve } from 'node:path';
 import { logEvent } from './logbook';
 import { GatewayError } from './queue';
 import { redactError } from './state';
-import { findBunExecutable } from './zai-captcha';
+import { findBunExecutable } from './providers/zai/captcha';
 import {
   defaultPlaywrightBrowsersDir, findBundledPlaywrightBrowsersDir, hasRunnablePlaywrightChromium,
   playwrightBrowsersDir, writablePlaywrightBrowsersDir,
-} from './zai-doctor';
+} from './providers/zai/doctor';
 
 const CHROMIUM_EXES = process.platform === 'win32'
   ? ['chrome-win64/chrome.exe', 'chrome-win/chrome.exe']

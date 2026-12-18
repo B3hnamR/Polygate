@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { settings } from '../backend/state';
-import { CaptchaTicketPool, findMintScript } from '../backend/zai-captcha';
+import { CaptchaTicketPool, findMintScript } from '../backend/providers/zai/captcha';
 import {
   claimBatchStatus,
   claimScheduleConfig,
@@ -13,9 +13,9 @@ import {
   stopClaimBatch,
   tickClaimScheduler,
   weekendWindow,
-} from '../backend/zai-claims';
-import { zaiAccounts } from '../backend/zai-pool';
-import { generatorOutputDir, persistRotatedGeneratedRow } from '../backend/zai-generator';
+} from '../backend/providers/zai/claims';
+import { zaiAccounts } from '../backend/providers/zai/pool';
+import { generatorOutputDir, persistRotatedGeneratedRow } from '../backend/providers/zai/generator';
 
 const realFetch = globalThis.fetch;
 

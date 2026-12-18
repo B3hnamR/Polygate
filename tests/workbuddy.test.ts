@@ -4,7 +4,7 @@ const restore=preserveTestState();
 process.env.POLYGATE_ADMIN_TOKEN='test-admin-secret';
 const {startGateway}=await import('../backend/main');
 const {initialSettings,withBuiltIns,settings,models,publicSettings}=await import('../backend/state');
-const {parseWorkbuddyCatalog}=await import('../backend/workbuddy');
+const {parseWorkbuddyCatalog}=await import('../backend/providers/workbuddy/provider');
 const {routeForProvider}=await import('../backend/transport');
 const p=initialSettings().providers.find(p=>p.kind==='workbuddy')!;
 import {buddyFixture} from './buddy-fixture';
@@ -41,7 +41,7 @@ test('WorkBuddy direct sign-in, credit history and scheduling',async()=>{
   const login=await (await send('login',{site:'intl'})).json() as any;
   await send('cancel',login);
   expect((await send('poll',login)).status).toBe(400);
-  const {pool,authorize}=await import('../backend/workbuddy-accounts');
+  const {pool,authorize}=await import('../backend/providers/workbuddy/accounts');
   const account=pool().accounts[1];account.expires=0;
   await Promise.all([authorize(account,'direct'),authorize(account,'direct')]);
   expect(buddyFixture.refreshes).toBe(1);

@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { settings, stateDir } from '../backend/state';
 import { preserveTestState } from './setup';
-import { __mailTiming, configureEmailRouting, deployMailWorker, domainDeliveryStatus, isCustomInboxUrl, isMailReady, mailPreflight, mailState, normalizeInboxUrl, publicMailSettings, testWorkerInbox, updateMailSettings, usableMailDomains } from '../backend/zai-mail';
-import { chromiumInstallArgs } from '../backend/zai-doctor';
+import { __mailTiming, configureEmailRouting, deployMailWorker, domainDeliveryStatus, isCustomInboxUrl, isMailReady, mailPreflight, mailState, normalizeInboxUrl, publicMailSettings, testWorkerInbox, updateMailSettings, usableMailDomains } from '../backend/providers/zai/mail';
+import { chromiumInstallArgs } from '../backend/providers/zai/doctor';
 
 const ACCOUNT = '0123456789abcdef0123456789abcdef';
 const SECOND = '1123456789abcdef0123456789abcdef';
@@ -218,7 +218,7 @@ test('unsaved delivery credentials do not persist readiness', async () => {
 });
 
 test('UI exposes four steps, preflight account picker and saved delivery action without deployment machinery', () => {
-  const source = readFileSync(join(import.meta.dir, '../src/zai-mail.tsx'), 'utf8');
+  const source = readFileSync(join(import.meta.dir, '../src/providers/zai/mail.tsx'), 'utf8');
   for (const title of ['1. Signup domains', '2. Cloudflare access', '3. Verification inbox', '4. Mail routing and delivery']) expect(source).toContain(title);
   expect(source).toContain('/admin/zai/mail/preflight');
   expect(source).toContain('/admin/zai/mail/delivery');

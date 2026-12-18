@@ -3,18 +3,18 @@ import { createHash } from 'node:crypto';
 import { preserveTestState } from './setup';
 import { qFixture } from './qwenwork-fixture';
 import { initialSettings, settings } from '../backend/state';
-import { qPool } from '../backend/qwenwork-auth';
+import { qPool } from '../backend/providers/qwenwork/auth';
 import { findChromiumExecutable } from '../backend/browser';
 import {
   cancelSignup, clearFinishedSignupWorkers, generateEmailLocal, generateHumanName, generatePassword, generateSignupCredentials,
   isTrustedVerificationLink, playwrightProxy, qwenPageLooksReal, removeSignupWorker, resetSignupForTests, resolveQwenExit,
   setSignupDriver, signupStatus, startSignup, startSignupBatch, stopSignupOnShutdown, updateQwenMailProvider,
   type SignupDriver,
-} from '../backend/qwenwork-generator';
+} from '../backend/providers/qwenwork/generator';
 import { setTempMailLolFetchForTests } from '../backend/tempmail-lol';
 import { setTempTfFetchForTests } from '../backend/temptf';
-import { QwenAutoGenController, validateQwenAutoGenConfig } from '../backend/qwenwork-autogen';
-import { isMailReady, mailState, publicMailSettings, updateMailSettings, withMailScope } from '../backend/zai-mail';
+import { QwenAutoGenController, validateQwenAutoGenConfig } from '../backend/providers/qwenwork/autogen';
+import { isMailReady, mailState, publicMailSettings, updateMailSettings, withMailScope } from '../backend/providers/zai/mail';
 
 function seedVerifiedMail(domains: string[]) {
   withMailScope('qwenwork', () => {

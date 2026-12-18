@@ -6,7 +6,7 @@ import { db, settings, models } from '../backend/state';
 import { __captureKeyTestState, checkTokenRate, reserveTokens } from '../backend/keys';
 import { inference, queue } from '../backend/gateway';
 import { GatewayError } from '../backend/queue';
-import { timing, zaiBody } from '../backend/zai';
+import { timing, zaiBody } from '../backend/providers/zai/provider';
 import type { ApiKey, Model } from '../backend/types';
 import { toChat } from '../backend/protocols';
 
