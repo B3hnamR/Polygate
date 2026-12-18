@@ -2,6 +2,8 @@ use serde::Deserialize;
 use sqlx::{Connection, SqliteConnection};
 
 mod retention;
+#[cfg(test)]
+mod tests;
 
 #[derive(Deserialize)]
 pub(crate) struct Entry {

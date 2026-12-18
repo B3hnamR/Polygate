@@ -6,6 +6,7 @@ use crate::storage::{
 enum Write {
     Models(Batch),
     Request(Box<Entry>),
+    Invalid(&'static str, u64),
 }
 use std::{io, path::Path};
 use tokio::{
@@ -37,6 +38,16 @@ impl Writer {
             let mut last_prune = 0;
             while let Some(write) = batches.recv().await {
                 let (prefix, id, commit) = match write {
+                    Write::Invalid(prefix, id) => {
+                        if results
+                            .send(format!("{prefix}{id} failed\n"))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
                     Write::Models(batch) => ("M", batch.id, batch.commit(&mut db).await),
                     Write::Request(entry) => {
                         ("W", entry.id, entry.commit(&mut db, &mut last_prune).await)
@@ -61,7 +72,16 @@ impl Writer {
         } else {
             serde_json::from_str(frame).map(Write::Models)
         }
-        .map_err(|_| io::Error::other("Invalid database write frame"))?;
+        .or_else(|_| {
+            // Reject invalid payloads individually without taking down admission.
+            #[derive(serde::Deserialize)]
+            struct Ticket {
+                id: u64,
+            }
+            let ticket: Ticket = serde_json::from_str(frame)
+                .map_err(|_| io::Error::other("Invalid database write ticket"))?;
+            Ok::<_, io::Error>(Write::Invalid(if request { "W" } else { "M" }, ticket.id))
+        })?;
         self.send
             .try_send(write)
             .map_err(|_| io::Error::other("Database writer unavailable"))
