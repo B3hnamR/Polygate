@@ -1,3 +1,6 @@
+import {mkdirSync,existsSync} from 'node:fs';
+import {dirname} from 'node:path';
+import layout from '../backend/storage/provider-layout.json';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -105,4 +108,29 @@ test('a later provider conflict leaves earlier source files in place',()=>{
   expect(()=>prepareProviderData(root)).toThrow('Neither copy was overwritten');
   expect(readFileSync(old,'utf8')).toBe('first');
   expect(readFileSync(target,'utf8')).toBe('new');
+});
+
+test('every configured v2 path migrates once and unrelated data stays put',()=>{
+  const {root}=fixture();
+  const sources=new Map<string,string>();
+  for(const [kind,paths] of Object.entries(layout)){
+    for(const relative of paths){
+      const old=join(root,relative);
+      mkdirSync(dirname(old),{recursive:true});
+      const target=join(root,'providers',kind,'data',relative);
+      writeFileSync(old,relative);
+      sources.set(old,target);
+    }
+  }
+  const unrelated=join(root,'proxies','leave.txt');
+  writeFileSync(unrelated,'other');
+  prepareProviderData(root);
+  prepareProviderData(root);
+  expect(Object.keys(layout)).toHaveLength(8);
+  expect(sources.size).toBe(11);
+  for(const [source,target] of sources){
+    expect(existsSync(source)).toBe(false);
+    expect(readFileSync(target,'utf8')).toBe(source.slice(root.length+1).replaceAll('\\','/'));
+  }
+  expect(readFileSync(unrelated,'utf8')).toBe('other');
 });
