@@ -1,6 +1,15 @@
 use super::{EMPTY, Issue, Result, blank, parts::parts, shared::*};
 use serde_json::{Value, json};
 
+fn flush_calls(out: &mut Vec<Value>, calls: &mut Vec<Value>) {
+    if calls.is_empty() {
+        return;
+    }
+    let mut assistant = json!({"role":"assistant","content":""});
+    assistant["tool_calls"] = Value::Array(std::mem::take(calls));
+    out.push(assistant);
+}
+
 fn messages(body: &Value) -> Result<Vec<Value>> {
     let mut out = vec![];
     if let Some(system) = nonempty(&body["instructions"]) {
@@ -28,10 +37,7 @@ fn messages(body: &Value) -> Result<Vec<Value>> {
         if !message && kind != Some("function_call_output") {
             continue;
         }
-        if !calls.is_empty() {
-            out.push(json!({"role":"assistant","content":"","tool_calls":calls}));
-            calls.clear();
-        }
+        flush_calls(&mut out, &mut calls);
         if message {
             let role = item["role"].as_str().unwrap_or("user");
             match &item["content"] {
@@ -39,7 +45,9 @@ fn messages(body: &Value) -> Result<Vec<Value>> {
                 Value::Array(a) => {
                     let (content, _) = parts(a, false)?;
                     if !content.is_empty() {
-                        out.push(json!({"role":role,"content":content}));
+                        let mut entry = json!({"role":role});
+                        entry["content"] = Value::Array(content);
+                        out.push(entry);
                     }
                 }
                 _ => {}
@@ -66,9 +74,7 @@ fn messages(body: &Value) -> Result<Vec<Value>> {
             }
         }
     }
-    if !calls.is_empty() {
-        out.push(json!({"role":"assistant","content":"","tool_calls":calls}));
-    }
+    flush_calls(&mut out, &mut calls);
     Ok(out)
 }
 

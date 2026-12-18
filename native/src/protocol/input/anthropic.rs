@@ -32,7 +32,7 @@ impl Parts {
             return;
         }
         let content = if body.images.is_empty() {
-            json!(body.text)
+            Value::String(body.text)
         } else {
             let mut parts = vec![];
             if !body.text.is_empty() {
@@ -41,7 +41,8 @@ impl Parts {
             parts.extend(body.images);
             Value::Array(parts)
         };
-        let mut item = json!({"role":role,"content":content});
+        let mut item = json!({"role":role});
+        item["content"] = content;
         if !calls.is_empty() {
             item["tool_calls"] = Value::Array(calls);
         }

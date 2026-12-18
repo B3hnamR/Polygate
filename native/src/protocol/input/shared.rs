@@ -22,7 +22,8 @@ pub(super) fn copy(from: &Value, to: &mut Value, keys: &[&str]) {
 }
 
 pub(super) fn base(body: &Value, messages: Vec<Value>, responses: bool) -> Result<Value> {
-    let mut chat = json!({"model":body["model"],"messages":messages});
+    let mut chat = json!({"model":body["model"]});
+    chat["messages"] = Value::Array(messages);
     copy(body, &mut chat, &["temperature", "top_p"]);
     let (source, target) = if responses {
         ("max_output_tokens", "max_completion_tokens")
