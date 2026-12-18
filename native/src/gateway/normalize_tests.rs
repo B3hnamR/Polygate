@@ -68,3 +68,20 @@ async fn input_parity() {
         assert_eq!(actual, c["expected"], "case {i}");
     }
 }
+
+#[tokio::test]
+async fn large_prompt_normalizes_without_losing_multibyte_text() {
+    let prompt = "🌊".repeat(20000);
+    let body = serde_json::json!({"model":"fixture","prompt":prompt});
+    let reply = handle(
+        "synthetic",
+        &headers(),
+        "completions",
+        Body::from(body.to_string()),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    let output = to_bytes(reply.into_body(), 1024 * 1024).await.unwrap();
+    let chat: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(chat["messages"][0]["content"], prompt);
+}

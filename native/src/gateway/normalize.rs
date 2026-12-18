@@ -23,9 +23,21 @@ pub(super) async fn handle(secret: &str, headers: &HeaderMap, kind: &str, body: 
     let Ok(bytes) = to_bytes(body, 8 * 1024 * 1024).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
+    // Large image and tool payloads should not block the listener while
+    // other streams are draining. Keep the small request path inline.
+    if bytes.len() <= 64 * 1024 {
+        return convert(kind, &bytes);
+    }
+    let kind = kind.to_owned();
+    tokio::task::spawn_blocking(move || convert(&kind, &bytes))
+        .await
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn convert(kind: &str, bytes: &[u8]) -> Response {
     // Deep JSON and number representations outside serde's range stay with the
     // reference adapter. Never log the input or include parser output in errors.
-    let Ok(value) = serde_json::from_slice(&bytes) else {
+    let Ok(value) = serde_json::from_slice(bytes) else {
         return StatusCode::NO_CONTENT.into_response();
     };
     let (status, result) = match input::normalize(kind, value) {
