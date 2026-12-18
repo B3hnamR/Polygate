@@ -2,7 +2,7 @@ import {forget,listen,sendFrame} from '../native-pipe';
 
 // Stateless decisions have no hold to release. Drop the reply listener on
 // disconnect, including when a late decision races a subsequent request.
-export function decision<T extends {id:number}>(channel:'PGR'|'PGX'|'PGD',frame:T,signal?:AbortSignal) {
+export function decision<T extends {id:number}>(channel:'PGR'|'PGX'|'PGD'|'PGH',frame:T,signal?:AbortSignal) {
   const key=channel.slice(2)+frame.id;
   return new Promise<string>((resolve,reject)=>{
     signal?.throwIfAborted();
