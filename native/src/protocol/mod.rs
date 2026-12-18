@@ -31,3 +31,6 @@ impl Format {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
