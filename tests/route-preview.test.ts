@@ -56,3 +56,46 @@ test('an unknown model, an unknown key and a request without the admin token are
   expect((await preview({ model: 'auto', keyId: 'missing' })).status).toBe(404);
   expect((await preview({ model: 'auto' }, 'wrong-token')).status).toBe(401);
 });
+
+test('upstream collisions use live priority and preserve canonical precedence', async () => {
+  const model = models.get('paid/big-model')!;
+  const old = {upstreamId:model.upstreamId, priority:model.priority};
+  try {
+    Object.assign(model, {upstreamId:'kilo-model', priority:1});
+    expect((await preview({model:'kilo-model'})).body.steps[0].model).toBe(model.id);
+    expect((await preview({model:'kil/kilo-model'})).body.steps[0].model).toBe('kil/kilo-model');
+    expect((await preview({model:'kilo-model',keyId:'k-vs'})).body.steps[0].status).toBe('skip');
+  } finally { Object.assign(model, old); }
+});
+
+test('preview resolves scoped QwenWork names and snapshots contain no user strings', async () => {
+  const {exactSnapshot} = await import('../backend/routing/exact');
+  const model = models.get('paid/big-model')!;
+  const provider = settings.providers.find(p => p.id === 'paid')!;
+  const old = {upstreamId:model.upstreamId, name:model.name};
+  const kind = provider.kind;
+  try {
+    provider.kind = 'qwenwork';
+    Object.assign(model, {upstreamId:'qwen3.8-flash', name:'Display name'});
+    for (const name of ['PAID:Flash', 'paid/display NAME', 'paid:QWEN3.8-FLASH']) {
+      const snap = exactSnapshot(name);
+      expect(snap.matches).toEqual([model]);
+      expect(Object.values(snap.rows[0]).every(v => typeof v === 'boolean' || Number.isFinite(v))).toBe(true);
+      expect((await preview({model:name})).body.steps[0].model).toBe(model.id);
+    }
+  } finally { Object.assign(model, old); provider.kind = kind; }
+});
+
+test('chain preview cannot suggest a duplicate attempt or a disabled chain', async () => {
+  const chain = settings.chains![0];
+  const old = chain.models;
+  try {
+    chain.models = ['kil/kilo-model', 'kil/kilo-model'];
+    const r = await preview({model:chain.name});
+    expect(r.body.steps.map((s:any) => s.status)).toEqual(['try','skip']);
+    chain.enabled = false;
+    const disabled = await preview({model:chain.name});
+    expect(disabled.body.steps.every((s:any) => s.status === 'skip')).toBe(true);
+    expect(disabled.body.summary).toContain('No model');
+  } finally { chain.models = old; chain.enabled = true; }
+});
