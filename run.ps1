@@ -12,5 +12,7 @@ if ($Smoke){$flags+='--smoke'}
 if ($Headless){$flags+='--headless'}
 cargo build --locked --manifest-path native/Cargo.toml --lib
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& .\runtime\bun.exe scripts/check-vault-library.ts (Join-Path $env:CARGO_TARGET_DIR 'debug/polygate_vault.dll')
+if ($LASTEXITCODE) { throw 'Settings library check failed. The desktop profile was not opened.' }
 cargo run --locked --manifest-path native/Cargo.toml -- @flags
 exit $LASTEXITCODE
