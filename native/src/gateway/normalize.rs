@@ -42,3 +42,7 @@ pub(super) async fn handle(secret: &str, headers: &HeaderMap, kind: &str, body: 
     };
     (status, [("cache-control", "no-store")], Json(result)).into_response()
 }
+
+#[cfg(test)]
+#[path = "normalize_tests.rs"]
+mod tests;
