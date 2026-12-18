@@ -3,7 +3,7 @@ if(process.env.POLYGATE_HARNESS!=='1' || process.env.PG_V2_SMOKE!=='1' || proces
 
 import assert from 'node:assert/strict';
 const {verifyModelWrites}=await import('../backend/storage/model-smoke');
-const {commitCatalog,models,db,record}=await import('../backend/state');
+const {commitCatalog,models,db,record,clearRequests}=await import('../backend/state');
 await verifyModelWrites();
 const row={id:'fixture/old',providerId:'fixture'};
 await commitCatalog([row],[]);
@@ -16,4 +16,7 @@ db.exec('DROP TRIGGER stop_delete');
 await commitCatalog([],[row.id]);
 assert.equal(models.size,0);
 await (await import('./activity-pipe.fixture.mjs')).verifyHistory(db,record);
+await clearRequests();
+assert.deepEqual(db.query('SELECT id FROM requests').all(),[]);
+assert.deepEqual(db.query('SELECT requests FROM usage_hourly').get(),{requests:2});
 process.exit(0);

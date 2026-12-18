@@ -1144,7 +1144,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     const cfg=mcpConfig();const own=gone(cfg.builtinKeys);cfg.builtinKeys=own.next;if(own.emptied)cfg.builtin=false;
     for(const s of cfg.servers){const r=gone(s.keys);s.keys=r.next;if(r.emptied)s.enabled=false;}
     persist();syncMcp();return json(res,200,{ok:true});}
-  if(pathname==='/admin/logs/clear'&&method==='POST'){const {db}=await import('./state');db.exec('DELETE FROM requests');return json(res,200,{ok:true});}
+  if(pathname==='/admin/logs/clear'&&method==='POST'){const {clearRequests}=await import('./state');await clearRequests();return json(res,200,{ok:true});}
   // --- notifications ---
   if(pathname==='/admin/notifications'&&method==='GET')return json(res,200,notices());
   if(pathname==='/admin/notifications/read'&&method==='POST'){markAllRead();return json(res,200,{ok:true});}

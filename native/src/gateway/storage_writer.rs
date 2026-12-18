@@ -3,16 +3,24 @@ use crate::storage::{
     models::{self, Batch},
 };
 
-enum Write {
-    Models(Batch),
-    Request(Box<Entry>),
-    Invalid(&'static str, u64),
-}
 use std::{io, path::Path};
 use tokio::{
     io::{AsyncWrite, AsyncWriteExt},
     sync::mpsc,
 };
+
+enum Write {
+    Models(Batch),
+    Request(History),
+    Invalid(&'static str, u64),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+enum History {
+    Append(Box<Entry>),
+    Clear { id: u64 },
+}
 
 // Keep SQLite lock waits off the admission and settlement loop. The worker
 // waits for the matching acknowledgement before submitting another batch.
@@ -49,7 +57,15 @@ impl Writer {
                         continue;
                     }
                     Write::Models(batch) => ("M", batch.id, batch.commit(&mut db).await),
-                    Write::Request(entry) => {
+                    Write::Request(History::Clear { id }) => (
+                        "W",
+                        id,
+                        sqlx::query("DELETE FROM requests")
+                            .execute(&mut db)
+                            .await
+                            .map(|_| ()),
+                    ),
+                    Write::Request(History::Append(entry)) => {
                         ("W", entry.id, entry.commit(&mut db, &mut last_prune).await)
                     }
                 };

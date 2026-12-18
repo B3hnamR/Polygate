@@ -11,10 +11,18 @@ export function nativeRecord(row:LogRow){
     fault,detail,session,accountId}=row;
   const spent=row.spent?.map(({model,route,input,output})=>({model,route,input,output}));
   const error=Buffer.from(row.error.slice(0,800)).toString('utf8');
-  const frame={id:++sequence,now:Date.now(),row:{
+  const frame={op:'append',id:++sequence,now:Date.now(),row:{
     id,time,model,provider,protocol,route,status,ms,input,output,error,keyId,
     fault,detail,session,accountId,spent,
   }};
+  return submit(frame);
+}
+
+export function nativeClear(){
+  return submit({op:'clear',id:++sequence});
+}
+
+function submit<T extends {id:number}>(frame:T){
   const pending=tail.then(async()=>{
     const result=await decision('PGW',frame);
     if(result!=='ok')throw Error('Could not commit request history');

@@ -15,11 +15,11 @@ mod input_loopback;
 mod metering;
 #[cfg(test)]
 mod model_loopback;
-mod storage_writer;
 mod normalize;
 mod pipe;
 mod reply_stream;
 mod responses;
+mod storage_writer;
 mod tokens;
 use axum::Router;
 use http::{Backend, dispatch};

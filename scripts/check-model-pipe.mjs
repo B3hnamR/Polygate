@@ -42,9 +42,11 @@ try{
     }
     if(line.startsWith('PGW synthetic ')){
       assert.ok(!line.includes('private-value'));
-      const {id,row}=JSON.parse(line.slice('PGW synthetic '.length));
+      const {id,row,op}=JSON.parse(line.slice('PGW synthetic '.length));
       assert.equal(id,++history);
-      if(id===1)assert.throws(()=>insertHistory(root,db,row),/rollup error/);
+      assert.equal(op,id===4?'clear':'append');
+      if(op==='clear')db.exec('DELETE FROM requests');
+      else if(id===1)assert.throws(()=>insertHistory(root,db,row),/rollup error/);
       else insertHistory(root,db,row);
       worker.stdin.write('W'+id+(id===1?' failed\n':' ok\n'));
       continue;
@@ -65,9 +67,9 @@ try{
   }
   assert.equal(await stopped,0);
   assert.equal(count,6);
-  assert.equal(history,3);
+  assert.equal(history,4);
   assert.deepEqual(db.query('SELECT id FROM models').all(),[]);
-  console.log('Verified six model and three history writes, cross-connection reads, rollback and recovery.');
+  console.log('Verified six model and four history writes, cross-connection reads, rollback and recovery.');
 }finally{
   clearTimeout(timer);
   if(worker.exitCode===null)worker.kill();
