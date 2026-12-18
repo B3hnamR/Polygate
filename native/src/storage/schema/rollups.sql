@@ -1,0 +1,39 @@
+CREATE INDEX IF NOT EXISTS requests_session ON requests(session) WHERE session IS NOT NULL;
+CREATE INDEX IF NOT EXISTS requests_account ON requests(accountId)
+WHERE accountId IS NOT NULL;
+CREATE TABLE IF NOT EXISTS usage_daily (day INTEGER NOT NULL,
+    model TEXT NOT NULL,
+    route TEXT NOT NULL,
+    requests INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0,
+    input INTEGER NOT NULL DEFAULT 0,
+    output INTEGER NOT NULL DEFAULT 0,
+    ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, model, route));
+CREATE TABLE IF NOT EXISTS usage_keys_daily (day INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    requests INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0,
+    input INTEGER NOT NULL DEFAULT 0,
+    output INTEGER NOT NULL DEFAULT 0,
+    ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, key));
+CREATE TABLE IF NOT EXISTS usage_accounts_daily (day INTEGER NOT NULL,
+    account TEXT NOT NULL,
+    requests INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0,
+    input INTEGER NOT NULL DEFAULT 0,
+    output INTEGER NOT NULL DEFAULT 0,
+    ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, account));
+CREATE TABLE IF NOT EXISTS usage_hourly (hour INTEGER PRIMARY KEY,
+    requests INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0,
+    input INTEGER NOT NULL DEFAULT 0,
+    output INTEGER NOT NULL DEFAULT 0,
+    ms INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS route_outcomes (day INTEGER NOT NULL,
+    route TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    n INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, route, outcome));

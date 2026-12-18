@@ -1,4 +1,5 @@
 mod crypto;
+pub(crate) mod database;
 mod vault;
 
 use std::{fs, io, path::Path};

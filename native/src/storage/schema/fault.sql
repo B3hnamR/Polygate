@@ -1,0 +1,2 @@
+ALTER TABLE requests ADD COLUMN fault INTEGER NOT NULL DEFAULT 0;
+UPDATE requests SET fault=1 WHERE status>=500 OR status=429;
