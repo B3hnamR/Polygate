@@ -1,4 +1,4 @@
-import { applyCatalog, catalogConfig } from './routing/catalog';
+import { applyCatalog, beginCatalog } from './routing/catalog';
 export { codingScore } from './routing/catalog';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { providerData, settings, models, learnOutput, usagePenalties, redactError } from './state';
@@ -54,8 +54,8 @@ export async function discover(providerId?: string){
   if(!providerId&&discovery)return discovery;
   const run=async()=>{await initBridge();const errors:string[]=[];
     for(const p of settings.providers.filter(p=>p.enabled&&(!providerId||p.id===providerId))){
+      const {config:snapshot,current}=beginCatalog(p);
       try{
-        const snapshot = catalogConfig(p);
         let found:any[]=[];let authoritative=true;
         if(p.kind==='free'){await routeContext.run({routeId:catalogRoute(p),providerKind:'free'},()=>bridge.discoverModels({strict:true}));found=bridge.__getDiscoveryState().activeModels.map((x:any)=>typeof x==='string'?{id:x}:x);}
         else if(p.kind==='qwenwork'){
@@ -84,9 +84,9 @@ export async function discover(providerId?: string){
         else if(p.kind==='deepai')found=await deepaiCatalog(p,catalogRoute(p));
         else if(p.kind==='freebuff')found=freebuffCatalog();
         else found=p.models.map(id=>({id}));
-        await applyCatalog(p, snapshot, found, authoritative, id => bridge.identity.getModelFacts(id));
-        catalogErrors.delete(p.id);
-      }catch(e){catalogErrors.set(p.id,redactError(String(e)).slice(0,240));errors.push(p.name+': '+String(e));logEvent('warn','models',`${p.name} catalog could not be read: ${String(e)}`,{provider:p.id});}
+        await applyCatalog(p, snapshot, found, authoritative, id => bridge.identity.getModelFacts(id),current);
+        if(current())catalogErrors.delete(p.id);
+      }catch(e){if(!current())continue;catalogErrors.set(p.id,redactError(String(e)).slice(0,240));errors.push(p.name+': '+String(e));logEvent('warn','models',`${p.name} catalog could not be read: ${String(e)}`,{provider:p.id});}
     }
     const listed=[...models.values()].filter(m=>m.state!=='unavailable'&&settings.providers.some(p=>p.id===m.providerId&&p.enabled)).length;
     logEvent('info','models',`Model catalog refreshed: ${listed} model(s) listed`,{providers:settings.providers.filter(p=>p.enabled).map(p=>p.name),errors:errors.length||undefined});

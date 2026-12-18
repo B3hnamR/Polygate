@@ -61,3 +61,22 @@ test('refresh preserves learned ceilings and manual ranking but accepts a smalle
     expect(models.get(m.id)?.output).toBe(1024);
   }finally{restore();}
 });
+
+test('a later discovery invalidates an older response and route edits invalidate both',async()=>{
+  const restore=preserveTestState();
+  try{
+    const {beginCatalog}=await import('../backend/routing/catalog');
+    const {p}=setup();
+    const older=beginCatalog(p);
+    const pending=applyCatalog(p,older.config,['stale'],true,()=>undefined,older.current);
+    const newer=beginCatalog(p);
+    await pending;
+    await applyCatalog(p,newer.config,['latest'],true,()=>undefined,newer.current);
+    await applyCatalog(p,older.config,['late'],true,()=>undefined,older.current);
+    expect(models.has('sample/latest')).toBe(true);
+    expect(models.has('sample/stale')).toBe(false);
+    expect(models.has('sample/late')).toBe(false);
+    p.routeId='different';
+    expect(newer.current()).toBe(false);
+  }finally{restore();}
+});

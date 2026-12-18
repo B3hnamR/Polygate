@@ -28,12 +28,23 @@ function describe(x: any, upstreamId: string, facts?: Facts) {
 
 // A provider may be disabled or edited while its catalog request is in flight.
 export function catalogConfig(p: Provider) {
-  return JSON.stringify([p.id,p.kind,p.baseUrl,p.apiKey,p.selected,p.models]);
+  return JSON.stringify([p.id,p.kind,p.baseUrl,p.apiKey,p.selected,p.models,p.routeId,p.routes]);
+}
+
+const refreshes=new WeakMap<Provider,symbol>();
+export function beginCatalog(p:Provider){
+  const token=Symbol();
+  const config=catalogConfig(p);
+  refreshes.set(p,token);
+  const current=()=>refreshes.get(p)===token && settings.providers.includes(p)
+    && p.enabled && catalogConfig(p)===config;
+  return {config,current};
 }
 
 export async function applyCatalog(
-  p: Provider, config: string, list: any[], authoritative: boolean, facts: (id:string) => Facts | undefined
+  p: Provider, config: string, list: any[], authoritative: boolean, facts: (id:string) => Facts | undefined, isCurrent=()=>true
 ) {
+  if(!isCurrent())return;
   const complete = completeCatalog(p.kind);
   if (!list.length && !complete) list = p.models.map(id => ({id}));
   if (!list.length && !complete) throw Error(p.kind === 'opencode'
@@ -56,7 +67,7 @@ export async function applyCatalog(
   const versions = previous.map(m => [m.state, m.checkedAt, m.error] as const);
   const plan = await reconciliation(p, authoritative, previous, new Set(incoming.keys()));
   await reconcileModels(()=>{
-    if (!settings.providers.includes(p) || !p.enabled || catalogConfig(p) !== config) return;
+    if (!isCurrent() || !settings.providers.includes(p) || !p.enabled || catalogConfig(p) !== config) return;
     const updates: Model[] = [];
     const removed: string[] = [];
     for (const [i, prior] of previous.entries()) {
