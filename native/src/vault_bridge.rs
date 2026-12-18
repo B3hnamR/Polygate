@@ -84,3 +84,6 @@ pub unsafe extern "C" fn pg_vault_commit_v1(
     })
     .unwrap_or(5)
 }
+
+#[cfg(test)]
+mod vault_bridge_tests;
