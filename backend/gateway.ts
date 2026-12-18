@@ -1,3 +1,4 @@
+import { nextHealth } from './dispatch/health';
 import {outputAllowance,type ReservationBound} from './dispatch/allowance';
 import { failureDecision } from './dispatch/failure';
 import { AttemptUsage } from './dispatch/usage';
@@ -80,11 +81,10 @@ export function formatModelError(raw:string,depth=0):string{
 export function classifyModel(m:Model,status:number,message:string,latency:number,retryAfter=0){const before={state:m.state,cooldownUntil:m.cooldownUntil};m.checkedAt=Date.now();m.latency=latency;m.error=status<400?'':redactError(formatModelError(message));
   // What the latest check or request got, and when the model last answered: a temporary failure moves the state without erasing either.
   m.lastStatus=status;if(status<400)m.okAt=m.checkedAt;const wait=Number.isFinite(retryAfter)?retryAfter:0;
-  if(status<400){m.state='available';m.failCount=0;m.cooldownUntil=0;}
-  else if(settings.cooldowns!==true&&(status===429||status>=500||/quota|capacity|rate.?limit/i.test(message)||status===403)){m.state='unchecked';m.cooldownUntil=0;}
-  else if(status===429||/quota|capacity|rate.?limit/i.test(message)){m.state='cooldown';m.failCount++;m.cooldownUntil=Date.now()+Math.max(wait, m.failCount<=1?(m.providerId===KILO_ID?KILO_MODEL_PAUSE_MS:15*60000):m.failCount<=3?3600000:21600000);}
-  else if(status===404||status===410){m.state='unavailable';}
-  else if(status>=500||status===403){m.state='cooldown';m.failCount++;m.cooldownUntil=Date.now()+60000;}
+  Object.assign(m,nextHealth(m,{
+    status, quota:/quota|capacity|rate.?limit/i.test(message), cooldowns:settings.cooldowns===true,
+    firstPause:m.providerId===KILO_ID?KILO_MODEL_PAUSE_MS:15*60000, retryAfter:wait, now:Date.now(),
+  }));
   saveModel(m);logModelChange(m,before,status);
 }
 export async function inference(req:IncomingMessage,res:ServerResponse,protocol:Protocol,project=false){
