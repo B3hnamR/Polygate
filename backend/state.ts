@@ -1,3 +1,4 @@
+import {desktopVault} from './storage/native-vault';
 import {drainHistory,nativeClear,nativeRecord,nativeRoute} from './storage/native-activity';
 import {activityStore} from './storage/activity';
 import {nativeWrite} from './storage/model-writer';
@@ -106,6 +107,19 @@ export function noLimitDefaults(s: any) {
   return { ...s, noLimitDefaults: true, ...(s.maxConcurrent === 4 ? { maxConcurrent: 0 } : {}), ...(Array.isArray(s.keys) ? { keys: s.keys.map((k: any) => k?.limit === 4 ? { ...k, limit: 0 } : k) } : {}) };
 }
 const vault=providerVault(stateDir,master,writeFileAtomic);
+// The isolated SQL fixture has a scripted parent and no native binary.
+function settingsWriter(){
+  if(readOnly||!nativeEnabled)return vault;
+  if(!databaseReady())throw Error('Native database handshake required');
+  const library=process.env.POLYGATE_V2_VAULT;
+  delete process.env.POLYGATE_V2_VAULT;
+  if(!library){
+    if(process.env.POLYGATE_HARNESS==='1'&&process.env.POLYGATE_V2_QUEUE==='synthetic')return vault;
+    throw Error('Native settings library required');
+  }
+  return desktopVault(stateDir,master,library);
+}
+const writer=settingsWriter();
 function load(): Settings {
   if (!existsSync(configPath)) return initialSettings();
   try {
@@ -127,15 +141,15 @@ function load(): Settings {
     return initialSettings();
   }
 }
-export const snapshotVault=vault.snapshot;
+export const snapshotVault=writer.snapshot;
 export let settings = load();
 export function persist() { writeVault(settings); }
 // Writes the given settings as the vault: complete, flushed to disk, then renamed over the old one, so a crash, a power cut or a full disk
 // leaves either the old or the new vault, never a truncated one. Used for a candidate (a restore) before it replaces the running settings.
 export function writeVault(value: Settings) {
   // Offline management may explicitly save after a read-only import of a fresh installation.
-  if (!existsSync(masterPath)) { mkdirSync(stateDir, { recursive: true, mode: 0o700 }); writeFileSync(masterPath, master, { mode: 0o600, flag: 'wx' }); }
-  vault.save(value);
+  if (writer===vault && !existsSync(masterPath)) { mkdirSync(stateDir, { recursive: true, mode: 0o700 }); writeFileSync(masterPath, master, { mode: 0o600, flag: 'wx' }); }
+  writer.save(value);
 }
 export function providerData(kind:Integration){return dataPath(stateDir,kind);}
 if(!readOnly){
@@ -157,7 +171,6 @@ export const db = readOnly ? (() => {
     return Database.deserialize(snapshot);
   } finally { source.close(); }
 })() : nativeStorage ? new Database(databasePath,{readonly:true}) : new Database(databasePath, { create: true });
-if (!readOnly && nativeEnabled && !databaseReady()) throw Error('Native database handshake required');
 if (readOnly || !databaseReady()) initializeLegacy(db);
 else db.exec('PRAGMA busy_timeout=1000');
 let lastOutcomePrune = 0;

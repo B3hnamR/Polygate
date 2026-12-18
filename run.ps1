@@ -10,5 +10,7 @@ if ($Smoke -and $Headless){throw 'Choose either Smoke or Headless'}
 $flags=@()
 if ($Smoke){$flags+='--smoke'}
 if ($Headless){$flags+='--headless'}
+cargo build --locked --manifest-path native/Cargo.toml --lib
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
 cargo run --locked --manifest-path native/Cargo.toml -- @flags
 exit $LASTEXITCODE

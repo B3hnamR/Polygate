@@ -89,6 +89,17 @@ impl Gateway {
             "runtime/bun"
         });
 
+        // Resolve from the host executable, independently of cwd and profile data.
+        let library = std::env::current_exe()?.with_file_name(format!(
+            "{}polygate_vault{}",
+            std::env::consts::DLL_PREFIX,
+            std::env::consts::DLL_SUFFIX
+        ));
+        if !library.is_file() {
+            return Err(
+                "Missing the PolyGate settings library beside the desktop executable".into(),
+            );
+        }
         let projection = Uuid::new_v4().simple().to_string();
         let input_secret = Uuid::new_v4().simple().to_string();
         let queue_secret = Uuid::new_v4().simple().to_string();
@@ -112,6 +123,7 @@ impl Gateway {
         cmd.current_dir(root)
             .arg("backend/v2-worker.ts")
             .env("POLYGATE_STATE", profile.join("state"))
+            .env("POLYGATE_V2_VAULT", library)
             .env("POLYGATE_V2_PROJECTION", &projection)
             .env("POLYGATE_V2_INPUT", &input_secret)
             .env("POLYGATE_V2_PARENT", address)

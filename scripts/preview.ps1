@@ -33,6 +33,7 @@ try {
 } finally { Pop-Location }
 $exe=Join-Path $output 'PolyGate-v2.exe'
 Copy-Item -LiteralPath native/target/release/polygate-v2.exe -Destination $exe
+Copy-Item -LiteralPath native/target/release/polygate_vault.dll -Destination $output
 $test=Start-Process -FilePath $exe -ArgumentList '--smoke' -WorkingDirectory $env:TEMP -Wait -PassThru -WindowStyle Hidden
 if ($test.ExitCode -ne 0){throw "Preview smoke failed ($($test.ExitCode))"}
 Get-FileHash -LiteralPath $exe | Select-Object -ExpandProperty Hash | Set-Content -LiteralPath "$exe.sha256" -Encoding ASCII
