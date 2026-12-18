@@ -1,3 +1,5 @@
+import {nativeWrite} from './storage/model-writer';
+import {nativeEnabled} from './native-pipe';
 import { modelStore } from './storage/models';
 import { databaseReady } from './storage/native-init';
 import { initializeLegacy } from './storage/legacy-schema';
@@ -149,6 +151,7 @@ export const db = readOnly ? (() => {
     return Database.deserialize(snapshot);
   } finally { source.close(); }
 })() : new Database(databasePath, { create: true });
+if (!readOnly && nativeEnabled && !databaseReady()) throw Error('Native database handshake required');
 if (readOnly || !databaseReady()) initializeLegacy(db);
 let lastOutcomePrune = 0;
 export function tallyRoute(routeId: string, outcome: 'ok' | 'refused' | 'used_up' | 'redirected' | 'failed') {
@@ -157,7 +160,7 @@ export function tallyRoute(routeId: string, outcome: 'ok' | 'refused' | 'used_up
     if (Date.now() - lastOutcomePrune > 3600000) { lastOutcomePrune = Date.now(); db.query('DELETE FROM route_outcomes WHERE day < ?').run(Math.floor(Date.now() / 86400000) - 90); }
   } catch { /* a counter is never worth failing a request */ }
 }
-export const { models, saveModel, removeModel, removeModels, commitCatalog, reconcileModels, changeModels, resetCooldowns } = modelStore(db);
+export const { models, saveModel, removeModel, removeModels, commitCatalog, reconcileModels, changeModels, resetCooldowns } = modelStore(db, !readOnly && databaseReady() ? nativeWrite : undefined);
 let lastPrune = 0;
 export function record(row: LogRow) {
   db.query('INSERT INTO requests (id,time,model,provider,protocol,route,status,ms,input,output,error,keyId,fault,detail,session,accountId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(row.id,row.time,row.model,row.provider,row.protocol,row.route,row.status,row.ms,row.input,row.output,row.error.slice(0,800),row.keyId,row.fault?1:0,row.detail??null,row.session||null,row.accountId||null);
