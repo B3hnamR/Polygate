@@ -29,6 +29,8 @@ test('failed batch never publishes and successful replacement retires stale refe
     await store.saveModel(fresh);
     await store.saveModel(m);
     await store.changeModels(()=>({priority:99}),m);
+    await store.learnOutput(m,1024);
+    expect(fresh.output).toBeUndefined();
     expect(store.models.get(m.id)).toBe(fresh);
     expect(fresh.priority).toBe(10);
   } finally {db.close();}

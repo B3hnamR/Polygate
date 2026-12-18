@@ -89,11 +89,26 @@ export function modelStore(db: Database, write?:ModelWriter) {
     });
   }
 
+  // A directly supplied model may learn its first output limit before discovery.
+  // Never republish an object previously replaced or retired by this store.
+  function learnOutput(m:Model,output:number){
+    return enqueue(()=>{
+      const current=models.get(m.id);
+      if(current!==m && instances.has(m))return;
+      const row=current??m;
+      return persist([{...row,output}],[],()=>{
+        m.output=output;
+        row.output=output;
+        if(!current)publish(m);
+      });
+    });
+  }
+
   function resetCooldowns(){
     return changeModels(m=>m.cooldownUntil||m.state==='cooldown'
       ? {cooldownUntil:0,failCount:0,state:m.state==='cooldown'?'unchecked':m.state}
       : undefined);
   }
 
-  return {models,saveModel,removeModel,removeModels,commitCatalog,reconcileModels,changeModels,resetCooldowns};
+  return {models,saveModel,removeModel,removeModels,commitCatalog,reconcileModels,changeModels,learnOutput,resetCooldowns};
 }
