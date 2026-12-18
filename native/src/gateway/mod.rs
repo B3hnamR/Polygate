@@ -3,6 +3,8 @@ mod admission;
 mod assets;
 mod attempt;
 mod catalog;
+#[cfg(test)]
+mod dispatch_tests;
 mod grants;
 mod http;
 mod inference;
