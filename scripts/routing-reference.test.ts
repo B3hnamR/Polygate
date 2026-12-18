@@ -1,3 +1,4 @@
+import { exactSnapshot, resolveExact } from '../backend/routing/exact';
 import { preserveTestState } from '../tests/setup';
 import { test, expect, afterAll } from 'bun:test';
 import { models, settings } from '../backend/state';
@@ -44,4 +45,39 @@ test('export automatic and chain results from an isolated reference catalog', as
     }
   }
   if (process.env.PG_PARITY_DIR) await Bun.write(process.env.PG_PARITY_DIR+'/routing.json',JSON.stringify(cases));
+});
+
+test('export anonymous exact lookup cases against the compatibility resolver', async () => {
+  models.clear();
+  settings.providers = ['generic','qw','off'].map(id => ({
+    id, name:id, kind:id === 'qw' ? 'qwenwork' : 'openai', enabled:id !== 'off',
+    baseUrl:'http://127.0.0.1', models:[], apiKey:'', routeId:'direct',
+  }));
+  function add(providerId:string, upstreamId:string, priority:number, name:string, cooling = false) {
+    const id = providerId + '/' + upstreamId;
+    models.set(id, {id, providerId, upstreamId, priority, name, state:'available', score:60,
+      context:2048, output:0, tools:true, reasoning:false, failCount:0, error:'',
+      latency:50, cooldownUntil:cooling ? Date.now()+60000 : 0, checkedAt:0});
+  }
+  add('generic','shared',2,'First');
+  add('qw','shared',1,'Second');
+  add('generic','paused',1,'Cooling',true);
+  add('qw','paused',2,'Ready');
+  add('qw','qwen3.8-flash',3,'Display');
+  add('off','disabled',1,'Disabled');
+  const cases = [];
+  for (const [asked, wanted] of [
+    ['shared','qw/shared'], ['paused','qw/paused'], ['generic/shared','generic/shared'],
+    ['QW:FLASH','qw/qwen3.8-flash'], ['qw/display','qw/qwen3.8-flash'],
+    ['qw:QWEN3.8-FLASH','qw/qwen3.8-flash'], ['qw:standard','qw/qwen3.8-flash'],
+    ['disabled',null], ['off/disabled','off/disabled'], ['missing',null],
+  ] as const) {
+    const {matches, rows} = exactSnapshot(asked);
+    const model = await resolveExact(asked);
+    expect(model?.id ?? null).toBe(wanted);
+    const expected = model ? matches.indexOf(model) : null;
+    expect(expected).not.toBe(-1);
+    cases.push({request:{id:cases.length,rows},expected});
+  }
+  if (process.env.PG_PARITY_DIR) await Bun.write(process.env.PG_PARITY_DIR+'/exact.json',JSON.stringify(cases));
 });

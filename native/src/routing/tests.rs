@@ -95,6 +95,22 @@ fn routing_parity() {
         request: Request,
         expected: Vec<usize>,
     }
+    #[derive(serde::Deserialize)]
+    struct ExactCase {
+        request: super::exact::Lookup,
+        expected: Option<usize>,
+    }
+    let bytes = std::fs::read(dir.path().join("exact.json")).unwrap();
+    let lookups: Vec<ExactCase> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(lookups.len(), 10);
+    for case in lookups {
+        assert_eq!(
+            case.request.resolve(),
+            case.expected,
+            "lookup {}",
+            case.request.id
+        );
+    }
     let bytes = std::fs::read(dir.path().join("routing.json")).unwrap();
     let cases: Vec<Case> = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(cases.len(), 16);
