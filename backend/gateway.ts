@@ -355,9 +355,11 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     let repaired=0;const repair=/text\/event-stream/i.test(upstream.headers.get('content-type')||'')?toolArgRepair(askedChat.tools,(tool,renamed)=>{if(repaired++<3)logEvent('info','requests',`${used.id} misnamed an argument of the "${tool}" tool (${renamed.join(', ')}); Polygate renamed it so the call works.`,{model:used.id,route});}):undefined;
     const wrapped=new Response(repair?observed.pipeThrough(repair):observed,{headers:upstream.headers,status:upstream.status});
     if(body.stream){
-      const completionStream=project&&protocol==='completions';
-      if(completionStream)res.setHeader('x-pg-reply','completion-stream');
-      status=200;await stream(req,res,wrapped,completionStream?'chat':protocol,used.id,asked,{onBackpressure(waiting:boolean){backpressured=waiting;if(waiting)clearTimeout(idle);else if(firstAt)armIdle();}});
+      if(project){
+        const marker=protocol==='completions'?'completion-stream':protocol==='responses'?'response-stream':'message-stream';
+        res.setHeader('x-pg-reply',marker);
+      }
+      status=200;await stream(req,res,wrapped,project?'chat':protocol,used.id,asked,{onBackpressure(waiting:boolean){backpressured=waiting;if(waiting)clearTimeout(idle);else if(firstAt)armIdle();}});
       if(streamError){status=502;fault=true;message=streamError;}
       if(!controller.signal.aborted&&!ended){status=502;fault=true;if(!message)message='Upstream stream ended before a terminal event';}
     }else{

@@ -23,13 +23,18 @@ pub(super) async fn convert(
     let marker = headers
         .remove("x-pg-reply")
         .ok_or(StatusCode::BAD_GATEWAY)?;
-    if marker == "completion-stream" && matches!(format, Format::Completions) {
+    let expected = match format {
+        Format::Completions => "completion-stream",
+        Format::Anthropic => "message-stream",
+        Format::Responses => "response-stream",
+    };
+    if marker == expected {
         let model = headers
             .get("x-polygate-model")
             .and_then(|v| v.to_str().ok())
             .ok_or(StatusCode::BAD_GATEWAY)?
             .to_owned();
-        let mut response = Response::new(super::completion_stream::convert(upstream, model));
+        let mut response = Response::new(super::reply_stream::convert(upstream, model, format));
         *response.headers_mut() = headers;
         return Ok(response);
     }
