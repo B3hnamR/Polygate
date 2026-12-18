@@ -3,6 +3,7 @@ mod crypto;
 mod database;
 mod layout;
 pub(crate) mod models;
+mod provider_paths;
 mod vault;
 #[cfg(test)]
 mod vault_parity;
@@ -32,6 +33,19 @@ fn regular(path: &Path, directory: bool) -> io::Result<bool> {
     Ok(true)
 }
 
+fn directory(path: &Path) -> io::Result<()> {
+    if !regular(path, true)? {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(path)?;
+    }
+    Ok(())
+}
+
 pub fn verify(root: &Path) -> io::Result<()> {
     if !regular(root, true)? {
         return Ok(());
@@ -43,6 +57,7 @@ pub fn verify(root: &Path) -> io::Result<()> {
 pub(crate) async fn prepare(root: &Path) -> sqlx::Result<()> {
     database::prepare(root).await?;
     ensure_key(root)?;
+    provider_paths::prepare(root)?;
     Ok(())
 }
 

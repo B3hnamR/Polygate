@@ -1,6 +1,7 @@
 //! Single-writer transaction. Immutable revisions are durable before the manifest switch.
 use super::{
     crypto::{corrupt, derive, open, revision, seal},
+    directory,
     layout::split,
     regular,
     vault::{self, Reference},
@@ -11,19 +12,6 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
 };
-
-fn directory(path: &Path) -> io::Result<()> {
-    if !regular(path, true)? {
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(path)?;
-    }
-    Ok(())
-}
 
 fn install(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
     let dir = path.parent().ok_or_else(corrupt)?;

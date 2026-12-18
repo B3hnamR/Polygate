@@ -138,7 +138,10 @@ export function writeVault(value: Settings) {
   vault.save(value);
 }
 export function providerData(kind:Integration){return dataPath(stateDir,kind);}
-if(!readOnly){prepareProviderData(stateDir);persist();}
+if(!readOnly){
+  if(!databaseReady())prepareProviderData(stateDir);
+  persist();
+}
 export function equal(a: string, b: string) { const x = Buffer.from(a); const y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); }
 // Inspect a consistent SQLite snapshot in memory; migrations must not modify a live gateway's database.
 const databasePath = path.join(stateDir, 'activity.sqlite');

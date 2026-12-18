@@ -1,3 +1,4 @@
+import {prepareProviderData} from '../backend/storage/provider-paths.ts';
 import {insertHistory} from './activity-parent.mjs';
 // Bun stands in for SQLx here. The worker uses its actual desktop store.
 import {Database} from 'bun:sqlite';
@@ -30,6 +31,7 @@ try{
     if(line==='PGI synthetic {}'){
       assert.ok(!db);
       writeFileSync(join(dir,'vault.key'),randomBytes(32),{flag:'wx'});
+      prepareProviderData(dir);
       db=new Database(join(dir,'activity.sqlite'));
       db.exec('PRAGMA journal_mode=WAL');
       const sql=name=>readFileSync(join(root,'native/src/storage/schema',name+'.sql'),'utf8');
