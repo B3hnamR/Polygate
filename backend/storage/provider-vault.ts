@@ -29,7 +29,7 @@ function directory(root: string, name: string, write: boolean) {
   }
   return dir;
 }
-function encrypt(key: Buffer, plain: string) {
+export function encrypt(key: Buffer, plain: string) {
   const nonce = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, nonce);
   const bytes = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
