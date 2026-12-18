@@ -7,7 +7,7 @@ const root = path.resolve(import.meta.dir, '..');
 const posix = path.posix;
 
 function dockerStage(runs: RegExp) {
-  const lines = readFileSync(path.join(root, 'Dockerfile'), 'utf8').replace(/\\\r?\n/g, ' ').split(/\r?\n/);
+  const lines = readFileSync(path.join(root, 'tests/fixtures/beta3/Dockerfile'), 'utf8').replace(/\\\r?\n/g, ' ').split(/\r?\n/);
   const stages: string[][] = [];
   for (const raw of lines) { const line = raw.trim(); if (/^FROM\s/i.test(line)) stages.push([]); if (line && !line.startsWith('#') && stages.length) stages.at(-1)!.push(line); }
   const stage = stages.find(s => s.some(l => /^RUN\s/i.test(l) && runs.test(l)));

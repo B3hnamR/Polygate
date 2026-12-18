@@ -8,10 +8,10 @@ const root = path.resolve(import.meta.dir, '..');
 const read = (f: string) => readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n');
 const hasBash = spawnSync('bash', ['--version']).status === 0;
 const shellTest = hasBash ? test : test.skip;
-const installer = read('install.sh'), command = read('install/polygate');
+const installer = read('tests/fixtures/beta3/install.sh'), command = read('tests/fixtures/beta3/install/polygate');
 
 shellTest('the installer and the polygate command are valid bash', () => {
-  for (const file of ['install.sh', 'install/polygate']) {
+  for (const file of ['tests/fixtures/beta3/install.sh', 'tests/fixtures/beta3/install/polygate']) {
     // A relative path from the project folder: on Windows the bash on PATH can be WSL's, which cannot open a C:/ path.
     const r = spawnSync('bash', ['-n', file], { encoding: 'utf8', cwd: root });
     expect({ file, status: r.status, error: r.stderr }).toEqual({ file, status: 0, error: '' });

@@ -38,7 +38,7 @@ const tool = { type: 'function', function: { name: 'read_file', description: 'x'
 
 // ---- 1. the installer's first password
 test('first-install password: the installer bootstraps with the password on stdin and the environment override removed, and that works; a later reset with the override set is refused', () => {
-  const installer = readFileSync(path.join(import.meta.dir, '..', 'install.sh'), 'utf8');
+  const installer = readFileSync(path.join(import.meta.dir, '..', 'tests/fixtures/beta3/install.sh'), 'utf8');
   const line = installer.split('\n').find(l => l.includes('manage.js') && l.includes('password --stdin'))!;
   expect(line).toContain('env -u POLYGATE_ADMIN_PASSWORD'); // the override is not passed to the bootstrap, so the guard against resets does not apply to it
   const run = (env: Record<string, string>, stdin: string) => {

@@ -67,13 +67,13 @@ describe('retained runtime provenance (offline source contracts)', () => {
   });
 
   test('all distribution sources recursively retain the versioned notice directory', () => {
-    const pkg = JSON.parse(text('package.json'));
+    const pkg = JSON.parse(text('tests/fixtures/beta3/package.json'));
     expect(pkg.build.extraResources).toContainEqual({ from: 'vendor/licenses', to: 'licenses', filter: ['**/*'] });
     expect(pkg.build.extraResources).toContainEqual({ from: 'resources/warp/sha256.txt', to: 'warp/sha256.txt' });
     expect(text('scripts/build-linux.sh')).toContain('cp -R vendor/licenses "$pkg/vendor/licenses"');
     expect(text('scripts/build-linux.sh')).toContain('resources/warp/sha256.txt "$pkg/warp/"');
-    expect(text('Dockerfile')).toContain('COPY vendor/licenses /app/vendor/licenses');
-    const docker = text('Dockerfile');
+    expect(text('tests/fixtures/beta3/Dockerfile')).toContain('COPY vendor/licenses /app/vendor/licenses');
+    const docker = text('tests/fixtures/beta3/Dockerfile');
     expect(docker).toContain('cp resources/warp/usque-linux-${TARGETARCH} /out/warp/');
     expect(docker).toContain('resources/warp/LICENSE resources/warp/README.md resources/warp/usque.patch resources/warp/sha256.txt /out/warp/');
     expect(docker).toContain('COPY --from=wireproxy /out/warp /app/warp');

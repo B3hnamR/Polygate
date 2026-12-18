@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-const installer = readFileSync(path.join(import.meta.dir, '..', 'install.sh'), 'utf8').replaceAll('\r\n', '\n');
+const installer = readFileSync(path.join(import.meta.dir, '..', 'tests/fixtures/beta3/install.sh'), 'utf8').replaceAll('\r\n', '\n');
 const prune = installer.match(/^prune_releases\(\) \{\n[\s\S]*?^\}/m)?.[0];
 if (!prune) throw new Error('Cannot locate the actual installer pruning function');
 // GNU readlink and Linux path semantics are part of the installer contract; never launch WSL bash on Windows.

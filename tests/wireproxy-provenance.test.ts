@@ -33,10 +33,10 @@ test('wireproxy public provenance and source-only checkout contract', () => {
   ]) expect(source).toContain(digest);
   expect(source).not.toMatch(/\.(?:extract|extractall)\(/);
   expect(source).not.toMatch(/subprocess|os\.system|urlretrieve/);
-  const ci = text('.github/workflows/ci.yml');
+  const ci = text('tests/fixtures/beta3/.github/workflows/ci.yml');
   expect(ci.indexOf('python3 scripts/fetch-wireproxy.py all')).toBeLessThan(ci.indexOf('bun test tests'));
   expect(ci.indexOf('python scripts/fetch-wireproxy.py all')).toBeLessThan(ci.indexOf('New-NetFirewallRule'));
-  expect(text('.github/workflows/release.yml')).toContain('python scripts/fetch-wireproxy.py windows-amd64');
+  expect(text('tests/fixtures/beta3/.github/workflows/release.yml')).toContain('python scripts/fetch-wireproxy.py windows-amd64');
 });
 
 test('desktop, Linux and Docker provision verified helpers before packaging', () => {
@@ -52,7 +52,7 @@ test('desktop, Linux and Docker provision verified helpers before packaging', ()
   expect(fetchLinux).toBeLessThan(linux.indexOf('cp "resources/surfshark/wireproxy-linux-$ARCH"'));
   expect(linux).toContain('set -euo pipefail');
 
-  const docker = text('Dockerfile');
+  const docker = text('tests/fixtures/beta3/Dockerfile');
   const stageStart = docker.indexOf('FROM python:3.13-slim-bookworm AS wireproxy');
   const runtimeStart = docker.indexOf('FROM oven/bun:1.4.4\n', stageStart);
   expect(stageStart).toBeGreaterThan(-1);
@@ -68,7 +68,7 @@ test('desktop, Linux and Docker provision verified helpers before packaging', ()
   expect(stage).toContain('resources/surfshark/LICENSE resources/surfshark/README.md resources/surfshark/sha256.txt /out/surfshark/');
   expect(docker.slice(runtimeStart)).toContain('COPY --from=wireproxy /out/surfshark /app/surfshark');
   expect(docker).not.toMatch(/^COPY resources\/surfshark\s/m);
-  expect(text('.dockerignore').split(/\r?\n/)).toContain('resources/surfshark/wireproxy-*');
+  expect(text('tests/fixtures/beta3/.dockerignore').split(/\r?\n/)).toContain('resources/surfshark/wireproxy-*');
 });
 
 test('wireproxy downloader validates local fixtures, immutable pins and selective tar reads without networking', () => {

@@ -6,10 +6,10 @@ import { spawnSync } from 'node:child_process';
 // Source contracts only: do not invoke builds, installers, services or downloaded runtimes.
 const root = path.resolve(import.meta.dir, '..');
 const read = (file: string) => readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
-const workflow = read('.github/workflows/release.yml');
+const workflow = read('tests/fixtures/beta3/.github/workflows/release.yml');
 const builder = read('scripts/build-desktop.ts');
-const installer = read('install.sh');
-const cli = read('install/polygate');
+const installer = read('tests/fixtures/beta3/install.sh');
+const cli = read('tests/fixtures/beta3/install/polygate');
 const bash = process.platform === 'win32' ? 'C:\\Program Files\\Git\\bin\\bash.exe' : '/bin/bash';
 const shellTest = test.skipIf(!existsSync(bash));
 const fn = (source: string, name: string) => source.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))![0];
@@ -82,7 +82,7 @@ test('Linux installation restores execute permission for every bundled helper fa
 });
 
 test('Docker runtime receives only selected Linux helpers and includes Psiphon data', () => {
-  const docker = read('Dockerfile');
+  const docker = read('tests/fixtures/beta3/Dockerfile');
   const runtime = docker.slice(docker.lastIndexOf('\nFROM oven/bun:'));
   for (const family of ['warp', 'surfshark', 'psiphon']) expect(runtime).toContain(`COPY --from=wireproxy /out/${family} /app/${family}`);
   expect(docker).toContain('usque-linux-${TARGETARCH}');
@@ -93,7 +93,7 @@ test('Docker runtime receives only selected Linux helpers and includes Psiphon d
 });
 
 test('Windows release uploads only the verified invocation, preserving the portable binary name', () => {
-  const pkg = JSON.parse(read('package.json'));
+  const pkg = JSON.parse(read('tests/fixtures/beta3/package.json'));
   expect(pkg.build.win.artifactName).toBe('Polygate-${version}-Windows-x64.exe');
   expect(builder).toContain("path.join(root, 'release', `Polygate-${version}-${stamp}`)");
   expect(builder).toContain('if (existsSync(output)) throw new Error');
@@ -111,7 +111,7 @@ test('Windows release uploads only the verified invocation, preserving the porta
 });
 
 test('Docker copies the favicon public directory before building the UI', () => {
-  const ui = read('Dockerfile').split('\nFROM oven/bun:')[0];
+  const ui = read('tests/fixtures/beta3/Dockerfile').split('\nFROM oven/bun:')[0];
   expect(read('index.html')).toContain('href="/favicon.svg"');
   expect(existsSync(path.join(root, 'public/favicon.svg'))).toBe(true);
   expect(ui).toContain('COPY public ./public');

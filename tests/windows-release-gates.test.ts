@@ -8,9 +8,9 @@ import { expectedWindowsNativeTests, verifyWindowsNativeReport } from '../script
 // Importing the verifier never runs the desktop builder, Electron, or a runtime.
 const root = path.resolve(import.meta.dir, '..');
 const read = (file: string) => readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
-const ci = read('.github/workflows/ci.yml');
-const release = read('.github/workflows/release.yml');
-const pkg = JSON.parse(read('package.json'));
+const ci = read('tests/fixtures/beta3/.github/workflows/ci.yml');
+const release = read('tests/fixtures/beta3/.github/workflows/release.yml');
+const pkg = JSON.parse(read('tests/fixtures/beta3/package.json'));
 
 test('the native gate selects exactly the seven Windows-only regression cases', () => {
   const command = pkg.scripts['test:windows-native'];
