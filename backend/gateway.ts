@@ -1,3 +1,4 @@
+import { nativeEnabled } from './native-pipe';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { settings, models, record, saveModel, redactError } from './state';
 import { authenticate, checkTokenRate, modelAllowed, reserveTokens } from './keys';
@@ -27,8 +28,8 @@ import { zaiRequestContext } from './providers/zai/provider';
 import { DEFAULT_MAX_OUTPUT, MODEL_CAPS } from './providers/zai/pool';
 import { deepaiRequestContext } from './providers/deepai/provider';
 import { effectiveFreebuffTransportKind, freebuffRequestContext } from './providers/freebuff/provider';
-export const queue = process.env.POLYGATE_V2_QUEUE
-  ? new NativeQueue(settings.maxConcurrent, settings.maxQueue, process.env.POLYGATE_V2_QUEUE)
+export const queue = nativeEnabled
+  ? new NativeQueue(settings.maxConcurrent, settings.maxQueue)
   : new AdmissionQueue(settings.maxConcurrent, settings.maxQueue);
 export async function readJson(req:IncomingMessage,limit=8*1024*1024){let size=0;const chunks:Buffer[]=[];for await(const c of req){size+=c.length;if(size>limit)throw new GatewayError(limit>=1024*1024?`Request exceeds ${limit/1024/1024} MiB`:`Request exceeds ${Math.round(limit/1024)} KiB`,413,'request_too_large');chunks.push(Buffer.from(c));}try{const b=JSON.parse(Buffer.concat(chunks).toString()||'{}');if(!b||typeof b!=='object'||Array.isArray(b))throw new Error();return b;}catch{throw new GatewayError('Request body must be a JSON object',400,'invalid_json');}}
 export function json(res:ServerResponse,status:number,data:any){res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify(data));}

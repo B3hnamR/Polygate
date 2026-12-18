@@ -1,0 +1,32 @@
+import { strict as assert } from 'node:assert';
+import { checkNativeRate, reserveNative } from './native-tokens';
+import type { ApiKey } from './types';
+
+// Only the isolated smoke worker calls this. Never add keys to the user's settings.
+export async function verifyTokenLedger() {
+  const key: ApiKey = {
+    id: 'smoke-tokens', name: 'Synthetic', value: '', enabled: true, limit: 0,
+    used: 10, budget: 110, tpm: 100,
+  };
+  const charges: number[] = [];
+  const record = (id: string, tokens: number) => {
+    assert.equal(id, key.id);
+    key.used = (key.used || 0) + tokens;
+    charges.push(tokens);
+  };
+  const reserve = (amount: number) => reserveNative(key, amount, record);
+  const first = reserve(70);
+  await assert.rejects(reserve(31), {status: 429, type: 'insufficient_quota'});
+  const hold = await first;
+  hold.settle(20);
+  hold.settle(50);
+  assert.deepEqual(charges, [20]);
+  await assert.rejects(reserve(81), {status: 429, type: 'insufficient_quota'});
+  key.budget = 500;
+  await assert.rejects(reserve(81), {status: 429, type: 'rate_limit_error'});
+  const last = await reserve(80);
+  await assert.rejects(checkNativeRate(key), {status: 429, type: 'rate_limit_error'});
+  last.settle(Number.NaN);
+  assert.deepEqual(charges, [20, 80]);
+  await checkNativeRate({...key, id: 'smoke-other'});
+}
