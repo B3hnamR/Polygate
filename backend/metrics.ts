@@ -20,6 +20,17 @@ const accountName = (id: string) => {
   if (w) return w.remark || w.name || `Account ${id.slice(0, 8)}`;
   return `Account ${id.slice(0, 8)}`;
 };
+// Rust owns rollups in v2. Only return display labels after dashboard authentication.
+export function usageLabels(){
+  const ids=[
+    ...(settings.zai?.accounts||[]).map(a=>a.id),
+    ...(settings.deepai?.accounts||[]).map(a=>a.id),
+    ...(settings.freebuff?.accounts||[]).map(a=>a.id),
+    ...(settings.qwenwork?.accounts||[]).map(a=>a.uid),
+    ...(settings.workbuddy?.accounts||[]).map(a=>a.uid)
+  ];
+  return {sampleAt:Date.now(),key:Object.fromEntries(settings.keys.map(k=>[k.id,k.name])),account:Object.fromEntries(ids.map(id=>[id,accountName(id)]))};
+}
 // The message a provider or the gateway gave, without the JSON around it.
 export function failureText(raw: string) {
   let text = String(raw || '').trim();

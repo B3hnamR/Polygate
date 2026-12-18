@@ -54,7 +54,7 @@ import { clearPendingJournal, createConfiguredWorkspaceClient, readPendingJourna
 import { deriveDeviceWorkerBinding, freebuffDeviceWorker, validateDeviceWorkerConfig } from './freebuff-device-worker';
 import { deployRelay, inspectVercel, removeFromPlatform } from './relay-deploy';
 import { relayReport } from './metrics';
-import { metrics, usage, performanceHistory, providerHistory } from './metrics';
+import { metrics, usageLabels, usage, performanceHistory, providerHistory } from './metrics';
 import { createBackup, restoreBackup } from './backup';
 import { notices, markAllRead, dismissNotices, clearNotices, testWebhook } from './notifications';
 import { httpsStatus, httpsApply, httpsDisable, httpsRenew } from './https';
@@ -196,6 +196,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     const r=params.get('range');
     const rangeHours=r==='1h'||r==='1'?1:r==='6h'||r==='6'?6:24;
     const now=Date.now(), summary=metrics(now,rangeHours);
+    if(req.headers['x-pg-analytics']==='1')return json(res,200,{...summary,sampleAt:now});
     if(params.get('view')==='overview')return json(res,200,{...summary,performance:performanceHistory(now),providerHistory:providerHistory(now)});
     return json(res,200,summary);
   }
@@ -208,7 +209,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     logEvent('warn','backup',`Settings restored from a backup (${out.providers} providers, ${out.routes} routes, ${out.keys} keys); the previous settings were kept as ${out.kept}`);
     syncMcp();await setPsiphonSettings({}).catch(()=>{});await setSurfsharkSettings({}).catch(()=>{});
     return json(res,200,{ok:true,...out});}
-  if(pathname==='/admin/usage'&&method==='GET')return json(res,200,usage(Number(new URL(req.url||'/','http://x').searchParams.get('days'))));
+  if(pathname==='/admin/usage'&&method==='GET')return json(res,200,req.headers['x-pg-analytics']==='1'?usageLabels():usage(Number(new URL(req.url||'/','http://x').searchParams.get('days'))));
   if(pathname==='/admin/mcp'||pathname.startsWith('/admin/mcp/'))return mcpAdmin(req,res,pathname);
   if(pathname==='/admin/events'&&method==='GET')return json(res,200,queryEvents(parseLogQuery(new URL(req.url||'/','http://x').searchParams)));
   if(pathname==='/admin/events/export'&&method==='GET'){

@@ -27,7 +27,7 @@ process.env.AUTO_UPDATE = '0';
 process.env.POLYGATE_DIAG_EGRESS = '0';
 for (const key of Object.keys(process.env)) if (/^(?:https?|all|no)_proxy$/i.test(key)) delete process.env[key];
 delete process.env.POLYGATE_ADMIN_PASSWORD;
-if (harness) for (const key of ['POLYGATE_DESKTOP', 'POLYGATE_DASHBOARD_PATH', 'POLYGATE_TRUST_PROXY', 'POLYGATE_ALLOWED_HOSTS', 'POLYGATE_ACME_DIRECTORY', 'POLYGATE_ACME_INSECURE']) delete process.env[key];
+if (harness && process.env.PG_V2_SMOKE !== '1') for (const key of ['POLYGATE_DESKTOP', 'POLYGATE_DASHBOARD_PATH', 'POLYGATE_TRUST_PROXY', 'POLYGATE_ALLOWED_HOSTS', 'POLYGATE_ACME_DIRECTORY', 'POLYGATE_ACME_INSECURE']) delete process.env[key];
 
 export const isFixtureHost = (host: string) => host === '::1' || host === '[::1]' || (net.isIPv4(host) && host.startsWith('127.'));
 const denied = (target: string) => new Error(`External network denied by test harness: ${target}`);

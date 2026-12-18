@@ -70,7 +70,8 @@ impl Gateway {
         if smoke {
             cmd.args(["--preload", "./tests/setup.ts"]);
         }
-        if fixture {
+        if smoke {
+            cmd.env("PG_V2_SMOKE", if fixture { "0" } else { "1" });
             std::fs::create_dir(profile.join("state"))?;
             cmd.env("POLYGATE_HARNESS", "1");
         }
@@ -115,7 +116,7 @@ impl Gateway {
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
         let state = Backend {
-            smoke,
+            db: crate::analytics::open(profile).await?,
             url: format!("http://127.0.0.1:{port}"),
             client,
         };
@@ -134,7 +135,7 @@ impl Gateway {
 }
 #[derive(Clone)]
 struct Backend {
-    smoke: bool,
+    db: sqlx::SqlitePool,
     url: String,
     client: reqwest::Client,
 }
@@ -171,6 +172,24 @@ async fn dispatch(
     }
     let path = parts.uri.path_and_query().map_or("/", |v| v.as_str());
     strip(&mut parts.headers);
+    let query = |name: &str| {
+        url::form_urlencoded::parse(parts.uri.query().unwrap_or("").as_bytes())
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+    };
+    let days = query("days")
+        .and_then(|d| d.parse::<usize>().ok())
+        .unwrap_or(30);
+    let usage = parts.method == "GET" && parts.uri.path() == "/admin/usage";
+    let history = parts.method == "GET"
+        && parts.uri.path() == "/admin/metrics"
+        && query("view").as_deref() == Some("overview");
+    parts.headers.remove("x-pg-analytics");
+    if usage || history {
+        parts
+            .headers
+            .insert("x-pg-analytics", header::HeaderValue::from_static("1"));
+    }
     let mut outbound = backend
         .client
         .request(parts.method, format!("{}{path}", backend.url))
@@ -180,8 +199,26 @@ async fn dispatch(
     }
     let upstream = outbound.send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
     let mut headers = upstream.headers().clone();
-    if backend.smoke && !cfg!(debug_assertions) {
-        eprintln!("{} {}", upstream.status(), path.split('?').next().unwrap());
+    if (usage || history) && upstream.status() == StatusCode::OK {
+        let mut payload: Value = upstream.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let now = payload["sampleAt"]
+            .as_i64()
+            .ok_or(StatusCode::BAD_GATEWAY)?;
+        if usage {
+            payload = crate::analytics::usage(&backend.db, days, now, &payload)
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        } else {
+            payload.as_object_mut().unwrap().remove("sampleAt");
+            crate::analytics::history(&backend.db, now, &mut payload)
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        }
+        headers.remove(header::CONTENT_LENGTH);
+        strip(&mut headers);
+        let mut result = Response::new(Body::from(payload.to_string()));
+        *result.headers_mut() = headers;
+        return Ok(result);
     }
     if let Some(csp) = headers.get_mut(header::CONTENT_SECURITY_POLICY) {
         if let Ok(v) = csp.to_str() {
