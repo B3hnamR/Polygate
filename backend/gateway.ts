@@ -1,3 +1,4 @@
+import { failureDecision } from './dispatch/failure';
 import { AttemptUsage } from './dispatch/usage';
 import { dispatchDeadline } from './dispatch/deadline';
 import { advance } from './routing/retry';
@@ -203,6 +204,10 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
        const partialKiloGroups=new Set<string>();
       for(let attempt=0;attempt<=attempts;attempt++){
         let retained=false;
+        const decide=(kind:'http'|'transport'|'route',code=0,refused=false)=>failureDecision({
+          kind,status:code,refused,remaining:attempt<attempts,pool:r.id==='proxy-pool',
+          chain:!!chain,later:m!==candidates[candidates.length-1],
+        },controller.signal);
         try{
           if(attempt>0&&providerPicksAgain(p)&&!keepRoute){r=routeForProvider(p,m.id);route=r.name;routeId=r.id;}keepRoute=false;
           tried=true;exitsTried.add(r.id);t0=Date.now();retryAfter=''; // a wait asked for by an earlier failed attempt does not belong to this one
@@ -276,19 +281,24 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
             if(alt){switches++;totalSwitches++;notify('Switched network exit',`Requests moved from ${r.name} to ${alt.name}.`,'info','switched|'+alt.id,600000);r=alt;route=r.name;routeId=r.id;keepRoute=true;attempts++;exhausted=undefined;continue;}
             break;
           }
-          const blocked=status===403||status===401||/abuse|unusual activity|ip.block/i.test(message);const final=status<500||attempt===attempts;
-          // A refusal through the proxy pool blames that proxy (already rotated out), not the model, and is retried on the next one.
-          if(blocked&&r.id==='proxy-pool'&&attempt<attempts)continue;
-          if(blocked||final)classifyModel(m,status,message,Date.now()-t0,retryMs);
-          // A chain moves past a model that refuses it (blocked, or no longer offered) to the next step; the last step's refusal is the answer.
-          if(blocked){if(chain&&m!==candidates[candidates.length-1]&&!controller.signal.aborted)break;throw new GatewayError(message,status,'upstream_error');}
-          if(final)break;
+          const action=await decide('http',status,/abuse|unusual activity|ip.block/i.test(message));
+          controller.signal.throwIfAborted();
+          if(action==='repeat')continue;
+          if(action!=='retry')classifyModel(m,status,message,Date.now()-t0,retryMs);
+          if(action==='reject')throw new GatewayError(message,status,'upstream_error');
+          if(action==='finish')break;
           if(settings.failover!==false&&providerSwitches(p)){const alt=routeAfter(p,r,[...exitsTried]);if(alt){r=alt;route=r.name;routeId=r.id;}}
         }catch(e){
           // A route that is switched off or not connected is skipped like a failed connection when failover is on.
           if(e instanceof GatewayError&&e.type==='route_unavailable'&&settings.failover!==false&&providerSwitches(p)&&attempt<attempts&&!controller.signal.aborted){const alt=routeAfter(p,r,[...exitsTried]);if(alt){r=alt;route=r.name;routeId=r.id;continue;}}
-          if(e instanceof GatewayError&&e.type==='route_unavailable'&&!controller.signal.aborted&&m!==candidates[candidates.length-1]){status=e.status;message=e.message;upstream=undefined;break;}
-          if(e instanceof GatewayError||controller.signal.aborted)throw e;if(attempt===attempts){status=502;message=redactError(String(e));upstream=undefined;break;}
+          if(controller.signal.aborted)throw e;
+          if(e instanceof GatewayError){
+            if(e.type!=='route_unavailable'||await decide('route')!=='next')throw e;
+            status=e.status;message=e.message;upstream=undefined;break;
+          }
+          const action=await decide('transport');
+          controller.signal.throwIfAborted();
+          if(action!=='retry'){status=502;message=redactError(String(e));upstream=undefined;break;}
           if(settings.failover!==false&&providerSwitches(p)){const alt=routeAfter(p,r,[...exitsTried]);if(alt){r=alt;route=r.name;routeId=r.id;}}}
         finally{exits.switches=switches;if(!retained)usage.settle();}
       }
