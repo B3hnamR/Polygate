@@ -2,7 +2,8 @@ import { applyCatalog, beginCatalog } from './routing/catalog';
 export { codingScore } from './routing/catalog';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { providerData, settings, models, learnOutput, usagePenalties, redactError } from './state';
-import { cancellable } from './cancel';
+import { compatibleCatalog } from './providers/openai/catalog';
+export {detectProviderModels} from './providers/openai/catalog';
 import { networkFetch, routeContext, routeForProvider } from './transport';
 import { GatewayError } from './queue';
 import { serve } from './serve';
@@ -71,14 +72,7 @@ export async function discover(providerId?: string){
           // Explicitly paid alternatives must be chosen by the user.
           found=catalog.filter(m=>keep?keep.has(m.id):!m.paidVariantOf);
         }
-        else if(p.kind==='openai'){
-          try{const r=await networkFetch(p.baseUrl.replace(/\/$/,'')+'/models',{headers:p.apiKey?{authorization:`Bearer ${p.apiKey}`}:{},signal:cancellable(15000)},catalogRoute(p));if(!r.ok)throw new Error(`Catalog HTTP ${r.status}`);const data:any=await r.json();const list=data.data||data.models;if(!Array.isArray(list))throw new Error('Catalog response has no model list');found=list;
-            // Only the models the user chose from the server's list; the ones typed under Model IDs are added below either way.
-            if(p.selected?.length){const keep=new Set(p.selected);found=found.filter((x:any)=>keep.has(x?.id??x));}}
-          catch(e){if(!p.models.length)throw e;authoritative=false;}
-          const listed=new Set(found.map(x=>x?.id??x));found=[...found,...p.models.filter(id=>!listed.has(id)).map(id=>({id}))];
-        }
-        // A failed fetch leaves the catalog and the models already listed untouched (the error is reported below).
+        else if(p.kind==='openai')({found,authoritative}=await compatibleCatalog(p,()=>catalogRoute(p)));
         else if(p.kind==='kilo')found=await kiloCatalog(p,catalogRoute(p));
         else if(p.kind==='zai')found=zaiCatalog();
         else if(p.kind==='deepai')found=await deepaiCatalog(p,catalogRoute(p));
@@ -94,16 +88,6 @@ export async function discover(providerId?: string){
   };
   if(providerId)return run();
   discovery=run().finally(()=>{discovery=undefined;});return discovery;
-}
-// The model IDs a compatible server lists at /models, for choosing which ones to show before (or after) the provider is saved.
-export async function detectProviderModels(input:{baseUrl:string;apiKey:string;routeId:string}):Promise<string[]>{
-  let r:Response;
-  try{r=await networkFetch(input.baseUrl.replace(/\/$/,'')+'/models',{headers:input.apiKey?{authorization:`Bearer ${input.apiKey}`}:{},signal:cancellable(15000)},input.routeId);}
-  catch(e:any){if(e instanceof GatewayError)throw e;throw new GatewayError(`The server could not be reached: ${redactError(String(e?.message||e)).slice(0,200)}`,502);}
-  if(!r.ok){await r.body?.cancel().catch(()=>{});throw new GatewayError(`The server answered HTTP ${r.status} for its model list${r.status===401||r.status===403?'. Check the API key.':'. Check the address (it usually ends in /v1).'}`,502);}
-  const data:any=await r.json().catch(()=>null);const list=data?.data||data?.models;
-  if(!Array.isArray(list))throw new GatewayError('The server answered, but not with a model list. Check the address (it usually ends in /v1).',502);
-  return [...new Set<string>(list.map((x:any)=>x?.id??x).filter((x:unknown):x is string=>typeof x==='string'&&!!x.trim()&&x.length<200))].sort((a,b)=>a.localeCompare(b));
 }
 // Catalog and identity reads obey the same enabled/paused route policy as chat.
 // Every route of the provider paused is the user's choice: then nothing is sent at all, not even a model list through the global route.
