@@ -28,8 +28,9 @@ pub(super) async fn serve(
     let health = format!("PGH {secret} ");
     let attempt = format!("PGD {secret} ");
     let prefix = format!("PGQ {secret} ");
+    let history = format!("PGW {secret} ");
     let models = format!("PGM {secret} ");
-    let mut writer: Option<super::model_writer::Writer> = None;
+    let mut writer: Option<super::storage_writer::Writer> = None;
     loop {
         let line = tokio::select! {
             line = lines.next_line() => match line? {
@@ -37,7 +38,7 @@ pub(super) async fn serve(
                 None => break,
             },
             reply = async { writer.as_mut().unwrap().replies.recv().await }, if writer.is_some() => {
-                let reply = reply.ok_or_else(|| std::io::Error::other("Model writer stopped"))?;
+                let reply = reply.ok_or_else(|| std::io::Error::other("Database writer stopped"))?;
                 stdin.write_all(reply.as_bytes()).await?;
                 continue;
             }
@@ -51,13 +52,16 @@ pub(super) async fn serve(
                 }
                 return Ok(());
             }
-            writer = Some(super::model_writer::Writer::start(&state_dir, &mut stdin).await?);
+            writer = Some(super::storage_writer::Writer::start(&state_dir, &mut stdin).await?);
             prepared = true;
-        } else if let Some(frame) = line.strip_prefix(&models) {
+        } else if let Some(frame) = line
+            .strip_prefix(&models)
+            .or_else(|| line.strip_prefix(&history))
+        {
             writer
                 .as_ref()
                 .ok_or_else(|| std::io::Error::other("Database not initialized"))?
-                .submit(frame)?;
+                .submit(frame, line.starts_with(&history))?;
         } else if let Some(frame) = line.strip_prefix(&health) {
             let reply = super::health::reply(frame)?;
             stdin.write_all(reply.as_bytes()).await?;
