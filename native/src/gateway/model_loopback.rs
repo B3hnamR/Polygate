@@ -32,12 +32,14 @@ async fn model_loopback() {
         .spawn()
         .unwrap();
     let (ready, _port) = oneshot::channel();
+    let (_shutdown, stopping) = oneshot::channel();
     let pipe = super::pipe::serve(
         worker.stdout.take().unwrap(),
         worker.stdin.take().unwrap(),
         "synthetic".into(),
         ready,
         root.path().to_owned(),
+        stopping,
     );
     let (served, status) = timeout(Duration::from_secs(30), async {
         tokio::join!(pipe, worker.wait())

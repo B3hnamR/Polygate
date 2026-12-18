@@ -44,6 +44,7 @@ pub const ORIGIN: &str = "http://127.0.0.1:14317";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub struct Gateway {
     worker: Child,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     pipe: tokio::task::JoinHandle<()>,
     server: tokio::task::JoinHandle<()>,
     pub token: String,
@@ -58,13 +59,17 @@ impl Drop for Gateway {
 impl Gateway {
     pub async fn stop(&mut self) {
         self.server.abort();
-        self.pipe.abort();
+        // Keep the pipe serving outstanding SQLite and ledger replies until exit.
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
         if timeout(Duration::from_secs(5), self.worker.wait())
             .await
             .is_err()
         {
             let _ = self.worker.kill().await;
         }
+        self.pipe.abort();
     }
     pub async fn start(root: &Path, profile: &Path, smoke: bool) -> Result<Self> {
         let address = if smoke { "127.0.0.1:14318" } else { ADDRESS };
@@ -130,9 +135,12 @@ impl Gateway {
         let stdout = worker.stdout.take().unwrap();
         let stdin = worker.stdin.take().unwrap();
         let (ready, port) = tokio::sync::oneshot::channel();
+        let (shutdown, stopping) = tokio::sync::oneshot::channel();
         let state_dir = profile.join("state");
         let pipe = tokio::spawn(async move {
-            if let Err(e) = pipe::serve(stdout, stdin, queue_secret, ready, state_dir).await {
+            if let Err(e) =
+                pipe::serve(stdout, stdin, queue_secret, ready, state_dir, stopping).await
+            {
                 eprintln!("Worker pipe closed: {e}");
             }
         });
@@ -158,6 +166,7 @@ impl Gateway {
         });
         Ok(Self {
             worker,
+            shutdown: Some(shutdown),
             pipe,
             server,
             token,

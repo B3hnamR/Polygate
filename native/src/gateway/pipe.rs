@@ -12,6 +12,7 @@ pub(super) async fn serve(
     secret: String,
     ready: oneshot::Sender<std::io::Result<u16>>,
     state_dir: std::path::PathBuf,
+    mut shutdown: oneshot::Receiver<()>,
 ) -> std::io::Result<()> {
     let mut lines = BufReader::new(stdout).lines();
     let mut ready = Some(ready);
@@ -22,6 +23,7 @@ pub(super) async fn serve(
     let tokens = format!("PGT {secret} ");
     let init = format!("PGI {secret} {{}}");
     let mut prepared = false;
+    let mut stopping = false;
     let catalog = format!("PGL {secret} ");
     let exact = format!("PGX {secret} ");
     let routing = format!("PGR {secret} ");
@@ -33,6 +35,13 @@ pub(super) async fn serve(
     let mut writer: Option<super::storage_writer::Writer> = None;
     loop {
         let line = tokio::select! {
+            signal = &mut shutdown, if !stopping => {
+                stopping = true;
+                if signal.is_ok() {
+                    stdin.write_all(b"S stop\n").await?;
+                }
+                continue;
+            }
             line = lines.next_line() => match line? {
                 Some(line) => line,
                 None => break,
