@@ -1,3 +1,4 @@
+import { chosenModels } from './routing/select';
 import { nativeEnabled } from './native-pipe';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { settings, models, record, saveModel, redactError } from './state';
@@ -5,8 +6,7 @@ import { authenticate, authorizeClient, authenticateRequest, checkDispatchRate, 
 import { NativeQueue } from './native-queue';
 import { AdmissionQueue, GatewayError } from './queue';
 import { toChat, fromChat, collect, stream, observeSse, lfBody, type Protocol } from './protocols';
-import { rankedModels, providerChat, sessionFor } from './providers';
-import {qwenAlias} from './providers/qwenwork/options';
+import { providerChat, sessionFor } from './providers';
 import { routeForProvider, routeAfter, exhaustedRouteAfter, providerPicksAgain, providerSwitches, networkFetch, kiloLimitRoute, takeExitRegion } from './transport';
 import { exitGroupOf } from './exit-group';
 import { exhaustionOf, takeExhaustion, takeRefused, takeInconclusive, resetTime, type Exhaustion } from './exhaustion';
@@ -14,14 +14,14 @@ import { notify } from './notifications';
 import { logEvent } from './logbook';
 import { requestSignal } from './cancel';
 import { KILO_ID, KILO_LIMIT_PAUSE_MS, KILO_MODEL_PAUSE_MS, isAddressLimit, pauseKilo } from './providers/kilo/provider';
-import { explainError, pausedModel } from './explain';
+import { explainError } from './explain';
 import { describeBody, describeHeaders, takeAttempts, egressInfo } from './diagnostics';
-import { chainFor, modelFor, AUTO_STEPS } from './chains';
+import { chainFor } from './chains';
 import { coreOnly, knownTrim, learnTrim, forgetTrim } from './tooltrim';
 import { toolArgRepair } from './toolargs';
-import { autoOrder, needsOf, pickFrom, withoutImages, refusesImages, type Needs } from './plan';
+import { needsOf, withoutImages, refusesImages } from './plan';
 import { checklist } from './checklist';
-import { LIMIT_SCOPE, type Model, type ApiKey, type Chain, type Provider } from './types';
+import { LIMIT_SCOPE, type Model, type ApiKey, type Provider } from './types';
 import { freeIdentityProblem } from './agent-engine';
 import { presentedOpenCodeVersion } from './providers';
 import { zaiRequestContext } from './providers/zai/provider';
@@ -36,35 +36,6 @@ export function json(res:ServerResponse,status:number,data:any){res.writeHead(st
 export const clientKey=(req:IncomingMessage)=>authorizeClient(req);
 // How many times one request may move to another exit after one was used up: every exit gets its turn, within reason (each move can cost a check).
 const maxSwitches=()=>Math.min(10,Math.max(3,settings.routes.filter(r=>r.enabled).length));
-const providerEnabled=(m:Model)=>settings.providers.some(p=>p.id===m.providerId&&p.enabled);
-// A chain is the user's own order: its steps that are ready right now, each tried when the one before it fails. The "fallback" setting
-// does not shorten it, because the user listed these on purpose.
-function chainModels(chain:Chain,ranked:Model[],key:ApiKey|undefined,needs:Needs,skipped:string[]){
-  if(!chain.enabled)throw new GatewayError(`The chain "${chain.name}" is switched off in Polygate.`,404,'model_not_found');
-  const out:Model[]=[];
-  for(const step of chain.models){
-    if(AUTO_STEPS.includes(step)){for(const m of pickFrom(autoOrder(step,ranked),3,key,needs,skipped))if(!out.includes(m))out.push(m);continue;}
-    const m=modelFor(step);if(m&&ranked.includes(m)&&!out.includes(m)&&(!key?.agent||m.tools===true))out.push(m);
-  }
-  if(out.length)return out;
-  const resting=chain.models.map(modelFor).filter((m):m is Model=>!!m&&m.state!=='unavailable'&&m.cooldownUntil>Date.now());
-  if(resting.length){const soon=Math.min(...resting.map(m=>m.cooldownUntil));throw new GatewayError(`Every model in the chain "${chain.name}" is resting. The first is back at ${resetTime(soon)}.`,429,'model_paused',Math.max(1,Math.ceil((soon-Date.now())/1000)));}
-  throw new GatewayError(`None of the models in the chain "${chain.name}" can answer: they are unavailable, switched off, or not allowed for this API key.`,503,'models_unavailable');
-}
-// `needs` is what the request asks of a model; models that are listed as unable to do it are passed over for auto and for the auto steps of a chain,
-// and each one passed over is added to `skipped` with its reason. A model named on purpose (a chain step, an exact model) is never swapped out.
-function chosenModels(requested:string,key:ApiKey|undefined,needs:Needs,skipped:string[]){
-  const all=rankedModels();const ranked=all.filter(m=>m.state!=='unavailable'&&m.cooldownUntil<=Date.now()&&(!key?.models?.length||modelAllowed(key,m.id)));
-  const chain=chainFor(requested);if(chain)return chainModels(chain,ranked,key,needs,skipped);
-  if(requested==='auto'||requested==='auto:smart'||requested==='auto:fast'){
-    const eligible=autoOrder(requested,ranked);
-    if(!eligible.length)throw new GatewayError('No models are ready. Refresh the catalog or wait for cooldowns.',503,'models_unavailable');return pickFrom(eligible,settings.fallback?3:1,key,needs,skipped);
-  }
-  const exact=models.get(requested)||all.find(m=>m.upstreamId===requested)||qwenAlias(requested,all);if(!exact)throw new GatewayError('Unknown model. Use a model from /v1/models.',404,'model_not_found');
-  if(!providerEnabled(exact))throw new GatewayError('Model belongs to a disabled or removed provider. Enable it in Providers.',404,'model_not_found');
-  if(key&&!modelAllowed(key,exact.id))throw new GatewayError('This API key is not allowed to use that model',403,'permission_error');
-  if(exact.cooldownUntil>Date.now()){const p=pausedModel(exact.id,exact.cooldownUntil,settings.cooldowns===true);throw new GatewayError(p.message,429,'model_paused',p.retryAfter);}return [exact];
-}
 // Logs a model's change of health (not every check): now usable, resting until a time, or gone from its provider.
 function logModelChange(m:Model,before:{state:string;cooldownUntil:number},status:number){
   if(m.state===before.state&&m.cooldownUntil<=before.cooldownUntil)return;
