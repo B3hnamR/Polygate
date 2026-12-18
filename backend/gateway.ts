@@ -1,3 +1,4 @@
+import { dispatchDeadline } from './dispatch/deadline';
 import { advance } from './routing/retry';
 import { chosenModels } from './routing/select';
 import { nativeEnabled } from './native-pipe';
@@ -141,17 +142,13 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
   let k=await authenticateRequest(req);if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
   const requestId=crypto.randomUUID();const body=await readJson(req);const {chat:askedChat,needs}=await normalizeInput(body,protocol,res);let chat=askedChat;
   // Shape of what the client sent (sizes, counts, header names; no content), kept with the request for later diagnosis.
-  const clientShape={headers:describeHeaders(Object.entries(req.headers).map(([k,v])=>[k,String(v)] as [string,string])),body:describeBody(body,Number(req.headers['content-length'])||JSON.stringify(body).length)};const skipped:string[]=[];let {picks:candidates,retry:retryPlan}=await chosenModels(chat.model,k,needs,skipped);const chain=chainFor(chat.model);const hops:string[]=[...skipped];const controller=new AbortController();(req as any).signal=controller.signal;
+  const clientShape={headers:describeHeaders(Object.entries(req.headers).map(([k,v])=>[k,String(v)] as [string,string])),body:describeBody(body,Number(req.headers['content-length'])||JSON.stringify(body).length)};const skipped:string[]=[];let {picks:candidates,retry:retryPlan}=await chosenModels(chat.model,k,needs,skipped);const chain=chainFor(chat.model);const hops:string[]=[...skipped];
   // The agent on OpenCode Free: only while the bridge presents the engine's own OpenCode version, so its tools are not swapped (agent-engine.ts).
   // 403, not 409: the engine retries a 409 for over a minute (like a 429 or a 5xx) before showing the reason.
   if(k.agent&&candidates.some(m=>settings.providers.find(p=>p.id===m.providerId)?.kind==='free')){const why=freeIdentityProblem(presentedOpenCodeVersion());if(why)throw new GatewayError(why,403,'agent_engine_outdated');}
-  const timer=setTimeout(()=>controller.abort(new GatewayError('Gateway request deadline exceeded',504,'timeout')),settings.timeoutMs);
-  // The deadline covers the wait for the first byte. Once an answer is streaming, only silence counts, so a long answer that is still arriving is
-  // not cut off; a stream that never stops is ended after an hour.
-  let idle:ReturnType<typeof setTimeout>|undefined,ceiling:ReturnType<typeof setTimeout>|undefined,backpressured=false;
-  const armIdle=()=>{clearTimeout(idle);if(!backpressured&&!controller.signal.aborted)idle=setTimeout(()=>controller.abort(new GatewayError('The upstream stopped sending data',504,'timeout')),settings.timeoutMs);};
-  const streaming=()=>{clearTimeout(timer);armIdle();ceiling||=setTimeout(()=>controller.abort(new GatewayError('Gateway request deadline exceeded',504,'timeout')),3600000);};
-  const cancel=()=>{if(!res.writableEnded)controller.abort(new GatewayError('Client disconnected',499,'client_closed_request'));};res.on('close',cancel);if(res.destroyed)cancel();
+  const deadline=dispatchDeadline(res,()=>settings.timeoutMs);
+  const {controller}=deadline;
+  (req as any).signal=controller.signal;
   let release:(()=>void)|undefined;let used=candidates[0];let route='';const start=Date.now();let status=500;let message='';let input=0,output=0;
   let complete=false,streamFailed=false,pipeFinished=false;let pipeController:AbortController|undefined;let outputChars=0;let reportedInput=0,reportedOutput=0;let finalUsage:{input:number;output:number}|undefined;
   let reservation:(Awaited<ReturnType<typeof reserveDispatch>>&{input:number;model:string;route:string})|undefined;let settledInput=0,settledOutput=0;const usedBy:{model:string;route:string;input:number;output:number}[]=[];
@@ -346,7 +343,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
       // This ceiling uses the dispatch's input estimate, not an exact cross-provider
       // tokenizer. Provider-reported usage can arrive after consumption; retain it even on abort.
       if((k.budget||k.tpm)&&reservation&&Math.max(reservation.input,reportedInput)+Math.max(Math.ceil(outputChars/4),reportedOutput)>reservation.amount){const error=new GatewayError('Upstream exceeded the reserved token allowance; the request was stopped. Increase the explicit output allowance or the key limit.',429,'insufficient_quota');controller.abort(error);throw error;}
-    },()=>{firstAt=Date.now();streaming();},()=>{if(firstAt)armIdle();});
+    },()=>{firstAt=Date.now();deadline.firstByte();},deadline.refresh);
     // pipeTo rather than pipeThrough: an abort in the middle of the stream rejects the pipe, and that is handled here instead of surfacing as an unhandled rejection.
     pipeController=new AbortController();
     const source=lfBody(upstream).body!.pipeThrough(new TransformStream<Uint8Array,Uint8Array>({transform(chunk,c){c.enqueue(chunk);},flush(){pipeFinished=true;}}));
@@ -360,7 +357,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
         const marker=protocol==='completions'?'completion-stream':protocol==='responses'?'response-stream':'message-stream';
         res.setHeader('x-pg-reply',marker);
       }
-      status=200;await stream(req,res,wrapped,project?'chat':protocol,used.id,asked,{onBackpressure(waiting:boolean){backpressured=waiting;if(waiting)clearTimeout(idle);else if(firstAt)armIdle();}});
+      status=200;await stream(req,res,wrapped,project?'chat':protocol,used.id,asked,{onBackpressure:deadline.backpressure});
       if(streamError){status=502;fault=true;message=streamError;}
       if(!controller.signal.aborted&&!ended){status=502;fault=true;if(!message)message='Upstream stream ended before a terminal event';}
     }else{
@@ -393,7 +390,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     if(nice)message=nice.message;
     if(!res.headersSent){const wait=nice?.retryAfter||e.retryAfter;if(retryAfter&&!nice?.retryAfter)res.setHeader('Retry-After',retryAfter);else if(wait)res.setHeader('Retry-After',String(wait));const type=gateway?.type||e.type;const body={type:nice?.code||type||(protocol==='anthropic'?'api_error':'gateway_error'),message,...(nice?{code:nice.code,...nice.extra}:{})};json(res,status,protocol==='anthropic'?{type:'error',error:body}:{error:body});}else if(!res.writableEnded)res.end();
   }
-  finally{pipeController?.abort();clearTimeout(timer);clearTimeout(idle);clearTimeout(ceiling);res.removeListener('close',cancel);takeExhaustion(requestId);takeRefused(requestId);takeInconclusive(requestId);
+  finally{pipeController?.abort();deadline.dispose();takeExhaustion(requestId);takeRefused(requestId);takeInconclusive(requestId);
     // Missing or interrupted usage is not free. Estimate JSON text, never SSE framing/metadata; complete reported usage wins.
     try{settleAttempt();input=settledInput;output=settledOutput;}finally{release?.();}
     let detail:string|undefined;
