@@ -29,7 +29,7 @@ const stopped = new Promise((resolve, reject) => {
 });
 const timeout = setTimeout(() => worker.kill(), 10000);
 const access = ['invalid', 'invalid', '1:disabled', '1:expired', '1:budget', '1:ok', '1:ok', '1:rpm:60', '1:ok'];
-const tokens = ['forbidden', 'ok', 'budget', null, 'budget', 'allowance:60', 'ok', 'rate:60', null, 'ok'];
+const tokens = ['forbidden', 'ok', 'budget', null, 'budget', 'allowance:60', 'ok', 'rate:60', null, 'ok', 'ok', null, 'ok'];
 let initialized = false;
 let catalog = false;
 let lookups = 0;
@@ -38,7 +38,7 @@ const routing = [
   {picks:[3],retry:{statuses:[],server_errors:false},reports:[{selected:[3],skipped:[0],extra:0,relaxed:false}]},
   {picks:[2,3],retry:{statuses:[404,410,429,401,403],server_errors:true},reports:[{selected:[3,2],skipped:[1],extra:0,relaxed:false},{selected:[3],skipped:[0],extra:0,relaxed:false}]}
 ];
-const charges = [20, 80];
+const charges = [20, 80, 0];
 try {
   for await (const line of createInterface({input: worker.stdout})) {
     if (!line) continue;
@@ -114,7 +114,7 @@ try {
   assert.ok(catalog);
   assert.equal(lookups, 2);
   assert.equal(access.length + tokens.length + charges.length + routing.length + dispatch.length, 0);
-  console.log('Verified startup, catalog, 8 dispatch, 2 lookup, 2 routing, 9 authorization and 10 token frames with scripted replies.');
+  console.log('Verified startup, catalog, 8 dispatch, 2 lookup, 2 routing, 9 authorization and 13 token frames with scripted replies.');
 } finally {
   clearTimeout(timeout);
   if (worker.exitCode === null) worker.kill();

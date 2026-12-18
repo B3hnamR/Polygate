@@ -8,12 +8,22 @@ const valid = (value: number) => Number.isSafeInteger(value) && value >= 0;
 const invalid = () => new GatewayError('Cannot establish a safe token allowance for this request', 400, 'invalid_request_error');
 
 type Target = {model: string; upstream?: string};
-function request(key: ApiKey, amount?: number, target?: Target) {
+function request(key: ApiKey, amount?: number, target?: Target, signal?:AbortSignal) {
+  signal?.throwIfAborted();
   const id = ++sequence;
   const {id: keyId, used = 0, budget = 0, tpm = 0} = key;
   if (![used, budget, tpm, amount ?? 0].every(valid)) throw invalid();
   return new Promise<number>((resolve, reject) => {
+    const cancel=()=>{
+      forget('T'+id);
+      // The control pipe is FIFO. A zero settlement follows the reserve even
+      // when the approval is still in flight. Unknown tickets are a no-op.
+      if(amount!==undefined) sendFrame('PGT',{op:'settle',id,now:Date.now(),tokens:0});
+      reject(signal?.reason);
+    };
+    signal?.addEventListener('abort',cancel,{once:true});
     listen('T' + id, decision => {
+      signal?.removeEventListener('abort',cancel);
       forget('T' + id);
       if (decision === 'ok') return resolve(id);
       const [reason, delay] = decision.split(':');
@@ -38,13 +48,13 @@ function request(key: ApiKey, amount?: number, target?: Target) {
   });
 }
 
-export async function checkNativeRate(key: ApiKey) {
-  if (key.tpm) await request(key);
+export async function checkNativeRate(key: ApiKey,signal?:AbortSignal) {
+  if (key.tpm) await request(key,undefined,undefined,signal);
 }
 
-export async function reserveNative(key: ApiKey, amount: number, record: (id:string, tokens:number) => void, target: Target) {
+export async function reserveNative(key: ApiKey, amount: number, record: (id:string, tokens:number) => void, target: Target,signal?:AbortSignal) {
   const keyId = key.id;
-  const id = await request(key, amount, target);
+  const id = await request(key, amount, target,signal);
   let settled = false;
   return {amount, settle(tokens: number, evidence?:Evidence) {
     if (settled) return;

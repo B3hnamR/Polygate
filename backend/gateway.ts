@@ -157,7 +157,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
   const usage=new AttemptUsage();
   const startAttempt=async (m:Model,route:string,input:number,amount:number)=>{
     const {id,budget,tpm}=k;
-    const hold=await reserveDispatch(k,amount,m.id);
+    const hold=await reserveDispatch(k,amount,m.id,controller.signal);
     try {
       if(controller.signal.aborted)throw controller.signal.reason;
       k=authenticate(req,false);
@@ -178,7 +178,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
   let spent:{ex:Exhaustion;message:string;status:number;used:typeof used;route:string;routeId:string}|undefined;
   try{
     release=await queue.acquire(k.id,k.limit,controller.signal,settings.queueWaitMs||0);
-    k=authenticate(req,false);await checkDispatchRate(k);
+    k=authenticate(req,false);await checkDispatchRate(k,controller.signal);
     if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
     skipped.length=0;({picks:candidates,retry:retryPlan}=await chosenModels(askedChat.model,k,needs,skipped));hops.splice(0,hops.length,...skipped);used=candidates[0];
     if(k.agent&&candidates.some(m=>settings.providers.find(p=>p.id===m.providerId)?.kind==='free')){const why=freeIdentityProblem(presentedOpenCodeVersion());if(why)throw new GatewayError(why,403,'agent_engine_outdated');}

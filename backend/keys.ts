@@ -90,13 +90,13 @@ export async function authorizeClient(req: IncomingMessage, count = false): Prom
 
 export const authenticateRequest = (req: IncomingMessage) => authorizeClient(req, true);
 
-export async function checkDispatchRate(key: ApiKey) {
-  if (nativeEnabled) return checkNativeRate(key);
+export async function checkDispatchRate(key: ApiKey,signal?:AbortSignal) {
+  if (nativeEnabled) return checkNativeRate(key,signal);
   checkTokenRate(key);
 }
 
-export function reserveDispatch(key: ApiKey, amount: number, model: string) {
-  return nativeEnabled ? reserveNative(key, amount, recordUsage, {model, upstream: models.get(model)?.upstreamId}) : reserveTokens(key, amount);
+export function reserveDispatch(key: ApiKey, amount: number, model: string,signal?:AbortSignal) {
+  return nativeEnabled ? reserveNative(key, amount, recordUsage, {model, upstream: models.get(model)?.upstreamId},signal) : reserveTokens(key, amount);
 }
 
 // Admission can wait behind other requests: recheck tokens without consuming RPM a second time.

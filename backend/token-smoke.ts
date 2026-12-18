@@ -38,5 +38,13 @@ export async function verifyTokenLedger() {
   await assert.rejects(checkNativeRate(key), {status: 429, type: 'rate_limit_error'});
   last.settle(Number.NaN);
   assert.deepEqual(charges, [20, 80]);
-  await checkNativeRate({...key, id: 'smoke-other'});
+  const other={...key,id:'smoke-other'};
+  await checkNativeRate(other);
+  const controller=new AbortController();
+  const pending=reserveNative(other,100,record,target,controller.signal);
+  controller.abort(new Error('cancel during hold'));
+  await assert.rejects(pending,/cancel during hold/);
+  await assert.rejects(reserveNative(other,100,record,target,controller.signal),/cancel during hold/);
+  await checkNativeRate(other);
+  assert.deepEqual(charges,[20,80]);
 }
