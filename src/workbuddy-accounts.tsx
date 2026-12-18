@@ -9,10 +9,10 @@ import {api} from './api';
 
 type WorkbuddyAccount=BaseAccount & {cooldown?:number;selected?:boolean;exceeded?:boolean;issues?:number};
 type Entry={time:string;before:number|null;after:number|null;delta:number|null};
-type Props={onImported?:()=>void;qwen:boolean;onChange:(available:boolean)=>void};
+type Props={onImported?:()=>void;onChanged?:()=>void;qwen:boolean;onChange:(available:boolean)=>void};
 const status=(a:WorkbuddyAccount)=>a.disabled?'Sign in required':a.paused?'Paused':a.exceeded?'Quota exhausted':(a.cooldown||0)>Date.now()?'Cooling down · '+Math.ceil((a.cooldown!-Date.now())/1000)+'s':a.selected?'Selected':a.active?a.active+' running':'Active';
 const modes:Record<string,string>={weighted:'Weighted',round_robin:'Round robin',sequential:'Sequential'};
-export function WorkbuddyAccounts({onChange,qwen,onImported}:Props){
+export function WorkbuddyAccounts({onChange,qwen,onImported,onChanged}:Props){
   const [revision,bump]=useState(0);
   const [,tick]=useState(0);
   const [accounts,setAccounts]=useState<WorkbuddyAccount[]|null>(null);
@@ -28,7 +28,7 @@ export function WorkbuddyAccounts({onChange,qwen,onImported}:Props){
   const [login,setLogin]=useState<{state:string;url:string;timeout?:number}|null>(null);
   const {confirm,dialog}=useConfirm();
   const selected=accounts?.find(a=>a.uid===uid);
-  const healthTools=usePoolControls('workbuddy',load);
+  const healthTools=usePoolControls(qwen?'qwenwork':'workbuddy',load,onChanged);
   const shown=accounts?.filter(a=>[a.name,a.uid,a.group,a.remark,a.region,status(a)].join(' ').toLowerCase().includes(filter.toLowerCase()));
   const request=(action:string,data:object={},signal?:AbortSignal)=>api(qwen?'/admin/qwenwork/accounts':'/admin/workbuddy/accounts',{action,...data},signal);
   async function load(){

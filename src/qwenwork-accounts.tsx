@@ -50,7 +50,7 @@ function statusBadge(a:QwenAccountRow,now:number){
   return {state:'neutral',label:'Unchecked'} as const;
 }
 
-export function QwenAccounts({enabled,onChange,onImported}:{onImported:()=>void;enabled:boolean;onChange:(available:boolean)=>void}){
+export function QwenAccounts({enabled,onChange,onImported,onChanged}:{onImported:()=>void;onChanged?:()=>void;enabled:boolean;onChange:(available:boolean)=>void}){
   const [list,setList]=useState<ListResponse|null>(null);
   const [query,setQuery]=useState('');
   const [enabledOnly,setEnabledOnly]=useState(false);
@@ -216,7 +216,7 @@ export function QwenAccounts({enabled,onChange,onImported}:{onImported:()=>void;
   const activeAccount=accounts.find(a=>a.selected);
 
   const qNorm=query.trim().toLowerCase();
-  const healthTools=usePoolControls('qwenwork',load);
+  const healthTools=usePoolControls('qwenwork',load,onChanged);
   const filteredAccounts=accounts.filter(a=>{
     if(enabledOnly&&(a.paused||a.disabled))return false;
     if(!qNorm)return true;

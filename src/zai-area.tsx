@@ -126,7 +126,7 @@ export function ZaiArea({
               {onEnable && <Button variant="primary" disabled={enablePending} onClick={onEnable}>{enablePending ? 'Enabling…' : 'Enable Z.ai'}</Button>}
             </div>
           )}
-          {tab === 'Accounts' && <ZaiAccounts enabled={enabled} onImported={()=>{onRefresh?.();if(enabled)onDiscover?.();}} />}
+          {tab === 'Accounts' && <ZaiAccounts enabled={enabled} onChanged={onRefresh} onImported={()=>{onRefresh?.();if(enabled)onDiscover?.();}} />}
           {tab === 'Inference' && <ZaiReasoningSettings />}
           {tab === 'Manual signup' && (
             <ZaiGeneratorPage mode="manual" notice={notice} go={p => (p === 'Doctor' ? goDoctor() : p === 'Email setup' ? setTab('Email setup') : onBack())} />

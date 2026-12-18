@@ -63,7 +63,7 @@ function accountStatusBadge(a:Account){
   return {state:'neutral',label:'Unchecked'} as const;
 }
 
-export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=>void}){
+export function ZaiAccounts({enabled,onImported,onChanged}:{enabled:boolean;onImported:()=>void;onChanged?:()=>void}){
   const [list,setList]=useState<List|null>(null);
   const [text,setText]=useState('');
   const [bulk,setBulk]=useState(false);
@@ -200,7 +200,7 @@ export function ZaiAccounts({enabled,onImported}:{enabled:boolean;onImported:()=
     model:id,totalAccounts:list?.accounts.length??0,knownAccounts:0,availableOn:0,cooling:0,capped:0,
     noEntitlement:0,noCredit:0,unavailable:0,knownRemaining:0,knownTotal:0,quotaEligibleEstimate:0,nextReleaseAt:0,
   });
-  const healthTools=usePoolControls('zai',load);
+  const healthTools=usePoolControls('zai',load,onChanged);
   const qNorm=query.trim().toLowerCase();
   const filteredAccounts=(list?.accounts||[]).filter(a=>{
     if(enabledOnly&&!a.enabled)return false;

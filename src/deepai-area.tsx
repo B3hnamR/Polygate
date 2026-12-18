@@ -419,7 +419,7 @@ export function DeepaiArea({
               )}
             </div>
           )}
-          {tab === 'Accounts' && <DeepaiAccounts enabled={enabled} notice={notice} onImported={()=>{onRefresh?.();if(enabled)onDiscover?.();}} />}
+          {tab === 'Accounts' && <DeepaiAccounts enabled={enabled} notice={notice} onChanged={onRefresh} onImported={()=>{onRefresh?.();if(enabled)onDiscover?.();}} />}
           {tab === 'Inference' && <DeepaiInferenceSettings notice={notice} />}
         </div>
       </main>

@@ -5,23 +5,24 @@ import {useConfirm} from './confirm';
 import {remember,recall} from './workspace';
 
 type Row={id?:string;uid?:string;name?:string;email?:string;enabled?:boolean;paused?:boolean;disabled?:boolean;state?:string;status?:string;
-  suspended?:boolean;cooldown?:number;quotaUntil?:number;exceeded?:boolean;credits?:number|null;freebucksBalance?:number|null;
+  suspended?:boolean;cooldown?:number;quotaUntil?:number;exceeded?:boolean;credits?:number|null;freebucksBalance?:number|null;dailyRemaining?:number|null;
   theos?:{remaining?:number};quotas?:Record<string,{remaining:number}>;lastUsed?:number;checkedAt?:number;expires?:number;checked?:number;expiresAt?:number|string;ready?:boolean};
 const states=['All','Ready','Cooling down','Exhausted','Paused','Needs attention'];
 const id=(a:Row)=>a.uid||a.id||'';
 const label=(a:Row)=>a.email||a.name||id(a).slice(0,8);
 const expiry=(a:Row)=>(typeof a.expiresAt==='string'?Date.parse(a.expiresAt):a.expiresAt||a.expires)||Infinity;
-const quota=(a:Row)=>a.credits??a.freebucksBalance??a.theos?.remaining??(a.quotas?Object.values(a.quotas).reduce((sum,q)=>sum+q.remaining,0):-1);
+const fbQuota=(a:Row)=>(a.freebucksBalance??0)>0?a.freebucksBalance:(a.dailyRemaining??a.freebucksBalance);
+const quota=(a:Row)=>a.credits??fbQuota(a)??a.theos?.remaining??(a.quotas?Object.values(a.quotas).reduce((sum,q)=>sum+q.remaining,0):-1);
 export function poolStatus(a:Row){
   const state=(a.state||a.status||'').toLowerCase();
   if(a.disabled||a.suspended||/dead|invalid|expired|unauthorized/.test(state))return 'Needs attention';
   if(a.enabled===false||a.paused||state==='paused')return 'Paused';
   if(a.exceeded||a.credits===0||(a.quotaUntil||0)>Date.now()||/exhaust|quota_limited/.test(state))return 'Exhausted';
   if((a.cooldown||0)>Date.now()||/cooling|cooldown/.test(state))return 'Cooling down';
-  if(a.ready===false||/error|unknown|unchecked|degraded|failed/.test(state))return 'Needs attention';
+  if(a.ready===false||/error|degraded|failed/.test(state))return 'Needs attention';
   return 'Ready';
 }
-export function usePoolControls(provider:string,reload:()=>Promise<unknown>){
+export function usePoolControls(provider:string,reload:()=>Promise<unknown>,onChanged?:()=>void){
   const [filter,setFilter]=useState(()=>recall(provider+'-health')||'All');
   const [sort,setSort]=useState(()=>recall(provider+'-sort')||'Default');
   const [selecting,setSelecting]=useState(false);
@@ -60,6 +61,7 @@ export function usePoolControls(provider:string,reload:()=>Promise<unknown>){
         pick(failed);
         setMessage(failed.length?failed.length+' failed. Review selected accounts.':chosen.length+' updated.');
         await reload();
+        onChanged?.();
       }catch{setMessage('Refresh failed. Reload the account list.');}
       finally{setBusy(false);}
     }

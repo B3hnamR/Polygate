@@ -183,11 +183,13 @@ export function FreebuffAccounts({
   data,
   onData,
   onImported,
+  onChanged,
   notice,
 }: {
   data: FreebuffDataResponse | null;
   onData: (next: FreebuffDataResponse) => void;
   onImported: () => void;
+  onChanged?: () => void;
   notice: Notice;
 }) {
   const [query, setQuery] = useState('');
@@ -390,7 +392,7 @@ export function FreebuffAccounts({
     }
   }
 
-  const healthTools=usePoolControls('freebuff',reload);
+  const healthTools=usePoolControls('freebuff',reload,onChanged);
   const accounts = data?.accounts || [];
   const pool = data?.pool;
   const shown = accounts.filter(a => {

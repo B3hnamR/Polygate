@@ -1339,6 +1339,7 @@ export function FreebuffArea({
                 <FreebuffAccounts
                   data={fbData}
                   onData={setFbData}
+                  onChanged={onRefresh}
                   onImported={onRefresh || onDiscover}
                   notice={notice}
                 />

@@ -17,7 +17,7 @@ import './workbuddy.css';
 
 type BaseReport=Awaited<ReturnType<typeof inspectWorkbuddy>>;
 type Report=Omit<BaseReport,'catalog'>&{catalog:(BaseReport['catalog'][number]&{aliases?:string[];toggle?:boolean;effort?:string;source?:string})[]};
-type Props={kind:'qwenwork'|'workbuddy';data:Snapshot;notice?:Notice;act:(name:string,path:string,body:unknown,success:string)=>Promise<boolean>;pending:string;back:()=>void;play:(id:string)=>void};
+type Props={kind:'qwenwork'|'workbuddy';data:Snapshot;notice?:Notice;act:(name:string,path:string,body:unknown,success:string)=>Promise<boolean>;pending:string;back:()=>void;onRefresh?:()=>void;play:(id:string)=>void};
 
 type QwenTab='Accounts'|'Models'|'Settings'|'Manual signup'|'Auto Generate'|'Email setup';
 const QWEN_TABS:{label:QwenTab;group:'Pool'|'Generation'|'Setup';icon:any;description:string}[]=[
@@ -36,7 +36,7 @@ export function WorkbuddyArea(props:Props){
   return <Panel {...props} provider={provider} key={provider.kind}/>;
 }
 
-function Panel({data,notice=(()=>{}),provider:p,act,pending,back,play}:Props&{provider:Provider}){
+function Panel({data,notice=(()=>{}),provider:p,act,pending,back,onRefresh,play}:Props&{provider:Provider}){
   const qwen=p.kind==='qwenwork';
   const name=qwen?'QwenWork':'WorkBuddy';
   const Icon=qwen?CloudCog:BriefcaseBusiness;
@@ -150,8 +150,8 @@ function Panel({data,notice=(()=>{}),provider:p,act,pending,back,play}:Props&{pr
         </div>}
       <div hidden={tab!=='Accounts'}>
     {qwen
-      ?<QwenAccounts onImported={syncAfterLogin} enabled={p.enabled} onChange={available=>{if(available)void inspect();else{++sequence.current;setBusy(false);setReport(null);setError('');}}}/>
-      :<WorkbuddyAccounts onImported={syncAfterLogin} qwen={false} onChange={available=>{if(available)void inspect();else{++sequence.current;setBusy(false);setReport(null);setError('');}}}/>}
+      ?<QwenAccounts onChanged={onRefresh} onImported={syncAfterLogin} enabled={p.enabled} onChange={available=>{if(available)void inspect();else{++sequence.current;setBusy(false);setReport(null);setError('');}}}/>
+      :<WorkbuddyAccounts onChanged={onRefresh} onImported={syncAfterLogin} qwen={false} onChange={available=>{if(available)void inspect();else{++sequence.current;setBusy(false);setReport(null);setError('');}}}/>}
       </div>
       {visitedSettings&&<div className="wb" hidden={tab!=='Settings'}>
         <section className="section-block wb-access wb-bar"><h2>Gateway access</h2><span className="toolbar-spacer"/>

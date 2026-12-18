@@ -127,10 +127,12 @@ type DeepaiRoutingStatus = {
 export function DeepaiAccounts({
   enabled,
   onImported,
+  onChanged,
   notice,
 }: {
   enabled: boolean;
   onImported: () => void;
+  onChanged?: () => void;
   notice?: Notice;
 }) {
   const [data, setData] = useState<DeepaiListResponse | null>(null);
@@ -163,7 +165,7 @@ export function DeepaiAccounts({
     }
   }, []);
 
-  const healthTools=usePoolControls('deepai',load);
+  const healthTools=usePoolControls('deepai',load,onChanged);
   const loadRouting = useCallback(async () => {
     try {
       const next = (await api('/admin/deepai/routing')) as DeepaiRoutingStatus;
