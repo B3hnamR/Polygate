@@ -1,3 +1,4 @@
+import { AttemptUsage } from './dispatch/usage';
 import { dispatchDeadline } from './dispatch/deadline';
 import { advance } from './routing/retry';
 import { chosenModels } from './routing/select';
@@ -150,8 +151,9 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
   const {controller}=deadline;
   (req as any).signal=controller.signal;
   let release:(()=>void)|undefined;let used=candidates[0];let route='';const start=Date.now();let status=500;let message='';let input=0,output=0;
-  let complete=false,streamFailed=false,pipeFinished=false;let pipeController:AbortController|undefined;let outputChars=0;let reportedInput=0,reportedOutput=0;let finalUsage:{input:number;output:number}|undefined;
-  let reservation:(Awaited<ReturnType<typeof reserveDispatch>>&{input:number;model:string;route:string})|undefined;let settledInput=0,settledOutput=0;const usedBy:{model:string;route:string;input:number;output:number}[]=[];
+  let streamFailed=false,pipeFinished=false;
+  let pipeController:AbortController|undefined;
+  const usage=new AttemptUsage();
   const startAttempt=async (m:Model,route:string,input:number,amount:number)=>{
     const {id,budget,tpm}=k;
     const hold=await reserveDispatch(k,amount,m.id);
@@ -165,17 +167,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
       hold.settle(0);
       throw error;
     }
-    reservation={...hold,input,model:m.id,route};
-    outputChars=reportedInput=reportedOutput=0;finalUsage=undefined;complete=false;
-  };
-  const counter=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0?v:undefined;
-  const settleAttempt=(refusal?:any)=>{
-    if(!reservation)return;
-    const a=counter(refusal?.prompt_tokens)??counter(refusal?.input_tokens)??(complete&&finalUsage?finalUsage.input:Math.max(reportedInput,reservation.input));
-    const b=counter(refusal?.completion_tokens)??counter(refusal?.output_tokens)??(complete&&finalUsage?finalUsage.output:Math.max(reportedOutput,Math.ceil(outputChars/4)));
-    reservation.settle(Math.min(Number.MAX_SAFE_INTEGER,a+b));settledInput+=a;settledOutput+=b;
-    if(a||b)usedBy.push({model:reservation.model,route:reservation.route,input:a,output:b});
-    reservation=undefined;
+    usage.begin(hold,input,m.id,route);
   };
   // keepRoute: the next attempt goes through the exit just switched to, not a fresh pick (which could be the refusing one again).
   // region: the Psiphon region the last answer came through, shown in the log line.
@@ -227,7 +219,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           await startAttempt(m,route,tracked?0:attemptInput,allowance?(p.kind==='qwenwork'||p.kind==='workbuddy'||p.kind==='zai'||p.kind==='deepai'||p.kind==='freebuff'?allowance:allowance+attemptInput):0);
           const dispatch=() => providerChat(p,m,chat,controller.signal,r.id,sessionFor(k.id,chat.messages,req.headers),requestId,tracked?{
             async before(payload,input=Math.ceil(JSON.stringify(payload).length/4),routeName=r.name,acctId=''){
-              settleAttempt();
+              usage.settle();
               if(controller.signal.aborted)throw controller.signal.reason;
               k=authenticate(req,false);if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
               if(!modelAllowed(k,m.id))throw new GatewayError('This API key is not allowed to use that model',403,'permission_error');
@@ -236,7 +228,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
               route=routeName;if(acctId)accountId=acctId;
               await startAttempt(m,routeName,input,k.budget||k.tpm?input+outputAllowance(p,m,payload):0);
             },
-            failed:settleAttempt
+            failed:usage.settle
           }:undefined);
           upstream=await (p.kind==='zai'
             ?zaiRequestContext.run({nativeAnthropic:protocol==='anthropic'&&!trimmed.length&&!imagesDropped?body:undefined,affinityScope:String(req.headers['x-zcode-affinity-scope']||''),clientKeyId:k.id,clientStream:body.stream===true,includeUsage:protocol==='anthropic'||protocol==='responses'||body.stream_options?.include_usage===true},dispatch)
@@ -248,7 +240,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           status=upstream.status;region=exitGroupOf(r.id)?takeExitRegion(requestId)||'':'';
           if(upstream.ok){retained=true;break;}
           fault=true;const refusal=await upstream.text();message=refusal.slice(0,4000);const after=upstream.headers.get('retry-after');retryAfter=after||'';const parsed=after?(Number(after)*1000||Date.parse(after)-Date.now()):0;
-          if(reservation){let usage;try{usage=JSON.parse(refusal)?.usage;}catch{}settleAttempt(usage);}
+          usage.refuse(refusal);
           // The model refused the images: it is marked as taking none, and the same request goes again with each image replaced by a note, so the
           // conversation keeps working (an agent session otherwise sends the picture with every later message and fails each time).
           if(!imagesDropped&&needs.images&&refusesImages(status,message)){const w=withoutImages(chat);if(w.count){m.images=false;saveModel(m);chat=w.chat;imagesDropped=true;fault=false;
@@ -298,7 +290,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           if(e instanceof GatewayError&&e.type==='route_unavailable'&&!controller.signal.aborted&&m!==candidates[candidates.length-1]){status=e.status;message=e.message;upstream=undefined;break;}
           if(e instanceof GatewayError||controller.signal.aborted)throw e;if(attempt===attempts){status=502;message=redactError(String(e));upstream=undefined;break;}
           if(settings.failover!==false&&providerSwitches(p)){const alt=routeAfter(p,r,[...exitsTried]);if(alt){r=alt;route=r.name;routeId=r.id;}}}
-        finally{exits.switches=switches;if(!retained)settleAttempt();}
+        finally{exits.switches=switches;if(!retained)usage.settle();}
       }
       if(!upstream?.ok&&chain)hops.push(`${m.id} (${status})`);
       if(upstream?.ok)break;
@@ -333,16 +325,14 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     const observer=observeSse(raw=>{
       if(raw==='[DONE]'){done=true;ended=true;return;}
       try{const d=JSON.parse(raw);for(const c of d.choices||[]){const i=Number.isInteger(c?.index)?c.index:0;if(c?.finish_reason){writing.delete(i);finished.add(i);}else if(!finished.has(i))writing.add(i);
-        const delta=c?.delta||{};const texts=[delta.content,delta.reasoning_content,delta.reasoning,delta.function_call?.arguments,...(Array.isArray(delta.tool_calls)?delta.tool_calls.map((t:any)=>t?.function?.arguments):[])];
-        for(const text of texts)if(typeof text==='string')outputChars+=JSON.stringify(text).length-2;
-      }ended=done||(finished.size>=asked&&writing.size===0);if(!ended)finalUsage=undefined;
-        if(d.usage){const a=d.usage.prompt_tokens,b=d.usage.completion_tokens;const validA=typeof a==='number'&&Number.isSafeInteger(Math.ceil(a))&&a>=0,validB=typeof b==='number'&&Number.isSafeInteger(Math.ceil(b))&&b>=0;
-          if(validA)reportedInput=Math.max(reportedInput,Math.ceil(a));if(validB)reportedOutput=Math.max(reportedOutput,Math.ceil(b));
-          finalUsage=ended&&validA&&validB?{input:Math.ceil(a),output:Math.ceil(b)}:undefined;
-        }if(d.error){status=502;fault=true;streamError=message=typeof d.error==='string'?d.error:d.error.message||'Upstream stream error';}}catch{}
+        usage.delta(c?.delta);
+      }
+      ended=done||(finished.size>=asked&&writing.size===0);
+      usage.observe(d.usage,ended);
+      if(d.error){status=502;fault=true;streamError=message=typeof d.error==='string'?d.error:d.error.message||'Upstream stream error';}}catch{}
       // This ceiling uses the dispatch's input estimate, not an exact cross-provider
       // tokenizer. Provider-reported usage can arrive after consumption; retain it even on abort.
-      if((k.budget||k.tpm)&&reservation&&Math.max(reservation.input,reportedInput)+Math.max(Math.ceil(outputChars/4),reportedOutput)>reservation.amount){const error=new GatewayError('Upstream exceeded the reserved token allowance; the request was stopped. Increase the explicit output allowance or the key limit.',429,'insufficient_quota');controller.abort(error);throw error;}
+      if((k.budget||k.tpm)&&usage.exceeded){const error=new GatewayError('Upstream exceeded the reserved token allowance; the request was stopped. Increase the explicit output allowance or the key limit.',429,'insufficient_quota');controller.abort(error);throw error;}
     },()=>{firstAt=Date.now();deadline.firstByte();},deadline.refresh);
     // pipeTo rather than pipeThrough: an abort in the middle of the stream rejects the pipe, and that is handled here instead of surfacing as an unhandled rejection.
     pipeController=new AbortController();
@@ -379,7 +369,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     }
     // A relay may stop reading before the source closes. Never hold admission waiting for that abandoned source.
     if(pipeFinished)await piping;else pipeController.abort();
-    complete=ended&&pipeFinished&&!streamFailed&&!controller.signal.aborted&&!fault;
+    usage.complete=ended&&pipeFinished&&!streamFailed&&!controller.signal.aborted&&!fault;
     if(controller.signal.aborted){const reason:any=controller.signal.reason;status=reason instanceof GatewayError?reason.status:499;message=reason?.message||'Request cancelled';fault=false;}
     else classifyModel(used,status,message,firstAt?firstAt-t0:Date.now()-t0);
   }catch(e:any){
@@ -392,14 +382,14 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
   }
   finally{pipeController?.abort();deadline.dispose();takeExhaustion(requestId);takeRefused(requestId);takeInconclusive(requestId);
     // Missing or interrupted usage is not free. Estimate JSON text, never SSE framing/metadata; complete reported usage wins.
-    try{settleAttempt();input=settledInput;output=settledOutput;}finally{release?.();}
+    try{usage.settle();input=usage.input;output=usage.output;}finally{release?.();}
     let detail:string|undefined;
     if(tried){try{
       const ro=settings.routes.find(x=>x.id===routeId)||settings.routes.find(x=>x.name===route);const failed=(fault||!!exhausted)&&status>=400;
       const singleExit=!!ro&&ro.kind!=='warp'&&ro.id!=='proxy-pool'&&!exitGroupOf(ro.id);
       detail=JSON.stringify({v:1,model:used.id,protocol,status,route:{name:route,id:ro?.id||'',kind:ro?.kind||'',...(region?{region}:{})},cooldownsEnabled:settings.cooldowns===true,client:clientShape,upstreamMessage:upstreamMessage||undefined,attempts:takeAttempts(requestId),egress:failed&&singleExit?await egressInfo(ro.id,networkFetch):undefined,exhausted:exhausted?{until:exhausted.until,seconds:exhausted.seconds}:undefined});
     }catch{/* diagnostics never affect the request */}}
-    const ms=Date.now()-start;record({id:requestId,time:Date.now(),model:used.id,provider:used.providerId,protocol,route,status,ms,input,output,error:message,keyId:k.id,fault:fault&&tried,detail,spent:usedBy,accountId:accountId||undefined,
+    const ms=Date.now()-start;record({id:requestId,time:Date.now(),model:used.id,provider:used.providerId,protocol,route,status,ms,input,output,error:message,keyId:k.id,fault:fault&&tried,detail,spent:usage.spent,accountId:accountId||undefined,
       // The agent engine names its session in each request; kept for the agent's key only (per-session usage on the Agent page).
       session:k.agent?String(req.headers['x-opencode-session-id']||req.headers['x-session-id']||'').slice(0,80)||undefined:undefined});
     logEvent(status<400||status===499?'info':status>=500?'error':'warn','requests',`${status} ${chain?chain.name+' → ':''}${used.id}${route?` via ${route}${region?' '+region:''}`:''} · ${ms<1000?ms+' ms':(ms/1000).toFixed(1)+' s'}${hops.length?` · skipped ${hops.join(', ')}`:''}${status===499?' · cancelled by the client':status>=400&&message?` · ${message.slice(0,300)}`:''}`,{requestId,protocol,model:used.id,provider:used.providerId,route,status,...(chain?{chain:chain.name,skipped:hops.length?hops:undefined}:{}),durationMs:ms,inputTokens:input,outputTokens:output,key:k.name||k.id,stream:!!body.stream,...(status>=400?{error:message,upstream:upstreamMessage&&upstreamMessage!==message?upstreamMessage:undefined}:{})});}
