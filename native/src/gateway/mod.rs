@@ -4,6 +4,7 @@ mod catalog;
 mod http;
 mod pipe;
 mod responses;
+mod tokens;
 use axum::Router;
 use http::{Backend, dispatch};
 

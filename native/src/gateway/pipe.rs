@@ -15,9 +15,19 @@ pub(super) async fn serve(
     let mut lines = BufReader::new(stdout).lines();
     let mut ready = Some(ready);
     let mut queue = Queue::default();
+    let mut ledger = super::tokens::Ledger::default();
+    let tokens = format!("PGT {secret} ");
     let prefix = format!("PGQ {secret} ");
     while let Some(line) = lines.next_line().await? {
-        if let Some(frame) = line.strip_prefix(&prefix) {
+        if let Some(frame) = line.strip_prefix(&tokens) {
+            let frame = serde_json::from_str(frame)
+                .map_err(|_| std::io::Error::other("Invalid token frame"))?;
+            if let Some((id, decision)) = ledger.apply(frame) {
+                stdin
+                    .write_all(format!("T{id} {decision}\n").as_bytes())
+                    .await?;
+            }
+        } else if let Some(frame) = line.strip_prefix(&prefix) {
             let command: Command = serde_json::from_str(frame)
                 .map_err(|_| std::io::Error::other("Invalid admission frame"))?;
             let acquisition = match &command {
