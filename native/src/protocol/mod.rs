@@ -38,3 +38,6 @@ impl Format {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod stream_tests;
