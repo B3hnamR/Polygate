@@ -1,5 +1,7 @@
+import { applyCatalog, catalogConfig } from './routing/catalog';
+export { codingScore } from './routing/catalog';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { providerData, settings, models, saveModel, removeModel, usagePenalties, redactError } from './state';
+import { providerData, settings, models, saveModel, usagePenalties, redactError } from './state';
 import { cancellable } from './cancel';
 import { networkFetch, routeContext, routeForProvider } from './transport';
 import { GatewayError } from './queue';
@@ -44,9 +46,7 @@ export async function initBridge(){
   bridgeUrl=`http://127.0.0.1:${bridgeServer.port}`;
 }
 export function stopBridge(){const server=bridgeServer;bridgeServer=undefined;bridgeUrl='';bridgeSecret='';server?.stop(true);}
-export function codingScore(id:string){let score=50;if(/coder|code|deepseek|qwen|glm/i.test(id))score+=15;if(/reason|thinking/i.test(id))score+=8;if(/flash|mini|light/i.test(id))score-=4;const n=Number(id.match(/(\d+)b(?:\b|-)/i)?.[1]);if(n>=70)score+=10;return score;}
 export function rankedModels(){const penalty=usagePenalties();return [...models.values()].filter(m=>settings.providers.some(p=>p.id===m.providerId&&p.enabled)).sort((a,b)=>{const ca=a.cooldownUntil>Date.now()?1:0,cb=b.cooldownUntil>Date.now()?1:0;return ca-cb||a.priority-b.priority||(b.score-(penalty.get(b.id)||0))-(a.score-(penalty.get(a.id)||0))||(a.latency||1e9)-(b.latency||1e9);});}
-const ABSENT='Absent from latest provider catalog';
 // Providers whose catalog could not be read on the last refresh, with the reason; a successful refresh clears the entry.
 const catalogErrors=new Map<string,string>();
 export const catalogProblems=()=>[...catalogErrors].map(([providerId,error])=>({providerId,error}));
@@ -55,6 +55,7 @@ export async function discover(providerId?: string){
   const run=async()=>{await initBridge();const errors:string[]=[];
     for(const p of settings.providers.filter(p=>p.enabled&&(!providerId||p.id===providerId))){
       try{
+        const snapshot = catalogConfig(p);
         let found:any[]=[];let authoritative=true;
         if(p.kind==='free'){await routeContext.run({routeId:catalogRoute(p),providerKind:'free'},()=>bridge.discoverModels({strict:true}));found=bridge.__getDiscoveryState().activeModels.map((x:any)=>typeof x==='string'?{id:x}:x);}
         else if(p.kind==='qwenwork'){
@@ -83,31 +84,7 @@ export async function discover(providerId?: string){
         else if(p.kind==='deepai')found=await deepaiCatalog(p,catalogRoute(p));
         else if(p.kind==='freebuff')found=freebuffCatalog();
         else found=p.models.map(id=>({id}));
-        // Catalogs that fully enumerate their models: anything missing is gone,
-        // not merely unlisted, so a retired model is dropped instead of being
-        // kept forever as an "unavailable" row the user cannot act on.
-        const freeCatalog=p.kind==='qwenwork'||p.kind==='workbuddy'||p.kind==='free'||p.kind==='kilo'||p.kind==='zai'||p.kind==='deepai'||p.kind==='freebuff';
-        if(!found.length&&p.models.length&&!freeCatalog)found=p.models.map(id=>({id}));
-        if(!found.length&&!freeCatalog)throw new Error(p.kind==='opencode'?'List this OpenCode server\'s provider/model IDs in Model IDs':'Provider returned an empty catalog; existing models were kept');
-        // A malformed response must not partially replace a previously usable free catalog.
-        if(freeCatalog&&found.some(x=>typeof(x?.id??x)!=='string'||!(x?.id??x).trim()))throw new Error('Provider catalog contains an invalid model ID');
-        const seen=new Set<string>();
-        for(const x of found){const upstreamId=x.id||x;if(typeof upstreamId!=='string')continue;const id=p.id+'/'+upstreamId;seen.add(id);const prior=models.get(id);const facts=p.kind==='free'?bridge.identity.getModelFacts(upstreamId):null;
-          // Whether it takes images is known only when the catalog lists its input kinds; otherwise it stays unknown (and never excludes the model).
-          const inputs=x.modalities?.input??x.architecture?.input_modalities??x.input_modalities;const images=Array.isArray(inputs)?inputs.some((v:unknown)=>/^image(\/|$)/i.test(String(v))):facts?.images;
-          const info={name:x.name||facts?.name||upstreamId,context:x.context_length||facts?.context||0,output:facts?.maxOutput||x.maxOutput||0,reasoning:!!(facts?.reasoning||x.reasoning),tools:x.tool_call!==false,...(images!==undefined?{images}:{})};
-          if(!prior){saveModel({id,upstreamId,providerId:p.id,...info,state:'unchecked',latency:0,score:codingScore(id),priority:p.kind==='kilo'?150:100,failCount:0,cooldownUntil:0,checkedAt:0,error:''});continue;}
-          // Catalog facts refresh each pass; priority, score and measured health stay. A model that returns to the catalog is retried.
-          const returned=prior.state==='unavailable'&&prior.error===ABSENT;
-          saveModel({...prior,...info,context:info.context||prior.context,output:info.output||prior.output,reasoning:(p.kind==='workbuddy'||p.kind==='qwenwork')?info.reasoning:info.reasoning||prior.reasoning,...(returned?{state:'unchecked' as const,error:''}:{})});
-        }
-        if(authoritative)for(const m of models.values())if(m.providerId===p.id&&!seen.has(m.id)){
-          // A model the user left out of this provider's list is removed, not shown as unavailable.
-          if(freeCatalog||p.selected?.length){removeModel(m.id);continue;}
-          // OpenAI-compatible catalogs can be partial. Don't let an omission override a recent successful chat/check.
-          if(p.kind==='openai'&&m.state==='available'&&m.checkedAt>Date.now()-7*86400000)continue;
-          m.state='unavailable';m.error=ABSENT;saveModel(m);
-        }
+        await applyCatalog(p, snapshot, found, authoritative, id => bridge.identity.getModelFacts(id));
         catalogErrors.delete(p.id);
       }catch(e){catalogErrors.set(p.id,redactError(String(e)).slice(0,240));errors.push(p.name+': '+String(e));logEvent('warn','models',`${p.name} catalog could not be read: ${String(e)}`,{provider:p.id});}
     }
