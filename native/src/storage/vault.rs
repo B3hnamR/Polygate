@@ -61,6 +61,13 @@ pub(super) fn verify(root: &Path) -> io::Result<()> {
 
 // Reassemble in memory only. Do not copy decrypted settings to the worker pipe.
 pub(super) fn load(root: &Path) -> io::Result<Option<serde_json::Value>> {
+    read_with_refs(root, &mut Vec::new())
+}
+
+pub(super) fn read_with_refs(
+    root: &Path,
+    previous: &mut Vec<Reference>,
+) -> io::Result<Option<serde_json::Value>> {
     let index = root.join("settings.vault");
     let master = root.join("vault.key");
     let base = root.join("providers");
@@ -101,7 +108,7 @@ pub(super) fn load(root: &Path) -> io::Result<Option<serde_json::Value>> {
     if !refs.is_empty() && !regular(&base, true)? {
         return Err(corrupt());
     }
-    for r in refs {
+    for r in &refs {
         if !allowed(&r.folder) || !hex_digest(&r.revision) || !folders.insert(r.folder.clone()) {
             return Err(corrupt());
         }
@@ -135,6 +142,7 @@ pub(super) fn load(root: &Path) -> io::Result<Option<serde_json::Value>> {
     if slots.keys().any(|&i| i >= slots.len() as u64) {
         return Err(corrupt());
     }
+    *previous = refs;
     manifest["providers"] = serde_json::Value::Array(slots.into_values().collect());
     Ok(Some(manifest))
 }

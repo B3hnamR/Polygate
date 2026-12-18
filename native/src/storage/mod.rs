@@ -6,6 +6,7 @@ pub(crate) mod models;
 mod vault;
 #[cfg(test)]
 mod vault_parity;
+mod vault_write;
 
 use std::{fs, io, path::Path};
 
