@@ -61,7 +61,7 @@ import { httpsStatus, httpsApply, httpsDisable, httpsRenew } from './https';
 import { clientIp, serverConfig, requirePassword } from './auth';
 import { previewRouting } from './routing/preview';
 import { needsOf } from './plan';
-import { toChat } from './protocols';
+import { normalizeInput } from './native-input';
 import { GatewayError } from './queue';
 import { cleanChain, MAX_CHAINS } from './chains';
 import { version } from './version';
@@ -269,7 +269,14 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     // A request that is already composed (the Playground's) is read exactly as a real request is: what it needs follows from what it contains.
     // Otherwise the needs are the ones the person ticked.
     const tokens=Number(b.tokens);let needs={tools:b.tools===true,images:b.images===true,tokens:Number.isFinite(tokens)&&tokens>0?Math.min(Math.round(tokens),5_000_000):0};
-    if(b.request&&typeof b.request==='object'){try{needs=needsOf(toChat(b.request,['chat','responses','anthropic'].includes(b.protocol)?b.protocol:'chat'));}catch(e:any){throw new GatewayError('That request cannot be previewed: '+(e?.message||e),400);}}
+    if(b.request&&typeof b.request==='object'){
+      const protocol=['chat','responses','anthropic','completions'].includes(b.protocol)?b.protocol:'chat';
+      try { needs=needsOf(await normalizeInput(b.request,protocol,res)); }
+      catch(e:any){
+        if(e instanceof GatewayError && e.status!==400)throw e;
+        throw new GatewayError('That request cannot be previewed: '+(e?.message||e),400);
+      }
+    }
     return json(res,200,await previewRouting(String(b.model||'auto'),key,needs));
   }
   if(pathname==='/admin/discover'&&method==='POST'){const b=await readJson(req);await discover(typeof b.providerId==='string'&&b.providerId?b.providerId:undefined);return json(res,200,{ok:true,count:models.size});}

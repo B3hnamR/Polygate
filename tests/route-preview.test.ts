@@ -99,3 +99,15 @@ test('chain preview cannot suggest a duplicate attempt or a disabled chain', asy
     expect(disabled.body.summary).toContain('No model');
   } finally { chain.models = old; chain.enabled = true; }
 });
+
+test('text completion previews use the prompt and never contact the provider', async () => {
+  const prior = hits;
+  const r = await preview({model:'kil/kilo-model', protocol:'completions',
+    request:{model:'kil/kilo-model',prompt:'hello'}});
+  expect(r.status).toBe(200);
+  expect(r.body.needs.tokens).toBeGreaterThan(0);
+  expect(r.body.sent).toBe(false);
+  const invalid = await preview({protocol:'completions',request:{model:'auto',prompt:''}});
+  expect(invalid.status).toBe(400);
+  expect(hits).toBe(prior);
+});
