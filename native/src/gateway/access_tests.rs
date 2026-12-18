@@ -66,6 +66,7 @@ fn token_denial_preserves_the_request_slot() {
     let mut ledger = Ledger::default();
     let frame = serde_json::from_str(
         r#"{"op":"reserve","key":"local","id":9,"amount":10,"budget":0,
+        "bound":{"kind":"openai","input":0,"ceiling":10,"fixed":false,"n":1,"best":1},
         "used":0,"now":0,"tpm":10,"permission":{"model":"one/a","grants":[],"kinds":{}}}"#,
     )
     .unwrap();

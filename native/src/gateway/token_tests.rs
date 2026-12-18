@@ -11,9 +11,19 @@ fn reserve(id: u64, amount: u64, now: u64) -> super::Frame {
             kinds: Default::default(),
         },
         amount,
+        bound: if amount == 0 {
+            None
+        } else {
+            Some(
+                serde_json::from_value(serde_json::json!({
+                    "kind":"openai","ceiling":amount,"input":0,"fixed":false,"n":1,"best":1
+                }))
+                .unwrap(),
+            )
+        },
         used: 10,
-        budget: 110,
-        tpm: 100,
+        budget: if amount == 0 { 0 } else { 110 },
+        tpm: if amount == 0 { 0 } else { 100 },
         now,
     }
 }
@@ -106,4 +116,20 @@ fn metered_hold_is_debited_once_even_if_the_worker_repeats_a_frame() {
     assert_eq!(ledger.apply(reserve(2, 1, 2)).unwrap().1, "rate:60");
     assert_eq!(ledger.accounts["a"].recent, 100);
     assert_eq!(ledger.accounts["a"].held, 0);
+}
+
+#[test]
+fn rejects_mismatched_and_missing_bounds_before_mutating_ledger() {
+    let mut ledger = Ledger::default();
+    let mut mismatch = reserve(1, 70, 0);
+    if let Reserve { ref mut amount, .. } = mismatch {
+        *amount = 1;
+    }
+    assert_eq!(ledger.apply(mismatch).unwrap().1, "invalid");
+    let mut missing = reserve(2, 70, 0);
+    if let Reserve { ref mut bound, .. } = missing {
+        *bound = None;
+    }
+    assert_eq!(ledger.apply(missing).unwrap().1, "invalid");
+    assert!(ledger.holds.is_empty());
 }

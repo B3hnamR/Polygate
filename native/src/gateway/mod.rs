@@ -2,6 +2,7 @@ mod access;
 mod admission;
 mod assets;
 mod attempt;
+mod bounds;
 mod catalog;
 #[cfg(test)]
 mod dispatch_tests;
