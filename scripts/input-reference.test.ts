@@ -1,3 +1,4 @@
+import {needsOf} from '../backend/plan';
 import {test,expect} from 'bun:test';
 import {toChat,type Protocol} from '../backend/protocols';
 import * as adapters from '../vendor/protocols/adapters.mjs';
@@ -45,14 +46,14 @@ test('reference request normalization and errors for every wire format',async()=
   adapters.config.agentPreamble='off'; // Optional preamble is applied by the worker.
   try{
     const cases=vectors.map(([kind,body])=>{
-      try{return {kind,body,expected:toChat(body,kind),status:200};}
+      try{const chat=toChat(body,kind);return {kind,body,expected:{chat,needs:needsOf(chat)},status:200};}
       catch(e:any){return {kind,body,expected:{type:e.type,message:e.message},status:e.status};}
     });
     expect(cases).toHaveLength(22);
     for(const c of cases){
       expect([200,400]).toContain(c.status);
-      if(c.status===200) expect(c.expected).toMatchObject({model,stream:true,stream_options:{include_usage:true}});
-      else expect(c.expected.message.length).toBeGreaterThan(0);
+      if(c.status===200) expect(c.expected).toMatchObject({chat:{model,stream:true,stream_options:{include_usage:true}},needs:{tokens:expect.any(Number)}});
+      else expect((c.expected as {message:string}).message.length).toBeGreaterThan(0);
     }
     expect(cases.filter(c=>c.status===200)).toHaveLength(8);
     if(process.env.PG_PARITY_DIR) await Bun.write(process.env.PG_PARITY_DIR+'/inputs.json',JSON.stringify(cases));

@@ -83,5 +83,5 @@ async fn large_prompt_normalizes_without_losing_multibyte_text() {
     assert_eq!(reply.status(), StatusCode::OK);
     let output = to_bytes(reply.into_body(), 1024 * 1024).await.unwrap();
     let chat: Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(chat["messages"][0]["content"], prompt);
+    assert_eq!(chat["chat"]["messages"][0]["content"], prompt);
 }

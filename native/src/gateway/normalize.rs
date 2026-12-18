@@ -41,7 +41,12 @@ fn convert(kind: &str, bytes: &[u8]) -> Response {
         return StatusCode::NO_CONTENT.into_response();
     };
     let (status, result) = match input::normalize(kind, value) {
-        Ok(chat) => (StatusCode::OK, chat),
+        Ok(chat) => {
+            let needs = input::requirements(&chat);
+            let mut result = json!({"needs":needs});
+            result["chat"] = chat;
+            (StatusCode::OK, result)
+        }
         Err(Issue::Compatibility) => return StatusCode::NO_CONTENT.into_response(),
         Err(Issue::Invalid(message)) => (
             StatusCode::BAD_REQUEST,

@@ -1,3 +1,5 @@
+mod needs;
+pub(crate) use needs::requirements;
 mod anthropic;
 mod parts;
 mod responses;
