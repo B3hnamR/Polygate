@@ -1,6 +1,7 @@
 mod access;
 mod admission;
 mod assets;
+mod attempt;
 mod catalog;
 mod grants;
 mod http;
