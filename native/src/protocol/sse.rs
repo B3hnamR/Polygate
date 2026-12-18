@@ -19,6 +19,20 @@ impl Decoder {
         }
     }
 
+    // A broken worker connection is not a clean EOF, even after a finish reason.
+    pub fn disconnected(&mut self) -> Option<Vec<u8>> {
+        self.transcript.as_ref()?;
+        let mut out = Vec::new();
+        if !self.done {
+            super::events::failure(
+                &mut out,
+                &serde_json::json!({"message":"Gateway stream disconnected"}),
+            );
+            self.done = true;
+        }
+        Some(out)
+    }
+
     pub fn push(&mut self, model: &str, bytes: &[u8], eof: bool) -> Vec<u8> {
         let mut out = Vec::new();
         if self.done {

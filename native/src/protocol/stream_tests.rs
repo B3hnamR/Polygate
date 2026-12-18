@@ -156,3 +156,22 @@ fn tool_fragments_remain_contiguous_in_messages() {
     assert_eq!(items[5]["delta"]["text"], "later");
     assert_eq!(items.last().unwrap(), "done");
 }
+
+#[test]
+fn transport_failure_before_final_usage_is_an_error_once() {
+    for format in [Format::Anthropic, Format::Responses] {
+        let mut decoder = Decoder::new(format);
+        decoder.push(
+            "model",
+            b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n",
+            false,
+        );
+        let wire = decoder.disconnected().unwrap();
+        assert_eq!(
+            events(std::str::from_utf8(&wire).unwrap())[0]["type"],
+            "error"
+        );
+        assert!(decoder.disconnected().unwrap().is_empty());
+        assert!(decoder.push("model", &[], true).is_empty());
+    }
+}

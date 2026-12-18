@@ -17,7 +17,14 @@ pub(super) fn convert(upstream: reqwest::Response, model: String, format: Format
                 return Ok(Some((start, (response, decoder, model, false))));
             }
             loop {
-                let chunk = response.chunk().await?;
+                let chunk = match response.chunk().await {
+                    Ok(chunk) => chunk,
+                    Err(error) => match decoder.disconnected() {
+                        Some(out) if out.is_empty() => return Ok(None),
+                        Some(out) => return Ok(Some((out, (response, decoder, model, true)))),
+                        None => return Err(error),
+                    },
+                };
                 let end = chunk.is_none();
                 let out = decoder.push(&model, chunk.as_deref().unwrap_or_default(), end);
                 if !out.is_empty() {
