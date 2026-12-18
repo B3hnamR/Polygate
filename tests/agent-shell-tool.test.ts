@@ -1,4 +1,5 @@
-import { expect, test } from 'bun:test';
+import legacy from './fixtures/windows-legacy-definitions';
+import { beforeEach,afterEach,describe,expect,test } from 'bun:test';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -59,6 +60,13 @@ test('OpenCode 2.2.5 Windows tools pass unchanged with the identity extracted fr
   } finally { bridge.identity.__reset(); }
 });
 
+test('beta.3 keeps the changed legacy read and shell tool schemas distinct',()=>{
+ const out=bridge.prepareToolsWithFingerprint(real,false,null,MODEL);
+ expect([...out.originalToAlias.keys()].sort()).toEqual(['read','shell']);
+});
+describe('Windows CLI 2.0.32 against its own tool version',()=>{
+beforeEach(()=>{bridge.identity.__setToolProfile(legacy,'captured-legacy');});
+afterEach(()=>{bridge.identity.__reset();});
 test('The real OpenCode CLI on Windows reaches OpenCode Free with its own tools, nothing renamed or added', () => {
   const out = bridge.prepareToolsWithFingerprint(real, false, null, MODEL);
   expect(names(out.tools)).toEqual(names(real));
@@ -90,4 +98,6 @@ test('A shell tool that differs anywhere else is still not taken for the real on
     expect(names(out.tools)).toContain('shell_client');
     expect(out.appended).toEqual(['shell']);
   }
+});
+
 });
