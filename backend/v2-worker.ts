@@ -10,6 +10,7 @@ const { configureInput }=await import('./native-input');
 configureInput(parentAddress,inputSecret);
 const { startGateway } = await import('./main');
 if (process.env.PG_V2_SMOKE === '1') {
+  await (await import('./storage/model-smoke')).verifyModelWrites();
   await (await import('./dispatch/smoke')).verifyDispatch();
   await (await import('./routing/smoke')).verifyRouting();
   await (await import('./access-smoke')).verifyAccess();

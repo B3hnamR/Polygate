@@ -1,0 +1,28 @@
+import {strict as assert} from 'node:assert';
+import type {Model} from '../types';
+import {db,models,commitCatalog,changeModels,removeModel} from '../state';
+
+// Only called by the isolated desktop smoke harness. Check the Rust connection
+// and worker connection can observe each other's commits under WAL.
+export async function verifyModelWrites(){
+  if(process.env.POLYGATE_HARNESS!=='1' || process.env.PG_V2_SMOKE!=='1')
+    throw Error('Temporary smoke profile required');
+  const id='smoke/'+crypto.randomUUID();
+  const model:Model={id,providerId:'smoke',upstreamId:'fixture',name:'模型 🌐',
+    context:0,output:0,reasoning:false,tools:false,state:'unchecked',latency:0,
+    score:50,priority:100,failCount:0,cooldownUntil:0,checkedAt:0,error:''};
+  const query=db.query('SELECT data FROM models WHERE id=?');
+  assert.equal(query.get(id),null);
+  await commitCatalog([model],[]);
+  try{
+    assert.equal(models.get(id),model);
+    assert.deepEqual(query.get(id),{data:JSON.stringify(model)});
+    await changeModels(()=>({priority:77}),model);
+    assert.equal(model.priority,77);
+    assert.deepEqual(query.get(id),{data:JSON.stringify(model)});
+  }finally{
+    await removeModel(id);
+  }
+  assert.equal(query.get(id),null);
+  assert.equal(models.has(id),false);
+}
