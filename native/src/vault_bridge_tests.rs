@@ -13,9 +13,9 @@ fn call(root: &Path, bytes: &[u8]) -> i32 {
     unsafe {
         pg_vault_commit_v1(
             path.as_ptr(),
-            path.len() as u32,
+            path.len() as u64,
             bytes.as_ptr(),
-            bytes.len() as u32,
+            bytes.len() as u64,
         )
     }
 }

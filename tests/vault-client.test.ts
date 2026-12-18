@@ -14,10 +14,9 @@ const settings={providers:[],label:'synthetic-vault-value'} as unknown as Settin
 
 test('native vault receives UTF-8 byte lengths and distinct encrypted requests',()=>{
   const packets:Buffer[]=[];
-  const client=vaultClient(root,master,(path,n,packet,len)=>{
-    expect(n).toBe(Buffer.byteLength(root));
+  const client=vaultClient(root,master,(path,packet)=>{
+    expect(path.byteLength).toBe(Buffer.byteLength(root));
     expect(path.toString()).toBe(root);
-    expect(len).toBe(packet.length);
     expect(packet.includes('synthetic-vault-value')).toBe(false);
     packets.push(packet);
     return 0;
@@ -45,9 +44,7 @@ test('native failure reaches the caller synchronously without retry',()=>{
 });
 
 test('encrypted client contract against an isolated TypeScript receiver',()=>{
-  verifyVaultWriter((root,master)=>vaultClient(root,master,(path,n,bytes,len)=>{
-    expect(n).toBe(path.length);
-    expect(len).toBe(bytes.length);
+  verifyVaultWriter((root,master)=>vaultClient(root,master,(path,bytes)=>{
     const dir=path.toString('utf8');
     const diskKey=readFileSync(join(dir,'vault.key'));
     const key=createHmac('sha256',diskKey).update('provider-v2/vault-bridge/v1').digest();

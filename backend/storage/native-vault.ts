@@ -3,7 +3,7 @@ import {isAbsolute,join} from 'node:path';
 import type {Settings} from '../types';
 import {encrypt} from './provider-vault';
 
-export type VaultCommit=(path:Buffer,pathBytes:number,packet:Buffer,packetBytes:number)=>number;
+export type VaultCommit=(path:Buffer,packet:Buffer)=>number;
 
 const errors=[
   '',
@@ -19,8 +19,7 @@ export function vaultClient(root:string,master:Buffer,commit:VaultCommit){
   const path=Buffer.from(root);
   function send(request:object){
     const packet=encrypt(key,JSON.stringify(request));
-    if(packet.length>0xffffffff)throw Error('Settings exceed the native writer size limit');
-    const result=commit(path,path.length,packet,packet.length);
+    const result=commit(path,packet);
     if(result!==0)throw Error(errors[result]||'Native settings writer failed. Restart PolyGate.');
   }
   return {
@@ -39,8 +38,8 @@ export function desktopVault(root:string,master:Buffer,library:string){
   if(!isAbsolute(library))throw Error('Expected the desktop vault library beside PolyGate');
   const {dlopen}=require('bun:ffi') as typeof import('bun:ffi');
   const handle=dlopen(library,{
-    pg_vault_commit_v1:{args:['ptr','u32','ptr','u32'],returns:'i32'},
+    pg_vault_commit_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
   });
-  return vaultClient(root,master,(path,n,packet,len)=>
-    handle.symbols.pg_vault_commit_v1(path,n,packet,len));
+  return vaultClient(root,master,(path,packet)=>
+    handle.symbols.pg_vault_commit_v1(path,path,packet,packet));
 }

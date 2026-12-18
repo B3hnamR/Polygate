@@ -56,16 +56,16 @@ fn status(result: io::Result<()>) -> i32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pg_vault_commit_v1(
     path: *const u8,
-    path_len: u32,
+    path_len: u64,
     packet: *const u8,
-    packet_len: u32,
+    packet_len: u64,
 ) -> i32 {
     if path.is_null()
         || packet.is_null()
         || path_len == 0
         || packet_len < 28
-        || path_len as usize > isize::MAX as usize
-        || packet_len as usize > isize::MAX as usize
+        || path_len > isize::MAX as u64
+        || packet_len > isize::MAX as u64
     {
         return 1;
     }
