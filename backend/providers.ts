@@ -1,3 +1,5 @@
+import {workbuddySelection} from './providers/workbuddy/selection';
+import {qwenSelection} from './providers/qwenwork/selection';
 import { applyCatalog, beginCatalog } from './routing/catalog';
 export { codingScore } from './routing/catalog';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -59,19 +61,8 @@ export async function discover(providerId?: string){
       try{
         let found:any[]=[];let authoritative=true;
         if(p.kind==='free'){await routeContext.run({routeId:catalogRoute(p),providerKind:'free'},()=>bridge.discoverModels({strict:true}));found=bridge.__getDiscoveryState().activeModels.map((x:any)=>typeof x==='string'?{id:x}:x);}
-        else if(p.kind==='qwenwork'){
-          const catalog=await qwenCatalog(catalogRoute(p));
-          if(!settings.providers.includes(p)||!p.enabled)continue;
-          found=catalog.filter(m=>!p.selected?.length||p.selected.includes(m.id));
-        }
-        else if(p.kind==='workbuddy'){
-          const config=JSON.stringify([p.baseUrl,p.apiKey,p.selected]);
-          const catalog=await workbuddyCatalog(p,catalogRoute(p));
-          if(!settings.providers.includes(p)||!p.enabled||config!==JSON.stringify([p.baseUrl,p.apiKey,p.selected]))continue;
-          const keep=p.selected?.length?new Set(p.selected):null;
-          // Explicitly paid alternatives must be chosen by the user.
-          found=catalog.filter(m=>keep?keep.has(m.id):!m.paidVariantOf);
-        }
+        else if(p.kind==='qwenwork')found=qwenSelection(await qwenCatalog(catalogRoute(p)),p.selected);
+        else if(p.kind==='workbuddy')found=workbuddySelection(await workbuddyCatalog(p,catalogRoute(p)),p.selected);
         else if(p.kind==='openai')({found,authoritative}=await compatibleCatalog(p,()=>catalogRoute(p)));
         else if(p.kind==='kilo')found=await kiloCatalog(p,catalogRoute(p));
         else if(p.kind==='zai')found=zaiCatalog();
