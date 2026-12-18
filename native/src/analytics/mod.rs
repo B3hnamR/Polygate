@@ -36,6 +36,7 @@ pub(crate) fn display_name(kind: &str, id: &str, labels: &Value) -> String {
     }
 }
 
+mod buckets;
 mod daily;
 mod failures;
 mod history;

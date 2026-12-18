@@ -1,6 +1,7 @@
 use super::{DAY, display_name};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection, SqlitePool};
+
 async fn ranking(
     db: &mut SqliteConnection,
     kind: &str,
@@ -41,10 +42,18 @@ async fn ranking(
         } else {
             0
         };
-        results.push(json!({"name":display_name(kind,id,labels),"requests":requests,"errors":r.try_get::<i64,_>("errors")?,"tokens":r.try_get::<i64,_>("tokens")?,"avgMs":avg,"daily":daily}));
+        results.push(json!({
+            "name": display_name(kind,id,labels),
+            "requests": requests,
+            "errors": r.try_get::<i64,_>("errors")?,
+            "tokens": r.try_get::<i64,_>("tokens")?,
+            "avgMs": avg,
+            "daily": daily
+        }));
     }
     Ok(Value::Array(results))
 }
+
 pub async fn usage(
     pool: &SqlitePool,
     days: usize,
@@ -59,9 +68,16 @@ pub async fn usage(
     let first = now / DAY - days as i64 + 1;
     let mut tx = pool.begin().await?;
     let mut daily = vec![[0i64; 4]; days];
-    for (day,a,b,c,d) in sqlx::query_as::<_,(i64,i64,i64,i64,i64)>("SELECT day,SUM(requests),SUM(errors),SUM(input),SUM(output) FROM usage_daily WHERE day>=? GROUP BY day").bind(first).fetch_all(&mut *tx).await?{
-   if let Some(slot)=daily.get_mut((day-first)as usize){*slot=[a,b,c,d]}
- }
+    for (day, requests, errors, input, output) in
+        sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(include_str!("queries/usage.sql"))
+            .bind(first)
+            .fetch_all(&mut *tx)
+            .await?
+    {
+        if let Some(slot) = daily.get_mut((day - first) as usize) {
+            *slot = [requests, errors, input, output]
+        }
+    }
     let (mut totals, mut active, mut peak, mut busiest) = ([0i64; 4], 0, 0, 0);
     let rows: Vec<Value> = daily
         .iter()
@@ -81,7 +97,19 @@ pub async fn usage(
             json!({"day":day,"requests":row[0],"errors":row[1],"input":row[2],"output":row[3]})
         })
         .collect();
-    let mut out = json!({"days":days,"daily":rows,"totals":{"requests":totals[0],"errors":totals[1],"input":totals[2],"output":totals[3],"activeDays":active,"busiestDay":busiest,"busiestRequests":peak}});
+    let mut out = json!({
+        "days": days,
+        "daily": rows,
+        "totals": {
+            "requests": totals[0],
+            "errors": totals[1],
+            "input": totals[2],
+            "output": totals[3],
+            "activeDays": active,
+            "busiestDay": busiest,
+            "busiestRequests": peak
+        }
+    });
     for kind in ["model", "route", "key", "account"] {
         out[format!("{kind}s")] = ranking(&mut tx, kind, first, days, labels).await?;
     }
