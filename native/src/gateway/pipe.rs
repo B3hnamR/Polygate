@@ -28,7 +28,20 @@ pub(super) async fn serve(
     let health = format!("PGH {secret} ");
     let attempt = format!("PGD {secret} ");
     let prefix = format!("PGQ {secret} ");
-    while let Some(line) = lines.next_line().await? {
+    let models = format!("PGM {secret} ");
+    let mut writer: Option<super::model_writer::Writer> = None;
+    loop {
+        let line = tokio::select! {
+            line = lines.next_line() => match line? {
+                Some(line) => line,
+                None => break,
+            },
+            reply = async { writer.as_mut().unwrap().replies.recv().await }, if writer.is_some() => {
+                let reply = reply.ok_or_else(|| std::io::Error::other("Model writer stopped"))?;
+                stdin.write_all(reply.as_bytes()).await?;
+                continue;
+            }
+        };
         if !prepared && line == init {
             if let Err(e) = crate::storage::prepare(&state_dir).await {
                 if let Some(sender) = ready.take() {
@@ -38,8 +51,14 @@ pub(super) async fn serve(
                 }
                 return Ok(());
             }
+            writer = Some(super::model_writer::Writer::start(&state_dir).await?);
             prepared = true;
             stdin.write_all(b"I ok\n").await?;
+        } else if let Some(frame) = line.strip_prefix(&models) {
+            writer
+                .as_ref()
+                .ok_or_else(|| std::io::Error::other("Database not initialized"))?
+                .submit(frame)?;
         } else if let Some(frame) = line.strip_prefix(&health) {
             let reply = super::health::reply(frame)?;
             stdin.write_all(reply.as_bytes()).await?;
