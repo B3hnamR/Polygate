@@ -1,3 +1,4 @@
+import { versionLabel } from './version-label';
 import {PerformanceCharts,type Minute} from './performance-charts';
 import {useState} from 'react';
 import {ChevronRight} from 'lucide-react';
@@ -125,7 +126,7 @@ export function ClientsSummary({metrics,go}:{metrics?:OverviewMetrics|null;go:Go
 export function GatewayFacts({data,metrics}:{data:Snapshot;metrics?:OverviewMetrics|null}){
   const max=data.settings.maxConcurrent;const counts=stateCounts(data.models);
   return <section className="rail-section"><div className="section-top"><h2>Gateway</h2></div>
-    <dl className="health-list"><div><dt>Version</dt><dd>{data.version}</dd></div>{metrics&&<div><dt>Running for</dt><dd>{upFor(metrics.uptimeSeconds)}</dd></div>}
+    <dl className="health-list"><div><dt>Version</dt><dd>{versionLabel(data.version)}</dd></div>{metrics&&<div><dt>Running for</dt><dd>{upFor(metrics.uptimeSeconds)}</dd></div>}
       <div><dt>At once</dt><dd>{max?`${max} requests`:'No limit'}</dd></div>
       <div><dt>Models</dt><dd title={`${counts.available} available of ${counts.total} listed`}>{counts.available} of {counts.total} available</dd></div></dl></section>;
 }

@@ -1,3 +1,4 @@
+import { versionLabel } from './version-label';
 import {useEffect, useRef, useState} from 'react';
 import {Activity, ArrowUpRight, BarChart3, Box, ChevronDown, ChevronRight, Cloud, FileText,
   Github, Globe, Hammer, Layers3, ListOrdered, LogOut, PanelLeftClose, PanelLeftOpen, Plug,
@@ -152,9 +153,9 @@ export function Sidebar({page,data,go,search,signOut}:Props) {
         {server&&<button type="button" className="rail-link" aria-label="Sign out" title="Sign out" onClick={()=>{setDrawer(false);signOut();}}>
           <LogOut size={17}/><span>Sign out</span>
         </button>}
-        <div className="rail-status" title={status.sentence+' · '+location.hostname+(data?.version?' · v'+data.version:'')}>
+        <div className="rail-status" title={status.sentence+' · '+location.hostname+(data?.version?' · '+versionLabel(data.version):'')}>
           <span className={'status-dot '+status.dot} role="img" aria-label={status.sentence}/>
-          <span>{state}</span><small>{data?.version&&'v'+data.version}</small>
+          <span>{state}</span><small>{data?.version&&versionLabel(data.version)}</small>
           <a href="https://github.com/B3hnamR/Polygate" target="_blank" rel="noopener noreferrer" aria-label="Polygate on GitHub" title="Polygate on GitHub"><Github size={14}/></a>
         </div>
       </div>
