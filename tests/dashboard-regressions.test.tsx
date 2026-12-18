@@ -149,7 +149,7 @@ test('HTTPS explicit handoff wins over a stale certificate job and initial-load 
   expect(between(panels, 'export function WarpPanel', '// ---------- proxy pool')).toContain('error?<div className="error-banner" role="alert"');
   expect(between(panels, 'export function WarpPanel', '// ---------- proxy pool')).toContain('onClick={()=>void reload()}>Try again');
   const desktop = source('desktop.tsx'); expect(desktop).not.toContain('if (!bridge || !prefs) return null'); expect(desktop).toContain('!prefs && error && <Button'); expect(desktop).toContain('onClick={() => void load()}>Try again');
-  expect(source('zai-accounts.tsx')).toContain("!list&&error&&<Button disabled={!!busy} onClick={()=>void run('load',()=>api('/admin/zai'))}>Try again");
+  expect(source('providers/zai/accounts.tsx')).toContain("!list&&error&&<Button disabled={!!busy} onClick={()=>void run('load',()=>api('/admin/zai'))}>Try again");
 });
 
 test('daily usage values are available as exact text in a semantic keyboard-accessible table', () => {
