@@ -40,7 +40,9 @@ fn chain_deduplicates_and_preserves_named_order() {
         Step::Named(2),
         Step::Named(1),
     ];
-    assert_eq!(r.select().picks, [3, 4, 2, 1]);
+    let plan = r.select();
+    assert_eq!(plan.picks, [3, 4, 2, 1]);
+    assert_eq!(plan.reports[0].selected, [4, 3, 2]);
     r.agent = true;
     r.rows[1].tools = None;
     assert_eq!(r.select().picks, [3, 4, 2]);

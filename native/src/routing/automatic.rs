@@ -3,6 +3,7 @@ use serde::Serialize;
 
 #[derive(Default, Serialize)]
 pub(super) struct Report {
+    pub selected: Vec<usize>,
     pub skipped: Vec<usize>,
     pub extra: usize,
     pub relaxed: bool,
@@ -60,6 +61,7 @@ impl Request {
                 return (
                     chosen,
                     Report {
+                        selected: Vec::new(),
                         skipped: passed,
                         extra: 0,
                         relaxed: true,
@@ -74,6 +76,7 @@ impl Request {
         (
             chosen,
             Report {
+                selected: Vec::new(),
                 skipped: passed,
                 extra: before_last.saturating_sub(10),
                 relaxed: false,

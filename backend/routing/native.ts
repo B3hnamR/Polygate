@@ -4,7 +4,7 @@ import { GatewayError } from '../queue';
 import { forget, listen, sendFrame } from '../native-pipe';
 
 export type Step = number | 'auto' | 'auto:smart' | 'auto:fast';
-type Report = {skipped: number[]; extra: number; relaxed: boolean};
+type Report = {selected: number[]; skipped: number[]; extra: number; relaxed: boolean};
 type Plan = {picks: number[]; reports: Report[]};
 type Input = {
   steps: Step[];
@@ -36,7 +36,8 @@ export function selectNative(input: Input, rows: ReturnType<typeof candidate>[])
       forget('R' + id);
       try {
         const plan = JSON.parse(decision) as Plan;
-        if (!plan.picks.every(valid) || !plan.reports.every(r =>
+        if (!plan.picks.every(valid) || plan.reports.length !== input.steps.filter(s => typeof s === "string").length
+          || !plan.reports.every(r => typeof r.relaxed === "boolean" && r.selected.every(i => valid(i) && plan.picks.includes(i)) &&
           r.skipped.every(valid) && Number.isSafeInteger(r.extra) && r.extra >= 0
         )) throw unavailable();
         resolve(plan);

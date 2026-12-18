@@ -87,8 +87,9 @@ impl Request {
                     }
                 }
                 Step::Auto(mode) => {
-                    let (picks, report) = self.automatic(&order, *mode, limit);
-                    for i in picks {
+                    let (picks, mut report) = self.automatic(&order, *mode, limit);
+                    report.selected = picks;
+                    for &i in &report.selected {
                         if !plan.picks.contains(&i) {
                             plan.picks.push(i);
                         }

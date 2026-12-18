@@ -16,6 +16,7 @@ export async function verifyRouting() {
     needs:{tools:true, images:false, tokens:128}};
   const automatic = await selectNative({...input, steps:['auto']}, rows);
   assert.deepEqual(automatic.picks, [3]);
+  assert.deepEqual(automatic.reports[0].selected, [3]);
   assert.deepEqual(automatic.reports[0].skipped, [0]);
   const chain = await selectNative({...input, chain:true, steps:[2,'auto:fast','auto:smart']}, rows);
   assert.deepEqual(chain.picks, [2,3]);
