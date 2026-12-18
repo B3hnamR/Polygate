@@ -47,3 +47,7 @@ pub(super) async fn convert(
     *response.headers_mut() = headers;
     Ok(response)
 }
+
+#[cfg(test)]
+#[path = "inference_tests.rs"]
+mod tests;
