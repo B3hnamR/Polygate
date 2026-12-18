@@ -33,6 +33,11 @@ const tokens = ['forbidden', 'ok', 'budget', null, 'budget', 'allowance:60', 'ok
 let initialized = false;
 let catalog = false;
 let lookups = 0;
+const health = [
+  {state:'cooldown',failCount:1,cooldownUntil:1000099.5},
+  {state:'cooldown',failCount:2,cooldownUntil:3600100},
+  {state:'available',failCount:0,cooldownUntil:0}
+];
 const dispatch = ['retry','finish','reject','finish','next','finish','retry','finish'];
 const routing = [
   {picks:[3],retry:{statuses:[],server_errors:false},reports:[{selected:[3],skipped:[0],extra:0,relaxed:false}]},
@@ -42,7 +47,7 @@ const charges = [20, 80, 0];
 try {
   for await (const line of createInterface({input: worker.stdout})) {
     if (!line) continue;
-    const match = /^PG([ATIRLXD]) synthetic (.+)$/.exec(line);
+    const match = /^PG([ATIRLXDH]) synthetic (.+)$/.exec(line);
     assert.ok(match, 'unexpected pipe message');
     const [, channel, payload] = match;
     const frame = JSON.parse(payload);
@@ -54,6 +59,17 @@ try {
       continue;
     }
     assert.ok(initialized);
+    if (channel === 'H') {
+      assert.deepEqual(Object.keys(frame).sort(),['current','event','id']);
+      assert.deepEqual(Object.keys(frame.current).sort(),['cooldownUntil','failCount','state']);
+      assert.deepEqual(Object.keys(frame.event).sort(),['cooldowns','firstPause','now','quota','retryAfter','status']);
+      assert.equal(frame.event.status,[200,403,429][health.length-1]);
+      assert.equal(frame.current.failCount,3-health.length);
+      assert.equal(frame.event.retryAfter,999999.5);
+      assert.ok(!payload.includes('private-'));
+      worker.stdin.write('H'+frame.id+' '+JSON.stringify(health.shift())+'\n');
+      continue;
+    }
     if (channel === 'D') {
       assert.deepEqual(Object.keys(frame).sort(),['chain','id','kind','later','pool','refused','remaining','status']);
       const action=dispatch.shift();
@@ -114,8 +130,8 @@ try {
   assert.equal(await stopped, 0);
   assert.ok(catalog);
   assert.equal(lookups, 2);
-  assert.equal(access.length + tokens.length + charges.length + routing.length + dispatch.length, 0);
-  console.log('Verified startup, catalog, 8 dispatch, 2 lookup, 2 routing, 9 authorization and 13 token frames with scripted replies.');
+  assert.equal(access.length + tokens.length + charges.length + routing.length + dispatch.length + health.length, 0);
+  console.log('Verified startup, catalog, 3 health, 8 dispatch, 2 lookup, 2 routing, 9 authorization and 13 token frames with scripted replies.');
 } finally {
   clearTimeout(timeout);
   if (worker.exitCode === null) worker.kill();
