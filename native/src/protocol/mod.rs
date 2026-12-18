@@ -3,6 +3,7 @@ mod common;
 mod completions;
 mod events;
 mod message_stream;
+mod output_order;
 mod response_stream;
 mod responses;
 pub(crate) mod sse;

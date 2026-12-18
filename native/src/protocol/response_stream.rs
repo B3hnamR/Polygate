@@ -1,5 +1,6 @@
 use super::common::{id, now, thinking};
 use super::events::{emit, string};
+use super::output_order::Order;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -9,6 +10,7 @@ struct Item {
     parts: Vec<String>,
     buffer: String,
     ready: bool,
+    announced: bool,
     message: bool,
 }
 
@@ -18,7 +20,7 @@ pub(super) struct Responses {
     items: Vec<Item>,
     calls: HashMap<u64, usize>,
     message: Option<usize>,
-    next: usize,
+    order: Order,
 }
 
 impl Default for Responses {
@@ -29,7 +31,7 @@ impl Default for Responses {
             items: vec![],
             calls: HashMap::new(),
             message: None,
-            next: 0,
+            order: Order::default(),
         }
     }
 }
@@ -48,45 +50,51 @@ impl Responses {
         );
     }
 
-    // Only announce a later item once every earlier call has a name and ID.
-    fn flush(&mut self, out: &mut Vec<u8>) {
-        while let Some(item) = self.items.get_mut(self.next) {
-            if !item.ready {
-                break;
-            }
-            let i = self.next;
-            self.next += 1;
-            item.value["status"] = json!("in_progress");
-            emit(
-                out,
-                "response.output_item.added",
-                json!({"output_index":i,"item":item.value}),
-            );
-            if item.message {
-                emit(
-                    out,
-                    "response.content_part.added",
-                    json!({"output_index":i,"content_index":0,
-                    "part":{"type":"output_text","text":"","annotations":[]}}),
-                );
-            }
-            for part in item.parts.drain(..) {
-                send_part(i, item.message, &item.value, &part, out);
-            }
-        }
-    }
-
     fn append(&mut self, i: usize, part: &str, out: &mut Vec<u8>) {
         let item = &mut self.items[i];
         if !part.is_empty() {
             item.buffer.push_str(part);
-            if i < self.next {
-                send_part(i, item.message, &item.value, part, out);
-            } else {
-                item.parts.push(part.to_owned());
+            item.parts.push(part.to_owned());
+        }
+        if !item.ready {
+            return;
+        }
+        if !item.announced {
+            item.announced = true;
+            item.value["status"] = json!("in_progress");
+            self.order.send(
+                i,
+                "response.output_item.added",
+                json!({"output_index":i,"item":item.value}),
+                out,
+            );
+            if item.message {
+                self.order.send(
+                    i,
+                    "response.content_part.added",
+                    json!({"output_index":i,"content_index":0,
+                    "part":{"type":"output_text","text":"","annotations":[]}}),
+                    out,
+                );
             }
         }
-        self.flush(out);
+        for part in item.parts.drain(..) {
+            if item.message {
+                self.order.send(
+                    i,
+                    "response.output_text.delta",
+                    json!({"output_index":i,"content_index":0,"delta":part}),
+                    out,
+                );
+            } else {
+                self.order.send(
+                    i,
+                    "response.function_call_arguments.delta",
+                    json!({"output_index":i,"item_id":item.value["id"],"delta":part}),
+                    out,
+                );
+            }
+        }
     }
 
     pub fn feed(&mut self, d: &Value, out: &mut Vec<u8>) {
@@ -137,7 +145,8 @@ impl Responses {
     }
 
     pub fn finish(&mut self, model: &str, reason: &str, usage: Value, out: &mut Vec<u8>) {
-        for (i, item) in self.items.iter_mut().enumerate() {
+        for i in 0..self.items.len() {
+            let item = &mut self.items[i];
             if !item.ready {
                 if item.value["call_id"] == "" {
                     item.value["call_id"] = json!(format!("call_{i}"));
@@ -146,9 +155,10 @@ impl Responses {
                     item.value["name"] = json!("unknown");
                 }
                 item.ready = true;
+                self.append(i, "", out);
             }
         }
-        self.flush(out);
+
         let incomplete = match reason {
             "length" => Some("max_output_tokens"),
             "content_filter" => Some("content_filter"),
@@ -200,22 +210,6 @@ impl Responses {
             out,
             &format!("response.{status}"),
             json!({"response":response}),
-        );
-    }
-}
-
-fn send_part(i: usize, message: bool, item: &Value, part: &str, out: &mut Vec<u8>) {
-    if message {
-        emit(
-            out,
-            "response.output_text.delta",
-            json!({"output_index":i,"content_index":0,"delta":part}),
-        );
-    } else {
-        emit(
-            out,
-            "response.function_call_arguments.delta",
-            json!({"output_index":i,"item_id":item["id"],"delta":part}),
         );
     }
 }
