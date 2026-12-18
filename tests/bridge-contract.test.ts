@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
+import { gunzipSync } from 'node:zlib';
 
 const bridge = require('../vendor/bridge/server.js');
 const proxy = require('../vendor/bridge/proxy.js');
@@ -44,7 +45,12 @@ async function request(lane: 'chat' | 'responses', stream: boolean, wire: string
     });
   });
   const upstream = spyOn(proxy, 'netFetch').mockImplementation(async (_url: any, init: any) => {
-    payloads.push(JSON.parse(init.body));
+    const enc = Object.entries(init?.headers || {}).find(([k]) => k.toLowerCase() === 'content-encoding')?.[1];
+    expect(enc).toBe('gzip');
+    const raw = Buffer.isBuffer(init.body) || init.body instanceof Uint8Array ? gunzipSync(init.body).toString('utf8') : String(init.body);
+    const parsed = JSON.parse(raw);
+    expect(parsed.store).toBeUndefined();
+    payloads.push(parsed);
     if (options.gateRetry && payloads.length === 1) return Response.json({ error: { type: 'FreeTierError', message: 'Fixture gate rejection' } }, { status: 403 });
     const pieces = typeof wire === 'string' ? [wire] : wire;
     let i = 0;

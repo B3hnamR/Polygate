@@ -209,7 +209,7 @@ async function testProxy(url, { timeoutMs = 15000, probeUrl = null } = {}) {
   try {
     // Default matches the shipped wire endpoint. The caller passes the live one
     // so a catalog migration does not turn a working proxy into a false failure.
-    res = await fetch(probeUrl || "https://opencode.ai/inference/v1/models", {
+    res = await fetch(probeUrl || "https://opencode.ai/inference/openai/v1/models", {
       proxy: parsed.url,
       headers: { Authorization: "Bearer public" },
       signal: AbortSignal.timeout(timeoutMs),

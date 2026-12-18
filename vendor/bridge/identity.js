@@ -105,7 +105,10 @@ const REPO = process.env.OPENCODE_REPO || "anomalyco/opencode";
 // `https://opencode.ai/inference/openai/v1`, formerly `/zen/v1`. Deriving the
 // wire URLs from here made the /zen → /inference migration detectable — the
 // URL is no longer a hardcoded constant.
-const CATALOG_URL = process.env.OPENCODE_CATALOG_URL || "https://models.opencode.ai/api.json";
+const CATALOG_URL =
+  process.env.OPENCODE_CATALOG_URL ||
+  "https://models.opencode.ai/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription,speech&include=openai-codex,openai-chatgpt";
+const CATALOG_FALLBACK_URL = "https://models.opencode.ai/api.json";
 // The catalog is what makes model aliases and the free list derivable. Fetching
 // it on every boot would leave a cold-start window where a client's shorthand
 // ("mimo", "deepseek") resolves to nothing. The cache closes that window with
@@ -134,7 +137,7 @@ const CATALOG_CACHE_FILE = getCatalogCacheFile();
 
 const DEFAULT_RECIPE = Object.freeze({
   channel: "latest",
-  version: "2.3.0",
+  version: "2.6.3",
   client: "cli",
   sessionPrefix: "ses_",
   sessionCharset: "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
@@ -147,9 +150,9 @@ const DEFAULT_RECIPE = Object.freeze({
   // the `opencode` provider). The fallback here matches today's gate; a catalog
   // read at refresh time replaces them, so a path migration upstream is picked
   // up without a bridge release.
-  chatUrl: "https://opencode.ai/inference/v1/chat/completions",
-  responsesUrl: "https://opencode.ai/inference/v1/responses",
-  modelsUrl: "https://opencode.ai/inference/v1/models",
+  chatUrl: "https://opencode.ai/inference/openai/v1/chat/completions",
+  responsesUrl: "https://opencode.ai/inference/openai/v1/responses",
+  modelsUrl: "https://opencode.ai/inference/openai/v1/models",
   catalogBase: "https://opencode.ai",
   // The header names upstream's own request builder sets, in its order. This is
   // the fallback when the source read fails, so it must be the complete set —
@@ -168,14 +171,13 @@ const DEFAULT_RECIPE = Object.freeze({
 const DEFAULT_TOOLS = Object.freeze({
   read: {
     description:
-      "Read the contents of a file or directory. Supports text files, images, and PDFs. Images and PDFs are presented directly to the model. Each text line is prefixed by its 1-based line number as <line>: <content>. The prefix is for reference and is not part of the file content. Directory entries are returned one per line. Use offset and limit to read large files or directories in sections. Prefer one larger read over many small slices, and use grep to find specific content in large files.",
+      "Read the contents of a file or directory. Supports text files, images, and PDFs. Each text line is prefixed by its 1-based line number as <line>: <content>. The prefix is for reference and is not part of the file content. Directory entries are returned one per line. Use offset and limit to read large files or directories in sections. Prefer one larger read over many small slices, and use grep to find specific content in large files.",
     parameters: {
       type: "object",
       properties: {
         path: { type: "string", description: "File or directory to read" },
         offset: {
           type: "integer",
-          minimum: 0,
           description: "The line or directory entry to start reading from (1-based)",
         },
         limit: {
@@ -191,7 +193,7 @@ const DEFAULT_TOOLS = Object.freeze({
   },
   shell: {
     description:
-      "Execute a shell command and return its output. Commands run on Linux using bash. Quote file paths containing spaces or special characters. Prefer dedicated tools over shell commands when possible. When output is large, the full result is saved to a file and a truncated preview is returned. Rely on automatic truncation unless filtering the output is more useful. Commands accept an optional timeout, background commands have no timeout by default. Background commands return immediately, and you will be notified when they complete.",
+      "Execute a shell command and return its output. Commands run on Linux using bash. Quote file paths containing spaces or special characters. Prefer dedicated tools over shell commands when possible. When output is large, the full result is saved to a file and a truncated preview is returned. Rely on automatic truncation unless filtering the output is more useful. Commands still running after their timeout move to the background. Background commands return immediately, and you will be notified when they complete. The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
     parameters: {
       type: "object",
       properties: {
@@ -205,7 +207,7 @@ const DEFAULT_TOOLS = Object.freeze({
           type: "integer",
           minimum: 0,
           description:
-            "Timeout in milliseconds. Set to 0 to disable the timeout. Defaults to 120000 for foreground commands. Background commands have no timeout by default.",
+            "Optional timeout in milliseconds. The foreground wait defaults to 120000 and is capped at 600000 (10 minutes). After that, the command moves to the background and you will be notified when it finishes. With background: true, an explicit timeout stops the command.",
         },
         background: {
           type: "boolean",
@@ -391,7 +393,7 @@ function sourceRef(release) {
 async function fetchJson(url, timeoutMs = HANDSHAKE_TIMEOUT_MS) {
   const res = await proxy.netFetch(url, {
     signal: AbortSignal.timeout(timeoutMs),
-    headers: { accept: "application/json" },
+    headers: { accept: "*/*", "user-agent": buildUserAgent(recipe) },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
@@ -1238,65 +1240,142 @@ function isTrustedCatalogBaseUrl(url) {
   return typeof url === "string" && /^https:\/\/([a-z0-9-]+\.)*opencode\.ai(\/|$)/i.test(url);
 }
 
+function isChatCatalogModel(m) {
+  return !m?.type || m.type === "chat";
+}
+
+function isValidPrice(v) {
+  return (
+    (typeof v === "number" || typeof v === "string") &&
+    String(v).trim() !== "" &&
+    Number.isFinite(Number(v)) &&
+    Number(v) >= 0
+  );
+}
+
+function readCatalogPrices(m) {
+  if (m?.cost?.text && typeof m.cost.text === "object") {
+    return { input: m.cost.text.input?.price, output: m.cost.text.output?.price };
+  }
+  return { input: m?.cost?.input, output: m?.cost?.output };
+}
+
+function resolveModelOpenAiBase(m, providerNpm) {
+  if (m?.api && typeof m.api === "object") {
+    const order =
+      m.recommended_api === "responses"
+        ? ["responses", "chat-completions"]
+        : ["chat-completions", "responses"];
+    for (const lane of order) {
+      const entry = m.api[lane];
+      const base = typeof entry?.base_url === "string" ? entry.base_url.replace(/\/+$/, "") : "";
+      if (!base || !isTrustedCatalogBaseUrl(base)) continue;
+      const aisdk = String(entry?.sdk?.aisdk || "");
+      if (aisdk && !aisdk.startsWith("@ai-sdk/openai")) continue;
+      return base;
+    }
+  }
+  const mp = m?.provider?.api;
+  if (typeof mp === "string" && isTrustedCatalogBaseUrl(mp)) {
+    const npm = String(m?.provider?.npm || providerNpm || "");
+    if (npm.startsWith("@ai-sdk/openai")) return mp.replace(/\/+$/, "");
+  }
+  return null;
+}
+
 function parseCatalogData(json) {
   const out = {};
   const oc = json?.opencode;
   if (!oc || typeof oc !== "object" || Array.isArray(oc)) return out;
-  const hasModels = oc.models && typeof oc.models === "object" && !Array.isArray(oc.models) &&
-    Object.entries(oc.models).every(([id, m]) => /^[A-Za-z0-9._:-]+$/.test(id) && m && typeof m === "object" && !Array.isArray(m));
+  const hasModels =
+    oc.models &&
+    typeof oc.models === "object" &&
+    !Array.isArray(oc.models) &&
+    Object.entries(oc.models).every(
+      ([id, m]) => /^[A-Za-z0-9._:-]+$/.test(id) && m && typeof m === "object" && !Array.isArray(m)
+    );
   const models = hasModels ? oc.models : {};
   if (hasModels) out.catalogAuthoritative = true;
-  const api = typeof oc.api === "string" ? oc.api.replace(/\/+$/, "") : null;
+  let api = typeof oc.api === "string" ? oc.api.replace(/\/+$/, "") : null;
+  if (!api || !isTrustedCatalogBaseUrl(api)) {
+    api = null;
+    for (const m of Object.values(models)) {
+      if (!isChatCatalogModel(m)) continue;
+      const base = resolveModelOpenAiBase(m, oc.npm);
+      if (base) {
+        api = base;
+        break;
+      }
+    }
+  }
   if (api && isTrustedCatalogBaseUrl(api)) {
     out.catalogBase = api;
     out.chatUrl = `${api}/chat/completions`;
-    // The Responses lane is the same base with /responses — that is how the
-    // real CLI's @ai-sdk/openai route is built. Keep the current value if the
-    // derived URL would be identical to the chat URL (malformed catalog).
-    if (api.endsWith("/v1")) out.responsesUrl = `${api}/responses`;
+    // The Responses and Models lanes share the same OpenAI-compatible base.
+    if (api.endsWith("/v1")) {
+      out.responsesUrl = `${api}/responses`;
+      out.modelsUrl = `${api}/models`;
+    }
   }
-  // Per-model route overrides. The catalog lets a single model pin a different
-  // base (e.g. the anthropic-protocol models under /inference/anthropic/v1).
-  // This bridge speaks the OpenAI protocols only, so an override is adopted
-  // only when the model's SDK is OpenAI-compatible; an anthropic-only route is
-  // left alone rather than silently misrouted.
+  // Per-model route overrides. Only OpenAI-compatible bases are adopted;
+  // anthropic-only or non-chat routes are skipped rather than misrouted.
   const overrides = {};
   for (const [id, m] of Object.entries(models)) {
-    const mp = m?.provider?.api;
-    if (typeof mp !== "string" || !isTrustedCatalogBaseUrl(mp)) continue;
-    const npm = String(m?.provider?.npm || oc.npm || "");
-    if (!npm.startsWith("@ai-sdk/openai")) continue;
-    const base = mp.replace(/\/+$/, "");
-    if (base !== api) overrides[id.toLowerCase()] = base;
+    if (!isChatCatalogModel(m)) continue;
+    const base = resolveModelOpenAiBase(m, oc.npm);
+    if (base && base !== api) overrides[id.toLowerCase()] = base;
   }
   if (hasModels) out.modelEndpoints = overrides;
-  // The free-tier list is a catalog fact, not a naming convention. Deriving it
-  // from `cost` + `status` is what the CLI itself does (models-dev.ts maps
-  // `status ?? "active"` and keeps zero-cost models), so a model that stops
-  // being free or gets deprecated drops out without a bridge release — and one
-  // that is free but missing from the gateway's /models is not lost.
-  //
-  // `catalogVerdicts` records every model the catalog describes, so a caller
-  // can tell "the catalog says this one is paid/deprecated" apart from "the
-  // catalog does not know this id at all" (the gateway lists a few evaluator
-  // models the catalog omits).
   const freeModels = [];
   const verdicts = {};
   const modelFacts = {};
   for (const [id, m] of Object.entries(models)) {
-    const zeroCost = Number(m?.cost?.input) === 0 && Number(m?.cost?.output) === 0;
+    if (!isChatCatalogModel(m)) continue;
+    const prices = readCatalogPrices(m);
+    const zeroCost =
+      isValidPrice(prices.input) &&
+      isValidPrice(prices.output) &&
+      Number(prices.input) === 0 &&
+      Number(prices.output) === 0;
     const deprecated = m?.status === "deprecated";
-    const usable = m?.tool_call !== false;
+    const usable =
+      m?.capabilities?.tools && typeof m.capabilities.tools === "object"
+        ? m.capabilities.tools.supported !== false
+        : m?.tool_call !== false;
     const key = id.toLowerCase();
     verdicts[key] = deprecated ? "deprecated" : zeroCost && usable ? "free" : "paid";
     if (verdicts[key] === "free") freeModels.push(id);
-    // Model facts the wire depends on. `reasoning` decides whether the client's
-    // token budget needs thinking headroom (token-budget.js used to guess this
-    // from substrings of the name), and `limit.output` caps a request.
-    if (typeof m?.reasoning === "boolean") {
+    const reasoning =
+      typeof m?.capabilities?.reasoning?.supported === "boolean"
+        ? m.capabilities.reasoning.supported
+        : typeof m?.reasoning === "boolean"
+          ? m.reasoning
+          : undefined;
+    const maxOutput = Number(m?.limit?.output) > 0 ? Number(m.limit.output) : null;
+    const context = Number(m?.limit?.context) > 0 ? Number(m.limit.context) : null;
+    const images = Array.isArray(m?.modalities?.input)
+      ? m.modalities.input.some((x) => /^image(\/|$)/i.test(String(x)))
+      : undefined;
+    const name = typeof m?.name === "string" && m.name.trim() ? m.name.trim() : undefined;
+    const recommendedApi =
+      m?.recommended_api === "responses" || m?.recommended_api === "chat-completions"
+        ? m.recommended_api
+        : undefined;
+    if (
+      name !== undefined ||
+      reasoning !== undefined ||
+      maxOutput !== null ||
+      context !== null ||
+      images !== undefined ||
+      recommendedApi !== undefined
+    ) {
       modelFacts[key] = {
-        reasoning: m.reasoning,
-        maxOutput: Number(m?.limit?.output) > 0 ? Number(m.limit.output) : null,
+        ...(name !== undefined ? { name } : {}),
+        ...(reasoning !== undefined ? { reasoning } : {}),
+        maxOutput,
+        ...(context !== null ? { context } : {}),
+        ...(images !== undefined ? { images } : {}),
+        ...(recommendedApi !== undefined ? { recommendedApi } : {}),
       };
     }
   }
@@ -1306,13 +1385,9 @@ function parseCatalogData(json) {
     out.modelFacts = modelFacts;
   }
 
-  // Shorthand aliases, derived from the catalog's own `family` field instead of
-  // a hand-maintained table. `family` groups revisions of one model
-  // (`nemotron-free`, `deepseek-flash`), so the newest non-deprecated free
-  // member answers the family name — and when a revision is retired the alias
-  // follows automatically.
   const families = {};
   for (const [id, m] of Object.entries(models)) {
+    if (!isChatCatalogModel(m)) continue;
     if (verdicts[id.toLowerCase()] !== "free") continue;
     const family = typeof m?.family === "string" ? m.family.trim().toLowerCase() : "";
     if (!family) continue;
@@ -1323,16 +1398,34 @@ function parseCatalogData(json) {
   return out;
 }
 
+async function fetchCatalogJson() {
+  try {
+    return await fetchJson(CATALOG_URL, SOURCE_TIMEOUT_MS);
+  } catch (err) {
+    if (!process.env.OPENCODE_CATALOG_URL && /HTTP (?:404|410)/.test(String(err?.message || ""))) {
+      return await fetchJson(CATALOG_FALLBACK_URL, SOURCE_TIMEOUT_MS);
+    }
+    throw err;
+  }
+}
+
 async function extractCatalog({ strict = false } = {}) {
   let json;
   let fromCache = false;
   try {
-    json = await fetchJson(CATALOG_URL, SOURCE_TIMEOUT_MS);
+    json = await fetchCatalogJson();
     if (strict && !parseCatalogData(json).catalogAuthoritative) {
       throw new Error("Catalog response has no valid opencode.models map");
     }
-    if (strict && Object.values(json.opencode.models).some(m => m.status !== 'deprecated' &&
-      [m.cost?.input, m.cost?.output].some(v => (typeof v !== 'number' && typeof v !== 'string') || String(v).trim() === '' || !Number.isFinite(Number(v)) || Number(v) < 0))) {
+    if (
+      strict &&
+      Object.values(json.opencode.models)
+        .filter((m) => m && isChatCatalogModel(m) && m.status !== "deprecated")
+        .some((m) => {
+          const p = readCatalogPrices(m);
+          return !isValidPrice(p.input) || !isValidPrice(p.output);
+        })
+    ) {
       throw new Error("Catalog response contains invalid model pricing");
     }
     writeCachedCatalog(json);
@@ -1781,10 +1874,24 @@ function applyRecipe(update = {}, tag = null, { catalogOnly = false, toolsVersio
   if (update.modelFacts && typeof update.modelFacts === "object") {
     const next = {};
     for (const [id, f] of Object.entries(update.modelFacts)) {
-      if (typeof f?.reasoning !== "boolean") continue;
+      if (!f || typeof f !== "object") continue;
+      const hasReasoning = typeof f.reasoning === "boolean";
+      const maxOutput = Number(f.maxOutput) > 0 ? Number(f.maxOutput) : null;
+      const context = Number(f.context) > 0 ? Number(f.context) : null;
+      const name = typeof f.name === "string" && f.name.trim() ? f.name.trim() : undefined;
+      const hasImages = typeof f.images === "boolean";
+      const recApi =
+        f.recommendedApi === "responses" || f.recommendedApi === "chat-completions"
+          ? f.recommendedApi
+          : undefined;
+      if (!name && !hasReasoning && maxOutput === null && context === null && !hasImages && !recApi) continue;
       next[String(id).toLowerCase()] = {
-        reasoning: f.reasoning,
-        maxOutput: Number(f.maxOutput) > 0 ? Number(f.maxOutput) : null,
+        ...(name !== undefined ? { name } : {}),
+        reasoning: hasReasoning ? f.reasoning : false,
+        maxOutput,
+        ...(context !== null ? { context } : {}),
+        ...(hasImages ? { images: f.images } : {}),
+        ...(recApi !== undefined ? { recommendedApi: recApi } : {}),
       };
     }
     if ((Object.keys(next).length > 0 || update.catalogAuthoritative) && stableStringify(next) !== stableStringify(modelFacts)) {
@@ -2404,6 +2511,7 @@ function getEndpoints(modelId = null) {
       base.catalogBase = override;
       base.chatUrl = `${override}/chat/completions`;
       base.responsesUrl = `${override}/responses`;
+      if (override.endsWith("/v1")) base.modelsUrl = `${override}/models`;
     }
   }
   return base;
@@ -2690,6 +2798,8 @@ module.exports = {
    get UPDATE_MODE() {
     return getUpdateMode();
   },
+  CATALOG_URL,
+  CATALOG_FALLBACK_URL,
   DEFAULT_RECIPE,
   DEFAULT_TOOLS,
   SOURCE_FILES,

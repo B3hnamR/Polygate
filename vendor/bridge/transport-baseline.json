@@ -1,5 +1,5 @@
 {
-  "runtime": "bun 1.4.2",
+  "runtime": "bun 1.4.4",
   "legacyVersion": "0x303",
   "cipherCount": 17,
   "extensionCount": 12,

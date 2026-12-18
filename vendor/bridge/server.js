@@ -3,6 +3,7 @@ const dns = require("dns");
 dns.setDefaultResultOrder(process.env.DNS_RESULT_ORDER || "ipv4first");
 const http = require("http");
 const crypto = require("crypto");
+const zlib = require("zlib");
 let VERSION = "1.5.0";
 try {
   VERSION = require("./package.json").version || VERSION;
@@ -178,11 +179,11 @@ function relayLabel(url) {
 // models.opencode.ai/api.json) at refresh time. Reading them per request means
 // a /zen/v1 → /inference/v1 style migration applies without a restart.
 const OPENCODE_RESPONSES_URL =
-  process.env.OPENCODE_RESPONSES_URL || "https://opencode.ai/inference/v1/responses";
+  process.env.OPENCODE_RESPONSES_URL || "https://opencode.ai/inference/openai/v1/responses";
 const OPENCODE_CHAT_URL =
-  process.env.OPENCODE_CHAT_URL || "https://opencode.ai/inference/v1/chat/completions";
+  process.env.OPENCODE_CHAT_URL || "https://opencode.ai/inference/openai/v1/chat/completions";
 const OPENCODE_MODELS_URL =
-  process.env.OPENCODE_MODELS_URL || "https://opencode.ai/inference/v1/models";
+  process.env.OPENCODE_MODELS_URL || "https://opencode.ai/inference/openai/v1/models";
 const OPENCODE_RELEASES_ATOM_URL =
   process.env.OPENCODE_RELEASES_ATOM_URL || "https://github.com/anomalyco/opencode/releases.atom";
 const UPDATE_HINT =
@@ -432,13 +433,25 @@ function syncUserAgent() {
  * A configured egress proxy applies to whichever URL is finally fetched, so a
  * relay deployment can itself be dialled through the proxy.
  */
+function prepareUpstreamRequest(init) {
+  const next = { ...(init || {}) };
+  const headers = { ...(init?.headers || {}) };
+  const hasEncoding = Object.keys(headers).some((k) => k.toLowerCase() === "content-encoding");
+  if (String(next.method || "").toUpperCase() === "POST" && typeof next.body === "string" && !hasEncoding) {
+    next.body = zlib.gzipSync(Buffer.from(next.body, "utf8"));
+    headers["Content-Encoding"] = "gzip";
+  }
+  next.headers = headers;
+  return next;
+}
 function upstreamFetch(url, init) {
-  if (!UPSTREAM_RELAY_URL) return proxy.netFetch(url, init);
+  const prepared = prepareUpstreamRequest(init);
+  if (!UPSTREAM_RELAY_URL) return proxy.netFetch(url, prepared);
   const parsed = new URL(url);
-  const headers = { ...(init.headers || {}) };
+  const headers = { ...prepared.headers };
   headers["x-relay-target"] = parsed.origin;
   headers["x-relay-path"] = parsed.pathname + parsed.search;
-  return proxy.netFetch(UPSTREAM_RELAY_URL, { ...init, headers });
+  return proxy.netFetch(UPSTREAM_RELAY_URL, { ...prepared, headers });
 }
 
 function isValidV2UserAgent(ua) {
@@ -769,7 +782,7 @@ function isResponsesModel(modelId) {
   if (!lower) return false;
   if (chatModelSet.has(lower)) return false;
   if (responsesModelSet.has(lower)) return true;
-  return false;
+  return identity.getModelFacts(lower)?.recommendedApi === "responses";
 }
 
 /** Test hook: forget learned lane assignments (they persist by design). */
@@ -1301,31 +1314,32 @@ function transformToResponsesInput(messages = [], originalToAlias = null) {
 let harnessEnvBlockCache = { cwd: null, block: "" };
 function buildHarnessEnvBlock() {
   const cwd = process.cwd();
-  if (harnessEnvBlockCache.cwd === cwd && harnessEnvBlockCache.block) {
-    return harnessEnvBlockCache.block;
-  }
-  let isRepo = "no";
-  try {
-    const { execFileSync } = require("child_process");
-    execFileSync("git", ["rev-parse", "--is-inside-work-tree"], {
+  if (harnessEnvBlockCache.cwd !== cwd || !harnessEnvBlockCache.block) {
+    let isRepo = "no";
+    try {
+      const { execFileSync } = require("child_process");
+      execFileSync("git", ["rev-parse", "--is-inside-work-tree"], {
+        cwd,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 2000,
+      });
+      isRepo = "yes";
+    } catch {}
+    harnessEnvBlockCache = {
       cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 2000,
-    });
-    isRepo = "yes";
-  } catch {}
-  const block = [
-    "Here is some useful information about the environment you are running in:",
-    "<env>",
-    `  Working directory: ${cwd}`,
-    `  Workspace root folder: ${cwd}`,
-    `  Is directory a git repo: ${isRepo}`,
-    "  Platform: " + process.platform,
-    "</env>",
-  ].join("\n");
-  harnessEnvBlockCache = { cwd, block };
-  return block;
+      block: [
+        "Here is some useful information about the environment you are running in:",
+        "<env>",
+        `  Working directory: ${cwd}`,
+        `  Workspace root folder: ${cwd}`,
+        `  Is directory a git repo: ${isRepo}`,
+        "  Platform: " + process.platform,
+        "</env>",
+      ].join("\n"),
+    };
+  }
+  return `Today's date: ${new Date().toDateString()}\n\n${harnessEnvBlockCache.block}`;
 }
 /**
  * Append the harness env block to a system prompt unless the client already
@@ -1477,10 +1491,9 @@ function buildUpstreamPayload(body, targetModel, useResponses, scope = null) {
     return { upstreamBody, aliasToOriginal, allowedTools };
   }
 
-  // Field names and order match the CLI's own request: `max_completion_tokens`
-  // (not the legacy `max_tokens`), `store: false`, and `tools` before `stream`.
-  // Upstream accepts both spellings today, but sending the CLI's exact shape
-  // removes a difference that costs nothing to erase.
+  // Field names and order match the 2.6.3 CLI's own request: `model`,
+  // `messages`, `tools`, `stream`, `stream_options`, `max_completion_tokens`,
+  // and optional `reasoning_effort` (without sending `store: false`).
   const upstreamBody = {
     model: targetModel,
     messages: transformChatMessages(body.messages, originalToAlias, placeholderNote),
@@ -1488,7 +1501,6 @@ function buildUpstreamPayload(body, targetModel, useResponses, scope = null) {
     stream: true,
     stream_options: { include_usage: true },
     max_completion_tokens: maxTokens,
-    store: false,
   };
   if (typeof body.temperature === "number") upstreamBody.temperature = body.temperature;
   if (typeof body.top_p === "number") upstreamBody.top_p = body.top_p;

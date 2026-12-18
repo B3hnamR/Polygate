@@ -41,7 +41,7 @@ test('strict discovery replaces stale free ids from a fresh catalog without iden
   const before = identity.getState();
   const cliBefore = bridge.__getCliVersionState();
   const upstream = spyOn(proxy, 'netFetch').mockImplementation(async (url: any) => {
-    expect(String(url)).toBe(process.env.OPENCODE_CATALOG_URL || 'https://models.opencode.ai/api.json');
+    expect(String(url)).toBe(process.env.OPENCODE_CATALOG_URL || identity.CATALOG_URL);
     return Response.json(catalog({
       'current-free': free({family: 'current', reasoning: true, limit: {output: 8192}}),
       'retired-free': free({status: 'deprecated'}),
@@ -111,7 +111,7 @@ test('strict extraction marks a valid all-paid catalog authoritative and catalog
     const parsed = await identity.extractCatalog({strict: true});
     expect(parsed).toMatchObject({catalogAuthoritative: true, freeModels: [], catalogVerdicts: {'paid-free': 'paid'}});
     identity.applyRecipe({...parsed, version: '99.0.0', sessionLength: 26, sessionPrefix: 'changed_'}, null, {catalogOnly: true});
-    expect(identity.getState().recipe).toEqual({...before.recipe, chatUrl: parsed.chatUrl, responsesUrl: parsed.responsesUrl, catalogBase: parsed.catalogBase});
+    expect(identity.getState().recipe).toEqual({...before.recipe, chatUrl: parsed.chatUrl, responsesUrl: parsed.responsesUrl, modelsUrl: parsed.modelsUrl, catalogBase: parsed.catalogBase});
     expect(identity.getState().epoch).toBe(before.epoch);
     expect(identity.getState().lastForcedRefreshTime).toBe(before.lastForcedRefreshTime);
   } finally { upstream.mockRestore(); }
@@ -137,4 +137,85 @@ test('concurrent strict discovery callers each require a fresh catalog and canno
     expect(bridge.__getDiscoveryState().activeModels.map((m: any) => m.id)).toEqual(['new-free']);
     expect(calls).toBe(2);
   } finally { upstream.mockRestore(); }
+}));
+
+test('strict discovery parses v2.0 catalog format, modalities, recommended_api, and skips non-chat models', async () => scoped(async () => {
+  const v2Catalog = {
+    opencode: {
+      id: 'opencode',
+      name: 'OpenCode',
+      models: {
+        'deepseek-v4.1-flash-free': {
+          id: 'deepseek-v4.1-flash-free',
+          name: 'DeepSeek V4.1 Flash 1214 Free',
+          type: 'chat',
+          family: 'deepseek-flash-free',
+          modalities: { input: ['text', 'image/png', 'image/jpeg'], output: ['text'] },
+          capabilities: { tools: { supported: true }, reasoning: { supported: true } },
+          limit: { context: 200000, output: 32000 },
+          cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+          api: { 'chat-completions': { base_url: 'https://opencode.ai/inference/openai/v1', sdk: { aisdk: '@ai-sdk/openai-compatible' } } },
+          recommended_api: 'chat-completions',
+        },
+        'muse-ember-1.1-free': {
+          id: 'muse-ember-1.1-free',
+          type: 'chat',
+          modalities: { input: ['text'], output: ['text'] },
+          capabilities: { tools: { supported: true }, reasoning: { supported: false } },
+          limit: { context: 1048576, output: 270000 },
+          cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+          api: { responses: { base_url: 'https://opencode.ai/inference/openai/v1', sdk: { aisdk: '@ai-sdk/openai' } } },
+          recommended_api: 'responses',
+        },
+        'paid-chat': {
+          id: 'paid-chat',
+          type: 'chat',
+          capabilities: { tools: { supported: true }, reasoning: { supported: true } },
+          limit: { context: 200000, output: 16000 },
+          cost: { text: { input: { price: 1 }, output: { price: 2 } } },
+          api: { 'chat-completions': { base_url: 'https://opencode.ai/inference/openai/v1', sdk: { aisdk: '@ai-sdk/openai-compatible' } } },
+        },
+        'speech-model': {
+          id: 'speech-model',
+          type: 'speech',
+          cost: { text: { input: { price: 0 } }, audio: { output: { price: 0 } } },
+        },
+      },
+    },
+  };
+  const upstream = spyOn(proxy, 'netFetch').mockImplementation(async () => Response.json(v2Catalog));
+  try {
+    const result = await bridge.discoverModels({strict: true});
+    expect(result.models.map((m: any) => m.id)).toEqual(['deepseek-v4.1-flash-free', 'muse-ember-1.1-free']);
+    expect(identity.getEndpoints()).toMatchObject({
+      chatUrl: 'https://opencode.ai/inference/openai/v1/chat/completions',
+      responsesUrl: 'https://opencode.ai/inference/openai/v1/responses',
+      modelsUrl: 'https://opencode.ai/inference/openai/v1/models',
+    });
+    expect(identity.getModelFacts('deepseek-v4.1-flash-free')).toEqual({
+      name: 'DeepSeek V4.1 Flash 1214 Free', reasoning: true, maxOutput: 32000, context: 200000, images: true, recommendedApi: 'chat-completions',
+    });
+    expect(identity.getModelFacts('muse-ember-1.1-free')).toEqual({
+      reasoning: false, maxOutput: 270000, context: 1048576, images: false, recommendedApi: 'responses',
+    });
+    expect(bridge.isResponsesModel('muse-ember-1.1-free')).toBe(true);
+    expect(bridge.isResponsesModel('deepseek-v4.1-flash-free')).toBe(false);
+    expect(identity.getCatalogVerdict('speech-model')).toBeUndefined();
+  } finally { upstream.mockRestore(); }
+
+  const badV2 = {
+    opencode: {
+      models: {
+        'broken-v2-chat': {
+          id: 'broken-v2-chat',
+          type: 'chat',
+          cost: { text: { input: { price: 0 }, output: {} } },
+        },
+      },
+    },
+  };
+  const upstreamBad = spyOn(proxy, 'netFetch').mockImplementation(async () => Response.json(badV2));
+  try {
+    await expect(bridge.discoverModels({strict: true})).rejects.toThrow(/invalid model pricing/i);
+  } finally { upstreamBad.mockRestore(); }
 }));
