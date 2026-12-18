@@ -4,6 +4,9 @@ window.addEventListener('DOMContentLoaded',async()=>{
    if(!document.querySelector('main h1'))continue;
    const res=await fetch('/admin/state');
    if(!res.ok||!(await res.json()).settings)continue;
+   const scrape=await fetch('/metrics');
+   if(!scrape.ok || !(await scrape.text()).includes('polygate_requests_24h{result="success"}'))throw Error('Metrics export failed');
+   if((await fetch('/metrics',{credentials:'omit'})).status!==401)throw Error('Metrics require sign-in');
    const stats=await (await fetch('/admin/metrics?view=overview')).json();
    if(stats.performance.length!==30||stats.rangeHours!==24||stats.key)throw Error('Overview metrics failed');
    const usage=await (await fetch('/admin/usage?days=7')).json();

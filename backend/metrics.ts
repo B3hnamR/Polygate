@@ -148,6 +148,15 @@ export function metrics(now = Date.now(), rangeHours: 1 | 6 | 24 = 24) {
     keys: settings.keys.map(k => ({ id: k.id, name: k.name, requests: k.requests || 0, tokens: k.used || 0, budget: k.budget || 0, lastUsed: k.lastUsed || 0 })),
   };
 }
+// Only process-local counters cross the authenticated native boundary.
+export function scrapeState() {
+  const {ready, routes} = readiness();
+  return {
+    now: Date.now(), uptime: Math.round(process.uptime()), ready, routes,
+    active: queue.active, waiting: queue.waiting.length,
+    models: [...models.values()].filter(m => m.state === 'available' || m.state === 'unchecked').length,
+  };
+}
 // Prometheus text exposition for scrapers.
 export function prometheus() {
   const m = metrics(); const r = readiness(); const lines: string[] = [];

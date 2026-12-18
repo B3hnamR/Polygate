@@ -55,5 +55,10 @@ async fn worker_parity() {
         let result = usage(&db, d, now, labels).await.unwrap();
         compare(&format!("{d}d"), &result, &data["usage"][i]);
     }
+    let state = serde_json::from_value(data["state"].clone()).unwrap();
+    assert_eq!(
+        prometheus::render(&db, state).await.unwrap(),
+        data["exposition"].as_str().unwrap()
+    );
     db.close().await;
 }

@@ -89,7 +89,8 @@ pub(super) async fn dispatch(
     let models = parts.method == "GET" && parts.uri.path() == "/v1/models";
     let count = parts.method == "POST" && parts.uri.path() == "/v1/messages/count_tokens";
     parts.headers.remove("x-pg-projection");
-    if count || models {
+    let scrape = parts.method == "GET" && parts.uri.path() == "/metrics";
+    if count || models || scrape {
         parts.headers.insert(
             "x-pg-projection",
             backend
@@ -113,6 +114,9 @@ pub(super) async fn dispatch(
     let upstream = outbound.send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
     let mut headers = upstream.headers().clone();
     if upstream.status() == StatusCode::OK {
+        if scrape {
+            return responses::scrape(&backend, upstream, headers).await;
+        }
         if models || count {
             return responses::api(models, pending, upstream, headers).await;
         }

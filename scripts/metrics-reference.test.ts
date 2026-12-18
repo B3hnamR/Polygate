@@ -33,6 +33,8 @@ test.if(!!process.env.PG_PARITY_DIR)('export synthetic compatibility metrics', a
   const reports = [1,6,24].map(h => ({...m.metrics(now,h as 1|6|24),uptimeSeconds:labels.uptimeSeconds,
     performance:m.performanceHistory(now), providerHistory:m.providerHistory(now)}));
   const usage = [7,30,90,365].map(m.usage);
+  const state = m.scrapeState();
+  const exposition = m.prometheus().replace(/polygate_uptime_seconds \d+\n$/, 'polygate_uptime_seconds '+state.uptime+'\n');
   db.close();
-  await Bun.write(target+'/expected.json', JSON.stringify({labels,reports,usage}));
+  await Bun.write(target+'/expected.json', JSON.stringify({labels,reports,usage,state,exposition}));
 });

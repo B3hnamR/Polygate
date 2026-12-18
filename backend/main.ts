@@ -20,7 +20,7 @@ import { startSurfshark, stopSurfshark } from './surfshark';
 import { startNotifier } from './notifications';
 import { startPoolMaintenance } from './pool';
 import { startExitRecheck } from './transport';
-import { prometheus } from './metrics';
+import { prometheus, scrapeState } from './metrics';
 import { httpsRuntime, startHttps, stopHttps } from './https';
 import { authenticate, flushKeys, modelAllowed } from './keys';
 import { version } from './version';
@@ -83,7 +83,16 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
       if(isHttps(req))res.setHeader('strict-transport-security','max-age=31536000');
       if(p==='/health'||p==='/healthz')return json(res,200,{ok:true,app:'Polygate',version,enabled:settings.enabled,uptime:Math.round(process.uptime())});
       if(p==='/readyz'){const r=readiness();return json(res,r.ready?200:503,{status:r.ready?'ready':'not_ready',...r});}
-      if(p==='/metrics'&&req.method==='GET'){if(!authed(req))throw new GatewayError('Sign in required',401,'authentication_error');res.writeHead(200,{'content-type':'text/plain; version=0.0.4; charset=utf-8','cache-control':'no-store'});res.end(prometheus());return;}
+      if (p === '/metrics' && req.method === 'GET') {
+        if (!authed(req)) throw new GatewayError('Sign in required',401,'authentication_error');
+        const secret = process.env.POLYGATE_V2_PROJECTION;
+        if (secret && equal(String(req.headers['x-pg-projection'] || ''),secret)) {
+          return json(res,200,scrapeState());
+        }
+        res.writeHead(200,{'content-type':'text/plain; version=0.0.4; charset=utf-8','cache-control':'no-store'});
+        res.end(prometheus());
+        return;
+      }
       if(p==='/admin/whoami'&&req.method==='GET')return json(res,200,{authenticated:authed(req),mode:serverConfig().desktop?'desktop':'server',passwordManagedByEnv:passwordManagedByEnv()});
       if(p==='/admin/login'&&req.method==='POST'){
         if(!String(req.headers['content-type']||'').startsWith('application/json'))throw new GatewayError('JSON content type required',415);

@@ -78,3 +78,27 @@ pub(super) async fn report(
     *result.headers_mut() = headers;
     Ok(result)
 }
+
+pub(super) async fn scrape(
+    backend: &Backend,
+    upstream: reqwest::Response,
+    mut headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    let state = upstream.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let text = crate::analytics::prometheus::render(&backend.db, state)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    headers.remove(header::CONTENT_LENGTH);
+    strip(&mut headers);
+    headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    let mut response = Response::new(Body::from(text));
+    *response.headers_mut() = headers;
+    Ok(response)
+}

@@ -4,7 +4,7 @@ use crate::analytics::display_name;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
 pub(super) const HOUR: i64 = 3_600_000;
-fn avg(total: i64, count: i64) -> i64 {
+pub(super) fn avg(total: i64, count: i64) -> i64 {
     if count > 0 {
         (total as f64 / count as f64).round() as i64
     } else {
@@ -20,42 +20,24 @@ pub async fn summary(
 ) -> sqlx::Result<Value> {
     let since = now - hours * HOUR;
     let mut tx = pool.begin().await?;
-    let windows = buckets(&mut tx, since, now, hours, true).await?;
-    let (mut n, mut errors, mut input, mut output, mut ms) = (0, 0, 0, 0, 0);
-    let mut hourly = vec![];
-    for (hour, count, failed, prompt, answer, t) in windows {
-        n += count;
-        errors += failed;
-        input += prompt;
-        output += answer;
-        ms += t;
-        hourly.push(json!({"hour":hour,"requests":count,"errors":failed,"tokens":prompt+answer,"avgMs":avg(t,count)}));
-    }
+    let super::window::Window {
+        n,
+        errors,
+        input,
+        output,
+        ms,
+        hourly,
+        rpm,
+        tpm,
+        p50,
+        p95,
+        p99,
+    } = super::window::window(&mut tx, hours, now).await?;
     let previous: i64 = buckets(&mut tx, since - hours * HOUR, since, hours, false)
         .await?
         .iter()
         .map(|b| b.1)
         .sum();
-    let latencies = sqlx::query_scalar::<_, i64>(
-        "SELECT coalesce(ms,0) FROM requests WHERE time>? AND time<=? AND status<400 ORDER BY ms",
-    )
-    .bind(since)
-    .bind(now)
-    .fetch_all(&mut *tx)
-    .await?;
-    let percentile = |p: usize| {
-        latencies
-            .get(latencies.len() * p / 100)
-            .copied()
-            .unwrap_or(0)
-    };
-    let (rpm, tpm) = sqlx::query_as::<_, (i64, i64)>(
-        "SELECT COUNT(*),coalesce(SUM(input+output),0) FROM requests WHERE time>? AND time<=?",
-    )
-    .bind(now - 60000)
-    .bind(now)
-    .fetch_one(&mut *tx)
-    .await?;
     let (tokens, duration) =
         sqlx::query_as::<_, (i64, i64)>(include_str!("queries/throughput.sql"))
             .bind(since)
@@ -71,9 +53,9 @@ pub async fn summary(
         "inputTokens": input,
         "outputTokens": output,
         "avgMs": avg(ms,n),
-        "p50": percentile(50),
-        "p95": percentile(95),
-        "p99": percentile(99),
+        "p50": p50,
+        "p95": p95,
+        "p99": p99,
         "rpm": rpm,
         "tpm": tpm,
         "tokensPerSecond": avg(tokens*10000,duration)as f64/10.,
