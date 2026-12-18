@@ -2,29 +2,8 @@ import type { Model, Provider } from '../types';
 import { reconcileModels, models, settings } from '../state';
 import { absent, completeCatalog, reconciliation } from './reconcile';
 
-export function codingScore(id: string) {
-  let score = 50;
-  if (/coder|code|deepseek|qwen|glm/i.test(id)) score += 15;
-  if (/reason|thinking/i.test(id)) score += 8;
-  if (/flash|mini|light/i.test(id)) score -= 4;
-  const n = Number(id.match(/(\d+)b(?:\b|-)/i)?.[1]);
-  return n >= 70 ? score + 10 : score;
-}
-
-type Facts = {name?: string; images?: boolean; context?: number; maxOutput?: number; reasoning?: boolean};
-function describe(x: any, upstreamId: string, facts?: Facts) {
-  const inputs = x.modalities?.input ?? x.architecture?.input_modalities ?? x.input_modalities;
-  const images = Array.isArray(inputs)
-    ? inputs.some(v => /^image(\/|$)/i.test(String(v))) : facts?.images;
-  return {
-    name: x.name || facts?.name || upstreamId,
-    context: x.context_length || facts?.context || 0,
-    output: facts?.maxOutput || x.maxOutput || 0,
-    reasoning: !!(facts?.reasoning || x.reasoning),
-    tools: x.tool_call !== false,
-    ...(images !== undefined ? {images} : {}),
-  };
-}
+import {signals,referenceCapabilities,type Facts} from './capabilities';
+export {codingScore} from './capabilities';
 
 // A provider may be disabled or edited while its catalog request is in flight.
 export function catalogConfig(p: Provider) {
@@ -51,20 +30,22 @@ export async function applyCatalog(
     ? "List this OpenCode server's provider/model IDs in Model IDs"
     : 'Provider returned an empty catalog; existing models were kept');
 
-  const incoming = new Map<string, {upstreamId:string; info:ReturnType<typeof describe>}>();
+  const incoming = new Map<string, {upstreamId:string; name:string; features:ReturnType<typeof signals>}>();
   for (const x of list) {
     const upstreamId = x?.id ?? x;
     if (typeof upstreamId !== 'string' || !upstreamId.trim()) {
       if (complete) throw Error('Provider catalog contains an invalid model ID');
       continue;
     }
-    const info = describe(x, upstreamId, p.kind === 'free' ? facts(upstreamId) : undefined);
-    incoming.set(p.id + '/' + upstreamId, {upstreamId, info});
+    const id=p.id+'/'+upstreamId;
+    const known=p.kind==='free'?facts(upstreamId):undefined;
+    const name=typeof x.name==='string' && x.name || known?.name || upstreamId;
+    incoming.set(id,{upstreamId,name,features:signals(id,x,known,models.get(id))});
   }
   if (!complete && !incoming.size) throw Error('Provider returned an empty catalog; existing models were kept');
 
   const previous = [...models.values()].filter(m => m.providerId === p.id);
-  const versions = previous.map(m => [m.state, m.checkedAt, m.error] as const);
+  const versions = previous.map(m => [m.state, m.checkedAt, m.error, m.output, m.images] as const);
   const plan = await reconciliation(p, authoritative, previous, new Set(incoming.keys()));
   await reconcileModels(()=>{
     if (!isCurrent() || !settings.providers.includes(p) || !p.enabled || catalogConfig(p) !== config) return;
@@ -74,23 +55,22 @@ export async function applyCatalog(
       const action = plan[i];
       const current = incoming.get(prior.id);
       incoming.delete(prior.id);
-      const [state, checkedAt, error] = versions[i];
+      const [state, checkedAt, error, output, images] = versions[i];
       // An intervening health check or another discovery wins over stale decisions.
       if (models.get(prior.id) !== prior || prior.state !== state ||
-          prior.checkedAt !== checkedAt || prior.error !== error) continue;
+          prior.checkedAt !== checkedAt || prior.error !== error || prior.output!==output || prior.images!==images) continue;
       if (action === 'remove') removed.push(prior.id);
       if (action === 'missing') updates.push({...prior, state:'unavailable', error:absent});
       if (current) {
-        const {info} = current;
-        updates.push({...prior, ...info, context:info.context || prior.context, output:prior.learnedOutput ? Math.min(prior.learnedOutput,info.output||prior.output||prior.learnedOutput) : info.output || prior.output,
-          reasoning: p.kind === 'workbuddy' || p.kind === 'qwenwork' ? info.reasoning : info.reasoning || prior.reasoning,
+        const {score,priority,...info}=referenceCapabilities(p.kind,current.features);
+        updates.push({...prior,...info,name:current.name,
           ...(action === 'retry' ? {state:'unchecked' as const, error:''} : {})});
       }
     }
-    for (const [id, {upstreamId, info}] of incoming) {
+    for (const [id, {upstreamId,name,features}] of incoming) {
       if (models.has(id)) continue;
-      updates.push({id, upstreamId, providerId:p.id, ...info, state:'unchecked', latency:0,
-        score:codingScore(id), priority:p.kind==='kilo'?150:100, failCount:0, cooldownUntil:0, checkedAt:0, error:''});
+      updates.push({id, upstreamId, providerId:p.id,name,...referenceCapabilities(p.kind,features), state:'unchecked', latency:0,
+        failCount:0, cooldownUntil:0, checkedAt:0, error:''});
     }
     return {updates,removed};
   });
