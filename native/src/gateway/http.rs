@@ -8,6 +8,7 @@ use axum::{
 #[derive(Clone)]
 pub(super) struct Backend {
     pub(super) address: &'static str,
+    pub(super) input_secret: String,
     pub(super) projection: String,
     pub(super) db: sqlx::SqlitePool,
     pub(super) url: String,
@@ -46,6 +47,14 @@ pub(super) async fn dispatch(
     if parts.uri.authority().is_some() {
         return Err(StatusCode::BAD_REQUEST);
     }
+    if parts.method == "POST"
+        && let Some(kind) = parts.uri.path().strip_prefix(super::normalize::PREFIX)
+    {
+        return Ok(
+            super::normalize::handle(&backend.input_secret, &parts.headers, kind, body).await,
+        );
+    }
+    parts.headers.remove("x-pg-input");
     if parts.method == "GET" {
         if let Some(asset) = super::assets::serve(parts.uri.path()) {
             if let Some(origin) = parts.headers.get(header::ORIGIN) {

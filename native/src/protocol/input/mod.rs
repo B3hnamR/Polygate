@@ -1,3 +1,7 @@
+mod anthropic;
+mod parts;
+mod responses;
+mod shared;
 use serde_json::{Value, json};
 
 const EMPTY: &str = "A non-empty messages/input conversation is required";
@@ -28,6 +32,8 @@ pub(crate) fn normalize(kind: &str, body: Value) -> Result<Value> {
     }
     let mut chat = match kind {
         "chat" => body,
+        "anthropic" => anthropic::convert(&body)?,
+        "responses" => responses::convert(&body)?,
         "completions" => {
             let mut chat = body;
             let prompt = chat["prompt"]

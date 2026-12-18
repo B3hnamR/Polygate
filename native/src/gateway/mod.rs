@@ -5,6 +5,7 @@ mod catalog;
 mod grants;
 mod http;
 mod inference;
+mod normalize;
 mod pipe;
 mod reply_stream;
 mod responses;
@@ -73,6 +74,7 @@ impl Gateway {
         });
 
         let projection = Uuid::new_v4().simple().to_string();
+        let input_secret = Uuid::new_v4().simple().to_string();
         let queue_secret = Uuid::new_v4().simple().to_string();
         let mut cmd = Command::new(runtime);
         for (k, _) in std::env::vars_os() {
@@ -95,6 +97,8 @@ impl Gateway {
             .arg("backend/v2-worker.ts")
             .env("POLYGATE_STATE", profile.join("state"))
             .env("POLYGATE_V2_PROJECTION", &projection)
+            .env("POLYGATE_V2_INPUT", &input_secret)
+            .env("POLYGATE_V2_PARENT", address)
             .env("POLYGATE_V2_QUEUE", &queue_secret)
             .env("POLYGATE_APP_DIR", root)
             .env("POLYGATE_HOST", "127.0.0.1")
@@ -130,6 +134,7 @@ impl Gateway {
         let state = Backend {
             address,
             projection,
+            input_secret,
             db: crate::analytics::open(profile).await?,
             url: format!("http://127.0.0.1:{port}"),
             client,

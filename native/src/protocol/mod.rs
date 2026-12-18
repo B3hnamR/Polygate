@@ -2,6 +2,7 @@ mod anthropic;
 mod common;
 mod completions;
 mod events;
+pub(crate) mod input;
 mod message_stream;
 mod output_order;
 mod response_stream;
