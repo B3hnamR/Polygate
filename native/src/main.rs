@@ -2,6 +2,7 @@
 mod analytics;
 mod desktop;
 mod gateway;
+mod storage;
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     desktop::run()

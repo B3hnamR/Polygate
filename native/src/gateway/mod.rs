@@ -57,6 +57,7 @@ impl Gateway {
         let listener = TcpListener::bind(address)
             .await
             .map_err(|e| format!("Cannot bind v2 gateway {address}: {e}"))?;
+        crate::storage::verify(&profile.join("state"))?;
         let fixture = smoke && cfg!(debug_assertions) && std::env::args().any(|a| a == "--fixture");
         let token = if fixture {
             std::env::var("V2_TEST_TOKEN")?

@@ -6,6 +6,7 @@ license = "AGPL-3.0-only"
 [build-dependencies]
 tauri-build = "2"
 [dependencies]
+ring="0.17.14"
 subtle="2.6.1"
 tauri = { version = "2", features = ["tray-icon"] }
 serde = {version="1",features=["derive"]}

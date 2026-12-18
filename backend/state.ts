@@ -104,7 +104,7 @@ function load(): Settings {
     loaded.routes = Array.isArray(loaded.routes) ? loaded.routes.filter((r: Route) => !r?.ephemeral) : initialSettings().routes;
     return withBuiltIns(loaded);
   } catch (e: any) {
-    if(e instanceof ProviderReadError)throw e;
+    if(e instanceof ProviderReadError || process.env.POLYGATE_V2_QUEUE)throw e;
     // The vault key and the vault no longer belong together (one was replaced or deleted) or the file is damaged. Starting with a clear message and a
     // copy kept aside is better than failing on every launch with a raw crypto error.
     // Inspection (the command line, a health check) never moves the files it was asked to look at, and never runs on defaults it could
