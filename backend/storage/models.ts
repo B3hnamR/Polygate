@@ -2,7 +2,7 @@ import {orderedWrites,type ModelWriter} from './model-writer';
 import type { Database } from 'bun:sqlite';
 import type { Model } from '../types';
 
-export function modelStore(db: Database, write?:ModelWriter) {
+export function modelStore(db: Database, write?:ModelWriter, initial?:Model[]) {
   const enqueue=orderedWrites(write);
   const models = new Map<string, Model>();
   const generations = new Map<string, number>();
@@ -14,7 +14,8 @@ export function modelStore(db: Database, write?:ModelWriter) {
     models.set(m.id, m);
     instances.set(m, generations.get(m.id) ?? 0);
   }
-  for (const row of db.query('SELECT data FROM models').all() as {data: string}[]) {
+  if(initial)initial.forEach(publish);
+  else for (const row of db.query('SELECT data FROM models').all() as {data: string}[]) {
     try {
       const m = JSON.parse(row.data);
       if (typeof m?.id === 'string') publish(m);

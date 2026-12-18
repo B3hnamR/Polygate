@@ -50,7 +50,7 @@ try{
       db.exec(sql('fault'));
       db.exec('ALTER TABLE requests ADD COLUMN detail TEXT; ALTER TABLE requests ADD COLUMN session TEXT; ALTER TABLE requests ADD COLUMN accountId TEXT');
       db.exec(sql('rollups'));
-      worker.stdin.write('I ok\n');
+      worker.stdin.write('I ok 0\n');
       continue;
     }
     assert.ok(line.startsWith('PGM synthetic '));

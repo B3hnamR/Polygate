@@ -55,7 +55,7 @@ try {
       assert.equal(initialized, false);
       assert.deepEqual(frame, {});
       initialized = true;
-      worker.stdin.write('I ok\n');
+      worker.stdin.write('I ok 0\n');
       continue;
     }
     assert.ok(initialized);
