@@ -1,6 +1,7 @@
 // The parent's anonymous stdin pipe closes on normal shutdown and on a crash.
 import { startGateway } from './main';
 if (process.env.PG_V2_SMOKE === '1') {
+  await (await import('./access-smoke')).verifyAccess();
   await (await import('./queue-smoke')).verifyAdmission();
   await (await import('./token-smoke')).verifyTokenLedger();
 }

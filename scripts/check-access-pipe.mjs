@@ -1,0 +1,61 @@
+// Exercise worker encoding and reply routing without starting the app or compiling Rust.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const bun = process.platform === 'win32' ? root + 'runtime/bun.exe' : 'bun';
+const script = `
+  import { verifyAccess } from './backend/access-smoke';
+  import { verifyTokenLedger } from './backend/token-smoke';
+  await verifyAccess();
+  await verifyTokenLedger();
+  process.exit(0);
+`;
+const worker = spawn(bun, ['-e', script], {
+  cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'],
+  env: {...process.env, POLYGATE_V2_QUEUE: 'synthetic'},
+});
+const stopped = new Promise((resolve, reject) => {
+  worker.once('exit', resolve);
+  worker.once('error', reject);
+});
+const timeout = setTimeout(() => worker.kill(), 10000);
+const access = ['invalid', 'invalid', '1:disabled', '1:expired', '1:budget', '1:ok', '1:ok', '1:rpm:60', '1:ok'];
+const tokens = ['forbidden', 'ok', 'budget', null, 'budget', 'allowance:60', 'ok', 'rate:60', null, 'ok'];
+const charges = [20, 80];
+try {
+  for await (const line of createInterface({input: worker.stdout})) {
+    if (!line) continue;
+    const match = /^PG([AT]) synthetic (.+)$/.exec(line);
+    assert.ok(match, 'unexpected pipe message');
+    const [, channel, payload] = match;
+    const frame = JSON.parse(payload);
+    const reply = (channel === 'A' ? access : tokens).shift();
+    assert.notEqual(reply, undefined);
+    if (channel === 'A') {
+      for (const key of frame.keys) {
+        assert.deepEqual(Object.keys(key).sort(), ['budget','enabled','expires','id','rpm','tag','tpm','used']);
+        assert.match(key.tag, /^[a-f0-9]{64}$/);
+      }
+      assert.equal(frame.presented === frame.keys[1].tag, reply !== 'invalid');
+      assert.equal(frame.count, ![8, 3, 0].includes(access.length));
+    } else if (frame.op === 'reserve') {
+      assert.equal(frame.permission.model, 'one/a');
+      assert.deepEqual(frame.permission.grants, [reply === 'forbidden' ? 'two/a' : 'one/a']);
+    }
+    if (reply === null) {
+      assert.equal(frame.op, 'settle');
+      assert.equal(frame.tokens, charges.shift());
+    } else {
+      worker.stdin.write(channel + frame.id + ' ' + reply + '\n');
+    }
+  }
+  assert.equal(await stopped, 0);
+  assert.equal(access.length + tokens.length + charges.length, 0);
+  console.log('Verified 9 authorization and 10 token frames with scripted replies.');
+} finally {
+  clearTimeout(timeout);
+  if (worker.exitCode === null) worker.kill();
+}
