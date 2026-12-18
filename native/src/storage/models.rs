@@ -41,6 +41,20 @@ impl Batch {
     }
 }
 
+pub(crate) async fn snapshot(db: &mut SqliteConnection) -> sqlx::Result<Vec<String>> {
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT id,data FROM models")
+        .fetch_all(db)
+        .await?;
+    // A corrupt row may be repaired by discovery. Never alias it to a different key.
+    Ok(rows
+        .into_iter()
+        .filter_map(|(key, data)| {
+            let row: Identity = serde_json::from_str(&data).ok()?;
+            (row.id == key).then_some(data)
+        })
+        .collect())
+}
+
 pub(crate) async fn open(root: &Path) -> sqlx::Result<SqliteConnection> {
     let path = root.join("activity.sqlite");
     if !super::regular(&path, false)? {

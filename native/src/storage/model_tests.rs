@@ -37,3 +37,22 @@ async fn failed_delete_rolls_back_upsert_and_next_commit_survives_reopen() {
     assert_eq!(rows(&mut db).await, vec![new]);
     db.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn startup_skips_broken_rows_and_preserves_valid_model_json() {
+    let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    db.execute("CREATE TABLE models(id TEXT PRIMARY KEY,data TEXT NOT NULL)")
+        .await
+        .unwrap();
+    let data = r#"{"id":"a","name":"model with spaces 🌐"}"#;
+    for (key, value) in [("a", data), ("b", data), ("c", "bad")] {
+        sqlx::query("INSERT INTO models VALUES (?,?)")
+            .bind(key)
+            .bind(value)
+            .execute(&mut db)
+            .await
+            .unwrap();
+    }
+    assert_eq!(snapshot(&mut db).await.unwrap(), vec![data]);
+    assert_eq!(rows(&mut db).await.len(), 3);
+}

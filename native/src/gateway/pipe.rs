@@ -51,9 +51,8 @@ pub(super) async fn serve(
                 }
                 return Ok(());
             }
-            writer = Some(super::model_writer::Writer::start(&state_dir).await?);
+            writer = Some(super::model_writer::Writer::start(&state_dir, &mut stdin).await?);
             prepared = true;
-            stdin.write_all(b"I ok\n").await?;
         } else if let Some(frame) = line.strip_prefix(&models) {
             writer
                 .as_ref()
