@@ -114,3 +114,45 @@ fn truncated_stream_never_claims_success() {
         assert!(decoder.push("model", b"data: [DONE]\n\n", true).is_empty());
     }
 }
+
+#[test]
+fn late_identity_releases_queued_text_before_argument_replay() {
+    let mut decoder = Decoder::new(Format::Responses);
+    let mut wire = Vec::new();
+    for delta in [
+        json!({"tool_calls":[{"index":0,"function":{"name":"sea","arguments":"{"}}]}),
+        json!({"content":"later"}),
+        json!({"tool_calls":[{"index":0,"id":"call_late","function":{"name":"rch","arguments":"}"}}]}),
+    ] {
+        let data = json!({"choices":[{"delta":delta}]});
+        wire.extend(decoder.push("model", format!("data: {data}\n\n").as_bytes(), false));
+    }
+    let items = events(std::str::from_utf8(&wire).unwrap());
+    assert_eq!(items[1]["item"]["name"], "search");
+    assert_eq!(items[2]["item"]["type"], "message");
+    assert_eq!(items[4]["delta"], "later");
+    assert_eq!(items[5]["delta"], "{");
+    assert_eq!(items[6]["delta"], "}");
+}
+
+#[test]
+fn tool_fragments_remain_contiguous_in_messages() {
+    let mut decoder = Decoder::new(Format::Anthropic);
+    let mut wire = Vec::new();
+    for delta in [
+        json!({"tool_calls":[{"index":0,"function":{"name":"read","arguments":"{"}}]}),
+        json!({"content":"later"}),
+        json!({"tool_calls":[{"index":0,"id":"call_a","function":{"arguments":"}"}}]}),
+    ] {
+        let data = json!({"choices":[{"delta":delta}]});
+        wire.extend(decoder.push("model", format!("data: {data}\n\n").as_bytes(), false));
+    }
+    wire.extend(decoder.push("model", b"data: [DONE]\n\n", true));
+    let items = events(std::str::from_utf8(&wire).unwrap());
+    assert_eq!(items[1]["content_block"]["id"], "call_a");
+    assert_eq!(items[2]["delta"]["partial_json"], "{}");
+    assert_eq!(items[3]["type"], "content_block_stop");
+    assert_eq!(items[4]["index"], 1);
+    assert_eq!(items[5]["delta"]["text"], "later");
+    assert_eq!(items.last().unwrap(), "done");
+}
