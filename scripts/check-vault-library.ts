@@ -1,6 +1,6 @@
 import {verifyEligibility} from './eligibility-contract';
 import {verifyNetwork} from './network-contract';
-import {verifyRefusals} from './refusal-contract';
+import {verifyRefusals,verifyErrorEvidence} from './refusal-contract';
 import {verifyChat} from './chat-contract';
 import {verifyPages} from './page-contract';
 import {resolve} from 'node:path';
@@ -16,5 +16,6 @@ verifyNetwork(bindings.pickRoute);
 verifyPages(bindings.locatePage);
 verifyChat(bindings.encodeChat,bindings.chatLimit);
 verifyRefusals(bindings.classifyRefusal);
+verifyErrorEvidence(bindings.inspectError);
 verifyVaultWriter((root,key)=>vaultClient(root,key,bindings.commit));
 console.log('Verified Rust route selection, chat requests, output limits, refusals, catalog pages, saves, rollback, key mismatch, tamper rejection and recovery.');

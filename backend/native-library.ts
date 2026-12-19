@@ -6,6 +6,7 @@ export function desktopLibrary(library:string){
   const handle=dlopen(library,{
     pg_network_eligible_v1:{args:['buffer','buffer_length'],returns:'i32'},
     pg_network_route_v1:{args:['buffer','buffer_length'],returns:'i32'},
+    pg_compatible_error_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'u32'},
     pg_compatible_refusal_v1:{args:['buffer','buffer_length'],returns:'i32'},
     pg_compatible_limit_v1:{args:['f64','f64','i32'],returns:'f64'},
     pg_compatible_chat_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'u32'},
@@ -16,6 +17,7 @@ export function desktopLibrary(library:string){
     commit:(path:Buffer,packet:Buffer)=>handle.symbols.pg_vault_commit_v1(path,path,packet,packet),
     eligible:(bytes:Buffer)=>handle.symbols.pg_network_eligible_v1(bytes,bytes),
     pickRoute:(bytes:Buffer)=>handle.symbols.pg_network_route_v1(bytes,bytes),
+    inspectError:(input:Buffer,output:Buffer)=>handle.symbols.pg_compatible_error_v1(input,input,output,output),
     classifyRefusal:(message:Buffer)=>handle.symbols.pg_compatible_refusal_v1(message,message),
     chatLimit:(requested:number,ceiling:number,retry:number)=>handle.symbols.pg_compatible_limit_v1(requested,ceiling,retry),
     encodeChat:(input:Buffer,output:Buffer)=>handle.symbols.pg_compatible_chat_v1(input,input,output,output),

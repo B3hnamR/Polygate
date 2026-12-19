@@ -42,3 +42,20 @@ export function inspectRefusal(text:string,classify?:RefusalClassifier){
   const ceiling=!message?-1:classify?classify(Buffer.from(message)):referenceRefusal(message);
   return {usage,ceiling:Number.isInteger(ceiling)&&ceiling>=0&&ceiling<=9999999?ceiling:-1};
 }
+
+export type ErrorInspector=(input:Buffer,output:Buffer)=>number;
+
+export function compatibleError(text:string,inspect?:ErrorInspector){
+  if(!inspect||!text)return inspectRefusal(text);
+  const input=Buffer.from(text);
+  // Raw usage is a slice of the input. The only other output is the decision.
+  const output=Buffer.alloc(input.length+64);
+  try{
+    const n=inspect(input,output);
+    if(Number.isSafeInteger(n)&&n>0&&n<=output.length){
+      const {usage,ceiling}=JSON.parse(output.toString('utf8',0,n));
+      if(Number.isInteger(ceiling)&&ceiling>=-1&&ceiling<=9999999)return {usage,ceiling};
+    }
+  }catch{ /* no retry on invalid native evidence */ }
+  return {usage:details(text).usage,ceiling:-1};
+}

@@ -1,6 +1,6 @@
 import {expect,test} from 'bun:test';
-import {verifyRefusals} from '../scripts/refusal-contract';
-import {inspectRefusal} from '../backend/providers/openai/refusal';
+import {verifyRefusals,verifyErrorEvidence} from '../scripts/refusal-contract';
+import {inspectRefusal,compatibleError} from '../backend/providers/openai/refusal';
 import {withOutputLimit} from '../backend/providers/openai/limits';
 import type {Model} from '../backend/types';
 
@@ -60,4 +60,14 @@ test('cancellation after refusal settlement stops the second generation',async()
   },{before(){},failed(usage){events.push(usage);controller.abort(Error('cancelled'));}},
   controller.signal)).rejects.toThrow('cancelled');
   expect(events).toEqual([16000,{prompt_tokens:2}]);
+});
+
+test('native error adapter accepts only bounded decisions and retains costs on invalid replies',()=>{
+  const text=JSON.stringify({error:'max_tokens too high',usage:{n:3}});
+  const denied={ceiling:-1,usage:{n:3}};
+  for(const n of [0,-1,NaN,999999])expect(compatibleError(text,()=>n)).toEqual(denied);
+  for(const raw of ['null','{','{"ceiling":0.5}','{"ceiling":10000000}'])
+    expect(compatibleError(text,(_,out)=>out.write(raw))).toEqual(denied);
+  expect(compatibleError(text,()=>{throw Error('offline');})).toEqual(denied);
+  expect(verifyErrorEvidence((input,out)=>out.write(JSON.stringify(inspectRefusal(input.toString()))))).toBeGreaterThan(20);
 });

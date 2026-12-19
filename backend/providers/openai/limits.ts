@@ -1,9 +1,9 @@
-import {inspectRefusal} from './refusal';
+import {compatibleError} from './refusal';
 export {namedOutputLimit} from './refusal';
 import {referenceLimit} from './policy';
 import type {Model} from '../../types';
 import type {GenerationAccounting} from '../../providers';
-import {classifyCompatibleRefusal,compatibleLimit,learnOutput} from '../../state';
+import {inspectCompatibleError,compatibleLimit,learnOutput} from '../../state';
 import {logEvent} from '../../logbook';
 
 function decision(requested:number,ceiling:number,retry:boolean){
@@ -26,7 +26,7 @@ export async function withOutputLimit(m:Model,body:any,send:(b:any)=>Promise<Res
   if(r.status!==400||!keys.length)return r;
   // Inspect a copy so a terminal 400 retains all headers and the original body.
   const text=await r.clone().text();
-  const {usage,ceiling}=inspectRefusal(text,classifyCompatibleRefusal);
+  const {usage,ceiling}=compatibleError(text,inspectCompatibleError);
   accounting?.failed(usage);
   if(ceiling<0)return r;
   const requested=Math.max(...keys.map(k=>first[k]));

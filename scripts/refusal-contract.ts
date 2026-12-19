@@ -1,5 +1,5 @@
 import {strict as assert} from 'node:assert';
-import {inspectRefusal,type RefusalClassifier} from '../backend/providers/openai/refusal';
+import {compatibleError,type ErrorInspector,inspectRefusal,type RefusalClassifier} from '../backend/providers/openai/refusal';
 
 const samples:[unknown,number][]=[
   ['max_tokens too large',0],
@@ -29,4 +29,30 @@ export function verifyRefusals(classify?:RefusalClassifier){
     const text=typeof sample==='string'?sample:JSON.stringify(sample);
     assert.equal(inspectRefusal(text,classify).ceiling,expected,text);
   }
+}
+
+export function verifyErrorEvidence(inspect:ErrorInspector){
+  const cases:unknown[]=[
+    ...samples.map(([value])=>value),
+    {error:{param:'max_tokens',detail:'maximum is 8192',usage:{n:2}},usage:{n:1}},
+    {error:{message:null,detail:'max_tokens too high',usage:{completion_tokens:2}},usage:null},
+    {error:{message:0,detail:'max_tokens too high'},usage:{input_tokens:1}},
+    {error:'max_tokens too large',request:{messages:['private']}},
+    {error:null,message:'max_output_tokens too high',usage:null},
+    {message:'max_tokens too high',code:'unsupported_parameter'},
+    {error:{message:'unrelated',usage:{raw:'🌊'}}},
+    '["max_tokens too large"]','"max_tokens too high"','{"error":"max_tokens too large"',
+  ];
+  for(const sample of cases){
+    const text=typeof sample==='string'?sample:JSON.stringify(sample);
+    const checked:ErrorInspector=(bytes,out)=>{
+      const length=inspect(bytes,out);
+      assert.ok(length>0&&length<=out.length);
+      const data=JSON.parse(out.toString('utf8',0,length));
+      assert.ok(Object.keys(data).every(key=>key==='ceiling'||key==='usage'));
+      return length;
+    };
+    assert.deepEqual(compatibleError(text,checked),inspectRefusal(text),text);
+  }
+  return cases.length;
 }
