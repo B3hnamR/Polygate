@@ -1,4 +1,6 @@
 //! Binary undo ABI. Absence and a present zero-byte file are distinct.
+mod blob_bridge;
+mod blobs;
 mod diff;
 mod git_path;
 mod merge;

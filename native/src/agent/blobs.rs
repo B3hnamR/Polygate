@@ -7,7 +7,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-fn hash(data: &[u8]) -> String {
+pub(super) fn hash(data: &[u8]) -> String {
     digest(&SHA256, data)
         .as_ref()
         .iter()
