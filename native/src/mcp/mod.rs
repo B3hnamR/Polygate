@@ -4,6 +4,7 @@ mod client;
 mod events;
 mod lifecycle;
 mod names;
+mod pending;
 mod protocol;
 mod route;
 mod sessions;
@@ -14,6 +15,9 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
+    Pending {
+        command: pending::Command,
+    },
     Lifecycle {
         snapshot: lifecycle::Snapshot,
     },
@@ -50,6 +54,7 @@ enum Request {
 }
 fn convert(input: &[u8]) -> Option<Vec<u8>> {
     match serde_json::from_slice(input).ok()? {
+        Request::Pending { command } => pending::update(command),
         Request::Lifecycle { snapshot } => serde_json::to_vec(lifecycle::action(snapshot)).ok(),
         Request::Client { command } => serde_json::to_vec(&client::plan(command)).ok(),
         Request::Route {
@@ -80,7 +85,7 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
 /// Caller retains separate readable input and writable output until return.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pg_mcp_v1(input: *const u8, len: u64, out: *mut u8, capacity: u64) -> i32 {
-    // Session mutations always fit 38 bytes (quoted UUID). Reject smaller
+    // Session and pending mutations fit 38 bytes (UUID or integer pair). Reject smaller
     // output buffers before changing the registry to prevent a replay on resize.
     if capacity < 38 {
         return -38;
