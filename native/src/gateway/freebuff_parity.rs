@@ -27,7 +27,8 @@ async fn check(method: Method, uri: Uri, headers: HeaderMap) -> StatusCode {
         | "/api/v1/agent-runs"
         | "/api/v1/chat/completions"
         | "/api/chat/stream" => method == Method::POST,
-        "/api/web/freebuff-session"
+        "/api/v1/freebuff/models"
+        | "/api/web/freebuff-session"
         | "/api/auth/session"
         | "/api/web/usage-summary"
         | "/api/chat/threads" => method == Method::GET,
@@ -54,7 +55,7 @@ async fn freebuff_transport_parity() {
         .unwrap();
     assert!(status.success());
     let shapes = std::fs::read_to_string(dir.path().join("freebuff.ndjson")).unwrap();
-    assert_eq!(shapes.lines().count(), 18);
+    assert_eq!(shapes.lines().count(), 19);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let router = Router::new().fallback(check);

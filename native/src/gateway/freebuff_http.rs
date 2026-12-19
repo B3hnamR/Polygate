@@ -11,6 +11,7 @@ use url::Url;
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 enum Operation {
+    Catalog,
     BearerChat,
     SessionRead,
     SessionWrite,
@@ -33,6 +34,7 @@ impl Transport {
     fn method(&self, path: &str, body: Option<&RawValue>) -> Result<Method, StatusCode> {
         use Operation::*;
         let method = match self.operation {
+            Catalog if path.ends_with("/api/v1/freebuff/models") => Method::GET,
             BearerChat if path.ends_with("/api/v1/chat/completions") => Method::POST,
             SessionRead if path.ends_with("/api/v1/freebuff/session") => Method::GET,
             SessionWrite
@@ -88,7 +90,8 @@ impl Transport {
         use Operation::*;
         let session = matches!(self.operation, SessionRead | SessionWrite | SessionDelete);
         let chat = self.operation == BearerChat;
-        let bearer = session || chat || self.operation == AgentRun;
+        let catalog = self.operation == Catalog;
+        let bearer = catalog || session || chat || self.operation == AgentRun;
         let mut result = HeaderMap::new();
         for (key, value) in &self.headers {
             let allowed = match key.as_str() {
@@ -101,12 +104,13 @@ impl Transport {
                 "authorization" | "x-freebuff-client-version" | "x-fb-timezone" => bearer,
                 "x-freebuff-env" => session || self.operation == AgentRun,
                 "x-freebuff-sse-gzip-recovery" | "x-freebuff-acting-user-id" => chat,
-                "x-freebuff-catalog-fetch"
-                | "x-freebuff-device-key"
-                | "x-freebuff-device-ts"
-                | "x-freebuff-device-sig" => session || chat,
-                "x-freebuff-catalog-protocol"
-                | "x-freebuff-reuse-instance-id"
+                "x-freebuff-client" => catalog,
+                "x-freebuff-catalog-protocol" => catalog || session,
+                "x-freebuff-catalog-fetch" => session || chat,
+                "x-freebuff-device-key" | "x-freebuff-device-ts" | "x-freebuff-device-sig" => {
+                    session || chat || catalog
+                }
+                "x-freebuff-reuse-instance-id"
                 | "x-freebuff-model"
                 | "x-freebuff-wallet-spend-limit"
                 | "x-freebuff-include-unused-rate-limits"

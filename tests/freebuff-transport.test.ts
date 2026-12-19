@@ -1,3 +1,4 @@
+import {FreebuffCatalogManager} from '../backend/providers/freebuff/catalog';
 import {appendFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {bearerGetSession,bearerCreateSession,bearerReuseSession,bearerHeartbeat,bearerDeleteSession,bearerStartRun,bearerFinishRun} from '../backend/providers/freebuff/session-client';
@@ -115,5 +116,23 @@ test('Freebuff session lifecycle keeps the selected exit through legacy admissio
       expect(frame.freebuff.headers.authorization).toBe('Bearer token');
       expect(frame.freebuff.gzip).toBe(false);
     }
+  });
+});
+
+test('Freebuff catalog discovery uses the desktop exit and shares a concurrent refresh',async()=>{
+  await fixture(()=>Response.json({
+    protocol:1,version:'v1',issuedAt:1,refreshAt:100,rows:[{key:'m',handle:'fixture',displayName:'Model'}],
+  },{headers:upstream}),async frames=>{
+    freebuffState().deviceSigningEnabled=false;
+    const manager=new FreebuffCatalogManager({now:()=>10});
+    const account={id:'a',kind:'bearer' as const,token:'fixture',enabled:true,name:'A',addedAt:1};
+    const results=await Promise.all([manager.ensureFresh(account,'direct'),manager.ensureFresh(account,'direct')]);
+    expect(results.map(r=>r?.version)).toEqual(['v1','v1']);
+    expect((await manager.ensureFresh(account,'direct'))?.version).toBe('v1');
+    expect(frames).toHaveLength(1);
+    expect(frames[0].url).toBe(host+'/api/v1/freebuff/models');
+    expect(frames[0].freebuff).toEqual({operation:'catalog',gzip:false,headers:{
+      authorization:'Bearer fixture','x-freebuff-catalog-protocol':'1','x-freebuff-client':'cli',
+    }});
   });
 });

@@ -19,6 +19,7 @@ import {
   freebuffDeviceSigner,
   isFreebuffDeviceKeyUnknownError,
 } from './signing';
+import { freebuffSender } from '../native-transport';
 import { networkFetch } from '../../transport';
 import type { FreebuffAccount } from '../../types';
 
@@ -315,7 +316,7 @@ export class FreebuffCatalogManager {
 
     const timeout = AbortSignal.timeout(CATALOG_FETCH_TIMEOUT_MS);
     const reqSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const init: RequestInit = {
+    const init = {
       method: 'GET',
       headers: {
         authorization: `Bearer ${acct.token}`,
@@ -328,7 +329,8 @@ export class FreebuffCatalogManager {
 
     let resp: Response;
     try {
-      resp = this.options.fetch ? await this.options.fetch(url, init) : await networkFetch(url, init, routeId);
+      resp = this.options.fetch ? await this.options.fetch(url, init)
+        : await networkFetch(url, init, routeId, freebuffSender(url, 'catalog', init.headers));
     } catch (err: any) {
       return { kind: 'error', message: err?.message || String(err) };
     }
