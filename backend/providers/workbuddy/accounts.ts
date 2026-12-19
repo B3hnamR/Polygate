@@ -1,3 +1,4 @@
+import {pooledChat} from '../native-transport';
 import type {Provider,BuddyAccount} from '../../types';
 import {GatewayError} from '../../queue';
 import {routeForProvider,networkFetch} from '../../transport';
@@ -59,9 +60,9 @@ export async function config(a:BuddyAccount,route:string){
   return rpc(origins[a.site]+'/v3/config',route,undefined,a.token);
 }
 export function completion(a:BuddyAccount,route:string,body:object,signal:AbortSignal){
-  return networkFetch(origins[a.site]+'/v2/chat/completions',{method:'POST',redirect:'error',signal,
-    headers:{authorization:'Bearer '+a.token,'content-type':'application/json',accept:'text/event-stream','x-domain':new URL(origins[a.site]).hostname},
-    body:JSON.stringify(body)},route);
+  return pooledChat('workbuddy',origins[a.site]+'/v2/chat/completions',route,signal,
+    {authorization:'Bearer '+a.token,'content-type':'application/json',accept:'text/event-stream','x-domain':new URL(origins[a.site]).hostname},
+    body);
 }
 export async function balance(a:BuddyAccount,route:string){
   await authorize(a,route);

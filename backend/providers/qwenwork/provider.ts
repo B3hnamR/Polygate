@@ -1,3 +1,4 @@
+import {pooledChat} from '../native-transport';
 import {schedule} from '../schedule';
 import {providerRequest} from '../payload';
 export {qwenMessages} from './messages';
@@ -5,7 +6,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import type {Provider,QwenAccount} from '../../types';
 import type {GenerationAccounting} from '../../providers';
 import {GatewayError} from '../../queue';
-import {networkFetch,routeForProvider} from '../../transport';
+import {routeForProvider} from '../../transport';
 import {accountKey,fallbackModels,options,problem} from './options';
 import {persist,providerCatalog,providerPayload,providerSchedule} from '../../state';
 import {toOpenAI} from '../zai/provider';
@@ -125,10 +126,8 @@ export async function qwenChat(id:string,chat:any,signal:AbortSignal,route:strin
     await accounting?.before(payload,undefined,undefined,accountKey(a));
     let r:Response;
     try{
-      r=await networkFetch(session.base+(messages?'/v1/messages':'/v1/chat/completions'),{
-        method:'POST',signal,redirect:'error',body:JSON.stringify(payload),
-        headers:qwenApiHeaders(session.access,session.id,messages),
-      },route);
+      r=await pooledChat('qwenwork',session.base+(messages?'/v1/messages':'/v1/chat/completions'),
+        route,signal,qwenApiHeaders(session.access,session.id,messages),payload);
     }catch(e){
       accounting?.failed();
       if(!signal.aborted){
