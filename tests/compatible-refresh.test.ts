@@ -30,3 +30,9 @@ test('picker counts UTF-16 units while discovery preserves longer IDs',async()=>
   expect(await detectProviderModels(p)).toEqual([edge]);
   expect((await read()).found).toEqual([long,edge,{id:edge},{id:'manual'}]);
 });
+
+test('paginated discovery keeps the first page and leaves missing models alone',async()=>{
+  payload={data:['visible'],has_more:true};
+  expect(await read()).toEqual({authoritative:false,found:['visible',{id:'manual'}]});
+  expect(await detectProviderModels(p)).toEqual(['visible']);
+});

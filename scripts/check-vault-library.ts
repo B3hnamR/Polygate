@@ -1,3 +1,4 @@
+import {verifyPages} from './page-contract';
 import {resolve} from 'node:path';
 import {desktopLibrary} from '../backend/native-library';
 import {vaultClient} from '../backend/storage/native-vault';
@@ -6,5 +7,6 @@ import {verifyVaultWriter} from './vault-contract';
 if(!process.argv[2])throw Error('Supply the built PolyGate vault library path');
 const library=resolve(process.argv[2]);
 const bindings=desktopLibrary(library);
+verifyPages(bindings.locatePage);
 verifyVaultWriter((root,key)=>vaultClient(root,key,bindings.commit));
-console.log('Verified Rust saves, rollback, key mismatch, tamper rejection and recovery.');
+console.log('Verified Rust catalog pages, saves, rollback, key mismatch, tamper rejection and recovery.');
