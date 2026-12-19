@@ -1,5 +1,8 @@
 //! Responses request conversion. No provider sessions, transport or credentials.
+mod compact;
 mod input;
+mod pairs;
+pub(super) use compact::fit;
 mod reply;
 
 /// # Safety

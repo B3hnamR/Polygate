@@ -32,6 +32,9 @@ fn prepare(req: Request) -> Result<Value, &'static str> {
     if !chat.is_object() {
         return Err("messages");
     }
+    if req.kind == "deepai-compact" {
+        return deepai::fit(chat).ok_or("messages");
+    }
     if req.kind == "deepai" {
         return Ok(deepai::responses(&req.model, &chat));
     }
