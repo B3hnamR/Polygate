@@ -1,0 +1,80 @@
+//! Freebuff's local model policy and workspace prompt conversion.
+mod catalog;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+fn trim(s: &str) -> &str {
+    s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+enum Request {
+    Resolve {
+        requested: String,
+        chain: Vec<String>,
+        now: i64,
+    },
+    List {
+        now: i64,
+        rows: Vec<Value>,
+        prices: Value,
+    },
+    Prompt {
+        messages: Vec<Value>,
+    },
+}
+
+fn prompt(messages: &[Value]) -> String {
+    let mut lines = Vec::new();
+    for message in messages {
+        let content = match &message["content"] {
+            Value::String(s) => s.clone(),
+            Value::Array(parts) => parts
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => continue,
+        };
+        if trim(&content).is_empty() {
+            continue;
+        }
+        match message["role"].as_str() {
+            Some(role @ ("system" | "assistant")) => lines.push(format!("[{role}]\n{content}")),
+            _ => lines.push(content),
+        }
+    }
+    if lines.is_empty() {
+        "Hello".to_owned()
+    } else {
+        trim(&lines.join("\n\n")).to_owned()
+    }
+}
+
+fn convert(input: &[u8]) -> Option<Vec<u8>> {
+    let result = match serde_json::from_slice(input).ok()? {
+        Request::Resolve {
+            requested,
+            chain,
+            now,
+        } => json!(catalog::resolve(&requested, &chain, now)),
+        Request::List { now, rows, prices } => Value::Array(catalog::list(now, &rows, &prices)?),
+        Request::Prompt { messages } => json!(prompt(&messages)),
+    };
+    serde_json::to_vec(&result).ok()
+}
+
+/// # Safety
+/// Caller keeps readable input and separate writable output live during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pg_freebuff_policy_v1(
+    input: *const u8,
+    len: u64,
+    out: *mut u8,
+    capacity: u64,
+) -> i32 {
+    // SAFETY: disjoint buffers as required by the caller contract.
+    unsafe { crate::provider_bridge::transform(convert, input, len, out, capacity) }
+}

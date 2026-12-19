@@ -21,6 +21,8 @@ mod eligibility;
 mod envelope;
 #[path = "storage/files.rs"]
 mod files;
+#[path = "providers/freebuff/mod.rs"]
+mod freebuff;
 #[path = "storage/layout.rs"]
 mod layout;
 #[path = "providers/messages/mod.rs"]
