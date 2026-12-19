@@ -1,3 +1,4 @@
+import {verifyEconomy} from './freebuff-economy-contract';
 import {verifyZaiRequests} from './zai-request-contract';
 import {verifyFreebuffStreams} from './freebuff-stream-contract';
 import {verifyZaiMessages,verifyZaiAnnotations} from './zai-messages-contract';
@@ -28,6 +29,7 @@ const bindings=desktopLibrary(library);
 verifySchedule(bindings.schedule);
 verifyProviderCatalog(bindings.catalog);
 verifyProviderPayload(bindings.payload);
+verifyEconomy(bindings.freebuffPolicy);
 verifyFreebuff(bindings.freebuffPolicy);
 verifyFreebuffStreams(bindings.freebuffPolicy);
 verifyDeepaiRequests(bindings.payload);
