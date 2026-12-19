@@ -41,6 +41,8 @@ mod payload_bridge;
 mod provider_bridge;
 #[path = "providers/schedule.rs"]
 mod provider_schedule;
+#[path = "providers/qwenwork/quota.rs"]
+mod qwenwork_quota;
 #[path = "routing/rank.rs"]
 mod rank;
 #[path = "storage/vault.rs"]
