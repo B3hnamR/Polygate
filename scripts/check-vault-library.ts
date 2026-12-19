@@ -1,3 +1,4 @@
+import {verifyFreebuffSession} from './freebuff-session-contract';
 import {verifyEconomy} from './freebuff-economy-contract';
 import {verifyZaiRequests} from './zai-request-contract';
 import {verifyFreebuffStreams} from './freebuff-stream-contract';
@@ -29,6 +30,7 @@ const bindings=desktopLibrary(library);
 verifySchedule(bindings.schedule);
 verifyProviderCatalog(bindings.catalog);
 verifyProviderPayload(bindings.payload);
+verifyFreebuffSession(bindings.freebuffPolicy);
 verifyEconomy(bindings.freebuffPolicy);
 verifyFreebuff(bindings.freebuffPolicy);
 verifyFreebuffStreams(bindings.freebuffPolicy);
