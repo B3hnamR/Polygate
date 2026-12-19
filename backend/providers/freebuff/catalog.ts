@@ -80,7 +80,7 @@ export class FreebuffCatalogManager {
 
   constructor(
     private readonly options: {
-      fetch?: typeof fetch;
+      fetch?: (url: string, init: RequestInit) => Promise<Response>;
       now?: () => number;
     } = {},
   ) {}

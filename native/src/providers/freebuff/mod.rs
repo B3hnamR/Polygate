@@ -1,6 +1,8 @@
 //! Freebuff's local model policy and workspace prompt conversion.
 mod catalog;
 mod catalog_cache;
+#[cfg(test)]
+mod catalog_tests;
 mod economy;
 mod live_catalog;
 mod session;
