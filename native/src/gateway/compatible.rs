@@ -95,6 +95,7 @@ pub(super) async fn handle(
             .map_err(|_| StatusCode::BAD_GATEWAY)?;
         let status = reply.status();
         if relay.is_none()
+            && !input.provider.as_ref().is_some_and(|p| p.manual_redirect())
             && matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
             && let Some(location) = reply.headers().get(header::LOCATION)
         {

@@ -8,16 +8,37 @@ use url::Url;
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum Provider {
+    Deepai { headers: BTreeMap<String, String> },
     Qwenwork { headers: BTreeMap<String, String> },
     Workbuddy { headers: BTreeMap<String, String> },
 }
 
 impl Provider {
+    // DeepAI interprets a redirect as a logged-out session. Return it to
+    // the adapter without following Location or forwarding any credentials.
+    pub(super) fn manual_redirect(&self) -> bool {
+        matches!(self, Self::Deepai { .. })
+    }
+
     fn allows(&self, key: &str, messages: bool) -> bool {
-        if matches!(key, "authorization" | "accept" | "content-type") {
+        if matches!(key, "accept" | "content-type")
+            || (key == "authorization" && !matches!(self, Self::Deepai { .. }))
+        {
             return true;
         }
         match self {
+            Self::Deepai { .. } => matches!(
+                key,
+                "api-key"
+                    | "x-deepai-code-theos"
+                    | "x-deepai-code-instance"
+                    | "x-deepai-code-machine"
+                    | "x-deepai-code-proof"
+                    | "user-agent"
+                    | "accept-language"
+                    | "sec-fetch-mode"
+                    | "x-session-affinity"
+            ),
             Self::Workbuddy { .. } => key == "x-domain",
             Self::Qwenwork { .. } => {
                 matches!(
@@ -41,6 +62,12 @@ impl Provider {
     pub(super) fn headers(&self, url: &Url) -> Result<HeaderMap, StatusCode> {
         let messages = url.path().ends_with("/v1/messages");
         let fields = match self {
+            Self::Deepai { headers }
+                if url.path().ends_with("/deepai_code/responses")
+                    || url.path().ends_with("/deepai_code/chat/completions") =>
+            {
+                headers
+            }
             Self::Qwenwork { headers }
                 if messages || url.path().ends_with("/v1/chat/completions") =>
             {
@@ -57,16 +84,22 @@ impl Provider {
             let name =
                 HeaderName::from_bytes(key.as_bytes()).map_err(|_| StatusCode::BAD_REQUEST)?;
             let mut field = HeaderValue::from_str(value).map_err(|_| StatusCode::BAD_REQUEST)?;
-            if matches!(
-                key.as_str(),
-                "authorization" | "x-api-key" | "x-session-id" | "x-session-affinity"
-            ) {
+            if matches!(self, Self::Deepai { .. })
+                || matches!(
+                    key.as_str(),
+                    "authorization" | "x-api-key" | "x-session-id" | "x-session-affinity"
+                )
+            {
                 field.set_sensitive(true);
             }
             result.insert(name, field);
         }
-        if !result.contains_key(header::AUTHORIZATION) || !result.contains_key(header::CONTENT_TYPE)
-        {
+        let auth = if matches!(self, Self::Deepai { .. }) {
+            "api-key"
+        } else {
+            "authorization"
+        };
+        if !result.contains_key(auth) || !result.contains_key(header::CONTENT_TYPE) {
             return Err(StatusCode::BAD_REQUEST);
         }
         Ok(result)
@@ -76,6 +109,22 @@ impl Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deepai_generation_keeps_keys_scoped() {
+        let mut headers = BTreeMap::from([
+            ("api-key".to_owned(), "fixture".to_owned()),
+            ("content-type".to_owned(), "application/json".to_owned()),
+        ]);
+        let adapter = Provider::Deepai {
+            headers: headers.clone(),
+        };
+        let url = Url::parse("https://example.invalid/deepai_code/responses").unwrap();
+        assert!(adapter.headers(&url).unwrap()["api-key"].is_sensitive());
+        assert!(adapter.manual_redirect());
+        assert!(adapter.headers(&url.join("/responses").unwrap()).is_err());
+        headers.insert("authorization".to_owned(), "other".to_owned());
+        assert!(Provider::Deepai { headers }.headers(&url).is_err());
+    }
     #[test]
     fn enforces_adapter_path_and_header_boundaries() {
         let url = Url::parse("https://example.invalid/v1/messages").unwrap();
