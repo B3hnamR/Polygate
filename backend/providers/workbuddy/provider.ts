@@ -1,9 +1,10 @@
+import {providerRequest} from '../payload';
 import type {Provider,BuddyAccount} from '../../types';
 import type {GenerationAccounting} from '../../providers';
 import {GatewayError} from '../../queue';
 import {routeForProvider} from '../../transport';
 import {active,authorize,balance,completion,config,eligible,pool,region} from './accounts';
-import {persist,providerCatalog} from '../../state';
+import {persist,providerCatalog,providerPayload} from '../../state';
 
 import {workbuddyModels} from './catalog';
 export {parseWorkbuddyCatalog} from './catalog';
@@ -78,9 +79,7 @@ export async function workbuddyChat(id:string,body:any,signal:AbortSignal,route:
       try{
         await authorize(a,route);
         if(!candidates(id).includes(a))throw new GatewayError('WorkBuddy account changed.',503);
-        const payload={...body,model:id.slice(id.indexOf(':')+1),stream:true};
-        if(payload.max_completion_tokens!=null){payload.max_tokens=payload.max_completion_tokens;delete payload.max_completion_tokens;}
-        if(maxOutput&&maxOutput>0&&typeof payload.max_tokens==='number'&&payload.max_tokens>maxOutput)payload.max_tokens=maxOutput;
+        const payload=providerRequest({kind:'workbuddy',model:id,chat:body,maxOutput},providerPayload);
         counted=true;
         await accounting?.before(payload,undefined,undefined,a.uid);
         const r=await completion(a,route,payload,signal);

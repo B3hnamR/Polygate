@@ -1,10 +1,12 @@
+import {providerRequest} from '../payload';
+export {qwenMessages} from './messages';
 import {createHash,randomUUID} from 'node:crypto';
 import type {Provider,QwenAccount} from '../../types';
 import type {GenerationAccounting} from '../../providers';
 import {GatewayError} from '../../queue';
 import {networkFetch,routeForProvider} from '../../transport';
 import {accountKey,fallbackModels,options,problem} from './options';
-import {persist,providerCatalog} from '../../state';
+import {persist,providerCatalog,providerPayload} from '../../state';
 import {toOpenAI} from '../zai/provider';
 import {accountRead,qPool,qSession,usable} from './auth';
 export {qwenAccounts} from './auth';
@@ -80,54 +82,6 @@ export function qwenApiHeaders(access:string,sessionId:string,messages:boolean,a
   };
 }
 
-function blocks(content:any){
-  if(typeof content==='string')return content?[{type:'text',text:content}]:[];
-  if(!Array.isArray(content))return [];
-  return content.map((b:any)=>{
-    if(typeof b==='string')return {type:'text',text:b};
-    if(b?.type==='text'||b?.type==='input_text')return {type:'text',text:String(b.text??'')};
-    if(b?.type==='image_url'){
-      const url=b.image_url?.url||b.image_url;
-      const data=typeof url==='string'?/^data:(image\/[\w.+-]+);base64,(.+)$/.exec(url):null;
-      if(data)return {type:'image',source:{type:'base64',media_type:data[1],data:data[2]}};
-      if(typeof url==='string'&&/^https?:\/\//.test(url))return {type:'image',source:{type:'url',url}};
-    }
-    throw new GatewayError('Unsupported QwenWork content block.',400);
-  });
-}
-export function qwenMessages(model:string,chat:any){
-  const messages:any[]=[],system:any[]=[];
-  for(const m of chat.messages){
-    let content:any[]=blocks(m.content);
-    if(['system','developer'].includes(m.role)){system.push(...content);continue;}
-    const role=m.role==='assistant'?'assistant':'user';
-    if(m.role==='tool')content=[{type:'tool_result',tool_use_id:m.tool_call_id,content:content.length?content:[{type:'text',text:''}]}];
-    for(const call of m.tool_calls||[]){
-      let input;
-      try{
-        const raw=call.function?.arguments;
-        input=typeof raw==='string'?JSON.parse(raw||'{}'):raw??{};
-        if(!input||typeof input!=='object'||Array.isArray(input))input={value:input};
-      }catch{throw new GatewayError('Invalid tool arguments.',400);}
-      content.push({type:'tool_use',id:call.id,name:call.function?.name,input});
-    }
-    if(!content.length)content=[{type:'text',text:''}];
-    if(messages.at(-1)?.role===role)messages.at(-1).content.push(...content);
-    else messages.push({role,content});
-  }
-  const out:any={model,messages,stream:true,max_tokens:chat.max_tokens??chat.max_completion_tokens??16384};
-  if(system.length)out.system=system;
-  if(chat.stop)out.stop_sequences=[chat.stop].flat();
-  if(chat.response_format&&chat.response_format.type!=='text')throw new GatewayError('This Messages model does not support response_format.',400);
-  for(const key of ['temperature','top_p','thinking'])if(chat[key]!=null)out[key]=chat[key];
-  if(model==='qwen4-max'&&['low','medium','high'].includes(chat.reasoning_effort))out.output_config={effort:chat.reasoning_effort};
-  if(chat.tools?.length){
-    out.tools=chat.tools.map(({function:f}:any)=>({name:f.name,description:f.description,input_schema:f.parameters||{type:'object',properties:{}}}));
-    const choice=chat.tool_choice;
-    if(choice)out.tool_choice=choice.function?{type:'tool',name:choice.function.name}:{type:choice==='required'?'any':choice};
-  }
-  return out;
-}
 const nextSend=new WeakMap<QwenAccount,number>();
 async function pace(a:QwenAccount,signal:AbortSignal){
   const at=Math.max(Date.now(),nextSend.get(a)||0);
@@ -154,13 +108,8 @@ export async function qwenChat(id:string,chat:any,signal:AbortSignal,route:strin
     signal.throwIfAborted();
     const messages=a.formats?.[id]==='anthropic/messages';
     const meta=a.catalog?.find(m=>m.id===id)??qwenModels({catalog:fallbackModels}).find(m=>m.id===id);
-    const input={...chat};
-    const effort=options().effort;
-    if(input.reasoning_effort==null&&input.thinking==null&&meta?.reasoning&&effort!=='auto')input.reasoning_effort=effort;
-    if(meta?.toggle&&input.thinking==null&&input.reasoning_effort)input.thinking=input.reasoning_effort==='none'?{type:'disabled'}:{type:'enabled',clear_thinking:false};
-    const payload=messages?qwenMessages(id,input):{...input,model:id,stream:true,stream_options:{...chat.stream_options,include_usage:true}};
-    if(payload.max_completion_tokens!=null){payload.max_tokens??=payload.max_completion_tokens;delete payload.max_completion_tokens;}
-    if(maxOutput&&maxOutput>0&&typeof payload.max_tokens==='number'&&payload.max_tokens>maxOutput)payload.max_tokens=maxOutput;
+    const payload=providerRequest({kind:'qwenwork',model:id,chat,maxOutput,messages,
+      reasoning:!!meta?.reasoning,toggle:!!meta?.toggle,effort:options().effort},providerPayload);
     let session;
     try{session=await qSession(a,route);}catch(e){
       problem(a,'Session',e instanceof GatewayError?e.status:502);
