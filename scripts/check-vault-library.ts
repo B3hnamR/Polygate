@@ -1,3 +1,4 @@
+import {verifyMcpNames} from './mcp-names-contract';
 import {verifyFreebuffSession} from './freebuff-session-contract';
 import {verifyEconomy} from './freebuff-economy-contract';
 import {verifyZaiRequests} from './zai-request-contract';
@@ -27,6 +28,7 @@ import {verifyVaultWriter} from './vault-contract';
 if(!process.argv[2])throw Error('Supply the built PolyGate vault library path');
 const library=resolve(process.argv[2]);
 const bindings=desktopLibrary(library);
+verifyMcpNames(bindings.mcpBridge);
 verifySchedule(bindings.schedule);
 verifyProviderCatalog(bindings.catalog);
 verifyProviderPayload(bindings.payload);
