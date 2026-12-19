@@ -17,14 +17,22 @@ async fn input_loopback() {
         projection: "unrelated".into(),
         db: sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
         url: "http://127.0.0.1:0".into(),
-        client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        client: reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap(),
     };
     let router = Router::new().fallback(dispatch).with_state(state);
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
     let mut child = Command::new("bun");
     child
         .current_dir("..")
-        .args(["test", "./scripts/input-reference.test.ts"])
+        .args([
+            "test",
+            "./scripts/input-reference.test.ts",
+            "./scripts/compatible-loopback.test.ts",
+        ])
         .env("PG_INPUT_TEST_PARENT", address)
         .env_remove("PG_PARITY_DIR")
         .kill_on_drop(true);
