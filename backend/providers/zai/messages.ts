@@ -27,7 +27,15 @@ function imageMarker(block: any): string {
   return `[Image: source: image.${media.split('/').pop()}]`;
 }
 
-export function annotateMessages(messages: any[], cacheControl = true) {
+export function annotateMessages(messages: any[], cacheControl = true, bridge?: ProviderBridge) {
+  if (bridge) {
+    const invalid = () => Error('Invalid native Z.ai annotations.');
+    const {payload} = transform({kind:'zai-annotate',model:'',chat:{messages,cache:cacheControl}},bridge,invalid) ?? {};
+    if (!Array.isArray(payload?.messages) || payload.messages.length !== messages.length
+      || payload.messages.some((m:any,i:number) => m?.role !== messages[i]?.role)) throw invalid();
+    for (let i=0;i<messages.length;i++) messages[i]=payload.messages[i];
+    return;
+  }
   let lastUser: any = null;
   for (const message of messages) {
     if (!message || typeof message !== 'object') continue;

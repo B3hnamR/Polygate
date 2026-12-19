@@ -1,4 +1,4 @@
-import {verifyZaiMessages} from './zai-messages-contract';
+import {verifyZaiMessages,verifyZaiAnnotations} from './zai-messages-contract';
 import {verifyCompaction} from './deepai-compact-contract';
 import {verifyFreebuff} from './freebuff-contract';
 import {verifyDeepaiReplies} from './deepai-reply-contract';
@@ -29,6 +29,7 @@ verifyProviderPayload(bindings.payload);
 verifyFreebuff(bindings.freebuffPolicy);
 verifyDeepaiRequests(bindings.payload);
 verifyZaiMessages(bindings.payload);
+verifyZaiAnnotations(bindings.payload);
 verifyCompaction(bindings.payload);
 await verifyDeepaiReplies(bindings.deepaiReply);
 await verifyMessageStreams(bindings.frame);

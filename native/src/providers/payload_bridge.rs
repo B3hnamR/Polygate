@@ -4,6 +4,8 @@ use super::provider_bridge::{transform, truthy};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+#[path = "zai/annotate.rs"]
+mod annotate;
 #[path = "qwenwork/blocks.rs"]
 mod blocks;
 #[path = "deepai/mod.rs"]
@@ -33,6 +35,9 @@ fn prepare(req: Request) -> Result<Value, &'static str> {
     let mut chat = req.chat;
     if !chat.is_object() {
         return Err("messages");
+    }
+    if req.kind == "zai-annotate" {
+        return annotate::prepare(chat);
     }
     if req.kind == "zai-blocks" {
         return Ok(zai::prepare(&chat));

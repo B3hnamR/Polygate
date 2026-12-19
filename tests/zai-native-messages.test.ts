@@ -1,6 +1,6 @@
 import {test,expect} from 'bun:test';
-import {chatMessages} from '../backend/providers/zai/messages';
-import {verifyZaiMessages} from '../scripts/zai-messages-contract';
+import {chatMessages,annotateMessages} from '../backend/providers/zai/messages';
+import {verifyZaiMessages,verifyZaiAnnotations} from '../scripts/zai-messages-contract';
 
 test('Z.ai message conversion adapters preserve tool calls, images and validation errors',()=>{
   let calls=0;
@@ -18,4 +18,13 @@ test('Z.ai message conversion adapters preserve tool calls, images and validatio
 
 test('Z.ai rejects malformed bridge payloads',()=>{
   expect(()=>chatMessages({messages:[]},(_,out)=>out.write('{"payload":{"messages":[]}}'))).toThrow('Invalid native');
+});
+
+test('image labels and final-user caching round-trip through the desktop adapter',()=>{
+  expect(verifyZaiAnnotations((input,out)=>{
+    const {chat,kind}=JSON.parse(input.toString());
+    expect(kind).toBe('zai-annotate');
+    annotateMessages(chat.messages,chat.cache);
+    return out.write(JSON.stringify({payload:chat}));
+  })).toBe(14);
 });

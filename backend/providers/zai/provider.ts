@@ -236,7 +236,7 @@ export function zaiBody(chat: any, model: string, deviceMid: string, sessionId: 
   if (out.metadata == null || (typeof out.metadata === 'object' && !('user_id' in out.metadata))) {
     out.metadata = { ...(out.metadata || {}), user_id: JSON.stringify({ device_id: deviceMid, account_uuid: '', session_id: sessionId }) };
   }
-  annotateMessages(out.messages, true);
+  annotateMessages(out.messages, true, providerPayload);
   out.stream = true;
   return out;
 }
