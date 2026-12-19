@@ -1,3 +1,4 @@
+import {verifyQwenQuota} from './qwenwork-quota-contract';
 import {verifyBuddyBalance} from './workbuddy-balance-contract';
 import {verifyMcpRoutes} from './mcp-route-contract';
 import {verifyMcpEvents} from './mcp-event-contract';
@@ -35,6 +36,7 @@ import {verifyVaultWriter} from './vault-contract';
 if(!process.argv[2])throw Error('Supply the built PolyGate vault library path');
 const library=resolve(process.argv[2]);
 const bindings=desktopLibrary(library);
+verifyQwenQuota(bindings.qwenQuota);
 verifyBuddyBalance(bindings.buddyBalance);
 verifyDiff(bindings.agentDiff);
 verifyUndo(bindings.undo);
