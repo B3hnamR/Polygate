@@ -1,3 +1,5 @@
+import {transform,type ProviderBridge} from '../native-transform';
+
 function blocks(content: any): any[] {
   if (content == null) return [];
   if (typeof content === 'string') return content ? [{ type: 'text', text: content }] : [];
@@ -52,7 +54,16 @@ export function annotateMessages(messages: any[], cacheControl = true) {
   }
 }
 
-export function chatMessages(chat: any) {
+export function chatMessages(chat: any, bridge?: ProviderBridge): any[] {
+  if (bridge) {
+    const invalid = () => Error('Invalid native Z.ai messages.');
+    const {payload} = transform({kind:'zai-blocks',model:'',chat:{messages:chat.messages}},bridge,invalid) ?? {};
+    if (typeof payload?.invalid === 'string') throw Error(payload.invalid);
+    const rows = payload?.messages;
+    if (!Array.isArray(rows) || !rows.some(row => row?.role === 'user' || row?.role === 'assistant')
+      || rows.some(row => !['system','user','assistant'].includes(row?.role) || !Array.isArray(row.content) || !row.content.length)) throw invalid();
+    return rows;
+  }
   const messages: any[] = [];
   for (const m of chat.messages || []) {
     let role = m.role;

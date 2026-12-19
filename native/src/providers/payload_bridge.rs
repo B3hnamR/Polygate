@@ -10,6 +10,8 @@ mod blocks;
 mod deepai;
 #[path = "qwenwork/messages.rs"]
 mod messages;
+#[path = "zai/messages.rs"]
+mod zai;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +33,9 @@ fn prepare(req: Request) -> Result<Value, &'static str> {
     let mut chat = req.chat;
     if !chat.is_object() {
         return Err("messages");
+    }
+    if req.kind == "zai-blocks" {
+        return Ok(zai::prepare(&chat));
     }
     if req.kind == "deepai-compact" {
         return deepai::fit(chat).ok_or("messages");

@@ -4,7 +4,7 @@ import {convertMessages,SSE_BOUNDARY,sseData} from '../messages-stream';
 import {zaiUsage,isOverload} from '../messages-reference';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { persist, redactError, settings, ZAI_BASE, ZAI_ID, messagesFrame } from '../../state';
+import { persist, redactError, settings, ZAI_BASE, ZAI_ID, providerPayload, messagesFrame } from '../../state';
 import { resetTime } from '../../exhaustion';
 import { networkFetch, routeAfter, routeForProvider } from '../../transport';
 import { GatewayError } from '../../queue';
@@ -191,7 +191,7 @@ export function zaiBody(chat: any, model: string, deviceMid: string, sessionId: 
     out.max_tokens = Math.min(asked, cap);
     out.system = bootstrapSystem(out.system, harness);
   } else {
-    const messages = chatMessages(chat);
+    const messages = chatMessages(chat, providerPayload);
     out = { model: wireModel, messages };
     const choice = chat.tool_choice;
     const none = choice === 'none' || choice?.type === 'none';
