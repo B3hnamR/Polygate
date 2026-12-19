@@ -1,0 +1,6 @@
+{
+  "output": "\\b(?:max[_ -]?(?:completion[_ -]|output[_ -])?tokens|(?:output|completion) tokens)\\b",
+  "named": "(?:at most|maximum(?:\\s+(?:of|is|value is|allowed is))?|up to|no more than|less than or equal to|<=)\\s*:?\\s*([0-9]{1,7})\\b",
+  "oversized": "\\b(?:too (?:large|high|big|many|long)|exceed(?:s|ed)?|above|greater than|over (?:the )?limit|maximum|at most|out of range)\\b|>",
+  "exclude": "\\b(?:unsupported|not supported|does not support|unrecognized|unknown (?:field|parameter|argument)|context (?:length|window)|input tokens|prompt tokens|too (?:small|low)|minimum)\\b"
+}

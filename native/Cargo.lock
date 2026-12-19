@@ -2839,6 +2839,7 @@ dependencies = [
  "axum",
  "futures-util",
  "open",
+ "regex",
  "reqwest 0.12.28",
  "rfd",
  "ring",

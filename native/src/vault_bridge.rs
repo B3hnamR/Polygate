@@ -3,6 +3,8 @@
 mod compatible_chat;
 #[path = "providers/openai/limits.rs"]
 mod compatible_limits;
+#[path = "providers/openai/refusal.rs"]
+mod compatible_refusal;
 #[path = "storage/crypto.rs"]
 mod crypto;
 #[path = "providers/openai/envelope.rs"]
