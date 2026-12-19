@@ -1,4 +1,6 @@
 //! Synchronous worker boundary. No runtime, process or network startup per save.
+#[path = "providers/catalog_bridge.rs"]
+mod catalog_bridge;
 #[path = "providers/openai/chat.rs"]
 mod compatible_chat;
 #[path = "providers/openai/error.rs"]
