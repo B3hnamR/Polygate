@@ -56,4 +56,6 @@ mod parity;
 
 pub mod prometheus;
 pub(crate) mod usage_lookup;
+#[cfg(test)]
+mod usage_lookup_tests;
 mod window;
