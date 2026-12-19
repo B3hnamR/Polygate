@@ -190,7 +190,7 @@ export function tallyRoute(routeId: string, outcome: 'ok' | 'refused' | 'used_up
   } catch { /* a counter is never worth failing a request */ }
 }
 export const { drainModels, models, saveModel, removeModel, removeModels, commitCatalog, reconcileModels, changeModels, learnOutput, resetCooldowns } = nativeStorage
-  ? modelStore(db,nativeWrite,takeSnapshot()) : modelStore(db);
+  ? modelStore(undefined,nativeWrite,takeSnapshot()) : modelStore(db);
 export async function drainStorage(){
   await Promise.all([drainModels(),drainHistory()]);
 }

@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import {Database} from 'bun:sqlite';
 import {join} from 'node:path';
 const {verifyModelWrites}=await import('../backend/storage/model-smoke');
-const {commitCatalog,models,db,record,clearRequests,tallyRoute,drainStorage}=await import('../backend/state');
+const {commitCatalog,models,record,clearRequests,tallyRoute,drainStorage}=await import('../backend/state');
+const db=new Database(join(process.env.POLYGATE_STATE,'activity.sqlite'),{readonly:true});
 assert.throws(()=>db.exec('DELETE FROM models'),/readonly|read.only/i);
 const inject=new Database(join(process.env.POLYGATE_STATE,'activity.sqlite'));
 await verifyModelWrites();
@@ -34,4 +35,5 @@ assert.deepEqual(db.query('SELECT route,outcome,n FROM route_outcomes').all(),[{
 await clearEvents();
 assert.equal(db.query('SELECT count(*) n FROM events').get().n,0);
 await (await import('./restore-pipe.fixture.mjs')).verifyRestore();
+db.close();
 process.exit(0);

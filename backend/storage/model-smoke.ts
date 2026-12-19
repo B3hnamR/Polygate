@@ -1,12 +1,14 @@
+import {Database} from 'bun:sqlite';
+import {join} from 'node:path';
 import {lstatSync} from 'node:fs';
 import layout from './provider-layout.json';
 import {dataPath,type Integration} from './provider-paths';
 import {strict as assert} from 'node:assert';
 import type {Model} from '../types';
-import {db,models,commitCatalog,changeModels,removeModel} from '../state';
+import {models,commitCatalog,changeModels,removeModel} from '../state';
 
 // Only called by the isolated desktop smoke harness. Check the Rust connection
-// and worker connection can observe each other's commits under WAL.
+// and an independent read-only connection can observe each other's commits under WAL.
 export async function verifyModelWrites(){
   if(process.env.POLYGATE_HARNESS!=='1' || process.env.PG_V2_SMOKE!=='1')
     throw Error('Temporary smoke profile required');
@@ -14,6 +16,11 @@ export async function verifyModelWrites(){
     const data=lstatSync(dataPath(process.env.POLYGATE_STATE!,kind));
     assert.ok(data.isDirectory()&&!data.isSymbolicLink(),'Invalid provider layout for '+kind);
   }
+  const db=new Database(join(process.env.POLYGATE_STATE!,'activity.sqlite'),{readonly:true});
+  try { await verifyReadback(db); } finally { db.close(); }
+}
+
+async function verifyReadback(db:Database){
   const id='smoke/'+crypto.randomUUID();
   const model:Model={id,providerId:'smoke',upstreamId:'fixture',name:'模型 🌐',
     context:0,output:0,reasoning:false,tools:false,state:'unchecked',latency:0,

@@ -2,20 +2,19 @@ import {orderedWrites,type ModelWriter} from './model-writer';
 import type { Database } from 'bun:sqlite';
 import type { Model } from '../types';
 
-export function modelStore(db: Database, write?:ModelWriter, initial?:Model[]) {
+export function modelStore(...source:[db:Database,write?:ModelWriter,initial?:Model[]]|[db:undefined,write:ModelWriter,initial:Model[]]) {
+  const [db,write,initial]=source;
   const enqueue=orderedWrites(write);
   const models = new Map<string, Model>();
   const generations = new Map<string, number>();
   const instances = new WeakMap<Model, number>();
-  const upsert = write ? undefined : db.query('INSERT OR REPLACE INTO models(id,data) VALUES (?,?)');
-  const remove = write ? undefined : db.query('DELETE FROM models WHERE id=?');
 
   function publish(m: Model) {
     models.set(m.id, m);
     instances.set(m, generations.get(m.id) ?? 0);
   }
   if(initial)initial.forEach(publish);
-  else for (const row of db.query('SELECT data FROM models').all() as {data: string}[]) {
+  else if(db)for (const row of db.query('SELECT data FROM models').all() as {data: string}[]) {
     try {
       const m = JSON.parse(row.data);
       if (typeof m?.id === 'string') publish(m);
@@ -27,14 +26,12 @@ export function modelStore(db: Database, write?:ModelWriter, initial?:Model[]) {
     models.delete(id);
   }
 
-  const replace = db.transaction((updates: Model[], removed: string[]) => {
-    for (const m of updates) upsert!.run(m.id, JSON.stringify(m));
-    for (const id of removed) remove!.run(id);
-  });
+  const replace = db && !write ? localWriter(db) : undefined;
 
   function persist(updates:Model[],removed:string[],publishAll:()=>void){
     if(!updates.length&&!removed.length)return;
     if(write)return write(updates,removed).then(publishAll);
+    if(!replace)throw Error("Missing model writer");
     replace.immediate(updates,removed);
     publishAll();
   }
@@ -114,4 +111,13 @@ export function modelStore(db: Database, write?:ModelWriter, initial?:Model[]) {
   }
 
   return {drainModels:enqueue.drain,models,saveModel,removeModel,removeModels,commitCatalog,reconcileModels,changeModels,learnOutput,resetCooldowns};
+}
+
+function localWriter(db:Database){
+  const upsert=db.query('INSERT OR REPLACE INTO models(id,data) VALUES (?,?)');
+  const remove=db.query('DELETE FROM models WHERE id=?');
+  return db.transaction((updates:Model[],removed:string[])=>{
+    for(const m of updates)upsert.run(m.id,JSON.stringify(m));
+    for(const id of removed)remove.run(id);
+  });
 }
