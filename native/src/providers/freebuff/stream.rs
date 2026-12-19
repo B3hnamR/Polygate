@@ -1,5 +1,7 @@
 //! One complete web SSE block. State belongs to the individual request.
-use super::trim;
+pub(super) fn trim(s: &str) -> &str {
+    s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+}
 use serde_json::{Value, json};
 use std::fmt::Write;
 
@@ -8,7 +10,23 @@ fn frame(out: &mut String, delta: Value, reason: Option<&str>) {
     let _ = write!(out, "data: {chunk}\n\n");
 }
 
-pub(super) fn encode(block: &str, mut ids: Vec<String>) -> Value {
+pub(crate) struct Frame {
+    pub(crate) thread: Option<String>,
+    pub(crate) error: Option<String>,
+    pub(crate) done: bool,
+    pub(crate) output: String,
+}
+
+pub(crate) fn finish(output: &mut String, tools: bool) {
+    frame(
+        output,
+        json!({}),
+        Some(if tools { "tool_calls" } else { "stop" }),
+    );
+    output.push_str("data: [DONE]\n\n");
+}
+
+pub(crate) fn block(block: &str, ids: &mut Vec<String>) -> Frame {
     let mut thread = None;
     let mut done = false;
     let mut reasoning = Vec::new();
@@ -27,7 +45,12 @@ pub(super) fn encode(block: &str, mut ids: Vec<String>) -> Value {
                 .map(str::to_owned)
                 .unwrap_or_else(|| ev["error"].to_string());
             let chunk = json!({"error":{"message":error,"type":"upstream_error"}});
-            return json!({"ids":ids,"thread":thread,"error":error,"done":true,"output":format!("data: {chunk}\n\n")});
+            return Frame {
+                thread,
+                error: Some(error),
+                done: true,
+                output: format!("data: {chunk}\n\n"),
+            };
         }
         match ev["type"].as_str() {
             Some("delta" | "agent_delta") if ev["text"].is_string() => {
@@ -70,12 +93,12 @@ pub(super) fn encode(block: &str, mut ids: Vec<String>) -> Value {
         frame(&mut output, delta, None)
     }
     if done {
-        frame(
-            &mut output,
-            json!({}),
-            Some(if ids.is_empty() { "stop" } else { "tool_calls" }),
-        );
-        output.push_str("data: [DONE]\n\n");
+        finish(&mut output, !ids.is_empty());
     }
-    json!({"ids":ids,"thread":thread,"error":null,"done":done,"output":output})
+    Frame {
+        thread,
+        error: None,
+        done,
+        output,
+    }
 }

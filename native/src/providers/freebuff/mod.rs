@@ -10,9 +10,7 @@ mod stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-fn trim(s: &str) -> &str {
-    s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
-}
+use stream::trim;
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
@@ -99,7 +97,10 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
             now,
         } => json!(catalog::resolve(&requested, &chain, now)),
         Request::List { now, rows, prices } => Value::Array(catalog::list(now, &rows, &prices)?),
-        Request::Frame { block, ids } => stream::encode(&block, ids),
+        Request::Frame { block, mut ids } => {
+            let frame = stream::block(&block, &mut ids);
+            json!({"ids":ids,"thread":frame.thread,"error":frame.error,"done":frame.done,"output":frame.output})
+        }
         Request::Prompt { messages } => json!(prompt(&messages)),
     };
     serde_json::to_vec(&result).ok()
