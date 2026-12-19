@@ -1,4 +1,4 @@
-import prompts from './prompts.json';
+import prompts from './guidance.json';
 export type Glm54ReasoningPolicy = {
   enabled?: boolean;
   maxEffort?: 'low' | 'high' | 'max';

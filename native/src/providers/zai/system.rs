@@ -9,8 +9,19 @@ static PROMPTS: LazyLock<Value> = LazyLock::new(|| {
     .expect("Z.ai system prompts")
 });
 
+static GUIDANCE: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../backend/providers/zai/guidance.json"
+    ))
+    .expect("Z.ai guidance")
+});
+
 fn prompt(key: &str) -> &'static str {
-    PROMPTS[key].as_str().expect("Z.ai prompt key")
+    PROMPTS
+        .get(key)
+        .or_else(|| GUIDANCE.get(key))
+        .and_then(Value::as_str)
+        .expect("Z.ai prompt key")
 }
 
 fn text(s: &str) -> Value {
