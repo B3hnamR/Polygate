@@ -1,0 +1,26 @@
+{
+  "models": [
+    {"key":"qwen3.8-flash","i18n":{"display_name":{"en":"Qwen3.8-Flash"}},"is_vl":true,"price_factor":0.1,"thinking_config":{"effort":"low"},"is_reasoning":true,"max_input_tokens":1000000,"format":"openai/chat-completions"},
+    {"key":"glm-5.3","i18n":{"display_name":{"en":"GLM-5.3"}},"is_vl":false,"price_factor":1.3,"thinking_config":{"effort":"low"},"is_reasoning":true,"max_input_tokens":1000000,"format":"openai/chat-completions"},
+    {"key":"gpt-6.1-sol","i18n":{"display_name":{"en":"Flagship (GPT-6.1-Sol)"}},"is_vl":true,"price_factor":1,"thinking_config":{"effort":"low"},"is_reasoning":true,"max_input_tokens":1000000,"format":"openai/chat-completions"},
+    {"key":"qwen4-max","i18n":{"display_name":{"en":"Qwen4-Max"}},"is_vl":true,"price_factor":1.4,"thinking_config":{"effort":"high"},"is_reasoning":true,"max_input_tokens":1000000,"format":"anthropic/messages"},
+    {"key":"qwen3.8-max","i18n":{"display_name":{"en":"Qwen3.8-Max"}},"is_vl":true,"price_factor":1.9,"thinking_config":{"effort":""},"is_reasoning":true,"max_input_tokens":1000000,"format":"openai/chat-completions"},
+    {"key":"deepseek-flash","i18n":{"display_name":{"en":"DeepSeek-V4.1-Flash"}},"is_vl":false,"price_factor":0.2,"thinking_config":{"effort":"high"},"is_reasoning":true,"max_input_tokens":1000000,"format":"openai/chat-completions"},
+    {"key":"glm-5.3-flash","i18n":{"display_name":{"en":"GLM-5.3-Flash"}},"is_vl":true,"price_factor":0.2,"thinking_config":{"effort":"high"},"is_reasoning":true,"max_input_tokens":1000000,"format":"openai/chat-completions"},
+    {"key":"kimi-k3.1-pro","i18n":{"display_name":{"en":"Kimi-K3.1-Pro"}},"is_vl":true,"price_factor":2.6,"thinking_config":{"effort":"high"},"is_reasoning":true,"max_input_tokens":1000000,"format":"openai/chat-completions"},
+    {"key":"minimax-m3.1-flash","i18n":{"display_name":{"en":"MiniMax-M3.1-Flash"}},"is_vl":true,"price_factor":0.2,"thinking_config":{"effort":""},"is_reasoning":true,"max_input_tokens":1000000,"format":"anthropic/messages"},
+    {"key":"minimax-m4","i18n":{"display_name":{"en":"MiniMax-M4"}},"is_vl":false,"price_factor":0.72,"thinking_config":{"effort":"low"},"is_reasoning":true,"max_input_tokens":500000,"format":"anthropic/messages"}
+  ],
+  "aliases": {
+    "flash": "qwen3.8-flash",
+    "standard": "qwen3.8-flash",
+    "pro": "glm-5.3",
+    "flagship": "gpt-6.1-sol",
+    "deepseek-v4.1-flash": "deepseek-flash",
+    "qwen-3.8-flash": "qwen3.8-flash",
+    "qwen-3.8-max": "qwen3.8-max",
+    "qwen-4-max": "qwen4-max",
+    "minimax-m3.1": "minimax-m3.1-flash",
+    "kimi-k3.1": "kimi-k3.1-pro"
+  }
+}
