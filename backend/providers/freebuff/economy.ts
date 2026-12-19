@@ -2,7 +2,7 @@ import {transform,type ProviderBridge} from '../native-transform';
 import type { FreebuffAccount, FreebuffFreebucksSnapshot, FreebuffSubscriptionSnapshot } from '../../types';
 
 const numeric = new Set(['dailyRemaining','dailyLimit','freebucksBalance']);
-function validField(key:string,value:unknown) {
+export function isValidEconomyField(key:string,value:unknown) {
   if (numeric.has(key)) return typeof value==='number' && Number.isFinite(value);
   if (key==='dailyResetAt') return typeof value==='string';
   if (!value || typeof value!=='object' || Array.isArray(value)) return false;
@@ -18,7 +18,7 @@ export function updateEconomy(acct: Partial<FreebuffAccount>, src: any, bridge?:
       op:'economy',previous:acct.freebucks??null,freebucks:src.freebucks??null,subscription:src.subscription??null,
     },bridge,invalid);
     if (!patch || typeof patch!=='object' || Array.isArray(patch)
-      || Object.entries(patch).some(([key,value])=>!validField(key,value))) throw invalid();
+      || Object.entries(patch).some(([key,value])=>!isValidEconomyField(key,value))) throw invalid();
     Object.assign(acct,patch);
     return;
   }

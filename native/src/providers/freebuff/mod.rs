@@ -5,6 +5,7 @@ mod catalog_cache;
 mod catalog_tests;
 mod economy;
 mod live_catalog;
+mod probe;
 mod session;
 mod stream;
 use serde::Deserialize;
@@ -29,6 +30,9 @@ enum Request {
         previous: Value,
         freebucks: Value,
         subscription: Value,
+    },
+    Probe {
+        snapshot: probe::Request,
     },
     Frame {
         block: String,
@@ -85,6 +89,7 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
             freebucks,
             subscription,
         } => economy::updates(previous, &freebucks, &subscription),
+        Request::Probe { snapshot } => probe::project(snapshot),
         Request::Session {
             row,
             model,
