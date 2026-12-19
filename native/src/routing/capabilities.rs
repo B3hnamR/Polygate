@@ -3,7 +3,20 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct Compatible {
+    context_window: u64,
+    provider_context: u64,
+    max_output: u64,
+    max_completion: u64,
+    provider_completion: u64,
+    parameter_tools: Option<bool>,
+    parameter_reasoning: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Signals {
+    compatible: Option<Compatible>,
     code: bool,
     thinker: bool,
     light: bool,
@@ -40,7 +53,22 @@ fn first(values: [u64; 3]) -> u64 {
 
 impl Signals {
     pub fn resolve(&self, kind: &str) -> Capabilities {
-        let advertised = first([self.known_output, self.output, self.prior_output]);
+        let mut context = self.context;
+        let mut output = self.output;
+        let mut tools = self.tools;
+        let mut reasoning = self.reasoning;
+        if kind == "openai"
+            && let Some(details) = &self.compatible
+        {
+            context = first([context, details.context_window, details.provider_context]);
+            output = first([output, details.max_output, details.max_completion]);
+            if output == 0 {
+                output = details.provider_completion;
+            }
+            tools = details.parameter_tools.unwrap_or(tools);
+            reasoning |= details.parameter_reasoning;
+        }
+        let advertised = first([self.known_output, output, self.prior_output]);
         let output = match (advertised, self.learned) {
             (0, n) | (n, 0) => n,
             (a, b) => a.min(b),
@@ -49,13 +77,13 @@ impl Signals {
             - 4 * i32::from(self.light)
             + 10 * i32::from(self.large);
         Capabilities {
-            context: first([self.context, self.known_context, self.prior_context]),
+            context: first([context, self.known_context, self.prior_context]),
             output,
             score,
-            reasoning: self.reasoning
+            reasoning: reasoning
                 || self.known_reasoning
                 || (self.prior_reasoning && !matches!(kind, "workbuddy" | "qwenwork")),
-            tools: self.tools,
+            tools,
             images: self.images,
             priority: if kind == "kilo" { 150 } else { 100 },
         }

@@ -52,11 +52,13 @@ export async function reconciliation(p: Pick<Provider,'kind' | 'selected'>, auth
 
 function validate(row:Capabilities,input:Signals):Capabilities{
   const {context,output,reasoning,tools,images,score,priority}=row;
-  const bound=input.knownOutput||input.output||input.priorOutput;
-  if(!Number.isSafeInteger(context)||context<0||!Number.isSafeInteger(output)||output<0||
+  const c=input.compatible;
+  const bound=input.knownOutput||input.output||c?.maxOutput||c?.maxCompletion||c?.providerCompletion||input.priorOutput;
+  const expectedContext=input.context||c?.contextWindow||c?.providerContext||input.knownContext||input.priorContext;
+  if(context!==expectedContext||!Number.isSafeInteger(output)||output<0||
      (input.learned && (!output||output>input.learned))||
      (bound && (!output||output>bound))||(!bound&&!input.learned&&output!==0)||
-     typeof reasoning!=='boolean'||tools!==input.tools||images!==input.images||
+     typeof reasoning!=='boolean'||tools!==(c?.parameterTools??input.tools)||images!==input.images||
      !Number.isInteger(score)||score<46||score>83||![100,150].includes(priority))throw Error();
   return {context,output,reasoning,tools,score,priority,...(images!==undefined?{images}:{})};
 }

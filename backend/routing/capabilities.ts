@@ -17,11 +17,24 @@ function score(s:ReturnType<typeof flags>){
 }
 export const codingScore=(id:string)=>score(flags(id));
 
+function compatibleFields(x:any){
+  const parameters:unknown[]=Array.isArray(x.supported_parameters)?x.supported_parameters:[];
+  return {
+    contextWindow:limit(x.context_window),providerContext:limit(x.top_provider?.context_length),
+    maxOutput:limit(x.max_output_tokens),maxCompletion:limit(x.max_completion_tokens),
+    providerCompletion:limit(x.top_provider?.max_completion_tokens),
+    parameterTools:typeof x.tool_call!=='boolean' && parameters.length?parameters.includes('tools'):undefined,
+    parameterReasoning:typeof x.reasoning!=='boolean' &&
+      (parameters.includes('reasoning')||parameters.includes('reasoning_effort')),
+  };
+}
+
 // Keep provider payloads, names and identifiers local to the worker.
-export function signals(id:string,x:any,facts?:Facts,prior?:Model){
+export function signals(id:string,x:any,facts?:Facts,prior?:Model,kind?:Provider['kind']){
   const inputs=x.modalities?.input ?? x.architecture?.input_modalities ?? x.input_modalities;
   return {
     ...flags(id),
+    compatible:kind==='openai'?compatibleFields(x):undefined,
     context:limit(x.context_length), knownContext:limit(facts?.context), priorContext:limit(prior?.context),
     output:limit(x.maxOutput), knownOutput:limit(facts?.maxOutput), priorOutput:limit(prior?.output),
     learned:limit(prior?.learnedOutput), reasoning:!!x.reasoning, knownReasoning:!!facts?.reasoning,
@@ -31,12 +44,13 @@ export function signals(id:string,x:any,facts?:Facts,prior?:Model){
 }
 export type Signals=ReturnType<typeof signals>;
 export function referenceCapabilities(kind:Provider['kind'],s:Signals){
-  const output=s.knownOutput||s.output||s.priorOutput;
+  const c=kind==='openai'?s.compatible:undefined;
+  const output=s.knownOutput||s.output||c?.maxOutput||c?.maxCompletion||c?.providerCompletion||s.priorOutput;
   return {
-    context:s.context||s.knownContext||s.priorContext,
+    context:s.context||c?.contextWindow||c?.providerContext||s.knownContext||s.priorContext,
     output:s.learned?Math.min(s.learned,output||s.learned):output,
-    reasoning:s.knownReasoning||s.reasoning||(!['workbuddy','qwenwork'].includes(kind)&&s.priorReasoning),
-    tools:s.tools,...(s.images!==undefined?{images:s.images}:{}),
+    reasoning:s.knownReasoning||s.reasoning||c?.parameterReasoning||(!['workbuddy','qwenwork'].includes(kind)&&s.priorReasoning),
+    tools:c?.parameterTools??s.tools,...(s.images!==undefined?{images:s.images}:{}),
     score:score(s),priority:kind==='kilo'?150:100,
   };
 }

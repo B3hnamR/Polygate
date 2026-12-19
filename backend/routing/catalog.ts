@@ -40,7 +40,7 @@ export async function applyCatalog(
     const id=p.id+'/'+upstreamId;
     const known=p.kind==='free'?facts(upstreamId):undefined;
     const name=typeof x.name==='string' && x.name || known?.name || upstreamId;
-    incoming.set(id,{upstreamId,name,features:signals(id,x,known,models.get(id))});
+    incoming.set(id,{upstreamId,name,features:signals(id,x,known,models.get(id),p.kind)});
   }
   if (!complete && !incoming.size) throw Error('Provider returned an empty catalog; existing models were kept');
 
