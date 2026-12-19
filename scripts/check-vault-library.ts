@@ -50,6 +50,7 @@ import {verifyPages} from './page-contract';
 import {resolve} from 'node:path';
 import {desktopLibrary} from '../backend/native-library';
 import {vaultClient} from '../backend/storage/native-vault';
+import {verifyBackupPolicy} from './backup-policy-contract';
 import {verifyVaultWriter} from './vault-contract';
 
 if(!process.argv[2])throw Error('Supply the built PolyGate vault library path');
@@ -106,5 +107,6 @@ verifyPages(bindings.locatePage);
 verifyChat(bindings.encodeChat,bindings.chatLimit);
 verifyRefusals(bindings.classifyRefusal);
 verifyErrorEvidence(bindings.inspectError);
+verifyBackupPolicy(bindings.backupPolicy);
 verifyVaultWriter((root,key)=>vaultClient(root,key,bindings.commit));
 console.log('Verified Rust route selection, chat requests, output limits, refusals, catalog pages, saves, rollback, key mismatch, tamper rejection and recovery.');

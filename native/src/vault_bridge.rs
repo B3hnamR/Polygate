@@ -1,6 +1,8 @@
 //! Synchronous worker boundary. No runtime, process or network startup per save.
 #[path = "agent/mod.rs"]
 mod agent;
+#[path = "storage/backup_policy.rs"]
+mod backup_policy;
 #[path = "providers/catalog_bridge.rs"]
 mod catalog_bridge;
 #[path = "providers/openai/chat.rs"]

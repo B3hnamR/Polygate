@@ -2,7 +2,8 @@ import { scryptSync, randomBytes, createCipheriv, createDecipheriv } from 'node:
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { GatewayError } from './queue';
-import { settings, snapshotVault, writeVault, stateDir, initialSettings, withBuiltIns } from './state';
+import { backupPolicy, settings, snapshotVault, writeVault, stateDir, initialSettings, withBuiltIns } from './state';
+import { checkPassphraseLenPolicy, validateBackupEnvelopePolicy, validateBackupSettingsShapePolicy } from './backup-policy';
 import { version } from './version';
 import type { Settings } from './types';
 // A backup is the settings (providers and their keys, routes and relay tokens, client keys, chains, MCP servers, preferences) in one file,
@@ -12,7 +13,7 @@ import type { Settings } from './types';
 const FORMAT = 'polygate-backup';
 const KDF = { N: 1 << 15, r: 8, p: 1 };
 const key = (passphrase: string, salt: Buffer, params = KDF) => scryptSync(passphrase, salt, 32, { N: params.N, r: params.r, p: params.p, maxmem: 128 * 1024 * 1024 });
-const checkPassphrase = (value: unknown) => { const p = String(value ?? ''); if (p.length < 8) throw new GatewayError('Choose a passphrase of at least 8 characters', 400); return p; };
+const checkPassphrase = (value: unknown) => { const p = String(value ?? ''); if (!checkPassphraseLenPolicy(p.length, backupPolicy)) throw new GatewayError('Choose a passphrase of at least 8 characters', 400); return p; };
 
 export function createBackup(rawPassphrase: unknown) {
   const passphrase = checkPassphrase(rawPassphrase);
@@ -28,33 +29,62 @@ export function createBackup(rawPassphrase: unknown) {
 export function openBackup(raw: unknown, rawPassphrase: unknown): Settings {
   const passphrase = checkPassphrase(rawPassphrase); let file: any;
   try { file = JSON.parse(String(raw)); } catch { throw new GatewayError('That is not a Polygate backup file', 400); }
-  if (!file || file.format !== FORMAT || file.version !== 1 || !file.kdf || typeof file.data !== 'string') throw new GatewayError('That is not a Polygate backup file', 400);
-  const params = { N: Number(file.kdf.N), r: Number(file.kdf.r), p: Number(file.kdf.p) };
-  // The file chooses the cost of the key derivation: refuse values that would tie the server up.
-  if (![1 << 14, 1 << 15, 1 << 16].includes(params.N) || params.r !== 8 || params.p !== 1) throw new GatewayError('That backup uses settings this version does not support', 400);
+  const params = { N: Number(file?.kdf?.N), r: Number(file?.kdf?.r), p: Number(file?.kdf?.p) };
+  const envCheck = validateBackupEnvelopePolicy({ format: String(file?.format ?? ''), version: Number(file?.version), hasKdf: Boolean(file?.kdf), hasData: typeof file?.data === 'string', kdfN: params.N, kdfR: params.r, kdfP: params.p }, backupPolicy);
+  if (!envCheck.ok) throw new GatewayError(envCheck.error === 'unsupported_kdf' ? 'That backup uses settings this version does not support' : 'That is not a Polygate backup file', 400);
   let text: string;
   try {
     const d = createDecipheriv('aes-256-gcm', key(passphrase, Buffer.from(file.kdf.salt, 'base64'), params), Buffer.from(file.iv, 'base64')); d.setAuthTag(Buffer.from(file.tag, 'base64'));
     text = Buffer.concat([d.update(Buffer.from(file.data, 'base64')), d.final()]).toString();
   } catch { throw new GatewayError('Wrong passphrase, or the backup file is damaged', 400); }
   let parsed: any; try { parsed = JSON.parse(text); } catch { throw new GatewayError('The backup could not be read', 400); }
-  const arrays = ['providers', 'routes', 'keys'];
-  // Object.assign below must never invoke the prototype setter: local-program checks run on this plain parsed object.
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.hasOwn(parsed, '__proto__') || arrays.some(k => !Array.isArray(parsed[k])) || !parsed.keys.length) throw new GatewayError('The backup does not hold usable settings', 400);
-  if (parsed.routes.some((r: any) => !r || typeof r.id !== 'string' || typeof r.kind !== 'string') || parsed.providers.some((p: any) => !p || typeof p.id !== 'string') || parsed.keys.some((k: any) => !k || typeof k.id !== 'string' || typeof k.value !== 'string')) throw new GatewayError('The backup does not hold usable settings', 400);
-  for (const name of arrays) if (new Set(parsed[name].map((v: any) => v.id)).size !== parsed[name].length) throw new GatewayError('The backup contains duplicate ids', 400);
-  for (const [name, min, max] of [['maxConcurrent', 0, 64], ['maxQueue', 0, 512], ['timeoutMs', 1000, 600000], ['retries', 0, 2]] as const) {
-    const value = parsed[name];
-    if (value !== undefined && (!Number.isInteger(value) || value < min || value > max)) throw new GatewayError('The backup does not hold usable queue settings', 400);
-  }
-  if (parsed.mcp !== undefined) {
+  const isPlain = Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
+  const providersValid = isPlain && Array.isArray(parsed.providers) && parsed.providers.every((p: any) => p && typeof p.id === 'string');
+  const routesValid = isPlain && Array.isArray(parsed.routes) && parsed.routes.every((r: any) => r && typeof r.id === 'string' && typeof r.kind === 'string');
+  const keysValid = isPlain && Array.isArray(parsed.keys) && parsed.keys.every((k: any) => k && typeof k.id === 'string' && typeof k.value === 'string');
+  const mcpPresent = isPlain && parsed.mcp !== undefined;
+  let mcpValid = true;
+  let mcpIds: string[] = [];
+  let mcpNames: string[] = [];
+  if (mcpPresent) {
     const m = parsed.mcp;
-    if (!m || typeof m !== 'object' || !Array.isArray(m.servers) || m.servers.some((s: any) => !s || typeof s.id !== 'string' || typeof s.name !== 'string' || !['stdio', 'http', 'sse'].includes(s.transport) || (s.transport === 'stdio' ? typeof s.command !== 'string' : typeof s.url !== 'string'))) throw new GatewayError('The backup does not hold usable MCP settings', 400);
-    for (const s of m.servers) {
-      for (const field of ['args', 'keys', 'disabledTools']) if (s[field] !== undefined && (!Array.isArray(s[field]) || s[field].some((v: unknown) => typeof v !== 'string'))) throw new GatewayError('The backup does not hold usable MCP settings', 400);
-      for (const field of ['headers', 'env']) if (s[field] !== undefined && (!s[field] || typeof s[field] !== 'object' || Array.isArray(s[field]) || Object.values(s[field]).some(v => typeof v !== 'string'))) throw new GatewayError('The backup does not hold usable MCP settings', 400);
+    mcpValid = Boolean(m && typeof m === 'object' && Array.isArray(m.servers) && m.servers.every((s: any) => s && typeof s.id === 'string' && typeof s.name === 'string' && ['stdio', 'http', 'sse'].includes(s.transport) && (s.transport === 'stdio' ? typeof s.command === 'string' : typeof s.url === 'string')));
+    if (mcpValid) {
+      for (const s of m.servers) {
+        for (const field of ['args', 'keys', 'disabledTools']) if (s[field] !== undefined && (!Array.isArray(s[field]) || s[field].some((v: unknown) => typeof v !== 'string'))) mcpValid = false;
+        for (const field of ['headers', 'env']) if (s[field] !== undefined && (!s[field] || typeof s[field] !== 'object' || Array.isArray(s[field]) || Object.values(s[field]).some(v => typeof v !== 'string'))) mcpValid = false;
+      }
+      mcpIds = m.servers.map((s: any) => s.id);
+      mcpNames = m.servers.map((s: any) => s.name);
     }
-    for (const field of ['id', 'name']) if (new Set(m.servers.map((s: any) => s[field])).size !== m.servers.length) throw new GatewayError('The backup contains duplicate MCP servers', 400);
+  }
+  const shape = validateBackupSettingsShapePolicy({
+    isPlainObject: isPlain,
+    hasProto: isPlain && Object.hasOwn(parsed, '__proto__'),
+    providersValid,
+    providerIds: providersValid ? parsed.providers.map((p: any) => p.id) : [],
+    routesValid,
+    routeIds: routesValid ? parsed.routes.map((r: any) => r.id) : [],
+    keysValid,
+    keyIds: keysValid ? parsed.keys.map((k: any) => k.id) : [],
+    maxConcurrent: isPlain ? parsed.maxConcurrent : undefined,
+    maxQueue: isPlain ? parsed.maxQueue : undefined,
+    timeoutMs: isPlain ? parsed.timeoutMs : undefined,
+    retries: isPlain ? parsed.retries : undefined,
+    mcpPresent,
+    mcpValid,
+    mcpIds,
+    mcpNames,
+  }, backupPolicy);
+  if (!shape.ok) {
+    const messages = {
+      unusable_settings: 'The backup does not hold usable settings',
+      duplicate_ids: 'The backup contains duplicate ids',
+      invalid_queue: 'The backup does not hold usable queue settings',
+      invalid_mcp: 'The backup does not hold usable MCP settings',
+      duplicate_mcp: 'The backup contains duplicate MCP servers',
+    };
+    throw new GatewayError(messages[shape.error!], 400);
   }
   const next = withBuiltIns({ ...initialSettings(), ...parsed, routes: parsed.routes.filter((r: any) => !r.ephemeral) });
   if (!next.routes.some(r => r.id === 'direct')) next.routes.unshift(initialSettings().routes[0]);

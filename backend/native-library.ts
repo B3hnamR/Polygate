@@ -38,11 +38,13 @@ export function desktopLibrary(library:string){
     pg_compatible_chat_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'u32'},
     pg_compatible_page_v1:{args:['buffer','buffer_length'],returns:'u64'},
     pg_vault_commit_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
+    pg_backup_policy_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
   });
   return {
     gate:(input:Buffer)=>handle.symbols.pg_dashboard_gate_v1(input,input),
     session:(key:Buffer,input:Buffer,out:Buffer)=>handle.symbols.pg_dashboard_session_v1(key,key,input,input,out,out),
     commit:(path:Buffer,packet:Buffer)=>handle.symbols.pg_vault_commit_v1(path,path,packet,packet),
+    backupPolicy:(input:Buffer,out:Buffer)=>handle.symbols.pg_backup_policy_v1(input,input,out,out),
     schedule:(input:Buffer,out:Buffer)=>handle.symbols.pg_provider_schedule_v1(input,input,out,out),
     undo:(present:number,a:Buffer,b:Buffer,c:Buffer,out:Buffer)=>
       handle.symbols.pg_agent_undo_v1(present,a,a,b,b,c,c,out,out),
