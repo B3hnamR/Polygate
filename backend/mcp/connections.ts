@@ -1,3 +1,4 @@
+import {lifecycle,type Snapshot} from './lifecycle';
 import {McpClient} from './client';
 import {channelFor,routeOf,plain} from './channels';
 import {RpcError,type McpTool} from './types';
@@ -17,11 +18,21 @@ function cancelConnecting(l: Live) { l.gen = (l.gen || 0) + 1; l.opening?.close(
 export const signature = (s: McpServer) => JSON.stringify([s.transport, s.url, s.headers, s.command, s.args, s.env, s.cwd, routeOf(s)]);
 const blank = (s: McpServer, state: Live['state'] = 'off'): Live => ({ state, error: '', tools: [], signature: signature(s), retryAt: 0, calls: 0, failures: 0, totalMs: 0 });
 export const timeoutOf = (s: McpServer) => Math.max(5, Math.min(600, s.timeoutSec || 60)) * 1000;
+function decide(s:McpServer,entry:Live|undefined,intent:Snapshot['intent']){
+  const enabled=s.enabled&&mcpConfig().enabled;
+  return lifecycle({intent,state:entry?.state??'off',enabled,
+    same:!!entry&&enabled&&entry.signature===signature(s),
+    opening:!!entry?.connecting,connected:!!entry?.client&&!entry.client.closed,
+    cooling:!!entry&&entry.retryAt>Date.now()},mcpBridge);
+}
+
 export function connect(s: McpServer): Promise<void> {
   let l = live.get(s.id); if (!l) { l = blank(s); live.set(s.id, l); }
   const sig = signature(s);
   // A connection still being made for the same settings is shared. One made for older settings is replaced: it keeps running but its result is dropped.
-  if (l.connecting && l.signature === sig) return l.connecting;
+  const decision=decide(s,l,'reconnect');
+  if(decision==='disable')return Promise.reject(new Error(s.name+' is switched off'));
+  if(decision==='join'&&l.connecting)return l.connecting;
   const entry = l; const gen = entry.gen = (entry.gen || 0) + 1;
   entry.opening?.close(); entry.client?.close(); entry.client = undefined; entry.state = 'connecting'; entry.error = ''; entry.signature = sig;
   const started = Date.now();
@@ -63,10 +74,11 @@ async function refreshTools(id: string, client: McpClient) {
 }
 // Ready to use, connecting first when needed. A server that just failed is not retried for 30 seconds, so a dead one does not slow every client.
 export async function ready(s: McpServer, waitMs: number) {
-  if (!s.enabled || !mcpConfig().enabled) throw new Error(`${s.name} is switched off`);
-  const l = live.get(s.id);
-  if (l?.state === 'ready' && l.client && l.signature === signature(s)) return l; // a connection made for older settings is not reused
-  if (l?.state === 'error' && l.retryAt > Date.now() && !l.connecting) throw new Error(l.error || `${s.name} is not connected`);
+  const l=live.get(s.id);
+  const action=decide(s,l,'acquire');
+  if(action==='disable')throw Error(s.name+' is switched off');
+  if(action==='reuse'&&l)return l;
+  if(action==='defer')throw Error(l?.error||s.name+' is not connected');
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([connect(s), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${s.name} is still connecting`)), waitMs); })]).finally(() => clearTimeout(timer));
   const current = live.get(s.id);
@@ -79,8 +91,9 @@ export function syncMcp() {
   for (const [id, l] of live) if (!ids.has(id)) { cancelConnecting(l); l.client?.close(); live.delete(id); }
   for (const s of cfg.servers) {
     const l = live.get(s.id);
-    if (!s.enabled || !cfg.enabled) { if (l) { cancelConnecting(l); l.client?.close(); l.client = undefined; l.state = 'off'; l.error = ''; } else live.set(s.id, blank(s)); continue; }
-    if (!l || l.state === 'off' || l.signature !== signature(s)) { if (!l) live.set(s.id, blank(s, 'connecting')); connect(s).catch(() => {}); }
+    const action=decide(s,l,'sync');
+    if (action==='disable') { if (l) { cancelConnecting(l); l.client?.close(); l.client = undefined; l.state = 'off'; l.error = ''; } else live.set(s.id, blank(s)); continue; }
+    if (action==='connect') { if (!l) live.set(s.id, blank(s, 'connecting')); connect(s).catch(() => {}); }
   }
 }
 export function stopMcp() { for (const l of live.values()) { cancelConnecting(l); l.client?.close(); l.client = undefined; } live.clear(); }
