@@ -16,6 +16,7 @@ struct Request<'a> {
     exit: super::compatible_exit::Exit,
     url: String,
     token: Option<String>,
+    freebuff: Option<super::freebuff_http::Transport>,
     mcp: Option<super::mcp_http::Transport>,
     provider: Option<super::provider_headers::Provider>,
     #[serde(borrow)]
@@ -60,6 +61,15 @@ pub(super) async fn handle(
         .await
         .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
     let input: Request<'_> = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if let Some(transport) = input.freebuff {
+        if input.token.is_some() || input.provider.is_some() || input.mcp.is_some() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let reply =
+            super::freebuff_http::send(client, input.exit, input.url, transport, input.chat)
+                .await?;
+        return Ok(upstream(reply));
+    }
     if let Some(transport) = input.mcp {
         if input.token.is_some() || input.provider.is_some() || input.chat.is_some() {
             return Err(StatusCode::BAD_REQUEST);

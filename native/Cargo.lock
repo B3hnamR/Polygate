@@ -2837,6 +2837,7 @@ name = "polygate-v2"
 version = "2.0.0"
 dependencies = [
  "axum",
+ "flate2",
  "futures-util",
  "libc",
  "open",
