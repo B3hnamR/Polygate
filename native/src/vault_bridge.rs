@@ -11,6 +11,8 @@ mod compatible_refusal;
 mod crypto;
 #[path = "dashboard/session.rs"]
 mod dashboard_session;
+#[path = "dashboard/throttle.rs"]
+mod dashboard_throttle;
 #[path = "routing/eligibility.rs"]
 mod eligibility;
 #[path = "providers/openai/envelope.rs"]
