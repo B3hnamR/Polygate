@@ -1,9 +1,11 @@
+import {DesktopGate,FailureGate} from './dashboard/throttle';
+export {gateKey,FailureGate} from './dashboard/throttle';
 import {issueSession,checkSession} from './dashboard/session';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
-import { settings, persist, stateDir, deriveKey, dashboardSession, equal } from './state';
+import { settings, persist, stateDir, deriveKey, dashboardSession, dashboardGate, equal } from './state';
 import { GatewayError } from './queue';
 const day = 86400000;
 const loopbackHost = /^(127\.0\.0\.1|localhost|\[?::1\]?)$/i;
@@ -46,35 +48,8 @@ export const isHttps = (req: IncomingMessage) => {
   const mode = serverConfig().cookieSecure; if (mode === '1') return true; if (mode === '0') return false;
   return serverConfig().trustProxy && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
 };
-// Sliding-window failure counter used for login attempts and invalid API keys.
-// IPv6 clients are counted per /64 (one customer's allocation), so cycling through addresses in one network does not reset the count.
-export function gateKey(ip: string) {
-  const v4 = ip.match(/^(?:::ffff:)?(\d+\.\d+\.\d+\.\d+)$/i); if (v4) return v4[1];
-  if (!ip.includes(':')) return ip;
-  const [head, tail = ''] = ip.toLowerCase().split('%')[0].split('::'); const left = head ? head.split(':') : []; const right = tail ? tail.split(':') : [];
-  const full = ip.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
-  return full.slice(0, 4).map(x => x.replace(/^0+(?=.)/, '')).join(':') + '::/64';
-}
-export class FailureGate {
-  private hits = new Map<string, number[]>();
-  constructor(private max: number, private windowMs: number, private capacity = 5000) {}
-  private recent(key: string) { const cutoff = Date.now() - this.windowMs; const list = (this.hits.get(key) || []).filter(t => t > cutoff); if (list.length) this.hits.set(key, list); else this.hits.delete(key); return list; }
-  retryAfter(ip: string) { const list = this.recent(gateKey(ip)); return list.length >= this.max ? Math.max(1, Math.ceil((list[0] + this.windowMs - Date.now()) / 1000)) : 0; }
-  // At capacity the least recently failing addresses are dropped. The map used to be cleared, which reset every lockout at once.
-  fail(ip: string) {
-    const key = gateKey(ip); const list = [...this.recent(key), Date.now()]; this.hits.delete(key); this.hits.set(key, list);
-    for (const old of this.hits.keys()) { if (this.hits.size <= this.capacity) break; this.hits.delete(old); }
-  }
-  clear(ip: string) { this.hits.delete(gateKey(ip)); }
-  reset() { this.hits.clear(); }
-  // Module-only test isolation: preserve both existing lockouts and nested timestamp arrays.
-  __captureTestState() {
-    const hits = structuredClone(this.hits);
-    return () => { this.hits = structuredClone(hits); };
-  }
-}
-export const loginGate = new FailureGate(5, 10 * 60000);
-export const keyGate = new FailureGate(30, 5 * 60000);
+export const loginGate=dashboardGate?new DesktopGate('login',dashboardGate):new FailureGate(5,600000);
+export const keyGate=dashboardGate?new DesktopGate('key',dashboardGate):new FailureGate(30,300000);
 // --- dashboard password ---
 const passwordFile = path.join(stateDir, 'admin-password.txt');
 const hashPassword = (password: string, salt = randomBytes(16).toString('hex')) => ({ salt, hash: scryptSync(password, salt, 32).toString('hex') });

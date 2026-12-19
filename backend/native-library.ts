@@ -4,6 +4,7 @@ export function desktopLibrary(library:string){
   if(!isAbsolute(library))throw Error('Expected the desktop vault library beside PolyGate');
   const {dlopen}=require('bun:ffi') as typeof import('bun:ffi');
   const handle=dlopen(library,{
+    pg_dashboard_gate_v1:{args:['buffer','buffer_length'],returns:'i32'},
     pg_dashboard_session_v1:{args:['buffer','buffer_length','buffer','buffer_length','buffer','buffer_length'],returns:'u32'},
     pg_network_eligible_v1:{args:['buffer','buffer_length'],returns:'i32'},
     pg_network_route_v1:{args:['buffer','buffer_length'],returns:'i32'},
@@ -15,6 +16,7 @@ export function desktopLibrary(library:string){
     pg_vault_commit_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
   });
   return {
+    gate:(input:Buffer)=>handle.symbols.pg_dashboard_gate_v1(input,input),
     session:(key:Buffer,input:Buffer,out:Buffer)=>handle.symbols.pg_dashboard_session_v1(key,key,input,input,out,out),
     commit:(path:Buffer,packet:Buffer)=>handle.symbols.pg_vault_commit_v1(path,path,packet,packet),
     eligible:(bytes:Buffer)=>handle.symbols.pg_network_eligible_v1(bytes,bytes),
