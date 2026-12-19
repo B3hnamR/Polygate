@@ -2,6 +2,7 @@
 mod batch;
 mod client;
 mod events;
+mod lifecycle;
 mod names;
 mod protocol;
 mod route;
@@ -13,6 +14,9 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
+    Lifecycle {
+        snapshot: lifecycle::Snapshot,
+    },
     Client {
         command: client::Command,
     },
@@ -46,6 +50,7 @@ enum Request {
 }
 fn convert(input: &[u8]) -> Option<Vec<u8>> {
     match serde_json::from_slice(input).ok()? {
+        Request::Lifecycle { snapshot } => serde_json::to_vec(lifecycle::action(snapshot)).ok(),
         Request::Client { command } => serde_json::to_vec(&client::plan(command)).ok(),
         Request::Route {
             routes,
