@@ -1,8 +1,11 @@
+#[path = "../blobs.rs"]
+mod blobs;
 mod store;
 #[cfg(test)]
 mod tests;
 mod walk;
 
+use blobs::link;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -10,7 +13,7 @@ use std::{
     io::{self, Read},
     path::PathBuf,
 };
-use store::{Saved, Store, link};
+use store::{Saved, Store};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
