@@ -10,12 +10,17 @@ use subtle::ConstantTimeEq;
 
 pub(super) const PREFIX: &str = "/_v2/normalize/";
 
+pub(super) fn authorized(secret: &str, headers: &HeaderMap) -> bool {
+    !secret.is_empty()
+        && headers
+            .get("x-pg-input")
+            .is_some_and(|h| bool::from(h.as_bytes().ct_eq(secret.as_bytes())))
+}
+
 // The worker has already authenticated the caller and parsed the original
 // 8 MiB request. The private round trip never forwards the caller's headers.
 pub(super) async fn handle(secret: &str, headers: &HeaderMap, kind: &str, body: Body) -> Response {
-    if !headers
-        .get("x-pg-input")
-        .is_some_and(|h| bool::from(h.as_bytes().ct_eq(secret.as_bytes())))
+    if !authorized(secret, headers)
         || !matches!(kind, "chat" | "completions" | "responses" | "anthropic")
     {
         return StatusCode::NOT_FOUND.into_response();

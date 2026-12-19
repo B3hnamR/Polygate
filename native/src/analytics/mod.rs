@@ -55,4 +55,5 @@ pub use summary::summary;
 mod parity;
 
 pub mod prometheus;
+pub(crate) mod usage_lookup;
 mod window;
