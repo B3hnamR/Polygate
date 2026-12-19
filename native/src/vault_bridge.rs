@@ -25,6 +25,8 @@ mod files;
 mod freebuff;
 #[path = "storage/layout.rs"]
 mod layout;
+#[path = "mcp/mod.rs"]
+mod mcp;
 #[path = "providers/messages/mod.rs"]
 mod messages_bridge;
 #[path = "routing/network.rs"]
