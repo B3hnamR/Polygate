@@ -1,3 +1,4 @@
+import {transform,type ProviderBridge} from '../native-transform';
 import prompts from './prompts.json';
 import {chatMessages,annotateMessages} from './messages';
 import { applyReasoningPolicy, applyReasoningGuidance, type Glm54ReasoningPolicy } from './reasoning';
@@ -46,7 +47,22 @@ export function bootstrapSystem(callerSystem?: any, harness = true) {
   ];
 }
 
-export function requestBody(chat:any, wireModel:string, cap:number, harness:boolean, policy:Glm54ReasoningPolicy, nativeAnthropic?:any) {
+export function requestBody(chat:any, wireModel:string, cap:number, harness:boolean, policy:Glm54ReasoningPolicy, nativeAnthropic?:any, bridge?:ProviderBridge) {
+  if (bridge) {
+    const native = !!nativeAnthropic && typeof nativeAnthropic === 'object';
+    const checks = native ? {n:chat.n,logprobs:chat.logprobs,top_logprobs:chat.top_logprobs} : undefined;
+    const source = native ? nativeAnthropic : chat;
+    const invalid = () => Error('Invalid native Z.ai generation request.');
+    const {payload} = transform({
+      kind:'zai', model:wireModel, chat:{source,checks,native,cap,harness,policy},
+    },bridge,invalid) ?? {};
+    if (typeof payload?.invalid === 'string') throw Error(payload.invalid);
+    const out = payload?.body;
+    if (out?.model !== wireModel || out.stream !== true || 'account' in out || 'account_id' in out
+      || !Array.isArray(out.messages) || !Array.isArray(out.system) || out.system[0]?.text !== ZCODE_IDENTITY
+      || !Number.isSafeInteger(out.max_tokens) || out.max_tokens < 1 || out.max_tokens > cap) throw invalid();
+    return out;
+  }
   const source = nativeAnthropic || chat;
   if (chat.n != null && (!Number.isInteger(chat.n) || chat.n !== 1)) throw new Error('Only n=1 is supported.');
   if (chat.logprobs != null && chat.logprobs !== false) throw new Error('logprobs is not supported.');

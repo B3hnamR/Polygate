@@ -5,7 +5,7 @@ import {convertMessages,SSE_BOUNDARY,sseData} from '../messages-stream';
 import {zaiUsage,isOverload} from '../messages-reference';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { persist, redactError, settings, ZAI_BASE, ZAI_ID, messagesFrame } from '../../state';
+import { persist, redactError, settings, ZAI_BASE, ZAI_ID, providerPayload, messagesFrame } from '../../state';
 import { resetTime } from '../../exhaustion';
 import { networkFetch, routeAfter, routeForProvider } from '../../transport';
 import { GatewayError } from '../../queue';
@@ -77,7 +77,7 @@ export function zaiBody(chat: any, model: string, deviceMid: string, sessionId: 
   const harness = zaiState().bootstrapHarness !== false;
   const cap = MODEL_CAPS[model]?.maxOutput ?? DEFAULT_MAX_OUTPUT;
   const policy = model.toLowerCase() === 'glm-5.4' ? zaiState().glm54Reasoning || {} : {};
-  const out = requestBody(chat, wireModel, cap, harness, policy, nativeAnthropic);
+  const out = requestBody(chat, wireModel, cap, harness, policy, nativeAnthropic, providerPayload);
   if (out.metadata == null || (typeof out.metadata === 'object' && !('user_id' in out.metadata))) {
     out.metadata = { ...(out.metadata || {}), user_id: JSON.stringify({ device_id: deviceMid, account_uuid: '', session_id: sessionId }) };
   }
