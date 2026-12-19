@@ -1,5 +1,5 @@
 import { GatewayError } from '../../queue';
-import { settings, persist, redactError } from '../../state';
+import { settings, persist, redactError, providerPayload } from '../../state';
 import { logEvent } from '../../logbook';
 import { routeForProvider, routeAfter, providerSwitches } from '../../transport';
 import { THEOS_FALLBACK_QUOTA_LOCK_MS, ADMISSION_WAIT_MS, ADMISSION_POLL_MS, acquireAccountSlot, buildDeepaiHeaders, captureCheckInFromPayload, deepaiAccounts, deepaiFetch, deepaiLane, deepaiModelUrl, deepaiState, detectLane, dropStickyAccount, ensureCheckIn, getDeepaiModelMeta, hasFreeAccountSlot, modelRequiresQuota, noteDeepaiRelay, parseDeepaiErrorResponse, parseRefreshAt, pickDeepaiAccount, releaseAccountSlot } from './pool';
@@ -34,7 +34,7 @@ export async function deepaiChat(
     : signal;
 
   let outbound: Record<string, any> = isResponses
-    ? chatToResponsesPayload(body, model.upstreamId)
+    ? chatToResponsesPayload(body, model.upstreamId,providerPayload)
     : { ...body, model: model.upstreamId, stream: true };
 
   if (!isResponses && cfg.presetDesktopShape && clientKeyId && shapeMemory.needed(clientKeyId)) {
