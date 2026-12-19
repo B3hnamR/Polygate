@@ -31,7 +31,7 @@ class AccessChanged extends RpcError { constructor(message: string) { super(mess
 export const mcpConfig = (): McpSettings => (settings.mcp ||= { enabled: true, builtin: true, servers: [] });
 const allowed = (key: ApiKey | undefined, keys?: string[]) => !key || !keys?.length || keys.includes(key.id);
 // ------------------------------------------------------------------------------------------------------------------- the hub's servers
-type Live = { state: 'off' | 'connecting' | 'ready' | 'error'; error: string; tools: McpTool[]; client?: McpClient; connecting?: Promise<void>; opening?: McpClient; gen?: number; signature: string; serverInfo?: { name?: string; version?: string }; protocol?: string; connectedAt?: number; retryAt: number; calls: number; failures: number; totalMs: number; lastCallAt?: number };
+type Live = { state: 'off' | 'connecting' | 'ready' | 'error'; error: string; tools: McpTool[]; client?: McpClient; connecting?: Promise<void>; opening?: McpClient; gen?: number; refresh?: number; signature: string; serverInfo?: { name?: string; version?: string }; protocol?: string; connectedAt?: number; retryAt: number; calls: number; failures: number; totalMs: number; lastCallAt?: number };
 const live = new Map<string, Live>();
 // Cancels a connection that is still being made: it is closed now (a local program stops), and whatever it reports when it ends is dropped.
 function cancelConnecting(l: Live) { l.gen = (l.gen || 0) + 1; l.opening?.close(); l.opening = undefined; l.connecting = undefined; }
@@ -47,7 +47,7 @@ function connect(s: McpServer): Promise<void> {
   entry.opening?.close(); entry.client?.close(); entry.client = undefined; entry.state = 'connecting'; entry.error = ''; entry.signature = sig;
   const started = Date.now();
   entry.connecting = detached(() => (async () => {
-    const client = new McpClient(channelFor(s), () => { void refreshTools(s.id).catch(() => {}); }, why => {
+    const client = new McpClient(channelFor(s), () => { void refreshTools(s.id,client).catch(() => {}); }, why => {
       if (entry.client !== client) return; entry.client = undefined; entry.state = 'error'; entry.error = why; entry.retryAt = Date.now() + 15000;
       logEvent('warn', 'mcp', `${s.name} disconnected: ${why}`, { server: s.name });
     });
@@ -69,9 +69,17 @@ function connect(s: McpServer): Promise<void> {
   })());
   return entry.connecting;
 }
-async function refreshTools(id: string) {
-  const s = mcpConfig().servers.find(x => x.id === id); const l = live.get(id); if (!s || !l?.client) return;
-  l.tools = await l.client.listTools(timeoutOf(s)); logEvent('info', 'mcp', `${s.name} now offers ${l.tools.length} tool(s)`, { server: s.name });
+async function refreshTools(id: string, client: McpClient) {
+  const server=mcpConfig().servers.find(s=>s.id===id);
+  const entry=live.get(id);
+  if(!server?.enabled||!mcpConfig().enabled||entry?.client!==client||client.closed)return;
+  const revision=entry.refresh=(entry.refresh??0)+1;
+  const tools=await client.listTools(timeoutOf(server));
+  const current=mcpConfig().servers.find(s=>s.id===id);
+  if(live.get(id)!==entry||entry.client!==client||client.closed||entry.refresh!==revision
+      ||!current?.enabled||!mcpConfig().enabled||entry.signature!==signature(current))return;
+  entry.tools=tools;
+  logEvent('info','mcp',current.name+' now offers '+tools.length+' tool(s)',{server:current.name});
 }
 // Ready to use, connecting first when needed. A server that just failed is not retried for 30 seconds, so a dead one does not slow every client.
 async function ready(s: McpServer, waitMs: number) {
