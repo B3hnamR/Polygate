@@ -13,12 +13,16 @@ static HUB: LazyLock<Hub> = LazyLock::new(|| {
         .expect("MCP protocol manifest")
 });
 
-pub(super) fn initialize(asked: &str, scope: &str, version: &str) -> Value {
-    let protocol = HUB
-        .protocols
+pub(super) fn negotiate(asked: &str) -> &'static str {
+    HUB.protocols
         .iter()
         .find(|p| p.as_str() == asked)
-        .unwrap_or(&HUB.protocols[0]);
+        .unwrap_or(&HUB.protocols[0])
+        .as_str()
+}
+
+pub(super) fn initialize(asked: &str, scope: &str, version: &str) -> Value {
+    let protocol = negotiate(asked);
     let (name, title) = if scope.is_empty() {
         ("polygate".to_owned(), "Polygate MCP hub".to_owned())
     } else {
