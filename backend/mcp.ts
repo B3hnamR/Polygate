@@ -50,13 +50,14 @@ function connect(s: McpServer): Promise<void> {
     const client = new McpClient(channelFor(s), () => { void refreshTools(s.id,client).catch(() => {}); }, why => {
       if (entry.client !== client) return; entry.client = undefined; entry.state = 'error'; entry.error = why; entry.retryAt = Date.now() + 15000;
       logEvent('warn', 'mcp', `${s.name} disconnected: ${why}`, { server: s.name });
-    });
+    },mcpBridge);
     entry.opening = client;
     try {
       // npx and uvx may download the server the first time, so local programs get longer to start.
       const wait = s.transport === 'stdio' ? 120000 : 30000;
       await client.connect(wait); const tools = await client.listTools(wait);
       if (live.get(s.id) !== entry || entry.gen !== gen) { client.close(); return entry.gen !== gen ? entry.connecting : undefined; }
+      if(client.closed)throw Error('Disconnected');
       Object.assign(entry, { client, tools, state: 'ready', error: '', serverInfo: client.info?.serverInfo, protocol: client.info?.protocolVersion, connectedAt: Date.now(), retryAt: 0 });
       logEvent('info', 'mcp', `${s.name} connected: ${tools.length} tool(s) in ${Date.now() - started} ms`, { server: s.name, transport: s.transport, route: s.transport === 'stdio' ? undefined : routeOf(s), serverInfo: client.info?.serverInfo, protocol: client.info?.protocolVersion });
     } catch (e) {
@@ -409,7 +410,7 @@ export function mcpState(req: IncomingMessage) {
 }
 // Connects to a server that is not saved yet (or saved with changes) and lists its tools, then disconnects.
 export async function testServer(s: McpServer) {
-  const started = Date.now(); const client = new McpClient(channelFor(s), () => {}, () => {});
+  const started = Date.now(); const client = new McpClient(channelFor(s), () => {}, () => {},mcpBridge);
   try { const wait = s.transport === 'stdio' ? 120000 : 30000; await client.connect(wait); const tools = await client.listTools(wait); return { ok: true, ms: Date.now() - started, serverInfo: client.info?.serverInfo, protocol: client.info?.protocolVersion, tools: tools.map(t => ({ name: t.name, description: t.description })) }; }
   catch (e) { return { ok: false, ms: Date.now() - started, error: plain(e) }; }
   finally { client.close(); }
