@@ -8,7 +8,8 @@ import type {GenerationAccounting} from '../../providers';
 import {GatewayError} from '../../queue';
 import {routeForProvider} from '../../transport';
 import {accountKey,fallbackModels,options,problem} from './options';
-import {persist,providerCatalog,providerPayload,providerSchedule} from '../../state';
+import {computeQwenHealth,decideQwenFailure} from './policy';
+import {persist,providerCatalog,providerPayload,providerSchedule,qwenPolicy} from '../../state';
 import {toOpenAI} from '../zai/provider';
 import {accountRead,qPool,qSession,usable} from './auth';
 export {qwenAccounts} from './auth';
@@ -49,8 +50,10 @@ export async function qwenCatalog(route:string){
 export async function qwenInspect(p:Provider){
   const catalog=await qwenCatalog(routeForProvider(p,'',true).id);
   const all=qPool().accounts;
-  return {catalog,health:{healthy:all.filter(usable).length,total:all.length,lowCredit:all.filter(a=>a.credits!==null&&a.credits>0&&a.credits<10).length,
-    zeroCredit:all.filter(a=>a.credits===0).length,reauth:all.filter(a=>a.disabled).length}};
+  return {catalog,health:computeQwenHealth(
+    all.map(a=>({usable:usable(a),disabled:Boolean(a.disabled),credits:a.credits})),
+    qwenPolicy,
+  )};
 }
 const candidates=(id:string)=>qPool().accounts.filter(a=>usable(a)&&Object.hasOwn(a.formats||{},id));
 export function qwenCapacity(p:Provider,id:string){
@@ -156,22 +159,33 @@ export async function qwenChat(id:string,chat:any,signal:AbortSignal,route:strin
     if(rawErr)try{details=JSON.parse(rawErr);}catch{}
     const errCode=String(details?.error?.code??details?.code??'');
     const empty=r.status===402||/balance_insufficient|insufficient[_ ]balance|insufficient[_ ]quota|quota[_ ]exceeded|balance is not enough|out of credits/i.test(errCode+' '+rawErr);
-    if(!empty&&![401,429].includes(r.status)){accounting?.failed();return r;}
-    if(r.status===401){
-      if(a.session===session)delete a.session;
-      if(!retried.has(a)){
-        retried.add(a);position--;persist();
-        await r.body?.cancel();accounting?.failed();continue;
-      }
+    const retry=Number(r.headers.get('retry-after'))||0;
+    const opts=options();
+    const decision=decideQwenFailure({
+      status:r.status,
+      emptyBalance:empty,
+      hasRetried:retried.has(a),
+      hasNext:a!==order.at(-1),
+      retryAfterSeconds:retry,
+      failures:a.failures||0,
+      rateSeconds:opts.rateSeconds,
+      balanceMinutes:opts.balanceMinutes,
+      now:Date.now(),
+    },qwenPolicy);
+    if(decision.clearSession&&a.session===session)delete a.session;
+    if(decision.cooldownUntil!==null){
+      a.failures=decision.nextFailures;
+      a.cooldown=decision.cooldownUntil;
     }
-    else{
-      const retry=Number(r.headers.get('retry-after'))||0;
-      if(empty)a.failures=(a.failures||0)+1;
-      const seconds=!empty?options().rateSeconds:Math.min(3600,options().balanceMinutes*60*2**((a.failures||1)-1));
-      a.cooldown=Date.now()+1000*Math.max(seconds,retry);
+    if(decision.action==='return'){
+      if(decision.clearSession||decision.cooldownUntil!==null)persist();
+      accounting?.failed();return r;
+    }
+    if(decision.action==='retry_auth'){
+      retried.add(a);position--;persist();
+      await r.body?.cancel();accounting?.failed();continue;
     }
     persist();
-    if(a===order.at(-1)){accounting?.failed();return r;}
     await r.body?.cancel();accounting?.failed();
   }
   throw new GatewayError('QwenWork account availability changed. Retry the request.',503);

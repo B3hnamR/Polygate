@@ -1,7 +1,8 @@
 import catalog from './catalog.json';
 import {readUsage} from '../../storage/usage-lookup';
 import type {QwenAccount,Model} from '../../types';
-import {standaloneDatabase,settings,persist} from '../../state';
+import {standaloneDatabase,settings,persist,qwenPolicy} from '../../state';
+import {validateQwenOptionsPolicy} from './policy';
 import {GatewayError} from '../../queue';
 
 export const qDefaults={paceMs:500,rateSeconds:30,balanceMinutes:10,refreshMinutes:15,loginMinutes:5,
@@ -9,15 +10,14 @@ export const qDefaults={paceMs:500,rateSeconds:30,balanceMinutes:10,refreshMinut
 export type QOptions=typeof qDefaults;
 export const options=():QOptions=>({...qDefaults,...settings.qwenwork?.options});
 export function saveOptions(input:any){
-  const next=options();
-  for(const [key,min,max] of [['paceMs',100,10000],['rateSeconds',5,3600],['balanceMinutes',1,60],
-    ['refreshMinutes',0,1440],['loginMinutes',1,30]] as const){
-    const value=input?.[key];
-    if(!Number.isInteger(value)||value<min||value>max)throw new GatewayError('Invalid QwenWork setting '+key,400);
-    next[key]=value;
+  const decision=validateQwenOptionsPolicy(input,qwenPolicy);
+  if(!decision.ok||!decision.options){
+    if(decision.invalidKey&&decision.invalidKey!=='effort'&&decision.invalidKey!=='fallback'){
+      throw new GatewayError('Invalid QwenWork setting '+decision.invalidKey,400);
+    }
+    throw new GatewayError('Invalid QwenWork settings.',400);
   }
-  if(!['auto','low','medium','high','none'].includes(input.effort)||typeof input.fallback!=='boolean')throw new GatewayError('Invalid QwenWork settings.',400);
-  next.effort=input.effort;next.fallback=input.fallback;
+  const next:QOptions=decision.options;
   settings.qwenwork!.options=next;persist();return next;
 }
 

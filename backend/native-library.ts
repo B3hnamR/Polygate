@@ -8,6 +8,7 @@ export function desktopLibrary(library:string){
     pg_dashboard_session_v1:{args:['buffer','buffer_length','buffer','buffer_length','buffer','buffer_length'],returns:'u32'},
     pg_provider_schedule_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
     pg_agent_undo_v1:{args:['u32','buffer','buffer_length','buffer','buffer_length','buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
+    pg_qwenwork_policy_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
     pg_qwenwork_quota_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
     pg_workbuddy_balance_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
     pg_workbuddy_policy_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
@@ -41,6 +42,7 @@ export function desktopLibrary(library:string){
     schedule:(input:Buffer,out:Buffer)=>handle.symbols.pg_provider_schedule_v1(input,input,out,out),
     undo:(present:number,a:Buffer,b:Buffer,c:Buffer,out:Buffer)=>
       handle.symbols.pg_agent_undo_v1(present,a,a,b,b,c,c,out,out),
+    qwenPolicy:(input:Buffer,out:Buffer)=>handle.symbols.pg_qwenwork_policy_v1(input,input,out,out),
     qwenQuota:(input:Buffer,out:Buffer)=>handle.symbols.pg_qwenwork_quota_v1(input,input,out,out),
     buddyBalance:(input:Buffer,out:Buffer)=>handle.symbols.pg_workbuddy_balance_v1(input,input,out,out),
     buddyPolicy:(input:Buffer,out:Buffer)=>handle.symbols.pg_workbuddy_policy_v1(input,input,out,out),
