@@ -8,6 +8,7 @@ export function desktopLibrary(library:string){
     pg_dashboard_session_v1:{args:['buffer','buffer_length','buffer','buffer_length','buffer','buffer_length'],returns:'u32'},
     pg_provider_schedule_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
     pg_agent_undo_v1:{args:['u32','buffer','buffer_length','buffer','buffer_length','buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
+    pg_agent_diff_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
     pg_mcp_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
     pg_freebuff_policy_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
     pg_deepai_reply_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
@@ -31,6 +32,7 @@ export function desktopLibrary(library:string){
     schedule:(input:Buffer,out:Buffer)=>handle.symbols.pg_provider_schedule_v1(input,input,out,out),
     undo:(present:number,a:Buffer,b:Buffer,c:Buffer,out:Buffer)=>
       handle.symbols.pg_agent_undo_v1(present,a,a,b,b,c,c,out,out),
+    agentDiff:(input:Buffer,out:Buffer)=>handle.symbols.pg_agent_diff_v1(input,input,out,out),
     mcpBridge:(input:Buffer,out:Buffer)=>handle.symbols.pg_mcp_v1(input,input,out,out),
     freebuffPolicy:(input:Buffer,out:Buffer)=>handle.symbols.pg_freebuff_policy_v1(input,input,out,out),
     deepaiReply:(input:Buffer,out:Buffer)=>handle.symbols.pg_deepai_reply_v1(input,input,out,out),

@@ -1,4 +1,5 @@
 //! Binary undo ABI. Absence and a present zero-byte file are distinct.
+mod diff;
 mod merge;
 #[cfg(test)]
 mod tests;
