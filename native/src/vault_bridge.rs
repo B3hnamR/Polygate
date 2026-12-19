@@ -9,6 +9,8 @@ mod compatible_limits;
 mod compatible_refusal;
 #[path = "storage/crypto.rs"]
 mod crypto;
+#[path = "dashboard/session.rs"]
+mod dashboard_session;
 #[path = "routing/eligibility.rs"]
 mod eligibility;
 #[path = "providers/openai/envelope.rs"]
