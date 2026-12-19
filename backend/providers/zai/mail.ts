@@ -5,7 +5,16 @@ import { join } from 'node:path';
 import mailWorkerModule from '../../../resources/mail-worker/src/index.js' with { type: 'text' };
 import { logEvent } from '../../logbook';
 import { GatewayError } from '../../queue';
-import { persist, redactError, settings, providerData } from '../../state';
+import { persist, redactError, settings, providerData, zaiMailPolicy } from '../../state';
+import {
+  isCustomInboxUrlPolicy,
+  isDisposableRulePolicy,
+  normalizeDomainPolicy,
+  normalizeInboxUrlPolicy,
+  ruleFingerprintPolicy,
+  ruleSemanticsPolicy,
+  validDomainPolicy,
+} from './mail-policy';
 import type { ZaiMailDomain, ZaiMailSettings } from '../../types';
 import { zaiState } from './pool';
 
@@ -91,11 +100,11 @@ function isDomainRouted(mail: VerifiedMailSettings, domain: VerifiedMailDomain):
 }
 
 export function normalizeDomain(raw: unknown): string {
-  return String(raw || '').trim().toLowerCase().replace(/^@+/, '');
+  return normalizeDomainPolicy(raw, zaiMailPolicy);
 }
 
 export function validDomain(domain: string): boolean {
-  return DOMAIN_RE.test(domain);
+  return validDomainPolicy(domain, zaiMailPolicy);
 }
 
 export function domainsInUse(mail = mailState()): string[] {
@@ -202,30 +211,13 @@ export function clearBlockedDomains(): string[] {
 }
 
 export function normalizeInboxUrl(raw: string): string {
-  const u = raw.trim().replace(/\/+$/, '');
-  if (!u) return '';
-  let parsed: URL;
-  try {
-    parsed = new URL(u);
-  } catch {
-    throw new GatewayError('Invalid Worker inbox URL', 400);
-  }
-  if (!/^https?:$/.test(parsed.protocol) || parsed.search || parsed.hash || parsed.username || parsed.password) {
-    throw new GatewayError('Use the exact production /inbox URL without query parameters', 400);
-  }
-  if (!['', '/', '/inbox', '/inbox/'].includes(parsed.pathname)) {
-    throw new GatewayError('Use the exact production /inbox URL without query parameters', 400);
-  }
-  return `${parsed.origin}/inbox`;
+  const res = normalizeInboxUrlPolicy(raw, zaiMailPolicy);
+  if (!res.ok) throw new GatewayError(res.error, 400);
+  return res.url;
 }
 
 export function isCustomInboxUrl(raw?: string): boolean {
-  try {
-    const norm = normalizeInboxUrl(raw || '');
-    return !!norm && !new URL(norm).hostname.toLowerCase().endsWith('.workers.dev');
-  } catch {
-    return false;
-  }
+  return isCustomInboxUrlPolicy(raw, zaiMailPolicy);
 }
 
 export function updateMailSettings(patch: Record<string, any>) {
@@ -730,32 +722,15 @@ export async function deployMailWorker(opts: CfAuthOverride & { workerName?: str
 }
 
 function ruleSemantics(rule: any) {
-  return {
-    enabled: Boolean(rule?.enabled),
-    actions: Array.isArray(rule?.actions)
-      ? rule.actions.map((a: any) => ({ type: String(a?.type || ''), value: Array.isArray(a?.value) ? a.value : [] }))
-      : [],
-    matchers: Array.isArray(rule?.matchers)
-      ? rule.matchers.map((m: any) => ({ type: String(m?.type || ''), field: String(m?.field || ''), value: String(m?.value || '') }))
-      : [],
-  };
+  return ruleSemanticsPolicy(rule, zaiMailPolicy);
 }
 
 function ruleFingerprint(zoneId: string, domain: string, worker: string, rule: any): string {
-  const payload = JSON.stringify([zoneId, domain, worker, rule || {}]);
-  return createHash('sha256').update(payload).digest('hex');
+  return ruleFingerprintPolicy(zoneId, domain, worker, rule, zaiMailPolicy);
 }
 
 function isDisposableRule(rule: any, expected: ReturnType<typeof ruleSemantics>): boolean {
-  if (!rule || Object.keys(rule).length === 0) return true;
-  const sem = ruleSemantics(rule);
-  if (JSON.stringify(sem) === JSON.stringify(expected)) return true;
-  return (
-    sem.enabled === false &&
-    sem.actions.length === 1 &&
-    sem.actions[0].type === 'drop' &&
-    sem.actions[0].value.length === 0
-  );
+  return isDisposableRulePolicy(rule, expected, zaiMailPolicy);
 }
 
 export async function configureEmailRouting(

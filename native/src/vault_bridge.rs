@@ -73,6 +73,8 @@ mod plan_policy;
 mod provider_bridge;
 #[path = "providers/schedule.rs"]
 mod provider_schedule;
+#[path = "providers/qwenwork/generator_policy.rs"]
+mod qwenwork_generator_policy;
 #[path = "providers/qwenwork/policy.rs"]
 mod qwenwork_policy;
 #[path = "providers/qwenwork/quota.rs"]
@@ -95,6 +97,8 @@ mod zai_claims_policy;
 mod zai_generator_policy;
 #[path = "providers/zai/import_policy.rs"]
 mod zai_import_policy;
+#[path = "providers/zai/mail_policy.rs"]
+mod zai_mail_policy;
 #[path = "providers/zai/policy.rs"]
 mod zai_policy;
 

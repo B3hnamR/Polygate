@@ -23,7 +23,13 @@ const qwenMailReady = () => withMailScope('qwenwork', () => isMailReady());
 const qwenUsableDomains = () => withMailScope('qwenwork', () => usableMailDomains());
 const qwenPollCode = (email: string, opts: Parameters<typeof pollVerificationCode>[1]) => withMailScope('qwenwork', () => pollVerificationCode(email, opts));
 const qwenPollLink = (email: string, opts: Parameters<typeof pollVerificationLink>[1]) => withMailScope('qwenwork', () => pollVerificationLink(email, opts));
-import { persist, redactError, settings, providerData } from '../../state';
+import { persist, redactError, settings, providerData, qwenGeneratorPolicy } from '../../state';
+import {
+  normalizeQwenSourcesPolicy,
+  parsePlaywrightProxyPolicy,
+  qwenPageLooksRealPolicy,
+  trustedVerificationLinkPolicy,
+} from './generator-policy';
 import { surfsharkRegionsReady, surfsharkVirtualRoute } from '../../surfshark';
 import { networkFetch, usableProxy } from '../../transport';
 import { warpTarget } from '../../warp';
@@ -485,12 +491,9 @@ const VALID_SOURCES = new Set<QwenExitSource>(['psiphon', 'surfshark', 'routes',
 const exitHistory = { last: '' };
 
 function normalizeSources(opts: Pick<SignupOptions, 'source' | 'sources'>): QwenExitSource[] {
-  const raw: QwenExitSource[] = opts.sources?.length ? opts.sources : opts.source ? [opts.source] : ['direct'];
-  const unique = [...new Set(raw)];
-  for (const s of unique) {
-    if (!VALID_SOURCES.has(s)) throw new GatewayError('Unknown signup IP source.', 400);
-  }
-  return unique;
+  const res = normalizeQwenSourcesPolicy(opts.source, opts.sources, qwenGeneratorPolicy);
+  if (!res.ok) throw new GatewayError(res.error, 400);
+  return res.sources as QwenExitSource[];
 }
 
 export async function resolveQwenExit(
@@ -812,18 +815,13 @@ async function probeExit(rec: WorkerRecord, signal: AbortSignal): Promise<void> 
 }
 
 export function qwenPageLooksReal(status: number, contentType: string, body: string): boolean {
-  return status >= 200 && status < 300 && contentType.includes('html') && body.length >= 1500 && body.toLowerCase().includes('qwenwork');
+  return qwenPageLooksRealPolicy(status, contentType, body, qwenGeneratorPolicy);
 }
 
 export function playwrightProxy(raw: string): { server: string; username?: string; password?: string } | undefined {
-  if (!raw) return undefined;
-  const u = URL.parse(raw);
-  if (!u || !u.hostname || !u.port) throw new GatewayError('Invalid proxy URL for the signup browser.', 400);
-  return {
-    server: `${u.protocol}//${u.hostname}:${u.port}`,
-    ...(u.username ? { username: decodeURIComponent(u.username) } : {}),
-    ...(u.password ? { password: decodeURIComponent(u.password) } : {}),
-  };
+  const res = parsePlaywrightProxyPolicy(raw, qwenGeneratorPolicy);
+  if (!res.ok) throw new GatewayError(res.error, 400);
+  return res.proxy;
 }
 
 export async function startSignup(p: Provider, opts: SignupOptions = {}): Promise<{ job: SignupJob }> {
@@ -1143,13 +1141,7 @@ async function runSignup(rec: WorkerRecord, o: {
 }
 
 export function isTrustedVerificationLink(raw: string): string {
-  try {
-    const u = new URL(raw);
-    if (u.protocol === 'https:' && !u.username && !u.password && /(^|\.)qwenwork\.ai$/i.test(u.hostname)) {
-      return u.toString();
-    }
-  } catch { /* malformed link */ }
-  return '';
+  return trustedVerificationLinkPolicy(raw, qwenGeneratorPolicy);
 }
 
 async function applyVerificationHit(
