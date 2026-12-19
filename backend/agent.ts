@@ -1,3 +1,4 @@
+import {readUsage} from './storage/usage-lookup';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -910,7 +911,7 @@ export async function agentApi(req: IncomingMessage, res: ServerResponse, pathna
     const after = eventJournal(s.id).seq, stream = streamStates.get(folderKey(s.folder));
     // These are controller capture boundaries, NOT an engine history watermark.
     const reconnect = { epoch: eventEpoch, before, after, stream: stream?.generation || 0, connected: !!stream?.connected, interrupted: !streamBefore.connected || !stream?.connected || streamBefore.generation !== stream?.generation };
-    return json(res, 200, { session: { ...summary(info), mode: s.mode || modeOf(info?.agent || '') }, messages: messages || [], inbox: Array.isArray(inbox) ? inbox.filter((x: any) => x?.type === 'user') : [], pending: [...s.pending.values()], recording: s.completions.filter(c=>!c.message).map(c=>({id:c.id,at:c.at,files:c.files.map(f=>f.file)})), paused: s.paused || '', busy: !!active?.[s.id], usage: sessionUsage(s.id), reconnect });
+    return json(res, 200, { session: { ...summary(info), mode: s.mode || modeOf(info?.agent || '') }, messages: messages || [], inbox: Array.isArray(inbox) ? inbox.filter((x: any) => x?.type === 'user') : [], pending: [...s.pending.values()], recording: s.completions.filter(c=>!c.message).map(c=>({id:c.id,at:c.at,files:c.files.map(f=>f.file)})), paused: s.paused || '', busy: !!active?.[s.id], usage: await readUsage('agent',s.id,()=>sessionUsage(s.id)), reconnect });
   }
   // A message waiting in the queue: taken back (it never reaches the agent), or sent to the agent now as steering.
   if ((pathname === '/admin/agent/session/inbox/cancel' || pathname === '/admin/agent/session/inbox/steer') && method === 'POST') {

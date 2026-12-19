@@ -1,3 +1,4 @@
+import {readUsage} from '../../storage/usage-lookup';
 import type {QwenAccount,Model} from '../../types';
 import {db,settings,persist} from '../../state';
 import {GatewayError} from '../../queue';
@@ -52,9 +53,9 @@ export function problem(a:QwenAccount,operation:string,code:number){
   list.unshift({time:Date.now(),operation,code});list.length=Math.min(20,list.length);
   persist();
 }
-export function details(a:QwenAccount){
+export async function details(a:QwenAccount){
   const id=accountKey(a);
-  const usage=db.query('SELECT COALESCE(SUM(requests),0) requests,COALESCE(SUM(errors),0) errors,COALESCE(SUM(input),0) input,COALESCE(SUM(output),0) output,COALESCE(SUM(ms),0) ms FROM usage_accounts_daily WHERE account=? AND day>=?').get(id,Math.floor(Date.now()/86400000)-29);
+  const usage=await readUsage('account',id,()=>db.query('SELECT COALESCE(SUM(requests),0) requests,COALESCE(SUM(errors),0) errors,COALESCE(SUM(input),0) input,COALESCE(SUM(output),0) output,COALESCE(SUM(ms),0) ms FROM usage_accounts_daily WHERE account=? AND day>=?').get(id,Math.floor(Date.now()/86400000)-29));
   return {usage,problems:a.problems||[],history:a.history,plan:a.subscription||{},balance:a.balance||{},
     expires:a.expires,sessionExpires:a.session?.expires,checked:a.checked,balanceChecked:a.balanceChecked,
     accountModels:Object.keys(a.formats||{}).length};
