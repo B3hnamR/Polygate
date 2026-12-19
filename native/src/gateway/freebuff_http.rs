@@ -12,6 +12,10 @@ use url::Url;
 #[serde(rename_all = "camelCase")]
 enum Operation {
     BearerChat,
+    SessionRead,
+    SessionWrite,
+    SessionDelete,
+    AgentRun,
     WebChat,
     WebRead,
     DeleteThread,
@@ -30,6 +34,25 @@ impl Transport {
         use Operation::*;
         let method = match self.operation {
             BearerChat if path.ends_with("/api/v1/chat/completions") => Method::POST,
+            SessionRead if path.ends_with("/api/v1/freebuff/session") => Method::GET,
+            SessionWrite
+                if [
+                    "/api/v1/freebuff/session",
+                    "/api/v1/freebuff/session/admission",
+                    "/api/v1/freebuff/session/reuse",
+                ]
+                .iter()
+                .any(|suffix| path.ends_with(*suffix)) =>
+            {
+                Method::POST
+            }
+            SessionDelete
+                if path.ends_with("/api/v1/freebuff/session")
+                    || path.ends_with("/api/v1/freebuff/session/attempt") =>
+            {
+                Method::DELETE
+            }
+            AgentRun if path.ends_with("/api/v1/agent-runs") => Method::POST,
             WebChat if path.ends_with("/api/chat/stream") => Method::POST,
             WebRead
                 if [
@@ -62,22 +85,38 @@ impl Transport {
     }
 
     fn fields(&self, method: &Method) -> Result<HeaderMap, StatusCode> {
-        let bearer = self.operation == Operation::BearerChat;
+        use Operation::*;
+        let session = matches!(self.operation, SessionRead | SessionWrite | SessionDelete);
+        let chat = self.operation == BearerChat;
+        let bearer = session || chat || self.operation == AgentRun;
         let mut result = HeaderMap::new();
         for (key, value) in &self.headers {
             let allowed = match key.as_str() {
                 "user-agent" | "accept" => true,
-                "content-type" => *method == Method::POST && value == "application/json",
-                "cookie" | "origin" | "referer" | "x-freebuff-instance-id" => !bearer,
-                "authorization"
-                | "x-freebuff-client-version"
-                | "x-fb-timezone"
-                | "x-freebuff-sse-gzip-recovery"
-                | "x-freebuff-acting-user-id"
-                | "x-freebuff-catalog-fetch"
+                "content-type" => {
+                    (bearer || *method == Method::POST) && value == "application/json"
+                }
+                "cookie" | "origin" | "referer" => !bearer,
+                "x-freebuff-instance-id" => !bearer || session,
+                "authorization" | "x-freebuff-client-version" | "x-fb-timezone" => bearer,
+                "x-freebuff-env" => session || self.operation == AgentRun,
+                "x-freebuff-sse-gzip-recovery" | "x-freebuff-acting-user-id" => chat,
+                "x-freebuff-catalog-fetch"
                 | "x-freebuff-device-key"
                 | "x-freebuff-device-ts"
-                | "x-freebuff-device-sig" => bearer,
+                | "x-freebuff-device-sig" => session || chat,
+                "x-freebuff-catalog-protocol"
+                | "x-freebuff-reuse-instance-id"
+                | "x-freebuff-model"
+                | "x-freebuff-wallet-spend-limit"
+                | "x-freebuff-include-unused-rate-limits"
+                | "x-freebuff-compact-session"
+                | "x-freebuff-multi-session"
+                | "x-freebuff-heartbeat"
+                | "x-freebuff-takeover-instance-id"
+                | "x-freebuff-session-renewal-id"
+                | "x-freebuff-purchase-continuity"
+                | "x-freebuff-desktop-attempt-id" => session,
                 _ => false,
             };
             if !allowed {

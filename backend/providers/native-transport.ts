@@ -61,7 +61,8 @@ export function nativeSender(url:string,token?:string,body?:string,provider?:Pro
   return (exit,attempt)=>nativeCompatible(exit,url,token,attempt,body,provider);
 }
 
-export function freebuffSender(url:string,operation:'bearerChat'|'webChat'|'webRead'|'deleteThread',
+export function freebuffSender(url:string,operation:'bearerChat'|'webChat'|'webRead'|'deleteThread'
+    |'sessionRead'|'sessionWrite'|'sessionDelete'|'agentRun',
     headers:Record<string,string>,body?:string,gzip=false):CompatibleSender|undefined{
   if(!hasCompatibleTransport())return;
   return (exit,signal)=>{

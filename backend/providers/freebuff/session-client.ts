@@ -1,13 +1,12 @@
+import {sessionFetch,sessionJson} from './session-transport';
 import crypto from 'node:crypto';
 import { cancellable } from '../../cancel';
 import { GatewayError } from '../../queue';
-import { networkFetch } from '../../transport';
 import { freebuffState } from './pool';
 import { FREEBUFF_CATALOG_FETCH_HEADER, FREEBUFF_CATALOG_PROTOCOL_HEADER, FREEBUFF_CATALOG_PROTOCOL_VERSION, FREEBUFF_CATALOG_STALE_ERROR, freebuffCatalogManager, isCatalogStaleError } from './catalog';
 import { freebuffDeviceSigner, isFreebuffDeviceKeyUnknownError } from './signing';
 import type { FreebuffAccount } from '../../types';
 import { FREEBUFF_SESSION_PATH, FREEBUFF_SESSION_ADMISSION_PATH, FREEBUFF_SESSION_REUSE_PATH, FREEBUFF_SESSION_ATTEMPT_PATH, FREEBUFF_INSTANCE_HEADER, FREEBUFF_REUSE_INSTANCE_HEADER, FREEBUFF_MODEL_HEADER, FREEBUFF_WALLET_SPEND_LIMIT_HEADER, FREEBUFF_INCLUDE_UNUSED_RATE_LIMITS_HEADER, FREEBUFF_COMPACT_SESSION_HEADER, FREEBUFF_MULTI_SESSION_HEADER, FREEBUFF_HEARTBEAT_HEADER, FREEBUFF_TAKEOVER_INSTANCE_HEADER, FREEBUFF_SESSION_RENEWAL_HEADER, FREEBUFF_PURCHASE_CONTINUITY_HEADER, FREEBUFF_DESKTOP_ATTEMPT_HEADER, newFreebuffCliInstanceId, freebuffCliAttemptId, codebuffBaseOf, bearerHeaders } from './session-protocol';
-import { fetchJson } from './web-client';
 
 // ===========================================================================
 // Bearer PAT Protocol Endpoints + CLI v0.2.39 Session Admission & Signing
@@ -119,7 +118,7 @@ export async function bearerGetSession(
     catalogFetchId: opts?.catalogFetchId,
     useCatalog: opts?.useCatalog,
   });
-  const { status, data, raw } = await fetchJson(
+  const { status, data, raw } = await sessionJson(
     url,
     { method: 'GET', headers, signal: signal ?? cancellable(20_000) },
     routeId,
@@ -174,7 +173,7 @@ export async function bearerAdmitSession(
     });
     return {
       url,
-      ...(await fetchJson(
+      ...(await sessionJson(
         url,
         { method: 'POST', headers, body, signal: opts.signal ?? cancellable(20_000) },
         routeId,
@@ -235,7 +234,7 @@ export async function bearerReuseSession(
   signal?: AbortSignal,
 ) {
   const url = `${codebuffBaseOf()}${FREEBUFF_SESSION_REUSE_PATH}`;
-  const { status, data, raw } = await fetchJson(
+  const { status, data, raw } = await sessionJson(
     url,
     {
       method: 'POST',
@@ -269,7 +268,7 @@ export async function bearerHeartbeat(
     instanceId,
     compact,
   });
-  const resp = await networkFetch(
+  const resp = await sessionFetch(
     url,
     { method: 'GET', headers, signal: cancellable(15_000) },
     routeId,
@@ -289,7 +288,7 @@ export async function bearerDeleteSession(token: string, instanceId: string, rou
     routeId,
     instanceId,
   });
-  const resp = await networkFetch(
+  const resp = await sessionFetch(
     url,
     { method: 'DELETE', headers, signal: cancellable(15_000) },
     routeId,
@@ -304,7 +303,7 @@ export async function bearerStartRun(
   routeId: string,
   signal?: AbortSignal,
 ): Promise<string> {
-  const { status, data, raw } = await fetchJson(
+  const { status, data, raw } = await sessionJson(
     `${codebuffBaseOf()}/api/v1/agent-runs`,
     {
       method: 'POST',
@@ -325,7 +324,7 @@ export async function bearerStartRun(
 }
 
 export async function bearerFinishRun(token: string, runId: string, routeId: string, totalSteps = 1) {
-  const resp = await networkFetch(
+  const resp = await sessionFetch(
     `${codebuffBaseOf()}/api/v1/agent-runs`,
     {
       method: 'POST',
