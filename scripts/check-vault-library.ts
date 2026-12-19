@@ -1,3 +1,4 @@
+import {verifyFreebuffStreams} from './freebuff-stream-contract';
 import {verifyZaiMessages,verifyZaiAnnotations} from './zai-messages-contract';
 import {verifyCompaction} from './deepai-compact-contract';
 import {verifyFreebuff} from './freebuff-contract';
@@ -27,6 +28,7 @@ verifySchedule(bindings.schedule);
 verifyProviderCatalog(bindings.catalog);
 verifyProviderPayload(bindings.payload);
 verifyFreebuff(bindings.freebuffPolicy);
+verifyFreebuffStreams(bindings.freebuffPolicy);
 verifyDeepaiRequests(bindings.payload);
 verifyZaiMessages(bindings.payload);
 verifyZaiAnnotations(bindings.payload);
