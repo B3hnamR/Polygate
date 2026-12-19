@@ -1,4 +1,4 @@
-//! Dashboard queries use a read-only pool. The worker remains the sole DB writer.
+//! Dashboard queries use a read-only pool. Activity writes are serialized separately.
 use serde_json::Value;
 use sqlx::{
     SqlitePool,
@@ -38,6 +38,7 @@ pub(crate) fn display_name(kind: &str, id: &str, labels: &Value) -> String {
 
 mod buckets;
 mod daily;
+pub(crate) mod events;
 mod failures;
 mod history;
 mod summary;
