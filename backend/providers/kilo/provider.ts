@@ -1,4 +1,11 @@
-import { changeModels, redactError, KILO_ID, KILO_BASE } from '../../state';
+import { changeModels, kiloPolicy, redactError, KILO_ID, KILO_BASE } from '../../state';
+import {
+  KILO_CLAMPED_TOKENS,
+  filterKiloCatalogPolicy,
+  isKiloAddressLimitPolicy,
+  kiloClampKeysPolicy,
+  normalizeKiloStatusPolicy,
+} from './policy';
 import { networkFetch } from '../../transport';
 import { cancellable } from '../../cancel';
 import type { Provider, Model } from '../../types';
@@ -12,17 +19,26 @@ export { KILO_ID, KILO_BASE };
 export const KILO_LIMIT_PAUSE_MS = 30 * 60000;
 // A per-model 429 usually clears within minutes (the shared free pool moves), so the first pause is short.
 export const KILO_MODEL_PAUSE_MS = 2 * 60000;
-const CLAMPED_TOKENS = 4096;
+const CLAMPED_TOKENS = KILO_CLAMPED_TOKENS;
 const base = (p: Provider) => (p.baseUrl || KILO_BASE).replace(/\/$/, '');
 const headers = (p: Provider): Record<string, string> => ({ 'content-type': 'application/json', accept: 'text/event-stream', ...(p.apiKey ? { authorization: `Bearer ${p.apiKey}` } : {}) });
-// Safety classifiers and other non-chat entries come back marked free but cannot answer a conversation.
-const NOT_CHAT = /content-safety|guard|moderation/i;
 // Catalog entries Polygate lists: free chat models, in the shape discover() reads.
 export function freeCatalog(list: any[]) {
-  return list.filter(x => x && x.isFree === true && typeof x.id === 'string' && !NOT_CHAT.test(x.id)).map(x => {
-    const params: string[] = Array.isArray(x.supported_parameters) ? x.supported_parameters : [];
-    return { id: x.id, name: x.name || x.id, context_length: Number(x.context_length) || 0, maxOutput: Number(x.top_provider?.max_completion_tokens) || 0, reasoning: params.includes('reasoning'), tool_call: params.length ? params.includes('tools') : true };
-  });
+  return filterKiloCatalogPolicy(
+    list
+      .filter(x => x && typeof x.id === 'string')
+      .map(x => ({
+        id: x.id,
+        name: typeof x.name === 'string' && x.name ? x.name : null,
+        isFree: x.isFree === true,
+        contextLength: Number(x.context_length) || 0,
+        maxOutput: Number(x.top_provider?.max_completion_tokens) || 0,
+        params: Array.isArray(x.supported_parameters)
+          ? x.supported_parameters.filter((v: unknown): v is string => typeof v === 'string')
+          : [],
+      })),
+    kiloPolicy,
+  );
 }
 export async function kiloCatalog(p: Provider, routeId: string) {
   const r = await networkFetch(base(p) + '/models', { headers: p.apiKey ? { authorization: `Bearer ${p.apiKey}` } : {}, signal: cancellable(30000) }, routeId);
@@ -37,25 +53,34 @@ export async function kiloCatalog(p: Provider, routeId: string) {
 async function asUnavailable(r: Response): Promise<Response> {
   if (r.status !== 401) return r;
   const text = await r.text().catch(() => '');
-  if (!/paid_model_auth_required/i.test(text)) return new Response(text, { status: r.status, headers: r.headers });
-  return new Response(text, { status: 404, headers: { 'content-type': r.headers.get('content-type') || 'application/json' } });
+  const status = normalizeKiloStatusPolicy(r.status, text, kiloPolicy);
+  if (status === r.status) return new Response(text, { status: r.status, headers: r.headers });
+  return new Response(text, { status, headers: { 'content-type': r.headers.get('content-type') || 'application/json' } });
 }
 export async function kiloChat(p: Provider, m: Model, body: any, signal: AbortSignal, routeId: string, accounting?: GenerationAccounting): Promise<Response> {
   const send = async (b: any) => { await accounting?.before(b); return networkFetch(base(p) + '/chat/completions', { method: 'POST', headers: headers(p), body: JSON.stringify({ ...b, model: m.upstreamId, stream: true }), signal }, routeId); };
   let r = await send(body);
   if (r.status === 400) {
     // A request asking for more output than the model allows is refused with 400; the same request with a smaller ceiling usually passes.
-    const keys = ['max_tokens', 'max_completion_tokens', 'max_output_tokens'].filter(k => typeof body[k] === 'number' && body[k] > CLAMPED_TOKENS);
+    const { keys, limit } = kiloClampKeysPolicy(
+      {
+        status: r.status,
+        maxTokens: typeof body.max_tokens === 'number' ? body.max_tokens : null,
+        maxCompletionTokens: typeof body.max_completion_tokens === 'number' ? body.max_completion_tokens : null,
+        maxOutputTokens: typeof body.max_output_tokens === 'number' ? body.max_output_tokens : null,
+      },
+      kiloPolicy,
+    );
     if (keys.length) {
       if (accounting) { const text = await r.text().catch(() => ''); let usage; try { usage = JSON.parse(text)?.usage; } catch {} accounting.failed(usage); }
-      const retry = await send({ ...body, ...Object.fromEntries(keys.map(k => [k, CLAMPED_TOKENS])) });
+      const retry = await send({ ...body, ...Object.fromEntries(keys.map(k => [k, limit])) });
       if (retry.ok || accounting) { r.body?.cancel().catch(() => {}); r = retry; } else retry.body?.cancel().catch(() => {});
     }
   }
   return asUnavailable(r);
 }
 // The address-wide anonymous limit, as opposed to one model being busy.
-export const isAddressLimit = (status: number, message: string) => status === 429 && /PROMOTION_MODEL_LIMIT_REACHED/.test(message);
+export const isAddressLimit = (status: number, message: string) => isKiloAddressLimitPolicy(status, message, kiloPolicy);
 // Every Kilo model shares the limit, so all of them rest together; one request after the pause tells whether it has lifted.
 export async function pauseKilo(providerId: string, message: string, ms = KILO_LIMIT_PAUSE_MS) {
   const until = Date.now() + ms; const note = redactError(message).slice(0, 300);

@@ -1,4 +1,10 @@
-import { settings } from './state';
+import { planPolicy, settings } from './state';
+import {
+  autoOrderIndicesPolicy,
+  keyProblemPolicy,
+  lacksPolicy,
+  refusesImagesPolicy,
+} from './plan-policy';
 import { routeForProvider } from './transport';
 import { modelAllowed } from './keys';
 import { logEvent } from './logbook';
@@ -33,20 +39,48 @@ export function withoutImages(chat: any): { chat: any; count: number } {
 }
 // A provider's way of saying the model takes no images (OpenRouter-style routing, OpenAI-compatible servers, and plain wording).
 export function refusesImages(status: number, message: string) {
-  if (status < 400 || status >= 500) return false;
-  // A refusal for this file is not a model capability: the result is cached for future conversations.
-  if (/\bimage\/[\w.+-]+|\b(?:file|image|mime) (?:type|format)s?\b/i.test(message)) return false;
-  return /no endpoints? found that supports? image input\b|does not support (?:images\b|image input\b|vision\b)|images? (?:input )?(?:is |are )?not supported\b|image_url (?:is )?not supported\b|not a multimodal model\b|model does not accept images\b/i.test(message);
+  return refusesImagesPolicy(status, message, planPolicy);
 }
 const k = (n: number) => n >= 10000 ? Math.round(n / 1000).toLocaleString() + 'k' : n.toLocaleString();
 export function lacks(m: Model, n: Needs): { short: string; long: string } | undefined {
-  if (n.tools && m.tools === false) return { short: 'no tool support', long: 'the request needs tool support and this model is listed without it' };
-  if (n.images && m.images === false) return { short: 'text only', long: 'the request has an image and this model is listed as text only' };
-  if (n.tokens && m.context > 0 && n.tokens > m.context) return { short: 'context too small', long: `the request is about ${k(n.tokens)} tokens and this model's context is ${k(m.context)}` };
+  const code = lacksPolicy(
+    {
+      needsTools: n.tools,
+      needsImages: n.images,
+      needsTokens: n.tokens,
+      modelTools: m.tools ?? null,
+      modelImages: m.images ?? null,
+      modelContext: m.context || 0,
+    },
+    planPolicy,
+  );
+  if (code === 'no_tools') return { short: 'no tool support', long: 'the request needs tool support and this model is listed without it' };
+  if (code === 'text_only') return { short: 'text only', long: 'the request has an image and this model is listed as text only' };
+  if (code === 'context_small') return { short: 'context too small', long: `the request is about ${k(n.tokens)} tokens and this model's context is ${k(m.context)}` };
   return undefined;
 }
-export const autoOrder = (requested: string, ranked: Model[]) => requested === 'auto:smart' ? ranked.filter(m => m.reasoning || m.score >= 65) : requested === 'auto:fast' ? [...ranked].sort((a, b) => (a.latency || 1e9) - (b.latency || 1e9)) : ranked;
-export const keyProblem = (key: ApiKey, now = Date.now()) => !key.enabled ? 'it is switched off' : key.expiresAt && key.expiresAt <= now ? 'it has expired' : key.budget && (key.used || 0) >= key.budget ? 'its token budget is used up' : '';
+export const autoOrder = (requested: string, ranked: Model[]) =>
+  autoOrderIndicesPolicy(
+    requested,
+    ranked.map(m => ({ reasoning: Boolean(m.reasoning), score: m.score || 0, latency: m.latency || 0 })),
+    planPolicy,
+  ).map(i => ranked[i]);
+export const keyProblem = (key: ApiKey, now = Date.now()) => {
+  const code = keyProblemPolicy(
+    {
+      enabled: Boolean(key.enabled),
+      expiresAt: key.expiresAt ?? null,
+      budget: key.budget ?? null,
+      used: key.used || 0,
+      now,
+    },
+    planPolicy,
+  );
+  if (code === 'disabled') return 'it is switched off';
+  if (code === 'expired') return 'it has expired';
+  if (code === 'budget_exhausted') return 'its token budget is used up';
+  return '';
+};
 const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
 // ---- one decision for a model, used by real requests and by the preview alike

@@ -33,6 +33,8 @@ mod explain_policy;
 mod files;
 #[path = "providers/freebuff/mod.rs"]
 mod freebuff;
+#[path = "providers/kilo.rs"]
+mod kilo_policy;
 #[path = "storage/layout.rs"]
 mod layout;
 #[path = "mcp/mod.rs"]
@@ -45,6 +47,8 @@ mod network_route;
 mod order_bridge;
 #[path = "providers/payload_bridge.rs"]
 mod payload_bridge;
+#[path = "routing/plan_policy.rs"]
+mod plan_policy;
 #[path = "providers/bridge.rs"]
 mod provider_bridge;
 #[path = "providers/schedule.rs"]
