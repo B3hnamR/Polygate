@@ -120,6 +120,7 @@ function settingsWriter(){
   return desktopVault(stateDir,master,library);
 }
 const writer=settingsWriter();
+export const locateCompatiblePage='locatePage' in writer?writer.locatePage:undefined;
 function load(): Settings {
   if (!existsSync(configPath)) return initialSettings();
   try {
