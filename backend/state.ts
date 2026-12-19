@@ -122,6 +122,7 @@ function loadLibrary(){
 }
 const bindings=loadLibrary();
 const writer=bindings?vaultClient(stateDir,master,bindings.commit):vault;
+export const encodeCompatibleChat=bindings?.encodeChat;
 export const locateCompatiblePage=bindings?.locatePage;
 function load(): Settings {
   if (!existsSync(configPath)) return initialSettings();
