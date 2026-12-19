@@ -1,14 +1,40 @@
 //! MCP policy boundary. No server transport secrets or tool arguments.
 mod names;
+mod protocol;
+mod sessions;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
-    Names { rows: Vec<[String; 3]> },
+    Initialize {
+        asked: String,
+        scope: String,
+        version: String,
+    },
+    Session {
+        action: sessions::Action,
+        owner: String,
+        id: String,
+        now: u64,
+    },
+    Names {
+        rows: Vec<[String; 3]>,
+    },
 }
 fn convert(input: &[u8]) -> Option<Vec<u8>> {
     match serde_json::from_slice(input).ok()? {
+        Request::Initialize {
+            asked,
+            scope,
+            version,
+        } => serde_json::to_vec(&protocol::initialize(&asked, &scope, &version)).ok(),
+        Request::Session {
+            action,
+            owner,
+            id,
+            now,
+        } => sessions::update(action, &owner, &id, now),
         Request::Names { rows } => serde_json::to_vec(&names::assign(&rows)).ok(),
     }
 }
@@ -17,6 +43,11 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
 /// Caller retains separate readable input and writable output until return.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pg_mcp_v1(input: *const u8, len: u64, out: *mut u8, capacity: u64) -> i32 {
+    // Session mutations always fit 38 bytes (quoted UUID). Reject smaller
+    // output buffers before changing the registry to prevent a replay on resize.
+    if capacity < 38 {
+        return -38;
+    }
     // SAFETY: disjoint buffers as required by the caller contract.
     unsafe { crate::provider_bridge::transform(convert, input, len, out, capacity) }
 }

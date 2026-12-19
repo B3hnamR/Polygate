@@ -1,0 +1,8 @@
+{
+  "protocols": [
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05"
+  ],
+  "instructions": "Tools from the MCP servers connected to Polygate. Each name starts with its server, as in server__tool; polygate__ tools report on the gateway itself."
+}
