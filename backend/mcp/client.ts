@@ -1,21 +1,21 @@
 import {version} from '../version';
 import {control} from './control';
 import type {ProviderBridge} from '../providers/native-transform';
-import {cancellable} from '../cancel';
+import {Requests} from './requests';
 import type {Channel} from './channels';
-import {RpcError,type Msg,type McpTool} from './types';
+import type {Msg,McpTool} from './types';
 
 export class McpClient {
-  private pending = new Map<string | number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
-  private next = 1; info: any; closed = false;
+  private requests:Requests;
+  info: any; closed = false;
   constructor(public channel: Channel, onToolsChanged: () => void, onClosed: (why: string) => void, private bridge?:ProviderBridge) {
+    this.requests=new Requests(channel,bridge);
     channel.onMessage = m => {
       if(this.closed||(m.method!=null&&typeof m.method!=='string'))return;
       const decision=control({kind:'incoming',method:typeof m.method==='string'?m.method:'',
         identified:m.id!=null},bridge);
       if (decision.action==='settle' && m.id!=null) {
-        const p = this.pending.get(m.id); if (!p) return; this.pending.delete(m.id); clearTimeout(p.timer);
-        if (m.error) p.reject(new RpcError(m.error.message || 'The server reported an error', m.error.code)); else p.resolve(m.result); return;
+        this.requests.receive(m); return;
       }
       // Requests from the server: Polygate answers pings and has no folders (roots) to offer; sampling and questions are not supported.
       if (decision.action==='reply') {
@@ -24,20 +24,10 @@ export class McpClient {
       }
       if (decision.action==='refresh') onToolsChanged();
     };
-    channel.onClose = why => { const wasClosed = this.closed; this.closed = true; this.failAll(new Error(why)); if (!wasClosed) { channel.close(); onClosed(why); } };
+    channel.onClose = why => { const wasClosed = this.closed; this.closed = true; this.requests.close(new Error(why)); if (!wasClosed) { channel.close(); onClosed(why); } };
   }
-  private failAll(e: Error) { for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(e); this.pending.delete(id); } }
-  request(method: string, params: any, timeoutMs: number): Promise<any> {
-    if (this.closed) return Promise.reject(new Error('Disconnected'));
-    const id = this.next++;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (!this.pending.delete(id)) return; reject(new Error(`No answer within ${Math.round(timeoutMs / 1000)} s`));
-        void Promise.resolve().then(()=>this.channel.send(control({kind:'cancel',id},this.bridge))).catch(()=>{});
-      }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      this.channel.send({ jsonrpc: '2.0', id, method, params }, cancellable(timeoutMs)).catch(e => { const p = this.pending.get(id); if (!p) return; this.pending.delete(id); clearTimeout(timer); reject(e); });
-    });
+  request(method:string,params:any,timeoutMs:number){
+    return this.requests.send(method,params,timeoutMs);
   }
   async connect(timeoutMs: number) {
     const opened = this.channel.open(); let timer: ReturnType<typeof setTimeout> | undefined;
@@ -67,5 +57,5 @@ export class McpClient {
     }
     return tools;
   }
-  close() { this.closed = true; this.failAll(new Error('Disconnected')); this.channel.close(); }
+  close() { this.closed = true; this.requests.close(new Error('Disconnected')); this.channel.close(); }
 }
