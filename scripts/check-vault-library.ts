@@ -1,3 +1,4 @@
+import {verifyDeepaiReplies} from './deepai-reply-contract';
 import {verifyDeepaiRequests} from './deepai-request-contract';
 import {verifyMessageStreams} from './messages-contract';
 import {verifySchedule} from './schedule-contract';
@@ -23,6 +24,7 @@ verifySchedule(bindings.schedule);
 verifyProviderCatalog(bindings.catalog);
 verifyProviderPayload(bindings.payload);
 verifyDeepaiRequests(bindings.payload);
+await verifyDeepaiReplies(bindings.deepaiReply);
 await verifyMessageStreams(bindings.frame);
 verifyOrder(bindings.order);
 verifySessions(bindings.session);
