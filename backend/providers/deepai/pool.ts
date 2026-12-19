@@ -1,3 +1,4 @@
+import {nativeSender} from '../native-transport';
 import { settings, persist, redactError, DEEPAI_ID, DEEPAI_BASE } from '../../state';
 import { networkFetch, routeForProvider } from '../../transport';
 import { cancellable } from '../../cancel';
@@ -451,7 +452,13 @@ export async function deepaiFetch(
   init: RequestInit,
   routeId?: string,
 ): Promise<Response> {
-  const res = await networkFetch(url, { ...init, redirect: 'manual' }, deepaiRouteId(routeId));
+  // Preserve the serialized request exactly. Catalog, session, and extension calls
+  // have separate contracts and must stay outside the generation adapter.
+  const generation = init.method === 'POST' && /\/deepai_code\/(?:chat\/completions|responses)$/.test(url);
+  const send = generation && typeof init.body === 'string'
+    ? nativeSender(url, undefined, init.body, {kind:'deepai',headers:Object.fromEntries(new Headers(init.headers))})
+    : undefined;
+  const res = await networkFetch(url, { ...init, redirect: 'manual' }, deepaiRouteId(routeId), send);
   if (res.status >= 300 && res.status < 400) {
     await res.body?.cancel().catch(() => {});
     return new Response(

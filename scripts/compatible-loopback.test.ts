@@ -1,3 +1,4 @@
+import {deepaiFetch} from '../backend/providers/deepai/pool';
 import {pooledChat} from '../backend/providers/native-transport';
 // Run by the ignored input_loopback test with a real, isolated Axum parent.
 import {expect,test} from 'bun:test';
@@ -54,5 +55,25 @@ test.if(!!process.env.PG_INPUT_TEST_PARENT)('native provider streaming keeps pri
     expect(seen).toHaveLength(0);
     await expect(send('workbuddy','/redirect/v2/chat/completions')).rejects.toThrow();
     expect(seen).toHaveLength(1);
+  }finally{clearInput();provider.stop(true);}
+});
+
+test.if(!!process.env.PG_INPUT_TEST_PARENT)('DeepAI returns login redirects without replaying the key',async()=>{
+  const seen:any[]=[];
+  const provider=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
+    const path=new URL(req.url).pathname;
+    seen.push([path,req.headers.get('api-key'),req.headers.has('x-pg-input'),await req.text()]);
+    return Response.redirect(new URL('/login',req.url).href,307);
+  }});
+  try{
+    configureInput(process.env.PG_INPUT_TEST_PARENT!,'synthetic-input',true);
+    const origin='http://127.0.0.1:'+provider.port;
+    const body='{"messages":[],"temperature":0.0}';
+    for(const path of ['/deepai_code/responses','/deepai_code/chat/completions']){
+      const reply=await deepaiFetch(origin+path,{method:'POST',body,signal:AbortSignal.timeout(2000),
+        headers:{'api-key':'fixture','content-type':'application/json'}},'direct');
+      expect(reply.status).toBe(401);
+      expect(seen.splice(0)).toEqual([[path,'fixture',false,body]]);
+    }
   }finally{clearInput();provider.stop(true);}
 });

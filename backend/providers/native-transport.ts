@@ -34,7 +34,7 @@ function upstream(reply:IncomingMessage){
   return new Response(Readable.toWeb(source) as unknown as ReadableStream<Uint8Array>,{status,headers});
 }
 
-type Provider={kind:'qwenwork'|'workbuddy',headers:Record<string,string>};
+type Provider={kind:'qwenwork'|'workbuddy'|'deepai',headers:Record<string,string>};
 
 function nativeCompatible(exit:SelectedExit,url:string,token:string|undefined,signal:AbortSignal,chat?:string,provider?:Provider){
   signal.throwIfAborted();

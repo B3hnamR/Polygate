@@ -1,3 +1,4 @@
+import {deepaiFetch} from '../backend/providers/deepai/pool';
 import {pooledChat} from '../backend/providers/native-transport';
 import {viaDeepaiCleanPool} from '../backend/transport';
 import {proxyFetch} from '../backend/routing/selected-fetch';
@@ -157,6 +158,27 @@ test('pooled chat sends only the selected provider envelope and preserves stream
       expect(response.status).toBe(400);
       expect(await response.text()).toBe('provider refusal');
       expect(seen.pop()).toEqual([false,{exit:{kind:'direct'},url,provider:{kind,headers:fields},chat}]);
+    }
+  });
+});
+
+test('DeepAI generation preserves serialized input and converts manual redirects to auth errors',async()=>{
+  const seen:string[]=[];
+  const raw='{"model":"demo","temperature":0.0,"messages":[]}';
+  await fixture(async req=>{
+    expect(req.headers.has('api-key')).toBe(false);
+    seen.push(await req.text());
+    return new Response(null,{status:307,headers:{...headers,location:'https://other.invalid/new'}});
+  },async()=>{
+    for(const suffix of ['responses','chat/completions']){
+      const url='https://example.invalid/deepai_code/'+suffix;
+      const fields={'content-type':'application/json','api-key':'synthetic'};
+      const reply=await deepaiFetch(url,{method:'POST',headers:fields,body:raw,signal:AbortSignal.timeout(2000)},'direct');
+      expect(reply.status).toBe(401);
+      expect(seen).toHaveLength(1);
+      const envelope=seen.pop()!;
+      expect(envelope).toContain(raw);
+      expect(JSON.parse(envelope)).toEqual({exit:{kind:'direct'},url,provider:{kind:'deepai',headers:fields},chat:JSON.parse(raw)});
     }
   });
 });
