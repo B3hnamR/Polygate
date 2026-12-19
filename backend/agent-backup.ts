@@ -4,7 +4,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 import { lstat, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { enginePaths } from './agent-engine';
-import { agentDiff, writeFileAtomic } from './state';
+import { captureNative } from './agent-native-backup';
+import { agentHost, agentDiff, writeFileAtomic } from './state';
 
 type SavedFile = { hash: string; mode: number };
 export type FileBackup = SavedFile | null;
@@ -80,6 +81,13 @@ let capturing = 0;
 // Does not hold up the gateway: reads and writes are asynchronous (up to 16 files of a folder at once), and files unchanged since the last
 // backup are not read. Folders are taken one at a time, depth first, so a folder too big for the limits is covered project by project.
 export async function captureBackup(folder: string): Promise<Backup> {
+  if(agentHost!==undefined){
+    capturing++;
+    try {
+      const source=path.resolve(folder);
+      return await captureNative(agentHost,source,path.resolve(enginePaths().root),digest(fileKey(source)),MAX_FILES,MAX_BYTES);
+    } finally { capturing--; }
+  }
   const files: Backup['files'] = Object.create(null), seen: Record<string, Seen> = Object.create(null), excluded: string[] = [], last = baseline(folder);
   let bytes = 0, count = 0, limited = false;
   const atLimit = () => count >= MAX_FILES || bytes >= MAX_BYTES;
