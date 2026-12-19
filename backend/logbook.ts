@@ -54,20 +54,20 @@ function where(f: LogQuery, withFacets = true) {
 }
 const row = (r: any): LogEntry => ({ ...r, detail: r.detail ? (() => { try { return JSON.parse(r.detail); } catch { return r.detail; } })() : null });
 // Newest first. "before" pages back through older entries; "after" returns only entries newer than the last one seen (live view).
-export function queryEvents(f: LogQuery) {
+export function queryEvents(f: LogQuery, reader=db) {
   const w = where(f); const limit = Math.max(1, Math.min(MAX_PAGE, f.limit || 200));
-  const page = (cond: string, value?: number, asc = false) => { const sql = 'SELECT id,time,level,source,message,detail FROM events' + (w.sql ? w.sql + (cond ? ' AND ' + cond : '') : cond ? ' WHERE ' + cond : '') + (asc ? ' ORDER BY id ASC LIMIT ?' : ' ORDER BY id DESC LIMIT ?'); return (db.query(sql).all(...w.args, ...(value === undefined ? [] : [value]), limit + 1) as any[]); };
+  const page = (cond: string, value?: number, asc = false) => { const sql = 'SELECT id,time,level,source,message,detail FROM events' + (w.sql ? w.sql + (cond ? ' AND ' + cond : '') : cond ? ' WHERE ' + cond : '') + (asc ? ' ORDER BY id ASC LIMIT ?' : ' ORDER BY id DESC LIMIT ?'); return (reader.query(sql).all(...w.args, ...(value === undefined ? [] : [value]), limit + 1) as any[]); };
   // "after" takes the oldest rows newer than the last one seen, so a burst larger than one page is read in order over the next polls instead of skipping the gap.
   const rows = f.after ? page('id > ?', f.after, true) : f.before ? page('id < ?', f.before) : page('');
   const more = rows.length > limit; const entries = (f.after ? rows.slice(0, limit).reverse() : rows.slice(0, limit)).map(row);
   // Counts ignore the level and source filters, so each filter chip shows what choosing it would add.
   const scope = where({ ...f, levels: undefined, sources: undefined }, false);
-  const levels = Object.fromEntries((db.query('SELECT level, COUNT(*) n FROM events' + scope.sql + ' GROUP BY level').all(...scope.args) as any[]).map(x => [x.level, x.n]));
-  const sources = (db.query('SELECT source, COUNT(*) n FROM events' + scope.sql + ' GROUP BY source ORDER BY n DESC').all(...scope.args) as any[]).map(x => ({ source: x.source as string, count: x.n as number }));
-  return { entries, more: !f.after && more, levels, sources, total: (db.query('SELECT COUNT(*) n FROM events' + w.sql).get(...w.args) as any).n as number };
+  const levels = Object.fromEntries((reader.query('SELECT level, COUNT(*) n FROM events' + scope.sql + ' GROUP BY level').all(...scope.args) as any[]).map(x => [x.level, x.n]));
+  const sources = (reader.query('SELECT source, COUNT(*) n FROM events' + scope.sql + ' GROUP BY source ORDER BY n DESC').all(...scope.args) as any[]).map(x => ({ source: x.source as string, count: x.n as number }));
+  return { entries, more: !f.after && more, levels, sources, total: (reader.query('SELECT COUNT(*) n FROM events' + w.sql).get(...w.args) as any).n as number };
 }
-export function exportEvents(f: LogQuery, format: 'txt' | 'json') {
-  const w = where(f); const rows = (db.query('SELECT id,time,level,source,message,detail FROM events' + w.sql + ' ORDER BY id ASC LIMIT ?').all(...w.args, MAX_EXPORT) as any[]).map(row);
+export function exportEvents(f: LogQuery, format: 'txt' | 'json', reader=db) {
+  const w = where(f); const rows = (reader.query('SELECT id,time,level,source,message,detail FROM events' + w.sql + ' ORDER BY id ASC LIMIT ?').all(...w.args, MAX_EXPORT) as any[]).map(row);
   if (format === 'json') return rows.map(r => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : '');
   return rows.map(r => `${new Date(r.time).toISOString()}  ${r.level.toUpperCase().padEnd(5)}  ${r.source.padEnd(10)}  ${r.message}${r.detail ? '  ' + JSON.stringify(r.detail) : ''}`).join('\n') + (rows.length ? '\n' : '');
 }

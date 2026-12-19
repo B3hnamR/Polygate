@@ -84,3 +84,15 @@ test('the logs can be filtered, exported and cleared over the admin API', async 
   expect((await post('/admin/events/clear')).status).toBe(200);
   const after = (await (await get('/admin/events')).json()) as any; expect(after.entries.map((e: any) => e.message)).toEqual(['Logs cleared']);
 });
+
+test('native log projections require admin access and expose only normalized filters',async()=>{
+  const headers={'x-pg-analytics':'events'};
+  const url=base+'/admin/events?level=ERROR,bad&source=Gateway&q=fixture&limit=2&after=1';
+  expect((await fetch(url,{headers})).status).toBe(401);
+  const approved={headers:{...admin,...headers}};
+  const events={levels:['error'],sources:['gateway'],q:'fixture',limit:2,after:1};
+  expect(await (await fetch(url,approved)).json()).toEqual({events,format:'page'});
+  const file=await fetch(base+'/admin/events/export?format=json',approved);
+  expect(file.headers.get('content-disposition')).toContain('.ndjson');
+  expect(await file.json()).toEqual({events:{levels:[],sources:[]},format:'json'});
+});

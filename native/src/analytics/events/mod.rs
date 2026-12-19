@@ -66,3 +66,6 @@ pub async fn page(pool: &SqlitePool, f: &Filter) -> sqlx::Result<Value> {
     tx.commit().await?;
     Ok(json!({"entries":entries,"more":more,"levels":levels,"sources":sources,"total":total}))
 }
+
+#[cfg(test)]
+mod tests;
