@@ -8,7 +8,12 @@ import { promisify } from 'node:util';
 import { GatewayError } from '../../queue';
 import { logEvent } from '../../logbook';
 import { notify } from '../../notifications';
-import { persist, redactError, settings, ZAI_BASE, ZAI_ID } from '../../state';
+import { persist, redactError, settings, zaiImportPolicy, ZAI_BASE, ZAI_ID } from '../../state';
+import {
+  looksLikeSnapshotPolicy,
+  parseSnapshotFieldsPolicy,
+  splitSnapshotBlocksPolicy,
+} from './import-policy';
 import { networkFetch, routeForProvider } from '../../transport';
 import type { ZaiAccount } from '../../types';
 import {
@@ -62,98 +67,18 @@ export function jwtClaims(token: string): Record<string, any> {
   return c;
 }
 
-const SNAPSHOT_LINE_RE = /^([a-z][a-z0-9_]*)\s*:\s*(.*)$/i;
-const SNAPSHOT_MARKER_RE = /^(?:access_token|account_id|zcode_user_id|refresh_token|device_mid)\s*:\s*\S/im;
-const SNAPSHOT_HEADER_RE = /^#\s*zcode account snapshot\b/i;
-
 function looksLikeSnapshot(text: string): boolean {
-  return SNAPSHOT_MARKER_RE.test(text) || SNAPSHOT_HEADER_RE.test(text);
+  return looksLikeSnapshotPolicy(text, zaiImportPolicy);
 }
 
 function parseSnapshotText(text: string): Record<string, string> {
-  if (text.length > 24576) throw new Error('That account copy is too large.');
-  const fields: Record<string, string> = {};
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    const m = SNAPSHOT_LINE_RE.exec(line);
-    if (m) fields[m[1].toLowerCase()] = m[2].trim();
-  }
-  const accessToken = fields.access_token || fields.token || '';
-  if (!accessToken) throw new Error('That account snapshot has no access_token.');
-  const accountId = fields.account_id || fields.zcode_user_id || '';
-  return {
-    access_token: accessToken,
-    ...(accountId ? { account_id: accountId } : {}),
-    ...(fields.email ? { email: fields.email } : {}),
-    ...(fields.name ? { name: fields.name } : {}),
-    ...(fields.device_mid ? { device_mid: fields.device_mid } : {}),
-    ...(fields.refresh_token ? { refresh_token: fields.refresh_token } : {}),
-    ...(fields.refresh_cookie ? { refresh_cookie: fields.refresh_cookie } : {}),
-    ...(fields.password ? { password: fields.password } : {}),
-    ...(fields.client_id ? { client_id: fields.client_id } : {}),
-    ...(fields.issuer ? { issuer: fields.issuer } : {}),
-  };
+  const res = parseSnapshotFieldsPolicy(text, zaiImportPolicy);
+  if (!res.ok) throw new Error(res.error);
+  return res.fields;
 }
 
 export function splitSnapshotBlocks(text: string): string[] {
-  const blocks: string[] = [];
-  let cur: string[] = [];
-  let seenKeys = new Set<string>();
-  let hasToken = false;
-  let tokenLine = -1;
-  let possibleStart = -1;
-  const flush = () => {
-    if (cur.some(l => l.trim() && !l.trim().startsWith('#'))) {
-      blocks.push(cur.join('\n').trim());
-    }
-    cur = [];
-    seenKeys = new Set<string>();
-    hasToken = false;
-    possibleStart = tokenLine = -1;
-  };
-  for (const rawLine of text.split(/\r?\n/)) {
-    const trimmed = rawLine.trim();
-    if (/^[-=]{3,}\s*$/.test(trimmed)) {
-      flush();
-      continue;
-    }
-    if (SNAPSHOT_HEADER_RE.test(trimmed)) {
-      if (cur.some(l => l.trim() && !l.trim().startsWith('#'))) flush();
-      cur.push(rawLine);
-      continue;
-    }
-    const m = SNAPSHOT_LINE_RE.exec(trimmed);
-    if (m) {
-      const k = m[1].toLowerCase();
-      // Defer a possible boundary until another token confirms a new record.
-      // An optional leading field may be absent from the previous snapshot.
-      const token = k === 'access_token' || k === 'token';
-      if (k === 'captured_at' && seenKeys.size) flush();
-      if (hasToken) {
-        if (possibleStart < 0 && (seenKeys.has(k) || ['account_id','zcode_user_id','email','name','device_mid'].includes(k))) {
-          possibleStart = cur.length;
-        }
-        if (token) {
-          const start = possibleStart > tokenLine ? possibleStart : cur.length;
-          const leading = cur.splice(start);
-          flush();
-          cur = leading;
-          for (const line of leading) {
-            const field = SNAPSHOT_LINE_RE.exec(line.trim());
-            if (field) seenKeys.add(field[1].toLowerCase());
-          }
-        }
-      }
-      cur.push(rawLine);
-      seenKeys.add(k);
-      if (token) { hasToken = true; tokenLine = cur.length - 1; }
-      continue;
-    }
-    cur.push(rawLine);
-  }
-  flush();
-  return blocks;
+  return splitSnapshotBlocksPolicy(text, zaiImportPolicy);
 }
 
 export function parseImport(raw: unknown) {

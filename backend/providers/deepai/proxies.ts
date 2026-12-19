@@ -12,7 +12,14 @@ import {
 import { fetchList, openTunnel, storedProxies, type Candidate, type Proto } from '../../proxy-engine';
 import { DEEPAI_PROXY_SOURCES } from '../../proxy-sources';
 import { GatewayError } from '../../queue';
-import { persist, redactError, settings, providerData, writeFileAtomic } from '../../state';
+import { deepaiProxyPolicy, persist, redactError, settings, providerData, writeFileAtomic } from '../../state';
+import {
+  classifyCleanRoutePolicy,
+  isNonProxyErrorPolicy,
+  isValidStoredProxyPolicy,
+  parseHttpHeadPolicy,
+  sortCleanProxyIndicesPolicy,
+} from './proxy-policy';
 import type { DeepaiAccount, Route } from '../../types';
 
 export const DEEPAI_CLEAN_ROUTE_ID = 'deepai-proxy-pool';
@@ -103,25 +110,20 @@ let activePromise: Promise<DeepaiRoutingJob> | undefined;
 let jobState = { ...IDLE_JOB };
 
 function isValidStoredCleanProxy(raw: any): raw is DeepaiCleanProxy {
-  if (!raw || typeof raw !== 'object') return false;
-  if (typeof raw.url !== 'string' || typeof raw.proxy !== 'string') return false;
-  if (!VALID_PROTOS.has(raw.proto)) return false;
-  if (typeof raw.host !== 'string' || !(Number(raw.port) > 0)) return false;
-  const lat = Number(raw.latencyMs ?? raw.latency_ms);
-  return Number.isFinite(lat) && lat >= 0;
+  return isValidStoredProxyPolicy(raw, deepaiProxyPolicy);
 }
 
 function sortCleanProxies(list: DeepaiCleanProxy[]): DeepaiCleanProxy[] {
-  return [...list]
-    .sort((a, b) => {
-      const aChat = a.chatOk === true ? 0 : 1;
-      const bChat = b.chatOk === true ? 0 : 1;
-      if (aChat !== bChat) return aChat - bChat;
-      const aLat = a.chatOk && a.chatLatencyMs ? a.chatLatencyMs : a.latencyMs;
-      const bLat = b.chatOk && b.chatLatencyMs ? b.chatLatencyMs : b.latencyMs;
-      return aLat - bLat;
-    })
-    .slice(0, MAX_SAVED_CLEAN);
+  const indices = sortCleanProxyIndicesPolicy(
+    list.map((a, index) => ({
+      index,
+      chat_ok: a.chatOk === true,
+      chat_latency_ms: a.chatLatencyMs ?? null,
+      latency_ms: a.latencyMs,
+    })),
+    deepaiProxyPolicy,
+  );
+  return indices.map(i => list[i]);
 }
 
 function normalizeStoredProxy(raw: any): DeepaiCleanProxy {
@@ -171,7 +173,7 @@ export function deepaiCleanProxies(): DeepaiCleanProxy[] {
 }
 
 export function isCleanRouteNonProxyError(status: number, body: string, contentType = ''): boolean {
-  return (status === 400 || status === 404 || status === 429) && !looksLikeHtmlBody(body, contentType);
+  return isNonProxyErrorPolicy(status, looksLikeHtmlBody(body, contentType), deepaiProxyPolicy);
 }
 
 export function classifyDeepaiCleanRouteResponse(
@@ -179,35 +181,11 @@ export function classifyDeepaiCleanRouteResponse(
   body: string,
   contentType = '',
 ): { outcome: DeepaiProxyOutcome; reason?: string; json?: any } {
-  if (isCleanRouteNonProxyError(status, body, contentType)) {
-    return { outcome: 'non_proxy_error', reason: `HTTP ${status}` };
+  const verdict = classifyCleanRoutePolicy(status, body, looksLikeHtmlBody(body, contentType), deepaiProxyPolicy);
+  if (verdict.outcome === 'clean') {
+    return { outcome: 'clean', json: JSON.parse(body) };
   }
-  if (status < 200 || status >= 300) {
-    return {
-      outcome: 'dirty',
-      reason: looksLikeHtmlBody(body, contentType) ? `WAF/HTML HTTP ${status}` : `HTTP ${status}`,
-    };
-  }
-  if (!body.trim() || looksLikeHtmlBody(body, contentType)) {
-    return { outcome: 'dirty', reason: 'empty_or_html' };
-  }
-  let json: any;
-  try {
-    json = JSON.parse(body);
-  } catch {
-    return { outcome: 'dirty', reason: 'invalid_json' };
-  }
-  if (!json || typeof json !== 'object' || Array.isArray(json)) {
-    return { outcome: 'dirty', reason: 'invalid_json' };
-  }
-  const code = String(json?.error?.code || json?.code || '').trim().toLowerCase();
-  if (code === 'check_in_refused') {
-    return { outcome: 'dirty', reason: 'check_in_refused' };
-  }
-  if (json.ok === true || json.enabled !== undefined || (json.check_in && typeof json.check_in === 'object')) {
-    return { outcome: 'clean', json };
-  }
-  return { outcome: 'dirty', reason: 'unexpected_payload' };
+  return verdict;
 }
 
 function decodeChunkedBody(raw: Buffer): string {
@@ -232,18 +210,7 @@ export function parseRawHttpResponse(raw: Buffer): { status: number; contentType
   const sep = raw.indexOf('\r\n\r\n');
   if (sep < 0) return { status: 0, contentType: '', body: '' };
   const headText = raw.subarray(0, sep).toString('latin1');
-  const statusMatch = /^HTTP\/1\.[01]\s+(\d{3})/i.exec(headText);
-  const status = statusMatch ? Number(statusMatch[1]) : 0;
-  let contentType = '';
-  let chunked = false;
-  for (const line of headText.split('\r\n').slice(1)) {
-    const colon = line.indexOf(':');
-    if (colon <= 0) continue;
-    const key = line.slice(0, colon).trim().toLowerCase();
-    const val = line.slice(colon + 1).trim();
-    if (key === 'content-type') contentType = val;
-    else if (key === 'transfer-encoding' && val.toLowerCase().includes('chunked')) chunked = true;
-  }
+  const { status, contentType, chunked } = parseHttpHeadPolicy(headText, deepaiProxyPolicy);
   const bodyBuf = raw.subarray(sep + 4);
   const body = chunked ? decodeChunkedBody(bodyBuf) : bodyBuf.toString('utf8');
   return { status, contentType, body };

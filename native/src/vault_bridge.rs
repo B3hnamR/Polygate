@@ -31,6 +31,8 @@ mod dashboard_throttle;
 mod deepai_identity;
 #[path = "providers/deepai/policy.rs"]
 mod deepai_policy;
+#[path = "providers/deepai/proxy_policy.rs"]
+mod deepai_proxy_policy;
 #[path = "gateway/diagnostics_policy.rs"]
 mod diagnostics_policy;
 #[path = "gateway/edge_policy.rs"]
@@ -89,6 +91,8 @@ mod workbuddy_balance;
 mod workbuddy_policy;
 #[path = "providers/zai/claims_policy.rs"]
 mod zai_claims_policy;
+#[path = "providers/zai/import_policy.rs"]
+mod zai_import_policy;
 #[path = "providers/zai/policy.rs"]
 mod zai_policy;
 
