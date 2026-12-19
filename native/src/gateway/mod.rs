@@ -19,6 +19,9 @@ mod http;
 mod inference;
 #[cfg(test)]
 mod input_loopback;
+mod mcp_http;
+#[cfg(test)]
+mod mcp_http_tests;
 mod metering;
 #[cfg(test)]
 mod model_loopback;

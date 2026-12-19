@@ -16,6 +16,7 @@ struct Request<'a> {
     exit: super::compatible_exit::Exit,
     url: String,
     token: Option<String>,
+    mcp: Option<super::mcp_http::Transport>,
     provider: Option<super::provider_headers::Provider>,
     #[serde(borrow)]
     chat: Option<&'a RawValue>,
@@ -59,6 +60,13 @@ pub(super) async fn handle(
         .await
         .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
     let input: Request<'_> = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if let Some(transport) = input.mcp {
+        if input.token.is_some() || input.provider.is_some() || input.chat.is_some() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let reply = super::mcp_http::send(client, input.exit, input.url, transport).await?;
+        return Ok(upstream(reply));
+    }
     let mut url = endpoint(&input).ok_or(StatusCode::BAD_REQUEST)?;
     let provider = input
         .provider
@@ -125,14 +133,19 @@ pub(super) async fn handle(
             url = next;
             continue;
         }
-        let mut headers = reply.headers().clone();
-        strip(&mut headers);
-        headers.remove("x-pg-input");
-        headers.insert("x-pg-upstream", HeaderValue::from_static("1"));
-        let mut result = Response::new(Body::from_stream(reply.bytes_stream()));
-        *result.status_mut() = status;
-        *result.headers_mut() = headers;
-        return Ok(result);
+        return Ok(upstream(reply));
     }
     Err(StatusCode::BAD_GATEWAY)
+}
+
+fn upstream(reply: reqwest::Response) -> Response {
+    let status = reply.status();
+    let mut headers = reply.headers().clone();
+    strip(&mut headers);
+    headers.remove("x-pg-input");
+    headers.insert("x-pg-upstream", HeaderValue::from_static("1"));
+    let mut result = Response::new(Body::from_stream(reply.bytes_stream()));
+    *result.status_mut() = status;
+    *result.headers_mut() = headers;
+    result
 }
