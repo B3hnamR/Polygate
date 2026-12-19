@@ -11,10 +11,10 @@ import {
   maskSecret,
   registerFreebuffAccountRemovedHook,
 } from './pool';
-import {
-  freebuffLegacyModelDigest,
-  type LiveCatalogRowInput,
-} from './models';
+import {freebuffPolicy} from '../../state';
+import {CatalogSlot} from './catalog-slot';
+import {listableFreebuffCatalogRows,type FreebuffModelCatalog,type FreebuffCatalogRow} from './catalog-format';
+export * from './catalog-format';
 import {
   freebuffDeviceSigner,
   isFreebuffDeviceKeyUnknownError,
@@ -33,176 +33,9 @@ export const FREEBUFF_CATALOG_STALE_ERROR = 'freebuff_catalog_stale';
 export const FREEBUFF_MODEL_HANDLE_PREFIX = 'fbm1.';
 
 const CATALOG_FETCH_TIMEOUT_MS = 10_000;
-const STALE_REFRESH_COOLDOWN_MS = 5_000;
-
-export interface FreebuffCatalogSection {
-  id: string;
-  label: string;
-  tooltip: string;
-}
-
-export interface FreebuffCostLadderStop {
-  stop: string;
-  label: string;
-  tooltip: string;
-  rowKey?: string;
-  effort?: string;
-  state: 'open' | 'closed' | 'paid';
-}
-
-export interface FreebuffCostLadder {
-  stops: FreebuffCostLadderStop[];
-  top: string;
-  newTab: string;
-  resetsAt: string;
-}
-
-export interface FreebuffCatalogRow extends LiveCatalogRowInput {
-  sortOrder: number;
-  opensAt?: number;
-  replacesKeys?: string[];
-  compaction?: {
-    cacheExpiryMs: number;
-    cacheExpiryMinTokens: number;
-    maxContextLength?: number;
-    lean?: boolean;
-  };
-  placement?: {
-    section: string;
-    order: number;
-    more?: boolean;
-    recommended?: boolean;
-  };
-}
-
-export interface FreebuffModelCatalog {
-  protocol: 1;
-  version: string;
-  issuedAt: number;
-  refreshAt: number;
-  rows: FreebuffCatalogRow[];
-  recommendedKey?: string;
-  fallbackKey?: string;
-  plansUrl: string;
-  sections?: FreebuffCatalogSection[];
-  fetchId?: string;
-  costLadder?: FreebuffCostLadder;
-}
 
 export function isFreebuffModelHandle(value: string | null | undefined): boolean {
   return !!value && value.startsWith(FREEBUFF_MODEL_HANDLE_PREFIX);
-}
-
-export function listableFreebuffCatalogRows(
-  catalog: FreebuffModelCatalog,
-  nowMs: number = Date.now(),
-): FreebuffCatalogRow[] {
-  return catalog.rows.filter(r => r.opensAt === undefined || r.opensAt <= nowMs);
-}
-
-export function parseFreebuffModelCatalog(raw: unknown): FreebuffModelCatalog | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const r = raw as Record<string, unknown>;
-  if (r.protocol !== 1 || typeof r.version !== 'string' || !Array.isArray(r.rows)) return null;
-  if (typeof r.issuedAt !== 'number' || typeof r.refreshAt !== 'number') return null;
-
-  const rows: FreebuffCatalogRow[] = [];
-  for (const item of r.rows) {
-    if (!item || typeof item !== 'object') continue;
-    const row = item as Record<string, unknown>;
-    if (
-      typeof row.key !== 'string' ||
-      !row.key ||
-      typeof row.handle !== 'string' ||
-      !row.handle ||
-      typeof row.displayName !== 'string' ||
-      !row.displayName
-    ) {
-      continue;
-    }
-    const badges = Array.isArray(row.badges)
-      ? row.badges
-          .filter((b: any) => b && typeof b.kind === 'string' && typeof b.label === 'string')
-          .map((b: any) => ({
-            kind: b.kind,
-            label: b.label,
-            ...(typeof b.tooltip === 'string' ? { tooltip: b.tooltip } : {}),
-            ...(typeof b.tone === 'string' ? { tone: b.tone } : {}),
-            ...(typeof b.besideName === 'boolean' ? { besideName: b.besideName } : {}),
-          }))
-      : [];
-    rows.push({
-      key: row.key,
-      handle: row.handle,
-      displayName: row.displayName,
-      tagline: typeof row.tagline === 'string' ? row.tagline : '',
-      ...(typeof row.warning === 'string' ? { warning: row.warning } : {}),
-      badges,
-      multimodal: !!row.multimodal,
-      premium: !!row.premium,
-      dataUse: row.dataUse === 'training' ? 'training' : 'service',
-      access: row.access === 'locked' ? 'locked' : 'open',
-      ...(typeof row.lockedLabel === 'string' ? { lockedLabel: row.lockedLabel } : {}),
-      ...(Array.isArray(row.efforts)
-        ? { efforts: row.efforts.filter((e: any) => typeof e === 'string') }
-        : {}),
-      ...(typeof row.defaultEffort === 'string' ? { defaultEffort: row.defaultEffort } : {}),
-      ...(typeof row.reasoningEffort === 'string' ? { reasoningEffort: row.reasoningEffort } : {}),
-      ...(typeof row.contextWindow === 'number' && row.contextWindow > 0
-        ? { contextWindow: row.contextWindow }
-        : {}),
-      sortOrder: typeof row.sortOrder === 'number' ? row.sortOrder : rows.length,
-      ...(typeof row.opensAt === 'number' ? { opensAt: row.opensAt } : {}),
-      ...(Array.isArray(row.legacyDigests)
-        ? { legacyDigests: row.legacyDigests.filter((d: any) => typeof d === 'string') }
-        : {}),
-      ...(Array.isArray(row.replacesKeys)
-        ? { replacesKeys: row.replacesKeys.filter((k: any) => typeof k === 'string') }
-        : {}),
-      ...(row.compaction && typeof row.compaction === 'object'
-        ? { compaction: row.compaction as FreebuffCatalogRow['compaction'] }
-        : {}),
-      ...(row.placement && typeof row.placement === 'object'
-        ? { placement: row.placement as FreebuffCatalogRow['placement'] }
-        : {}),
-    });
-  }
-
-  let costLadder: FreebuffCostLadder | undefined;
-  if (r.costLadder && typeof r.costLadder === 'object') {
-    const cl = r.costLadder as any;
-    if (Array.isArray(cl.stops)) {
-      costLadder = {
-        stops: cl.stops
-          .filter((s: any) => s && typeof s.stop === 'string' && typeof s.label === 'string')
-          .map((s: any) => ({
-            stop: s.stop,
-            label: s.label,
-            tooltip: typeof s.tooltip === 'string' ? s.tooltip : '',
-            ...(typeof s.rowKey === 'string' ? { rowKey: s.rowKey } : {}),
-            ...(typeof s.effort === 'string' ? { effort: s.effort } : {}),
-            state: s.state === 'closed' || s.state === 'paid' ? s.state : 'open',
-          })),
-        top: typeof cl.top === 'string' ? cl.top : '',
-        newTab: typeof cl.newTab === 'string' ? cl.newTab : '',
-        resetsAt: typeof cl.resetsAt === 'string' ? cl.resetsAt : '',
-      };
-    }
-  }
-
-  return {
-    protocol: 1,
-    version: r.version,
-    issuedAt: r.issuedAt,
-    refreshAt: r.refreshAt,
-    rows,
-    ...(typeof r.recommendedKey === 'string' ? { recommendedKey: r.recommendedKey } : {}),
-    ...(typeof r.fallbackKey === 'string' ? { fallbackKey: r.fallbackKey } : {}),
-    plansUrl: typeof r.plansUrl === 'string' ? r.plansUrl : 'https://freebuff.com/plans',
-    ...(Array.isArray(r.sections) ? { sections: r.sections as FreebuffCatalogSection[] } : {}),
-    ...(typeof r.fetchId === 'string' ? { fetchId: r.fetchId } : {}),
-    ...(costLadder ? { costLadder } : {}),
-  };
 }
 
 export function isCatalogStaleError(error: unknown): boolean {
@@ -233,9 +66,7 @@ export type ResolvedCatalogTarget = {
 };
 
 type AccountCatalogEntry = {
-  catalog: FreebuffModelCatalog | null;
-  fetchedAt: number;
-  lastStaleRefreshAt: number;
+  slot: CatalogSlot;
   inFlight: Promise<CatalogFetchOutcome> | null;
 };
 
@@ -261,24 +92,25 @@ export class FreebuffCatalogManager {
   private entry(accountId: string): AccountCatalogEntry {
     let e = this.store.get(accountId);
     if (!e) {
-      e = { catalog: null, fetchedAt: 0, lastStaleRefreshAt: -Infinity, inFlight: null };
+      e = { slot: new CatalogSlot(freebuffPolicy), inFlight: null };
       this.store.set(accountId, e);
     }
     return e;
   }
 
   removeAccount(accountId: string): void {
+    this.store.get(accountId)?.slot.remove();
     this.store.delete(accountId);
   }
 
   get(accountId: string): FreebuffModelCatalog | null {
-    return this.store.get(accountId)?.catalog ?? null;
+    return this.store.get(accountId)?.slot.read() ?? null;
   }
 
   setForTests(accountId: string, catalog: FreebuffModelCatalog | null): void {
     const e = this.entry(accountId);
-    e.catalog = catalog;
-    e.fetchedAt = this.now();
+    if (catalog) e.slot.publish(JSON.stringify(catalog),this.now());
+    else e.slot.clear();
   }
 
   async fetchForAccount(
@@ -310,10 +142,11 @@ export class FreebuffCatalogManager {
       ? await freebuffDeviceSigner.headers(
           { token: acct.token, accountId: acct.userId, apiHost: base },
           { method: 'GET', url },
-          { register: e.catalog !== null, routeId },
+          { register: e.slot.status(this.now()) !== 'empty', routeId },
         )
       : {};
 
+    if (this.store.get(acct.id) !== e) return { kind: 'unsupported' };
     const timeout = AbortSignal.timeout(CATALOG_FETCH_TIMEOUT_MS);
     const reqSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
     const init = {
@@ -341,22 +174,17 @@ export class FreebuffCatalogManager {
     }
     if (!resp.ok) {
       const failure = (await resp.json().catch(() => null)) as { error?: unknown } | null;
+      if (this.store.get(acct.id) !== e) return { kind: 'unsupported' };
       if (typeof failure?.error === 'string' && isFreebuffDeviceKeyUnknownError(failure.error)) {
         freebuffDeviceSigner.forgetRegistration({ token: acct.token, accountId: acct.userId, apiHost: base });
       }
-      e.catalog = null;
+      e.slot.clear();
       return { kind: 'unsupported', status: resp.status };
     }
 
-    const body = await resp.json().catch(() => null);
-    const parsed = parseFreebuffModelCatalog(body);
-    if (!parsed || listableFreebuffCatalogRows(parsed, this.now()).length === 0) {
-      e.catalog = null;
-      return { kind: 'unsupported', status: resp.status };
-    }
-
-    e.catalog = parsed;
-    e.fetchedAt = this.now();
+    const body = await resp.text().catch(() => '');
+    const parsed = e.slot.publish(body,this.now());
+    if (!parsed) return { kind: 'unsupported', status: resp.status };
     return { kind: 'ok', catalog: parsed };
   }
 
@@ -367,10 +195,10 @@ export class FreebuffCatalogManager {
   ): Promise<FreebuffModelCatalog | null> {
     if (freebuffState().catalogEnabled === false || acct.kind !== 'bearer') return null;
     const e = this.entry(acct.id);
-    if (!e.catalog || this.now() >= e.catalog.refreshAt) {
+    if (e.slot.status(this.now()) !== 'fresh') {
       await this.fetchForAccount(acct, routeId, signal);
     }
-    return e.catalog;
+    return e.slot.read();
   }
 
   async refreshAfterStale(
@@ -379,9 +207,7 @@ export class FreebuffCatalogManager {
     signal?: AbortSignal,
   ): Promise<boolean> {
     const e = this.entry(acct.id);
-    const t = this.now();
-    if (t - e.lastStaleRefreshAt < STALE_REFRESH_COOLDOWN_MS) return false;
-    e.lastStaleRefreshAt = t;
+    if (!e.slot.reserve(this.now())) return false;
     const res = await this.fetchForAccount(acct, routeId, signal);
     return res.kind === 'ok';
   }
@@ -390,51 +216,18 @@ export class FreebuffCatalogManager {
     if (freebuffState().catalogEnabled === false || acct.kind !== 'bearer') {
       return { wireModel: requestedModel, catalogMode: false };
     }
-    const cat = this.get(acct.id);
-    if (!cat) {
-      return { wireModel: requestedModel, catalogMode: false };
-    }
-
-    const rows = listableFreebuffCatalogRows(cat, this.now());
-    const clean = requestedModel.trim();
-    const low = clean.toLowerCase();
-    const reqDigest = clean ? freebuffLegacyModelDigest(clean) : '';
-
-    let match: FreebuffCatalogRow | undefined;
-    if (clean) {
-      match =
-        rows.find(r => r.key === clean || r.handle === clean) ??
-        rows.find(r => r.replacesKeys?.includes(clean)) ??
-        rows.find(r => r.legacyDigests?.some(d => d.toLowerCase() === reqDigest)) ??
-        rows.find(r => r.displayName.toLowerCase() === low);
-    }
-    if (!match && cat.recommendedKey) {
-      match = rows.find(r => r.key === cat.recommendedKey);
-    }
-    if (!match && cat.fallbackKey) {
-      match = rows.find(r => r.key === cat.fallbackKey);
-    }
-    match ??= rows.find(r => r.access === 'open') ?? rows[0];
-
-    if (!match) {
-      return { wireModel: requestedModel, catalogMode: false };
-    }
-    return {
-      wireModel: match.handle,
-      catalogKey: match.key,
-      fetchId: cat.fetchId,
-      catalogMode: true,
-      row: match,
-    };
+    return this.store.get(acct.id)?.slot.select(requestedModel,this.now())
+      ?? { wireModel: requestedModel, catalogMode: false };
   }
 
   liveRows(nowMs: number = this.now()): FreebuffCatalogRow[] {
     for (const a of freebuffAccounts()) {
-      const cat = this.store.get(a.id)?.catalog;
+      const cat = this.get(a.id);
       if (cat) return listableFreebuffCatalogRows(cat, nowMs);
     }
     for (const e of this.store.values()) {
-      if (e.catalog) return listableFreebuffCatalogRows(e.catalog, nowMs);
+      const cat = e.slot.read();
+      if (cat) return listableFreebuffCatalogRows(cat, nowMs);
     }
     return [];
   }
@@ -444,9 +237,9 @@ export class FreebuffCatalogManager {
     let activeCatalog: FreebuffModelCatalog | null = null;
     let accountCount = 0;
     for (const e of this.store.values()) {
-      if (e.catalog) {
+      if (e.slot.status(now) !== 'empty') {
         accountCount++;
-        if (!activeCatalog) activeCatalog = e.catalog;
+        if (!activeCatalog) activeCatalog = e.slot.read();
       }
     }
     return {
@@ -466,6 +259,7 @@ export class FreebuffCatalogManager {
   }
 
   __resetForTests(): void {
+    for (const e of this.store.values()) e.slot.remove();
     this.store.clear();
   }
 }
