@@ -1,4 +1,6 @@
 //! Synchronous worker boundary. No runtime, process or network startup per save.
+#[path = "providers/openai/chat.rs"]
+mod compatible_chat;
 #[path = "storage/crypto.rs"]
 mod crypto;
 #[path = "providers/openai/envelope.rs"]
