@@ -1,3 +1,5 @@
+import { edgePolicy } from './state';
+import { CORE_TOOL_NAMES, toolTrimPolicy } from './edge-policy';
 // OpenCode Free sometimes refuses a request only because of the list of tools the client sent, and words the refusal like a usage limit
 // (the same 429 as a used-up allowance). Which lists it refuses is not published: a client with 27 tools can be refused while the same
 // request with one of two particular tools removed is answered. When the network layer has confirmed that the exit itself is fine,
@@ -5,7 +7,7 @@
 import { createHash } from 'node:crypto';
 
 // The tool names OpenCode's own client sends, which the Free tier accepts together.
-export const CORE_TOOLS = new Set(['bash', 'shell', 'read', 'edit', 'write', 'glob', 'grep', 'list', 'patch', 'apply_patch', 'multiedit', 'webfetch', 'websearch', 'codesearch', 'task', 'todowrite', 'todoread', 'skill', 'question', 'lsp', 'batch', 'invalid']);
+export const CORE_TOOLS = CORE_TOOL_NAMES;
 const REMEMBER_MS = 6 * 3600 * 1000;
 const learned = new Map<string, number>();
 export const __resetToolTrim = () => learned.clear();
@@ -24,13 +26,10 @@ export function coreOnly(chat: any): { chat: any; dropped: string[] } | undefine
     const allowed = chat.tool_choice.allowed_tools?.tools ?? chat.tool_choice.tools;
     if (Array.isArray(allowed)) for (const t of allowed) { const n = nameOf(t); if (n) required.add(n); }
   }
-  const keep = tools.filter(t => { const n = nameOf(t); return CORE_TOOLS.has(n) || required.has(n); });
-  if (!keep.length || keep.length === tools.length) return;
-  const kept = new Set(keep.map(nameOf));
-  // Never silently downgrade a forced tool or allowed_tools constraint when a required tool could not be kept.
-  for (const name of required) if (!kept.has(name)) return;
-  const next: any = { ...chat, tools: keep };
-  return { chat: next, dropped: tools.map(nameOf).filter(n => !kept.has(n)) };
+  const decision = toolTrimPolicy(tools.map(nameOf), [...required], edgePolicy);
+  if (!decision.trim) return;
+  const next: any = { ...chat, tools: decision.keepIndices.map(i => tools[i]) };
+  return { chat: next, dropped: decision.dropped };
 }
 
 export const learnTrim = (providerId: string, chat: any) => {

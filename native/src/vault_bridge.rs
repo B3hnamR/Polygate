@@ -19,6 +19,8 @@ mod dashboard_session;
 mod dashboard_throttle;
 #[path = "providers/deepai/policy.rs"]
 mod deepai_policy;
+#[path = "gateway/edge_policy.rs"]
+mod edge_policy;
 #[path = "routing/eligibility.rs"]
 mod eligibility;
 #[path = "providers/openai/envelope.rs"]

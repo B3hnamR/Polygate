@@ -1,3 +1,5 @@
+import { edgePolicy } from './state';
+import { exhaustionDecisionPolicy } from './edge-policy';
 // OpenCode Free can answer quota and access restrictions with the same 429 FreeUsageLimitError. Retry-After is an advertised delay,
 // not proof of an exhausted daily allowance or midnight reset. The response alone cannot tell them apart, so a 429 with a
 // countdown is only a suspicion; transport.ts confirms it with a small known-good request through the same exit before retiring it.
@@ -11,9 +13,9 @@ export function parseRetryAfter(value: string | null | undefined): number {
 }
 export const FREE_LIMIT_TEXT = /FreeUsageLimit|Free usage limit/i;
 export function exhaustionOf(status: number, retryAfter: string | null | undefined, text: string): Exhaustion | undefined {
-  if (status !== 429 || !FREE_LIMIT_TEXT.test(text)) return;
-  const seconds = parseRetryAfter(retryAfter); if (seconds <= 0) return;
-  const capped = Math.min(seconds, DAY); return { until: Date.now() + capped * 1000, seconds: capped };
+  const decision = exhaustionDecisionPolicy({ status, seconds: parseRetryAfter(retryAfter), text, now: Date.now() }, edgePolicy);
+  if (!decision.exhausted || decision.until === null || decision.seconds === null) return;
+  return { until: decision.until, seconds: decision.seconds };
 }
 // Bound both bytes and time: an error body can be a stalled or unbounded stream.
 async function limitText(response: Response): Promise<string> {
