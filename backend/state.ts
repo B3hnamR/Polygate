@@ -123,6 +123,7 @@ const bindings=loadLibrary();
 export const desktopHost=bindings?(process.env.POLYGATE_V2_DESKTOP_HOST??""):undefined;
 delete process.env.POLYGATE_V2_DESKTOP_HOST;
 const writer=bindings?vaultClient(stateDir,master,bindings.commit):vault;
+export const adminPolicy=bindings?.adminPolicy;
 export const dashboardGate=bindings?.gate;
 export const authPolicy=bindings?.authPolicy;
 export const diagnosticsPolicy=bindings?.diagnosticsPolicy;

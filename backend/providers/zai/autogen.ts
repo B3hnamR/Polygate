@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { logEvent } from '../../logbook';
 import { notify } from '../../notifications';
 import { GatewayError } from '../../queue';
-import { persist, providerData, writeFileAtomic } from '../../state';
+import { persist, providerData, writeFileAtomic, zaiGeneratorPolicy } from '../../state';
+import { validateAutogenConfigPolicy } from './generator-policy';
 import type { ZaiAutoGenConfig, ZaiGeneratorSettings } from '../../types';
 import { runDoctor } from './doctor';
 import { generatorState, listWorkers, resolveWorkerExit, spawnGeneratorWorker, stopGeneratorWorker, type GeneratorIpSource } from './generator';
@@ -83,21 +84,9 @@ const CATEGORIES = new Set(['qualified', 'duplicate', 'failed', 'no_plan', 'sign
 
 export function validateAutoGenConfig(raw: Partial<ZaiAutoGenConfig> | undefined, base = DEFAULT_AUTOGEN_CONFIG): ZaiAutoGenConfig {
   if (raw !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw))) throw new GatewayError('Config must be an object', 400);
-  const r = { ...base, ...raw };
-  for (const key of Object.keys(r)) if (!(key in DEFAULT_AUTOGEN_CONFIG)) throw new GatewayError('Unknown config fields', 400);
-  const bounds = { target: [1, 1000], attemptLimit: [1, 10000], concurrency: [1, 100], cooldownSeconds: [0, 3600], timeoutSeconds: [60, 3600], failureLimit: [1, 100] } as const;
-  for (const [key, [lo, hi]] of Object.entries(bounds)) {
-    const value = r[key as keyof typeof bounds];
-    if (!Number.isInteger(value) || value < lo || value > hi) throw new GatewayError(`${key} must be an integer between ${lo} and ${hi}`, 400);
-  }
-  for (const [key, choices] of Object.entries({ mode: ['goal', 'attempts'], ipSource: ['pool', 'direct', 'pin', 'psiphon', 'surfshark'], ipMode: ['spread', 'single'], captcha: ['auto', 'ai', 'classic', 'mint', 'cards'], browserDisplay: ['background', 'desktop'] })) {
-    if (!choices.includes((r as any)[key])) throw new GatewayError(`Invalid ${key}`, 400);
-  }
-  if (!Array.isArray(r.ipSources) || r.ipSources.length > 5 || new Set(r.ipSources).size !== r.ipSources.length
-    || r.ipSources.some(s => !['pool', 'direct', 'pin', 'psiphon', 'surfshark'].includes(s))) throw new GatewayError('Invalid ipSources', 400);
-  if (typeof r.ipPick !== 'string' || r.ipPick.length > 64) throw new GatewayError('Invalid ipPick', 400);
-  if (r.mode === 'goal' && r.attemptLimit < r.target) throw new GatewayError('attemptLimit must be at least target in goal mode', 400);
-  return { ...r, ipSources: [...r.ipSources] };
+  const res = validateAutogenConfigPolicy({ ...base, ...raw }, zaiGeneratorPolicy);
+  if (!res.ok) throw new GatewayError(res.error, 400);
+  return { ...(res.config as ZaiAutoGenConfig), ipSources: [...(res.config.ipSources as ZaiAutoGenConfig['ipSources'])] };
 }
 
 export type AutoGenHooks = {

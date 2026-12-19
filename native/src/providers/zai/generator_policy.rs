@@ -274,6 +274,103 @@ fn normalize_options(patch: &Value, current: &Value) -> Value {
     })
 }
 
+fn is_exact_int_in(v: Option<&Value>, lo: i64, hi: i64) -> Option<i64> {
+    let n = v?.as_f64()?;
+    if !n.is_finite() || n.fract() != 0.0 || n < lo as f64 || n > hi as f64 {
+        return None;
+    }
+    Some(n as i64)
+}
+
+fn validate_autogen_config(raw: &Value) -> Value {
+    let Some(obj) = raw.as_object() else {
+        return json!({ "ok": false, "error": "Config must be an object" });
+    };
+    const KEYS: &[&str] = &[
+        "mode",
+        "target",
+        "attemptLimit",
+        "concurrency",
+        "cooldownSeconds",
+        "ipSource",
+        "ipSources",
+        "ipMode",
+        "ipPick",
+        "captcha",
+        "timeoutSeconds",
+        "failureLimit",
+        "browserDisplay",
+    ];
+    if obj.keys().any(|k| !KEYS.contains(&k.as_str())) {
+        return json!({ "ok": false, "error": "Unknown config fields" });
+    }
+    for (key, lo, hi) in [
+        ("target", 1, 1000),
+        ("attemptLimit", 1, 10000),
+        ("concurrency", 1, 100),
+        ("cooldownSeconds", 0, 3600),
+        ("timeoutSeconds", 60, 3600),
+        ("failureLimit", 1, 100),
+    ] {
+        if is_exact_int_in(obj.get(key), lo, hi).is_none() {
+            return json!({
+                "ok": false,
+                "error": format!("{key} must be an integer between {lo} and {hi}"),
+            });
+        }
+    }
+    let enum_checks: &[(&str, &[&str])] = &[
+        ("mode", &["goal", "attempts"]),
+        (
+            "ipSource",
+            &["pool", "direct", "pin", "psiphon", "surfshark"],
+        ),
+        ("ipMode", &["spread", "single"]),
+        ("captcha", &["auto", "ai", "classic", "mint", "cards"]),
+        ("browserDisplay", &["background", "desktop"]),
+    ];
+    for (key, allowed) in enum_checks {
+        if !obj
+            .get(*key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| allowed.contains(&s))
+        {
+            return json!({ "ok": false, "error": format!("Invalid {key}") });
+        }
+    }
+    let Some(sources) = obj.get("ipSources").and_then(Value::as_array) else {
+        return json!({ "ok": false, "error": "Invalid ipSources" });
+    };
+    if sources.len() > 5 {
+        return json!({ "ok": false, "error": "Invalid ipSources" });
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for item in sources {
+        let Some(s) = item.as_str() else {
+            return json!({ "ok": false, "error": "Invalid ipSources" });
+        };
+        if !matches!(s, "pool" | "direct" | "pin" | "psiphon" | "surfshark") || seen.contains(&s) {
+            return json!({ "ok": false, "error": "Invalid ipSources" });
+        }
+        seen.push(s);
+    }
+    let Some(ip_pick) = obj.get("ipPick").and_then(Value::as_str) else {
+        return json!({ "ok": false, "error": "Invalid ipPick" });
+    };
+    if ip_pick.encode_utf16().count() > 64 {
+        return json!({ "ok": false, "error": "Invalid ipPick" });
+    }
+    let target = obj["target"].as_f64().unwrap_or(0.0);
+    let attempt_limit = obj["attemptLimit"].as_f64().unwrap_or(0.0);
+    if obj["mode"].as_str() == Some("goal") && attempt_limit < target {
+        return json!({
+            "ok": false,
+            "error": "attemptLimit must be at least target in goal mode",
+        });
+    }
+    json!({ "ok": true, "config": raw })
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
@@ -293,6 +390,9 @@ enum Request {
         patch: Value,
         current: Value,
     },
+    ValidateAutogenConfig {
+        config: Value,
+    },
 }
 
 fn convert(input: &[u8]) -> Option<Vec<u8>> {
@@ -305,6 +405,7 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
         } => json!({ "category": classify_failure(&logs, timed_out, stopped) }),
         Request::RedactJwtLines { text, all } => json!({ "text": redact_jwt_lines(&text, all) }),
         Request::NormalizeOptions { patch, current } => normalize_options(&patch, &current),
+        Request::ValidateAutogenConfig { config } => validate_autogen_config(&config),
     };
     serde_json::to_vec(&result).ok()
 }

@@ -5,6 +5,7 @@ import {
   normalizeGeneratorOptionsPolicy,
   parseWorkerLinePolicy,
   redactJwtLinesPolicy,
+  validateAutogenConfigPolicy,
 } from '../backend/providers/zai/generator-policy';
 import type { ProviderBridge } from '../backend/providers/native-transform';
 
@@ -38,6 +39,9 @@ function referenceBridge(): ProviderBridge {
       case 'normalize_options':
         result = normalizeGeneratorOptionsPolicy(req.patch, req.current);
         break;
+      case 'validate_autogen_config':
+        result = validateAutogenConfigPolicy(req.config);
+        break;
       default:
         throw new Error(`Unknown op: ${req.op}`);
     }
@@ -49,7 +53,7 @@ function referenceBridge(): ProviderBridge {
 
 describe('Z.ai native generator policy', () => {
   test('matches TS reference across worker lines, failures, redaction and options', () => {
-    expect(verifyZaiGeneratorPolicy(referenceBridge())).toBe(26);
+    expect(verifyZaiGeneratorPolicy(referenceBridge())).toBe(33);
   });
 
   test('rejects invalid native replies', () => {

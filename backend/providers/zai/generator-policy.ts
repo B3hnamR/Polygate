@@ -188,3 +188,78 @@ export function normalizeGeneratorOptionsPolicy(
     claimStart: o.claimStart !== undefined ? !!o.claimStart : cur.claimStart,
   };
 }
+
+export function validateAutogenConfigPolicy(
+  config: any,
+  bridge?: ProviderBridge,
+): { ok: true; config: Record<string, any> } | { ok: false; error: string } {
+  const native = callGen({ op: 'validate_autogen_config', config: config ?? null }, bridge);
+  if (native) {
+    const r = native.result;
+    if (!isPlainObject(r) || typeof r.ok !== 'boolean') throw native.invalid();
+    if (!r.ok) {
+      if (typeof r.error !== 'string') throw native.invalid();
+      return { ok: false, error: r.error };
+    }
+    if (!isPlainObject(r.config)) throw native.invalid();
+    return { ok: true, config: r.config };
+  }
+  if (!isPlainObject(config)) return { ok: false, error: 'Config must be an object' };
+  const allowedKeys = new Set([
+    'mode',
+    'target',
+    'attemptLimit',
+    'concurrency',
+    'cooldownSeconds',
+    'ipSource',
+    'ipSources',
+    'ipMode',
+    'ipPick',
+    'captcha',
+    'timeoutSeconds',
+    'failureLimit',
+    'browserDisplay',
+  ]);
+  for (const key of Object.keys(config)) {
+    if (!allowedKeys.has(key)) return { ok: false, error: 'Unknown config fields' };
+  }
+  const bounds: Record<string, [number, number]> = {
+    target: [1, 1000],
+    attemptLimit: [1, 10000],
+    concurrency: [1, 100],
+    cooldownSeconds: [0, 3600],
+    timeoutSeconds: [60, 3600],
+    failureLimit: [1, 100],
+  };
+  for (const [key, [lo, hi]] of Object.entries(bounds)) {
+    const value = config[key];
+    if (!Number.isInteger(value) || value < lo || value > hi) {
+      return { ok: false, error: `${key} must be an integer between ${lo} and ${hi}` };
+    }
+  }
+  const enums: Record<string, string[]> = {
+    mode: ['goal', 'attempts'],
+    ipSource: ['pool', 'direct', 'pin', 'psiphon', 'surfshark'],
+    ipMode: ['spread', 'single'],
+    captcha: ['auto', 'ai', 'classic', 'mint', 'cards'],
+    browserDisplay: ['background', 'desktop'],
+  };
+  for (const [key, choices] of Object.entries(enums)) {
+    if (!choices.includes(config[key])) return { ok: false, error: `Invalid ${key}` };
+  }
+  if (
+    !Array.isArray(config.ipSources) ||
+    config.ipSources.length > 5 ||
+    new Set(config.ipSources).size !== config.ipSources.length ||
+    config.ipSources.some((s: unknown) => !['pool', 'direct', 'pin', 'psiphon', 'surfshark'].includes(s as string))
+  ) {
+    return { ok: false, error: 'Invalid ipSources' };
+  }
+  if (typeof config.ipPick !== 'string' || config.ipPick.length > 64) {
+    return { ok: false, error: 'Invalid ipPick' };
+  }
+  if (config.mode === 'goal' && config.attemptLimit < config.target) {
+    return { ok: false, error: 'attemptLimit must be at least target in goal mode' };
+  }
+  return { ok: true, config: { ...config, ipSources: [...config.ipSources] } };
+}

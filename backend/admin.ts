@@ -3,7 +3,14 @@ import {drainHistory} from './storage/native-activity';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { settings, publicSettings, persist, models, logs, stats, changeModels, resetCooldowns, removeModels, redactError, requestDetail, recentFailureDetails, recentBaselineDetails, DEEPAI_ID, DEEPAI_BASE, NEXAMODEL_ID, FREEBUFF_ID, FREEBUFF_BASE } from './state';
+import { adminPolicy, settings, publicSettings, persist, models, logs, stats, changeModels, resetCooldowns, removeModels, redactError, requestDetail, recentFailureDetails, recentBaselineDetails, DEEPAI_ID, DEEPAI_BASE, NEXAMODEL_ID, FREEBUFF_ID, FREEBUFF_BASE } from './state';
+import {
+  boundedAdminPolicy,
+  checkProviderPrefixPolicy,
+  sameServerAdminPolicy,
+  validateAdminUrlPolicy,
+  validateChosenRoutesPolicy,
+} from './admin-policy';
 import { json, readJson, queue, probeResult, probeSummary, readiness } from './gateway';
 import { AUTO_CHECK_CHOICES, checkRuns, startCheck, stopCheck } from './model-checks';
 import { discover, identityState, syncIdentity, rankedModels, presentedOpenCodeVersion, detectProviderModels } from './providers';
@@ -114,10 +121,10 @@ async function mcpAdmin(req:IncomingMessage,res:ServerResponse,pathname:string){
 }
 import type { Deployed, Provider, ProviderRoutes, Route, Settings } from './types';
 const mask='••••••••';
-function bounded(v:any,lo:number,hi:number){const n=typeof v==='number'||(typeof v==='string'&&v.trim()!=='')?Number(v):NaN;if(!Number.isFinite(n)||n<lo||n>hi)throw new GatewayError(`Expected a number between ${lo} and ${hi}`,400);return Math.floor(n);}
+function bounded(v:any,lo:number,hi:number){const r=boundedAdminPolicy(v,lo,hi,adminPolicy);if(!r.ok)throw new GatewayError(r.error,400);return r.value;}
 // A saved secret shown as dots must not follow an edited address to another server: whoever changes the host has to type the secret again.
-const sameServer=(a:string,b:string)=>{try{return new URL(a).origin===new URL(b).origin;}catch{return a===b;}};
-function url(v:any,schemes=['http:','https:']){let u:URL;try{u=new URL(String(v));}catch{throw new GatewayError('Enter a complete URL including its protocol',400);}if(!schemes.includes(u.protocol))throw new GatewayError('Unsupported URL protocol',400);return u.toString().replace(/\/$/,'');}
+const sameServer=(a:string,b:string)=>sameServerAdminPolicy(a,b,adminPolicy);
+function url(v:any,schemes=['http:','https:']){const r=validateAdminUrlPolicy(String(v),schemes,adminPolicy);if(!r.ok)throw new GatewayError(r.error,400);return r.url;}
 // The routes a provider may use, from what a client sent: `routes` ({ids, spread, backups}), null for "follow the route in use", or the single routeId older
 // clients send. Nothing sent keeps what the provider has. A relay reaches public HTTPS hosts; a provider on a local address is reached directly whichever route it has.
 function chosenRoutes(b: any, old?: Provider): ProviderRoutes | undefined {
@@ -128,37 +135,31 @@ function chosenRoutes(b: any, old?: Provider): ProviderRoutes | undefined {
   else return old?.routes;
   if (raw === null || (Array.isArray(raw.ids) && !raw.ids.length)) return undefined;
   if (typeof raw !== 'object' || !Array.isArray(raw.ids)) throw new GatewayError('Choose the routes as a list of route ids', 400);
-  const ids = [...new Set<string>(raw.ids.map(String))]; if (ids.length > 50) throw new GatewayError('At most 50 routes', 400);
-  if (b.kind === 'zai' && zaiSteadyOnly()) {
-    if (ids.length > 1) throw new GatewayError('Z.ai uses one route at a time while single-account steady mode is active.', 400);
-    const route = settings.routes.find(r => r.id === ids[0]);
-    if (route && !steadyExit(route)) throw new GatewayError('Z.ai keeps one steady address while single-account steady mode is active, so it can use Direct or a proxy of your own.', 400);
-    if (ids[0] === 'direct') return undefined;
-  }
-  for (const id of ids) {
-    const route = settings.routes.find(r => r.id === id);
-    if (!route || route.ephemeral) throw new GatewayError('Provider route does not exist', 400);
-    if (route.only && route.only !== b.kind && !(route.only === 'kilo' && (b.kind === 'openai' || b.kind === 'workbuddy' || b.kind === 'qwenwork' || b.kind === 'zai' || b.kind === 'deepai' || b.kind === 'freebuff'))) throw new GatewayError('This relay cannot carry that provider: OpenCode refuses a Cloudflare Worker. Choose a Vercel or Netlify relay, Direct, a proxy or WARP.', 400);
-  }
-  const paused = Array.isArray(raw.paused) ? [...new Set<string>(raw.paused.map(String))].filter(id => ids.includes(id)) : [];
-  return { ids, spread: raw.spread === true, backups: (b.kind === 'free' || b.kind === 'kilo') && raw.backups === true, ...(paused.length ? { paused } : {}) };
+  const res = validateChosenRoutesPolicy({
+    kind: String(b.kind || ''),
+    ids: raw.ids.map(String),
+    spread: raw.spread === true,
+    backups: raw.backups === true,
+    paused: Array.isArray(raw.paused) ? raw.paused.map(String) : [],
+    zaiSteadyOnly: zaiSteadyOnly(),
+    knownRoutes: settings.routes.map(r => ({ id: r.id, ephemeral: !!r.ephemeral, only: r.only ?? null, steady: steadyExit(r) })),
+  }, adminPolicy);
+  if (!res.ok) throw new GatewayError(res.error, 400);
+  return res.routes ?? undefined;
 }
 // Providers for which this route is the last enabled one in their list: switching it off or deleting it would leave them nowhere to go.
 // Read from the provider's own list, paused routes included: a paused route is still the provider's choice ("send nothing for now"), and
 // deleting the last one would otherwise leave no list at all, which means "follow the main route".
 const soleRouteOf = (routeId: string) => settings.providers.filter(p => { const ids = p.routes?.ids?.length ? p.routes.ids : p.routeId ? [p.routeId] : []; const paused = p.routes?.paused || []; return ids.includes(routeId) && !ids.some(id => id !== routeId && !paused.includes(id) && settings.routes.some(r => r.id === id && r.enabled)); });
-// The text before the slash in every model of a provider ("test1/gpt-4"). The user picks it; without one it comes from the provider's name.
-const PREFIX_RESERVED = new Set(['opencode', 'kilo', 'zai', 'deepai', 'nexamodel', 'workbuddy', 'qwenwork', 'freebuff', 'free', 'auto', 'chain']);
 function providerPrefix(b: any): string {
-  const typed = String(b.idPrefix ?? '').trim().toLowerCase();
-  if (typed) {
-    if (!/^[a-z0-9][a-z0-9-]{0,29}$/.test(typed)) throw new GatewayError('The model prefix can use lowercase letters, numbers and dashes, up to 30 characters.', 400);
-    if (PREFIX_RESERVED.has(typed) || settings.providers.some(x => x.id === typed)) throw new GatewayError(`The prefix "${typed}" is already used. Choose another.`, 400);
-    return typed;
-  }
-  const base = String(b.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
-  if (base && !PREFIX_RESERVED.has(base) && !settings.providers.some(x => x.id === base)) return base;
-  return (base || 'p') + '-' + randomBytes(3).toString('hex');
+  const res = checkProviderPrefixPolicy(
+    String(b.idPrefix ?? ''),
+    String(b.name || ''),
+    settings.providers.map(x => x.id),
+    adminPolicy,
+  );
+  if (!res.ok) throw new GatewayError(res.error, 400);
+  return res.needsSuffix ? res.prefix + '-' + randomBytes(3).toString('hex') : res.prefix;
 }
 function zaiSettingsPublic() {
   const z = zaiState();

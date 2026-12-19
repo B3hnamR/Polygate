@@ -4,6 +4,7 @@ export function desktopLibrary(library:string){
   if(!isAbsolute(library))throw Error('Expected the desktop vault library beside PolyGate');
   const {dlopen}=require('bun:ffi') as typeof import('bun:ffi');
   const handle=dlopen(library,{
+    pg_admin_policy_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
     pg_dashboard_gate_v1:{args:['buffer','buffer_length'],returns:'i32'},
     pg_dashboard_auth_policy_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
     pg_diagnostics_policy_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
@@ -61,6 +62,7 @@ export function desktopLibrary(library:string){
     pg_backup_policy_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
   });
   return {
+    adminPolicy:(input:Buffer,out:Buffer)=>handle.symbols.pg_admin_policy_v1(input,input,out,out),
     gate:(input:Buffer)=>handle.symbols.pg_dashboard_gate_v1(input,input),
     authPolicy:(input:Buffer,out:Buffer)=>handle.symbols.pg_dashboard_auth_policy_v1(input,input,out,out),
     diagnosticsPolicy:(input:Buffer,out:Buffer)=>handle.symbols.pg_diagnostics_policy_v1(input,input,out,out),

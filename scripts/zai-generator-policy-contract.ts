@@ -4,6 +4,7 @@ import {
   normalizeGeneratorOptionsPolicy,
   parseWorkerLinePolicy,
   redactJwtLinesPolicy,
+  validateAutogenConfigPolicy,
 } from '../backend/providers/zai/generator-policy';
 import type { ProviderBridge } from '../backend/providers/native-transform';
 
@@ -76,6 +77,34 @@ export function verifyZaiGeneratorPolicy(bridge: ProviderBridge) {
       normalizeGeneratorOptionsPolicy(patch, current, bridge),
       normalizeGeneratorOptionsPolicy(patch, current),
     );
+    count++;
+  }
+
+  const validAuto = {
+    mode: 'goal',
+    target: 10,
+    attemptLimit: 20,
+    concurrency: 1,
+    cooldownSeconds: 60,
+    ipSource: 'direct',
+    ipSources: ['direct'],
+    ipMode: 'spread',
+    ipPick: '',
+    captcha: 'ai',
+    timeoutSeconds: 900,
+    failureLimit: 5,
+    browserDisplay: 'background',
+  };
+  for (const cfg of [
+    null,
+    validAuto,
+    { ...validAuto, extra: 1 },
+    { ...validAuto, target: 0 },
+    { ...validAuto, attemptLimit: 5 },
+    { ...validAuto, ipSources: ['direct', 'direct'] },
+    { ...validAuto, captcha: 'bad' },
+  ]) {
+    assert.deepEqual(validateAutogenConfigPolicy(cfg, bridge), validateAutogenConfigPolicy(cfg));
     count++;
   }
 
