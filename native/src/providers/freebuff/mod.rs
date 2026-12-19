@@ -16,6 +16,7 @@ mod wire;
 mod wire_args;
 mod wire_to_client;
 mod wire_to_official;
+mod workspace_policy;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -54,6 +55,9 @@ enum Request {
     },
     Device {
         command: device_policy::Request,
+    },
+    Workspace {
+        command: workspace_policy::Request,
     },
     Frame {
         block: String,
@@ -115,6 +119,7 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
         Request::Probe { snapshot } => probe::project(snapshot),
         Request::Signing { command } => signing::run(command),
         Request::Device { command } => device_policy::run(command),
+        Request::Workspace { command } => workspace_policy::run(command),
         Request::Session {
             row,
             model,

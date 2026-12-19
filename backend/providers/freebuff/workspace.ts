@@ -18,7 +18,15 @@ import path from 'node:path';
 import { readJson, json } from '../../gateway';
 import { modelAllowed } from '../../keys';
 import { GatewayError } from '../../queue';
-import { FREEBUFF_ID, settings, providerData } from '../../state';
+import { FREEBUFF_ID, freebuffPolicy, settings, providerData } from '../../state';
+import {
+  extractWorkspaceOpenAiPromptPolicy,
+  hasSecureSessionCookiePolicy,
+  validateWorkspaceConfigPolicy,
+  validateWorkspacePromptPolicy,
+  workspaceEventToOpenAiChunkPolicy,
+  workspaceUsageToOpenAiPolicy,
+} from './workspace-policy';
 import { networkFetch } from '../../transport';
 import { freebuffAccounts, freebuffProvider, freebuffRouteId, freebuffState } from './pool';
 import type { ApiKey, FreebuffWorkspaceSettings } from '../../types';
@@ -28,7 +36,6 @@ export const PROJECT_ID_RE = /^[A-Za-z0-9_-]{1,200}$/;
 const MAX_SSE_BYTES = 1024 * 1024;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const MAX_EVENTS = 100_000;
-const MAX_PROMPT_BYTES = 64 * 1024;
 
 export type WorkspaceFetchFn = (
   url: string,
@@ -80,14 +87,7 @@ export function resolvePendingPath(raw?: string): string {
 }
 
 export function hasSecureSessionCookie(cookie: string): boolean {
-  return cookie
-    .split(';')
-    .map(p => p.trim())
-    .some(
-      p =>
-        p.startsWith('__Secure-next-auth.session-token=') &&
-        p.length > '__Secure-next-auth.session-token='.length,
-    );
+  return hasSecureSessionCookiePolicy(cookie, freebuffPolicy);
 }
 
 export function resolveWorkspaceCookie(cfg: FreebuffWorkspaceSettings): string {
@@ -105,39 +105,35 @@ export function resolveWorkspaceCookie(cfg: FreebuffWorkspaceSettings): string {
 }
 
 export function validateWorkspaceConfig(cfg: FreebuffWorkspaceSettings, requireCookie = true): void {
+  const result = validateWorkspaceConfigPolicy(
+    {
+      enabled: cfg.enabled,
+      workspaceId: String(cfg.workspaceId || ''),
+      deviceSessionId: String(cfg.deviceSessionId || ''),
+      bindingId: String(cfg.bindingId || ''),
+      instanceId: String(cfg.instanceId || ''),
+      projectId: String(cfg.projectId || ''),
+      model: String(cfg.model || ''),
+      effort: String(cfg.effort || ''),
+    },
+    freebuffPolicy,
+  );
+  if (!result.ok) {
+    throw new GatewayError(result.error, 400);
+  }
   if (!cfg.enabled) return;
-  for (const [name, value] of [
-    ['workspaceId', cfg.workspaceId],
-    ['deviceSessionId', cfg.deviceSessionId],
-    ['bindingId', cfg.bindingId],
-    ['instanceId', cfg.instanceId],
-  ] as const) {
-    if (!UUID_RE.test(String(value || '').trim())) {
-      throw new GatewayError(`workspace.${name} must be a UUID`, 400);
-    }
-  }
-  if (!cfg.projectId || !PROJECT_ID_RE.test(cfg.projectId)) {
-    throw new GatewayError('workspace.projectId must be 1–200 alphanumeric/-/_ characters', 400);
-  }
-  if (!cfg.model || !cfg.model.trim() || !['low', 'medium', 'high'].includes(cfg.effort)) {
-    throw new GatewayError('workspace model/effort is invalid', 400);
-  }
   if (requireCookie) {
     resolveWorkspaceCookie(cfg);
   }
 }
 
 export function validatePrompt(prompt: unknown): string {
-  if (typeof prompt !== 'string' || !prompt.trim()) {
-    throw new GatewayError('prompt must contain 1..65536 bytes of text', 400, 'invalid_request_error');
+  const result = validateWorkspacePromptPolicy(prompt, freebuffPolicy);
+  if (!result.ok) {
+    throw new GatewayError(result.error, 400, 'invalid_request_error');
   }
-  if (Buffer.byteLength(prompt, 'utf8') > MAX_PROMPT_BYTES) {
-    throw new GatewayError('prompt must contain 1..65536 bytes of text', 400, 'invalid_request_error');
-  }
-  return prompt;
+  return result.prompt;
 }
-
-const ALLOWED_OPENAI_KEYS = new Set(['model', 'messages', 'stream', 'workspace_id']);
 
 /**
  * Narrow OpenAI compatibility contract matching Freebuff-2API:
@@ -148,58 +144,17 @@ export function extractWorkspaceOpenAiPrompt(
   cfg: FreebuffWorkspaceSettings,
   opts?: { allowImplicitWorkspaceId?: boolean },
 ): string {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    throw new GatewayError('request must be an object', 400, 'invalid_request_error');
+  const result = extractWorkspaceOpenAiPromptPolicy(
+    body,
+    cfg.workspaceId,
+    cfg.model,
+    Boolean(opts?.allowImplicitWorkspaceId),
+    freebuffPolicy,
+  );
+  if (!result.ok) {
+    throw new GatewayError(result.error, 400, 'invalid_request_error');
   }
-  for (const key of Object.keys(body)) {
-    if (!ALLOWED_OPENAI_KEYS.has(key)) {
-      throw new GatewayError(`unsupported workspace bridge option: ${key}`, 400, 'invalid_request_error');
-    }
-  }
-  if (!opts?.allowImplicitWorkspaceId || body.workspace_id !== undefined) {
-    if (body.workspace_id !== cfg.workspaceId) {
-      throw new GatewayError(
-        'workspace_id must match the configured persistent agent',
-        400,
-        'invalid_request_error',
-      );
-    }
-  }
-  if (body.model !== undefined && body.model !== cfg.model) {
-    const bare = String(body.model).includes('/') ? String(body.model).split('/').slice(1).join('/') : '';
-    if (body.model !== cfg.model && bare !== cfg.model) {
-      throw new GatewayError(
-        'model must match the configured workspace model',
-        400,
-        'invalid_request_error',
-      );
-    }
-  }
-  if (body.stream !== undefined && typeof body.stream !== 'boolean') {
-    throw new GatewayError('stream must be boolean', 400, 'invalid_request_error');
-  }
-  const messages = body.messages;
-  if (!Array.isArray(messages) || messages.length !== 1) {
-    throw new GatewayError(
-      'workspace bridge accepts one new user text message, not replayed history/system/tools; use /v1/agent/turns',
-      400,
-      'invalid_request_error',
-    );
-  }
-  const msg = messages[0];
-  if (
-    !msg ||
-    typeof msg !== 'object' ||
-    msg.role !== 'user' ||
-    Object.keys(msg).some(k => k !== 'role' && k !== 'content')
-  ) {
-    throw new GatewayError(
-      'workspace bridge accepts one new user text message, not replayed history/system/tools; use /v1/agent/turns',
-      400,
-      'invalid_request_error',
-    );
-  }
-  return validatePrompt(msg.content);
+  return result.prompt;
 }
 
 /** Chunk-safe SSE decoder that buffers raw bytes until newline boundaries so split UTF-8 stays intact. */
@@ -301,11 +256,7 @@ export function clearPendingJournal(filePath: string): boolean {
 }
 
 export function workspaceUsageToOpenAi(value: any) {
-  return {
-    prompt_tokens: Number(value?.inputTokens) || 0,
-    completion_tokens: Number(value?.outputTokens) || 0,
-    total_tokens: Number(value?.totalTokens) || 0,
-  };
+  return workspaceUsageToOpenAiPolicy(value, freebuffPolicy);
 }
 
 export function workspaceEventToOpenAiChunk(
@@ -314,44 +265,7 @@ export function workspaceEventToOpenAiChunk(
   model: string,
   created: number,
 ) {
-  if (event.type === 'accepted') {
-    return {
-      id: `chatcmpl-${runId}`,
-      object: 'chat.completion.chunk',
-      created,
-      model,
-      choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }],
-    };
-  }
-  if (event.type === 'text') {
-    return {
-      id: `chatcmpl-${runId}`,
-      object: 'chat.completion.chunk',
-      created,
-      model,
-      choices: [{ index: 0, delta: { content: event.text }, finish_reason: null }],
-    };
-  }
-  if (event.type === 'reasoning') {
-    return {
-      id: `chatcmpl-${runId}`,
-      object: 'chat.completion.chunk',
-      created,
-      model,
-      choices: [{ index: 0, delta: { reasoning_content: event.text }, finish_reason: null }],
-    };
-  }
-  if (event.type === 'completed') {
-    return {
-      id: `chatcmpl-${runId}`,
-      object: 'chat.completion.chunk',
-      created,
-      model,
-      choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-      usage: workspaceUsageToOpenAi(event.usage),
-    };
-  }
-  return null;
+  return workspaceEventToOpenAiChunkPolicy(event, runId, model, created, freebuffPolicy);
 }
 
 class EventState {
