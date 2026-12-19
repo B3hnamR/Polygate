@@ -1,3 +1,4 @@
+import {verifyMcpBatches} from './mcp-batch-contract';
 import {verifyDiff} from './agent-diff-contract';
 import {verifyUndo} from './agent-undo-contract';
 import {verifyMcpProtocol} from './mcp-protocol-contract';
@@ -33,6 +34,7 @@ const library=resolve(process.argv[2]);
 const bindings=desktopLibrary(library);
 verifyDiff(bindings.agentDiff);
 verifyUndo(bindings.undo);
+verifyMcpBatches(bindings.mcpBridge);
 verifyMcpProtocol(bindings.mcpBridge);
 verifyMcpNames(bindings.mcpBridge);
 verifySchedule(bindings.schedule);
