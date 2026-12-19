@@ -84,7 +84,7 @@ export async function webDeleteThread(cookie: string, threadId: string, routeId:
  * Streams `POST /api/chat/stream` with web Cookie + GravityContext, translating SSE to OpenAI chunks.
  * Upstream currently returns `409 chat_moved`; this reports the upstream response directly without bypass.
  */
-export async function webChatStream(opts: {
+type WebChatOptions = {
   cookie: string;
   model: string;
   content: string;
@@ -95,7 +95,9 @@ export async function webChatStream(opts: {
   webHost?: string;
   routeId: string;
   signal: AbortSignal;
-}): Promise<{ response: Response; encoder: WebStreamEncoder }> {
+};
+
+async function requestChat(opts: WebChatOptions, project: boolean) {
   const base = (opts.webHost || webHostOf()).replace(/\/+$/, '');
   const payload = {
     threadId: opts.threadId ?? null,
@@ -109,19 +111,37 @@ export async function webChatStream(opts: {
   const url = `${base}/api/chat/stream`;
   const headers = webHeaders(opts.cookie, true);
   const body = JSON.stringify(payload);
+  const sender = freebuffSender(url, project ? 'webStream' : 'webChat', headers, body);
   const resp = await networkFetch(
     url, { method: 'POST', headers, body, signal: opts.signal },
-    opts.routeId, freebuffSender(url, 'webChat', headers, body),
+    opts.routeId, sender,
   );
   if (!resp.ok) {
     const text = await resp.text().catch(() => '');
     throw new GatewayError(`Freebuff web chat HTTP ${resp.status}: ${text.slice(0, 400)}`, resp.status);
   }
-  const encoder = new WebStreamEncoder(freebuffPolicy);
   if (!resp.body) throw new GatewayError('Freebuff returned an empty chat response.', 502);
-  const stream = webReader(resp.body, encoder);
-  return {
-    encoder,
-    response: new Response(stream, { headers: { 'content-type': 'text/event-stream' } }),
-  };
+  const projected = project && !!sender;
+  if (projected && resp.headers.get('x-pg-freebuff-stream') !== '1') {
+    await resp.body.cancel().catch(() => {});
+    throw new GatewayError('Missing native Freebuff stream conversion.', 502);
+  }
+  return { body: resp.body, projected };
+}
+
+function eventResponse(body: ReadableStream<Uint8Array>) {
+  return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+}
+
+// Normal desktop generation passes the already converted stream through unchanged.
+export async function webChatResponse(opts: WebChatOptions): Promise<Response> {
+  const { body, projected } = await requestChat(opts, true);
+  return eventResponse(projected ? body : webReader(body, new WebStreamEncoder(freebuffPolicy)));
+}
+
+// Explicit raw access for callers that track thread or tool metadata.
+export async function webChatStream(opts: WebChatOptions) {
+  const { body } = await requestChat(opts, false);
+  const encoder = new WebStreamEncoder(freebuffPolicy);
+  return { encoder, response: eventResponse(webReader(body, encoder)) };
 }

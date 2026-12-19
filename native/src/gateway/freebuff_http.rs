@@ -18,6 +18,7 @@ enum Operation {
     SessionDelete,
     AgentRun,
     WebChat,
+    WebStream,
     WebRead,
     DeleteThread,
 }
@@ -31,6 +32,10 @@ pub(super) struct Transport {
 }
 
 impl Transport {
+    pub(super) fn convert_stream(&self) -> bool {
+        self.operation == Operation::WebStream
+    }
+
     fn method(&self, path: &str, body: Option<&RawValue>) -> Result<Method, StatusCode> {
         use Operation::*;
         let method = match self.operation {
@@ -55,7 +60,7 @@ impl Transport {
                 Method::DELETE
             }
             AgentRun if path.ends_with("/api/v1/agent-runs") => Method::POST,
-            WebChat if path.ends_with("/api/chat/stream") => Method::POST,
+            WebChat | WebStream if path.ends_with("/api/chat/stream") => Method::POST,
             WebRead
                 if [
                     "/api/web/freebuff-session",

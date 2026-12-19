@@ -65,9 +65,32 @@ pub(super) async fn handle(
         if input.token.is_some() || input.provider.is_some() || input.mcp.is_some() {
             return Err(StatusCode::BAD_REQUEST);
         }
+        let convert = transport.convert_stream();
         let reply =
             super::freebuff_http::send(client, input.exit, input.url, transport, input.chat)
                 .await?;
+        if convert && reply.status().is_success() && !matches!(reply.status().as_u16(), 204 | 205) {
+            let mut headers = upstream_headers(&reply);
+            for name in [
+                "content-encoding",
+                "content-length",
+                "content-range",
+                "etag",
+                "digest",
+                "content-digest",
+                "content-md5",
+            ] {
+                headers.remove(name);
+            }
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/event-stream"),
+            );
+            headers.insert("x-pg-freebuff-stream", HeaderValue::from_static("1"));
+            let mut response = Response::new(super::freebuff_body::convert(reply)?);
+            *response.headers_mut() = headers;
+            return Ok(response);
+        }
         return Ok(upstream(reply));
     }
     if let Some(transport) = input.mcp {
@@ -148,12 +171,18 @@ pub(super) async fn handle(
     Err(StatusCode::BAD_GATEWAY)
 }
 
-fn upstream(reply: reqwest::Response) -> Response {
-    let status = reply.status();
+fn upstream_headers(reply: &reqwest::Response) -> HeaderMap {
     let mut headers = reply.headers().clone();
     strip(&mut headers);
     headers.remove("x-pg-input");
     headers.insert("x-pg-upstream", HeaderValue::from_static("1"));
+    headers.remove("x-pg-freebuff-stream");
+    headers
+}
+
+fn upstream(reply: reqwest::Response) -> Response {
+    let status = reply.status();
+    let headers = upstream_headers(&reply);
     let mut result = Response::new(Body::from_stream(reply.bytes_stream()));
     *result.status_mut() = status;
     *result.headers_mut() = headers;

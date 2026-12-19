@@ -50,6 +50,7 @@ export {
   webUsageSummary,
   webListThreads,
   webDeleteThread,
+  webChatResponse,
   webChatStream
 } from './web-client';
 export {

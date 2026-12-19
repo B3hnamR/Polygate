@@ -28,7 +28,7 @@ import {
   freebuffSessions,
   SESSION_HEARTBEAT_INTERVAL_SEC,
   webAuthSession,
-  webChatStream,
+  webChatResponse,
   webDeleteThread,
   webListThreads,
 } from './clients';
@@ -175,7 +175,7 @@ export async function freebuffChat(
         touchedUpstream = true;
         counted = true;
         await accounting?.before({ ...body, model: resolvedModel }, undefined, undefined, acct.id);
-        const { response } = await webChatStream({
+        const response = await webChatResponse({
           cookie: acct.token,
           model: resolvedModel,
           content: prompt,
