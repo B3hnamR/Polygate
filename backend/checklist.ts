@@ -1,4 +1,4 @@
-import { settings } from './state';
+import { checklistPolicy, settings } from './state';
 import { routeForProvider, providerRoutes, spreadRoutes } from './transport';
 import { catalogProblems } from './providers';
 import { engineMode, warpTarget } from './warp';
@@ -7,7 +7,9 @@ import { modelAllowed } from './keys';
 import { resetTime } from './exhaustion';
 import type { Model, Provider } from './types';
 import { engineStatus } from './agent-engine';
-import { agentRecoveryItems, pausedAgents } from './agent-recovery';
+import { pausedAgents } from './agent-recovery';
+import { evaluateChecklistPolicy } from './checklist-policy';
+import { plainError } from './plain-error';
 
 // The things that stop requests or hurt some of them, each with what it means and where to fix it. It is worked out from the current state on every
 // look, so an item stays until its cause is gone, and it comes back after a restart if the cause does. Nothing here changes a setting: a fix is a
@@ -15,55 +17,75 @@ import { agentRecoveryItems, pausedAgents } from './agent-recovery';
 export type Fix = { label: string; endpoint: string; body?: Record<string, unknown> };
 export type CheckItem = { id: string; severity: 'blocking' | 'warning'; title: string; detail: string; page: 'Providers' | 'Models' | 'Settings' | 'Routing' | 'WARP' | 'Agent'; fix?: Fix };
 const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-const REFRESH: Fix = { label: 'Refresh catalog', endpoint: '/admin/discover' };
 
 export function checklist(ctx: { providers: Provider[]; known: Model[]; usable: Model[]; starting: boolean }): CheckItem[] {
-  const now = Date.now(); const items: CheckItem[] = [];
+  const now = Date.now();
   const { providers, known, usable, starting } = ctx;
-  // ---- what stops every request
-  if (!providers.length) items.push({ id: 'no_provider', severity: 'blocking', title: 'No provider is switched on', detail: 'No provider is switched on.', page: 'Providers' });
-  else if (!known.length && !starting) items.push({ id: 'no_models', severity: 'blocking', title: 'No models were found', detail: 'No usable models are known yet. Refresh the model catalog.', page: 'Models', fix: REFRESH });
-  else if (known.length && !usable.length) {
-    // Listed, but every one is paused after errors: requests are refused until the first comes back.
-    const back = Math.min(...known.map(m => m.cooldownUntil));
-    items.push({ id: 'models_resting', severity: 'blocking', title: 'Every model is resting', detail: `All ${known.length} known model${known.length === 1 ? ' is' : 's are'} resting after errors; the first is back at ${clock(back)}. The pause can be turned off on the Models page.`, page: 'Models' });
-  }
-  const keys = settings.keys; const usableKeys = keys.filter(k => !keyProblem(k, now));
-  if (!usableKeys.length) {
-    const why = keys.map(k => `"${k.name}" ${keyProblem(k, now)}`).join('; ');
-    items.push({ id: 'no_key', severity: 'blocking', title: 'No client key can be used', detail: keys.length ? `No client API key can be used: ${why}.` : 'No client API key exists. Add one in Settings.', page: 'Settings' });
-  } else for (const k of keys) {
-    // A key that is switched off was switched off on purpose. One that ran out or expired is worth saying, while another key still works.
-    const why = k.expiresAt && k.expiresAt <= now ? 'has expired' : k.budget && (k.used || 0) >= k.budget ? 'has used up its token budget' : '';
-    if (why) items.push({ id: `key:${k.id}`, severity: 'warning', title: `Client key "${k.name}" ${why}`, detail: 'Requests that use this key are rejected.', page: 'Settings' });
-  }
+  const firstBackLabel = known.length && !usable.length ? clock(Math.min(...known.map(m => m.cooldownUntil))) : '';
+  const keys = settings.keys;
+  const usableKeys = keys.filter(k => !keyProblem(k, now));
+  const allKeyReasons = !usableKeys.length ? keys.map(k => `"${k.name}" ${keyProblem(k, now)}`).join('; ') : '';
+  const keyIssues = usableKeys.length
+    ? keys.flatMap(k => {
+        // A key that is switched off was switched off on purpose. One that ran out or expired is worth saying, while another key still works.
+        const reason = k.expiresAt && k.expiresAt <= now ? 'has expired' : k.budget && (k.used || 0) >= k.budget ? 'has used up its token budget' : '';
+        return reason ? [{ id: k.id, name: k.name, reason }] : [];
+      })
+    : [];
+  let routeReason = ''; let anyRouted = false; let anyAllowedModel = false;
   if (usable.length) {
-    let reason = ''; let routed = false; let allowed = false;
     // A valid key, model and route must work together. Preview every eligible model, without advancing either route rotation.
     outer: for (const p of providers) for (const m of usable) {
       if (m.providerId !== p.id || (usableKeys.length && !usableKeys.some(k => modelAllowed(k, m.id) && (!k.agent || m.tools === true)))) continue;
-      allowed = true;
-      try { routeForProvider(p, m.id, true); routed = true; break outer; } catch (e: any) { reason ||= String(e?.message || e); }
+      anyAllowedModel = true;
+      try { routeForProvider(p, m.id, true); anyRouted = true; break outer; } catch (e: any) { routeReason ||= String(e?.message || e); }
     }
-    if (usableKeys.length && !allowed) items.push({ id: 'no_allowed_model', severity: 'blocking', title: 'No client key can use the available models', detail: 'No usable client API key allows a model that can be used right now. Review the key model allow-lists in Settings; the Agent key also needs a model with tool support.', page: 'Settings' });
-    else if (!routed) items.push({ id: 'no_route', severity: 'blocking', title: 'No route can take requests', detail: reason || 'No route can take a request right now.', page: 'Routing' });
   }
-  // ---- what hurts some requests
-  for (const p of providers) {
+  const missingRoutes = providers.flatMap(p => {
     const missing = (providerRoutes(p)?.ids || []).filter(id => !settings.routes.some(r => r.id === id));
-    if (missing.length) items.push({ id: `missing:${p.id}`, severity: 'warning', title: `${p.name} lists a route that no longer exists`, detail: 'Choose its routes again on the Providers page.', page: 'Providers' });
-  }
-  for (const c of catalogProblems()) { const p = providers.find(x => x.id === c.providerId); if (p) items.push({ id: `catalog:${p.id}`, severity: 'warning', title: `${p.name}: the model list could not be read`, detail: c.error, page: 'Models', fix: REFRESH }); }
+    return missing.length ? [{ provider_id: p.id, provider_name: p.name }] : [];
+  });
+  const catalogIssues = catalogProblems().flatMap(c => {
+    const p = providers.find(x => x.id === c.providerId);
+    return p ? [{ provider_id: p.id, provider_name: p.name, error: c.error }] : [];
+  });
   const inUse = (id: string) => settings.routeId === id || providers.some(p => providerRoutes(p)?.ids.includes(id));
-  let warpSaid = false;
   const spread = new Set(spreadRoutes().map(r => r.id));
-  for (const r of settings.routes.filter(x => x.enabled && !x.ephemeral)) {
+  const routeIssues = settings.routes.filter(x => x.enabled && !x.ephemeral).flatMap(r => {
     const used = inUse(r.id) || (settings.rotate && spread.has(r.id));
-    if (!used) continue;
-    if (r.kind === 'warp' && engineMode() !== 'disabled' && !warpTarget(undefined,true) && !warpSaid) { warpSaid = true; items.push({ id: 'warp_down', severity: 'warning', title: 'Cloudflare WARP is not connected', detail: 'Requests assigned to WARP cannot leave.', page: 'WARP', fix: { label: 'Reconnect WARP', endpoint: '/admin/warp/connect' } }); }
-    if (r.cooldownUntil && r.cooldownUntil > now) items.push({ id: `rest:${r.id}`, severity: 'warning', title: `${r.name} is resting after errors`, detail: `Requests wait for it until ${clock(r.cooldownUntil)}. If the connection is back, try it again now.`, page: 'Routing', fix: { label: 'Try it again now', endpoint: '/admin/routes/resume', body: { id: r.id } } });
-    if (r.exhaustedUntil && r.exhaustedUntil > now) items.push({ id: `used:${r.id}`, severity: 'warning', title: `${r.name} has used up its daily allowance`, detail: `OpenCode Free is not available through this exit until ${resetTime(r.exhaustedUntil)}.`, page: 'Routing' });
-  }
-  items.push(...agentRecoveryItems(engineStatus(), pausedAgents()));
-  return items.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'blocking' ? -1 : 1));
+    if (!used) return [];
+    const warpDown = r.kind === 'warp' && engineMode() !== 'disabled' && !warpTarget(undefined, true);
+    const restUntilLabel = r.cooldownUntil && r.cooldownUntil > now ? clock(r.cooldownUntil) : null;
+    const resetUntilLabel = r.exhaustedUntil && r.exhaustedUntil > now ? resetTime(r.exhaustedUntil) : null;
+    return warpDown || restUntilLabel !== null || resetUntilLabel !== null
+      ? [{ id: r.id, name: r.name, warp_down: warpDown, rest_until_label: restUntilLabel, reset_until_label: resetUntilLabel }]
+      : [];
+  });
+  const engine = engineStatus();
+  const agentKey = settings.keys.find(k => k.agent);
+  return evaluateChecklistPolicy({
+    provider_count: providers.length,
+    known_count: known.length,
+    usable_count: usable.length,
+    starting,
+    first_back_label: firstBackLabel,
+    usable_key_count: usableKeys.length,
+    key_count: keys.length,
+    all_key_reasons: allKeyReasons,
+    key_issues: keyIssues,
+    any_allowed_model: anyAllowedModel,
+    any_routed: anyRouted,
+    route_reason: routeReason,
+    missing_routes: missingRoutes,
+    catalog_issues: catalogIssues,
+    route_issues: routeIssues,
+    agent_recovery: {
+      desktop: process.env.POLYGATE_DESKTOP === '1',
+      engine_state: engine.state,
+      engine_installed: engine.installed,
+      engine_message: engine.message,
+      agent_key_problem: agentKey ? keyProblem(agentKey) : 'it is missing',
+      paused_sessions: pausedAgents().filter(s => s.paused).map(s => ({ id: s.id, detail: plainError(s.paused) })),
+    },
+  }, checklistPolicy);
 }

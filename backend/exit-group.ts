@@ -1,4 +1,6 @@
 import type { Route } from './types';
+import { exitPolicy } from './state';
+import { scopeOfKindPolicy, scopeOfUrlPolicy, splitVirtualExitPolicy } from './exit-group-policy';
 // An exit group is one route made of several exits that Polygate runs itself: Psiphon's regions (backend/psiphon.ts) and Surfshark's
 // locations (backend/surfshark.ts). Each exit is a local SOCKS port with its own outbound address. The route machinery (backend/transport.ts)
 // treats every group the same way: one exit per request, taking turns or staying on one; a used-up exit skipped for that provider only and
@@ -11,9 +13,9 @@ export type ExitScope = 'opencode' | 'kilo' | 'zai' | 'other';
 export const __exitTest = { scope: '' as ExitScope | '' };
 export const scopeOfUrl = (url: string): ExitScope => {
   if (__exitTest.scope) return __exitTest.scope;
-  try { const h = new URL(url).hostname; return h === 'opencode.ai' || h.endsWith('.opencode.ai') ? 'opencode' : h === 'kilo.ai' || h.endsWith('.kilo.ai') ? 'kilo' : h === 'zcode.z.ai' || h.endsWith('.z.ai') ? 'zai' : 'other'; } catch { return 'other'; }
+  return scopeOfUrlPolicy(url, exitPolicy);
 };
-export const scopeOfKind = (kind?: string): ExitScope => kind === 'free' ? 'opencode' : kind === 'kilo' ? 'kilo' : kind === 'zai' ? 'zai' : 'other';
+export const scopeOfKind = (kind?: string): ExitScope => scopeOfKindPolicy(kind, exitPolicy);
 
 export type ExitPick = { region: string; port: number };
 // 'unknown' (the check could not be sent or read) lets real requests decide.
@@ -44,6 +46,6 @@ export const exitGroupOf = (routeId: string | undefined) => routeId ? groups.get
 export const exitGroups = () => [...groups.values()];
 // "<group>:<exit>" is one exit of a group as a route of its own (a check through exactly the exit that was refused).
 export function exitOfVirtual(id: string): { group: ExitGroup; region: string } | undefined {
-  const i = id.indexOf(':'); if (i < 1) return;
-  const group = groups.get(id.slice(0, i)); return group ? { group, region: id.slice(i + 1) } : undefined;
+  const split = splitVirtualExitPolicy(id, exitPolicy); if (!split) return;
+  const group = groups.get(split.group); return group ? { group, region: split.region } : undefined;
 }

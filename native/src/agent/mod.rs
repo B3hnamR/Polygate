@@ -5,6 +5,7 @@ mod diff;
 mod git_path;
 mod merge;
 mod permissions;
+mod policy;
 mod references;
 mod restore;
 mod retention;

@@ -1,0 +1,249 @@
+import { transform, type ProviderBridge } from './providers/native-transform';
+
+export type ValidatedTemplate = {
+  id: string | null;
+  kind: 'command' | 'skill';
+  name: string;
+  text: string;
+};
+
+export type ProjectValidationResult =
+  | { ok: true; templates: ValidatedTemplate[] }
+  | { ok: false; error: string };
+
+export type ChainMemberSnapshot = {
+  context: number;
+  output: number;
+  is_free: boolean;
+};
+
+export type ChainSummaryResult = {
+  id: string;
+  name: string;
+  provider: 'Model chains';
+  context: number;
+  output: number;
+  reasoning: false;
+  efforts: string[];
+  usable: boolean;
+  reason: string;
+  members: string[];
+  description: string;
+  free: boolean;
+};
+
+const INSTRUCTIONS_RE = /(?:^|\/)(?:AGENTS|CLAUDE)\.md$/i;
+const SOURCE_TEMPLATE_RE = /(?:^|\/)(?:commands?\/[^\r\n]*\.md|skills\/[^\r\n]*\/SKILL\.md)$/i;
+const TEMPLATE_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
+const EMPTY_CHAIN_REASON = 'No enabled, permitted tool-capable models are available in this chain.';
+
+function isPlainObject(v: unknown): v is Record<string, any> {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+function callAgentPolicy(request: object, bridge?: ProviderBridge) {
+  if (!bridge) return null;
+  const invalid = () => Error('Invalid native agent policy result.');
+  return { result: transform(request, bridge, invalid), invalid };
+}
+
+function sanitizeJsonValue(v: unknown): unknown {
+  if (v === undefined) return null;
+  return v;
+}
+
+export function validateProjectPreferencesPolicy(
+  input: {
+    revision: unknown;
+    currentRevision: string;
+    instructions: unknown;
+    templates: unknown;
+  },
+  bridge?: ProviderBridge,
+): ProjectValidationResult {
+  const safeTemplates = Array.isArray(input.templates)
+    ? input.templates.map(t => (t === undefined ? null : t))
+    : sanitizeJsonValue(input.templates);
+  const native = callAgentPolicy(
+    {
+      op: 'validate_project_preferences',
+      revision: sanitizeJsonValue(input.revision),
+      current_revision: input.currentRevision,
+      instructions: sanitizeJsonValue(input.instructions),
+      templates: safeTemplates,
+    },
+    bridge,
+  );
+  if (native) {
+    if (!isPlainObject(native.result) || typeof native.result.ok !== 'boolean') {
+      throw native.invalid();
+    }
+    if (!native.result.ok) {
+      if (typeof native.result.error !== 'string') throw native.invalid();
+      return { ok: false, error: native.result.error };
+    }
+    if (!Array.isArray(native.result.templates)) throw native.invalid();
+    const out: ValidatedTemplate[] = [];
+    for (const t of native.result.templates) {
+      if (
+        !isPlainObject(t) ||
+        (t.id !== null && typeof t.id !== 'string') ||
+        (t.kind !== 'command' && t.kind !== 'skill') ||
+        typeof t.name !== 'string' ||
+        typeof t.text !== 'string'
+      ) {
+        throw native.invalid();
+      }
+      out.push({ id: t.id, kind: t.kind, name: t.name, text: t.text });
+    }
+    return { ok: true, templates: out };
+  }
+
+  if (input.revision !== input.currentRevision) {
+    return { ok: false, error: 'Project preferences changed. Refresh before saving again.' };
+  }
+  if (
+    typeof input.instructions !== 'string' ||
+    Buffer.byteLength(input.instructions) > 32000 ||
+    input.instructions.includes('\0')
+  ) {
+    return { ok: false, error: 'Instructions must be text of up to 32,000 bytes.' };
+  }
+  if (!Array.isArray(input.templates) || input.templates.length > 50) {
+    return { ok: false, error: 'Save up to 50 commands and skills.' };
+  }
+  const seen = new Set<string>();
+  let bytes = Buffer.byteLength(input.instructions);
+  const templates: ValidatedTemplate[] = [];
+  for (const t of input.templates as any[]) {
+    if (
+      !['command', 'skill'].includes(t?.kind) ||
+      typeof t.name !== 'string' ||
+      !t.name.trim() ||
+      t.name.length > 80 ||
+      /[\x00-\x1f]/.test(t.name) ||
+      typeof t.text !== 'string' ||
+      !t.text.trim() ||
+      Buffer.byteLength(t.text) > 32000 ||
+      t.text.includes('\0')
+    ) {
+      return { ok: false, error: 'Each command or skill needs a name and text (up to 32,000 bytes).' };
+    }
+    const key = t.kind + ':' + t.name.trim().toLowerCase();
+    if (seen.has(key)) {
+      return { ok: false, error: 'Command and skill names must be unique within their kind.' };
+    }
+    seen.add(key);
+    bytes += Buffer.byteLength(t.text);
+    templates.push({
+      id: typeof t.id === 'string' && TEMPLATE_ID_RE.test(t.id) ? t.id : null,
+      kind: t.kind,
+      name: t.name.trim(),
+      text: t.text,
+    });
+  }
+  if (bytes > 128000) {
+    return { ok: false, error: 'Project text must total 128,000 bytes or less.' };
+  }
+  return { ok: true, templates };
+}
+
+export function isProjectSourcePolicy(
+  path: string,
+  bytes: number,
+  bridge?: ProviderBridge,
+): boolean {
+  const safeBytes = Number.isInteger(bytes) && bytes >= 0 ? bytes : 0;
+  const native = callAgentPolicy({ op: 'is_project_source', path, bytes: safeBytes }, bridge);
+  if (native) {
+    if (!isPlainObject(native.result) || typeof native.result.match !== 'boolean') {
+      throw native.invalid();
+    }
+    return native.result.match;
+  }
+  return safeBytes <= 32000 && (INSTRUCTIONS_RE.test(path) || SOURCE_TEMPLATE_RE.test(path));
+}
+
+export function trustBehaviorPolicy(
+  path: string,
+  bridge?: ProviderBridge,
+): { instructions: boolean; behavior: 'instructions' | 'disabled' } {
+  const native = callAgentPolicy({ op: 'trust_behavior', path }, bridge);
+  if (native) {
+    if (
+      !isPlainObject(native.result) ||
+      typeof native.result.instructions !== 'boolean' ||
+      (native.result.behavior !== 'instructions' && native.result.behavior !== 'disabled')
+    ) {
+      throw native.invalid();
+    }
+    return { instructions: native.result.instructions, behavior: native.result.behavior };
+  }
+  const instructions = INSTRUCTIONS_RE.test(path);
+  return { instructions, behavior: instructions ? 'instructions' : 'disabled' };
+}
+
+export function chainSummaryPolicy(
+  input: {
+    name: string;
+    description: string;
+    stepNames: string[];
+    members: ChainMemberSnapshot[];
+  },
+  bridge?: ProviderBridge,
+): ChainSummaryResult {
+  const members = input.members.map(m => ({
+    context: Number.isFinite(m.context) ? m.context : 0,
+    output: Number.isFinite(m.output) ? m.output : 0,
+    is_free: !!m.is_free,
+  }));
+  const native = callAgentPolicy(
+    {
+      op: 'chain_summary',
+      name: input.name,
+      description: input.description,
+      step_names: input.stepNames,
+      members,
+    },
+    bridge,
+  );
+  if (native) {
+    const r = native.result;
+    if (
+      !isPlainObject(r) ||
+      typeof r.id !== 'string' ||
+      typeof r.name !== 'string' ||
+      r.provider !== 'Model chains' ||
+      typeof r.context !== 'number' ||
+      typeof r.output !== 'number' ||
+      r.reasoning !== false ||
+      !Array.isArray(r.efforts) ||
+      typeof r.usable !== 'boolean' ||
+      typeof r.reason !== 'string' ||
+      !Array.isArray(r.members) ||
+      typeof r.description !== 'string' ||
+      typeof r.free !== 'boolean'
+    ) {
+      throw native.invalid();
+    }
+    return r as ChainSummaryResult;
+  }
+  const limit = (field: 'context' | 'output', fallback: number) =>
+    members.length ? Math.min(...members.map(m => (m[field] > 0 ? m[field] : fallback))) : fallback;
+  const known = members.map(m => m.output).filter(n => n > 0);
+  const usable = members.length > 0;
+  return {
+    id: input.name,
+    name: input.name,
+    provider: 'Model chains',
+    context: limit('context', 32000),
+    output: known.length ? Math.min(...known) : 0,
+    reasoning: false,
+    efforts: [],
+    usable,
+    reason: usable ? '' : EMPTY_CHAIN_REASON,
+    members: input.stepNames,
+    description: input.description,
+    free: members.some(m => m.is_free),
+  };
+}

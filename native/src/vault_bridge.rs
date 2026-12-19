@@ -5,6 +5,8 @@ mod agent;
 mod backup_policy;
 #[path = "providers/catalog_bridge.rs"]
 mod catalog_bridge;
+#[path = "gateway/checklist_policy.rs"]
+mod checklist_policy;
 #[path = "providers/openai/chat.rs"]
 mod compatible_chat;
 #[path = "providers/openai/error.rs"]
@@ -31,6 +33,8 @@ mod edge_policy;
 mod eligibility;
 #[path = "providers/openai/envelope.rs"]
 mod envelope;
+#[path = "routing/exit_policy.rs"]
+mod exit_policy;
 #[path = "gateway/explain_policy.rs"]
 mod explain_policy;
 #[path = "storage/files.rs"]

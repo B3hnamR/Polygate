@@ -1,4 +1,5 @@
-import { settings } from './state';
+import { checklistPolicy, settings } from './state';
+import { agentRecoveryItemsPolicy } from './checklist-policy';
 import { keyProblem } from './plan';
 import type { CheckItem } from './checklist';
 import { plainError } from './plain-error';
@@ -17,12 +18,13 @@ export function setAgentPause(id: string, message?: string) {
 }
 
 export function agentRecoveryItems(engine: { state: string; installed: boolean; message: string }, sessions: { id: string; paused?: string }[]): CheckItem[] {
-  if (process.env.POLYGATE_DESKTOP !== '1' || !engine.installed && !['running', 'failed'].includes(engine.state)) return [];
-  const items: CheckItem[] = [];
-  // Only a failure is a problem: the engine is off after every app start until the Agent page starts it, and the user may stop it.
-  if (engine.state === 'failed') items.push({ id: 'agent_engine', severity: 'warning', title: 'The coding agent engine stopped with a problem', detail: engine.message || 'Agent sessions cannot run. Other model clients can still use the gateway.', page: 'Agent', ...(engine.installed ? { fix: { label: 'Start agent engine', endpoint: '/admin/agent/engine/start' } } : {}) });
   const key = settings.keys.find(k => k.agent), why = key ? keyProblem(key) : 'it is missing';
-  if (why) items.push({ id: 'agent_key', severity: 'warning', title: 'The agent client key cannot be used', detail: `The agent key cannot make requests because ${why}. Review it in Settings; it is never enabled automatically.`, page: 'Settings' });
-  for (const session of sessions.filter(s => s.paused)) items.push({ id: `agent_paused:${session.id}`, severity: 'warning', title: 'An agent session is paused', detail: plainError(session.paused), page: 'Agent' });
-  return items;
+  return agentRecoveryItemsPolicy({
+    desktop: process.env.POLYGATE_DESKTOP === '1',
+    engine_state: engine.state,
+    engine_installed: engine.installed,
+    engine_message: engine.message,
+    agent_key_problem: why,
+    paused_sessions: sessions.filter(s => s.paused).map(s => ({ id: s.id, detail: plainError(s.paused) })),
+  }, checklistPolicy);
 }

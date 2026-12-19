@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { enginePaths } from './agent-engine';
-import { writeFileAtomic } from './state';
+import { agentPolicy, writeFileAtomic } from './state';
+import { trustBehaviorPolicy } from './agent-policy';
 
 type TrustFile = { path: string; behavior: 'disabled' | 'instructions'; hash: string; bytes: number };
 const digest = (s: string | Buffer) => createHash('sha256').update(s).digest('hex');
@@ -10,7 +11,7 @@ const canonical = (folder: string) => realpathSync(folder);
 const trustFile = (folder: string, root = enginePaths().root) => path.join(root, 'trust', digest(canonical(folder).replace(/\\/g, '/').toLowerCase()) + '.json');
 const ROOT_FILES = ['opencode.json', 'opencode.jsonc', 'AGENTS.md', 'CLAUDE.md'];
 const DIRS = ['.opencode', '.claude', '.agents'];
-const isInstructions = (rel: string) => /(?:^|\/)(?:AGENTS|CLAUDE)\.md$/i.test(rel);
+const isInstructions = (rel: string) => trustBehaviorPolicy(rel, agentPolicy).instructions;
 const MORE = 'More customization files than are listed; the rest are not loaded either.';
 // Consent is per folder, asked once, like other coding agents' "trust this folder": what the folder holds does not block it, and a later
 // change does not take it back (Revoke in Agent settings does). The inventory shows what the agent reads there and feeds the Project tab's
@@ -31,7 +32,7 @@ export function inspectTrust(folder: string, root?: string) {
       if (st.isDirectory()) { for (const entry of readdirSync(full).sort()) { if (count > 500) break; inspect(path.join(full, entry), depth + 1); } return; }
       if (!st.isFile() || st.size > 1024 * 1024 || bytes + st.size > 4 * 1024 * 1024) { note(rel, 'too large to inspect.'); return; }
       const content = readFileSync(full); bytes += content.length;
-      files.push({ path: rel, behavior: isInstructions(rel) ? 'instructions' : 'disabled', hash: digest(content), bytes: content.length });
+      files.push({ path: rel, behavior: trustBehaviorPolicy(rel, agentPolicy).behavior, hash: digest(content), bytes: content.length });
     } catch (e: any) { if (e.code !== 'ENOENT') note(rel, 'could not be read.'); }
   };
   // Instruction files first, so a large customization folder can never push them past the inventory's limits.
