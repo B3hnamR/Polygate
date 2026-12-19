@@ -3,7 +3,8 @@ import type {Provider,BuddyAccount} from '../../types';
 import {GatewayError} from '../../queue';
 import {routeForProvider,networkFetch} from '../../transport';
 import {buddyBalance} from './balance';
-import {settings,persist,workbuddyBalance} from '../../state';
+import {computeWorkbuddyTokenExpiry,validateWorkbuddySchedule} from './policy';
+import {settings,persist,workbuddyBalance,workbuddyPolicy} from '../../state';
 import {cancellable} from '../../cancel';
 
 type Site=BuddyAccount['site'];
@@ -37,7 +38,7 @@ async function rpc(url:string,route:string,body?:object,token='',refresh='',pend
 function tokens(d:any,old=''){
   if(!d?.accessToken||typeof d.accessToken!=='string')throw new GatewayError('WorkBuddy did not return an access token.',502);
   return {token:d.accessToken,refresh:typeof d.refreshToken==='string'&&d.refreshToken||old,
-    expires:Date.now()+(Number(d.expiresIn)>0?Number(d.expiresIn):3600)*1000};
+    expires:computeWorkbuddyTokenExpiry(d.expiresIn,Date.now(),workbuddyPolicy)};
 }
 export async function authorize(a:BuddyAccount,route:string){
   if(a.expires>Date.now()+60000)return;
@@ -134,10 +135,14 @@ export async function workbuddyAccounts(p:Provider,b:any){
       }finally{s.busy=false;}
     }
     case 'schedule':return {strategy:store.strategy};
-    case 'saveSchedule':
-      if(!['weighted','round_robin','sequential'].includes(b.strategy))throw invalid();
-      if(b.previous!==store.strategy)throw new GatewayError('Scheduling changed. Reopen scheduling.',409);
-      store.strategy=b.strategy;persist();return {strategy:store.strategy};
+    case 'saveSchedule':{
+      const decision=validateWorkbuddySchedule(String(b.strategy??''),String(b.previous??''),store.strategy,workbuddyPolicy);
+      if(!decision.ok){
+        if(decision.status===409)throw new GatewayError('Scheduling changed. Reopen scheduling.',409);
+        throw invalid();
+      }
+      store.strategy=decision.strategy!;persist();return {strategy:store.strategy};
+    }
   }
   const a=store.accounts.find(x=>x.uid===b.uid);
   if(!a)throw invalid();

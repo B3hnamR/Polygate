@@ -5,7 +5,8 @@ import type {GenerationAccounting} from '../../providers';
 import {GatewayError} from '../../queue';
 import {routeForProvider} from '../../transport';
 import {active,authorize,balance,completion,config,eligible,pool,region} from './accounts';
-import {persist,providerCatalog,providerPayload,providerSchedule} from '../../state';
+import {computeWorkbuddyHealth,decideWorkbuddyFailure} from './policy';
+import {persist,providerCatalog,providerPayload,providerSchedule,workbuddyPolicy} from '../../state';
 
 import {workbuddyModels} from './catalog';
 export {parseWorkbuddyCatalog} from './catalog';
@@ -33,10 +34,13 @@ export async function workbuddyCatalog(_p:Provider,route:string){
 }
 export async function inspectWorkbuddy(p:Provider){
   const catalog=await workbuddyCatalog(p,routeForProvider(p,'',true).id);
-  const all=pool().accounts,ready=all.filter(eligible);
-  return {catalog,health:{healthy:ready.length,total:all.length,lowCredit:ready.filter(a=>a.credits!==null&&a.credits>0&&a.credits<10).length,
-    zeroCredit:ready.filter(a=>a.credits===0).length,reauth:all.filter(a=>a.disabled).length,
-    cn:catalog.some(m=>m.region==='CN'),global:catalog.some(m=>m.region==='Global')}};
+  const all=pool().accounts;
+  return {catalog,health:computeWorkbuddyHealth(
+    all.map(a=>({paused:Boolean(a.paused),disabled:Boolean(a.disabled),credits:a.credits})),
+    catalog.some(m=>m.region==='CN'),
+    catalog.some(m=>m.region==='Global'),
+    workbuddyPolicy,
+  )};
 }
 const candidates=(id:string)=>pool().accounts.filter(a=>eligible(a)&&a.credits!==0&&id.startsWith(region(a)+':')&&a.models?.includes(id));
 export function workbuddyCapacity(p:Provider,id:string){
@@ -85,19 +89,24 @@ export async function workbuddyChat(id:string,body:any,signal:AbortSignal,route:
         const r=await completion(a,route,payload,signal);
         if(!r.ok||!r.body){
           accounting?.failed();
-          if(r.status===401){
-            a.expires=0;
-            if(!retriedAuth&&a.refresh){
-              retriedAuth=true;release(true);
-              await r.body?.cancel().catch(()=>{});
-              try{await authorize(a,route);continue;}catch{/* authorize disables only confirmed invalid credentials. */}
-            }else{
-              a.disabled=true;persist();
-            }
+          const hasNext=candidates(id).some(other=>!tried.has(other));
+          const decision=decideWorkbuddyFailure({
+            status:r.status,
+            hasRefresh:Boolean(a.refresh),
+            retriedAuth,
+            hasNext,
+            aborted:signal.aborted,
+          },workbuddyPolicy);
+          if(decision.clearExpiry)a.expires=0;
+          if(decision.refreshAuth){
+            retriedAuth=true;release(true);
+            await r.body?.cancel().catch(()=>{});
+            try{await authorize(a,route);continue;}catch{/* authorize disables only confirmed invalid credentials. */}
+          }else if(decision.disableAccount){
+            a.disabled=true;persist();
           }
           release(true);
-          const hasNext=candidates(id).some(other=>!tried.has(other));
-          if(hasNext&&!signal.aborted&&(r.status===401||r.status===402||r.status===429||r.status>=500)){
+          if(decision.rotate){
             await r.body?.cancel().catch(()=>{});
             break;
           }
