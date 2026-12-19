@@ -1,3 +1,5 @@
+import {replyConverter} from './native-reply';
+import type {ProviderBridge} from '../native-transform';
 import {randomBytes} from 'node:crypto';
 
 function responsesUsageToChatUsage(u: any) {
@@ -19,18 +21,24 @@ function responsesUsageToChatUsage(u: any) {
  * OpenAI Chat Completions SSE chunks so Polygate's unified streaming pipeline
  * handles Chat, Responses, Anthropic, and Completions clients transparently.
  */
-export async function responsesToChatSse(upstream: Response, modelId: string): Promise<Response> {
+export async function responsesToChatSse(upstream: Response, modelId: string,bridge?:ProviderBridge): Promise<Response> {
   const ctype = (upstream.headers.get('content-type') || '').toLowerCase();
   const id = `chatcmpl-${randomBytes(8).toString('hex')}`;
   const created = Math.floor(Date.now() / 1000);
   const baseHead = { id, object: 'chat.completion.chunk', created, model: modelId };
 
+  const convert=bridge?replyConverter(baseHead,bridge):undefined;
   if (!ctype.includes('text/event-stream')) {
     const rawText = await upstream.text().catch(() => '');
     let data: any = null;
     try { data = JSON.parse(rawText); } catch { data = null; }
     if (!data || typeof data !== 'object') {
       return new Response(rawText, { status: upstream.status, headers: new Headers(upstream.headers) });
+    }
+    if(convert){
+      const {chunks}=convert('json',data);
+      const text=chunks.map(c=>'data: '+JSON.stringify(c)+'\n\n').join('')+'data: [DONE]\n\n';
+      return new Response(text,{status:upstream.status,headers:{'content-type':'text/event-stream; charset=utf-8'}});
     }
     const chunks: any[] = [];
     const output: any[] = Array.isArray(data.output) ? data.output : [];
@@ -95,6 +103,14 @@ export async function responsesToChatSse(upstream: Response, modelId: string): P
 
   const handleEvent = (controller: TransformStreamDefaultController<Uint8Array>, raw: string) => {
     if (!raw) return;
+    if(convert){
+      let data=null;
+      if(raw!=='[DONE]')try{data=JSON.parse(raw);}catch{return;}
+      const batch=convert(raw==='[DONE]'?'done':'event',data);
+      for(const chunk of batch.chunks)emitChunk(controller,chunk);
+      if(batch.done)controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      return;
+    }
     if (raw === '[DONE]') {
       if (sawError) return;
       if (!finished) {
@@ -187,6 +203,8 @@ export async function responsesToChatSse(upstream: Response, modelId: string): P
   });
 
   const headers = new Headers(upstream.headers);
+  headers.delete('content-length');
+  headers.delete('content-encoding');
   headers.set('content-type', 'text/event-stream; charset=utf-8');
   return new Response(upstream.body.pipeThrough(ts), { status: upstream.status, headers });
 }

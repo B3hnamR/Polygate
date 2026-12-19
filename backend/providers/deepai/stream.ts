@@ -1,4 +1,4 @@
-import { persist } from '../../state';
+import { persist, deepaiReply } from '../../state';
 import { bindStickyAccount, dropStickyAccount, releaseAccountSlot } from './pool';
 import { responsesToChatSse } from './shape';
 import type { DeepaiAccount } from '../../types';
@@ -197,7 +197,7 @@ export async function finalizeOkResponse(
   const isSse = /text\/event-stream/i.test(res.headers.get('content-type') || '');
   if (!isSse) {
     const guarded = wrapResponseBodySlot(res, acct, affinity, false);
-    return { ok: true, response: isResponses ? await responsesToChatSse(guarded, upstreamModelId) : guarded };
+    return { ok: true, response: isResponses ? await responsesToChatSse(guarded, upstreamModelId,deepaiReply) : guarded };
   }
   const inspected = await inspectDeepaiSseStart(res);
   if (!inspected.ok) {
@@ -206,6 +206,6 @@ export async function finalizeOkResponse(
     if (retry) headers.set('retry-after', retry);
     return { ok: false, rawText: inspected.rawText, status: 502, headers };
   }
-  const converted = isResponses ? await responsesToChatSse(inspected.response, upstreamModelId) : inspected.response;
+  const converted = isResponses ? await responsesToChatSse(inspected.response, upstreamModelId,deepaiReply) : inspected.response;
   return { ok: true, response: wrapResponseBodySlot(converted, acct, affinity, true) };
 }
