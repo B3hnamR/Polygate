@@ -1,4 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#[path = "agent/capture/mod.rs"]
+mod agent_capture;
 mod analytics;
 mod desktop;
 mod gateway;
@@ -15,6 +17,13 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .eq([std::ffi::OsString::from("--agent-git-inspect")])
     {
         git_inspection::run()?;
+        return Ok(());
+    }
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsString::from("--agent-capture")])
+    {
+        agent_capture::run()?;
         return Ok(());
     }
     desktop::run()
