@@ -46,8 +46,36 @@ pub(super) fn prepare(cmd: &mut Command) -> io::Result<()> {
 }
 
 #[cfg(unix)]
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn terminate(_: libc::c_int) {
+    STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(super) fn interrupted() -> bool {
+    #[cfg(unix)]
+    {
+        STOP.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(windows)]
+    {
+        false
+    }
+}
+
+#[cfg(unix)]
 pub(super) fn prepare(cmd: &mut Command) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
+    // Keep the supervisor alive long enough to stop its group even when a
+    // blocked write prevents the forwarding thread from seeing pipe EOF.
+    // SAFETY: this dedicated helper installs a static signal handler before
+    // spawning any threads. The handler only performs an atomic store.
+    if unsafe { libc::signal(libc::SIGTERM, terminate as *const () as libc::sighandler_t) }
+        == libc::SIG_ERR
+    {
+        return Err(io::Error::last_os_error());
+    }
     cmd.process_group(0);
     Ok(())
 }

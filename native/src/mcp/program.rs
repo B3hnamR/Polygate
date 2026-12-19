@@ -145,7 +145,7 @@ pub fn run() -> io::Result<()> {
                 };
             }
             Err(e) => break Err(e),
-            Ok(None) if forward.is_finished() => break Ok(()),
+            Ok(None) if tree::interrupted() || forward.is_finished() => break Ok(()),
             Ok(None) => thread::sleep(Duration::from_millis(50)),
         }
     };
