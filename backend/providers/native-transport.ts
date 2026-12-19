@@ -61,6 +61,17 @@ export function nativeSender(url:string,token?:string,body?:string,provider?:Pro
   return (exit,attempt)=>nativeCompatible(exit,url,token,attempt,body,provider);
 }
 
+export function freebuffSender(url:string,operation:'bearerChat'|'webChat'|'webRead'|'deleteThread',
+    headers:Record<string,string>,body?:string,gzip=false):CompatibleSender|undefined{
+  if(!hasCompatibleTransport())return;
+  return (exit,signal)=>{
+    signal.throwIfAborted();
+    const prefix=JSON.stringify({exit,url,freebuff:{operation,headers,gzip}});
+    // Native compression must see the exact JSON used for signing.
+    return sendNative(Buffer.from(body===undefined?prefix:prefix.slice(0,-1)+',"chat":'+body+'}'),signal);
+  };
+}
+
 export function mcpSender(url:string,method:string,headers:Record<string,string>,body?:string):CompatibleSender|undefined{
   if(!hasCompatibleTransport())return;
   return (exit,signal)=>{

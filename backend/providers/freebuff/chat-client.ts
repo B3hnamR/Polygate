@@ -1,3 +1,4 @@
+import { freebuffSender } from '../native-transport';
 import { gzipSync } from 'node:zlib';
 import { networkFetch } from '../../transport';
 import { freebuffState } from './pool';
@@ -93,7 +94,8 @@ export async function bearerChatCompletions(
     Date.now() >= gzipRefusedUntil;
 
   if (shouldCompress) {
-    const gzBytes = new Uint8Array(gzipSync(plainBytes, { level: 6 }));
+    const sender = freebuffSender(url, 'bearerChat', headers, jsonBody, true);
+    const gzBytes = sender ? undefined : new Uint8Array(gzipSync(plainBytes, { level: 6 }));
     const resp = await networkFetch(
       url,
       {
@@ -103,6 +105,7 @@ export async function bearerChatCompletions(
         signal,
       },
       routeId,
+      sender,
     );
     if (!(await isGzipUnsupportedRefusal(resp))) {
       return resp;
@@ -120,5 +123,6 @@ export async function bearerChatCompletions(
       signal,
     },
     routeId,
+    freebuffSender(url, 'bearerChat', headers, jsonBody),
   );
 }
