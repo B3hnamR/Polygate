@@ -7,7 +7,7 @@ import {configureInput,clearInput} from '../backend/native-parent';
 import {settings} from '../backend/state';
 import {freebuffState} from '../backend/providers/freebuff/pool';
 import {bearerChatCompletions,resetGzipRefusalForTests} from '../backend/providers/freebuff/chat-client';
-import {webFreebuffSession,webAuthSession,webUsageSummary,webListThreads,webDeleteThread,webChatStream} from '../backend/providers/freebuff/web-client';
+import {webFreebuffSession,webAuthSession,webUsageSummary,webListThreads,webDeleteThread,webChatStream,webChatResponse} from '../backend/providers/freebuff/web-client';
 import {freebuffSender} from '../backend/providers/native-transport';
 
 const upstream={'x-pg-upstream':'1'};
@@ -137,5 +137,32 @@ test('Freebuff catalog discovery uses the desktop exit and shares a concurrent r
     expect(frames[0].freebuff).toEqual({operation:'catalog',gzip:false,headers:{
       authorization:'Bearer fixture','x-freebuff-catalog-protocol':'1','x-freebuff-client':'cli',
     }});
+  });
+});
+
+test('native web generation streams once and refuses missing conversion or HTTP errors',async()=>{
+  const first='data: {"choices":[{"delta":{"content":"first"}}]}\n\n';
+  let finish!:()=>void;
+  await fixture((_,i)=>{
+    if(i===2)return new Response('raw',{headers:upstream});
+    if(i===3)return new Response('chat moved',{headers:upstream,status:409});
+    return new Response(new ReadableStream({
+      start(c){
+        c.enqueue(Buffer.from(first));
+        finish=()=>{c.enqueue(Buffer.from('data: [DONE]\n\n'));c.close();};
+      },
+    }),{headers:{...upstream,'x-pg-freebuff-stream':'1'}});
+  },async frames=>{
+    const chat=()=>webChatResponse({cookie:'fixture=1',model:'test',content:'question',routeId:'direct',signal:AbortSignal.timeout(3000)});
+    const response=await chat();
+    expect(response.headers.has('x-pg-freebuff-stream')).toBe(false);
+    const reader=response.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe(first);
+    finish();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: [DONE]\n\n');
+    expect((await reader.read()).done).toBe(true);
+    await expect(chat()).rejects.toThrow('Missing native Freebuff');
+    await expect(chat()).rejects.toThrow('HTTP 409: chat moved');
+    expect(frames.map(f=>f.freebuff.operation)).toEqual(['webStream','webStream','webStream']);
   });
 });

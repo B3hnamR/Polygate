@@ -55,7 +55,7 @@ async fn freebuff_transport_parity() {
         .unwrap();
     assert!(status.success());
     let shapes = std::fs::read_to_string(dir.path().join("freebuff.ndjson")).unwrap();
-    assert_eq!(shapes.lines().count(), 19);
+    assert_eq!(shapes.lines().count(), 22);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let router = Router::new().fallback(check);

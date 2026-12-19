@@ -103,3 +103,52 @@ pub(super) fn convert(reply: reqwest::Response) -> Result<Body, StatusCode> {
     });
     Ok(Body::from_stream(stream))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{
+        Compression,
+        write::{GzEncoder, ZlibEncoder},
+    };
+
+    #[test]
+    fn fragmented_encodings_produce_the_same_completion() {
+        let plain = b"data: {\"type\":\"delta\",\"text\":\"word\"}\n\n";
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(plain).unwrap();
+        let mut zlib = ZlibEncoder::new(Vec::new(), Compression::default());
+        zlib.write_all(plain).unwrap();
+        // Node brotliCompressSync(plain)
+        let br = vec![
+            139, 18, 128, 100, 97, 116, 97, 58, 32, 123, 34, 116, 121, 112, 101, 34, 58, 34, 100,
+            101, 108, 116, 97, 34, 44, 34, 116, 101, 120, 116, 34, 58, 34, 119, 111, 114, 100, 34,
+            125, 10, 10, 3,
+        ];
+        let mut expected = None;
+        for (encoding, bytes) in [
+            ("identity", plain.to_vec()),
+            ("gzip", gz.finish().unwrap()),
+            ("deflate", zlib.finish().unwrap()),
+            ("br", br),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_ENCODING, encoding.parse().unwrap());
+            let mut decoder = Decoder::new(&headers).unwrap();
+            let mut output = String::new();
+            for byte in bytes.chunks(1) {
+                let (part, end) = decoder.push(Some(byte)).unwrap();
+                assert!(!end);
+                output.push_str(&part);
+            }
+            let (tail, end) = decoder.push(None).unwrap();
+            output.push_str(&tail);
+            assert!(end && output.contains("word") && output.contains("[DONE]"));
+            if let Some(first) = &expected {
+                assert_eq!(first, &output);
+            } else {
+                expected = Some(output);
+            }
+        }
+    }
+}

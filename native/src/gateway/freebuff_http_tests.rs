@@ -144,3 +144,39 @@ async fn reject_conflicting_credentials_paths_and_transport_fields() {
         );
     }
 }
+
+#[tokio::test]
+async fn web_projection_replaces_wire_headers_and_preserves_http_failures() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router=Router::new().route("/api/chat/stream",post(|headers:HeaderMap|async move{
+        let (status,body)=if headers["cookie"]=="ok=1"{
+            (StatusCode::OK,"data: {\"type\":\"delta\",\"text\":\"answer\"}\n\ndata: {\"type\":\"done\"}\n\n")
+        }else{(StatusCode::CONFLICT,"chat moved")};
+        (status,[("x-pg-freebuff-stream","spoof"),("etag","original")],body)
+    }));
+    let task = tokio::spawn(async move { axum::serve(listener, router).await });
+    for cookie in ["ok=1", "ok=0"] {
+        let frame = json!({"exit":{"kind":"direct"},"url":format!("http://{address}/api/chat/stream"),
+            "chat":{},"freebuff":{"operation":"webStream","gzip":false,
+            "headers":{"cookie":cookie,"content-type":"application/json"}}});
+        let reply = exchange(frame.to_string()).await.unwrap();
+        if cookie == "ok=1" {
+            assert_eq!(reply.headers()["x-pg-freebuff-stream"], "1");
+            assert!(!reply.headers().contains_key("content-length"));
+            assert!(!reply.headers().contains_key("etag"));
+            let body = to_bytes(reply.into_body(), 4096).await.unwrap();
+            let text = std::str::from_utf8(&body).unwrap();
+            assert!(text.contains("\"content\":\"answer\""));
+            assert_eq!(text.matches("[DONE]").count(), 1);
+        } else {
+            assert_eq!(reply.status(), StatusCode::CONFLICT);
+            assert!(!reply.headers().contains_key("x-pg-freebuff-stream"));
+            assert_eq!(
+                to_bytes(reply.into_body(), 4096).await.unwrap().as_ref(),
+                b"chat moved"
+            );
+        }
+    }
+    task.abort();
+}
