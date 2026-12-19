@@ -132,6 +132,7 @@ export const agentRestore=bindings?.agentRestore;
 export const agentDiff=bindings?.agentDiff;
 export const agentUndo=bindings?.undo;
 export const mcpBridge=bindings?.mcpBridge;
+export const workbuddyBalance=bindings?.buddyBalance;
 export const freebuffPolicy=bindings?.freebuffPolicy;
 export const deepaiReply=bindings?.deepaiReply;
 export const messagesFrame=bindings?.frame;

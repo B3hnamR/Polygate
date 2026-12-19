@@ -2,7 +2,8 @@ import {pooledChat} from '../native-transport';
 import type {Provider,BuddyAccount} from '../../types';
 import {GatewayError} from '../../queue';
 import {routeForProvider,networkFetch} from '../../transport';
-import {settings,persist} from '../../state';
+import {buddyBalance} from './balance';
+import {settings,persist,workbuddyBalance} from '../../state';
 import {cancellable} from '../../cancel';
 
 type Site=BuddyAccount['site'];
@@ -72,23 +73,16 @@ export async function balance(a:BuddyAccount,route:string){
       PackageEndTimeRangeEnd:wall(Date.now()+101*365*86400000)},a.token):
     await rpc(origins[a.site]+'/billing/meter/get-user-resource-summary',route,{},a.token);
   const list=a.site==='cn'?d.Response?.Data?.Accounts:d.Packages??d.Response?.Data?.Packages;
-  if(!Array.isArray(list)||!list.length)throw new GatewayError('No WorkBuddy balance reported.',502);
-  let remain=0,total=0;
-  for(const item of list){
-    if(a.site==='cn'){
-      const cycle=Number(item.CycleCapacitySize)>0;
-      remain+=Number(cycle?item.CycleCapacityRemain:item.CapacityRemain);
-      total+=Number(cycle?item.CycleCapacitySize:item.CapacitySize);continue;
-    }
-    if(item.CycleRemainCapacity==null||item.CycleTotalCapacity==null)throw new GatewayError('Incomplete balance.',502);
-    remain+=Number(item.CycleRemainCapacity);total+=Number(item.CycleTotalCapacity);
+  const result=buddyBalance(a.site==='cn',a.credits,list,workbuddyBalance);
+  if('error' in result){
+    const message={missing:'No WorkBuddy balance reported.',incomplete:'Incomplete balance.',invalid:'Invalid balance.'};
+    throw new GatewayError(message[result.error],502);
   }
-  if(!Number.isFinite(remain)||!Number.isFinite(total))throw new GatewayError('Invalid balance.',502);
-  if(a.credits!==null&&a.credits!==remain){
-    a.history.unshift({time:new Date().toISOString(),before:a.credits,after:remain,delta:remain-a.credits});
+  if(a.credits!==null&&result.delta!==null){
+    a.history.unshift({time:new Date().toISOString(),before:a.credits,after:result.credits,delta:result.delta});
     a.history=a.history.slice(0,100);
   }
-  a.credits=remain;a.total=total;a.checked=Date.now();persist();
+  a.credits=result.credits;a.total=result.total;a.checked=Date.now();persist();
 }
 function account(a:BuddyAccount){
   return {uid:a.uid,name:a.name,group:a.group,remark:a.remark,region:region(a)==='cn'?'CN':'Global',
