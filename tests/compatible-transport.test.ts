@@ -1,3 +1,5 @@
+import {viaDeepaiCleanPool} from '../backend/transport';
+import {proxyFetch} from '../backend/routing/selected-fetch';
 import {settings} from '../backend/state';
 import {test,expect} from 'bun:test';
 import {gzipSync} from 'node:zlib';
@@ -95,4 +97,29 @@ test('explicit proxy is mandatory for each attempt, including a failed callback'
       expect(seen.length).toBe(2);
     });
   }finally{settings.routes=previous;}
+});
+
+test('proxy dispatch rejects missing exits and already cancelled attempts before sending',()=>{
+  let sends=0;
+  const send=async()=>{sends++;return new Response();};
+  expect(()=>proxyFetch(api,{},send,'')).toThrow('Missing selected proxy URL');
+  expect(()=>proxyFetch(api,{},send,'http://127.0.0.1:1234')).toThrow('Missing compatible attempt signal');
+  expect(()=>proxyFetch(api,{signal:AbortSignal.abort()},send,'http://127.0.0.1:1234')).toThrow();
+  expect(sends).toBe(0);
+});
+
+test('finishing a proxy header timeout does not disconnect streaming caller cancellation',async()=>{
+  const caller=new AbortController();
+  const route={id:'fixture',kind:'proxy' as const,name:'fixture',url:'',enabled:true,models:[],poolUrls:['http://127.0.0.1:1234']};
+  let active:AbortSignal|undefined;
+  const result=await viaDeepaiCleanPool(route,api+'/models',{signal:caller.signal},true,25,async(exit,signal)=>{
+    expect(exit.kind).toBe('proxy');
+    active=signal;
+    return new Response('ok');
+  });
+  await Bun.sleep(45);
+  expect(active?.aborted).toBe(false);
+  caller.abort();
+  expect(active?.aborted).toBe(true);
+  await result.body?.cancel();
 });

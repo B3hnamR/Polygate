@@ -495,16 +495,13 @@ export async function viaDeepaiCleanPool(route:Route,url:string,init:any,quiet=f
     const t0=now();
     const attemptAc=new AbortController();
     const upstreamSignal:AbortSignal|undefined=init?.signal;
-    const onCallerAbort=()=>{attemptAc.abort(upstreamSignal?.reason);};
-    if(upstreamSignal){
-      if(upstreamSignal.aborted)attemptAc.abort(upstreamSignal.reason);
-      else upstreamSignal.addEventListener('abort',onCallerAbort,{once:true});
-    }
+    // Only the header deadline expires here. Caller cancellation must still reach a streaming reply.
+    const signal=upstreamSignal?AbortSignal.any([upstreamSignal,attemptAc.signal]):attemptAc.signal;
     const headerTimer=headerTimeoutMs>0?setTimeout(()=>{
       attemptAc.abort(new GatewayError(`DeepAI proxy ${picked.url} timed out after ${headerTimeoutMs} ms`,504,'timeout'));
     },headerTimeoutMs):undefined;
     try{
-      const response=await proxyFetch(url,{...init,signal:attemptAc.signal},send,await usableProxy(picked.proxy));
+      const response=await proxyFetch(url,{...init,signal},send,await usableProxy(picked.proxy));
       clearTimeout(headerTimer);
       const ms=Math.max(1,now()-t0);
       if(response.status===400||response.status===404||response.status===429){
@@ -541,7 +538,6 @@ export async function viaDeepaiCleanPool(route:Route,url:string,init:any,quiet=f
       last=e;
     }finally{
       clearTimeout(headerTimer);
-      upstreamSignal?.removeEventListener('abort',onCallerAbort);
     }
   }
   if(wafFallback)return wafFallback;
