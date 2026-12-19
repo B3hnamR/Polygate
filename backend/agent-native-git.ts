@@ -1,4 +1,4 @@
-import {execFile} from 'node:child_process';
+import {runAgentHelper} from './agent-host';
 import path from 'node:path';
 
 const failed=()=>Error('Git inspection failed. Check folder access and repository configuration in your Git client.');
@@ -26,21 +26,7 @@ export function inspectionReply(text:string,file?:string){
   return reply;
 }
 
-// The desktop parent supplies this executable path once. The request cannot
-// select a program or arguments. Repository paths travel only via stdin.
 export async function inspectNativeGit(host:string,folder:string,file?:string){
-  if(!path.isAbsolute(host))throw failed();
   const input=inspectionRequest(folder,file);
-  const env=Object.fromEntries(Object.entries(process.env)
-    .filter(([key])=>!/^GIT_|^POLYGATE_|^OPENCODE_|(?:TOKEN|PASSWORD|SECRET|API_KEY)/i.test(key)));
-  return new Promise((resolve,reject)=>{
-    const child=execFile(host,['--agent-git-inspect'],{
-      env,windowsHide:true,timeout:50000,maxBuffer:40*1024*1024,encoding:'utf8',
-    },(error,stdout)=>{
-      if(error)return reject(failed());
-      try{resolve(inspectionReply(stdout,file));}catch(e){reject(e);}
-    });
-    child.stdin?.on('error',()=>reject(failed()));
-    child.stdin?.end(input);
-  });
+  return inspectionReply(await runAgentHelper(host,'--agent-git-inspect',input,failed),file);
 }
