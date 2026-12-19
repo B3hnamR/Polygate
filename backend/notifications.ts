@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { settings, models, stateDir, redactError, writeFileAtomic } from './state';
+import { explainPolicy, settings, models, stateDir, redactError, writeFileAtomic } from './state';
+import { classifyWebhookHostPolicy, noticeSourcePolicy, webhookErrorKindPolicy, webhookPlanPolicy } from './explain-policy';
 import { GatewayError } from './queue';
 import { logEvent } from './logbook';
 export type Notice = { id: string; title: string; message: string; type: 'info' | 'success' | 'warning' | 'error'; time: number; read: boolean };
@@ -19,7 +20,7 @@ export function notify(title: string, message: string, type: Notice['type'] = 'i
   items.unshift(item); items = items.slice(0, 100); save(); void deliver(item);
   logEvent(type === 'error' ? 'error' : type === 'warning' ? 'warn' : 'info', noticeSource(title), `${title}: ${message}`);
 }
-const noticeSource = (title: string) => /warp/i.test(title) ? 'warp' : /https|certificate/i.test(title) ? 'https' : /prox/i.test(title) ? 'proxies' : /kilo|model/i.test(title) ? 'models' : /route|exit/i.test(title) ? 'routes' : /budget|key/i.test(title) ? 'keys' : 'gateway';
+const noticeSource = (title: string) => noticeSourcePolicy(title, explainPolicy);
 export const notices = () => ({ items: items.slice(0, 100), unread: items.filter(n => !n.read).length });
 export function markAllRead() { for (const n of items) n.read = true; save(); }
 export function dismissNotices(ids: string[]) {
@@ -31,10 +32,12 @@ export function clearNotices() { items = []; save(); }
 // force (the test button) ignores the minimum level, so a test is never silently suppressed. Returns how delivery went.
 async function deliver(item: Notice, force = false): Promise<{ ok: boolean; error?: string }> {
   const url = settings.notify?.webhookUrl; if (!url) return { ok: false, error: 'No webhook URL is saved' };
-  const levels = ['info', 'success', 'warning', 'error']; if (!force && levels.indexOf(item.type) < levels.indexOf(settings.notify?.minLevel || 'warning')) return { ok: true };
+  const hostKind = classifyWebhookHostPolicy(url, explainPolicy);
+  const plan = webhookPlanPolicy(hostKind, item.type, settings.notify?.minLevel || 'warning', force, explainPolicy);
+  if (!plan.deliver) return { ok: true };
   const text = `[Polygate] ${item.title}: ${item.message}`;
   try {
-    const body = /discord(app)?\.com\/api\/webhooks/.test(url) ? { content: text } : /hooks\.slack\.com/.test(url) ? { text } : { title: item.title, message: item.message, type: item.type, time: new Date(item.time).toISOString(), text };
+    const body = plan.format === 'discord' ? { content: text } : plan.format === 'slack' ? { text } : { title: item.title, message: item.message, type: item.type, time: new Date(item.time).toISOString(), text };
     const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
     await r.body?.cancel();
     if (!r.ok) return { ok: false, error: `the webhook answered HTTP ${r.status}` };
@@ -43,11 +46,12 @@ async function deliver(item: Notice, force = false): Promise<{ ok: boolean; erro
     console.warn('[notify] webhook failed:', redactError(String(error)));
     const raw = String((error as Error)?.message || error);
     // The runtime's own wording ("FailedToOpenSocket: Was there a typo…") says little; name what happened instead.
-    const plain = /timed? ?out|TimeoutError|aborted/i.test(raw) ? 'it did not answer within 8 seconds'
-      : /FailedToOpenSocket|ECONNREFUSED|ConnectionRefused/i.test(raw) ? 'nothing answered at that address'
-      : /ENOTFOUND|getaddrinfo|DNS/i.test(raw) ? 'that host name could not be found'
-      : /ECONNRESET|socket connection was closed/i.test(raw) ? 'the network closed the connection (the service may be blocked on this network)'
-      : /certificate|TLS|SSL/i.test(raw) ? 'its HTTPS certificate was not accepted'
+    const errKind = webhookErrorKindPolicy(raw, explainPolicy);
+    const plain = errKind === 'timeout' ? 'it did not answer within 8 seconds'
+      : errKind === 'refused' ? 'nothing answered at that address'
+      : errKind === 'dns' ? 'that host name could not be found'
+      : errKind === 'reset' ? 'the network closed the connection (the service may be blocked on this network)'
+      : errKind === 'tls' ? 'its HTTPS certificate was not accepted'
       : redactError(raw).slice(0, 120);
     return { ok: false, error: plain };
   }

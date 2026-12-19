@@ -25,6 +25,8 @@ mod edge_policy;
 mod eligibility;
 #[path = "providers/openai/envelope.rs"]
 mod envelope;
+#[path = "gateway/explain_policy.rs"]
+mod explain_policy;
 #[path = "storage/files.rs"]
 mod files;
 #[path = "providers/freebuff/mod.rs"]

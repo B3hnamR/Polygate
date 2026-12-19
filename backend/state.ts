@@ -149,6 +149,7 @@ export const providerCatalog=bindings?.catalog;
 export const modelOrder=bindings?.order;
 export const routeEligibility=bindings?.eligible;
 export const edgePolicy=bindings?.edgePolicy;
+export const explainPolicy=bindings?.explainPolicy;
 export const pickNetworkRoute=bindings?.pickRoute;
 export const inspectCompatibleError=bindings?.inspectError;
 export const compatibleLimit=bindings?.chatLimit;
