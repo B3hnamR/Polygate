@@ -10,7 +10,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { logEvent } from '../../logbook';
 import { GatewayError } from '../../queue';
 import {messagesToWebPrompt} from './prompt';
-import { freebuffPolicy, redactError, settings } from '../../state';
+import { freebuffPolicy, freebuffWire, redactError, settings } from '../../state';
 import { dispatchFreebuffTool, type FreebuffHostedToolName } from './extras';
 import { cancelFreebuffLogin } from './auth';
 import {
@@ -293,7 +293,7 @@ export async function freebuffChat(
         : undefined;
 
       let payload = buildPayloadFor(target.wireModel, resolvedModel);
-      let wire = prepareFreebuffWirePayload(payload, { modelLabel: target.row?.displayName });
+      let wire = prepareFreebuffWirePayload(payload, { modelLabel: target.row?.displayName }, freebuffWire);
       payload = wire.payload;
       let toolPlan = wire.toolPlan;
 
@@ -325,7 +325,7 @@ export async function freebuffChat(
           if (refreshed) {
             ({ resolvedModel, target } = resolveModelForAccount(acct));
             payload = buildPayloadFor(target.wireModel, resolvedModel);
-            wire = prepareFreebuffWirePayload(payload, { modelLabel: target.row?.displayName });
+            wire = prepareFreebuffWirePayload(payload, { modelLabel: target.row?.displayName }, freebuffWire);
             payload = wire.payload;
             toolPlan = wire.toolPlan;
             await resp.body?.cancel().catch(() => {});
@@ -383,7 +383,7 @@ export async function freebuffChat(
         return resp;
       }
       markFreebuffOk(acct.id);
-      resp = translateFreebuffSseResponse(resp, toolPlan);
+      resp = translateFreebuffSseResponse(resp, toolPlan, freebuffWire);
       if (resp.body && runId) {
         finishDeferredToStream = true;
         const reader = resp.body.getReader();

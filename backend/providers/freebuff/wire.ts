@@ -1,4 +1,12 @@
 import OFFICIAL_TOOLS from './official-tools.json';
+import type { ProviderBridge } from '../native-transform';
+import {
+  buildOfficialPromptNative,
+  buildToolPlanNative,
+  prepareWirePayloadNative,
+  translateOfficialCallNative,
+  type NativeToolPlanJson,
+} from './wire-policy';
 
 export type OpenAiFunctionTool = {
   type?: string;
@@ -159,7 +167,32 @@ function matchClientForOfficial(officialName: string, clientTools: OpenAiFunctio
   return undefined;
 }
 
-export function buildToolTranslationPlan(clientTools: OpenAiFunctionTool[]): ToolTranslationPlan {
+export function toolPlanToJson(plan: ToolTranslationPlan): NativeToolPlanJson {
+  return {
+    enabled: plan.enabled,
+    official_to_client: Object.fromEntries(
+      [...plan.officialToClient.entries()].map(([k, v]) => [
+        k,
+        v.clientTool !== undefined ? { clientName: v.clientName, clientTool: v.clientTool } : { clientName: v.clientName },
+      ]),
+    ),
+    client_to_official: Object.fromEntries(plan.clientToOfficial.entries()),
+  };
+}
+
+function toolPlanFromJson(raw: NativeToolPlanJson): ToolTranslationPlan {
+  return {
+    enabled: raw.enabled,
+    officialToClient: new Map(Object.entries(raw.official_to_client)),
+    clientToOfficial: new Map(Object.entries(raw.client_to_official)),
+  };
+}
+
+export function buildToolTranslationPlan(
+  clientTools: OpenAiFunctionTool[],
+  bridge?: ProviderBridge,
+): ToolTranslationPlan {
+  if (bridge) return toolPlanFromJson(buildToolPlanNative(clientTools, bridge));
   const officialToClient = new Map<string, { clientName: string; clientTool?: OpenAiFunctionTool }>();
   const clientToOfficial = new Map<string, { officialName: string; officialTool: OpenAiFunctionTool }>();
   for (const officialTool of OFFICIAL_ROOT_TOOL_CATALOG) {
@@ -565,12 +598,16 @@ function toolSupportsBulkEdit(tool: OpenAiFunctionTool | undefined): boolean {
   return props.has('replacements') || props.has('edits');
 }
 
-function translateOfficialCallToClient(
+export function translateOfficialCallToClient(
   officialName: string,
   id: string,
   args: Record<string, any>,
   plan: ToolTranslationPlan,
+  bridge?: ProviderBridge,
 ): ClientToolCall[] {
+  if (bridge) {
+    return translateOfficialCallNative(officialName, id, args, toolPlanToJson(plan), bridge);
+  }
   const mapping = plan.officialToClient.get(officialName);
   const clientName = mapping?.clientName || officialName;
   const clientTool = mapping?.clientTool;
@@ -677,7 +714,13 @@ function currentDateLabel(date?: Date | string): string {
   });
 }
 
-export function buildOfficialRootPrompt(opts?: { modelLabel?: string; date?: Date | string }): string {
+export function buildOfficialRootPrompt(
+  opts?: { modelLabel?: string; date?: Date | string },
+  bridge?: ProviderBridge,
+): string {
+  if (bridge) {
+    return buildOfficialPromptNative(opts?.modelLabel, currentDateLabel(opts?.date), bridge);
+  }
   const label = typeof opts?.modelLabel === 'string' && opts.modelLabel.trim() ? opts.modelLabel.trim() : 'Freebuff';
   return OFFICIAL_ROOT_PROMPT
     .replace('{{CURRENT_DATE}}', currentDateLabel(opts?.date))
@@ -687,7 +730,12 @@ export function buildOfficialRootPrompt(opts?: { modelLabel?: string; date?: Dat
 export function prepareFreebuffWirePayload(
   body: Record<string, any>,
   opts?: { modelLabel?: string; date?: Date | string },
+  bridge?: ProviderBridge,
 ): { payload: Record<string, any>; toolPlan: ToolTranslationPlan } {
+  if (bridge) {
+    const out = prepareWirePayloadNative(body, opts?.modelLabel, currentDateLabel(opts?.date), bridge);
+    return { payload: out.payload, toolPlan: toolPlanFromJson(out.toolPlan) };
+  }
   const rawTools = Array.isArray(body.tools)
     ? body.tools.filter((tool: any) => tool && (tool.type === 'function' || tool.function))
     : [];
@@ -739,7 +787,11 @@ function findDoubleNewline(buf: Buffer): number {
   return -1;
 }
 
-export function translateFreebuffSseResponse(resp: Response, plan: ToolTranslationPlan): Response {
+export function translateFreebuffSseResponse(
+  resp: Response,
+  plan: ToolTranslationPlan,
+  bridge?: ProviderBridge,
+): Response {
   if (!plan.enabled || !resp.body) return resp;
   const contentType = resp.headers.get('content-type') || '';
   if (!contentType.includes('text/event-stream')) return resp;
@@ -771,7 +823,7 @@ export function translateFreebuffSseResponse(resp: Response, plan: ToolTranslati
       } catch {
         args = { raw: entry.arguments };
       }
-      const translated = translateOfficialCallToClient(entry.name, entry.id, isRecord(args) ? args : {}, plan);
+      const translated = translateOfficialCallToClient(entry.name, entry.id, isRecord(args) ? args : {}, plan, bridge);
       clientCalls.push(...translated);
     }
     for (const call of clientCalls) {

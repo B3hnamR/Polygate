@@ -151,6 +151,7 @@ export const zaiPolicy=bindings?.zaiPolicy;
 export const zaiClaimsPolicy=bindings?.zaiClaimsPolicy;
 export const zaiImportPolicy=bindings?.zaiImportPolicy;
 export const freebuffPolicy=bindings?.freebuffPolicy;
+export const freebuffWire=bindings?.freebuffWire;
 export const kiloPolicy=bindings?.kiloPolicy;
 export const keysPolicy=bindings?.keysPolicy;
 export const toolargsPolicy=bindings?.toolargsPolicy;

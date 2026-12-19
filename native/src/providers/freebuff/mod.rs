@@ -12,6 +12,8 @@ mod probe;
 mod session;
 mod signing;
 mod stream;
+mod wire;
+mod wire_args;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
