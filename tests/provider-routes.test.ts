@@ -136,3 +136,17 @@ test("a provider's only route, paused, cannot be deleted: \"send nothing\" must 
   expect((await call('/admin/routes/delete', { id: 'prs-p' })).status).toBe(200);
   expect(settings.providers.find(p => p.id === 'two-paused')!.routes).toMatchObject({ ids: ['prs-q'], paused: [] });
 });
+
+test('provider previews and failure lookups do not advance spread or revive a paused route',()=>{
+  const a=proxy('preview-a'),b=proxy('preview-b'),c=proxy('preview-c');
+  const p=own({ids:[a.id,b.id,c.id],paused:[b.id],spread:true},{id:'peek-fixture'});
+  const peek=()=>routeForProvider(p,'m',true);
+  expect(peek()).toBe(a);
+  expect(peek()).toBe(a);
+  expect(routeAfter(p,a)).toBe(c);
+  expect(routeForProvider(p,'m')).toBe(a);
+  expect(peek()).toBe(c);
+  expect(exhaustedRouteAfter(p,c,[a.id])).toBeUndefined();
+  expect(routeForProvider(p,'m')).toBe(c);
+  expect(peek()).toBe(a);
+});
