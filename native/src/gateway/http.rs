@@ -94,7 +94,18 @@ pub(super) async fn dispatch(
         && query("view").as_deref() == Some("overview");
     let event_export = parts.uri.path() == "/admin/events/export";
     let events = parts.method == "GET" && (event_export || parts.uri.path() == "/admin/events");
+    let activity = if parts.method == "GET" {
+        super::activity::View::route(parts.uri.path())
+    } else {
+        None
+    };
     parts.headers.remove("x-pg-analytics");
+    if activity.is_some() {
+        parts.headers.insert(
+            "x-pg-analytics",
+            header::HeaderValue::from_static("requests"),
+        );
+    }
     if events {
         parts
             .headers
@@ -140,6 +151,9 @@ pub(super) async fn dispatch(
             && headers.contains_key("x-pg-reply")
         {
             return super::inference::convert(format, upstream, headers).await;
+        }
+        if let Some(view) = activity {
+            return super::activity::respond(&backend, view, upstream, headers).await;
         }
         if events {
             return super::events::respond(&backend, event_export, upstream, headers).await;

@@ -1,4 +1,5 @@
 mod access;
+mod activity;
 mod admission;
 mod assets;
 mod attempt;

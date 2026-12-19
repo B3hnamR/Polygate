@@ -184,13 +184,16 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   const method=req.method;
   if(pathname==='/admin/updates'&&method==='GET')return json(res,200,await checkForUpdates());
   if(pathname==='/admin/updates/check'&&method==='POST'){await readJson(req);return json(res,200,await checkForUpdates(true));}
+  const activity=req.headers['x-pg-analytics']==='requests';
+  if(activity&&method==='GET'&&['/admin/state','/admin/request','/admin/diagnostics'].includes(pathname))await drainHistory();
   if(pathname==='/admin/state'&&method==='GET'){
     const qReady=(settings.qwenwork?.accounts||[]).filter(a=>!a.paused&&!a.disabled&&!a.exceeded&&a.credits!==0&&(a.cooldown||0)<=Date.now()).length;
     const wReady=(settings.workbuddy?.accounts||[]).filter(a=>!a.paused&&!a.disabled&&a.credits!==0).length;
-    return json(res,200,{settings:publicSettings(),surfsharkEnabled:Boolean(settings.surfshark?.enabled),inboxWarnings:(['zai','qwenwork'] as const).filter(kind=>{
+    const state={settings:publicSettings(),surfsharkEnabled:Boolean(settings.surfshark?.enabled),inboxWarnings:(['zai','qwenwork'] as const).filter(kind=>{
       const mail=settings[kind]?.mail;
       return mail?.inboxUrl&&!mail.inboxOk&&(kind==='zai'||!settings.qwenwork?.mailProvider||settings.qwenwork.mailProvider==='cloudflare');
-    }),poolCounts:{qwenwork:qReady,workbuddy:wReady,qwenTotal:settings.qwenwork?.accounts?.length||0,workbuddyTotal:settings.workbuddy?.accounts?.length||0},models:rankedModels(),logs:logs(),stats:stats(),queue:{active:queue.active,waiting:queue.waiting.length},identity:identityState(),ready:readiness(),notices:notices().unread,server:{platform:process.platform,mode:serverConfig().desktop?'desktop':'server'},version,runtime:Bun.version,routeInfo:describeRoutes(),backup:backupChain(),spread:settings.rotate?spreadRoutes().map(r=>r.id):[],checks:checkRuns()});
+    }),poolCounts:{qwenwork:qReady,workbuddy:wReady,qwenTotal:settings.qwenwork?.accounts?.length||0,workbuddyTotal:settings.workbuddy?.accounts?.length||0},models:rankedModels(),...(activity?{}:{logs:logs(),stats:stats()}),queue:{active:queue.active,waiting:queue.waiting.length},identity:identityState(),ready:readiness(),notices:notices().unread,server:{platform:process.platform,mode:serverConfig().desktop?'desktop':'server'},version,runtime:Bun.version,routeInfo:describeRoutes(),backup:backupChain(),spread:settings.rotate?spreadRoutes().map(r=>r.id):[],checks:checkRuns()};
+    return json(res,200,activity?{activity:'state',now:Date.now(),state}:state);
   }
   if(pathname==='/admin/metrics'&&method==='GET'){
     const params=new URL(req.url||'/','http://x').searchParams;
@@ -225,8 +228,20 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   }
   if(pathname==='/admin/events/clear'&&method==='POST'){await readJson(req);await clearEvents();return json(res,200,{ok:true});}
   // Request-shape records (no prompt or completion content) for working out why a request was refused.
-  if(pathname==='/admin/request'&&method==='GET'){const id=new URL(req.url||'','http://x').searchParams.get('id')||'';const row=requestDetail(id);if(!row)throw new GatewayError('Request not found',404);return json(res,200,row);}
-  if(pathname==='/admin/diagnostics'&&method==='GET'){const q=new URL(req.url||'','http://x').searchParams;return json(res,200,{failures:recentFailureDetails(Math.max(1,Math.min(100,Math.floor(Number(q.get('failures')))||20))),baseline:recentBaselineDetails(Math.max(1,Math.min(20,Math.floor(Number(q.get('baseline')))||5)))});}
+  if(pathname==='/admin/request'&&method==='GET'){
+    const id=new URL(req.url||'','http://x').searchParams.get('id')||'';
+    if(activity)return json(res,200,{activity:'request',id});
+    const row=requestDetail(id);
+    if(!row)throw new GatewayError('Request not found',404);
+    return json(res,200,row);
+  }
+  if(pathname==='/admin/diagnostics'&&method==='GET'){
+    const q=new URL(req.url||'','http://x').searchParams;
+    const failures=Math.max(1,Math.min(100,Math.floor(Number(q.get('failures')))||20));
+    const baseline=Math.max(1,Math.min(20,Math.floor(Number(q.get('baseline')))||5));
+    return json(res,200,activity?{activity:'diagnostics',failures,baseline}:
+      {failures:recentFailureDetails(failures),baseline:recentBaselineDetails(baseline)});
+  }
   if(pathname==='/admin/settings'&&method==='POST'){
     const b=await readJson(req);const next:Partial<Settings>={};
     for(const key of ['enabled','fallback','rotate','autoProbe','failover','allowDirect','cooldowns','trimTools','exhaustedFailover','relayRecheck','catalogDirect','spreadDirect','agentBackups','agentFreeAllowDrift'] as const)if(key in b){if(typeof b[key]!=='boolean')throw new GatewayError('Expected a boolean',400);next[key]=b[key];}
