@@ -1,9 +1,10 @@
+import {openStream} from './stream';
 import {mcpRoute} from './route';
 import {readEvents} from './events';
 import {spawn,spawnSync,type ChildProcess} from 'node:child_process';
 import path from 'node:path';
 import {StringDecoder} from 'node:string_decoder';
-import {settings,redactError,mcpBridge} from '../state';
+import {settings,redactError,mcpBridge,mcpStream} from '../state';
 import {networkFetch} from '../transport';
 import {logEvent} from '../logbook';
 import type {McpServer} from '../types';
@@ -18,7 +19,7 @@ export const routeOf = (s: McpServer) => mcpRoute(settings.routes, settings.rout
 export const plain = (e: any) => redactError(String(e?.message || e)).replace(/^Error: /, '');
 
 
-const readSse=(body:ReadableStream<Uint8Array>,onEvent:Parameters<typeof readEvents>[1])=>readEvents(body,onEvent,mcpBridge);
+const readSse=(body:ReadableStream<Uint8Array>,onEvent:Parameters<typeof readEvents>[1])=>readEvents(body,onEvent,mcpBridge,mcpStream);
 export interface Channel { open(): Promise<void>; send(m: Msg, signal?: AbortSignal): Promise<void>; close(): void; onMessage?: (m: Msg) => void; onClose?: (why: string) => void; protocolVersion?: string }
 const each = (x: any, fn: (m: Msg) => void) => { for (const m of Array.isArray(x) ? x : [x]) if (m && typeof m === 'object') fn(m); };
 // Streamable HTTP (MCP 2025-03-26 and later): every message is a POST; the answer comes back as JSON or as a short event stream.
@@ -87,6 +88,7 @@ class SseChannel implements Channel {
 }
 // A local program speaking MCP on its standard input and output. Its own error output goes to the log (a few lines a minute at most).
 class StdioChannel implements Channel {
+  private lines?:ReturnType<typeof openStream<'stdio'>>;
   proc?: ChildProcess; protocolVersion?: string; onMessage?: (m: Msg) => void; onClose?: (why: string) => void; private buffer = ''; private outDecoder = new StringDecoder('utf8'); private errDecoder = new StringDecoder('utf8'); private errBuffer = ''; private noise = { at: 0, n: 0 };
   constructor(private s: McpServer) {}
   async open() {
@@ -103,6 +105,16 @@ class StdioChannel implements Channel {
     // Writing to a program that has just exited raises EPIPE on this stream; without a listener that would take the whole gateway down.
     proc.stdin!.on('error', e => this.onClose?.(`The program closed its input (${(e as NodeJS.ErrnoException).code || e.message})`));
     proc.stdout!.on('data', (chunk: Buffer) => {
+      if(this.proc!==proc)return;
+      if(mcpStream){
+        try{
+          this.lines??=openStream('stdio',mcpStream);
+          for(const line of this.lines.feed(chunk)){
+            try{each(JSON.parse(line),x=>this.onMessage?.(x));}catch{this.noisy(line);}
+          }
+        }catch{this.onClose?.('Unable to decode MCP server output');}
+        return;
+      }
       this.buffer += this.outDecoder.write(chunk); let i; // a multibyte character split between two chunks is held until its last byte arrives
       while ((i = this.buffer.indexOf('\n')) >= 0) {
         const line = this.buffer.slice(0, i).trim(); this.buffer = this.buffer.slice(i + 1); if (!line) continue;
@@ -116,6 +128,7 @@ class StdioChannel implements Channel {
   private noisy(line: string) { const now = Date.now(); if (now - this.noise.at > 60000) this.noise = { at: now, n: 0 }; if (++this.noise.n <= 20) logEvent('info', 'mcp', `${this.s.name}: ${line.slice(0, 500)}`, { server: this.s.name, stream: 'output' }); }
   async send(m: Msg) { if (!this.proc?.stdin?.writable) throw new Error('The program is not running'); await new Promise<void>((resolve, reject) => this.proc!.stdin!.write(JSON.stringify(m) + '\n', e => e ? reject(new Error(`The program is not running (${e.message})`)) : resolve())); }
   close() {
+    this.lines?.close();this.lines=undefined;
     const p = this.proc; this.proc = undefined; if (!p || p.exitCode !== null || !p.pid) return;
     if (process.platform === 'win32') { const r = spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/pid', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 }); if (r.error || r.status) p.kill(); }
     else { try { process.kill(-p.pid, 'SIGTERM'); } catch { p.kill(); } }
