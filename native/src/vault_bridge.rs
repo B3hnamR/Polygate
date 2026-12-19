@@ -91,6 +91,8 @@ mod workbuddy_balance;
 mod workbuddy_policy;
 #[path = "providers/zai/claims_policy.rs"]
 mod zai_claims_policy;
+#[path = "providers/zai/generator_policy.rs"]
+mod zai_generator_policy;
 #[path = "providers/zai/import_policy.rs"]
 mod zai_import_policy;
 #[path = "providers/zai/policy.rs"]

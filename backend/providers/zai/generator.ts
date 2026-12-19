@@ -7,7 +7,13 @@ import { notify } from '../../notifications';
 import { psiphonRegionsReady, psiphonVirtualRoute } from '../../psiphon';
 import { GatewayError } from '../../queue';
 import { parseSocksUrl, socksBridge } from '../../socks-bridge';
-import { persist, redactError, settings, providerData, writeFileAtomic } from '../../state';
+import { persist, redactError, settings, providerData, writeFileAtomic, zaiGeneratorPolicy } from '../../state';
+import {
+  classifyGeneratorFailurePolicy,
+  normalizeGeneratorOptionsPolicy,
+  parseWorkerLinePolicy,
+  redactJwtLinesPolicy,
+} from './generator-policy';
 import { surfsharkRegionsReady, surfsharkVirtualRoute } from '../../surfshark';
 import type { ZaiAccount, ZaiGeneratorOptions, ZaiGeneratorSettings } from '../../types';
 import { adoptGeneratedAccount, jwtClaims } from './auth';
@@ -73,26 +79,15 @@ export type PublicWorkerInfo = Omit<WorkerInfo, 'password'> & { hasPassword: boo
  * prose, so these are the exact markers the original keys on.
  */
 function readWorkerLine(info: WorkerInfo, line: string): void {
-  if (line.includes('Account token email=')) {
-    info.email = line.split('Account token email=').pop()?.trim() || info.email;
-  } else if (line.includes('Using pool proxy:')) {
-    info.proxyUsed = line.split('Using pool proxy:').pop()?.trim() || info.proxyUsed;
-  } else if (line.includes('proxy=') && line.includes('email=')) {
-    const m = /proxy=([^\s]+)/.exec(line);
-    if (m) info.proxyUsed = m[1];
-  }
-  const created = /(\d+) fully created.*?\((\d+) with Starter plan\)/.exec(line);
-  if (created) {
-    const madeCount = Number(created[1]);
-    const starters = Number(created[2]);
-    if (starters) info.starter = true;
-    else if (madeCount && (info.starter === undefined || info.starter === null)) info.starter = false;
-  }
-  if (line.includes('100M Global Build active') || line.includes('issued=1')
-    || line.includes('progress=3/3') || line.includes('tasks 3/3 complete')) info.globalBuild = true;
-  if (line.includes('500M giveaway claimed')) info.giveaway500 = true;
-  if (line.includes('500M giveaway unavailable')) info.giveaway500Unavailable = true;
-  if (line.includes('Start Plan claimed')) info.startPlan = true;
+  const parsed = parseWorkerLinePolicy(line, zaiGeneratorPolicy);
+  if (parsed.email) info.email = parsed.email;
+  if (parsed.proxyUsed) info.proxyUsed = parsed.proxyUsed;
+  if (parsed.starter !== null) info.starter = parsed.starter;
+  else if (parsed.starterFallbackFalse && (info.starter === undefined || info.starter === null)) info.starter = false;
+  if (parsed.globalBuild) info.globalBuild = true;
+  if (parsed.giveaway500) info.giveaway500 = true;
+  if (parsed.giveaway500Unavailable) info.giveaway500Unavailable = true;
+  if (parsed.startPlan) info.startPlan = true;
 }
 
 const DEFAULT_OPTIONS: Required<ZaiGeneratorOptions> = {
@@ -213,24 +208,8 @@ export function updateGeneratorSettings(patch: Record<string, any>) {
   if (typeof patch.pythonExe === 'string') g.pythonExe = patch.pythonExe.trim();
 
   if (patch.options && typeof patch.options === 'object') {
-    const o = patch.options;
     const cur = g.options || { ...DEFAULT_OPTIONS };
-    g.options = {
-      browsers: o.browsers !== undefined ? Math.max(1, Math.min(8, Math.trunc(Number(o.browsers) || 1))) : cur.browsers,
-      captcha: ['auto', 'ai', 'classic', 'mint', 'manual', 'cards'].includes(o.captcha) ? o.captcha : cur.captcha,
-      aiJudge: ['auto', 'ai', 'classic'].includes(o.aiJudge) ? o.aiJudge : cur.aiJudge,
-      ipSources: Array.isArray(o.ipSources) && o.ipSources.length
-        ? o.ipSources.filter((x: string) => ['pool', 'direct', 'pin', 'psiphon', 'surfshark'].includes(x))
-        : cur.ipSources,
-      vpnMode: o.vpnMode === 'single' || o.vpnMode === 'spread' ? o.vpnMode : cur.vpnMode,
-      vpnPick: typeof o.vpnPick === 'string' ? o.vpnPick.trim().slice(0, 32) : cur.vpnPick,
-      proxyTypes: ['all', 'socks', 'socks5', 'socks4', 'http'].includes(o.proxyTypes) ? o.proxyTypes : cur.proxyTypes,
-      countryFilter: typeof o.countryFilter === 'string' ? o.countryFilter.trim().slice(0, 120) : cur.countryFilter,
-      pinnedProxy: typeof o.pinnedProxy === 'string' ? o.pinnedProxy.trim().slice(0, 256) : cur.pinnedProxy,
-      browserDisplay: ['auto', 'desktop', 'virtual', 'headless'].includes(o.browserDisplay) ? o.browserDisplay : cur.browserDisplay,
-      retries: o.retries !== undefined ? Math.max(0, Math.min(10, Math.trunc(Number(o.retries) || 0))) : cur.retries,
-      claimStart: o.claimStart !== undefined ? !!o.claimStart : cur.claimStart,
-    };
+    g.options = normalizeGeneratorOptionsPolicy(patch.options, cur, zaiGeneratorPolicy) as Required<ZaiGeneratorOptions>;
   }
 
   if (patch.aiJudge && typeof patch.aiJudge === 'object') {
@@ -308,7 +287,7 @@ export async function getWorkerDetails(id: string, startedAt: unknown, action: '
       });
       return { opened: true };
     }
-    return { log: readFileSync(path, 'utf8').replace(new RegExp(JWT_LINE_RE.source, 'g'), '$1:[redacted]:[redacted]') };
+    return { log: redactJwtLinesPolicy(readFileSync(path, 'utf8'), true, zaiGeneratorPolicy) };
   } catch {
     throw new GatewayError('Could not access the worker log file', 409);
   }
@@ -644,16 +623,7 @@ export async function importGeneratedResultFiles(
 }
 
 function classifyFailure(logs: string[], timedOut: boolean, stopped: boolean): string {
-  if (stopped) return 'stopped';
-  if (timedOut) return 'timeout';
-  const joined = logs.join('\n');
-  if (joined.includes('EMAIL_DOMAIN_BLOCKED')) return 'email_domain_blocked';
-  if (/mail.*timeout|verification.*timeout/i.test(joined)) return 'mail_timeout';
-  if (/captcha.*fail|slider.*fail|3007/i.test(joined)) return 'captcha_failed';
-  if (/proxy_unavailable|no working proxy|CONNECT refused/i.test(joined)) return 'proxy_unavailable';
-  if (/browser|playwright|chromium|EXECUTABLE/i.test(joined)) return 'browser_failed';
-  if (/finish.*signup|signup.*failed/i.test(joined)) return 'finish_signup_failed';
-  return 'failed';
+  return classifyGeneratorFailurePolicy(logs, timedOut, stopped, zaiGeneratorPolicy);
 }
 
 export type LaunchWorkerOptions = {
@@ -900,7 +870,7 @@ export async function spawnGeneratorWorker(opts: LaunchWorkerOptions = {}): Prom
         }
       } catch { /* ignore malformed diagnostic output */ }
     }
-    const clean = redactError(line.replace(JWT_LINE_RE, '$1:[redacted]:[redacted]'), 800);
+    const clean = redactError(redactJwtLinesPolicy(line, false, zaiGeneratorPolicy), 800);
     if (!clean) return;
     info.logs.push(clean);
     if (info.logs.length > MAX_LOGS) info.logs.shift();

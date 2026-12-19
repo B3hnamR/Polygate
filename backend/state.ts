@@ -149,6 +149,7 @@ export const workbuddyBalance=bindings?.buddyBalance;
 export const workbuddyPolicy=bindings?.buddyPolicy;
 export const zaiPolicy=bindings?.zaiPolicy;
 export const zaiClaimsPolicy=bindings?.zaiClaimsPolicy;
+export const zaiGeneratorPolicy=bindings?.zaiGeneratorPolicy;
 export const zaiImportPolicy=bindings?.zaiImportPolicy;
 export const freebuffPolicy=bindings?.freebuffPolicy;
 export const freebuffWire=bindings?.freebuffWire;
