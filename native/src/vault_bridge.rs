@@ -1,6 +1,8 @@
 //! Synchronous worker boundary. No runtime, process or network startup per save.
 #[path = "storage/crypto.rs"]
 mod crypto;
+#[path = "providers/openai/envelope.rs"]
+mod envelope;
 #[path = "storage/files.rs"]
 mod files;
 #[path = "storage/layout.rs"]
