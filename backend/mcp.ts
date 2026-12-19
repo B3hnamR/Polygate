@@ -1,3 +1,4 @@
+import {planBatch} from './mcp/batch';
 import {PROTOCOLS,initialize,sessionRegistry} from './mcp/protocol';
 import {indexTools} from './mcp/names';
 import {recentLogs} from './storage/usage-lookup';
@@ -452,24 +453,27 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse, p: st
   if (req.method === 'DELETE') { session('close',key.id,String(req.headers['mcp-session-id'] || '')); res.writeHead(204); res.end(); return; }
   if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST, DELETE' }); res.end(); return; }
   const body = await readBody(req);
-  if (body === undefined || body === null || typeof body !== 'object') return json(res, 400, rpcError(null, -32700, 'The body is not JSON'));
-  if (Array.isArray(body) && (!body.length || body.length > 100)) return json(res, 400, rpcError(null, -32600, 'A batch must contain 1–100 requests'));
+  const plan=planBatch(body,mcpBridge);
+  if('error' in plan)return json(res,400,rpcError(null,plan.error,
+    plan.error===-32700?'The body is not JSON':'A batch must contain 1–100 requests'));
   const out: Msg[] = []; let sessionId = '';
-  for (const m of (Array.isArray(body) ? body : [body]) as Msg[]) {
-    if (!m || m.jsonrpc !== '2.0' || typeof m.method !== 'string') { if (m && m.id !== undefined) out.push(rpcError(m.id, -32600, 'Invalid request')); continue; }
-    if (m.id === undefined || m.id === null) continue;   // a notification needs no answer
+  const items=(Array.isArray(body)?body:[body]) as Msg[];
+  for(const [index,action] of plan.actions.entries()){
+    if(action==='skip')continue;
+    const m=items[index];
+    if(action==='invalid'){out.push(rpcError(m.id,-32600,'Invalid request'));continue;}
     try {
       checkAccess(key, admitted, 'client');
-      if (m.method === 'initialize') {
+      if (action === 'initialize') {
         const asked = String(m.params?.protocolVersion || ''); const client = [m.params?.clientInfo?.name, m.params?.clientInfo?.version].filter(Boolean).join(' ') || 'An MCP client';
         const result=initialize(asked,scope,version,mcpBridge);
         sessionId=session('open',key.id)!;
         logEvent('info', 'mcp', `${client} connected to ${scope ? `/mcp/${scope}` : 'the hub'} with key "${key.name}"`, { client: m.params?.clientInfo, key: key.name, ip: clientIp(req), protocol: asked });
         out.push({jsonrpc:'2.0',id:m.id,result});
       }
-      else if (m.method === 'ping') out.push({ jsonrpc: '2.0', id: m.id, result: {} });
-      else if (m.method === 'tools/list') out.push({ jsonrpc: '2.0', id: m.id, result: { tools: await hubTools(key, scope, admitted) } });
-      else if (m.method === 'tools/call') {
+      else if (action === 'ping') out.push({ jsonrpc: '2.0', id: m.id, result: {} });
+      else if (action === 'tools/list') out.push({ jsonrpc: '2.0', id: m.id, result: { tools: await hubTools(key, scope, admitted) } });
+      else if (action === 'tools/call') {
         const name = String(m.params?.name || ''); if (!name) { out.push(rpcError(m.id, -32602, 'Tool name missing')); continue; }
         if(req.headers['mcp-session-id'])session('touch',key.id,String(req.headers['mcp-session-id']));
         out.push({ jsonrpc: '2.0', id: m.id, result: await callTool(name, m.params?.arguments, key, scope, 'client', admitted) });

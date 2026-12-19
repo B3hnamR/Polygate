@@ -1,4 +1,5 @@
 //! MCP policy boundary. No server transport secrets or tool arguments.
+mod batch;
 mod names;
 mod protocol;
 mod sessions;
@@ -7,6 +8,11 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
+    Batch {
+        batch: bool,
+        count: usize,
+        rows: Vec<batch::Envelope>,
+    },
     Initialize {
         asked: String,
         scope: String,
@@ -24,6 +30,9 @@ enum Request {
 }
 fn convert(input: &[u8]) -> Option<Vec<u8>> {
     match serde_json::from_slice(input).ok()? {
+        Request::Batch { batch, count, rows } => {
+            serde_json::to_vec(&batch::plan(batch, count, &rows)?).ok()
+        }
         Request::Initialize {
             asked,
             scope,
