@@ -1,6 +1,7 @@
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import type {Provider,QwenAccount} from '../../types';
-import {QWEN_BASE,persist,settings} from '../../state';
+import {balanceReport,quotaReport} from './quota';
+import {QWEN_BASE,persist,settings,qwenQuota} from '../../state';
 import {networkFetch,routeForProvider} from '../../transport';
 import {GatewayError} from '../../queue';
 import {details,options,problem,saveOptions} from './options';
@@ -126,28 +127,21 @@ export function qSession(a:QwenAccount,route:string){
 async function quota(a:QwenAccount,route:string,save=true){
   const result=await accountRead(a,route,'/api/v1/adapter/user/account-context?include=user,plan,quota',{'user-agent':'qoderwork/2.1.0'});
   const data=result.data??result;
-  a.plan=str(data.plan?.name);
-  a.subscription={};
-  for(const [key,value] of Object.entries(data.plan||{})){
-    if(['name','pid','type','status','expires_at','start_at','end_at','renew_at','billing_cycle','auto_renew','tier'].includes(key)&&
-      (typeof value==='number'||typeof value==='boolean'||typeof value==='string'))a.subscription[key]=value;
-  }
-  const remaining=data.quota?.remaining??data.quota?.available??(data.quota?.exceeded===true?0:null);
-  if(remaining==null||!Number.isFinite(Number(remaining)))throw new GatewayError('QwenWork did not report remaining quota.',502);
-  const n=Number(remaining);
-  if(a.credits!==null&&a.credits!==n){
-    a.history.unshift({time:new Date().toISOString(),before:a.credits,after:n,delta:n-a.credits});
+  const report=quotaReport(data,a.credits,qwenQuota);
+  if(!report)throw new GatewayError('QwenWork did not report remaining quota.',502);
+  if(a.credits!==null&&report.delta!==null){
+    a.history.unshift({time:new Date().toISOString(),before:a.credits,after:report.credits,delta:report.delta});
     a.history=a.history.slice(0,100);
   }
-  a.exceeded=data.quota?.exceeded===true||n<=0;
-  a.credits=n;a.total=typeof data.quota.total==='number'?data.quota.total:null;a.checked=Date.now();if(save)persist();
+  a.plan=report.plan;a.subscription=report.subscription;a.exceeded=report.exceeded;
+  a.credits=report.credits;a.total=report.total;a.checked=Date.now();if(save)persist();
 }
 async function readBalance(a:QwenAccount,route:string){
   const payload=await accountRead(a,route,'/api/v1/adapter/user/balance',{'user-agent':'qoderwork/2.1.0'});
   const data=payload.data??payload;
-  const fields=Object.entries(data).filter(([k,v])=>['balance','available','remaining','credits','total','used'].includes(k)&&typeof v==='number'&&Number.isFinite(v));
-  if(!fields.length)throw new GatewayError('QwenWork did not report a numeric balance.',502);
-  a.balance=Object.fromEntries(fields) as Record<string,number>;a.balanceChecked=Date.now();persist();
+  const fields=balanceReport(data,qwenQuota);
+  if(!fields)throw new GatewayError('QwenWork did not report a numeric balance.',502);
+  a.balance=fields;a.balanceChecked=Date.now();persist();
   return {balance:a.balance};
 }
 const lastPoll=new WeakMap<QwenAccount,number>();
