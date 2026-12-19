@@ -5,12 +5,13 @@ import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync,existsSync} from
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {desktopLibrary} from '../backend/native-library';
+import {pruneNative} from '../backend/agent-native-retention';
 import {readNativeCopy,saveNativeCopy} from '../backend/agent-native-copy';
 import {captureNative,restoreNative} from '../backend/agent-native-backup';
 
 const [host,library]=process.argv.slice(2);
 if(!host||!library||!path.isAbsolute(host)||!path.isAbsolute(library))throw Error('Supply absolute host and library paths.');
-const {agentRestore,agentCopy}=desktopLibrary(library);
+const {agentRestore,agentCopy,agentPrune}=desktopLibrary(library);
 const dir=mkdtempSync(path.join(tmpdir(),'pg-backup-'));
 const digest=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
 try {
@@ -46,5 +47,8 @@ try {
   assert.equal(existsSync(file),false);
   restoreNative(agentRestore,folder,rel,saved,null,bytes);
   assert.deepEqual(readFileSync(file),bytes);
+  assert.equal(await pruneNative(agentPrune,root,new Set([saved.hash]),Date.now()+7200000,false,()=>false),1);
+  assert.deepEqual(readNativeCopy(agentCopy,root,saved.hash),bytes);
+  assert.throws(()=>readNativeCopy(agentCopy,root,digest(empty)));
   console.log('Agent capture, repair, limits, conflict, restore, deletion and recreation passed');
 }finally{rmSync(dir,{recursive:true,force:true});}

@@ -6,7 +6,8 @@ import path from 'node:path';
 import { enginePaths } from './agent-engine';
 import { captureNative, restoreNative } from './agent-native-backup';
 import { readNativeCopy, saveNativeCopy } from './agent-native-copy';
-import { agentCopy, agentRestore, agentHost, agentDiff, writeFileAtomic } from './state';
+import { pruneNative } from './agent-native-retention';
+import { agentPrune, agentCopy, agentRestore, agentHost, agentDiff, writeFileAtomic } from './state';
 
 type SavedFile = { hash: string; mode: number };
 export type FileBackup = SavedFile | null;
@@ -80,10 +81,11 @@ function baseline(folder: string): Record<string, Seen> {
   return Object.create(null);
 }
 // Backups running now: pruning does not run meanwhile, so a copy a backup is about to reuse is never removed.
-let capturing = 0;
+let capturing = 0, captureEpoch = 0;
 // Does not hold up the gateway: reads and writes are asynchronous (up to 16 files of a folder at once), and files unchanged since the last
 // backup are not read. Folders are taken one at a time, depth first, so a folder too big for the limits is covered project by project.
 export async function captureBackup(folder: string): Promise<Backup> {
+  captureEpoch++;
   if(agentHost!==undefined){
     capturing++;
     try {
@@ -151,6 +153,10 @@ export async function pruneBackups(refs: Set<string> | null, now = Date.now(), k
   if (!refs || pruning || capturing) return 0;
   pruning = true;
   try {
+    if(agentPrune){
+      const epoch=captureEpoch;
+      return await pruneNative(agentPrune,path.resolve(enginePaths().root),refs,now,keepBaselines,()=>capturing>0||captureEpoch!==epoch);
+    }
     const keep = new Set(refs), kept = keepBaselines ? KEEP_BASELINES : 0;
     let names: string[] = [];
     try { names = readdirSync(baselineDir()).filter(n => n.endsWith('.json')); } catch (e: any) { if (e.code !== 'ENOENT') return 0; }
