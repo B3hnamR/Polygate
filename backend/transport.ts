@@ -1,9 +1,10 @@
+import {eligible,carries,type Scope} from './routing/eligibility';
 import {networkIndex} from './routing/network';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { cancellable, isCancelled, cancelledError, stopIfCancelled, detached } from './cancel';
 import { promisify } from 'node:util';
-import { settings, persist, redactError, tallyRoute, pickNetworkRoute } from './state';
+import { settings, persist, redactError, tallyRoute, routeEligibility, pickNetworkRoute } from './state';
 import { GatewayError } from './queue';
 import type { Route, Provider, ProviderRoutes } from './types';
 import { socksBridge, parseSocksUrl } from './socks-bridge';
@@ -29,8 +30,6 @@ const coolingDown=(r:Route)=>(!!r.cooldownUntil&&r.cooldownUntil>now())||isExhau
 // "Used up today" is OpenCode Free's allowance for an exit address. A provider on its own server (or Kilo, which has its own limit) is not affected by it,
 // so a route that is used up for OpenCode is still the right one for them.
 const exhaustionApplies=(kind?:string)=>!kind||kind==='free';
-// The verified proxy pool is public proxies: a provider on its own server (its key and prompts) never falls back to it unless it is chosen for that provider.
-const publicPool=(r:Route,kind?:string)=>r.id==='proxy-pool'&&!!kind&&kind!=='free'&&kind!=='kilo'&&kind!=='zai'&&kind!=='deepai'&&kind!=='freebuff';
 // Kilo's free tier limits anonymous use per network address. Like OpenCode's allowance it belongs to the exit, not to a model: the exit is set aside
 // for Kilo only (every other provider can still use it) until the pause is over, and Kilo's requests move to another exit meanwhile.
 const kiloLimits=new Map<string,number>();
@@ -38,7 +37,8 @@ export const kiloLimitUntil=(r:Route)=>kiloLimits.get(r.id)||0;
 export const kiloLimited=(r:Route)=>kiloLimitUntil(r)>now();
 export function kiloLimitRoute(r:Route,until:number){const fresh=!kiloLimited(r);kiloLimits.set(r.id,until);if(fresh)logEvent('warn','routes',`${r.name} reached Kilo's free limit for its address; Kilo uses other exits until ${resetTime(until)}`,{route:r.id,until});}
 export const __resetKiloLimits=()=>kiloLimits.clear();
-const coolingDownFor=(r:Route,kind?:string)=>exhaustionApplies(kind)?coolingDown(r):(!!r.cooldownUntil&&r.cooldownUntil>now())||(kind==='kilo'&&kiloLimited(r));
+const allowedRoute=(r:Route,kind:string|undefined,scope:Scope)=>
+  eligible(r,kind,scope,settings,now(),kiloLimitUntil(r),routeEligibility);
 // Out of play for this provider because of an allowance that belongs to the exit's address: OpenCode Free's, or Kilo's.
 const spentFor=(r:Route,kind?:string)=>(exhaustionApplies(kind)&&(isExhausted(r)||(r.kind==='warp'&&!!warpTarget(undefined,true)&&!warpTarget('free',true))))||(kind==='kilo'&&kiloLimited(r));
 // The exits a spread takes turns over, before each request's own filters (provider, model list, health). Shared with the dashboard's list and map.
@@ -155,9 +155,6 @@ async function judgeExhaustion(routeId:string,viaRelay:boolean,response:Response
   return verdict==='refused'?undefined:verdict==='exhausted'?ex:null;
 }
 // Where a request goes when its route's exit is used up: a pool proxy that just proved itself clean, else the next healthy route.
-// Some relays carry one provider only (the Cloudflare Worker forwards to Kilo and refuses every other host), so they are skipped for any other.
-// A relay forwards to any public HTTPS host. The one limit is a relay marked `only`: a Cloudflare Worker is refused by OpenCode Free, so it carries Kilo, Z.ai and the providers the user added, not OpenCode.
-const carries=(r:Route,kind?:string)=>!r.only||r.only===kind||(r.only==='kilo'&&(kind==='openai'||kind==='workbuddy'||kind==='qwenwork'||kind==='zai'||kind==='deepai'||kind==='freebuff'));
 export function exhaustedAlternative(current:Route,excluded:readonly string[]=[],kind?:string):Route|undefined{
   if(settings.exhaustedFailover===false)return;
   // Kilo's limit is not OpenCode's allowance, so the pool's clean-for-OpenCode standby means nothing for it: the next usable exit in the failover order.
@@ -195,13 +192,14 @@ export function routeFor(model='', explicit='', kind?: string, peek=false): Rout
     return current;
   }
   // Direct is left out of the spread unless the user includes it.
-  const pool=spreadRoutes().filter(r=>carries(r,kind)&&!publicPool(r,kind)&&(!r.models.length||r.models.some(x=>model===x||model.endsWith('/'+x)))&&!coolingDownFor(r,kind)&&groupCan(r,kind));
+  const pool=settings.routes.filter(r=>allowedRoute(r,kind,'spread')&&
+    (!r.models.length||r.models.some(x=>model===x||model.endsWith('/'+x)))&&groupCan(r,kind));
   if(!pool.length){
     // Nothing in the rotation can take it: the backup exits (and Direct, when allowed) are the last resort.
     const last=current&&spentFor(current,kind)?exhaustedAlternative(current,[],kind):undefined;if(last)return last;
     // Direct allowed as the last resort still answers when every exit in the spread is out of play.
     const direct=settings.routes.find(r=>r.kind==='direct'&&r.enabled);
-    if(direct&&settings.allowDirect===true&&carries(direct,kind)&&!coolingDownFor(direct,kind))return direct;
+    if(direct&&allowedRoute(direct,kind,'last'))return direct;
     // Say why, so a spread that has nothing to spread over does not read as a broken connection.
     const why=!direct?' Direct is switched off.':settings.allowDirect===true?' Direct, the last resort, is resting too.':' Direct fallback is disabled: choose "As the last resort" or "In the spread" under "Your own address" on the Routing page, or turn spreading off.';
     throw new GatewayError(`All configured routes are unavailable or cooling down.${why}`,503,'route_unavailable');
@@ -227,7 +225,7 @@ export function providerRoutes(p: Provider): ProviderRoutes | undefined {
   return p.routeId ? { ids: [p.routeId], backups: p.kind === 'free' } : undefined;
 }
 const spreadAt = new Map<string, number>();
-const routeUsable = (r: Route | undefined, kind?: string): r is Route => !!r && r.enabled && carries(r, kind) && !coolingDownFor(r, kind) && (r.kind !== 'warp' || !!warpTarget(kind, true)) && groupCan(r, kind);
+const routeUsable = (r: Route | undefined, kind?: string): r is Route => !!r && allowedRoute(r,kind,'listed') && (r.kind !== 'warp' || !!warpTarget(kind, true)) && groupCan(r, kind);
 function listedRoute(p:Provider,set:ProviderRoutes,peek:boolean,current?:Route,tried:readonly string[]=[]){
   const routes=set.ids.map(id=>findRoute(id));
   const rows=routes.map(route=>({
@@ -299,7 +297,7 @@ export const providerPicksAgain = (p: Provider) => { const set = providerRoutes(
 export const providerSwitches = (p: Provider) => !providerPicksAgain(p);
 // Deterministic order used when a connection fails: WARP first, then the other routes in the order they were added, direct only if allowed.
 function standbyCandidates(current:Route,kind?:string){
-  return settings.routes.filter(r=>!r.ephemeral&&r.enabled&&r.id!==current.id&&carries(r,kind)&&!publicPool(r,kind)&&!coolingDownFor(r,kind)&&(r.kind!=='direct'||settings.allowDirect===true)&&(r.kind!=='warp'||!!warpTarget(undefined,true))&&groupCan(r,kind));
+  return settings.routes.filter(r=>r.id!==current.id&&allowedRoute(r,kind,'standby')&&(r.kind!=='warp'||!!warpTarget(undefined,true))&&groupCan(r,kind));
 }
 function standbyRoute(current:Route,kind?:string,excluded:readonly string[]=[]){
   const pool=standbyCandidates(current,kind);
