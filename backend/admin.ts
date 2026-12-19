@@ -16,7 +16,7 @@ import { surfsharkStatus, surfsharkConnect, surfsharkDisconnect, surfsharkUpdate
 import { poolStatus, testPool, stopPoolTest, poolConfig, poolEntries, attachPool, setPoolRole, apiUrl, aliveUrl } from './pool';
 import { createKey, updateKey } from './keys';
 import {qwenAccounts,qwenInspect,qwenCapacity} from './providers/qwenwork/provider';
-import {QWEN_BASE} from './state';
+import {freebuffPolicy,QWEN_BASE} from './state';
 import { workbuddyAccounts } from './providers/workbuddy/accounts';
 import { inspectWorkbuddy, workbuddyCapacity } from './providers/workbuddy/provider';
 import { KILO_ID, KILO_BASE } from './providers/kilo/provider';
@@ -747,7 +747,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
         accounts:freebuffAccounts().map(a=>publicFreebuffAccount(a)),
         pool:freebuffAvailability(),
         settings:publicFreebuffSettings(),
-        models:listFreebuffModels(new Date(),freebuffCatalogManager.liveRows(),prices),
+        models:listFreebuffModels(new Date(),freebuffCatalogManager.liveRows(),prices,freebuffPolicy),
         catalog:freebuffCatalogManager.summary(),
         deviceKey:freebuffDeviceSigner.status(),
         login:getFreebuffLoginStatus(),

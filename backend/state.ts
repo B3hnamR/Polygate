@@ -124,6 +124,7 @@ const writer=bindings?vaultClient(stateDir,master,bindings.commit):vault;
 export const dashboardGate=bindings?.gate;
 export const dashboardSession=bindings?.session;
 export const providerSchedule=bindings?.schedule;
+export const freebuffPolicy=bindings?.freebuffPolicy;
 export const deepaiReply=bindings?.deepaiReply;
 export const messagesFrame=bindings?.frame;
 export const providerPayload=bindings?.payload;

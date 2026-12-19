@@ -9,7 +9,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { logEvent } from '../../logbook';
 import { GatewayError } from '../../queue';
-import { redactError, settings } from '../../state';
+import {messagesToWebPrompt} from './prompt';
+import { freebuffPolicy, redactError, settings } from '../../state';
 import { dispatchFreebuffTool, type FreebuffHostedToolName } from './extras';
 import { cancelFreebuffLogin } from './auth';
 import {
@@ -94,7 +95,7 @@ export function freebuffCatalog() {
   const wsOnly = f.workspace?.enabled && (mode === 'workspace' || mode === 'auto')
     ? f.workspace.model
     : undefined;
-  return freebuffCatalogEntries(wsOnly, freebuffCatalogManager.liveRows());
+  return freebuffCatalogEntries(wsOnly, freebuffCatalogManager.liveRows(), new Date(), freebuffPolicy);
 }
 
 export function resolveEffectiveTransport(): Exclude<FreebuffTransportMode, 'auto'> {
@@ -107,28 +108,6 @@ export function resolveEffectiveTransport(): Exclude<FreebuffTransportMode, 'aut
     );
   }
   return kind;
-}
-
-function messagesToWebPrompt(messages: any[]): string {
-  const lines: string[] = [];
-  for (const m of messages || []) {
-    if (!m || typeof m !== 'object') continue;
-    const role = String(m.role || 'user');
-    let content = '';
-    if (typeof m.content === 'string') {
-      content = m.content;
-    } else if (Array.isArray(m.content)) {
-      content = m.content
-        .map((part: any) => (typeof part?.text === 'string' ? part.text : ''))
-        .filter(Boolean)
-        .join('\n');
-    }
-    if (!content.trim()) continue;
-    if (role === 'system') lines.push(`[system]\n${content}`);
-    else if (role === 'assistant') lines.push(`[assistant]\n${content}`);
-    else lines.push(content);
-  }
-  return lines.join('\n\n').trim() || 'Hello';
 }
 
 export async function freebuffChat(
@@ -190,9 +169,9 @@ export async function freebuffChat(
       let touchedUpstream = false;
       let counted = false;
       try {
-        const resolvedModel = resolveFreebuffModel(model.upstreamId, f.fallbackChain);
+        const resolvedModel = resolveFreebuffModel(model.upstreamId, f.fallbackChain, new Date(), freebuffPolicy);
         const effort = supportsFreebuffReasoning(resolvedModel) ? body.reasoning_effort ?? null : null;
-        const prompt = messagesToWebPrompt(body.messages || []);
+        const prompt = messagesToWebPrompt(body.messages || [], freebuffPolicy);
         touchedUpstream = true;
         counted = true;
         await accounting?.before({ ...body, model: resolvedModel }, undefined, undefined, acct.id);
@@ -270,7 +249,7 @@ export async function freebuffChat(
         return { resolvedModel: liveTarget.catalogKey || req, target: liveTarget };
       }
     }
-    const resolvedModel = resolveFreebuffModel(model.upstreamId, f.fallbackChain);
+    const resolvedModel = resolveFreebuffModel(model.upstreamId, f.fallbackChain, new Date(), freebuffPolicy);
     return { resolvedModel, target: freebuffCatalogManager.resolveTarget(acct, resolvedModel) };
   };
 

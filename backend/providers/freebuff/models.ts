@@ -1,3 +1,5 @@
+import type {ProviderBridge} from '../native-transform';
+import {nativeList,nativeString} from './policy';
 import defaults from './catalog-defaults.json';
 /**
  * Freebuff model catalog, availability windows, fallback chain routing,
@@ -151,7 +153,9 @@ export function listFreebuffModels(
   now: Date = new Date(),
   liveRows?: readonly LiveCatalogRowInput[],
   prices?: Record<string, number>,
+  bridge?: ProviderBridge,
 ): FreebuffModelMeta[] {
+  if (bridge) return nativeList(bridge, now, liveRows, prices);
   const seen = new Set<string>();
   const out: FreebuffModelMeta[] = [];
 
@@ -206,7 +210,9 @@ export function resolveFreebuffModel(
   requested: string,
   fallbackChain: readonly string[] = DEFAULT_FALLBACK_CHAIN,
   now: Date = new Date(),
+  bridge?: ProviderBridge,
 ): string {
+  if (bridge) return nativeString(bridge, { op: "resolve", requested, chain: fallbackChain, now: now.getTime() });
   const clean = requested.trim();
   const reqMeta = clean ? modelMetaFor(clean, now) : null;
   if (reqMeta?.availableNow) return reqMeta.id;
@@ -257,6 +263,7 @@ export function freebuffCatalogEntries(
   workspaceOnlyModel?: string,
   liveRows?: readonly LiveCatalogRowInput[],
   now: Date = new Date(),
+  bridge?: ProviderBridge,
 ) {
   const wsModel = workspaceOnlyModel?.trim();
   if (wsModel) {
@@ -272,7 +279,7 @@ export function freebuffCatalogEntries(
       },
     ];
   }
-  return listFreebuffModels(now, liveRows).map(m => ({
+  return listFreebuffModels(now, liveRows, undefined, bridge).map(m => ({
     id: m.id,
     name: m.displayName || m.id,
     context_length: m.contextWindow || 128000,
