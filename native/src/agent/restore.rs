@@ -84,6 +84,7 @@ fn replace(path: &Path, op: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         let perms = fs::symlink_metadata(path)?.permissions();
         if perms.readonly() {
             let mut writable = perms.clone();
+            #[allow(clippy::permissions_set_readonly_false)]
             writable.set_readonly(false);
             fs::set_permissions(path, writable)?;
             Some(perms)
@@ -97,10 +98,10 @@ fn replace(path: &Path, op: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     let _ = path;
     let result = op();
     #[cfg(windows)]
-    if result.is_err() {
-        if let Some(perms) = old {
-            let _ = fs::set_permissions(path, perms);
-        }
+    if result.is_err()
+        && let Some(perms) = old
+    {
+        let _ = fs::set_permissions(path, perms);
     }
     result
 }

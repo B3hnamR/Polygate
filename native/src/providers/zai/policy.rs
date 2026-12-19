@@ -1,7 +1,7 @@
 //! Z.ai plan eligibility, quota cap, and pool state policy.
 //! Receives only numeric timestamps, booleans, and status codes; no credentials or messages.
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 pub(super) const WINDOW_GRACE_MS: i64 = 30_000;
 
@@ -193,13 +193,11 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
                 "dead"
             } else if problem_kind == "exhausted" {
                 "exhausted"
-            } else if problem_kind == "other" {
-                "dead"
-            } else if expires_at.is_some_and(|e| e != 0 && e <= now) {
-                "dead"
-            } else if !plans.is_empty() && !plan_active(&plans, now) {
-                "dead"
-            } else if plan_lost {
+            } else if problem_kind == "other"
+                || expires_at.is_some_and(|e| e != 0 && e <= now)
+                || (!plans.is_empty() && !plan_active(&plans, now))
+                || plan_lost
+            {
                 "dead"
             } else if !quotas.is_empty() {
                 let active = plan_active(&plans, now);
@@ -248,6 +246,7 @@ pub unsafe extern "C" fn pg_zai_policy_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn eval(v: Value) -> Value {
         serde_json::from_slice(&convert(&serde_json::to_vec(&v).unwrap()).unwrap()).unwrap()

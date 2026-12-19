@@ -11,7 +11,9 @@ fn frame(out: &mut String, delta: Value, reason: Option<&str>) {
 }
 
 pub(crate) struct Frame {
+    #[allow(dead_code)]
     pub(crate) thread: Option<String>,
+    #[allow(dead_code)]
     pub(crate) error: Option<String>,
     pub(crate) done: bool,
     pub(crate) output: String,

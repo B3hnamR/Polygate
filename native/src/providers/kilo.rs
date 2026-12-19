@@ -2,7 +2,7 @@
 //! Receives no API keys, bearer tokens, or private prompts.
 use regex::Regex;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::LazyLock;
 
 pub(super) const CLAMPED_TOKENS: i64 = 4096;
@@ -137,6 +137,7 @@ pub unsafe extern "C" fn pg_kilo_policy_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn eval(v: Value) -> Value {
         serde_json::from_slice(&convert(&serde_json::to_vec(&v).unwrap()).unwrap()).unwrap()

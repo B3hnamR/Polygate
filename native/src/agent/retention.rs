@@ -84,10 +84,11 @@ impl Sweep {
             let dir = root.join("backups");
             if regular(&dir, true)? {
                 for entry in fs::read_dir(dir)? {
-                    if let Ok(name) = entry?.file_name().into_string() {
-                        if valid(&name) && !refs.contains(&name) {
-                            pending.push(name);
-                        }
+                    if let Ok(name) = entry?.file_name().into_string()
+                        && valid(&name)
+                        && !refs.contains(&name)
+                    {
+                        pending.push(name);
                     }
                 }
             }

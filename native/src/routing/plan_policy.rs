@@ -2,7 +2,7 @@
 //! Receives only anonymous numeric and boolean metadata; no keys or prompts.
 use regex::Regex;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::LazyLock;
 
 static IMAGE_MIME_OR_FORMAT: LazyLock<Regex> = LazyLock::new(|| {
@@ -152,6 +152,7 @@ pub unsafe extern "C" fn pg_plan_policy_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn eval(v: Value) -> Value {
         serde_json::from_slice(&convert(&serde_json::to_vec(&v).unwrap()).unwrap()).unwrap()

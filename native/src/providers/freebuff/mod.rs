@@ -19,6 +19,7 @@ use stream::trim;
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
+#[allow(clippy::large_enum_variant)]
 enum Request {
     Catalog {
         slot: String,

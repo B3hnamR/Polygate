@@ -66,10 +66,10 @@ pub(super) fn visible(g: Grants) -> Vec<usize> {
             if g.disabled.contains(&tool.0) {
                 return None;
             }
-            if let Some(selected) = &g.shared {
-                if tool.1.is_empty() || !selected.contains(tool) {
-                    return None;
-                }
+            if let Some(selected) = &g.shared
+                && (tool.1.is_empty() || !selected.contains(tool))
+            {
+                return None;
             }
             Some(i)
         })

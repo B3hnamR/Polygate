@@ -2,7 +2,7 @@
 //! Matches backend/agent-permissions.ts without touching files or running commands.
 use regex::Regex;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::LazyLock;
 
 static DANGEROUS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
@@ -132,6 +132,7 @@ pub unsafe extern "C" fn pg_agent_permission_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn eval(v: Value) -> Value {
         serde_json::from_slice(&convert(&serde_json::to_vec(&v).unwrap()).unwrap()).unwrap()

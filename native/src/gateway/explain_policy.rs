@@ -2,7 +2,7 @@
 //! No webhook URLs or secrets are retained; callers pass only transient inputs.
 use regex::Regex;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::LazyLock;
 
 static FREE_LIMIT: LazyLock<Regex> =
@@ -212,6 +212,7 @@ pub unsafe extern "C" fn pg_explain_policy_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn eval(v: Value) -> Value {
         serde_json::from_slice(&convert(&serde_json::to_vec(&v).unwrap()).unwrap()).unwrap()

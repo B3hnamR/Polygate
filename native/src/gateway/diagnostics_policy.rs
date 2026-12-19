@@ -26,6 +26,7 @@ static PLAIN_RESP: LazyLock<Regex> = LazyLock::new(|| {
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[allow(clippy::enum_variant_names)]
 enum Request {
     RequestHeaderKind { name: String },
     ResponseHeaderPlain { name: String },

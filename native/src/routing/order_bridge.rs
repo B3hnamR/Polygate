@@ -5,11 +5,11 @@ use super::rank::Rank;
 const ROW: usize = 32;
 
 fn order(input: &[u8], output: &mut [u8]) -> Option<u32> {
-    if input.len() % ROW != 0 || input.len() / ROW * 4 != output.len() {
+    if !input.len().is_multiple_of(ROW) || input.len() / ROW * 4 != output.len() {
         return None;
     }
     let mut rows = Vec::with_capacity(input.len() / ROW);
-    for (index, row) in input.chunks_exact(ROW).enumerate() {
+    for (index, row) in input.as_chunks::<ROW>().0.iter().enumerate() {
         let number = |i: usize| {
             let value = f64::from_le_bytes(row[i..i + 8].try_into().ok()?);
             value
@@ -27,7 +27,7 @@ fn order(input: &[u8], output: &mut [u8]) -> Option<u32> {
         ));
     }
     rows.sort_by(|a, b| a.0.compare(b.0));
-    for ((_, index), chunk) in rows.iter().zip(output.chunks_exact_mut(4)) {
+    for ((_, index), chunk) in rows.iter().zip(output.as_chunks_mut::<4>().0.iter_mut()) {
         chunk.copy_from_slice(&index.to_le_bytes());
     }
     Some(rows.len() as u32)
@@ -47,7 +47,7 @@ pub unsafe extern "C" fn pg_model_order_v1(
         || out.is_null()
         || len == 0
         || len > i32::MAX as u64
-        || len % 32 != 0
+        || !len.is_multiple_of(32)
         || capacity != len / 8
     {
         return 0;
@@ -86,8 +86,10 @@ mod tests {
         let mut out = [0; 24];
         assert_eq!(order(&bytes, &mut out), Some(6));
         let positions = out
-            .chunks_exact(4)
-            .map(|p| u32::from_le_bytes(p.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| u32::from_le_bytes(*p))
             .collect::<Vec<_>>();
         assert_eq!(positions, [4, 5, 3, 2, 1, 0]);
         assert_eq!(order(&bytes, &mut out[..8]), None);

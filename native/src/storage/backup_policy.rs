@@ -13,6 +13,7 @@ struct QueueField {
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[allow(clippy::large_enum_variant)]
 enum Request {
     PassphraseLen {
         len: usize,

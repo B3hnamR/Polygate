@@ -55,7 +55,10 @@ test('reference request normalization and errors for every wire format',async()=
     expect(cases).toHaveLength(22);
     for(const c of cases){
       expect([200,400]).toContain(c.status);
-      if(c.status===200) expect(c.expected).toMatchObject({chat:{model,stream:true,stream_options:{include_usage:true}},needs:{tokens:expect.any(Number)}});
+      if(c.status===200){
+        expect(c.expected).toMatchObject({chat:{model,stream:true,stream_options:{include_usage:true}}});
+        expect(typeof (c.expected as {needs:{tokens:number}}).needs.tokens).toBe('number');
+      }
       else expect((c.expected as {message:string}).message.length).toBeGreaterThan(0);
     }
     expect(cases.filter(c=>c.status===200)).toHaveLength(8);

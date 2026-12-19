@@ -43,10 +43,10 @@ pub(super) fn resolve(target: Target) -> Value {
         return json!({"index":source[i],"tool":rows[i][2]});
     }
     // A client may know a server's original name before discovery has run.
-    if let Some((prefix, tool)) = name.split_once("__") {
-        if let Some(index) = servers.iter().position(|(_, server, _)| server == prefix) {
-            return json!({"index":index,"tool":tool});
-        }
+    if let Some((prefix, tool)) = name.split_once("__")
+        && let Some(index) = servers.iter().position(|(_, server, _)| server == prefix)
+    {
+        return json!({"index":index,"tool":tool});
     }
     Value::Null
 }

@@ -2,7 +2,7 @@
 //! Receives only headers/hostnames/flags; never receives passwords or session tokens.
 use regex::Regex;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::LazyLock;
 
 static LOOPBACK: LazyLock<Regex> = LazyLock::new(|| {
@@ -151,9 +151,7 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
             trust_proxy,
             forwarded_proto,
         } => {
-            let https = if socket_encrypted {
-                true
-            } else if cookie_secure == "1" {
+            let https = if socket_encrypted || cookie_secure == "1" {
                 true
             } else if cookie_secure == "0" {
                 false
@@ -205,6 +203,7 @@ pub unsafe extern "C" fn pg_dashboard_auth_policy_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn eval(v: Value) -> Value {
         serde_json::from_slice(&convert(&serde_json::to_vec(&v).unwrap()).unwrap()).unwrap()

@@ -1,7 +1,7 @@
 //! DeepAI upstream error classification, retry, readiness, and quota policy.
 //! Receives only numeric codes, enum flags, and timestamps; no keys or raw bodies.
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 pub(super) const ERROR_STALE_MS: i64 = 10 * 60_000;
 pub(super) const ZERO_QUOTA_STALE_MS: i64 = 15 * 60_000;
@@ -110,9 +110,10 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
         } => {
             let transient = if daily_quota {
                 false
-            } else if matches!(status, 408 | 425 | 429) || status >= 500 {
-                true
-            } else if status == 409 && code == "session_busy" {
+            } else if matches!(status, 408 | 425 | 429)
+                || status >= 500
+                || (status == 409 && code == "session_busy")
+            {
                 true
             } else {
                 code == "check_in_refused"
@@ -140,9 +141,11 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
             last_err_at,
             now,
         } => {
-            let ready = if !present || !enabled || status == "blocked" {
-                false
-            } else if quota_until.is_some_and(|u| u > now) {
+            let ready = if !present
+                || !enabled
+                || status == "blocked"
+                || quota_until.is_some_and(|u| u > now)
+            {
                 false
             } else if status != "error" {
                 true
@@ -233,6 +236,7 @@ pub unsafe extern "C" fn pg_deepai_policy_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn eval(v: Value) -> Value {
         let out = convert(&serde_json::to_vec(&v).unwrap()).unwrap();

@@ -22,7 +22,10 @@ pub(super) fn regular(path: &Path, directory: bool) -> io::Result<bool> {
 
 pub(super) fn directory(path: &Path) -> io::Result<()> {
     if !regular(path, true)? {
+        #[cfg(unix)]
         let mut builder = fs::DirBuilder::new();
+        #[cfg(not(unix))]
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;

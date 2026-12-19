@@ -194,9 +194,10 @@ export function projectFreebuffProbe(
     if (!validProbeProjection(result, snapshot)) throw invalid();
     return result;
   }
-  const econHolder: Partial<FreebuffAccount> = snapshot.previous
-    ? { freebucks: structuredClone(snapshot.previous) }
-    : {};
+  const econHolder: Partial<FreebuffAccount> =
+    isPlainObject(snapshot.freebucks) && snapshot.previous
+      ? { freebucks: structuredClone(snapshot.previous) }
+      : {};
   updateEconomy(econHolder, {
     freebucks: snapshot.freebucks,
     subscription: snapshot.subscription,
