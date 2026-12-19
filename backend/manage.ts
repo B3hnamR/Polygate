@@ -3,7 +3,7 @@ import { randomBytes, scryptSync } from 'node:crypto';
 import { writeFileSync, readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 process.env.POLYGATE_READ_ONLY_STATE='1';
-const { settings, persist, stateDir, db } = await import('./state');
+const { settings, persist, stateDir, standaloneDatabase } = await import('./state');
 const { localTarget } = await import('./https');
 
 const command=process.argv[2]||'settings';
@@ -106,4 +106,4 @@ async function run(){
   }
   throw new Error('Unknown control command');
 }
-try{await run();}catch(e:any){console.error(e.message||String(e));process.exitCode=1;}finally{db.close();}
+try{await run();}catch(e:any){console.error(e.message||String(e));process.exitCode=1;}finally{standaloneDatabase().close();}

@@ -2,7 +2,8 @@ import { test, expect, beforeEach, afterEach } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { preserveTestState } from './setup';
 // State folder and POLYGATE_NO_DISCOVERY come from tests/setup.ts.
-const { record, db, migrateHourly } = await import('../backend/state');
+const { record, standaloneDatabase, migrateHourly } = await import('../backend/state');
+const db=standaloneDatabase();
 const { metrics, performanceHistory, providerHistory } = await import('../backend/metrics');
 let restore: () => void;
 beforeEach(() => {

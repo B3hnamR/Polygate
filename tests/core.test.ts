@@ -7,7 +7,8 @@ import path from 'node:path';
 // The state folder and POLYGATE_NO_DISCOVERY come from tests/setup.ts (shared by every test file and removed after the run).
 process.env.POLYGATE_ADMIN_TOKEN='test-admin-secret';
 const {startGateway}=await import('../backend/main');
-const {settings,models,saveModel,redactError,logs,db,record,usagePenalties}=await import('../backend/state');
+const {settings,models,saveModel,redactError,logs,standaloneDatabase,record,usagePenalties}=await import('../backend/state');
+const db=standaloneDatabase();
 const {AdmissionQueue}=await import('../backend/queue');
 const {__resetToolTrim}=await import('../backend/tooltrim');
 const {relayRequest,routeFor,networkFetch,routeFailed,__setExitVerifier,__setCanarySender,checkChat}=await import('../backend/transport');

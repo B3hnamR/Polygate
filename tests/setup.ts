@@ -106,28 +106,29 @@ if (harness) {
 // models, activity, key windows, pool fixtures or environment into another file. This is not a
 // concurrent-test sandbox: close gateways, stop maintenance and await requests/jobs before restoring.
 export function preserveTestState() {
+  const db=state.standaloneDatabase();
   const restorePool = __capturePoolTestState();
   const restoreKeys = __captureKeyTestState();
   const settings = structuredClone(state.settings);
   const models = structuredClone([...state.models]);
   const env = { ...process.env };
   const tables = ['models', 'requests', 'usage_daily', 'usage_keys_daily', 'usage_hourly', 'route_outcomes', 'events'] as const;
-  const rows = tables.map(table => ({ table, rows: state.db.query(`SELECT * FROM ${table}`).all() as Record<string, any>[] }));
-  const eventSequence = state.db.query("SELECT seq FROM sqlite_sequence WHERE name='events'").get() as { seq: number } | null;
+  const rows = tables.map(table => ({ table, rows: db.query(`SELECT * FROM ${table}`).all() as Record<string, any>[] }));
+  const eventSequence = db.query("SELECT seq FROM sqlite_sequence WHERE name='events'").get() as { seq: number } | null;
   return () => {
     // Fail before changing settings or tables when a pool worker can still write into this scope.
     restorePool.assertIdle(); restoreKeys.assertIdle();
     restorePool(); restoreKeys();
-    state.db.transaction(() => {
+    db.transaction(() => {
       for (const snapshot of rows) {
-        state.db.exec(`DELETE FROM ${snapshot.table}`);
+        db.exec(`DELETE FROM ${snapshot.table}`);
         if (!snapshot.rows.length) continue;
         const columns = Object.keys(snapshot.rows[0]);
-        const insert = state.db.query(`INSERT INTO ${snapshot.table} (${columns.map(c => `"${c}"`).join(',')}) VALUES (${columns.map(() => '?').join(',')})`);
+        const insert = db.query(`INSERT INTO ${snapshot.table} (${columns.map(c => `"${c}"`).join(',')}) VALUES (${columns.map(() => '?').join(',')})`);
         for (const row of snapshot.rows) insert.run(...columns.map(c => row[c]));
       }
-      state.db.exec("DELETE FROM sqlite_sequence WHERE name='events'");
-      if (eventSequence) state.db.query("INSERT INTO sqlite_sequence(name,seq) VALUES ('events',?)").run(eventSequence.seq);
+      db.exec("DELETE FROM sqlite_sequence WHERE name='events'");
+      if (eventSequence) db.query("INSERT INTO sqlite_sequence(name,seq) VALUES ('events',?)").run(eventSequence.seq);
     })();
     for (const key of Object.keys(state.settings)) delete (state.settings as any)[key];
     Object.assign(state.settings, structuredClone(settings));
@@ -146,6 +147,6 @@ if (!harness) process.exit = ((code?: number) => { throw new Error(`process.exit
 // A preload afterAll can run at a file boundary. The process exit hook is the only
 // place where closing the shared database cannot invalidate a later test file. Harness state is owned by the harness.
 if (!harness) process.once('exit', () => {
-  state.db.close();
+  state.standaloneDatabase().close();
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* the folder is in the temp directory */ }
 });

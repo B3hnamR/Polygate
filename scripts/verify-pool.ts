@@ -12,7 +12,8 @@ await import('../tests/setup');
 const sockets=new Set<net.Socket>();
 let model:ReturnType<typeof Bun.serve>|undefined,app:{port:number;close:()=>Promise<void>}|undefined;
 const proxies:{s:http.Server;url:string}[]=[];
-const {settings,db}=await import('../backend/state');
+const {settings,standaloneDatabase}=await import('../backend/state');
+const db=standaloneDatabase();
 try{
 model=Bun.serve({hostname:'127.0.0.2',port:0,fetch(req){
   const p=new URL(req.url).pathname;

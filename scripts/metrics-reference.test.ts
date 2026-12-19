@@ -7,7 +7,7 @@ test.if(!!process.env.PG_PARITY_DIR)('export synthetic compatibility metrics', a
   if (!target) throw Error('Run via cargo test worker_parity -- --ignored');
   const db = new Database(target + '/sample.sqlite', {create: true});
   const settings = {keys: [{id: 'client', name: 'Local'}], deepai: {accounts: [{id: 'one', name: 'Example'}]}};
-  mock.module('../backend/state', () => ({db, settings, models: new Map()}));
+  mock.module('../backend/state', () => ({standaloneDatabase:()=>db, settings, models: new Map()}));
   mock.module('../backend/gateway', () => ({queue: {active: 2, waiting: [1]}, readiness: () => ({ready:true,routes:3})}));
   const m = await import('../backend/metrics');
   const now = Date.UTC(2026, 9, 1);

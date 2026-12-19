@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { preserveTestState } from './setup';
-import { db, models, saveModel, settings } from '../backend/state';
+import { standaloneDatabase, models, saveModel, settings } from '../backend/state';
+const db=standaloneDatabase();
 import { discover } from '../backend/providers';
 import { syncIdentity } from '../backend/providers';
 import { routeContext } from '../backend/transport';

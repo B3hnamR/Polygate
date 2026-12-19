@@ -1,13 +1,13 @@
 import {nativeEvent,nativePurge} from './storage/native-activity';
-import { db, redactError, nativeStorage } from './state';
+import { standaloneDatabase, redactError, nativeStorage } from './state';
 // The Logs page: one timeline of what the gateway did (requests, model and route changes, dashboard actions, sign-ins, WARP, proxies,
 // HTTPS, start and stop) and anything it printed. Entries are redacted before they are stored and kept for 7 days, at most 50,000 rows.
 export type Level = 'info' | 'warn' | 'error';
 export type LogEntry = { id: number; time: number; level: Level; source: string; message: string; detail: unknown };
 export const LEVELS: Level[] = ['info', 'warn', 'error'];
 const KEEP_MS = 7 * 86400000, KEEP_ROWS = 50000, MAX_PAGE = 500, MAX_EXPORT = 50000;
-if(!nativeStorage)db.exec('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, level TEXT NOT NULL, source TEXT NOT NULL, message TEXT NOT NULL, detail TEXT); CREATE INDEX IF NOT EXISTS events_time ON events(time);');
-const insert = nativeStorage ? undefined : db.prepare('INSERT INTO events (time,level,source,message,detail) VALUES (?,?,?,?,?)');
+if(!nativeStorage)standaloneDatabase().exec('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, level TEXT NOT NULL, source TEXT NOT NULL, message TEXT NOT NULL, detail TEXT); CREATE INDEX IF NOT EXISTS events_time ON events(time);');
+const insert = nativeStorage ? undefined : standaloneDatabase().prepare('INSERT INTO events (time,level,source,message,detail) VALUES (?,?,?,?,?)');
 const original = { log: console.log, info: console.info, warn: console.warn, error: console.error };
 let lastPrune = 0, writing = false;
 function store(level: Level, source: string, message: string, detail?: unknown) {
@@ -18,7 +18,7 @@ function store(level: Level, source: string, message: string, detail?: unknown) 
     const metadata=detail===undefined?null:redactError(JSON.stringify(detail),16000);
     if(!insert)return nativeEvent(level,category,text,metadata);
     insert.run(Date.now(), level, category, text, metadata);
-    if (Date.now() - lastPrune > 60000) { lastPrune = Date.now(); db.query('DELETE FROM events WHERE time < ?').run(Date.now() - KEEP_MS); db.query('DELETE FROM events WHERE id <= (SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?)').run(KEEP_ROWS); }
+    if (Date.now() - lastPrune > 60000) { lastPrune = Date.now(); standaloneDatabase().query('DELETE FROM events WHERE time < ?').run(Date.now() - KEEP_MS); standaloneDatabase().query('DELETE FROM events WHERE id <= (SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?)').run(KEEP_ROWS); }
   } catch { /* logging never breaks the gateway */ } finally { writing = false; }
 }
 // Records an event and prints it, so service logs (journald, gateway.log, docker logs) keep the same line. Successful requests are
@@ -54,7 +54,7 @@ function where(f: LogQuery, withFacets = true) {
 }
 const row = (r: any): LogEntry => ({ ...r, detail: r.detail ? (() => { try { return JSON.parse(r.detail); } catch { return r.detail; } })() : null });
 // Newest first. "before" pages back through older entries; "after" returns only entries newer than the last one seen (live view).
-export function queryEvents(f: LogQuery, reader=db) {
+export function queryEvents(f: LogQuery, reader=standaloneDatabase()) {
   const w = where(f); const limit = Math.max(1, Math.min(MAX_PAGE, f.limit || 200));
   const page = (cond: string, value?: number, asc = false) => { const sql = 'SELECT id,time,level,source,message,detail FROM events' + (w.sql ? w.sql + (cond ? ' AND ' + cond : '') : cond ? ' WHERE ' + cond : '') + (asc ? ' ORDER BY id ASC LIMIT ?' : ' ORDER BY id DESC LIMIT ?'); return (reader.query(sql).all(...w.args, ...(value === undefined ? [] : [value]), limit + 1) as any[]); };
   // "after" takes the oldest rows newer than the last one seen, so a burst larger than one page is read in order over the next polls instead of skipping the gap.
@@ -66,12 +66,12 @@ export function queryEvents(f: LogQuery, reader=db) {
   const sources = (reader.query('SELECT source, COUNT(*) n FROM events' + scope.sql + ' GROUP BY source ORDER BY n DESC').all(...scope.args) as any[]).map(x => ({ source: x.source as string, count: x.n as number }));
   return { entries, more: !f.after && more, levels, sources, total: (reader.query('SELECT COUNT(*) n FROM events' + w.sql).get(...w.args) as any).n as number };
 }
-export function exportEvents(f: LogQuery, format: 'txt' | 'json', reader=db) {
+export function exportEvents(f: LogQuery, format: 'txt' | 'json', reader=standaloneDatabase()) {
   const w = where(f); const rows = (reader.query('SELECT id,time,level,source,message,detail FROM events' + w.sql + ' ORDER BY id ASC LIMIT ?').all(...w.args, MAX_EXPORT) as any[]).map(row);
   if (format === 'json') return rows.map(r => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : '');
   return rows.map(r => `${new Date(r.time).toISOString()}  ${r.level.toUpperCase().padEnd(5)}  ${r.source.padEnd(10)}  ${r.message}${r.detail ? '  ' + JSON.stringify(r.detail) : ''}`).join('\n') + (rows.length ? '\n' : '');
 }
-export function clearEvents() { if(nativeStorage)return nativePurge(); db.exec('DELETE FROM events'); }
+export function clearEvents() { if(nativeStorage)return nativePurge(); standaloneDatabase().exec('DELETE FROM events'); }
 // Dashboard and manager actions (POST to /admin/…) in plain words, filed under the part of Polygate they change.
 const actions: Record<string, [string, string]> = {
   '/admin/settings': ['settings', 'Gateway settings saved'], '/admin/chains/save': ['chains', 'Model chain saved'], '/admin/chains/delete': ['chains', 'Model chain deleted'], '/admin/password': ['auth', 'Dashboard password changed'], '/admin/signout-all': ['auth', 'Sign-out on every device'],

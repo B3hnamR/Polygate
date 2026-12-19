@@ -6,11 +6,10 @@ import {nativeWrite} from './storage/model-writer';
 import {nativeEnabled} from './native-pipe';
 import { modelStore } from './storage/models';
 import { databaseReady, nativePenalties, takeSnapshot } from './storage/native-init';
-import { initializeLegacy } from './storage/legacy-schema';
+import { openStandalone } from './storage/standalone';
 export { migrateHourly } from './storage/legacy-schema';
 import {prepareProviderData,dataPath,type Integration} from './storage/provider-paths';
 import {providerVault,ProviderReadError} from './storage/provider-vault';
-import { Database } from 'bun:sqlite';
 import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, existsSync, readFileSync, writeFileSync, renameSync, openSync, writeSync, fsyncSync, closeSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
@@ -165,49 +164,39 @@ if(!readOnly){
   persist();
 }
 export function equal(a: string, b: string) { const x = Buffer.from(a); const y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); }
-// Inspect a consistent SQLite snapshot in memory; migrations must not modify a live gateway's database.
-const databasePath = path.join(stateDir, 'activity.sqlite');
 export const nativeStorage=!readOnly && databaseReady();
-export const db = readOnly ? (() => {
-  if (!existsSync(databasePath)) return new Database(':memory:');
-  const source = new Database(databasePath, { readonly: true });
-  try {
-    const snapshot = source.serialize();
-    // serialize includes committed WAL pages, but its header still asks SQLite to open a WAL file.
-    // An in-memory snapshot has no sidecar: mark its read/write format as rollback-journal.
-    snapshot[18] = 1; snapshot[19] = 1;
-    return Database.deserialize(snapshot);
-  } finally { source.close(); }
-})() : nativeStorage ? new Database(databasePath,{readonly:true}) : new Database(databasePath, { create: true });
-if (readOnly || !databaseReady()) initializeLegacy(db);
-else db.exec('PRAGMA busy_timeout=1000');
+const local=nativeStorage ? undefined : openStandalone(stateDir,readOnly);
+export function standaloneDatabase(){
+  if(!local)throw Error('Desktop activity belongs to the Rust parent');
+  return local;
+}
 let lastOutcomePrune = 0;
 export function tallyRoute(routeId: string, outcome: 'ok' | 'refused' | 'used_up' | 'redirected' | 'failed') {
   if(nativeStorage)return nativeRoute(routeId,outcome);
   try {
-    db.query('INSERT INTO route_outcomes (day,route,outcome,n) VALUES (?,?,?,1) ON CONFLICT(day,route,outcome) DO UPDATE SET n=n+1').run(Math.floor(Date.now() / 86400000), routeId, outcome);
-    if (Date.now() - lastOutcomePrune > 3600000) { lastOutcomePrune = Date.now(); db.query('DELETE FROM route_outcomes WHERE day < ?').run(Math.floor(Date.now() / 86400000) - 90); }
+    standaloneDatabase().query('INSERT INTO route_outcomes (day,route,outcome,n) VALUES (?,?,?,1) ON CONFLICT(day,route,outcome) DO UPDATE SET n=n+1').run(Math.floor(Date.now() / 86400000), routeId, outcome);
+    if (Date.now() - lastOutcomePrune > 3600000) { lastOutcomePrune = Date.now(); standaloneDatabase().query('DELETE FROM route_outcomes WHERE day < ?').run(Math.floor(Date.now() / 86400000) - 90); }
   } catch { /* a counter is never worth failing a request */ }
 }
 export const { drainModels, models, saveModel, removeModel, removeModels, commitCatalog, reconcileModels, changeModels, learnOutput, resetCooldowns } = nativeStorage
-  ? modelStore(undefined,nativeWrite,takeSnapshot()) : modelStore(db);
+  ? modelStore(undefined,nativeWrite,takeSnapshot()) : modelStore(standaloneDatabase());
 export async function drainStorage(){
   await Promise.all([drainModels(),drainHistory()]);
 }
-export const clearRequests=nativeStorage ? nativeClear : ()=>db.exec('DELETE FROM requests');
-export const record=nativeStorage ? nativeRecord : activityStore(db);
+export const clearRequests=nativeStorage ? nativeClear : ()=>standaloneDatabase().exec('DELETE FROM requests');
+export const record=nativeStorage ? nativeRecord : activityStore(standaloneDatabase());
 // One agent session's model requests, from the request log (kept a week): how many, how many failed, tokens, and the routes they took.
 export function sessionUsage(session: string) {
-  const t = db.query('SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END),0) errors, COALESCE(SUM(input),0) input, COALESCE(SUM(output),0) output, MAX(time) last FROM requests WHERE session=?').get(session) as any;
-  const routes = (db.query('SELECT route, COUNT(*) n FROM requests WHERE session=? GROUP BY route ORDER BY n DESC, MAX(time) DESC').all(session) as any[]).map(r => ({ route: String(r.route || ''), requests: Number(r.n) }));
+  const t = standaloneDatabase().query('SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END),0) errors, COALESCE(SUM(input),0) input, COALESCE(SUM(output),0) output, MAX(time) last FROM requests WHERE session=?').get(session) as any;
+  const routes = (standaloneDatabase().query('SELECT route, COUNT(*) n FROM requests WHERE session=? GROUP BY route ORDER BY n DESC, MAX(time) DESC').all(session) as any[]).map(r => ({ route: String(r.route || ''), requests: Number(r.n) }));
   return { requests: Number(t?.n || 0), errors: Number(t?.errors || 0), input: Number(t?.input || 0), output: Number(t?.output || 0), last: Number(t?.last || 0), routes };
 }
-export function logs(limit = 150) { return db.query('SELECT id,time,model,provider,protocol,route,status,ms,input,output,error,keyId,accountId,(detail IS NOT NULL) AS hasDetail FROM requests ORDER BY time DESC LIMIT ?').all(limit) as LogRow[]; }
-export function requestDetail(id: string) { const r = db.query('SELECT id,time,model,provider,protocol,route,status,ms,input,output,error,keyId,accountId,detail FROM requests WHERE id=?').get(id) as any; if (!r) return undefined; const { detail, ...row } = r; return { ...row, detail: detail ? JSON.parse(detail) : null }; }
-export function recentFailureDetails(limit = 20) { return (db.query('SELECT id,time,model,protocol,route,status,ms,error,detail FROM requests WHERE fault=1 AND detail IS NOT NULL ORDER BY time DESC LIMIT ?').all(limit) as any[]).map(({ detail, ...row }) => ({ ...row, detail: JSON.parse(detail) })); }
-export function recentBaselineDetails(limit = 5) { return (db.query('SELECT id,time,model,protocol,route,status,ms,detail FROM requests WHERE status<400 AND detail IS NOT NULL ORDER BY time DESC LIMIT ?').all(limit) as any[]).map(({ detail, ...row }) => ({ ...row, detail: JSON.parse(detail) })); }
-export function stats() { return db.query('SELECT COUNT(*) total, SUM(CASE WHEN status < 400 THEN 1 ELSE 0 END) success, COALESCE(AVG(ms),0) latency, COALESCE(SUM(input),0) input, COALESCE(SUM(output),0) output FROM requests WHERE time > ?').get(Date.now() - 86400000) as any; }
-export function usagePenalties() { if(nativeStorage)return nativePenalties(); const out = new Map<string, number>(); for (const x of db.query('SELECT model,COUNT(*) n,SUM(fault) errors FROM requests WHERE time>? AND (fault=1 OR status<400) GROUP BY model').all(Date.now()-7*86400000) as {model: string, n: number, errors: number}[]) out.set(x.model, x.n < 5 ? 0 : x.errors/x.n >= .8 ? 8 : x.errors/x.n >= .5 ? 4 : 0); return out; }
+export function logs(limit = 150) { return standaloneDatabase().query('SELECT id,time,model,provider,protocol,route,status,ms,input,output,error,keyId,accountId,(detail IS NOT NULL) AS hasDetail FROM requests ORDER BY time DESC LIMIT ?').all(limit) as LogRow[]; }
+export function requestDetail(id: string) { const r = standaloneDatabase().query('SELECT id,time,model,provider,protocol,route,status,ms,input,output,error,keyId,accountId,detail FROM requests WHERE id=?').get(id) as any; if (!r) return undefined; const { detail, ...row } = r; return { ...row, detail: detail ? JSON.parse(detail) : null }; }
+export function recentFailureDetails(limit = 20) { return (standaloneDatabase().query('SELECT id,time,model,protocol,route,status,ms,error,detail FROM requests WHERE fault=1 AND detail IS NOT NULL ORDER BY time DESC LIMIT ?').all(limit) as any[]).map(({ detail, ...row }) => ({ ...row, detail: JSON.parse(detail) })); }
+export function recentBaselineDetails(limit = 5) { return (standaloneDatabase().query('SELECT id,time,model,protocol,route,status,ms,detail FROM requests WHERE status<400 AND detail IS NOT NULL ORDER BY time DESC LIMIT ?').all(limit) as any[]).map(({ detail, ...row }) => ({ ...row, detail: JSON.parse(detail) })); }
+export function stats() { return standaloneDatabase().query('SELECT COUNT(*) total, SUM(CASE WHEN status < 400 THEN 1 ELSE 0 END) success, COALESCE(AVG(ms),0) latency, COALESCE(SUM(input),0) input, COALESCE(SUM(output),0) output FROM requests WHERE time > ?').get(Date.now() - 86400000) as any; }
+export function usagePenalties() { if(nativeStorage)return nativePenalties(); const out = new Map<string, number>(); for (const x of standaloneDatabase().query('SELECT model,COUNT(*) n,SUM(fault) errors FROM requests WHERE time>? AND (fault=1 OR status<400) GROUP BY model').all(Date.now()-7*86400000) as {model: string, n: number, errors: number}[]) out.set(x.model, x.n < 5 ? 0 : x.errors/x.n >= .8 ? 8 : x.errors/x.n >= .5 ? 4 : 0); return out; }
 // Surfshark's settings hold the account's WireGuard private key: they never go to the dashboard (its page reads /admin/surfshark/status).
 export function publicSettings() { const { admin, zai, workbuddy: _workbuddy, qwenwork: _qwen, deepai: _deepai, freebuff: _freebuff, surfshark: _surfshark, ...rest } = settings; return { ...rest, deployTokens: settings.deployTokens ? Object.fromEntries(Object.entries(settings.deployTokens).filter(([, v]) => v).map(([k]) => [k, '••••••••'])) : undefined, notify: settings.notify ? { ...settings.notify, webhookUrl: settings.notify.webhookUrl ? '••••••••' : '' } : undefined, providers: settings.providers.map(p => ({ ...p, apiKey: p.apiKey ? '••••••••' : '' })), routes: settings.routes.filter(r => !r.ephemeral).map(r => ({ ...r, token: r.token ? '••••••••' : '', url: redactUrl(r.url) })), mcp: settings.mcp ? { ...settings.mcp, servers: settings.mcp.servers.map(maskMcp) } : undefined }; }
 const maskValues = (o?: Record<string, string>) => o ? Object.fromEntries(Object.keys(o).map(k => [k, '••••••••'])) : undefined;

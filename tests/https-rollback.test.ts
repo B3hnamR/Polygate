@@ -70,7 +70,7 @@ test.skipIf(!A || !B)('an interrupted PEM pair replacement loads the complete jo
     expect(https.httpsRuntime().tls).toEqual(A!);
     const module = path.resolve(import.meta.dir, '../backend/https.ts');
     const state = path.resolve(import.meta.dir, '../backend/state.ts');
-    const child = Bun.spawn([process.execPath, '-e', `const {settings,db}=await import(${JSON.stringify(state)});settings.https={mode:'custom',port:8443};const h=await import(${JSON.stringify(module)});console.log(JSON.stringify(h.httpsRuntime().tls));db.close();`], { env: { ...process.env, POLYGATE_READ_ONLY_STATE: '1' }, stdout: 'pipe', stderr: 'pipe' });
+    const child = Bun.spawn([process.execPath, '-e', `const {settings,standaloneDatabase}=await import(${JSON.stringify(state)});settings.https={mode:'custom',port:8443};const h=await import(${JSON.stringify(module)});console.log(JSON.stringify(h.httpsRuntime().tls));standaloneDatabase().close();`], { env: { ...process.env, POLYGATE_READ_ONLY_STATE: '1' }, stdout: 'pipe', stderr: 'pipe' });
     const output = await new Response(child.stdout).text(); const error = await new Response(child.stderr).text();
     expect(await child.exited, error).toBe(0); expect(JSON.parse(output)).toEqual(A!);
     // A first installation interrupted before its pair commits must remain on recovery HTTP.

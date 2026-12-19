@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { metrics, usage } from '../backend/metrics';
-import { db, record, settings } from '../backend/state';
+import { standaloneDatabase, record, settings } from '../backend/state';
+const db=standaloneDatabase();
 import { zaiAccounts } from '../backend/providers/zai/pool';
 
 beforeEach(() => {

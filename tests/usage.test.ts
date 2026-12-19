@@ -1,6 +1,7 @@
 import { test, expect } from 'bun:test';
 // State folder comes from tests/setup.ts.
-const { record, db } = await import('../backend/state');
+const { record, standaloneDatabase } = await import('../backend/state');
+const db=standaloneDatabase();
 const { usage } = await import('../backend/metrics');
 const DAY = 86400000;
 const row = (daysAgo: number, model: string, route: string, status: number, input = 10, output = 20, ms = 100) => ({ id: crypto.randomUUID(), time: Date.now() - daysAgo * DAY, model, provider: 'p', protocol: 'chat', route, status, ms, input, output, error: '', keyId: 'k' });

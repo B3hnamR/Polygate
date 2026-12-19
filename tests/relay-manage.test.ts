@@ -2,7 +2,8 @@ import { test, expect, beforeAll, afterAll } from 'bun:test';
 // State folder and POLYGATE_NO_DISCOVERY come from tests/setup.ts.
 process.env.POLYGATE_ADMIN_TOKEN = 'relay-manage-secret';
 const { startGateway } = await import('../backend/main');
-const { settings, publicSettings, tallyRoute, db } = await import('../backend/state');
+const { settings, publicSettings, tallyRoute, standaloneDatabase } = await import('../backend/state');
+const db=standaloneDatabase();
 const { __timing } = await import('../backend/relay-deploy');
 const { relayReport } = await import('../backend/metrics');
 __timing.poll = 1; __timing.verify = 1;

@@ -1,9 +1,9 @@
 import type {RelayCounts} from './storage/usage-lookup';
-import { db, settings, models } from './state';
+import { standaloneDatabase, settings, models } from './state';
 import { queue, readiness } from './gateway';
 type Row = Record<string, number | string | null>;
-const rows = (sql: string, ...args: (number | string)[]) => db.query(sql).all(...args) as Row[];
-const one = (sql: string, ...args: (number | string)[]) => (db.query(sql).get(...args) || {}) as Row;
+const rows = (sql: string, ...args: (number | string)[]) => standaloneDatabase().query(sql).all(...args) as Row[];
+const one = (sql: string, ...args: (number | string)[]) => (standaloneDatabase().query(sql).get(...args) || {}) as Row;
 const percentile = (sorted: number[], p: number) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] : 0;
 // Keys by their current name; a key deleted since is shown with the start of its id, so two deleted keys stay apart.
 const keyName = (id: string) => !id ? 'No key' : settings.keys.find(k => k.id === id)?.name || `Deleted key ${id.slice(0, 6)}`;
@@ -57,7 +57,7 @@ function windowHours(since: number, until: number, live = false) {
   // Ordinarily the live bucket only contains traffic through now. Keep its rollup too unless the
   // clock moved backwards. For a historical cutoff, never assume missing detail was on either side.
   if (live && (until + 1) % hourMs !== 0 && !one('SELECT 1 n FROM requests WHERE time>? AND time<? LIMIT 1', until, (end + 1) * hourMs).n) end++;
-  return db.query(`SELECT hour h, requests n, errors, input, output, ms FROM usage_hourly WHERE hour>=? AND hour<?
+  return standaloneDatabase().query(`SELECT hour h, requests n, errors, input, output, ms FROM usage_hourly WHERE hour>=? AND hour<?
     UNION ALL SELECT time/3600000 h, COUNT(*), SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END), COALESCE(SUM(input),0), COALESCE(SUM(output),0), COALESCE(SUM(ms),0)
     FROM requests WHERE (time>? AND time<?) OR (time>=? AND time<=?) GROUP BY time/3600000 ORDER BY h`).all(first, end, since, first * hourMs, end * hourMs, until) as {h: number, n: number, errors: number, input: number, output: number, ms: number}[];
 }

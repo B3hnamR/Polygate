@@ -110,7 +110,8 @@ const savedEnv = { dir: process.env.POLYGATE_AGENT_DIR, token: process.env.POLYG
 process.env.POLYGATE_AGENT_DIR = mkdtempSync(path.join(tmpdir(), 'pg-reconnect-engine-'));
 const folder = mkdtempSync(path.join(tmpdir(), 'pg-reconnect-project-'));
 const engine = await import('../backend/agent-engine');
-const { settings, saveModel, models, db } = await import('../backend/state');
+const { settings, saveModel, models, standaloneDatabase } = await import('../backend/state');
+const db=standaloneDatabase();
 const { startGateway } = await import('../backend/main');
 const modelID = 'kilo/reconnect-consistency';
 const providersBefore = settings.providers, keysBefore = settings.keys.map(k => k.id);
