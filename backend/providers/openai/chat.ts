@@ -17,5 +17,5 @@ export function compatibleChat(p:Provider,model:Model,body:any,signal:AbortSigna
       body:wire,signal,
     },routeId);
   }
-  return withOutputLimit(model,body,send,accounting);
+  return withOutputLimit(model,body,send,accounting,signal);
 }
