@@ -8,6 +8,7 @@ enum Mode {
     Rotate,
     Fastest,
     Preferred,
+    Standby,
 }
 
 #[derive(Deserialize)]
@@ -17,6 +18,10 @@ struct Row {
     latency: Option<f64>,
     #[serde(default)]
     preferred: bool,
+    #[serde(default)]
+    warp: bool,
+    #[serde(default)]
+    direct: bool,
 }
 
 #[derive(Deserialize)]
@@ -45,6 +50,7 @@ impl Choice {
                     .partial_cmp(&b.latency)
                     .unwrap_or(std::cmp::Ordering::Equal)
             }),
+            Mode::Standby => eligible.min_by_key(|(_, r)| (!r.warp, r.direct)),
             Mode::Preferred => eligible.min_by_key(|(_, r)| !r.preferred),
         };
         picked.map(|(i, _)| i)

@@ -161,10 +161,10 @@ const carries=(r:Route,kind?:string)=>!r.only||r.only===kind||(r.only==='kilo'&&
 export function exhaustedAlternative(current:Route,excluded:readonly string[]=[],kind?:string):Route|undefined{
   if(settings.exhaustedFailover===false)return;
   // Kilo's limit is not OpenCode's allowance, so the pool's clean-for-OpenCode standby means nothing for it: the next usable exit in the failover order.
-  if(kind==='kilo')return failoverRoutes(current,kind).find(r=>!excluded.includes(r.id));
+  if(kind==='kilo')return standbyRoute(current,kind,excluded);
   const pool=settings.routes.find(r=>r.id==='proxy-pool'&&r.enabled&&r.id!==current.id&&!excluded.includes(r.id)&&!coolingDown(r));
   if(pool&&hasCleanStandby())return pool;
-  return failoverRoutes(current,kind).find(r=>r.id!=='proxy-pool'&&!excluded.includes(r.id));
+  return standbyRoute(current,kind,[...excluded,'proxy-pool']);
 }
 // An exit group's route (Psiphon, Surfshark) can take a request only while one of its exits could: connected, and not used up for that provider.
 const groupCan=(r:Route,kind?:string)=>{const g=exitGroupOf(r.id);return (!g||g.ready(scopeOfKind(kind))>0)&&(r.kind!=='warp'||!!warpTarget(kind||'free',true));};
@@ -182,12 +182,12 @@ export function routeFor(model='', explicit='', kind?: string, peek=false): Rout
     if(!carries(current,kind))throw new GatewayError('Selected network route cannot carry this provider',503,'route_unavailable');
     // A transport cooldown applies to every provider. Follow connection failover, not the allowance policy, and never silently switch a named route.
     if(current.cooldownUntil && current.cooldownUntil>now()){
-      const alt=!explicit && settings.failover!==false ? failoverRoutes(current,kind)[0] : undefined;
+      const alt=!explicit && settings.failover!==false ? standbyRoute(current,kind) : undefined;
       if(alt)return alt;
       throw new GatewayError(whyNot(current.id,kind),503,'route_unavailable');
     }
     if(!groupCan(current,kind)){
-      const alt=!explicit && settings.failover!==false ? failoverRoutes(current,kind)[0] : undefined;
+      const alt=!explicit && settings.failover!==false ? standbyRoute(current,kind) : undefined;
       if(alt)return alt;
       throw new GatewayError(whyNot(current.id,kind),503,'route_unavailable');
     }
@@ -282,7 +282,7 @@ export function routeAfter(p: Provider, current: Route, tried: readonly string[]
   if (p.kind === 'zai' && zaiSteadyOnly()) return;
   const set = providerRoutes(p);
   if(set)return listedRoute(p,set,true,current,tried);
-  return failoverRoutes(current,p.kind).find(r=>!tried.includes(r.id));
+  return standbyRoute(current,p.kind,tried);
 }
 // The route to move to when the one in use has used up the allowance of its address (OpenCode Free's, or Kilo's). `tried` are the exits this
 // request already went through, so an exit whose mark did not stick is not tried twice.
@@ -298,8 +298,20 @@ export function exhaustedRouteAfter(p: Provider, current: Route, tried: readonly
 export const providerPicksAgain = (p: Provider) => { const set = providerRoutes(p); return set ? !!set.spread : settings.rotate; };
 export const providerSwitches = (p: Provider) => !providerPicksAgain(p);
 // Deterministic order used when a connection fails: WARP first, then the other routes in the order they were added, direct only if allowed.
+function standbyCandidates(current:Route,kind?:string){
+  return settings.routes.filter(r=>!r.ephemeral&&r.enabled&&r.id!==current.id&&carries(r,kind)&&!publicPool(r,kind)&&!coolingDownFor(r,kind)&&(r.kind!=='direct'||settings.allowDirect===true)&&(r.kind!=='warp'||!!warpTarget(undefined,true))&&groupCan(r,kind));
+}
+function standbyRoute(current:Route,kind?:string,excluded:readonly string[]=[]){
+  const pool=standbyCandidates(current,kind);
+  if(!pool.length)return;
+  const rows=pool.map(r=>({
+    available:true,excluded:excluded.includes(r.id),warp:r.kind==='warp',direct:r.kind==='direct',
+  }));
+  const index=networkIndex(rows,'standby',0,pickNetworkRoute);
+  return index<0?undefined:pool[index];
+}
 export function failoverRoutes(current: Route, kind?: string): Route[] {
-  const usable=settings.routes.filter(r=>!r.ephemeral&&r.enabled&&r.id!==current.id&&carries(r,kind)&&!publicPool(r,kind)&&!coolingDownFor(r,kind)&&(r.kind!=='direct'||settings.allowDirect===true)&&(r.kind!=='warp'||!!warpTarget(undefined,true))&&groupCan(r,kind));
+  const usable=standbyCandidates(current,kind);
   return [...usable.filter(r=>r.kind==='warp'),...usable.filter(r=>r.kind!=='warp'&&r.kind!=='direct'),...usable.filter(r=>r.kind==='direct')];
 }
 // One description of every route, used by the Routing page and the Proxies page so they cannot disagree.
