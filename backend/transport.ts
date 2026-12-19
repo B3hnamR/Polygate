@@ -249,7 +249,7 @@ function whyNot(id: string, kind?: string): string {
   if (!carries(r, kind)) return `${r.name} cannot carry this provider`;
   if (exhaustionApplies(kind) && isExhausted(r)) return `${r.name} is used up until ${resetTime(r.exhaustedUntil!)}`;
   if (kind === 'kilo' && kiloLimited(r)) return `${r.name} has reached Kilo's free limit for its address until ${resetTime(kiloLimitUntil(r))}`;
-  if (r.kind === 'warp' && !warpTarget()) return `${r.name} is not connected`;
+  if (r.kind === 'warp' && !warpTarget(undefined,true)) return `${r.name} is not connected`;
   if (!groupCan(r, kind)) return exitGroupOf(r.id)?.unavailable(scopeOfKind(kind)) || `${r.name} has no exit available for this provider`;
   return `${r.name} is resting after errors${r.cooldownUntil && r.cooldownUntil > now() ? ` until ${new Date(r.cooldownUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}. Resume it on the Routes page if the connection is back` : ''}`;
 }
@@ -299,7 +299,7 @@ export const providerPicksAgain = (p: Provider) => { const set = providerRoutes(
 export const providerSwitches = (p: Provider) => !providerPicksAgain(p);
 // Deterministic order used when a connection fails: WARP first, then the other routes in the order they were added, direct only if allowed.
 export function failoverRoutes(current: Route, kind?: string): Route[] {
-  const usable=settings.routes.filter(r=>!r.ephemeral&&r.enabled&&r.id!==current.id&&carries(r,kind)&&!publicPool(r,kind)&&!coolingDownFor(r,kind)&&(r.kind!=='direct'||settings.allowDirect===true)&&(r.kind!=='warp'||!!warpTarget())&&groupCan(r,kind));
+  const usable=settings.routes.filter(r=>!r.ephemeral&&r.enabled&&r.id!==current.id&&carries(r,kind)&&!publicPool(r,kind)&&!coolingDownFor(r,kind)&&(r.kind!=='direct'||settings.allowDirect===true)&&(r.kind!=='warp'||!!warpTarget(undefined,true))&&groupCan(r,kind));
   return [...usable.filter(r=>r.kind==='warp'),...usable.filter(r=>r.kind!=='warp'&&r.kind!=='direct'),...usable.filter(r=>r.kind==='direct')];
 }
 // One description of every route, used by the Routing page and the Proxies page so they cannot disagree.
@@ -317,7 +317,7 @@ export function describeRoutes(): Record<string, RouteInfo> {
     else if (exitGroupOf(r.id)) { const g = exitGroupOf(r.id)!; const live = g.live(); const out = live - g.ready('opencode'); label = !r.enabled ? 'Not running' : live ? `${live} ${g.unit}${live > 1 ? 's' : ''} connected` : 'Connecting'; tone = !r.enabled ? 'neutral' : live && out < live ? 'healthy' : 'cooldown'; detail = live && out ? `${out} used up for OpenCode Free today` : `Managed under Routing → ${g.label}`; }
     else if (r.id === 'proxy-pool') { const s = poolSummary(); label = s.clean ? `${s.clean} clean exit${s.clean > 1 ? 's' : ''} ready` : s.ready ? `${s.ready} model-ready` : 'No clean proxy yet'; tone = s.clean || s.ready ? 'healthy' : 'cooldown'; detail = `${s.exhausted} used up today · keeps ${s.target} ready`; }
     else if (r.id === DEEPAI_CLEAN_ROUTE_ID) { const s = deepaiCleanSummary(); label = s.healthy ? `${s.healthy} clean DeepAI ${s.healthy === 1 ? 'proxy' : 'proxies'} ready` : 'No clean DeepAI proxy yet'; tone = s.healthy ? 'healthy' : 'cooldown'; detail = 'Managed under DeepAI → Accounts (Fix Routing)'; }
-    else if (r.kind === 'warp') { const up = !!warpTarget(); label = up ? 'Connected' : 'Not connected'; tone = up ? 'healthy' : 'neutral'; detail = up ? '' : 'Connect it in the WARP panel below'; }
+    else if (r.kind === 'warp') { const up = !!warpTarget(undefined,true); label = up ? 'Connected' : 'Not connected'; tone = up ? 'healthy' : 'neutral'; detail = up ? '' : 'Connect it in the WARP panel below'; }
     else if (coolingDown(r)) { label = 'Cooling down'; tone = 'cooldown'; detail = `Until ${new Date(r.cooldownUntil!).toISOString().slice(11, 16)} UTC`; }
     else if (r.status === 'healthy') { label = 'Healthy'; tone = 'healthy'; if (r.kind === 'relay') { const i = relayInfo(r.id); if (i.egress) detail = `Address ${i.egress}` + (i.spent ? ` · ${i.spent} used up today` : ''); } }
     else if (r.status?.startsWith('HTTP')) tone = 'cooldown'; else if (r.status) tone = 'error';
@@ -334,7 +334,7 @@ export function backupChain(): { id: string; name: string; usable: boolean; why:
   const pool = settings.routes.find(r => r.id === 'proxy-pool' && r.id !== current?.id);
   if (pool) { const s = poolSummary(); const ok = pool.enabled && !coolingDown(pool) && s.ready > 0; add(pool, ok, !pool.enabled ? 'disabled' : s.ready ? `${s.ready} model-ready` : 'no clean proxy yet'); }
   const others = settings.routes.filter(r => !r.ephemeral && r.id !== 'proxy-pool' && r.id !== DEEPAI_CLEAN_ROUTE_ID && (!r.only || r.only === 'free') && r.id !== current?.id && r.kind !== 'direct');
-  for (const r of [...others.filter(r => r.kind === 'warp'), ...others.filter(r => r.kind !== 'warp')]) { const g = exitGroupOf(r.id); add(r, r.enabled && !coolingDown(r) && (r.kind !== 'warp' || !!warpTarget()) && (!g || g.ready('opencode') > 0), !r.enabled ? 'disabled' : isExhausted(r) ? 'used up today' : coolingDown(r) ? 'cooling down' : r.kind === 'warp' && !warpTarget() ? 'not connected' : g && !g.live() ? 'not connected' : g && !g.ready('opencode') ? `every ${g.unit} used up` : g ? `${g.ready('opencode')} ${g.unit}${g.ready('opencode') > 1 ? 's' : ''} ready` : 'ready'); }
+  for (const r of [...others.filter(r => r.kind === 'warp'), ...others.filter(r => r.kind !== 'warp')]) { const g = exitGroupOf(r.id); add(r, r.enabled && !coolingDown(r) && (r.kind !== 'warp' || !!warpTarget(undefined,true)) && (!g || g.ready('opencode') > 0), !r.enabled ? 'disabled' : isExhausted(r) ? 'used up today' : coolingDown(r) ? 'cooling down' : r.kind === 'warp' && !warpTarget(undefined,true) ? 'not connected' : g && !g.live() ? 'not connected' : g && !g.ready('opencode') ? `every ${g.unit} used up` : g ? `${g.ready('opencode')} ${g.unit}${g.ready('opencode') > 1 ? 's' : ''} ready` : 'ready'); }
   const direct = settings.routes.find(r => r.kind === 'direct' && r.id !== current?.id); if (direct) add(direct, direct.enabled && settings.allowDirect === true && !coolingDown(direct), !direct.enabled ? 'switched off' : settings.allowDirect === true ? (isExhausted(direct) ? 'used up today' : 'allowed as last resort') : 'not a backup (see Your own address)');
   return chain;
 }
@@ -394,7 +394,7 @@ export function plainRouteError(raw:string,kind?:string):string{
   if(/certificate|CERT_|self.signed|SSL|TLS handshake|unable to verify/i.test(t))return 'Secure connection failed: the certificate or handshake was rejected';
   return t.replace(/^(Type|Syntax)?Error:\s*/i,'').slice(0,160);
 }
-const canStandIn=(route:Route)=>settings.failover!==false&&settings.routes.some(r=>!r.ephemeral&&r.id!==route.id&&r.enabled&&!coolingDown(r)&&(r.kind!=='direct'||settings.allowDirect===true||settings.spreadDirect===true)&&(r.kind!=='warp'||!!warpTarget())&&groupCan(r)&&(r.id!=='proxy-pool'||hasCleanStandby()));
+const canStandIn=(route:Route)=>settings.failover!==false&&settings.routes.some(r=>!r.ephemeral&&r.id!==route.id&&r.enabled&&!coolingDown(r)&&(r.kind!=='direct'||settings.allowDirect===true||settings.spreadDirect===true)&&(r.kind!=='warp'||!!warpTarget(undefined,true))&&groupCan(r)&&(r.id!=='proxy-pool'||hasCleanStandby()));
 export function routeFailed(route:Route,reason:string,immediate=false){
   const raw=redactError(reason);route.status=plainRouteError(raw,route.kind);route.failures=(route.failures||0)+1;
   if(route.kind==='relay')tallyRoute(route.id,/redirected \(HTTP \d+\)/i.test(raw)?'redirected':'failed');

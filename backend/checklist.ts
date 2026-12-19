@@ -60,7 +60,7 @@ export function checklist(ctx: { providers: Provider[]; known: Model[]; usable: 
   for (const r of settings.routes.filter(x => x.enabled && !x.ephemeral)) {
     const used = inUse(r.id) || (settings.rotate && spread.has(r.id));
     if (!used) continue;
-    if (r.kind === 'warp' && engineMode() !== 'disabled' && !warpTarget() && !warpSaid) { warpSaid = true; items.push({ id: 'warp_down', severity: 'warning', title: 'Cloudflare WARP is not connected', detail: 'Requests assigned to WARP cannot leave.', page: 'WARP', fix: { label: 'Reconnect WARP', endpoint: '/admin/warp/connect' } }); }
+    if (r.kind === 'warp' && engineMode() !== 'disabled' && !warpTarget(undefined,true) && !warpSaid) { warpSaid = true; items.push({ id: 'warp_down', severity: 'warning', title: 'Cloudflare WARP is not connected', detail: 'Requests assigned to WARP cannot leave.', page: 'WARP', fix: { label: 'Reconnect WARP', endpoint: '/admin/warp/connect' } }); }
     if (r.cooldownUntil && r.cooldownUntil > now) items.push({ id: `rest:${r.id}`, severity: 'warning', title: `${r.name} is resting after errors`, detail: `Requests wait for it until ${clock(r.cooldownUntil)}. If the connection is back, try it again now.`, page: 'Routing', fix: { label: 'Try it again now', endpoint: '/admin/routes/resume', body: { id: r.id } } });
     if (r.exhaustedUntil && r.exhaustedUntil > now) items.push({ id: `used:${r.id}`, severity: 'warning', title: `${r.name} has used up its daily allowance`, detail: `OpenCode Free is not available through this exit until ${resetTime(r.exhaustedUntil)}.`, page: 'Routing' });
   }

@@ -2,7 +2,7 @@ import { test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { settings } from '../backend/state';
 import * as socks from '../backend/socks-bridge';
 import { __tunnels, warpTarget, pinWarpTarget, releaseWarpPin, warpPinnedTarget, warpSpent } from '../backend/warp';
-import { checkChat, networkFetch, routeContext, findRoute, routeForProvider, routeAfter, __setCanarySender, __setExitVerifier } from '../backend/transport';
+import { describeRoutes, failoverRoutes, checkChat, networkFetch, routeContext, findRoute, routeForProvider, routeAfter, __setCanarySender, __setExitVerifier } from '../backend/transport';
 import { newCanaryId, takeExhaustion, takeRefused, takeInconclusive } from '../backend/exhaustion';
 import { initBridge, stopBridge, providerChat } from '../backend/providers';
 
@@ -129,4 +129,15 @@ test('chat checks mark the actual pinned tunnel on either kind of 429', async ()
     expect(result.until).toBeGreaterThan(Date.now());
     expect(warpTarget('free',true)).toBeNull();
   }
+});
+
+test('describing and listing standby routes leaves the next WARP tunnel unchanged',()=>{
+  const next=()=>warpTarget(undefined,true)?.port;
+  const before=next();
+  expect(before).toBeDefined();
+  describeRoutes();
+  expect(next()).toBe(before);
+  const standby=failoverRoutes({...settings.routes[0],id:'other'},'openai');
+  expect(standby.map(r=>r.id)).toEqual(['warp']);
+  expect(next()).toBe(before);
 });
