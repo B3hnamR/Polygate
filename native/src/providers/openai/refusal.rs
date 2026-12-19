@@ -26,7 +26,7 @@ static RULES: LazyLock<Rules<Regex>> = LazyLock::new(|| {
     }
 });
 
-fn classify(message: &str) -> i32 {
+pub(super) fn classify(message: &str) -> i32 {
     if !RULES.output.is_match(message) || RULES.exclude.is_match(message) {
         return -1;
     }

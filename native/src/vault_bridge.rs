@@ -1,6 +1,8 @@
 //! Synchronous worker boundary. No runtime, process or network startup per save.
 #[path = "providers/openai/chat.rs"]
 mod compatible_chat;
+#[path = "providers/openai/error.rs"]
+mod compatible_error;
 #[path = "providers/openai/limits.rs"]
 mod compatible_limits;
 #[path = "providers/openai/refusal.rs"]
