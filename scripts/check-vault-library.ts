@@ -1,3 +1,4 @@
+import {verifyMcpBuiltins} from './mcp-builtin-contract';
 import {verifyMcpEditor} from './mcp-editor-contract';
 import {verifyMcpDispatch} from './mcp-dispatch-contract';
 import {verifyMcpAccess} from './mcp-access-contract';
@@ -51,6 +52,7 @@ verifyMcpStreams(bindings.mcpStream);
 verifyMcpLifecycle(bindings.mcpBridge);
 verifyMcpDispatch(bindings.mcpBridge);
 verifyMcpEditor(bindings.mcpBridge);
+verifyMcpBuiltins(bindings.mcpBridge);
 verifyMcpAccess(bindings.mcpBridge);
 verifyMcpPending(bindings.mcpBridge);
 verifyMcpClient(bindings.mcpBridge);
