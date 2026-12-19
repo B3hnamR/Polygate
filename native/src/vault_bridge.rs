@@ -7,6 +7,8 @@ mod compatible_limits;
 mod compatible_refusal;
 #[path = "storage/crypto.rs"]
 mod crypto;
+#[path = "routing/eligibility.rs"]
+mod eligibility;
 #[path = "providers/openai/envelope.rs"]
 mod envelope;
 #[path = "storage/files.rs"]
