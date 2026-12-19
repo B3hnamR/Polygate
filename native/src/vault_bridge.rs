@@ -47,6 +47,8 @@ mod rank;
 mod vault;
 #[path = "storage/vault_write.rs"]
 mod vault_write;
+#[path = "providers/workbuddy/balance.rs"]
+mod workbuddy_balance;
 
 use files::{directory, regular};
 use serde::Deserialize;
