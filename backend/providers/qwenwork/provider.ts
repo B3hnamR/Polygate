@@ -1,3 +1,4 @@
+import {schedule} from '../schedule';
 import {providerRequest} from '../payload';
 export {qwenMessages} from './messages';
 import {createHash,randomUUID} from 'node:crypto';
@@ -6,7 +7,7 @@ import type {GenerationAccounting} from '../../providers';
 import {GatewayError} from '../../queue';
 import {networkFetch,routeForProvider} from '../../transport';
 import {accountKey,fallbackModels,options,problem} from './options';
-import {persist,providerCatalog,providerPayload} from '../../state';
+import {persist,providerCatalog,providerPayload,providerSchedule} from '../../state';
 import {toOpenAI} from '../zai/provider';
 import {accountRead,qPool,qSession,usable} from './auth';
 export {qwenAccounts} from './auth';
@@ -96,11 +97,14 @@ async function pace(a:QwenAccount,signal:AbortSignal){
 export async function qwenChat(id:string,chat:any,signal:AbortSignal,route:string,accounting?:GenerationAccounting,maxOutput?:number){
   const store=qPool(),list=candidates(id);
   if(!list.length)throw new GatewayError('No available QwenWork account for this model. Check quota and cooldowns.',503,'provider_unavailable');
-  const manual=store.accounts.findIndex(a=>a.uid===store.next&&list.includes(a));
+  const available=new Set(list);
+  const ready=store.accounts.map(a=>available.has(a));
+  const manual=store.accounts.findIndex((a,i)=>a.uid===store.next&&ready[i]);
+  const selected=store.accounts.findIndex(a=>a.uid===store.selected);
+  const order=schedule({kind:'qwenwork',ready,manual:manual<0?null:manual,
+    selected:selected<0?null:selected,rotate:store.strategy==='round_robin'},providerSchedule)
+    .map(i=>store.accounts[i]);
   if(manual>=0)delete store.next;
-  const index=store.accounts.findIndex(a=>a.uid===store.selected);
-  const start=manual>=0?manual:index<0?0:index+(store.strategy==='round_robin'?1:0);
-  const order=[...store.accounts.slice(start),...store.accounts.slice(0,start)].filter(a=>list.includes(a));
   if(store.strategy==='round_robin')store.selected=order[0].uid;
   const retried=new Set<QwenAccount>();
   for(let position=0;position<order.length;position++){

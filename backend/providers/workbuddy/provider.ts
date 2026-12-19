@@ -1,10 +1,11 @@
+import {schedule} from '../schedule';
 import {providerRequest} from '../payload';
 import type {Provider,BuddyAccount} from '../../types';
 import type {GenerationAccounting} from '../../providers';
 import {GatewayError} from '../../queue';
 import {routeForProvider} from '../../transport';
 import {active,authorize,balance,completion,config,eligible,pool,region} from './accounts';
-import {persist,providerCatalog,providerPayload} from '../../state';
+import {persist,providerCatalog,providerPayload,providerSchedule} from '../../state';
 
 import {workbuddyModels} from './catalog';
 export {parseWorkbuddyCatalog} from './catalog';
@@ -49,13 +50,12 @@ function choose(id:string,excluded?:Set<BuddyAccount>){
     if(excluded?.size)return null;
     throw new GatewayError('No active WorkBuddy account offers this model. Refresh the catalog.',503,'provider_unavailable');
   }
-  if(pool().strategy==='sequential')return list[0];
-  if(pool().strategy==='round_robin'){
-    const index=(cursors.get(id)||0)%list.length;cursors.set(id,index+1);return list[index];
-  }
-  const weights=list.map(a=>Math.sqrt(Math.max(1,a.credits??1))/(1+(active.get(a)||0)));
-  let draw=Math.random()*weights.reduce((a,b)=>a+b,0);
-  return list.find((_,i)=>(draw-=weights[i])<=0)||list[0];
+  const strategy=pool().strategy;
+  const mode=strategy==='sequential'||strategy==='round_robin'?strategy:'weighted';
+  const [index]=schedule({kind:'workbuddy',mode,cursor:cursors.get(id)||0,
+    random:mode==='weighted'?Math.random():0,rows:list.map(a=>[a.credits,active.get(a)||0])},providerSchedule);
+  if(mode==='round_robin')cursors.set(id,index+1);
+  return list[index];
 }
 export async function workbuddyChat(id:string,body:any,signal:AbortSignal,route:string,accounting?:GenerationAccounting,maxOutput?:number){
   const tried=new Set<BuddyAccount>();

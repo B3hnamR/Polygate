@@ -6,6 +6,7 @@ export function desktopLibrary(library:string){
   const handle=dlopen(library,{
     pg_dashboard_gate_v1:{args:['buffer','buffer_length'],returns:'i32'},
     pg_dashboard_session_v1:{args:['buffer','buffer_length','buffer','buffer_length','buffer','buffer_length'],returns:'u32'},
+    pg_provider_schedule_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
     pg_provider_payload_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
     pg_provider_catalog_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
     pg_model_order_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'u32'},
@@ -22,6 +23,7 @@ export function desktopLibrary(library:string){
     gate:(input:Buffer)=>handle.symbols.pg_dashboard_gate_v1(input,input),
     session:(key:Buffer,input:Buffer,out:Buffer)=>handle.symbols.pg_dashboard_session_v1(key,key,input,input,out,out),
     commit:(path:Buffer,packet:Buffer)=>handle.symbols.pg_vault_commit_v1(path,path,packet,packet),
+    schedule:(input:Buffer,out:Buffer)=>handle.symbols.pg_provider_schedule_v1(input,input,out,out),
     payload:(input:Buffer,out:Buffer)=>handle.symbols.pg_provider_payload_v1(input,input,out,out),
     catalog:(input:Buffer,out:Buffer)=>handle.symbols.pg_provider_catalog_v1(input,input,out,out),
     order:(input:Buffer,out:Buffer)=>handle.symbols.pg_model_order_v1(input,input,out,out),
