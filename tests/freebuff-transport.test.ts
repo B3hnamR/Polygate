@@ -1,3 +1,5 @@
+import {appendFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {bearerGetSession,bearerCreateSession,bearerReuseSession,bearerHeartbeat,bearerDeleteSession,bearerStartRun,bearerFinishRun} from '../backend/providers/freebuff/session-client';
 import {test,expect} from 'bun:test';
 import {configureInput,clearInput} from '../backend/native-parent';
@@ -16,6 +18,14 @@ async function fixture(reply:(frame:any,index:number)=>Response,run:(frames:any[
     for(const field of ['cookie','authorization','content-encoding','x-freebuff-device-sig'])
       expect(request.headers.has(field)).toBe(false);
     const frame=await request.json();
+    // Optional native parity fixture contains only path, operation and header names.
+    const dir=process.env.PG_FREEBUFF_PARITY_DIR;
+    if(dir){
+      const {url,freebuff,chat}=frame as any;
+      const shape={path:new URL(url).pathname,operation:freebuff.operation,
+        fields:Object.keys(freebuff.headers),gzip:freebuff.gzip,body:chat!==undefined};
+      appendFileSync(join(dir,'freebuff.ndjson'),JSON.stringify(shape)+'\n');
+    }
     frames.push(frame);
     return reply(frame,frames.length);
   }});

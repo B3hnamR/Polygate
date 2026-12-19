@@ -16,6 +16,8 @@ mod events;
 mod freebuff_http;
 #[cfg(test)]
 mod freebuff_http_tests;
+#[cfg(test)]
+mod freebuff_parity;
 mod grants;
 mod health;
 mod http;
