@@ -1,3 +1,4 @@
+import {resolveTool} from './mcp/dispatch';
 import {agentFingerprint,permittedTools,checkAccess,admitKey,type AdmittedKey} from './mcp/access';
 import {McpClient} from './mcp/client';
 import {channelFor,routeOf,plain,mcpDefaultRoute} from './mcp/channels';
@@ -106,24 +107,27 @@ export async function callTool(name: string, args: any, key: ApiKey | undefined,
   checkAccess(key, admitted, via);
   const cfg = mcpConfig(); const started = Date.now(); args = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
   const who = key ? key.name : 'dashboard';
-  const builtinName = scope === 'polygate' ? name : !scope && name.startsWith('polygate__') ? name.slice(10) : '';
-  if (builtinName) {
+  const target=resolveTool(name,scope,cfg.servers,s=>live.get(s.id)?.tools??[],mcpBridge);
+  if(!target)throw new RpcError(`Unknown tool: ${name}`,-32602);
+  if('builtin' in target){
+    const builtinName=target.builtin;
     const t = BUILTIN.find(b => b.def.name === builtinName);
     if (!t || !cfg.builtin || !allowed(key, cfg.builtinKeys) || !permittedTools(key,undefined,[t.def]).length) throw new RpcError(`Unknown tool: ${name}`, -32602);
     try { const result = asResult(await t.run(args)); logEvent('info', 'mcp', `polygate/${builtinName} · ${Date.now() - started} ms`, { server: 'polygate', tool: builtinName, key: who, via, durationMs: Date.now() - started, arguments: Object.keys(args) }); return result; }
     catch (e) { logEvent('warn', 'mcp', `polygate/${builtinName} failed: ${plain(e)}`, { server: 'polygate', tool: builtinName, key: who, via }); return { content: [{ type: 'text', text: plain(e) }], isError: true }; }
   }
-  let server: McpServer | undefined, tool = name;
-  if (scope) server = cfg.servers.find(s => s.name === scope);
-  else { const hit = hubMap().byName.get(name); if (hit) { server = hit.server; tool = hit.tool; } else for (const s of cfg.servers) if (name.startsWith(s.name + '__')) { server = s; tool = name.slice(s.name.length + 2); } }
-  if (!server || !server.enabled || !allowed(key, server.keys) || server.disabledTools?.includes(tool)) throw new RpcError(`Unknown tool: ${name}`, -32602);
-  if (key?.agent && !cfg.agentTools?.some(x => x.server === server!.id && x.tool === tool)) throw new RpcError(`This MCP tool is not shared with the agent: ${name}`, -32602);
+  const {server,tool}=target;
+  if (!server.enabled || !allowed(key, server.keys) || server.disabledTools?.includes(tool)) throw new RpcError(`Unknown tool: ${name}`, -32602);
+  if (key?.agent && !cfg.agentTools?.some(x => x.server === server.id && x.tool === tool)) throw new RpcError(`This MCP tool is not shared with the agent: ${name}`, -32602);
   const s = server; const timeout = timeoutOf(s);
   const checkServer = (l?: Live) => {
     checkAccess(key, admitted, via);
     if (mcpConfig().servers.find(x => x.id === s.id) !== s || !s.enabled || !allowed(key, s.keys) || s.disabledTools?.includes(tool)) throw new AccessChanged('This MCP server or tool is no longer available to this caller');
     if (l) {
       if (live.get(s.id) !== l || l.state !== 'ready' || !l.client || l.client.closed || l.signature !== signature(s)) throw new AccessChanged('The MCP connection changed before dispatch');
+      const selected=resolveTool(name,scope,mcpConfig().servers,x=>live.get(x.id)?.tools??[],mcpBridge);
+      if(!selected||!('server' in selected)||selected.server!==s||selected.tool!==tool)
+        throw new AccessChanged('The MCP tool mapping changed before dispatch');
       const definition = l.tools.find(t => t.name === tool);
       if((key?.agent&&!definition)||!permittedTools(key,s,[definition??{name:tool}]).length)
         throw new AccessChanged(key?.agent?'This MCP tool is no longer shared with the agent. Review Agent settings.':'This MCP tool is no longer available to this caller');
