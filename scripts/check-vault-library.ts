@@ -1,3 +1,4 @@
+import {verifyDiff} from './agent-diff-contract';
 import {verifyUndo} from './agent-undo-contract';
 import {verifyMcpProtocol} from './mcp-protocol-contract';
 import {verifyMcpNames} from './mcp-names-contract';
@@ -30,6 +31,7 @@ import {verifyVaultWriter} from './vault-contract';
 if(!process.argv[2])throw Error('Supply the built PolyGate vault library path');
 const library=resolve(process.argv[2]);
 const bindings=desktopLibrary(library);
+verifyDiff(bindings.agentDiff);
 verifyUndo(bindings.undo);
 verifyMcpProtocol(bindings.mcpBridge);
 verifyMcpNames(bindings.mcpBridge);
