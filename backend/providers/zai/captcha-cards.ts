@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { GatewayError } from '../../queue';
+import { zaiClaimsPolicy } from '../../state';
+import { isStaleCardPolicy, validateCaptchaDataUrlPolicy } from './claims-policy';
 
 export type CaptchaCardKind = 'manual' | 'autogen';
 
@@ -57,16 +59,13 @@ const cards = new Map<string, InternalCard>();
 
 function decodeDataUrl(raw: unknown, label: string): { buf: Buffer; mime: string } {
   const value = String(raw || '').trim();
-  const match = DATA_URL_RE.exec(value);
-  if (!match) {
-    throw new GatewayError(`Invalid ${label} image data URL`, 400);
+  const check = validateCaptchaDataUrlPolicy(value, label, zaiClaimsPolicy);
+  if (!check.ok) {
+    throw new GatewayError(check.error, 400);
   }
-  const subtype = match[1].toLowerCase() === 'jpg' ? 'jpeg' : match[1].toLowerCase();
-  const buf = Buffer.from(match[2], 'base64');
-  if (!buf.length || buf.length > MAX_IMAGE_BYTES) {
-    throw new GatewayError(`${label} image size out of bounds`, 400);
-  }
-  return { buf, mime: `image/${subtype}` };
+  const comma = value.indexOf(',');
+  const buf = Buffer.from(value.slice(comma + 1), 'base64');
+  return { buf, mime: check.mime };
 }
 
 function dispatchAction(card: InternalCard, action: CaptchaCardAction): void {
@@ -82,7 +81,7 @@ function dispatchAction(card: InternalCard, action: CaptchaCardAction): void {
 
 function pruneStaleCards(now = Date.now()): void {
   for (const [id, card] of cards) {
-    if (now - card.updatedAt <= STALE_CARD_MS) continue;
+    if (!isStaleCardPolicy(card.updatedAt, now, zaiClaimsPolicy)) continue;
     cards.delete(id);
     dispatchAction(card, { action: 'abandon' });
   }

@@ -2,7 +2,14 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { GatewayError } from '../../queue';
 import { logEvent } from '../../logbook';
 import { notify } from '../../notifications';
-import { persist, redactError, settings, ZAI_BASE, ZAI_ID } from '../../state';
+import { persist, redactError, settings, zaiClaimsPolicy, ZAI_BASE, ZAI_ID } from '../../state';
+import {
+  clampPollIntervalMsPolicy,
+  isCampaignPlanNamePolicy,
+  isStartPlanIdPolicy,
+  parseDailyTimePolicy,
+  weekendWindowPolicy,
+} from './claims-policy';
 import { networkFetch, routeAfter, routeForProvider } from '../../transport';
 import type { ZaiAccount, ZaiClaimSchedule } from '../../types';
 import { captchaPool, fetchCaptchaConfig, sidecarMint, type CaptchaTicket } from './captcha';
@@ -112,42 +119,19 @@ function claimFetch(url: string, init: RequestInit & { polygateQuiet?: boolean }
 }
 
 export function isStartPlanId(planId: string, includeCampaign = false): boolean {
-  const id = (planId || '').trim();
-  return id.startsWith('zcode-v3-start-plan-')
-    && (includeCampaign || !['zcode-v3-start-plan-1024', 'zcode-v3-start-plan-500m'].includes(id));
+  return isStartPlanIdPolicy(planId, includeCampaign, zaiClaimsPolicy);
 }
 
 export function isCampaignPlanName(name: string): boolean {
-  return CAMPAIGN_NAMES.has(String(name || '').trim().toUpperCase().replace(/\s+/g, ' '));
+  return isCampaignPlanNamePolicy(name, zaiClaimsPolicy);
 }
 
 export function parseDailyTime(raw?: string): { hour: number; minute: number; formatted: string } {
-  const m = /^(\d{1,2}):(\d{2})$/.exec(String(raw || '').trim());
-  if (m) {
-    const h = Number(m[1]);
-    const min = Number(m[2]);
-    if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
-      return { hour: h, minute: min, formatted: `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}` };
-    }
-  }
-  return { hour: 19, minute: 2, formatted: DEFAULT_DAILY_TIME };
+  return parseDailyTimePolicy(raw, zaiClaimsPolicy);
 }
 
 export function weekendWindow(nowMs = Date.now(), utcOffsetHours = DEFAULT_UTC_OFFSET): WeekendWindowInfo {
-  const offsetMs = utcOffsetHours * 3_600_000;
-  const shifted = new Date(nowMs + offsetMs);
-  const daysSinceSat = (shifted.getUTCDay() - WEEKEND_START_DAY + 7) % 7;
-  const startLocalMs = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate() - daysSinceSat, 0, 0, 0, 0);
-  const endLocalMs = startLocalMs + WEEKEND_LENGTH_MS;
-  const active = shifted.getTime() >= startLocalMs && shifted.getTime() < endLocalMs;
-  const nextLocalMs = startLocalMs > shifted.getTime() ? startLocalMs : startLocalMs + 7 * 86_400_000;
-  return {
-    active,
-    startsAt: startLocalMs - offsetMs,
-    endsAt: endLocalMs - offsetMs,
-    nextStartsAt: nextLocalMs - offsetMs,
-    utcOffsetHours,
-  };
+  return weekendWindowPolicy(nowMs, utcOffsetHours, zaiClaimsPolicy);
 }
 
 function perAccountDeviceMid(account: ZaiAccount): string {
@@ -200,7 +184,7 @@ export async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: stri
   const state = stateMatch ? decodeURIComponent(stateMatch[1]) : '';
   // device_auth.py:55 clamps both ends: a malformed or changed poll_interval_sec
   // must not park the batch on one account for minutes.
-  const intervalMs = Math.max(1, Math.min(30, Math.trunc(Number(initJson.data.poll_interval_sec || 2)))) * 1000;
+  const intervalMs = clampPollIntervalMsPolicy(initJson.data.poll_interval_sec, zaiClaimsPolicy);
   const query = new URL(authorizeUrl || 'https://chat.z.ai').searchParams;
   const redirectUri = query.get('redirect_uri') || `${base.replace(/\/api\/v1$/, '')}/app/oauth/login?redirect=${encodeURIComponent('zcode://oauth/callback')}&app_version=${encodeURIComponent(ver)}`;
 

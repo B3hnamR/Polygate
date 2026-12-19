@@ -148,6 +148,7 @@ export const qwenQuota=bindings?.qwenQuota;
 export const workbuddyBalance=bindings?.buddyBalance;
 export const workbuddyPolicy=bindings?.buddyPolicy;
 export const zaiPolicy=bindings?.zaiPolicy;
+export const zaiClaimsPolicy=bindings?.zaiClaimsPolicy;
 export const freebuffPolicy=bindings?.freebuffPolicy;
 export const kiloPolicy=bindings?.kiloPolicy;
 export const keysPolicy=bindings?.keysPolicy;

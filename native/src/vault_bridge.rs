@@ -87,6 +87,8 @@ mod vault_write;
 mod workbuddy_balance;
 #[path = "providers/workbuddy/policy.rs"]
 mod workbuddy_policy;
+#[path = "providers/zai/claims_policy.rs"]
+mod zai_claims_policy;
 #[path = "providers/zai/policy.rs"]
 mod zai_policy;
 
