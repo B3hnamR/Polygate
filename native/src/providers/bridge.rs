@@ -13,7 +13,6 @@ pub(super) fn truthy(v: &Value) -> bool {
 /// # Safety
 /// Caller retains separate readable input and writable output buffers during
 /// this call. A negative result requests that absolute buffer size.
-#[unsafe(no_mangle)]
 pub(super) unsafe fn transform(
     normalize: fn(&[u8]) -> Option<Vec<u8>>,
     input: *const u8,
