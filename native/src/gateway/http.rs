@@ -74,48 +74,8 @@ pub(super) async fn dispatch(
     }
     let path = parts.uri.path_and_query().map_or("/", |v| v.as_str());
     strip(&mut parts.headers);
-    let query = |name: &str| {
-        url::form_urlencoded::parse(parts.uri.query().unwrap_or("").as_bytes())
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.into_owned())
-    };
-    let days = query("days")
-        .and_then(|d| d.parse::<usize>().ok())
-        .unwrap_or(30);
-    let usage = parts.method == "GET" && parts.uri.path() == "/admin/usage";
-    let metrics = parts.method == "GET" && parts.uri.path() == "/admin/metrics";
-    let hours = match query("range").as_deref() {
-        Some("1" | "1h") => 1,
-        Some("6" | "6h") => 6,
-        _ => 24,
-    };
-    let history = parts.method == "GET"
-        && parts.uri.path() == "/admin/metrics"
-        && query("view").as_deref() == Some("overview");
-    let event_export = parts.uri.path() == "/admin/events/export";
-    let events = parts.method == "GET" && (event_export || parts.uri.path() == "/admin/events");
-    let activity = if parts.method == "GET" {
-        super::activity::View::route(parts.uri.path())
-    } else {
-        None
-    };
-    parts.headers.remove("x-pg-analytics");
-    if activity.is_some() {
-        parts.headers.insert(
-            "x-pg-analytics",
-            header::HeaderValue::from_static("requests"),
-        );
-    }
-    if events {
-        parts
-            .headers
-            .insert("x-pg-analytics", header::HeaderValue::from_static("events"));
-    }
-    if usage || metrics {
-        parts
-            .headers
-            .insert("x-pg-analytics", header::HeaderValue::from_static("1"));
-    }
+    let dashboard =
+        super::dashboard::Dashboard::select(&parts.method, &parts.uri, &mut parts.headers);
     let models = parts.method == "GET" && parts.uri.path() == "/v1/models";
     let count = parts.method == "POST" && parts.uri.path() == "/v1/messages/count_tokens";
     parts.headers.remove("x-pg-projection");
@@ -152,21 +112,14 @@ pub(super) async fn dispatch(
         {
             return super::inference::convert(format, upstream, headers).await;
         }
-        if let Some(view) = activity {
-            return super::activity::respond(&backend, view, upstream, headers).await;
-        }
-        if events {
-            return super::events::respond(&backend, event_export, upstream, headers).await;
+        if let Some(dashboard) = dashboard {
+            return dashboard.respond(&backend, upstream, headers).await;
         }
         if scrape {
             return responses::scrape(&backend, upstream, headers).await;
         }
         if models || count {
             return responses::api(models, pending, upstream, headers).await;
-        }
-        if usage || metrics {
-            return responses::report(&backend, usage, days, hours, history, upstream, headers)
-                .await;
         }
     }
     if let Some(csp) = headers.get_mut(header::CONTENT_SECURITY_POLICY)

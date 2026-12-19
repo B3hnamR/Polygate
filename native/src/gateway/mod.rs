@@ -5,6 +5,7 @@ mod assets;
 mod attempt;
 mod bounds;
 mod catalog;
+mod dashboard;
 #[cfg(test)]
 mod dispatch_tests;
 mod events;
