@@ -1,3 +1,4 @@
+import {readEvents} from './mcp/events';
 import {planBatch} from './mcp/batch';
 import {PROTOCOLS,initialize,sessionRegistry} from './mcp/protocol';
 import {indexTools} from './mcp/names';
@@ -43,22 +44,7 @@ export const __mcpRouteOf = routeOf;
 const plain = (e: any) => redactError(String(e?.message || e)).replace(/^Error: /, '');
 
 // ------------------------------------------------------------------------------------------------------------------- transports
-// Server-sent events: calls onEvent for each event until it returns true or the stream ends.
-async function readSse(body: ReadableStream<Uint8Array>, onEvent: (e: { event: string; data: string }) => boolean | void) {
-  const reader = body.getReader(); const decoder = new TextDecoder(); let buffer = '';
-  try {
-    for (;;) {
-      const { value, done } = await reader.read(); if (done) return;
-      buffer += decoder.decode(value, { stream: true }); let i;
-      while ((i = buffer.search(/\r?\n\r?\n/)) >= 0) {
-        const block = buffer.slice(0, i); buffer = buffer.slice(i).replace(/^\r?\n\r?\n/, '');
-        let event = 'message'; const data: string[] = [];
-        for (const line of block.split(/\r?\n/)) { if (line.startsWith('event:')) event = line.slice(6).trim(); else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, '')); }
-        if (onEvent({ event, data: data.join('\n') })) { await reader.cancel().catch(() => {}); return; }
-      }
-    }
-  } finally { reader.releaseLock?.(); }
-}
+const readSse=(body:ReadableStream<Uint8Array>,onEvent:Parameters<typeof readEvents>[1])=>readEvents(body,onEvent,mcpBridge);
 interface Channel { open(): Promise<void>; send(m: Msg, signal?: AbortSignal): Promise<void>; close(): void; onMessage?: (m: Msg) => void; onClose?: (why: string) => void; protocolVersion?: string }
 const each = (x: any, fn: (m: Msg) => void) => { for (const m of Array.isArray(x) ? x : [x]) if (m && typeof m === 'object') fn(m); };
 // Streamable HTTP (MCP 2025-03-26 and later): every message is a POST; the answer comes back as JSON or as a short event stream.
