@@ -138,6 +138,28 @@ test('the hub can be turned off', async () => {
   await call('/admin/mcp/settings', { builtin: false });
   try { expect((await rpc('tools/list')).body.result.tools.map((t: any) => t.name)).not.toContain('polygate__gateway_status'); } finally { await call('/admin/mcp/settings', { builtin: true }); }
 });
+test('MCP authenticates before decoding and replies in order without opening notification sessions', async () => {
+  const post = (body: string, key = settings.keys[0].value) => fetch(base + '/mcp/polygate', {
+    method: 'POST', headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' }, body,
+  });
+  const denied = await post('[', 'invalid');
+  expect(denied.status).toBe(401);
+  await denied.text();
+  const broken = await post('[');
+  expect(broken.status).toBe(400);
+  expect((await broken.json() as any).error.code).toBe(-32700);
+  const response = await post(JSON.stringify([
+    { jsonrpc: '2.0', method: 'initialize' },
+    { jsonrpc: '2.0', method: 'ping', id: 0 },
+    { id: 'bad' },
+    { jsonrpc: '2.0', method: 'initialize', id: null },
+    { jsonrpc: '2.0', method: 'not-supported', id: 'last' },
+  ]));
+  expect(response.status).toBe(200);
+  expect(response.headers.has('mcp-session-id')).toBe(false);
+  const replies = await response.json() as any[];
+  expect(replies.map(r => [r.id, r.error?.code ?? r.result])).toEqual([[0, {}], ['bad', -32600], ['last', -32601]]);
+});
 test('empty and oversized MCP batches are refused before dispatch', async () => {
   for (const body of [[], Array.from({ length: 101 }, (_, id) => ({ jsonrpc: '2.0', id, method: 'initialize' }))]) {
     const r = await fetch(base + '/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + settings.keys[0].value, 'content-type': 'application/json' }, body: JSON.stringify(body) });
