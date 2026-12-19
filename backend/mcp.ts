@@ -1,16 +1,15 @@
-import {mcpRoute} from './mcp/route';
-import {readEvents} from './mcp/events';
+import {McpClient} from './mcp/client';
+import {channelFor,routeOf,plain,mcpDefaultRoute} from './mcp/channels';
+import {RpcError,SessionExpired,type Msg,type McpTool} from './mcp/types';
+export {mcpDefaultRoute,routeOf as __mcpRouteOf,type McpTool};
 import {planBatch} from './mcp/batch';
-import {PROTOCOLS,initialize,sessionRegistry} from './mcp/protocol';
+import {initialize,sessionRegistry} from './mcp/protocol';
 import {indexTools} from './mcp/names';
 import {recentLogs} from './storage/usage-lookup';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
-import path from 'node:path';
-import { StringDecoder } from 'node:string_decoder';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { mcpBridge, settings, persist, models, redactError, maskMcp, maskUrl } from './state';
-import { networkFetch, testRoute } from './transport';
+import { mcpBridge, settings, persist, models, maskMcp, maskUrl } from './state';
+import { testRoute } from './transport';
 import { GatewayError } from './queue';
 import { logEvent, queryEvents, type Level } from './logbook';
 import { readiness, json } from './gateway';
@@ -19,7 +18,7 @@ import { nativeEnabled } from './native-pipe';
 import { serverConfig, clientIp } from './auth';
 import { version } from './version';
 import type { AgentMcpSelection, ApiKey, McpServer, McpSettings } from './types';
-import { cancellable, detached } from './cancel';
+import { detached } from './cancel';
 // The MCP hub. Clients connect once to /mcp with a Polygate client API key and get the tools of every MCP server added on the MCP page,
 // named "<server>__<tool>", plus Polygate's own tools (polygate__…). /mcp/<server> offers one server with its tools' own names.
 // Remote servers are reached through a Polygate route (direct, a proxy, the proxy pool or WARP); local servers are programs started here.
@@ -28,176 +27,9 @@ import { cancellable, detached } from './cancel';
 
 
 const MASK = '••••••••';
-type Msg = { jsonrpc: '2.0'; id?: string | number | null; method?: string; params?: any; result?: any; error?: { code: number; message: string; data?: unknown } };
-export type McpTool = { name: string; title?: string; description?: string; inputSchema?: any; outputSchema?: any; annotations?: any };
-class RpcError extends Error { constructor(message: string, public code: number) { super(message); } }
 class AccessChanged extends RpcError { constructor(message: string) { super(message, -32602); } }
-class SessionExpired extends Error { constructor() { super('The server ended the session'); } }
 export const mcpConfig = (): McpSettings => (settings.mcp ||= { enabled: true, builtin: true, servers: [] });
 const allowed = (key: ApiKey | undefined, keys?: string[]) => !key || !keys?.length || keys.includes(key.id);
-// The route for a remote server: its own, else Direct. Relays only forward OpenCode and Kilo, so they cannot carry MCP traffic.
-// Direct unless the user switched it off; then the selected route, or the first other one that can carry MCP traffic.
-export const mcpDefaultRoute = () => mcpRoute(settings.routes, settings.routeId, '', mcpBridge);
-// A server sent through a route the user chose stays on it: switched off or removed, its requests are refused (the card says why) instead
-// of leaving another way. Direct, the default, follows mcpDefaultRoute when it is switched off.
-const routeOf = (s: McpServer) => mcpRoute(settings.routes, settings.routeId, s.routeId || '', mcpBridge);
-export const __mcpRouteOf = routeOf;
-const plain = (e: any) => redactError(String(e?.message || e)).replace(/^Error: /, '');
-
-// ------------------------------------------------------------------------------------------------------------------- transports
-const readSse=(body:ReadableStream<Uint8Array>,onEvent:Parameters<typeof readEvents>[1])=>readEvents(body,onEvent,mcpBridge);
-interface Channel { open(): Promise<void>; send(m: Msg, signal?: AbortSignal): Promise<void>; close(): void; onMessage?: (m: Msg) => void; onClose?: (why: string) => void; protocolVersion?: string }
-const each = (x: any, fn: (m: Msg) => void) => { for (const m of Array.isArray(x) ? x : [x]) if (m && typeof m === 'object') fn(m); };
-// Streamable HTTP (MCP 2025-03-26 and later): every message is a POST; the answer comes back as JSON or as a short event stream.
-class HttpChannel implements Channel {
-  session = ''; protocolVersion?: string; onMessage?: (m: Msg) => void; onClose?: (why: string) => void;
-  // Everything this channel has in flight shares one signal, so closing it can stop the requests and the answer streams still being read.
-  private abort = new AbortController(); private closed = false;
-  constructor(private s: McpServer) {}
-  async open() { new URL(this.s.url || ''); }
-  private headers() { return { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(this.s.headers || {}), ...(this.session ? { 'mcp-session-id': this.session } : {}), ...(this.protocolVersion ? { 'mcp-protocol-version': this.protocolVersion } : {}) }; }
-  async send(m: Msg, signal?: AbortSignal) {
-    // Every send has a deadline (a notification has none of its own) and stops when the channel closes. The initialization alone is left to
-    // finish after a close: the session it starts has no name yet, so it can only be ended once its answer names it (below).
-    const deadline = signal || AbortSignal.timeout(30000);
-    const r = await networkFetch(this.s.url!, { method: 'POST', headers: this.headers(), body: JSON.stringify(m), signal: m.method === 'initialize' ? deadline : AbortSignal.any([deadline, this.abort.signal]) }, routeOf(this.s));
-    const sid = r.headers.get('mcp-session-id');
-    // The channel was closed while this request was on its way (the initialization of a server switched off meanwhile): the session it just started is
-    // closed at once, and nothing is kept.
-    if (this.closed) { if (sid) this.endSession(sid); await r.body?.cancel().catch(() => {}); throw new Error('The connection was closed'); }
-    if (sid) this.session = sid;
-    if (r.status === 404 && this.session && m.method !== 'initialize') { await r.body?.cancel().catch(() => {}); this.session = ''; throw new SessionExpired(); }
-    if (!r.ok) { const t = (await r.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 240); throw new Error(r.status === 401 || r.status === 403 ? `The server refused the credentials (HTTP ${r.status}). Check the headers or the address.${t ? ' ' + t : ''}` : `The server answered HTTP ${r.status}${t ? ': ' + t : ''}`); }
-    if (r.status === 202 || m.id === undefined || m.id === null) { await r.body?.cancel().catch(() => {}); return; }
-    if ((r.headers.get('content-type') || '').includes('text/event-stream')) {
-      // The answer may follow other messages on the stream; reading continues in the background until it arrives.
-      void (async () => {
-        let answered = false;
-        try { await readSse(r.body!, ev => { if (!ev.data) return; try { each(JSON.parse(ev.data), x => { if (x.id === m.id && !x.method) answered = true; this.onMessage?.(x); }); } catch { /* not JSON */ } return answered; }); } catch { /* stream broke */ }
-        if (!answered) this.onMessage?.({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'The server closed the answer stream before answering' } });
-      })();
-      return;
-    }
-    const text = await r.text(); if (text.trim()) each(JSON.parse(text), x => this.onMessage?.(x));
-  }
-  private endSession(sid: string) { if (this.s.url) void networkFetch(this.s.url, { method: 'DELETE', headers: { ...this.headers(), 'mcp-session-id': sid }, signal: AbortSignal.timeout(5000) }, routeOf(this.s)).then(r => r.body?.cancel()).catch(() => {}); }
-  // Everything in flight is cancelled, and a named session is ended on the server. An initialization still on its way is left to finish (it is
-  // short and has its own time limit) and `send` ends the session it starts, because a session that has not been named cannot be ended.
-  close() { this.closed = true; const sid = this.session; this.session = ''; if (sid) this.endSession(sid); this.abort.abort(); }
-}
-// The older HTTP+SSE transport (MCP 2024-11-05): one long event stream for answers, messages POSTed to the address it announces.
-class SseChannel implements Channel {
-  endpoint = ''; protocolVersion?: string; onMessage?: (m: Msg) => void; onClose?: (why: string) => void; private abort = new AbortController();
-  constructor(private s: McpServer) {}
-  async open() {
-    const r = await networkFetch(this.s.url!, { headers: { accept: 'text/event-stream', ...(this.s.headers || {}) }, signal: this.abort.signal }, routeOf(this.s));
-    if (!r.ok) { await r.body?.cancel().catch(() => {}); throw new Error(r.status === 401 || r.status === 403 ? `The server refused the credentials (HTTP ${r.status})` : `The server answered HTTP ${r.status}`); }
-    await new Promise<void>((resolve, reject) => {
-      let ready = false;
-      readSse(r.body!, ev => {
-        if (ev.event === 'endpoint') {
-          const target = new URL(ev.data.trim(), this.s.url);
-          // The headers carry the server's credentials, so they are only sent back to the same origin.
-          if (target.origin !== new URL(this.s.url!).origin) { reject(new Error('The server asked for messages on another site; refused')); return true; }
-          this.endpoint = target.toString(); ready = true; resolve(); return;
-        }
-        if (ev.data) try { each(JSON.parse(ev.data), x => this.onMessage?.(x)); } catch { /* not JSON */ }
-      }).then(() => { if (!ready) reject(new Error('The server closed the event stream before it was ready')); this.onClose?.('The server closed the event stream'); },
-        e => { if (!ready) reject(e); if (!this.abort.signal.aborted) this.onClose?.(plain(e)); });
-    });
-  }
-  async send(m: Msg, signal?: AbortSignal) {
-    const r = await networkFetch(this.endpoint, { method: 'POST', headers: { 'content-type': 'application/json', ...(this.s.headers || {}) }, body: JSON.stringify(m), signal: AbortSignal.any([signal || AbortSignal.timeout(30000), this.abort.signal]) }, routeOf(this.s));
-    await r.body?.cancel().catch(() => {}); if (!r.ok) throw new Error(`The server answered HTTP ${r.status}`);
-  }
-  close() { this.abort.abort(); }
-}
-// A local program speaking MCP on its standard input and output. Its own error output goes to the log (a few lines a minute at most).
-class StdioChannel implements Channel {
-  proc?: ChildProcess; protocolVersion?: string; onMessage?: (m: Msg) => void; onClose?: (why: string) => void; private buffer = ''; private outDecoder = new StringDecoder('utf8'); private errDecoder = new StringDecoder('utf8'); private errBuffer = ''; private noise = { at: 0, n: 0 };
-  constructor(private s: McpServer) {}
-  async open() {
-    const win = process.platform === 'win32'; const args = this.s.args || [];
-    // Polygate's own secrets (admin token, settings paths) are not passed on to the program.
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('POLYGATE_'))), ...(this.s.env || {}) } as Record<string, string>;
-    // Spawn native Windows executables directly so cmd.exe never interprets quotes or %VAR%; use cmd quoting only for .cmd/.bat shims (npx, uvx).
-    const resolved = win ? Bun.which(this.s.command!) : null;
-    const directExe = win && !!resolved && /\.(exe|com)$/i.test(resolved);
-    const quote = (a: string) => { const safe = a.replace(/%/g, '%%'); return /[\s"&|<>^%]/.test(safe) ? `"${safe.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"` : safe; };
-    const proc = win && !directExe ? spawn([this.s.command!, ...args].map(quote).join(' '), [], { shell: true, cwd: this.s.cwd || undefined, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
-      : spawn(directExe ? resolved! : this.s.command!, args, { cwd: this.s.cwd || undefined, env, stdio: ['pipe', 'pipe', 'pipe'], ...(win ? { windowsHide: true } : { detached: true }) });
-    this.proc = proc;
-    // Writing to a program that has just exited raises EPIPE on this stream; without a listener that would take the whole gateway down.
-    proc.stdin!.on('error', e => this.onClose?.(`The program closed its input (${(e as NodeJS.ErrnoException).code || e.message})`));
-    proc.stdout!.on('data', (chunk: Buffer) => {
-      this.buffer += this.outDecoder.write(chunk); let i; // a multibyte character split between two chunks is held until its last byte arrives
-      while ((i = this.buffer.indexOf('\n')) >= 0) {
-        const line = this.buffer.slice(0, i).trim(); this.buffer = this.buffer.slice(i + 1); if (!line) continue;
-        try { each(JSON.parse(line), x => this.onMessage?.(x)); } catch { this.noisy(line); }
-      }
-    });
-    proc.stderr!.on('data', (chunk: Buffer) => { const lines = (this.errBuffer + this.errDecoder.write(chunk)).split(/\r?\n/); this.errBuffer = lines.pop() || ''; for (const line of lines) if (line.trim()) this.noisy(line.trim()); if (this.errBuffer.length > 8192) { this.noisy(this.errBuffer.trim()); this.errBuffer = ''; } });
-    proc.on('exit', (code, signal) => this.onClose?.(`The program exited (${code ?? signal})`));
-    await new Promise<void>((resolve, reject) => { proc.once('spawn', () => resolve()); proc.once('error', e => reject(new Error(`Could not start "${this.s.command}": ${e.message}`))); });
-  }
-  private noisy(line: string) { const now = Date.now(); if (now - this.noise.at > 60000) this.noise = { at: now, n: 0 }; if (++this.noise.n <= 20) logEvent('info', 'mcp', `${this.s.name}: ${line.slice(0, 500)}`, { server: this.s.name, stream: 'output' }); }
-  async send(m: Msg) { if (!this.proc?.stdin?.writable) throw new Error('The program is not running'); await new Promise<void>((resolve, reject) => this.proc!.stdin!.write(JSON.stringify(m) + '\n', e => e ? reject(new Error(`The program is not running (${e.message})`)) : resolve())); }
-  close() {
-    const p = this.proc; this.proc = undefined; if (!p || p.exitCode !== null || !p.pid) return;
-    if (process.platform === 'win32') { const r = spawnSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/pid', String(p.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 }); if (r.error || r.status) p.kill(); }
-    else { try { process.kill(-p.pid, 'SIGTERM'); } catch { p.kill(); } }
-  }
-}
-const channelFor = (s: McpServer): Channel => s.transport === 'stdio' ? new StdioChannel(s) : s.transport === 'sse' ? new SseChannel(s) : new HttpChannel(s);
-
-// ------------------------------------------------------------------------------------------------------------------- client
-class McpClient {
-  private pending = new Map<string | number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
-  private next = 1; info: any; closed = false;
-  constructor(public channel: Channel, onToolsChanged: () => void, onClosed: (why: string) => void) {
-    channel.onMessage = m => {
-      if (m.id !== undefined && m.id !== null && !m.method) {
-        const p = this.pending.get(m.id); if (!p) return; this.pending.delete(m.id); clearTimeout(p.timer);
-        if (m.error) p.reject(new RpcError(m.error.message || 'The server reported an error', m.error.code)); else p.resolve(m.result); return;
-      }
-      // Requests from the server: Polygate answers pings and has no folders (roots) to offer; sampling and questions are not supported.
-      if (m.method && m.id !== undefined && m.id !== null) {
-        const reply: Msg = m.method === 'ping' ? { jsonrpc: '2.0', id: m.id, result: {} } : m.method === 'roots/list' ? { jsonrpc: '2.0', id: m.id, result: { roots: [] } } : { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: `Polygate does not support ${m.method}` } };
-        channel.send(reply).catch(() => {}); return;
-      }
-      if (m.method === 'notifications/tools/list_changed') onToolsChanged();
-    };
-    channel.onClose = why => { const wasClosed = this.closed; this.closed = true; this.failAll(new Error(why)); if (!wasClosed) { channel.close(); onClosed(why); } };
-  }
-  private failAll(e: Error) { for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(e); this.pending.delete(id); } }
-  request(method: string, params: any, timeoutMs: number): Promise<any> {
-    if (this.closed) return Promise.reject(new Error('Disconnected'));
-    const id = this.next++;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (!this.pending.delete(id)) return; reject(new Error(`No answer within ${Math.round(timeoutMs / 1000)} s`));
-        this.channel.send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id, reason: 'Timed out in Polygate' } }).catch(() => {});
-      }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      this.channel.send({ jsonrpc: '2.0', id, method, params }, cancellable(timeoutMs)).catch(e => { const p = this.pending.get(id); if (!p) return; this.pending.delete(id); clearTimeout(timer); reject(e); });
-    });
-  }
-  async connect(timeoutMs: number) {
-    const opened = this.channel.open(); let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([opened, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Not ready within ${Math.round(timeoutMs / 1000)} s`)), timeoutMs); })]).finally(() => clearTimeout(timer));
-    if (this.closed) throw new Error('Disconnected');
-    this.info = await this.request('initialize', { protocolVersion: PROTOCOLS[0], capabilities: { roots: { listChanged: false } }, clientInfo: { name: 'Polygate', title: 'Polygate MCP hub', version } }, timeoutMs);
-    this.channel.protocolVersion = PROTOCOLS.includes(this.info?.protocolVersion) ? this.info.protocolVersion : PROTOCOLS[0];
-    await this.channel.send({ jsonrpc: '2.0', method: 'notifications/initialized' }).catch(() => {});
-  }
-  async listTools(timeoutMs: number) {
-    const tools: McpTool[] = []; let cursor: string | undefined;
-    for (let page = 0; page < 20; page++) { const r = await this.request('tools/list', cursor ? { cursor } : {}, timeoutMs); for (const t of r?.tools || []) if (t && typeof t.name === 'string') tools.push(t); cursor = r?.nextCursor; if (!cursor) break; }
-    return tools;
-  }
-  close() { this.closed = true; this.failAll(new Error('Disconnected')); this.channel.close(); }
-}
-
 // ------------------------------------------------------------------------------------------------------------------- the hub's servers
 type Live = { state: 'off' | 'connecting' | 'ready' | 'error'; error: string; tools: McpTool[]; client?: McpClient; connecting?: Promise<void>; opening?: McpClient; gen?: number; signature: string; serverInfo?: { name?: string; version?: string }; protocol?: string; connectedAt?: number; retryAt: number; calls: number; failures: number; totalMs: number; lastCallAt?: number };
 const live = new Map<string, Live>();
