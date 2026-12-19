@@ -44,7 +44,7 @@ export async function deepaiChat(
 
   const limitBytes = cfg.contextBodyBytes ?? DEFAULT_CONTEXT_BODY_BYTES;
   if (!isResponses) {
-    const fit = compactChatBody(outbound, limitBytes);
+    const fit = compactChatBody(outbound, limitBytes, providerPayload);
     outbound = fit.payload;
     if (fit.changed) {
       logEvent('info', 'requests', `Compacted DeepAI request for ${model.id}: ${fit.bytes} bytes (${fit.dropped} dropped, ${fit.truncated} truncated)`, { model: model.id });

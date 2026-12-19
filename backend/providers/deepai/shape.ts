@@ -1,3 +1,4 @@
+import {transform,type ProviderBridge} from '../native-transform';
 import {isSystemLike} from './request';
 export {chatToResponsesPayload} from './request';
 export {responsesToChatSse} from './reply';
@@ -147,6 +148,7 @@ function largestShrinkable(msgs: any[]): number {
 export function compactChatBody(
   payload: Record<string, any>,
   limitBytes: number,
+  bridge?: ProviderBridge,
 ): { payload: Record<string, any>; bytes: number; changed: boolean; dropped: number; truncated: number } {
   const initialJson = JSON.stringify(payload);
   const beforeBytes = Buffer.byteLength(initialJson, 'utf8');
@@ -166,6 +168,22 @@ export function compactChatBody(
   }
 
   const costs = rawMsgs.map(m => Buffer.byteLength(JSON.stringify(m), 'utf8') + 1);
+  if (bridge) {
+    const invalid = () => Error('Invalid native DeepAI compaction');
+    const chat = { messages: rawMsgs, limit: Math.floor(limitBytes), overhead: overhead - 256, costs };
+    const { payload: result } = transform({ kind: 'deepai-compact', model: '', chat }, bridge, invalid) ?? {};
+    const unchanged = { payload, bytes: beforeBytes, changed: false, dropped: 0, truncated: 0 };
+    if (result?.changed === false) return unchanged;
+    if (result?.changed !== true || !Array.isArray(result.messages)
+      || result.messages.length > rawMsgs.length
+      || !Number.isSafeInteger(result.dropped) || result.dropped < 0 || result.dropped >= rawMsgs.length
+      || !Number.isSafeInteger(result.truncated) || result.truncated < 0 || result.truncated > 64) throw invalid();
+    const next = { ...payload, messages: result.messages };
+    // Always check the actual worker serialization before applying bodyCapMode.
+    const bytes = Buffer.byteLength(JSON.stringify(next), 'utf8');
+    if (bytes > limitBytes || bytes >= beforeBytes) return unchanged;
+    return { payload: next, bytes, changed: true, dropped: result.dropped, truncated: result.truncated };
+  }
   let headEnd = 0;
   while (headEnd < rawMsgs.length && isSystemLike(rawMsgs[headEnd]?.role)) headEnd++;
   if (headEnd < rawMsgs.length) headEnd++;
