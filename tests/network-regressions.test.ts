@@ -1,3 +1,4 @@
+import {networkIndex} from '../backend/routing/network';
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
@@ -23,7 +24,7 @@ const deferred = <T>() => { let resolve!: (value: T) => void; const promise = ne
 const tick = () => new Promise<void>(resolve => queueMicrotask(resolve));
 const timer = () => ({ unref() {} });
 const base = (settings: any = {}) => ({
-  settings, path, net, stateDir: '/isolated', existsSync: () => false, readFileSync: () => '',
+  networkIndex, pickNetworkRoute:undefined, settings, path, net, stateDir: '/isolated', existsSync: () => false, readFileSync: () => '',
   mkdirSync() {}, writeFileSync() {}, writeFileAtomic() {}, persist() {}, notify() {},
   redactError: String, GatewayError, setTimeout: timer, clearTimeout() {}, setInterval: timer, clearInterval() {},
   // transport.ts's Psiphon route (backend/psiphon.ts): not connected in these fixtures.
