@@ -1,3 +1,4 @@
+import {verifyMessageStreams} from './messages-contract';
 import {verifySchedule} from './schedule-contract';
 import {verifyProviderPayload} from './provider-payload-contract';
 import {verifyProviderCatalog} from './provider-catalog-contract';
@@ -20,6 +21,7 @@ const bindings=desktopLibrary(library);
 verifySchedule(bindings.schedule);
 verifyProviderCatalog(bindings.catalog);
 verifyProviderPayload(bindings.payload);
+await verifyMessageStreams(bindings.frame);
 verifyOrder(bindings.order);
 verifySessions(bindings.session);
 verifyGates(bindings.gate);
