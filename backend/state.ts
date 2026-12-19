@@ -120,8 +120,8 @@ function loadLibrary(){
   return desktopLibrary(library);
 }
 const bindings=loadLibrary();
-export const agentHost=bindings?(process.env.POLYGATE_V2_AGENT_HOST??""):undefined;
-delete process.env.POLYGATE_V2_AGENT_HOST;
+export const desktopHost=bindings?(process.env.POLYGATE_V2_DESKTOP_HOST??""):undefined;
+delete process.env.POLYGATE_V2_DESKTOP_HOST;
 const writer=bindings?vaultClient(stateDir,master,bindings.commit):vault;
 export const dashboardGate=bindings?.gate;
 export const dashboardSession=bindings?.session;

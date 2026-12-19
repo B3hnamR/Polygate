@@ -138,7 +138,7 @@ impl Gateway {
             .arg("backend/v2-worker.ts")
             .env("POLYGATE_STATE", profile.join("state"))
             .env("POLYGATE_V2_VAULT", library)
-            .env("POLYGATE_V2_AGENT_HOST", std::env::current_exe()?)
+            .env("POLYGATE_V2_DESKTOP_HOST", std::env::current_exe()?)
             .env("POLYGATE_V2_PROJECTION", &projection)
             .env("POLYGATE_V2_INPUT", &input_secret)
             .env("POLYGATE_V2_PARENT", address)

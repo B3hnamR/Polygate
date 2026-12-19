@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSyn
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
-import { agentPrune, agentHost, agentUndo, models, sessionUsage, settings, stateDir, writeFileAtomic } from './state';
+import { agentPrune, desktopHost, agentUndo, models, sessionUsage, settings, stateDir, writeFileAtomic } from './state';
 import { GatewayError } from './queue';
 import { logEvent } from './logbook';
 import { ENGINE_MODES, engineConnection, enginePaths, engineStatus, freeIdentityProblem, syncEngineModels } from './agent-engine';
@@ -831,7 +831,7 @@ export async function agentApi(req: IncomingMessage, res: ServerResponse, pathna
     const b = await readJson(req), s = await known(b.id); requireTrust(s.folder);
     if (b.confirm !== true) throw new GatewayError('Confirm Git inspection first: repository clean filters may run with your account access.', 400, 'agent_git_consent');
     if (b.file !== undefined && typeof b.file !== 'string') throw new GatewayError('Choose a valid file.', 400);
-    try { return json(res, 200, agentHost===undefined ? await inspectGit(s.folder,b.file) : await inspectNativeGit(agentHost,s.folder,b.file)); }
+    try { return json(res, 200, desktopHost===undefined ? await inspectGit(s.folder,b.file) : await inspectNativeGit(desktopHost,s.folder,b.file)); }
     catch (e: any) { throw new GatewayError(e.message, 409, 'agent_git_inspection'); }
   }
   if (pathname === '/admin/agent/session/terminal' && method === 'GET') { const s=await known(url.searchParams.get('id'),false); return json(res,200,{terminal:terminalState(s.id)}); }

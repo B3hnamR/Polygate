@@ -7,7 +7,7 @@ import { enginePaths } from './agent-engine';
 import { captureNative, restoreNative } from './agent-native-backup';
 import { readNativeCopy, saveNativeCopy } from './agent-native-copy';
 import { pruneNative } from './agent-native-retention';
-import { agentPrune, agentCopy, agentRestore, agentHost, agentDiff, writeFileAtomic } from './state';
+import { agentPrune, agentCopy, agentRestore, desktopHost, agentDiff, writeFileAtomic } from './state';
 
 type SavedFile = { hash: string; mode: number };
 export type FileBackup = SavedFile | null;
@@ -86,11 +86,11 @@ let capturing = 0, captureEpoch = 0;
 // backup are not read. Folders are taken one at a time, depth first, so a folder too big for the limits is covered project by project.
 export async function captureBackup(folder: string): Promise<Backup> {
   captureEpoch++;
-  if(agentHost!==undefined){
+  if(desktopHost!==undefined){
     capturing++;
     try {
       const source=path.resolve(folder);
-      return await captureNative(agentHost,source,path.resolve(enginePaths().root),digest(fileKey(source)),MAX_FILES,MAX_BYTES);
+      return await captureNative(desktopHost,source,path.resolve(enginePaths().root),digest(fileKey(source)),MAX_FILES,MAX_BYTES);
     } finally { capturing--; }
   }
   const files: Backup['files'] = Object.create(null), seen: Record<string, Seen> = Object.create(null), excluded: string[] = [], last = baseline(folder);
