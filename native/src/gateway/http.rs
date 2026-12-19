@@ -92,7 +92,14 @@ pub(super) async fn dispatch(
     let history = parts.method == "GET"
         && parts.uri.path() == "/admin/metrics"
         && query("view").as_deref() == Some("overview");
+    let event_export = parts.uri.path() == "/admin/events/export";
+    let events = parts.method == "GET" && (event_export || parts.uri.path() == "/admin/events");
     parts.headers.remove("x-pg-analytics");
+    if events {
+        parts
+            .headers
+            .insert("x-pg-analytics", header::HeaderValue::from_static("events"));
+    }
     if usage || metrics {
         parts
             .headers
@@ -133,6 +140,9 @@ pub(super) async fn dispatch(
             && headers.contains_key("x-pg-reply")
         {
             return super::inference::convert(format, upstream, headers).await;
+        }
+        if events {
+            return super::events::respond(&backend, event_export, upstream, headers).await;
         }
         if scrape {
             return responses::scrape(&backend, upstream, headers).await;

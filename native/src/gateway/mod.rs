@@ -6,6 +6,7 @@ mod bounds;
 mod catalog;
 #[cfg(test)]
 mod dispatch_tests;
+mod events;
 mod grants;
 mod health;
 mod http;

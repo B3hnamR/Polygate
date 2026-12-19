@@ -212,13 +212,16 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     return json(res,200,{ok:true,...out});}
   if(pathname==='/admin/usage'&&method==='GET')return json(res,200,req.headers['x-pg-analytics']==='1'?usageLabels():usage(Number(new URL(req.url||'/','http://x').searchParams.get('days'))));
   if(pathname==='/admin/mcp'||pathname.startsWith('/admin/mcp/'))return mcpAdmin(req,res,pathname);
-  if(method==='GET' && (pathname==='/admin/events'||pathname==='/admin/events/export'))await drainHistory();
-  if(pathname==='/admin/events'&&method==='GET')return json(res,200,queryEvents(parseLogQuery(new URL(req.url||'/','http://x').searchParams)));
-  if(pathname==='/admin/events/export'&&method==='GET'){
-    const params=new URL(req.url||'/','http://x').searchParams;const format=params.get('format')==='json'?'json':'txt';
+  if(method==='GET' && (pathname==='/admin/events'||pathname==='/admin/events/export')){
+    await drainHistory();
+    const params=new URL(req.url||'/','http://x').searchParams;
+    const events=parseLogQuery(params);
+    const native=req.headers['x-pg-analytics']==='events';
+    if(pathname==='/admin/events')return json(res,200,native?{events,format:'page'}:queryEvents(events));
+    const format=params.get('format')==='json'?'json':'txt';
     const stamp=new Date().toISOString().slice(0,19).replace(/[:T]/g,'-');
     res.writeHead(200,{'content-type':format==='json'?'application/x-ndjson; charset=utf-8':'text/plain; charset=utf-8','content-disposition':`attachment; filename="polygate-logs-${stamp}.${format==='json'?'ndjson':'log'}"`,'cache-control':'no-store'});
-    res.end(exportEvents(parseLogQuery(params),format));return;
+    res.end(native?JSON.stringify({events,format}):exportEvents(events,format));return;
   }
   if(pathname==='/admin/events/clear'&&method==='POST'){await readJson(req);await clearEvents();return json(res,200,{ok:true});}
   // Request-shape records (no prompt or completion content) for working out why a request was refused.
