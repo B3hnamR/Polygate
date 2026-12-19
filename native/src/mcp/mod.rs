@@ -1,4 +1,5 @@
 //! MCP hub policy and server response parsing. Transport credentials stay with the caller.
+mod access;
 mod batch;
 mod client;
 mod events;
@@ -15,6 +16,12 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
+    Access {
+        identity: access::Identity,
+    },
+    Visible {
+        grants: access::Grants,
+    },
     Pending {
         command: pending::Command,
     },
@@ -54,6 +61,8 @@ enum Request {
 }
 fn convert(input: &[u8]) -> Option<Vec<u8>> {
     match serde_json::from_slice(input).ok()? {
+        Request::Access { identity } => serde_json::to_vec(access::check(identity)).ok(),
+        Request::Visible { grants } => serde_json::to_vec(&access::visible(grants)).ok(),
         Request::Pending { command } => pending::update(command),
         Request::Lifecycle { snapshot } => serde_json::to_vec(lifecycle::action(snapshot)).ok(),
         Request::Client { command } => serde_json::to_vec(&client::plan(command)).ok(),
