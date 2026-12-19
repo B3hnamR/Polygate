@@ -23,6 +23,8 @@ mod envelope;
 mod files;
 #[path = "storage/layout.rs"]
 mod layout;
+#[path = "providers/messages/mod.rs"]
+mod messages_bridge;
 #[path = "routing/network.rs"]
 mod network_route;
 #[path = "routing/order_bridge.rs"]
