@@ -18,12 +18,12 @@ const sessions=new Map<string,{state:string;site:Site;route:string;expires:numbe
 const refreshes=new WeakMap<BuddyAccount,Promise<void>>();
 export const active=new WeakMap<BuddyAccount,number>();
 
-async function rpc(url:string,route:string,body?:object,token='',refresh='',pending=false){
+async function rpc(url:string,route:string,body?:object,token='',refresh='',pending=false,ua?:string){
   let r:Response;
   try{
     r=await networkFetch(url,{method:body?'POST':'GET',body:body?JSON.stringify(body):undefined,
       headers:{'content-type':'application/json','x-domain':new URL(url).hostname,
-        ...(token?{authorization:'Bearer '+token}:{}),...(refresh?{'x-refresh-token':refresh}:{})},
+        ...(ua?{'user-agent':ua}:{}),...(token?{authorization:'Bearer '+token}:{}),...(refresh?{'x-refresh-token':refresh}:{})},
       redirect:'error',signal:cancellable(20000)},route);
   }catch(e){if(e instanceof GatewayError)throw e;throw new GatewayError('Cannot reach WorkBuddy. Check your route.',502);}
   const data:any=await r.json().catch(()=>null);
@@ -56,7 +56,9 @@ export async function authorize(a:BuddyAccount,route:string){
 }
 export async function config(a:BuddyAccount,route:string){
   await authorize(a,route);
-  return rpc(origins[a.site]+'/v3/config',route,undefined,a.token);
+  // /v3/config is UA-gated upstream (400 code 12403 without the three-segment CLI form); chat and auth accept any shape.
+  const cliUA='WorkBuddy/5.11.3 '+(a.site==='cn'?'WorkBuddy':'WorkBuddy AI')+'/5.11.3 CLI/2.63.2';
+  return rpc(origins[a.site]+'/v3/config',route,undefined,a.token,'',false,cliUA);
 }
 export function completion(a:BuddyAccount,route:string,body:object,signal:AbortSignal){
   return networkFetch(origins[a.site]+'/v2/chat/completions',{method:'POST',redirect:'error',signal,
