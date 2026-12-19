@@ -4,6 +4,7 @@ import {
   isProjectSourcePolicy,
   trustBehaviorPolicy,
   validateAgentFilesPolicy,
+  validatePendingTurnsPolicy,
   validateProjectPreferencesPolicy,
 } from '../backend/agent-policy';
 import type { ProviderBridge } from '../backend/providers/native-transform';
@@ -138,6 +139,32 @@ export function verifyAgentPolicy(bridge: ProviderBridge) {
     Array.from({ length: 9 }, (_, i) => ({ name: `f${i}.txt`, mime: 'text/plain', data: 'AA==' })),
   ]) {
     assert.deepEqual(validateAgentFilesPolicy(input, bridge), validateAgentFilesPolicy(input));
+    count++;
+  }
+  const hash = 'a'.repeat(64);
+  for (const val of [
+    null,
+    { files: { 'a.ts': { hash, mode: 0o644 } }, excluded: [] },
+    { version: 1, completions: [] },
+    { version: 1, unsafeTurn: 'bogus', completions: [] },
+    {
+      version: 1,
+      backup: { files: { 'a.ts': { hash, mode: 0o644 } }, excluded: ['node_modules'] },
+      turnMessage: 'hi',
+      unsafeTurn: 'foreign',
+      completions: [
+        {
+          id: 'c1',
+          at: 1000,
+          message: 'done',
+          noBackup: 'off',
+          files: [{ file: 'a.ts', status: 'modified', patch: '', additions: 1, deletions: 0, hashOnly: true, after: hash, before: null }],
+        },
+      ],
+    },
+    { version: 1, completions: [{ id: 'c1', at: 1000, files: [{ file: 'a.ts', status: 'm', patch: '', additions: 0, deletions: 0, after: 'bad' }] }] },
+  ]) {
+    assert.deepEqual(validatePendingTurnsPolicy(val, bridge), validatePendingTurnsPolicy(val));
     count++;
   }
   return count;

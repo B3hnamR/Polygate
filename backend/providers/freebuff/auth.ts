@@ -5,7 +5,16 @@
  */
 import crypto from 'node:crypto';
 import { GatewayError } from '../../queue';
-import { FREEBUFF_ID, persist, redactError, settings } from '../../state';
+import { FREEBUFF_ID, freebuffPolicy, persist, redactError, settings } from '../../state';
+import {
+  bindProofPolicy,
+  confirmRedirectPolicy,
+  isChallengePolicy,
+  isOwnLoopbackHostPolicy,
+  loopbackPortPolicy,
+  verifyBindProofPolicy,
+  withCliFlowAttributionPolicy,
+} from './auth-policy';
 import { networkFetch } from '../../transport';
 import { addFreebuffAccount, freebuffRouteId, freebuffState } from './pool';
 import { codebuffBaseOf, freebuffSessions, probeFreebuffAccount } from './clients';
@@ -24,22 +33,15 @@ const DEFAULT_POLL_INTERVAL_MS = 3_000;
 const DEFAULT_LOGIN_LIFETIME_MS = 10 * 60_000;
 
 export function cliLoginLoopbackPort(value: unknown): number | null {
-  if (typeof value !== 'string' && typeof value !== 'number') return null;
-  const text = String(value);
-  if (!PORT_RE.test(text)) return null;
-  const port = Number(text);
-  return port >= 1024 && port <= 65_535 ? port : null;
+  return loopbackPortPolicy(value, freebuffPolicy);
 }
 
 export function isCliLoginChallenge(value: unknown): value is string {
-  return typeof value === 'string' && CHALLENGE_TOKEN_RE.test(value);
+  return isChallengePolicy(value, freebuffPolicy);
 }
 
 export function cliLoginBindProof(fingerprintHash: string, challenge: string): string {
-  return crypto
-    .createHmac('sha256', fingerprintHash)
-    .update(`${LOOPBACK_DOMAIN}\n${challenge}`)
-    .digest('base64url');
+  return bindProofPolicy(fingerprintHash, challenge, freebuffPolicy);
 }
 
 export function verifyCliLoginBindProof(params: {
@@ -47,12 +49,7 @@ export function verifyCliLoginBindProof(params: {
   challenge: string | null | undefined;
   proof: unknown;
 }): boolean {
-  if (!params.fingerprintHash || !isCliLoginChallenge(params.challenge)) return false;
-  if (typeof params.proof !== 'string' || !CHALLENGE_TOKEN_RE.test(params.proof)) return false;
-  const expected = Buffer.from(cliLoginBindProof(params.fingerprintHash, params.challenge), 'utf8');
-  const actual = Buffer.from(params.proof, 'utf8');
-  if (expected.length !== actual.length) return false;
-  return crypto.timingSafeEqual(expected, actual);
+  return verifyBindProofPolicy(params.fingerprintHash, params.challenge, params.proof, freebuffPolicy);
 }
 
 export function cliLoginConfirmRedirect(params: {
@@ -60,14 +57,14 @@ export function cliLoginConfirmRedirect(params: {
   fingerprintHash: string;
   challenge: string;
 }): string {
-  const url = new URL(params.hostedLoginUrl);
-  url.pathname = '/onboard';
-  url.hash = '';
-  url.searchParams.set(
-    CLI_LOGIN_BIND_PARAM,
-    cliLoginBindProof(params.fingerprintHash, params.challenge),
+  const res = confirmRedirectPolicy(
+    params.hostedLoginUrl,
+    params.fingerprintHash,
+    params.challenge,
+    freebuffPolicy,
   );
-  return url.toString();
+  if (!res.ok) throw new TypeError(res.error);
+  return res.url;
 }
 
 export interface LoginLoopbackHandle {
@@ -77,7 +74,7 @@ export interface LoginLoopbackHandle {
 }
 
 function isOwnLoopbackHost(host: string | null, port: number): boolean {
-  return host === `127.0.0.1:${port}` || host === `localhost:${port}`;
+  return isOwnLoopbackHostPolicy(host, port, freebuffPolicy);
 }
 
 export function startFreebuffLoopbackServer(params: {
@@ -236,14 +233,7 @@ function toPublicStatus(flow: InternalLoginFlow | null): PublicFreebuffLoginStat
 }
 
 function withCliFlowAttribution(loginUrl: string, cliFlowId: string): string {
-  try {
-    const u = new URL(loginUrl);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return loginUrl;
-    u.searchParams.set('cli_flow', cliFlowId);
-    return u.toString();
-  } catch {
-    return loginUrl;
-  }
+  return withCliFlowAttributionPolicy(loginUrl, cliFlowId, freebuffPolicy);
 }
 
 function stopFlowHandle(flow: InternalLoginFlow | null) {

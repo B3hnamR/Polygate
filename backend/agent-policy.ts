@@ -308,3 +308,67 @@ export function validateAgentFilesPolicy(
   }
   return { ok: true, normalized };
 }
+
+const UNSAFE_PENDING_TAGS = new Set(['busy', 'delegated', 'gap', 'foreign']);
+const SHA256_PENDING_RE = /^[a-f0-9]{64}$/;
+
+export function validatePendingTurnsPolicy(
+  value: any,
+  bridge?: ProviderBridge,
+): { ok: true; legacy: boolean } | { ok: false } {
+  const native = callAgentPolicy({ op: 'validate_pending_turns', value: value ?? null }, bridge);
+  if (native) {
+    const r = native.result;
+    if (!isPlainObject(r) || typeof r.ok !== 'boolean') throw native.invalid();
+    if (!r.ok) return { ok: false };
+    if (typeof r.legacy !== 'boolean') throw native.invalid();
+    return { ok: true, legacy: r.legacy };
+  }
+  const savedFile = (f: any) => f && SHA256_PENDING_RE.test(f.hash) && Number.isInteger(f.mode);
+  const validBackup = (b: any) =>
+    b &&
+    b.files &&
+    typeof b.files === 'object' &&
+    !Array.isArray(b.files) &&
+    Object.values(b.files).every(savedFile) &&
+    Array.isArray(b.excluded) &&
+    b.excluded.every((x: any) => typeof x === 'string');
+  if (value && value.version === undefined && validBackup(value)) {
+    return { ok: true, legacy: true };
+  }
+  if (
+    !value ||
+    value.version !== 1 ||
+    (value.backup !== undefined && !validBackup(value.backup)) ||
+    (value.turnMessage !== undefined && typeof value.turnMessage !== 'string') ||
+    (value.unsafeTurn !== undefined && !UNSAFE_PENDING_TAGS.has(value.unsafeTurn)) ||
+    !Array.isArray(value.completions) ||
+    !value.completions.every(
+      (c: any) =>
+        c &&
+        typeof c.id === 'string' &&
+        c.id &&
+        Number.isFinite(c.at) &&
+        (c.message === undefined || typeof c.message === 'string') &&
+        (c.noBackup === undefined || c.noBackup === 'off' || UNSAFE_PENDING_TAGS.has(c.noBackup)) &&
+        Array.isArray(c.files) &&
+        c.files.every(
+          (f: any) =>
+            f &&
+            typeof f.file === 'string' &&
+            typeof f.status === 'string' &&
+            typeof f.patch === 'string' &&
+            Number.isFinite(f.additions) &&
+            Number.isFinite(f.deletions) &&
+            (f.hashOnly === undefined || f.hashOnly === true) &&
+            (f.after === undefined ||
+              f.after === null ||
+              (typeof f.after === 'string' && SHA256_PENDING_RE.test(f.after))) &&
+            (f.before === undefined || f.before === null || savedFile(f.before)),
+        ),
+    )
+  ) {
+    return { ok: false };
+  }
+  return { ok: true, legacy: false };
+}

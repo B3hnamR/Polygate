@@ -26,6 +26,8 @@ static TEMPLATE_ID_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-zA-Z0-9_-]{1,80}$").expect("valid regex"));
 static MIME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[\w.+-]+/[\w.+-]+$").expect("valid regex"));
+static SHA256_HEX_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[a-f0-9]{64}$").expect("valid regex"));
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,6 +63,129 @@ enum Request {
         present: bool,
         files: Value,
     },
+    ValidatePendingTurns {
+        value: Value,
+    },
+}
+
+fn is_unsafe_tag(v: &Value) -> bool {
+    matches!(v.as_str(), Some("busy" | "delegated" | "gap" | "foreign"))
+}
+
+fn is_saved_file(v: &Value) -> bool {
+    let Some(obj) = v.as_object() else {
+        return false;
+    };
+    let hash_ok = obj
+        .get("hash")
+        .and_then(Value::as_str)
+        .is_some_and(|s| SHA256_HEX_RE.is_match(s));
+    let mode_ok = obj
+        .get("mode")
+        .and_then(Value::as_f64)
+        .is_some_and(|n| n.is_finite() && n.fract() == 0.0);
+    hash_ok && mode_ok
+}
+
+fn is_valid_backup(v: &Value) -> bool {
+    let Some(obj) = v.as_object() else {
+        return false;
+    };
+    let Some(files) = obj.get("files").and_then(Value::as_object) else {
+        return false;
+    };
+    if !files.values().all(is_saved_file) {
+        return false;
+    }
+    let Some(excluded) = obj.get("excluded").and_then(Value::as_array) else {
+        return false;
+    };
+    excluded.iter().all(Value::is_string)
+}
+
+fn is_valid_file_change(v: &Value) -> bool {
+    let Some(obj) = v.as_object() else {
+        return false;
+    };
+    let basic = obj.get("file").is_some_and(Value::is_string)
+        && obj.get("status").is_some_and(Value::is_string)
+        && obj.get("patch").is_some_and(Value::is_string)
+        && obj
+            .get("additions")
+            .and_then(Value::as_f64)
+            .is_some_and(f64::is_finite)
+        && obj
+            .get("deletions")
+            .and_then(Value::as_f64)
+            .is_some_and(f64::is_finite);
+    if !basic {
+        return false;
+    }
+    let hash_only_ok = obj.get("hashOnly").is_none_or(|x| x == &Value::Bool(true));
+    let after_ok = match obj.get("after") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(s)) => SHA256_HEX_RE.is_match(s),
+        _ => false,
+    };
+    let before_ok = match obj.get("before") {
+        None | Some(Value::Null) => true,
+        Some(b) => is_saved_file(b),
+    };
+    hash_only_ok && after_ok && before_ok
+}
+
+fn validate_pending_turns(value: &Value) -> Value {
+    if let Some(obj) = value.as_object()
+        && !obj.contains_key("version")
+        && is_valid_backup(value)
+    {
+        return json!({ "ok": true, "legacy": true });
+    }
+    let Some(obj) = value.as_object() else {
+        return json!({ "ok": false });
+    };
+    if obj.get("version").and_then(Value::as_f64) != Some(1.0) {
+        return json!({ "ok": false });
+    }
+    if let Some(backup) = obj.get("backup")
+        && !is_valid_backup(backup)
+    {
+        return json!({ "ok": false });
+    }
+    if obj.get("turnMessage").is_some_and(|v| !v.is_string()) {
+        return json!({ "ok": false });
+    }
+    if obj.get("unsafeTurn").is_some_and(|v| !is_unsafe_tag(v)) {
+        return json!({ "ok": false });
+    }
+    let Some(completions) = obj.get("completions").and_then(Value::as_array) else {
+        return json!({ "ok": false });
+    };
+    for c in completions {
+        let Some(co) = c.as_object() else {
+            return json!({ "ok": false });
+        };
+        let id_ok = co
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        let at_ok = co
+            .get("at")
+            .and_then(Value::as_f64)
+            .is_some_and(f64::is_finite);
+        let msg_ok = co.get("message").is_none_or(Value::is_string);
+        let nb_ok = co
+            .get("noBackup")
+            .is_none_or(|v| v.as_str() == Some("off") || is_unsafe_tag(v));
+        let files_ok = co
+            .get("files")
+            .and_then(Value::as_array)
+            .is_some_and(|list| list.iter().all(is_valid_file_change));
+        if !(id_ok && at_ok && msg_ok && nb_ok && files_ok) {
+            return json!({ "ok": false });
+        }
+    }
+    json!({ "ok": true, "legacy": false })
 }
 
 fn canonical_base64_len(s: &str) -> Option<usize> {
@@ -375,6 +500,7 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
             members,
         } => chain_summary(name, description, step_names, members),
         Request::ValidateAttachments { present, files } => validate_attachments(present, &files),
+        Request::ValidatePendingTurns { value } => validate_pending_turns(&value),
     };
     serde_json::to_vec(&result).ok()
 }

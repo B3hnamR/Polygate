@@ -6,7 +6,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSyn
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
-import { agentPrune, desktopHost, agentUndo, models, sessionUsage, settings, stateDir, writeFileAtomic } from './state';
+import { agentPolicy, agentPrune, desktopHost, agentUndo, models, sessionUsage, settings, stateDir, writeFileAtomic } from './state';
+import { validatePendingTurnsPolicy } from './agent-policy';
 import { GatewayError } from './queue';
 import { logEvent } from './logbook';
 import { ENGINE_MODES, engineConnection, enginePaths, engineStatus, freeIdentityProblem, syncEngineModels } from './agent-engine';
@@ -345,18 +346,9 @@ const turnsFile = (sid: string) => path.join(enginePaths().root, 'turns', `${sid
 const pendingFile = (sid: string) => turnsFile(sid) + '.pending';
 const journalFile=(sid:string)=>turnsFile(sid)+'.undo';
 function decodePending(value: any): PendingTurns {
-  const savedFile = (f: any) => f && /^[a-f0-9]{64}$/.test(f.hash) && Number.isInteger(f.mode);
-  const validBackup = (b: any) => b && b.files && typeof b.files === 'object' && !Array.isArray(b.files) && Object.values(b.files).every(savedFile) && Array.isArray(b.excluded) && b.excluded.every((x: any) => typeof x === 'string');
-  if (value && value.version === undefined && validBackup(value)) return { version: 1, backup: value, completions: [] };
-  if (!value || value.version !== 1 || value.backup !== undefined && !validBackup(value.backup) ||
-      value.turnMessage !== undefined && typeof value.turnMessage !== 'string' ||
-      value.unsafeTurn !== undefined && !UNSAFE.includes(value.unsafeTurn) ||
-      !Array.isArray(value.completions) || !value.completions.every((c: any) => c && typeof c.id === 'string' && c.id && Number.isFinite(c.at) &&
-        (c.message === undefined || typeof c.message === 'string') && (c.noBackup === undefined || c.noBackup === 'off' || UNSAFE.includes(c.noBackup)) &&
-        Array.isArray(c.files) && c.files.every((f: any) => f && typeof f.file === 'string' && typeof f.status === 'string' && typeof f.patch === 'string' && Number.isFinite(f.additions) && Number.isFinite(f.deletions) &&
-          (f.hashOnly === undefined || f.hashOnly === true) && (f.after === undefined || f.after === null || typeof f.after === 'string' && /^[a-f0-9]{64}$/.test(f.after)) &&
-          (f.before === undefined || f.before === null || savedFile(f.before))))) throw new Error('Invalid pending turn record.');
-  return value;
+  const checked = validatePendingTurnsPolicy(value, agentPolicy);
+  if (!checked.ok) throw new Error('Invalid pending turn record.');
+  return checked.legacy ? { version: 1, backup: value, completions: [] } : value;
 }
 function persistPending(s: Session, completions = s.completions) {
   s.pendingDirty = true;

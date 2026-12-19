@@ -5,6 +5,7 @@ import {
   isProjectSourcePolicy,
   trustBehaviorPolicy,
   validateAgentFilesPolicy,
+  validatePendingTurnsPolicy,
   validateProjectPreferencesPolicy,
 } from '../backend/agent-policy';
 import type { ProviderBridge } from '../backend/providers/native-transform';
@@ -39,6 +40,9 @@ function referenceBridge(): ProviderBridge {
       case 'validate_attachments':
         result = validateAgentFilesPolicy(req.present ? req.files : undefined);
         break;
+      case 'validate_pending_turns':
+        result = validatePendingTurnsPolicy(req.value);
+        break;
       default:
         throw new Error(`Unknown op: ${req.op}`);
     }
@@ -48,7 +52,7 @@ function referenceBridge(): ProviderBridge {
 
 describe('Agent native policy', () => {
   test('matches TS reference across project preferences, trust rules and chain summaries', () => {
-    expect(verifyAgentPolicy(referenceBridge())).toBe(33);
+    expect(verifyAgentPolicy(referenceBridge())).toBe(39);
   });
 
   test('rejects invalid native replies', () => {

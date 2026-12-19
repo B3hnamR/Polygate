@@ -1,4 +1,5 @@
 //! Freebuff's local model policy and workspace prompt conversion.
+mod auth_policy;
 mod catalog;
 mod catalog_cache;
 #[cfg(test)]
@@ -26,6 +27,9 @@ use stream::trim;
 #[serde(tag = "op", rename_all = "lowercase")]
 #[allow(clippy::large_enum_variant)]
 enum Request {
+    Auth {
+        command: auth_policy::Request,
+    },
     Catalog {
         slot: String,
         command: catalog_cache::Command,
@@ -108,6 +112,7 @@ fn prompt(messages: &[Value]) -> String {
 
 fn convert(input: &[u8]) -> Option<Vec<u8>> {
     let result = match serde_json::from_slice(input).ok()? {
+        Request::Auth { command } => auth_policy::run(command),
         Request::Catalog { slot, command } => catalog_cache::run(slot, command)?,
         Request::Economy {
             previous,

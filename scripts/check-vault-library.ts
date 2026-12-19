@@ -1,3 +1,4 @@
+import {verifyFreebuffAuth} from './freebuff-auth-contract';
 import {verifyFreebuffCatalog} from './freebuff-catalog-contract';
 import {verifyMcpBuiltins} from './mcp-builtin-contract';
 import {verifyMcpEditor} from './mcp-editor-contract';
@@ -111,6 +112,7 @@ verifyMcpNames(bindings.mcpBridge);
 verifySchedule(bindings.schedule);
 verifyProviderCatalog(bindings.catalog);
 verifyProviderPayload(bindings.payload);
+verifyFreebuffAuth(bindings.freebuffPolicy);
 verifyFreebuffCatalog(bindings.freebuffPolicy);
 verifyFreebuffLifecycle(bindings.freebuffPolicy);
 verifyFreebuffPool(bindings.freebuffPolicy);
