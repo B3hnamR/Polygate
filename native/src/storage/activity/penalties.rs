@@ -152,3 +152,7 @@ impl Rankings {
         Ok(result)
     }
 }
+
+#[cfg(test)]
+#[path = "penalty_tests.rs"]
+mod tests;
