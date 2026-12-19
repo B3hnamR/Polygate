@@ -3,6 +3,7 @@ mod access;
 mod batch;
 mod builtins;
 mod client;
+mod decode;
 mod dispatch;
 mod editor;
 mod events;
