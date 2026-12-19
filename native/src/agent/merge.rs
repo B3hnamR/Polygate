@@ -21,15 +21,6 @@ pub(super) enum Failure {
     Conflict,
 }
 
-fn git_path() -> Option<PathBuf> {
-    let path = env::var_os("PATH")?;
-    let name = if cfg!(windows) { "git.exe" } else { "git" };
-    env::split_paths(&path)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(name))
-        .find(|file| file.is_file())
-}
-
 fn merge(git: PathBuf, before: &[u8], after: &[u8], current: &[u8]) -> io::Result<Vec<u8>> {
     let scratch = tempfile::Builder::new().prefix("pg-undo-").tempdir()?;
     let dir = scratch.path();
@@ -97,7 +88,7 @@ pub(super) fn undo(
             return Err(Failure::NonText);
         }
     }
-    let git = git_path().ok_or(Failure::MissingGit)?;
+    let git = super::git_path::find().ok_or(Failure::MissingGit)?;
     merge(git, before, after, current)
         .map(ResultBytes::Merged)
         .map_err(|_| Failure::Conflict)
