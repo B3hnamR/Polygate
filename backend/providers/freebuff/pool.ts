@@ -4,9 +4,27 @@
  */
 import crypto from 'node:crypto';
 import { GatewayError } from '../../queue';
-import { FREEBUFF_BASE, FREEBUFF_ID, persist, redactError, settings } from '../../state';
+import { FREEBUFF_BASE, FREEBUFF_ID, freebuffPolicy, persist, redactError, settings } from '../../state';
 import { routeForProvider } from '../../transport';
 import { DEFAULT_FALLBACK_CHAIN } from './models';
+import {
+  BASE_COOLDOWN_MS,
+  FAILURE_THRESHOLD,
+  HALF_OPEN_SUCCESS_TO_CLOSE,
+  MAX_COOLDOWN_MS,
+  breakerAllow,
+  breakerCanAllow,
+  breakerCooldown,
+  breakerFailure,
+  breakerReset,
+  breakerSnapshot,
+  breakerSuccess,
+  breakerTrip,
+  computePoolAvailability,
+  pickPoolCandidateIndex,
+  type BreakerCore,
+  type PoolCircuitState,
+} from './pool-policy';
 import type {
   FreebuffAccount,
   FreebuffCredentialKind,
@@ -14,12 +32,9 @@ import type {
   Provider,
 } from '../../types';
 
-export const FAILURE_THRESHOLD = 4;
-export const HALF_OPEN_SUCCESS_TO_CLOSE = 2;
-export const BASE_COOLDOWN_MS = 60_000;
-export const MAX_COOLDOWN_MS = 600_000;
+export { FAILURE_THRESHOLD, HALF_OPEN_SUCCESS_TO_CLOSE, BASE_COOLDOWN_MS, MAX_COOLDOWN_MS };
 
-export type CircuitState = 'closed' | 'open' | 'half_open';
+export type CircuitState = PoolCircuitState;
 
 export type BreakerSnapshot = {
   state: CircuitState;
@@ -42,40 +57,39 @@ export class CircuitBreaker {
   trips = 0;
   lastReason: string | null = null;
 
+  private core(): BreakerCore {
+    return {
+      state: this.state,
+      consecutiveFailures: this.consecutiveFailures,
+      halfOpenSuccesses: this.halfOpenSuccesses,
+      openUntil: this.openUntil,
+      probing: this.probing,
+      trips: this.trips,
+    };
+  }
+
+  private apply(next: BreakerCore): void {
+    this.state = next.state;
+    this.consecutiveFailures = next.consecutiveFailures;
+    this.halfOpenSuccesses = next.halfOpenSuccesses;
+    this.openUntil = next.openUntil;
+    this.probing = next.probing;
+    this.trips = next.trips;
+  }
+
   /** Side-effect-free admission check for candidate scoring and availability reporting. */
   canAllow(now: number = Date.now()): boolean {
-    if (this.state === 'closed') return true;
-    if (this.state === 'half_open') return !this.probing;
-    return this.openUntil !== null && now >= this.openUntil;
+    return breakerCanAllow(this.core(), now, freebuffPolicy);
   }
 
   allow(now: number = Date.now()): boolean {
-    if (this.state === 'closed') return true;
-    if (this.state === 'half_open') {
-      if (this.probing) return false;
-      this.probing = true;
-      return true;
-    }
-    if (this.openUntil !== null && now >= this.openUntil) {
-      this.state = 'half_open';
-      this.halfOpenSuccesses = 0;
-      this.probing = true;
-      return true;
-    }
-    return false;
+    const out = breakerAllow(this.core(), now, freebuffPolicy);
+    this.apply(out.breaker);
+    return out.allowed;
   }
 
   recordSuccess(): void {
-    this.consecutiveFailures = 0;
-    this.probing = false;
-    if (this.state === 'half_open') {
-      this.halfOpenSuccesses += 1;
-      if (this.halfOpenSuccesses >= HALF_OPEN_SUCCESS_TO_CLOSE) {
-        this.state = 'closed';
-        this.openUntil = null;
-        this.halfOpenSuccesses = 0;
-      }
-    }
+    this.apply(breakerSuccess(this.core(), freebuffPolicy));
   }
 
   /** Releases an in-flight half-open probe lock when a request aborts locally before touching upstream. */
@@ -84,59 +98,33 @@ export class CircuitBreaker {
   }
 
   recordFailure(reason: string, now: number = Date.now()): void {
-    this.consecutiveFailures += 1;
     this.lastReason = reason;
-    this.probing = false;
-    if (this.state === 'half_open' || (this.state === 'closed' && this.consecutiveFailures >= FAILURE_THRESHOLD)) {
-      this.trip(reason, now);
-    }
+    this.apply(breakerFailure(this.core(), now, freebuffPolicy));
   }
 
   trip(reason: string, now: number = Date.now()): void {
-    this.trips += 1;
-    this.state = 'open';
-    this.consecutiveFailures = FAILURE_THRESHOLD;
-    this.halfOpenSuccesses = 0;
-    this.probing = false;
-    const shift = Math.max(0, Math.min(this.trips, 5) - 1);
-    const cd = Math.min(BASE_COOLDOWN_MS * (1 << shift), MAX_COOLDOWN_MS);
-    this.openUntil = now + cd;
     this.lastReason = reason;
+    this.apply(breakerTrip(this.core(), now, freebuffPolicy));
   }
 
   forceCooldown(seconds: number, reason: string, now: number = Date.now()): void {
-    this.trips += 1;
-    this.state = 'open';
-    this.consecutiveFailures = FAILURE_THRESHOLD;
-    this.halfOpenSuccesses = 0;
-    this.probing = false;
-    const ms = Math.max(1000, Math.min(seconds * 1000, MAX_COOLDOWN_MS));
-    this.openUntil = now + ms;
     this.lastReason = reason;
+    this.apply(breakerCooldown(this.core(), seconds, now, freebuffPolicy));
   }
 
   reset(): void {
-    this.state = 'closed';
-    this.consecutiveFailures = 0;
-    this.halfOpenSuccesses = 0;
-    this.openUntil = null;
-    this.probing = false;
     this.lastReason = null;
+    this.apply(breakerReset(this.core(), freebuffPolicy));
   }
 
   snapshot(now: number = Date.now()): BreakerSnapshot {
-    const cooldownSeconds =
-      this.openUntil !== null && this.openUntil > now
-        ? Math.ceil((this.openUntil - now) / 1000)
-        : null;
-    const effectiveState: CircuitState =
-      this.state === 'open' && this.openUntil !== null && now >= this.openUntil ? 'half_open' : this.state;
+    const snap = breakerSnapshot(this.core(), now, freebuffPolicy);
     return {
-      state: effectiveState,
+      state: snap.state,
       consecutiveFailures: this.consecutiveFailures,
       halfOpenSuccesses: this.halfOpenSuccesses,
       openUntil: this.openUntil,
-      cooldownSeconds,
+      cooldownSeconds: snap.cooldownSeconds,
       probing: this.probing,
       trips: this.trips,
       lastReason: this.lastReason,
@@ -485,43 +473,25 @@ export function publicFreebuffSettings() {
 export function freebuffAvailability(now: number = Date.now()) {
   const f = freebuffState();
   const accts = f.accounts;
-  let ready = 0;
-  let cooling = 0;
-  let cookieCount = 0;
-  let bearerCount = 0;
-  let totalFreebucks = 0;
-  let totalDailyRemaining = 0;
-  let activeStreaks = 0;
-  for (const a of accts) {
-    if (a.kind === 'cookie') cookieCount++;
-    else bearerCount++;
-    if (typeof a.freebucksBalance === 'number' && Number.isFinite(a.freebucksBalance)) {
-      totalFreebucks += a.freebucksBalance;
-    }
-    if (typeof a.dailyRemaining === 'number' && Number.isFinite(a.dailyRemaining)) {
-      totalDailyRemaining += a.dailyRemaining;
-    }
-    if (a.streak && a.streak.streak > 0) {
-      activeStreaks++;
-    }
-    if (!a.enabled) continue;
-    const rt = runtimeFor(a.id);
-    if (rt.breaker.canAllow(now)) ready++;
-    else cooling++;
-  }
-  return {
-    total: accts.length,
-    enabled: accts.filter(a => a.enabled).length,
-    ready,
-    cooling,
-    cookieCount,
-    bearerCount,
-    totalFreebucks: Math.round(totalFreebucks * 100) / 100,
-    totalDailyRemaining: Math.round(totalDailyRemaining * 100) / 100,
-    activeStreaks,
-    workspaceEnabled: !!f.workspace?.enabled,
-    deviceWorkerRunning: !!deviceWorkerRunningProbe?.(),
-  };
+  return computePoolAvailability(
+    accts.map(a => ({
+      kind: a.kind,
+      enabled: a.enabled,
+      allowed: a.enabled ? runtimeFor(a.id).breaker.canAllow(now) : false,
+      freebucksBalance:
+        typeof a.freebucksBalance === 'number' && Number.isFinite(a.freebucksBalance)
+          ? a.freebucksBalance
+          : null,
+      dailyRemaining:
+        typeof a.dailyRemaining === 'number' && Number.isFinite(a.dailyRemaining)
+          ? a.dailyRemaining
+          : null,
+      hasStreak: Boolean(a.streak && a.streak.streak > 0),
+    })),
+    !!f.workspace?.enabled,
+    !!deviceWorkerRunningProbe?.(),
+    freebuffPolicy,
+  );
 }
 
 /** Side-effect-free lookup for read-only inspection (e.g. model listing) without claiming half-open probes or advancing LRU. */
@@ -533,20 +503,20 @@ export function peekFreebuffAccount(
   const candidates = freebuffAccounts().filter(
     a => a.enabled && a.kind === kind && !excludedIds?.has(a.id),
   );
-  let chosen: FreebuffAccount | null = null;
-  let bestScore = -Infinity;
-  let bestUsed = Infinity;
-  for (const a of candidates) {
-    const rt = runtimeFor(a.id);
-    if (!rt.breaker.canAllow(now)) continue;
-    const used = a.lastUsed || 0;
-    if (rt.score > bestScore || (rt.score === bestScore && used < bestUsed)) {
-      chosen = a;
-      bestScore = rt.score;
-      bestUsed = used;
-    }
-  }
-  return chosen;
+  if (!candidates.length) return null;
+  const idx = pickPoolCandidateIndex(
+    candidates.map(a => {
+      const rt = runtimeFor(a.id);
+      return {
+        eligible: true,
+        allowed: rt.breaker.canAllow(now),
+        score: rt.score,
+        lastUsed: a.lastUsed || 0,
+      };
+    }),
+    freebuffPolicy,
+  );
+  return idx === null ? null : candidates[idx];
 }
 
 /** Picks the healthiest allowed credential of the given kind, breaking ties by LRU. */
