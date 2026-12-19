@@ -14,6 +14,8 @@ mod signing;
 mod stream;
 mod wire;
 mod wire_args;
+mod wire_to_client;
+mod wire_to_official;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

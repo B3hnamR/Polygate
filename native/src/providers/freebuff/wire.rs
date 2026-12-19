@@ -1,9 +1,8 @@
 //! Freebuff wire protocol: official root prompt, tool catalog, plan builder,
 //! payload preparation, and official-to-client tool call translation.
-use super::wire_args::{
-    js_truthy, norm_name, to_client_args, to_official_args, tool_name_of, tool_props,
-    tool_supports_bulk_edit,
-};
+use super::wire_args::{js_truthy, norm_name, tool_name_of, tool_props, tool_supports_bulk_edit};
+use super::wire_to_client::to_client_args;
+use super::wire_to_official::to_official_args;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::sync::OnceLock;
