@@ -21,6 +21,9 @@ struct Match {
 }
 
 impl Match {
+    fn rank(&self) -> super::rank::Rank {
+        super::rank::Rank(self.cooling, self.priority, self.score, self.latency)
+    }
     fn tier(&self) -> Option<u8> {
         if self.canonical {
             Some(0)
@@ -42,13 +45,7 @@ impl Lookup {
             .iter()
             .enumerate()
             .filter_map(|(i, m)| Some((i, m.tier()?, m)))
-            .min_by(|(_, at, a), (_, bt, b)| {
-                at.cmp(bt)
-                    .then_with(|| a.cooling.cmp(&b.cooling))
-                    .then_with(|| a.priority.total_cmp(&b.priority))
-                    .then_with(|| b.score.total_cmp(&a.score))
-                    .then_with(|| a.latency.total_cmp(&b.latency))
-            })
+            .min_by(|(_, at, a), (_, bt, b)| at.cmp(bt).then_with(|| a.rank().compare(b.rank())))
             .map(|(i, _, _)| i)
     }
 }

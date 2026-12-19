@@ -5,6 +5,7 @@ mod capabilities;
 #[cfg(test)]
 mod capability_tests;
 pub(crate) mod exact;
+mod rank;
 pub(crate) mod reconcile;
 mod retry;
 #[cfg(test)]
@@ -72,13 +73,11 @@ impl Request {
         let mut plan = Plan::default();
         let limit = if self.chain || self.fallback { 3 } else { 1 };
         let mut order: Vec<usize> = (0..self.rows.len()).collect();
-        order.sort_by(|&i, &j| {
-            let (a, b) = (&self.rows[i], &self.rows[j]);
-            a.priority
-                .total_cmp(&b.priority)
-                .then_with(|| (b.score - b.penalty).total_cmp(&(a.score - a.penalty)))
-                .then_with(|| a.latency.total_cmp(&b.latency))
-        });
+        let rank = |i: usize| {
+            let row = &self.rows[i];
+            rank::Rank(false, row.priority, row.score - row.penalty, row.latency)
+        };
+        order.sort_by(|&i, &j| rank(i).compare(rank(j)));
         for step in &self.steps {
             match step {
                 Step::Named(i) => {
