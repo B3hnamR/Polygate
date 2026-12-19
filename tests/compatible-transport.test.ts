@@ -123,3 +123,20 @@ test('finishing a proxy header timeout does not disconnect streaming caller canc
   expect(active?.aborted).toBe(true);
   await result.body?.cancel();
 });
+
+test('compatible relay keeps relay credentials separate and reports redirects without following',async()=>{
+  const selected={id:'fixture-relay',name:'test',kind:'relay' as const,enabled:true,url:'http://127.0.0.1:1234/relay',models:[],token:'fixture-relay-key'};
+  const previous=settings.routes;
+  const seen:any[]=[];
+  settings.routes=[...previous,selected];
+  try{
+    await fixture(async req=>{
+      seen.push(await req.json());
+      return new Response(null,{status:307,headers:{...headers,location:'https://other.invalid/new'}});
+    },async()=>{
+      const url='https://example.invalid/v1/models';
+      await expect(compatibleFetch(url,'fixture',selected.id,AbortSignal.timeout(2000))).rejects.toThrow('redirected');
+      expect(seen).toEqual([{exit:{kind:'relay',url:selected.url,key:selected.token},url,token:'fixture'}]);
+    });
+  }finally{settings.routes=previous;}
+});

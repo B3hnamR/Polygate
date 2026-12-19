@@ -1,4 +1,4 @@
-import {selectedFetch,proxyFetch,type CompatibleSender} from './routing/selected-fetch';
+import {selectedFetch,proxyFetch,relayFetch,type CompatibleSender} from './routing/selected-fetch';
 import {eligible,carries,type Scope} from './routing/eligibility';
 import {networkIndex} from './routing/network';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -643,7 +643,7 @@ export async function networkFetch(raw: string|URL|Request, init: any = {}, expl
       for(let spin=0;;spin++){
         const r=relayRequest(url,init,route);const avoid=spentList(route.id);if(avoid.length&&bunRelays.has(route.id))(r.init.headers as Headers).set('x-relay-avoid',avoid.join(','));
         // A relay that is known to run Bun is a pool of instances: when one cannot be reached, take another before giving the route up.
-        try{response=await fetch(r.url,r.init);const moved=relayRedirect(response);if(moved){await response.body?.cancel().catch(()=>{});throw moved;}}
+        try{response=await relayFetch(r.url,r.init,send);const moved=relayRedirect(response);if(moved){await response.body?.cancel().catch(()=>{});throw moved;}}
         catch(e){if(callerCancelled(init)||init?.signal?.aborted||!bunRelays.has(route.id)||isCanary(rid0)||spin>=max||!await rotateRelay(route))throw e;continue;}
         const egress=response.headers.get('x-relay-egress');// A relay that reports its egress address can be rotated (relays/vercel-bun); the Netlify relay trusts the same handshake but has no instances.
       const bun=!!response.headers.get('x-relay-egress')&&trustedRuntime(response.headers.get('x-relay-runtime'));

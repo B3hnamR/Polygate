@@ -54,6 +54,7 @@ pub(super) async fn handle(
         .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
     let input: Request<'_> = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
     let mut url = endpoint(&input).ok_or(StatusCode::BAD_REQUEST)?;
+    let relay = input.exit.relay(&mut url)?;
     let client = input.exit.client(client)?;
     let mut chat = input.chat.map(|raw| raw.get().to_owned());
     let mut token = input.token;
@@ -70,13 +71,17 @@ pub(super) async fn handle(
         if let Some(value) = &token {
             request = request.bearer_auth(value);
         }
+        if let Some(headers) = &relay {
+            request = request.headers(headers.clone());
+        }
         let reply = request
             .header(header::ACCEPT_ENCODING, "identity")
             .send()
             .await
             .map_err(|_| StatusCode::BAD_GATEWAY)?;
         let status = reply.status();
-        if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
+        if relay.is_none()
+            && matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
             && let Some(location) = reply.headers().get(header::LOCATION)
         {
             let next = location
