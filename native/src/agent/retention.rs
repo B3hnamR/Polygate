@@ -79,6 +79,7 @@ impl Sweep {
         }
         let mut pending = Vec::new();
         if regular(&root, true)? {
+            super::references::collect(&root.join("turns"), &mut refs)?;
             baselines(&root.join("baselines"), keep, &mut refs)?;
             let dir = root.join("backups");
             if regular(&dir, true)? {

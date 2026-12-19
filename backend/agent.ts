@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSyn
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
-import { agentHost, agentUndo, models, sessionUsage, settings, stateDir, writeFileAtomic } from './state';
+import { agentPrune, agentHost, agentUndo, models, sessionUsage, settings, stateDir, writeFileAtomic } from './state';
 import { GatewayError } from './queue';
 import { logEvent } from './logbook';
 import { ENGINE_MODES, engineConnection, enginePaths, engineStatus, freeIdentityProblem, syncEngineModels } from './agent-engine';
@@ -409,7 +409,8 @@ function recoverUndo(s:Session, ownsUndo=false):Promise<'committed'|'rolledback'
 function referencedCopies(): Set<string> | null {
   const dir = path.join(enginePaths().root, 'turns'), refs = new Set<string>();
   let names: string[] = [];
-  try { names = readdirSync(dir); } catch (e: any) { if (e.code !== 'ENOENT') return null; }
+  // Desktop retention reads persisted turns and recovery journals directly. Only live references cross the bridge.
+  if(!agentPrune) { try { names = readdirSync(dir); } catch (e: any) { if (e.code !== 'ENOENT') return null; } }
   for (const name of names.filter(n => n.endsWith('.json') || n.endsWith('.json.pending') || n.endsWith('.json.undo'))) {
     try {
       const v = JSON.parse(readFileSync(path.join(dir, name), 'utf8'));

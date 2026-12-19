@@ -47,7 +47,14 @@ try {
   assert.equal(existsSync(file),false);
   restoreNative(agentRestore,folder,rel,saved,null,bytes);
   assert.deepEqual(readFileSync(file),bytes);
-  assert.equal(await pruneNative(agentPrune,root,new Set([saved.hash]),Date.now()+7200000,false,()=>false),1);
+  mkdirSync(path.join(root,'turns'));
+  const journal=path.join(root,'turns','example.json.undo');
+  writeFileSync(journal,'{');
+  const prune=()=>pruneNative(agentPrune,root,new Set(),Date.now()+7200000,false,()=>false);
+  await assert.rejects(prune);
+  assert.deepEqual(readNativeCopy(agentCopy,root,digest(empty)),empty);
+  writeFileSync(journal,JSON.stringify({rollback:[[rel,saved]],target:[[rel,null]],remaining:[]}));
+  assert.equal(await prune(),1);
   assert.deepEqual(readNativeCopy(agentCopy,root,saved.hash),bytes);
   assert.throws(()=>readNativeCopy(agentCopy,root,digest(empty)));
   console.log('Agent capture, repair, limits, conflict, restore, deletion and recreation passed');

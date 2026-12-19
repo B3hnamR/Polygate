@@ -4,6 +4,7 @@ mod blobs;
 mod diff;
 mod git_path;
 mod merge;
+mod references;
 mod restore;
 mod retention;
 #[cfg(test)]
