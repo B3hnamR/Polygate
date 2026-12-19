@@ -2,7 +2,9 @@
 mod annotate;
 mod messages;
 mod reasoning;
+mod request;
 mod system;
+mod tools;
 use super::truthy;
 use serde_json::Value;
 
@@ -11,4 +13,11 @@ pub(super) fn blocks(chat: &Value) -> Value {
 }
 pub(super) fn annotations(chat: Value) -> Result<Value, &'static str> {
     annotate::prepare(chat)
+}
+
+pub(super) fn generation(model: &str, input: &Value) -> Value {
+    match request::build(model, input) {
+        Ok(body) => serde_json::json!({"body":body}),
+        Err(message) => serde_json::json!({"invalid":message}),
+    }
 }

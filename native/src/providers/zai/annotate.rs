@@ -36,6 +36,11 @@ fn images(parts: &mut Vec<Value>) {
 
 pub(super) fn prepare(mut chat: Value) -> Result<Value, &'static str> {
     let cache = chat["cache"] == true;
+    apply(&mut chat, cache)?;
+    Ok(chat)
+}
+
+pub(super) fn apply(chat: &mut Value, cache: bool) -> Result<(), &'static str> {
     let rows = chat["messages"].as_array_mut().ok_or("messages")?;
     for row in rows.iter_mut() {
         if let Some(parts) = row.get_mut("content").and_then(Value::as_array_mut) {
@@ -57,5 +62,5 @@ pub(super) fn prepare(mut chat: Value) -> Result<Value, &'static str> {
             tail["cache_control"] = json!({"type":"ephemeral"});
         }
     }
-    Ok(chat)
+    Ok(())
 }

@@ -34,6 +34,9 @@ fn prepare(req: Request) -> Result<Value, &'static str> {
     if !chat.is_object() {
         return Err("messages");
     }
+    if req.kind == "zai" {
+        return Ok(zai::generation(&req.model, &chat));
+    }
     if req.kind == "zai-annotate" {
         return zai::annotations(chat);
     }
