@@ -1,10 +1,11 @@
+import {webReader} from './web-reader';
 import {freebuffPolicy} from '../../state';
 import { cancellable } from '../../cancel';
 import { GatewayError } from '../../queue';
 import { networkFetch } from '../../transport';
 import { gravityContextForCookie } from './pool';
 import { webHostOf, webHeaders } from './session-protocol';
-import { WebStreamEncoder, findDoubleNewline } from './web-stream';
+import { WebStreamEncoder } from './web-stream';
 
 export async function fetchJson(
   url: string,
@@ -127,72 +128,8 @@ export async function webChatStream(opts: {
     throw new GatewayError(`Freebuff web chat HTTP ${resp.status}: ${text.slice(0, 400)}`, resp.status);
   }
   const encoder = new WebStreamEncoder(freebuffPolicy);
-  const reader = resp.body?.getReader();
-  if (!reader) {
-    return {
-      encoder,
-      response: new Response(`${encoder.finishChunk()}data: [DONE]\n\n`, {
-        headers: { 'content-type': 'text/event-stream' },
-      }),
-    };
-  }
-  let buf = Buffer.alloc(0);
-  let finished = false;
-  const stream = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      if (finished) {
-        controller.close();
-        return;
-      }
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) {
-          finished = true;
-          let tailOut = '';
-          let tailDone = false;
-          if (buf.length > 0) {
-            const tailEnc = encoder.encodeBlock(buf.toString('utf8'));
-            tailOut += tailEnc.output;
-            tailDone = tailEnc.done;
-            buf = Buffer.alloc(0);
-          }
-          if (!tailDone && !encoder.upstreamError) {
-            tailOut += `${encoder.finishChunk()}data: [DONE]\n\n`;
-          }
-          if (tailOut) controller.enqueue(Buffer.from(tailOut));
-          controller.close();
-          return;
-        }
-        buf = Buffer.concat([buf, Buffer.from(value)]);
-        let out = '';
-        let pos: number;
-        while ((pos = findDoubleNewline(buf)) !== -1) {
-          const block = buf.subarray(0, pos).toString('utf8');
-          buf = buf.subarray(pos);
-          const enc = encoder.encodeBlock(block);
-          out += enc.output;
-          if (enc.done) {
-            finished = true;
-            await reader.cancel().catch(() => {});
-            break;
-          }
-        }
-        if (out) {
-          controller.enqueue(Buffer.from(out));
-          if (finished) controller.close();
-          return;
-        }
-        if (finished) {
-          controller.close();
-          return;
-        }
-      }
-    },
-    cancel(reason) {
-      return reader.cancel(reason);
-    },
-  });
-
+  if (!resp.body) throw new GatewayError('Freebuff returned an empty chat response.', 502);
+  const stream = webReader(resp.body, encoder);
   return {
     encoder,
     response: new Response(stream, { headers: { 'content-type': 'text/event-stream' } }),
