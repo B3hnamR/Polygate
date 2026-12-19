@@ -188,17 +188,31 @@ export class FreebuffCatalogManager {
     return { kind: 'ok', catalog: parsed };
   }
 
-  async ensureFresh(
+  has(accountId: string): boolean {
+    const entry = this.store.get(accountId);
+    return !!entry && entry.slot.status(this.now()) !== 'empty';
+  }
+
+  async ensureFresh(acct: FreebuffAccount, routeId = freebuffRouteId(), signal?: AbortSignal) {
+    const slot = await this.currentSlot(acct, routeId, signal);
+    return slot?.read() ?? null;
+  }
+
+  async refreshIfDue(acct: FreebuffAccount, routeId: string, signal?: AbortSignal): Promise<void> {
+    await this.currentSlot(acct, routeId, signal);
+  }
+
+  private async currentSlot(
     acct: FreebuffAccount,
     routeId: string = freebuffRouteId(),
     signal?: AbortSignal,
-  ): Promise<FreebuffModelCatalog | null> {
+  ): Promise<CatalogSlot | null> {
     if (freebuffState().catalogEnabled === false || acct.kind !== 'bearer') return null;
     const e = this.entry(acct.id);
     if (e.slot.status(this.now()) !== 'fresh') {
       await this.fetchForAccount(acct, routeId, signal);
     }
-    return e.slot.read();
+    return e.slot;
   }
 
   async refreshAfterStale(

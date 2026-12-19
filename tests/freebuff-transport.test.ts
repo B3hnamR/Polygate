@@ -130,6 +130,9 @@ test('Freebuff catalog discovery uses the desktop exit and shares a concurrent r
     expect(results.map(r=>r?.version)).toEqual(['v1','v1']);
     expect((await manager.ensureFresh(account,'direct'))?.version).toBe('v1');
     expect(frames).toHaveLength(1);
+    expect(manager.has('a')).toBe(true);
+    await manager.refreshIfDue(account,'direct');
+    expect(frames).toHaveLength(1);
     expect(frames[0].url).toBe(host+'/api/v1/freebuff/models');
     expect(frames[0].freebuff).toEqual({operation:'catalog',gzip:false,headers:{
       authorization:'Bearer fixture','x-freebuff-catalog-protocol':'1','x-freebuff-client':'cli',

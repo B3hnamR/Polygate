@@ -152,8 +152,8 @@ export async function bearerAdmitSession(
   const useCatalog = opts.useCatalog !== false && freebuffState().catalogEnabled !== false;
 
   const attemptAdmit = async (useLegacyEndpoint: boolean) => {
-    const cat = useCatalog ? freebuffCatalogManager.get(acct.id) : null;
-    const target = useCatalog && cat ? freebuffCatalogManager.resolveTarget(acct as FreebuffAccount, model) : null;
+    const hasCatalog = useCatalog && freebuffCatalogManager.has(acct.id);
+    const target = hasCatalog ? freebuffCatalogManager.resolveTarget(acct as FreebuffAccount, model) : null;
     const wireModel = target?.catalogMode ? target.wireModel : model;
     const url = `${base}${useLegacyEndpoint ? FREEBUFF_SESSION_PATH : FREEBUFF_SESSION_ADMISSION_PATH}`;
     const body = '{}';
@@ -169,7 +169,7 @@ export async function bearerAdmitSession(
       takeoverInstanceId: opts.takeoverInstanceId,
       renewalId: opts.renewalId,
       catalogFetchId: target?.fetchId,
-      useCatalog: !!cat,
+      useCatalog: hasCatalog,
     });
     return {
       url,

@@ -281,7 +281,7 @@ export async function freebuffChat(
     try {
       if (f.catalogEnabled !== false) {
         touchedUpstream = true;
-        await freebuffCatalogManager.ensureFresh(acct, routeId, signal).catch(() => {});
+        await freebuffCatalogManager.refreshIfDue(acct, routeId, signal).catch(() => {});
       }
       let { resolvedModel, target } = resolveModelForAccount(acct);
       const reasoningEffort = supportsFreebuffReasoning(resolvedModel)
@@ -490,7 +490,7 @@ export function startFreebuffMaintenance() {
       if (f.catalogEnabled !== false) {
         for (const a of freebuffAccounts()) {
           if (a.enabled && a.kind === 'bearer') {
-            void freebuffCatalogManager.ensureFresh(a, routeId).catch(() => {});
+            void freebuffCatalogManager.refreshIfDue(a, routeId).catch(() => {});
           }
         }
       }
