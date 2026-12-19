@@ -1,3 +1,4 @@
+import {verifyMcpClient} from './mcp-client-contract';
 import {verifyQwenQuota} from './qwenwork-quota-contract';
 import {verifyBuddyBalance} from './workbuddy-balance-contract';
 import {verifyMcpRoutes} from './mcp-route-contract';
@@ -40,6 +41,7 @@ verifyQwenQuota(bindings.qwenQuota);
 verifyBuddyBalance(bindings.buddyBalance);
 verifyDiff(bindings.agentDiff);
 verifyUndo(bindings.undo);
+verifyMcpClient(bindings.mcpBridge);
 verifyMcpRoutes(bindings.mcpBridge);
 verifyMcpEvents(bindings.mcpBridge);
 verifyMcpBatches(bindings.mcpBridge);
