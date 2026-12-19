@@ -1,10 +1,11 @@
+import {indexTools} from './mcp/names';
 import {recentLogs} from './storage/usage-lookup';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { settings, persist, models, redactError, maskMcp, maskUrl } from './state';
+import { mcpBridge, settings, persist, models, redactError, maskMcp, maskUrl } from './state';
 import { networkFetch, testRoute } from './transport';
 import { GatewayError } from './queue';
 import { logEvent, queryEvents, type Level } from './logbook';
@@ -276,18 +277,8 @@ export function syncMcp() {
 export function stopMcp() { for (const l of live.values()) { cancelConnecting(l); l.client?.close(); l.client = undefined; } live.clear(); }
 
 // ------------------------------------------------------------------------------------------------------------------- tools
-// Tool names may hold letters, digits, _ and - and at most 64 characters (what Claude, OpenAI and Cursor accept).
-const hubName = (server: string, tool: string) => { const n = `${server}__${tool}`.replace(/[^A-Za-z0-9_-]/g, '_'); return n.length <= 64 ? n : n.slice(0, 57) + '_' + createHash('sha1').update(n).digest('hex').slice(0, 6); };
-// Two tools can end up with the same name once odd characters are replaced or a long name is cut. The later one gets a short suffix from its own
-// real name, so both stay callable; the map is built the same way for listing and calling, whatever key asks.
 function hubMap() {
-  const names = new Map<string, { server: McpServer; tool: string }>();
-  for (const s of mcpConfig().servers) for (const t of live.get(s.id)?.tools || []) {
-    let n = hubName(s.name, t.name);
-    if (names.has(n)) n = n.slice(0, 57) + '_' + createHash('sha1').update(`${s.id}/${t.name}`).digest('hex').slice(0, 6);
-    names.set(n, { server: s, tool: t.name });
-  }
-  return names;
+  return indexTools(mcpConfig().servers,s=>live.get(s.id)?.tools||[],mcpBridge);
 }
 const asResult = (data: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data && typeof data === 'object' && !Array.isArray(data) ? data : { items: data } });
 const since = (minutes: unknown, fallback: number) => Date.now() - Math.max(1, Math.min(10080, Number(minutes) || fallback)) * 60000;
@@ -365,11 +356,11 @@ async function hubTools(key: ApiKey, scope: string, admitted: AdmittedKey) {
   await Promise.all(servers.map(s => ready(s, 15000).catch(() => {})));
   checkAccess(key, admitted, 'client'); cfg = mcpConfig();
   if ((!scope || scope === 'polygate') && cfg.builtin && allowed(key, cfg.builtinKeys)) for (const t of BUILTIN) if (agentToolAllowed(key, undefined, t.def)) out.push({ ...t.def, name: scope ? t.def.name : `polygate__${t.def.name}` });
-  const named = scope ? undefined : hubMap(); const nameOf = (s: McpServer, t: McpTool) => [...named!].find(([, v]) => v.server.id === s.id && v.tool === t.name)?.[0] || hubName(s.name, t.name);
+  const named = scope ? undefined : hubMap();
   for (const s of cfg.servers) {
     if (!servers.includes(s) || !s.enabled || (scope && s.name !== scope) || !allowed(key, s.keys)) continue;
     const l = live.get(s.id); if (l?.state !== 'ready' || !l.client || l.client.closed || l.signature !== signature(s)) continue;
-    for (const t of l.tools) if (!s.disabledTools?.includes(t.name) && agentToolAllowed(key, s, t)) out.push({ ...t, name: scope ? t.name : nameOf(s, t) });
+    for (const t of l.tools) if (!s.disabledTools?.includes(t.name) && agentToolAllowed(key, s, t)) out.push({ ...t, name: scope ? t.name : named!.nameOf(s, t) });
   }
   return out;
 }
@@ -387,7 +378,7 @@ export async function callTool(name: string, args: any, key: ApiKey | undefined,
   }
   let server: McpServer | undefined, tool = name;
   if (scope) server = cfg.servers.find(s => s.name === scope);
-  else { const hit = hubMap().get(name); if (hit) { server = hit.server; tool = hit.tool; } else for (const s of cfg.servers) if (name.startsWith(s.name + '__')) { server = s; tool = name.slice(s.name.length + 2); } }
+  else { const hit = hubMap().byName.get(name); if (hit) { server = hit.server; tool = hit.tool; } else for (const s of cfg.servers) if (name.startsWith(s.name + '__')) { server = s; tool = name.slice(s.name.length + 2); } }
   if (!server || !server.enabled || !allowed(key, server.keys) || server.disabledTools?.includes(tool)) throw new RpcError(`Unknown tool: ${name}`, -32602);
   if (key?.agent && !cfg.agentTools?.some(x => x.server === server!.id && x.tool === tool)) throw new RpcError(`This MCP tool is not shared with the agent: ${name}`, -32602);
   const s = server; const timeout = timeoutOf(s);
@@ -573,16 +564,17 @@ export function parseImport(raw: unknown) {
     return { name, invalid: 'It has neither an address nor a command' };
   });
 }
-export function serverStatus(s: McpServer) {
+export function serverStatus(s: McpServer, names = hubMap()) {
   const l = live.get(s.id);
   return { ...maskMcp(s), status: { state: !mcpConfig().enabled || !s.enabled ? 'off' : l?.state || 'connecting', error: l?.error || undefined, serverInfo: l?.serverInfo, protocol: l?.protocol, connectedAt: l?.connectedAt, calls: l?.calls || 0, failures: l?.failures || 0, avgMs: l?.calls ? Math.round(l.totalMs / l.calls) : 0, lastCallAt: l?.lastCallAt,
-    tools: (l?.tools || []).map(t => ({ name: t.name, hubName: hubName(s.name, t.name), title: t.title || t.annotations?.title, description: t.description, inputSchema: t.inputSchema, readOnly: t.annotations?.readOnlyHint, disabled: !!s.disabledTools?.includes(t.name) })) } };
+    tools: (l?.tools || []).map(t => ({ name: t.name, hubName: names.nameOf(s, t), title: t.title || t.annotations?.title, description: t.description, inputSchema: t.inputSchema, readOnly: t.annotations?.readOnlyHint, disabled: !!s.disabledTools?.includes(t.name) })) } };
 }
 export function mcpState(req: IncomingMessage) {
   const cfg = mcpConfig();
+  const names = hubMap();
   return { enabled: cfg.enabled, builtin: cfg.builtin, builtinKeys: cfg.builtinKeys || [], canAddLocal: canManageLocal(req), mode: serverConfig().desktop ? 'desktop' : 'server',
     builtinTools: BUILTIN.map(t => ({ name: t.def.name, hubName: `polygate__${t.def.name}`, title: t.def.title, description: t.def.description, inputSchema: t.def.inputSchema, readOnly: t.def.annotations?.readOnlyHint })),
-    servers: cfg.servers.map(serverStatus) };
+    servers: cfg.servers.map(s=>serverStatus(s,names)) };
 }
 // Connects to a server that is not saved yet (or saved with changes) and lists its tools, then disconnects.
 export async function testServer(s: McpServer) {
