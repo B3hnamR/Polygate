@@ -1,3 +1,4 @@
+import {agentFingerprint,permittedTools,checkAccess,admitKey,type AdmittedKey} from './mcp/access';
 import {McpClient} from './mcp/client';
 import {channelFor,routeOf,plain,mcpDefaultRoute} from './mcp/channels';
 import {RpcError,SessionExpired,type Msg,type McpTool} from './mcp/types';
@@ -6,7 +7,7 @@ import {planBatch} from './mcp/batch';
 import {initialize,sessionRegistry} from './mcp/protocol';
 import {indexTools} from './mcp/names';
 import {recentLogs} from './storage/usage-lookup';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mcpBridge, settings, persist, models, maskMcp, maskUrl } from './state';
 import { testRoute } from './transport';
@@ -62,11 +63,6 @@ const BUILTIN: { def: McpTool; run: (a: any) => Promise<unknown> | unknown }[] =
   { def: { name: 'list_mcp_servers', title: 'List MCP servers', description: 'The MCP servers this hub connects to, whether each is connected, and its tools.', inputSchema: object(), annotations: { readOnlyHint: true } },
     run: () => mcpConfig().servers.map(s => { const l = live.get(s.id); return { name: s.name, transport: s.transport, enabled: s.enabled, state: l?.state || 'off', error: l?.error || undefined, tools: (l?.tools || []).filter(t => !s.disabledTools?.includes(t.name)).map(t => t.name) }; }) },
 ];
-// Agent sharing is opt-in for exact server configurations and tool definitions. New/changed tools never inherit consent.
-const agentFingerprint = (server: McpServer | undefined, tool: McpTool) => createHash('sha256').update(JSON.stringify([server ? signature(server) : 'polygate-builtin', tool])).digest('hex');
-function agentToolAllowed(key: ApiKey | undefined, server: McpServer | undefined, tool: McpTool) {
-  return !key?.agent || !!mcpConfig().agentTools?.some(x => x.server === (server?.id || 'polygate') && x.tool === tool.name && x.fingerprint === agentFingerprint(server, tool));
-}
 export function agentMcpCatalog() {
   const cfg = mcpConfig(), key = settings.keys.find(k => k.agent);
   const agentAllowed = (keys?: string[]) => !keys?.length || !!key && key.enabled && allowed(key, keys);
@@ -90,31 +86,18 @@ export function saveAgentMcpSelection(input: unknown) {
   }
   mcpConfig().agentTools = selections; persist();
 }
-type AdmittedKey = { key: ApiKey; id: string; fingerprint: string };
-const keyFingerprint = (key: ApiKey) => createHash('sha256').update(key.value).digest('hex');
-const admitKey = (key: ApiKey | undefined): AdmittedKey | undefined => key ? { key, id: key.id, fingerprint: keyFingerprint(key) } : undefined;
-// Revalidation never calls authenticate: no quota accounting, failure-gate changes or notifications.
-function checkAccess(key: ApiKey | undefined, admitted: AdmittedKey | undefined, via: 'client' | 'dashboard') {
-  if (!admitted) { if (via !== 'dashboard' || key) throw new AccessChanged('A client API key is required'); }
-  else {
-    const current = settings.keys.find(k => k.id === admitted.id);
-    if (!current || current !== admitted.key || current !== key || keyFingerprint(current) !== admitted.fingerprint) throw new AccessChanged('The client API key changed or was removed');
-    if (!current.enabled || (current.expiresAt && current.expiresAt < Date.now()) || (current.budget && (current.used || 0) >= current.budget)) throw new AccessChanged('The client API key is disabled, expired or has exhausted its budget');
-  }
-  if (!mcpConfig().enabled) throw new AccessChanged('The MCP hub is switched off');
-}
 async function hubTools(key: ApiKey, scope: string, admitted: AdmittedKey) {
   checkAccess(key, admitted, 'client');
   let cfg = mcpConfig(); const out: McpTool[] = [];
   const servers = cfg.servers.filter(s => s.enabled && (!scope || s.name === scope) && allowed(key, s.keys) && (!key?.agent || cfg.agentTools?.some(x => x.server === s.id)));
   await Promise.all(servers.map(s => ready(s, 15000).catch(() => {})));
   checkAccess(key, admitted, 'client'); cfg = mcpConfig();
-  if ((!scope || scope === 'polygate') && cfg.builtin && allowed(key, cfg.builtinKeys)) for (const t of BUILTIN) if (agentToolAllowed(key, undefined, t.def)) out.push({ ...t.def, name: scope ? t.def.name : `polygate__${t.def.name}` });
+  if ((!scope || scope === 'polygate') && cfg.builtin && allowed(key, cfg.builtinKeys)) for (const t of permittedTools(key,undefined,BUILTIN.map(b=>b.def))) out.push({ ...t, name: scope ? t.name : `polygate__${t.name}` });
   const named = scope ? undefined : hubMap();
   for (const s of cfg.servers) {
     if (!servers.includes(s) || !s.enabled || (scope && s.name !== scope) || !allowed(key, s.keys)) continue;
     const l = live.get(s.id); if (l?.state !== 'ready' || !l.client || l.client.closed || l.signature !== signature(s)) continue;
-    for (const t of l.tools) if (!s.disabledTools?.includes(t.name) && agentToolAllowed(key, s, t)) out.push({ ...t, name: scope ? t.name : named!.nameOf(s, t) });
+    for (const t of permittedTools(key,s,l.tools)) out.push({ ...t, name: scope ? t.name : named!.nameOf(s, t) });
   }
   return out;
 }
@@ -126,7 +109,7 @@ export async function callTool(name: string, args: any, key: ApiKey | undefined,
   const builtinName = scope === 'polygate' ? name : !scope && name.startsWith('polygate__') ? name.slice(10) : '';
   if (builtinName) {
     const t = BUILTIN.find(b => b.def.name === builtinName);
-    if (!t || !cfg.builtin || !allowed(key, cfg.builtinKeys) || !agentToolAllowed(key, undefined, t.def)) throw new RpcError(`Unknown tool: ${name}`, -32602);
+    if (!t || !cfg.builtin || !allowed(key, cfg.builtinKeys) || !permittedTools(key,undefined,[t.def]).length) throw new RpcError(`Unknown tool: ${name}`, -32602);
     try { const result = asResult(await t.run(args)); logEvent('info', 'mcp', `polygate/${builtinName} · ${Date.now() - started} ms`, { server: 'polygate', tool: builtinName, key: who, via, durationMs: Date.now() - started, arguments: Object.keys(args) }); return result; }
     catch (e) { logEvent('warn', 'mcp', `polygate/${builtinName} failed: ${plain(e)}`, { server: 'polygate', tool: builtinName, key: who, via }); return { content: [{ type: 'text', text: plain(e) }], isError: true }; }
   }
@@ -142,7 +125,8 @@ export async function callTool(name: string, args: any, key: ApiKey | undefined,
     if (l) {
       if (live.get(s.id) !== l || l.state !== 'ready' || !l.client || l.client.closed || l.signature !== signature(s)) throw new AccessChanged('The MCP connection changed before dispatch');
       const definition = l.tools.find(t => t.name === tool);
-      if (key?.agent && (!definition || !agentToolAllowed(key, s, definition))) throw new AccessChanged('This MCP tool is no longer shared with the agent. Review Agent settings.');
+      if((key?.agent&&!definition)||!permittedTools(key,s,[definition??{name:tool}]).length)
+        throw new AccessChanged(key?.agent?'This MCP tool is no longer shared with the agent. Review Agent settings.':'This MCP tool is no longer available to this caller');
     }
   };
   const finish = (ok: boolean, result: any, error?: string) => {
