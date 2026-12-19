@@ -17,6 +17,8 @@ mod crypto;
 mod dashboard_session;
 #[path = "dashboard/throttle.rs"]
 mod dashboard_throttle;
+#[path = "providers/deepai/policy.rs"]
+mod deepai_policy;
 #[path = "routing/eligibility.rs"]
 mod eligibility;
 #[path = "providers/openai/envelope.rs"]

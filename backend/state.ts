@@ -137,6 +137,7 @@ export const mcpBridge=bindings?.mcpBridge;
 export const qwenQuota=bindings?.qwenQuota;
 export const workbuddyBalance=bindings?.buddyBalance;
 export const freebuffPolicy=bindings?.freebuffPolicy;
+export const deepaiPolicy=bindings?.deepaiPolicy;
 export const deepaiReply=bindings?.deepaiReply;
 export const messagesFrame=bindings?.frame;
 export const providerPayload=bindings?.payload;

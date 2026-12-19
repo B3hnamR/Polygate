@@ -1,5 +1,13 @@
 import {nativeSender} from '../native-transport';
-import { settings, persist, redactError, DEEPAI_ID, DEEPAI_BASE } from '../../state';
+import { settings, persist, redactError, deepaiPolicy, DEEPAI_ID, DEEPAI_BASE } from '../../state';
+import {
+  ERROR_STALE_MS,
+  ZERO_QUOTA_STALE_MS,
+  accountDegradedPolicy,
+  accountReadyPolicy,
+  hasQuotaPolicy,
+  isTransientErrorPolicy,
+} from './policy';
 import { networkFetch, routeForProvider } from '../../transport';
 import { cancellable } from '../../cancel';
 import {
@@ -15,8 +23,7 @@ import type { DeepaiAccount, DeepaiAllowance, DeepaiSettings, Provider } from '.
 
 export const DEEPAI_ALT_ORIGIN = 'https://api2.deepai.org';
 export const DEEPAI_PATH_PREFIX = '/deepai_code';
-export const ERROR_STALE_MS = 10 * 60_000;
-export const ZERO_QUOTA_STALE_MS = 15 * 60_000;
+export { ERROR_STALE_MS, ZERO_QUOTA_STALE_MS };
 export const CHECKIN_MIN_GAP_MS = 30_000;
 export const CHECKIN_DEFAULT_SEC = 300;
 export const CHECKIN_ATTEMPT_BUDGET_MS = 10_000;
@@ -215,23 +222,37 @@ export function parseDeepaiErrorResponse(status: number, bodyText: string, conte
 }
 
 export function isTransientDeepaiError(status: number, bodyText = '', code = ''): boolean {
-  if (isDailyQuotaText(bodyText)) return false;
-  if (status === 408 || status === 425 || status === 429 || status >= 500) return true;
-  if (status === 409 && code === 'session_busy') return true;
-  if (code === 'check_in_refused') return true;
-  return false;
+  return isTransientErrorPolicy(
+    { status, code, dailyQuota: isDailyQuotaText(bodyText) },
+    deepaiPolicy,
+  );
 }
 
 export function accountReady(a: DeepaiAccount | undefined, now = Date.now()): boolean {
-  if (!a || !a.enabled || a.status === 'blocked') return false;
-  if (a.quotaUntil && a.quotaUntil > now) return false;
-  if (a.status !== 'error') return true;
-  return !a.lastErrAt || (now - a.lastErrAt) >= ERROR_STALE_MS;
+  return accountReadyPolicy(
+    {
+      present: Boolean(a),
+      enabled: Boolean(a?.enabled),
+      status: a?.status || '',
+      quotaUntil: a?.quotaUntil ?? null,
+      lastErrAt: a?.lastErrAt ?? null,
+      now,
+    },
+    deepaiPolicy,
+  );
 }
 
 export function accountDegraded(a: DeepaiAccount | undefined, now = Date.now()): boolean {
-  if (!a || !a.enabled || a.status !== 'error') return false;
-  return !!a.lastErrAt && (now - a.lastErrAt) < ERROR_STALE_MS;
+  return accountDegradedPolicy(
+    {
+      present: Boolean(a),
+      enabled: Boolean(a?.enabled),
+      status: a?.status || '',
+      lastErrAt: a?.lastErrAt ?? null,
+      now,
+    },
+    deepaiPolicy,
+  );
 }
 
 export function parseBalanceValue(a: DeepaiAccount): number | undefined {
@@ -246,16 +267,19 @@ export function parseBalanceValue(a: DeepaiAccount): number | undefined {
 }
 
 export function hasQuota(a: DeepaiAccount | undefined, now = Date.now()): boolean {
-  if (!a || !a.theos || !a.theos.enabled) return true;
-  const val = parseBalanceValue(a);
-  if (val === undefined) return true;
-  if (val > 0) return true;
-  if (val < 0) {
-    const refreshMs = parseRefreshAt(a.theos.refreshAt);
-    return !refreshMs || now >= refreshMs;
-  }
-  if (!a.theos.checkedAt || a.theos.checkedAt <= 0) return true;
-  return (now - a.theos.checkedAt) > ZERO_QUOTA_STALE_MS;
+  const val = a && a.theos?.enabled ? parseBalanceValue(a) : undefined;
+  const refreshMs = val !== undefined && val < 0 && a?.theos ? parseRefreshAt(a.theos.refreshAt) : 0;
+  return hasQuotaPolicy(
+    {
+      present: Boolean(a),
+      theosEnabled: Boolean(a?.theos?.enabled),
+      balance: val ?? null,
+      refreshMs: refreshMs || null,
+      checkedAt: a?.theos?.checkedAt ?? null,
+      now,
+    },
+    deepaiPolicy,
+  );
 }
 
 export function accountEligible(a: DeepaiAccount | undefined, group = '', now = Date.now()): boolean {
