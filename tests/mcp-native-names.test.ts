@@ -6,9 +6,9 @@ test('MCP dashboard and dispatch share both directions of the tool index',()=>{
   expect(verifyMcpNames((input,out)=>{
     expect(input.toString()).not.toContain('excluded');
     const {rows}=JSON.parse(input.toString());
-    const servers=rows.map(([id,name,tool]:string[])=>({id,name,tool}));
+    const servers:{id:string;name:string;tool:string}[]=rows.map(([id,name,tool]:string[])=>({id,name,tool}));
     const index=indexTools(servers,s=>[{name:s.tool}]);
-    return out.write(JSON.stringify(servers.map((s:any)=>index.nameOf(s,{name:s.tool}))));
+    return out.write(JSON.stringify(servers.map(s=>index.nameOf(s,{name:s.tool}))));
   })).toBe(422);
 });
 
