@@ -1,3 +1,4 @@
+import {verifySchedule} from './schedule-contract';
 import {verifyProviderPayload} from './provider-payload-contract';
 import {verifyProviderCatalog} from './provider-catalog-contract';
 import {verifyOrder} from './order-contract';
@@ -16,6 +17,7 @@ import {verifyVaultWriter} from './vault-contract';
 if(!process.argv[2])throw Error('Supply the built PolyGate vault library path');
 const library=resolve(process.argv[2]);
 const bindings=desktopLibrary(library);
+verifySchedule(bindings.schedule);
 verifyProviderCatalog(bindings.catalog);
 verifyProviderPayload(bindings.payload);
 verifyOrder(bindings.order);
