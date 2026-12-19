@@ -1,4 +1,10 @@
 import { createHash } from 'node:crypto';
+import { diagnosticsPolicy } from './state';
+import {
+  parseTracePolicy,
+  requestHeaderKindPolicy,
+  responseHeaderPlainPolicy,
+} from './diagnostics-policy';
 // Request-shape diagnostics. Records what a request looked like (sizes, counts, header names, whether the prompt carries an
 // <env> block with a working directory) and what the upstream answered, never prompt text, completions or credential values.
 // The Free gateway answers several different problems with the same 429, so shapes of failures are compared with successes
@@ -16,15 +22,16 @@ export function describeHeaders(headers: Headers | Record<string, any> | [string
   const h = new Headers(headers as any); const out: HeaderShape = { names: [], values: {}, identity: {}, auth: 'none' };
   h.forEach((value, name) => {
     out.names.push(name);
-    if (SECRET.test(name)) { if (name === 'authorization') out.auth = /^Bearer public$/i.test(value) ? 'Bearer public' : /^Bearer /i.test(value) ? `Bearer key (${value.length - 7} chars)` : /^Basic /i.test(value) ? 'Basic' : 'other'; return; }
-    if (PLAIN_REQUEST.test(name)) out.values[name] = value.slice(0, 160);
-    else if (IDENTITY.test(name)) out.identity[name] = `${value.match(/^[A-Za-z]{2,8}[_-]/)?.[0] || ''}…len${value.length}#${short(value)}`;
+    const kind = requestHeaderKindPolicy(name, diagnosticsPolicy);
+    if (kind === 'secret') { if (name === 'authorization') out.auth = /^Bearer public$/i.test(value) ? 'Bearer public' : /^Bearer /i.test(value) ? `Bearer key (${value.length - 7} chars)` : /^Basic /i.test(value) ? 'Basic' : 'other'; return; }
+    if (kind === 'plain') out.values[name] = value.slice(0, 160);
+    else if (kind === 'identity') out.identity[name] = `${value.match(/^[A-Za-z]{2,8}[_-]/)?.[0] || ''}…len${value.length}#${short(value)}`;
   });
   out.names.sort(); return out;
 }
 export function describeResponseHeaders(headers: Headers) {
   const names: string[] = [], values: Record<string, string> = {};
-  headers.forEach((value, name) => { names.push(name); if (PLAIN_RESPONSE.test(name)) values[name] = value.slice(0, 160); });
+  headers.forEach((value, name) => { names.push(name); if (responseHeaderPlainPolicy(name, diagnosticsPolicy)) values[name] = value.slice(0, 160); });
   return { names: names.sort(), values };
 }
 export type Shape = Record<string, any>;
@@ -75,7 +82,7 @@ export async function egressInfo(routeId: string, fetcher: (url: string, init: a
   let info: Record<string, string> | null = null;
   try {
     const r = await fetcher('https://www.cloudflare.com/cdn-cgi/trace', { signal: AbortSignal.timeout(4000), polygateQuiet: true }, routeId);
-    if (r.ok) { info = {}; for (const line of (await r.text()).split('\n')) { const [k, v] = line.split('='); if (['ip', 'colo', 'loc', 'warp', 'gateway', 'http', 'tls'].includes(k)) info[k] = v; } }
+    if (r.ok) { info = parseTracePolicy(await r.text(), diagnosticsPolicy); }
   } catch { /* an unreachable lookup is recorded as unknown */ }
   egress.set(routeId, { at: Date.now(), info }); return info;
 }

@@ -5,6 +5,8 @@ export function desktopLibrary(library:string){
   const {dlopen}=require('bun:ffi') as typeof import('bun:ffi');
   const handle=dlopen(library,{
     pg_dashboard_gate_v1:{args:['buffer','buffer_length'],returns:'i32'},
+    pg_dashboard_auth_policy_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
+    pg_diagnostics_policy_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
     pg_dashboard_session_v1:{args:['buffer','buffer_length','buffer','buffer_length','buffer','buffer_length'],returns:'u32'},
     pg_provider_schedule_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
     pg_agent_undo_v1:{args:['u32','buffer','buffer_length','buffer','buffer_length','buffer','buffer_length','buffer','buffer_length'],returns:'i32'},
@@ -44,6 +46,8 @@ export function desktopLibrary(library:string){
   });
   return {
     gate:(input:Buffer)=>handle.symbols.pg_dashboard_gate_v1(input,input),
+    authPolicy:(input:Buffer,out:Buffer)=>handle.symbols.pg_dashboard_auth_policy_v1(input,input,out,out),
+    diagnosticsPolicy:(input:Buffer,out:Buffer)=>handle.symbols.pg_diagnostics_policy_v1(input,input,out,out),
     session:(key:Buffer,input:Buffer,out:Buffer)=>handle.symbols.pg_dashboard_session_v1(key,key,input,input,out,out),
     commit:(path:Buffer,packet:Buffer)=>handle.symbols.pg_vault_commit_v1(path,path,packet,packet),
     backupPolicy:(input:Buffer,out:Buffer)=>handle.symbols.pg_backup_policy_v1(input,input,out,out),

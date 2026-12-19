@@ -124,6 +124,8 @@ export const desktopHost=bindings?(process.env.POLYGATE_V2_DESKTOP_HOST??""):und
 delete process.env.POLYGATE_V2_DESKTOP_HOST;
 const writer=bindings?vaultClient(stateDir,master,bindings.commit):vault;
 export const dashboardGate=bindings?.gate;
+export const authPolicy=bindings?.authPolicy;
+export const diagnosticsPolicy=bindings?.diagnosticsPolicy;
 export const dashboardSession=bindings?.session;
 export const providerSchedule=bindings?.schedule;
 export const agentPrune=bindings?.agentPrune;

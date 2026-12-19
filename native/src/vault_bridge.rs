@@ -15,12 +15,16 @@ mod compatible_limits;
 mod compatible_refusal;
 #[path = "storage/crypto.rs"]
 mod crypto;
+#[path = "dashboard/auth_policy.rs"]
+mod dashboard_auth_policy;
 #[path = "dashboard/session.rs"]
 mod dashboard_session;
 #[path = "dashboard/throttle.rs"]
 mod dashboard_throttle;
 #[path = "providers/deepai/policy.rs"]
 mod deepai_policy;
+#[path = "gateway/diagnostics_policy.rs"]
+mod diagnostics_policy;
 #[path = "gateway/edge_policy.rs"]
 mod edge_policy;
 #[path = "routing/eligibility.rs"]

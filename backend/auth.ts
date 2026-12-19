@@ -5,7 +5,14 @@ import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
-import { settings, persist, stateDir, deriveKey, dashboardSession, dashboardGate, equal } from './state';
+import { authPolicy, settings, persist, stateDir, deriveKey, dashboardSession, dashboardGate, equal } from './state';
+import {
+  clientIpPolicy,
+  dashboardPathPolicy,
+  hostAllowedPolicy,
+  isHttpsPolicy,
+  passwordChangePolicy,
+} from './auth-policy';
 import { GatewayError } from './queue';
 const day = 86400000;
 const loopbackHost = /^(127\.0\.0\.1|localhost|\[?::1\]?)$/i;
@@ -17,8 +24,7 @@ export function serverConfig() {
   const hops = /^\d+$/.test(process.env.POLYGATE_TRUST_PROXY || '') ? Math.min(10, Number(process.env.POLYGATE_TRUST_PROXY)) : 0;
   // POLYGATE_DASHBOARD_PATH=/polygate serves the dashboard (and, under the same prefix, the API) at https://server/polygate/ instead of the root.
   // A reverse proxy can then forward just that path and leave the rest of the site alone. Empty (the default) keeps everything at the root.
-  const rawPath = (process.env.POLYGATE_DASHBOARD_PATH || '').trim();
-  const dashboardPath = /^\/[A-Za-z0-9._~-]+(\/[A-Za-z0-9._~-]+)*\/?$/.test(rawPath) && !rawPath.split('/').some(part => part === '.' || part === '..') ? rawPath.replace(/\/$/, '') : '';
+  const dashboardPath = dashboardPathPolicy(process.env.POLYGATE_DASHBOARD_PATH || '', authPolicy);
   return {
     host, dashboardPath, desktop: process.env.POLYGATE_DESKTOP === '1',
     trustProxy: hops > 0, proxyHops: hops,
@@ -29,25 +35,44 @@ export function serverConfig() {
 }
 const bare = (h: string) => h.replace(/^\[|\]$/g, '').toLowerCase();
 export const hostAllowed = (hostHeader: string) => {
-   const cfg = serverConfig(); const name = hostHeader.startsWith('[') ? hostHeader.slice(0, hostHeader.indexOf(']') + 1).toLowerCase() : hostHeader.replace(/:\d+$/, '').toLowerCase();
-   if (cfg.allowAnyHost || loopbackHost.test(name) || cfg.allowedHosts.some(h => bare(h) === bare(name))) return true;
-  // The name the HTTPS certificate was issued for is this server's own name, even when POLYGATE_HOST was left at loopback.
-  const https = settings.https; if (!https || https.mode === 'off') return false;
-  return [https.domain, https.ip].some(h => !!h && bare(h) === bare(name));
+  const cfg = serverConfig();
+  const https = settings.https;
+  return hostAllowedPolicy(
+    {
+      hostHeader,
+      allowAnyHost: cfg.allowAnyHost,
+      allowedHosts: cfg.allowedHosts,
+      httpsActive: Boolean(https && https.mode !== 'off'),
+      httpsDomain: https?.domain ?? null,
+      httpsIp: https?.ip ?? null,
+    },
+    authPolicy,
+  );
 };
 // Each proxy appends the address it received the request from, so only the right-hand entries were written by trusted hops; everything
 // to the left of them came from the client and can be forged. The left-most entry used to be taken, which reset lockouts on every request.
 export function clientIp(req: IncomingMessage) {
   const cfg = serverConfig();
-  // A chain shorter than the number of trusted proxies means a request skipped one of them, so nothing in it can be believed: use the connection's own address.
-  if (cfg.trustProxy) { const chain = String(req.headers['x-forwarded-for'] || '').split(',').map(x => x.trim()).filter(Boolean); const f = chain.length >= cfg.proxyHops ? chain[chain.length - cfg.proxyHops] : ''; if (f) return f; }
-  return String((req as any).socket?.remoteAddress || 'unknown');
+  return clientIpPolicy(
+    {
+      trustProxy: cfg.trustProxy,
+      proxyHops: cfg.proxyHops,
+      forwardedFor: String(req.headers['x-forwarded-for'] || ''),
+      remoteAddress: String((req as any).socket?.remoteAddress || 'unknown'),
+    },
+    authPolicy,
+  );
 }
-export const isHttps = (req: IncomingMessage) => {
-  if((req.socket as any)?.encrypted)return true;
-  const mode = serverConfig().cookieSecure; if (mode === '1') return true; if (mode === '0') return false;
-  return serverConfig().trustProxy && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
-};
+export const isHttps = (req: IncomingMessage) =>
+  isHttpsPolicy(
+    {
+      socketEncrypted: Boolean((req.socket as any)?.encrypted),
+      cookieSecure: serverConfig().cookieSecure,
+      trustProxy: serverConfig().trustProxy,
+      forwardedProto: String(req.headers['x-forwarded-proto'] || ''),
+    },
+    authPolicy,
+  );
 export const loginGate=dashboardGate?new DesktopGate('login',dashboardGate):new FailureGate(5,600000);
 export const keyGate=dashboardGate?new DesktopGate('key',dashboardGate):new FailureGate(30,300000);
 // --- dashboard password ---
@@ -72,11 +97,19 @@ export function verifyPassword(password: string, adminToken: string) {
   return equal(password, adminToken); // no password configured: the admin token doubles as the dashboard password
 }
 export function changePassword(current: string, next: string, adminToken: string, ip: string) {
-  if (passwordManagedByEnv()) throw new GatewayError('The dashboard password is set by POLYGATE_ADMIN_PASSWORD; change it there.', 409);
-  const wait = loginGate.retryAfter(ip);
-  if (wait) throw new GatewayError(`Too many attempts. Try again in ${Math.ceil(wait / 60)} minute(s).`, 429, 'rate_limit_error', wait);
-  if (!verifyPassword(current, adminToken)) { loginGate.fail(ip); throw new GatewayError('Current password is incorrect', 403); }
-  if (next.length < 12) throw new GatewayError('Use a password of at least 12 characters', 400);
+  const envManaged = passwordManagedByEnv();
+  const wait = envManaged ? 0 : loginGate.retryAfter(ip);
+  const currentMatches = !envManaged && !wait ? verifyPassword(current, adminToken) : false;
+  const decision = passwordChangePolicy(
+    { envManaged, retryAfter: wait, currentMatches, nextLen: next.length },
+    authPolicy,
+  );
+  if (!decision.ok) {
+    if (decision.error === 'env_managed') throw new GatewayError('The dashboard password is set by POLYGATE_ADMIN_PASSWORD; change it there.', 409);
+    if (decision.error === 'rate_limited') throw new GatewayError(`Too many attempts. Try again in ${Math.ceil(wait / 60)} minute(s).`, 429, 'rate_limit_error', wait);
+    if (decision.error === 'wrong_password') { loginGate.fail(ip); throw new GatewayError('Current password is incorrect', 403); }
+    throw new GatewayError('Use a password of at least 12 characters', 400);
+  }
   settings.admin = { password: hashPassword(next), epoch: (settings.admin?.epoch || 0) + 1 }; persist();
   loginGate.clear(ip);
   try { if (existsSync(passwordFile)) unlinkSync(passwordFile); } catch { /* best effort */ }
