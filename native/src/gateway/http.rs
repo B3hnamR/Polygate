@@ -47,6 +47,15 @@ pub(super) async fn dispatch(
     if parts.uri.authority().is_some() {
         return Err(StatusCode::BAD_REQUEST);
     }
+    if parts.method == "POST" && parts.uri.path() == "/_v2/compatible" {
+        return super::compatible::handle(
+            &backend.client,
+            &backend.input_secret,
+            &parts.headers,
+            body,
+        )
+        .await;
+    }
     if parts.method == "POST" && parts.uri.path() == "/_v2/usage" {
         return Ok(super::usage_lookup::handle(&backend, &parts.headers, body).await);
     }

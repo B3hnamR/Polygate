@@ -1,0 +1,113 @@
+//! Direct OpenAI-compatible requests. The worker has already selected the exit.
+//! Never forward the private request headers or retry a transport failure here.
+use super::{http::strip, normalize::authorized};
+use axum::{
+    body::{Body, to_bytes},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::Response,
+};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use url::Url;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request<'a> {
+    url: String,
+    token: Option<String>,
+    #[serde(borrow)]
+    chat: Option<&'a RawValue>,
+}
+
+fn endpoint(input: &Request<'_>) -> Option<Url> {
+    let url = Url::parse(&input.url).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let path = if let Some(chat) = input.chat {
+        if !chat.get().starts_with('{') {
+            return None;
+        }
+        "/chat/completions"
+    } else {
+        "/models"
+    };
+    url.path().ends_with(path).then_some(url)
+}
+
+pub(super) async fn handle(
+    client: &reqwest::Client,
+    secret: &str,
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<Response, StatusCode> {
+    if !authorized(secret, headers) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let bytes = to_bytes(body, 32 * 1024 * 1024)
+        .await
+        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+    let input: Request<'_> = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let mut url = endpoint(&input).ok_or(StatusCode::BAD_REQUEST)?;
+    let mut chat = input.chat.map(|raw| raw.get().to_owned());
+    let mut token = input.token;
+    // The host client has automatic redirection and environment proxies disabled.
+    for _ in 0..=20 {
+        let mut request = if let Some(payload) = &chat {
+            client
+                .post(url.clone())
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(payload.clone())
+        } else {
+            client.get(url.clone())
+        };
+        if let Some(value) = &token {
+            request = request.bearer_auth(value);
+        }
+        let reply = request
+            .header(header::ACCEPT_ENCODING, "identity")
+            .send()
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let status = reply.status();
+        if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
+            && let Some(location) = reply.headers().get(header::LOCATION)
+        {
+            let next = location
+                .to_str()
+                .ok()
+                .and_then(|v| url.join(v).ok())
+                .ok_or(StatusCode::BAD_GATEWAY)?;
+            if !matches!(next.scheme(), "http" | "https")
+                || !next.username().is_empty()
+                || next.password().is_some()
+            {
+                return Err(StatusCode::BAD_GATEWAY);
+            }
+            if matches!(status.as_u16(), 301..=303) {
+                chat = None;
+            }
+            if next.origin() != url.origin() {
+                if chat.is_some() {
+                    return Err(StatusCode::BAD_GATEWAY);
+                }
+                token = None;
+            }
+            url = next;
+            continue;
+        }
+        let mut headers = reply.headers().clone();
+        strip(&mut headers);
+        headers.remove("x-pg-input");
+        headers.insert("x-pg-upstream", HeaderValue::from_static("1"));
+        let mut result = Response::new(Body::from_stream(reply.bytes_stream()));
+        *result.status_mut() = status;
+        *result.headers_mut() = headers;
+        return Ok(result);
+    }
+    Err(StatusCode::BAD_GATEWAY)
+}

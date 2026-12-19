@@ -5,6 +5,9 @@ mod assets;
 mod attempt;
 mod bounds;
 mod catalog;
+mod compatible;
+#[cfg(test)]
+mod compatible_tests;
 mod dashboard;
 #[cfg(test)]
 mod dispatch_tests;
