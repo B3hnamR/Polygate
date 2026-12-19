@@ -40,6 +40,10 @@ function nativeCompatible(exit:SelectedExit,url:string,token:string|undefined,si
   signal.throwIfAborted();
   const prefix=JSON.stringify({exit,url,token:token||undefined,provider});
   const bytes=Buffer.from(chat===undefined?prefix:prefix.slice(0,-1)+',"chat":'+chat+'}');
+  return sendNative(bytes,signal);
+}
+
+function sendNative(bytes:Buffer,signal:AbortSignal){
   return new Promise<Response>((resolve,reject)=>{
     const req=compatibleRequest(bytes,signal);
     req.once('response',reply=>{
@@ -55,6 +59,16 @@ function nativeCompatible(exit:SelectedExit,url:string,token:string|undefined,si
 export function nativeSender(url:string,token?:string,body?:string,provider?:Provider):CompatibleSender|undefined{
   if(!hasCompatibleTransport())return;
   return (exit,attempt)=>nativeCompatible(exit,url,token,attempt,body,provider);
+}
+
+export function mcpSender(url:string,method:string,headers:Record<string,string>,body?:string):CompatibleSender|undefined{
+  if(!hasCompatibleTransport())return;
+  return (exit,signal)=>{
+    signal.throwIfAborted();
+    if(exit.kind==='relay')throw Error('MCP requires a direct or proxy connection.');
+    const bytes=Buffer.from(JSON.stringify({exit,url,mcp:{method,headers,body}}));
+    return sendNative(bytes,signal);
+  };
 }
 
 export function pooledChat(kind:Provider['kind'],url:string,route:string,signal:AbortSignal,

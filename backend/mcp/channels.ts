@@ -5,7 +5,7 @@ import {spawn,spawnSync,type ChildProcess} from 'node:child_process';
 import path from 'node:path';
 import {StringDecoder} from 'node:string_decoder';
 import {settings,redactError,mcpBridge,mcpStream} from '../state';
-import {networkFetch} from '../transport';
+import {mcpFetch} from './transport';
 import {logEvent} from '../logbook';
 import type {McpServer} from '../types';
 import {SessionExpired,type Msg} from './types';
@@ -34,7 +34,7 @@ class HttpChannel implements Channel {
     // Every send has a deadline (a notification has none of its own) and stops when the channel closes. The initialization alone is left to
     // finish after a close: the session it starts has no name yet, so it can only be ended once its answer names it (below).
     const deadline = signal || AbortSignal.timeout(30000);
-    const r = await networkFetch(this.s.url!, { method: 'POST', headers: this.headers(), body: JSON.stringify(m), signal: m.method === 'initialize' ? deadline : AbortSignal.any([deadline, this.abort.signal]) }, routeOf(this.s));
+    const r = await mcpFetch(this.s.url!, { method: 'POST', headers: this.headers(), body: JSON.stringify(m), signal: m.method === 'initialize' ? deadline : AbortSignal.any([deadline, this.abort.signal]) }, routeOf(this.s));
     const sid = r.headers.get('mcp-session-id');
     // The channel was closed while this request was on its way (the initialization of a server switched off meanwhile): the session it just started is
     // closed at once, and nothing is kept.
@@ -54,7 +54,7 @@ class HttpChannel implements Channel {
     }
     const text = await r.text(); if (text.trim()) each(JSON.parse(text), x => this.onMessage?.(x));
   }
-  private endSession(sid: string) { if (this.s.url) void networkFetch(this.s.url, { method: 'DELETE', headers: { ...this.headers(), 'mcp-session-id': sid }, signal: AbortSignal.timeout(5000) }, routeOf(this.s)).then(r => r.body?.cancel()).catch(() => {}); }
+  private endSession(sid: string) { if (this.s.url) void mcpFetch(this.s.url, { method: 'DELETE', headers: { ...this.headers(), 'mcp-session-id': sid }, signal: AbortSignal.timeout(5000) }, routeOf(this.s)).then(r => r.body?.cancel()).catch(() => {}); }
   // Everything in flight is cancelled, and a named session is ended on the server. An initialization still on its way is left to finish (it is
   // short and has its own time limit) and `send` ends the session it starts, because a session that has not been named cannot be ended.
   close() { this.closed = true; const sid = this.session; this.session = ''; if (sid) this.endSession(sid); this.abort.abort(); }
@@ -64,7 +64,7 @@ class SseChannel implements Channel {
   endpoint = ''; protocolVersion?: string; onMessage?: (m: Msg) => void; onClose?: (why: string) => void; private abort = new AbortController();
   constructor(private s: McpServer) {}
   async open() {
-    const r = await networkFetch(this.s.url!, { headers: { accept: 'text/event-stream', ...(this.s.headers || {}) }, signal: this.abort.signal }, routeOf(this.s));
+    const r = await mcpFetch(this.s.url!, { headers: { accept: 'text/event-stream', ...(this.s.headers || {}) }, signal: this.abort.signal }, routeOf(this.s));
     if (!r.ok) { await r.body?.cancel().catch(() => {}); throw new Error(r.status === 401 || r.status === 403 ? `The server refused the credentials (HTTP ${r.status})` : `The server answered HTTP ${r.status}`); }
     await new Promise<void>((resolve, reject) => {
       let ready = false;
@@ -81,7 +81,7 @@ class SseChannel implements Channel {
     });
   }
   async send(m: Msg, signal?: AbortSignal) {
-    const r = await networkFetch(this.endpoint, { method: 'POST', headers: { 'content-type': 'application/json', ...(this.s.headers || {}) }, body: JSON.stringify(m), signal: AbortSignal.any([signal || AbortSignal.timeout(30000), this.abort.signal]) }, routeOf(this.s));
+    const r = await mcpFetch(this.endpoint, { method: 'POST', headers: { 'content-type': 'application/json', ...(this.s.headers || {}) }, body: JSON.stringify(m), signal: AbortSignal.any([signal || AbortSignal.timeout(30000), this.abort.signal]) }, routeOf(this.s));
     await r.body?.cancel().catch(() => {}); if (!r.ok) throw new Error(`The server answered HTTP ${r.status}`);
   }
   close() { this.abort.abort(); }
