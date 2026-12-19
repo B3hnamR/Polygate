@@ -5,6 +5,7 @@ mod diff;
 mod git_path;
 mod merge;
 mod restore;
+mod retention;
 #[cfg(test)]
 mod tests;
 use merge::{Failure, ResultBytes};
