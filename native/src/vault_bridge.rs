@@ -23,6 +23,10 @@ mod files;
 mod layout;
 #[path = "routing/network.rs"]
 mod network_route;
+#[path = "routing/order_bridge.rs"]
+mod order_bridge;
+#[path = "routing/rank.rs"]
+mod rank;
 #[path = "storage/vault.rs"]
 mod vault;
 #[path = "storage/vault_write.rs"]

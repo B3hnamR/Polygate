@@ -1,7 +1,7 @@
 //! Stable model order after provider eligibility and request-specific filters.
 use std::cmp::Ordering;
 
-#[derive(Clone, Copy, serde::Deserialize)]
+#[derive(Clone, Copy)]
 pub(super) struct Rank(pub bool, pub f64, pub f64, pub f64);
 
 impl Rank {
