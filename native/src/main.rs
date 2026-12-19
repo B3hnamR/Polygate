@@ -6,6 +6,8 @@ mod desktop;
 mod gateway;
 #[path = "agent/inspect.rs"]
 mod git_inspection;
+#[path = "mcp/program.rs"]
+mod mcp_program;
 mod protocol;
 mod providers;
 mod routing;
@@ -24,6 +26,13 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .eq([std::ffi::OsString::from("--agent-capture")])
     {
         agent_capture::run()?;
+        return Ok(());
+    }
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsString::from("--mcp-stdio")])
+    {
+        mcp_program::run()?;
         return Ok(());
     }
     desktop::run()
