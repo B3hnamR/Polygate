@@ -2,6 +2,7 @@
 mod access;
 mod batch;
 mod client;
+mod dispatch;
 mod events;
 mod lifecycle;
 mod names;
@@ -16,6 +17,9 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
+    Dispatch {
+        target: dispatch::Target,
+    },
     Access {
         identity: access::Identity,
     },
@@ -61,6 +65,7 @@ enum Request {
 }
 fn convert(input: &[u8]) -> Option<Vec<u8>> {
     match serde_json::from_slice(input).ok()? {
+        Request::Dispatch { target } => serde_json::to_vec(&dispatch::resolve(target)).ok(),
         Request::Access { identity } => serde_json::to_vec(access::check(identity)).ok(),
         Request::Visible { grants } => serde_json::to_vec(&access::visible(grants)).ok(),
         Request::Pending { command } => pending::update(command),
