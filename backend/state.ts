@@ -1,4 +1,5 @@
-import {desktopVault} from './storage/native-vault';
+import {vaultClient} from './storage/native-vault';
+import {desktopLibrary} from './native-library';
 import {drainHistory,nativeClear,nativeRecord,nativeRoute} from './storage/native-activity';
 import {activityStore} from './storage/activity';
 import {nativeWrite} from './storage/model-writer';
@@ -108,19 +109,20 @@ export function noLimitDefaults(s: any) {
 }
 const vault=providerVault(stateDir,master,writeFileAtomic);
 // The isolated SQL fixture has a scripted parent and no native binary.
-function settingsWriter(){
-  if(readOnly||!nativeEnabled)return vault;
+function loadLibrary(){
+  if(readOnly||!nativeEnabled)return;
   if(!databaseReady())throw Error('Native database handshake required');
   const library=process.env.POLYGATE_V2_VAULT;
   delete process.env.POLYGATE_V2_VAULT;
   if(!library){
-    if(process.env.POLYGATE_HARNESS==='1'&&process.env.POLYGATE_V2_QUEUE==='synthetic')return vault;
+    if(process.env.POLYGATE_HARNESS==='1'&&process.env.POLYGATE_V2_QUEUE==='synthetic')return;
     throw Error('Native settings library required');
   }
-  return desktopVault(stateDir,master,library);
+  return desktopLibrary(library);
 }
-const writer=settingsWriter();
-export const locateCompatiblePage='locatePage' in writer?writer.locatePage:undefined;
+const bindings=loadLibrary();
+const writer=bindings?vaultClient(stateDir,master,bindings.commit):vault;
+export const locateCompatiblePage=bindings?.locatePage;
 function load(): Settings {
   if (!existsSync(configPath)) return initialSettings();
   try {
