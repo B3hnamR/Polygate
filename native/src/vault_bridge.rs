@@ -27,6 +27,8 @@ mod layout;
 mod network_route;
 #[path = "routing/order_bridge.rs"]
 mod order_bridge;
+#[path = "providers/payload_bridge.rs"]
+mod payload_bridge;
 #[path = "providers/bridge.rs"]
 mod provider_bridge;
 #[path = "routing/rank.rs"]
