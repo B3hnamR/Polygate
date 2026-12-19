@@ -15,6 +15,8 @@ pub(super) enum Command {
     },
     Cancel {
         id: u64,
+        #[serde(default)]
+        caller: bool,
     },
     Incoming {
         method: String,
@@ -37,8 +39,13 @@ pub(super) fn plan(command: Command) -> Value {
         Ready { protocol } => {
             json!({"protocol":negotiate(&protocol),"message":{"jsonrpc":"2.0","method":"notifications/initialized"}})
         }
-        Cancel { id } => {
-            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id,"reason":"Timed out in Polygate"}})
+        Cancel { id, caller } => {
+            let reason = if caller {
+                "Cancelled in Polygate"
+            } else {
+                "Timed out in Polygate"
+            };
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id,"reason":reason}})
         }
         Incoming { method, identified } => match (identified, method.as_str()) {
             (true, "") => json!({"action":"settle"}),

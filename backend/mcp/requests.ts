@@ -53,13 +53,13 @@ export class Requests{
       this.channel.onClose?.('MCP request tracking failed');
     }
   }
-  private cancel(id:number,reason:unknown){
+  private cancel(id:number,reason:unknown,caller=false){
     const waiter=this.take(id);
     if(!waiter)return;
     waiter.reject(reason);
     waiter.abort.abort(reason);
     void Promise.resolve().then(()=>{
-      if(!this.closed)return this.channel.send(control({kind:'cancel',id},this.bridge));
+      if(!this.closed)return this.channel.send(control({kind:'cancel',id,caller},this.bridge));
     }).catch(()=>{});
   }
   receive(m:Msg){
@@ -75,7 +75,7 @@ export class Requests{
     return new Promise((resolve,reject)=>{
       const abort=new AbortController();
       const id=this.queue.begin(now()+Math.ceil(timeout));
-      const cancel=()=>this.cancel(id,signal?.reason);
+      const cancel=()=>this.cancel(id,signal?.reason,true);
       const detach=()=>signal?.removeEventListener('abort',cancel);
       this.waiters.set(id,{resolve,reject,abort,detach,timeout});
       signal?.addEventListener('abort',cancel,{once:true});

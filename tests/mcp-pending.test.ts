@@ -39,6 +39,7 @@ test('caller cancellation after send releases the pending tool without affecting
   const b=requests.send('tools/list',{},4000);
   controller.abort(Error('caller left'));
   await expect(a).rejects.toThrow('caller left');
+  expect(sent[2].params).toEqual({requestId:1,reason:'Cancelled in Polygate'});
   expect(signals[0].aborted).toBe(true);
   expect(signals[1].aborted).toBe(false);
   requests.receive({jsonrpc:'2.0',id:1,result:'late'});
@@ -55,6 +56,7 @@ test('nearest deadline wins, then close rejects outstanding calls with no extra 
   const b=requests.send('tools/call',{},15);
   await expect(b).rejects.toThrow('No answer');
   expect(signals[1].aborted).toBe(true);
+  expect(sent[2].params.reason).toBe('Timed out in Polygate');
   requests.close(Error('gone'));
   await expect(a).rejects.toThrow('gone');
   await expect(requests.send('tools/list',{},1)).rejects.toThrow('Disconnected');

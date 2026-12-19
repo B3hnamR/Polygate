@@ -4,7 +4,7 @@ import {PROTOCOLS} from './protocol';
 export type Control=
   | {kind:'start';version:string}
   | {kind:'ready';protocol:string}
-  | {kind:'cancel';id:number}
+  | {kind:'cancel';id:number;caller?:boolean}
   | {kind:'incoming';method:string;identified:boolean}
   | {kind:'page';page:number;more:boolean;repeated:boolean};
 
@@ -14,7 +14,7 @@ function reference(c:Control):any{
       clientInfo:{name:'Polygate',title:'Polygate MCP hub',version:c.version}};
     case 'ready':return {protocol:PROTOCOLS.includes(c.protocol)?c.protocol:PROTOCOLS[0],
       message:{jsonrpc:'2.0',method:'notifications/initialized'}};
-    case 'cancel':return {jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:c.id,reason:'Timed out in Polygate'}};
+    case 'cancel':return {jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:c.id,reason:c.caller?'Cancelled in Polygate':'Timed out in Polygate'}};
     case 'page':return !c.more?'done':c.repeated?'cycle':c.page>=20?'limit':'next';
     case 'incoming':
       if(!c.identified)return {action:c.method==='notifications/tools/list_changed'?'refresh':'ignore'};

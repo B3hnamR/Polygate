@@ -6,7 +6,7 @@ import type {Channel} from '../backend/mcp/channels';
 import type {Msg} from '../backend/mcp/types';
 
 test('control contract compares replies without forwarding tool arguments',()=>{
-  expect(verifyMcpClient((input,out)=>out.write(JSON.stringify(control(JSON.parse(input.toString()).command))))).toBe(31);
+  expect(verifyMcpClient((input,out)=>out.write(JSON.stringify(control(JSON.parse(input.toString()).command))))).toBe(32);
 });
 
 test('a repeated cursor stops pagination and closed clients ignore late messages',async()=>{
