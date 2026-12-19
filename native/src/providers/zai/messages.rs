@@ -2,7 +2,7 @@
 use super::truthy;
 use serde_json::{Value, json};
 
-fn string(v: Option<&Value>) -> String {
+pub(super) fn string(v: Option<&Value>) -> String {
     match v {
         None => "undefined".into(),
         Some(Value::String(s)) => s.clone(),
@@ -89,7 +89,7 @@ fn tool(call: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
-fn convert(messages: &[Value]) -> Result<Vec<Value>, String> {
+pub(super) fn convert(messages: &[Value]) -> Result<Vec<Value>, String> {
     let mut result: Vec<Value> = Vec::new();
     for row in messages {
         let mut content = parts(&row["content"])?;

@@ -4,15 +4,13 @@ use super::provider_bridge::{transform, truthy};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-#[path = "zai/annotate.rs"]
-mod annotate;
 #[path = "qwenwork/blocks.rs"]
 mod blocks;
 #[path = "deepai/mod.rs"]
 mod deepai;
 #[path = "qwenwork/messages.rs"]
 mod messages;
-#[path = "zai/messages.rs"]
+#[path = "zai/mod.rs"]
 mod zai;
 
 #[derive(Deserialize)]
@@ -37,10 +35,10 @@ fn prepare(req: Request) -> Result<Value, &'static str> {
         return Err("messages");
     }
     if req.kind == "zai-annotate" {
-        return annotate::prepare(chat);
+        return zai::annotations(chat);
     }
     if req.kind == "zai-blocks" {
-        return Ok(zai::prepare(&chat));
+        return Ok(zai::blocks(&chat));
     }
     if req.kind == "deepai-compact" {
         return deepai::fit(chat).ok_or("messages");
