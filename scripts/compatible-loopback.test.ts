@@ -1,3 +1,4 @@
+import {clientHeaders} from '../backend/providers/zai/pool';
 import {deepaiFetch} from '../backend/providers/deepai/pool';
 import {pooledChat} from '../backend/providers/native-transport';
 // Run by the ignored input_loopback test with a real, isolated Axum parent.
@@ -44,13 +45,19 @@ test.if(!!process.env.PG_INPUT_TEST_PARENT)('native provider streaming keeps pri
     configureInput(process.env.PG_INPUT_TEST_PARENT!,'synthetic-input',true);
     const origin='http://127.0.0.1:'+provider.port;
     const chat={messages:[],model:'demo',stream:true};
-    const send=(kind:'workbuddy'|'qwenwork',path:string,extra:Record<string,string>={})=>
+    const send=(kind:'workbuddy'|'qwenwork'|'zai',path:string,extra:Record<string,string>={})=>
       pooledChat(kind,origin+path,'direct',AbortSignal.timeout(2000),
         {authorization:'Bearer demo','content-type':'application/json',...extra},chat);
     for(const [kind,path] of [['workbuddy','/v2/chat/completions'],['qwenwork','/v1/messages'],['qwenwork','/v1/chat/completions']] as const){
       expect(await (await send(kind,path)).text()).toBe('data: ok\n\n');
       expect(seen.pop()).toEqual([path,'Bearer demo',false,chat]);
     }
+    const messages='/zcode-plan/anthropic/v1/messages';
+    const fields=clientHeaders('demo','fixture',false);
+    expect(await (await send('zai',messages,fields)).text()).toBe('data: ok\n\n');
+    expect(seen.pop()).toEqual([messages,'Bearer demo',false,chat]);
+    await expect(send('zai','/v1/messages',fields)).rejects.toThrow();
+    await expect(send('zai',messages,{...fields,'x-device-mid':'billing-only'})).rejects.toThrow();
     await expect(send('qwenwork','/v1/messages',{'x-pg-input':'bad'})).rejects.toThrow();
     expect(seen).toHaveLength(0);
     await expect(send('workbuddy','/redirect/v2/chat/completions')).rejects.toThrow();

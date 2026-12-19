@@ -8,6 +8,7 @@ use url::Url;
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum Provider {
+    Zai { headers: BTreeMap<String, String> },
     Deepai { headers: BTreeMap<String, String> },
     Qwenwork { headers: BTreeMap<String, String> },
     Workbuddy { headers: BTreeMap<String, String> },
@@ -27,6 +28,31 @@ impl Provider {
             return true;
         }
         match self {
+            Self::Zai { .. } => matches!(
+                key,
+                "accept-language"
+                    | "http-referer"
+                    | "sec-fetch-mode"
+                    | "anthropic-version"
+                    | "anthropic-beta"
+                    | "x-api-key"
+                    | "user-agent"
+                    | "x-client-language"
+                    | "x-client-timezone"
+                    | "x-os-category"
+                    | "x-os-version"
+                    | "x-platform"
+                    | "x-release-channel"
+                    | "x-title"
+                    | "x-zcode-agent"
+                    | "x-zcode-query-source"
+                    | "x-zcode-app-version"
+                    | "x-zcode-session-type"
+                    | "x-query-id"
+                    | "x-request-id"
+                    | "x-zcode-trace-id"
+                    | "x-session-id"
+            ),
             Self::Deepai { .. } => matches!(
                 key,
                 "api-key"
@@ -62,6 +88,9 @@ impl Provider {
     pub(super) fn headers(&self, url: &Url) -> Result<HeaderMap, StatusCode> {
         let messages = url.path().ends_with("/v1/messages");
         let fields = match self {
+            Self::Zai { headers } if url.path().ends_with("/zcode-plan/anthropic/v1/messages") => {
+                headers
+            }
             Self::Deepai { headers }
                 if url.path().ends_with("/deepai_code/responses")
                     || url.path().ends_with("/deepai_code/chat/completions") =>
@@ -84,7 +113,7 @@ impl Provider {
             let name =
                 HeaderName::from_bytes(key.as_bytes()).map_err(|_| StatusCode::BAD_REQUEST)?;
             let mut field = HeaderValue::from_str(value).map_err(|_| StatusCode::BAD_REQUEST)?;
-            if matches!(self, Self::Deepai { .. })
+            if matches!(self, Self::Deepai { .. } | Self::Zai { .. })
                 || matches!(
                     key.as_str(),
                     "authorization" | "x-api-key" | "x-session-id" | "x-session-affinity"

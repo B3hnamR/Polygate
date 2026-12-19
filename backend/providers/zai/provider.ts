@@ -1,3 +1,4 @@
+import {nativeSender} from '../native-transport';
 import {convertMessages,SSE_BOUNDARY,sseData} from '../messages-stream';
 import {zaiUsage,isOverload} from '../messages-reference';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -354,7 +355,10 @@ async function fetchZai(url: string, init: any, routeId: string) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(Object.assign(new Error('Z.ai upstream read timed out.'), { retryable: true })), timeoutMs);
   try {
-    const response = await networkFetch(url, { ...init, signal: AbortSignal.any([init.signal, controller.signal]) }, routeId);
+    const send = nativeSender(url, undefined, init.body, {kind:'zai', headers:init.headers});
+    const response = await networkFetch(url, {
+      ...init, redirect: 'error', signal: AbortSignal.any([init.signal, controller.signal]),
+    }, routeId, send);
     if (!response.body) return response;
     return new Response(idleUpstream(response.body, init.signal, timeoutMs), { status: response.status, headers: response.headers });
   } catch (error) {
