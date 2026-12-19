@@ -1,3 +1,4 @@
+import {verifyRefusals} from './refusal-contract';
 import {verifyChat} from './chat-contract';
 import {verifyPages} from './page-contract';
 import {resolve} from 'node:path';
@@ -10,5 +11,6 @@ const library=resolve(process.argv[2]);
 const bindings=desktopLibrary(library);
 verifyPages(bindings.locatePage);
 verifyChat(bindings.encodeChat,bindings.chatLimit);
+verifyRefusals(bindings.classifyRefusal);
 verifyVaultWriter((root,key)=>vaultClient(root,key,bindings.commit));
-console.log('Verified Rust chat requests, output limits, catalog pages, saves, rollback, key mismatch, tamper rejection and recovery.');
+console.log('Verified Rust chat requests, output limits, refusals, catalog pages, saves, rollback, key mismatch, tamper rejection and recovery.');
