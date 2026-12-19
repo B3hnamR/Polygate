@@ -1,6 +1,26 @@
+import {transform,type ProviderBridge} from '../native-transform';
 
 /** SSE block encoder converting Freebuff `/api/chat/stream` events into OpenAI chunks. */
 export class WebStreamEncoder {
+  constructor(private readonly bridge?:ProviderBridge) {}
+
+  private nativeFrame(block:string,bridge:ProviderBridge) {
+    const invalid=()=>Error('Invalid native Freebuff frame.');
+    const ids=[...this.toolIndex.keys()];
+    const result=transform({op:'frame',block,ids},bridge,invalid);
+    if(!result || typeof result.output!=='string' || typeof result.done!=='boolean'
+      || (result.thread!==null && typeof result.thread!=='string')
+      || (result.error!==null && (typeof result.error!=='string'||!result.done))
+      || !Array.isArray(result.ids) || result.ids.some((id:unknown)=>typeof id!=='string'||!id)
+      || new Set(result.ids).size!==result.ids.length
+      || ids.some((id,i)=>id!==result.ids[i]))throw invalid();
+    for(const id of result.ids.slice(ids.length))this.toolSlot(id);
+    this.hasToolCalls=this.toolIndex.size>0;
+    this.lastThreadId=result.thread??this.lastThreadId;
+    this.upstreamError=result.error;
+    return {output:result.output as string,done:result.done as boolean};
+  }
+
   private toolIndex = new Map<string, number>();
   private nextToolIndex = 0;
   hasToolCalls = false;
@@ -26,6 +46,7 @@ export class WebStreamEncoder {
   }
 
   encodeBlock(block: string): { output: string; done: boolean } {
+    if(this.bridge)return this.nativeFrame(block,this.bridge);
     const textParts: string[] = [];
     const reasoningParts: string[] = [];
     const toolParts: Array<Record<string, unknown>> = [];

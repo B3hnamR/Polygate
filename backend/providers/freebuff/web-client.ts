@@ -1,3 +1,4 @@
+import {freebuffPolicy} from '../../state';
 import { cancellable } from '../../cancel';
 import { GatewayError } from '../../queue';
 import { networkFetch } from '../../transport';
@@ -125,7 +126,7 @@ export async function webChatStream(opts: {
     const text = await resp.text().catch(() => '');
     throw new GatewayError(`Freebuff web chat HTTP ${resp.status}: ${text.slice(0, 400)}`, resp.status);
   }
-  const encoder = new WebStreamEncoder();
+  const encoder = new WebStreamEncoder(freebuffPolicy);
   const reader = resp.body?.getReader();
   if (!reader) {
     return {

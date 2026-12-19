@@ -1,5 +1,6 @@
 //! Freebuff's local model policy and workspace prompt conversion.
 mod catalog;
+mod stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -10,6 +11,10 @@ fn trim(s: &str) -> &str {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Request {
+    Frame {
+        block: String,
+        ids: Vec<String>,
+    },
     Resolve {
         requested: String,
         chain: Vec<String>,
@@ -61,6 +66,7 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
             now,
         } => json!(catalog::resolve(&requested, &chain, now)),
         Request::List { now, rows, prices } => Value::Array(catalog::list(now, &rows, &prices)?),
+        Request::Frame { block, ids } => stream::encode(&block, ids),
         Request::Prompt { messages } => json!(prompt(&messages)),
     };
     serde_json::to_vec(&result).ok()
