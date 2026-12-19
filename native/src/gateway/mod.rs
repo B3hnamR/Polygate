@@ -14,6 +14,8 @@ mod dashboard;
 mod dispatch_tests;
 mod events;
 mod freebuff_http;
+#[cfg(test)]
+mod freebuff_http_tests;
 mod grants;
 mod health;
 mod http;
