@@ -31,6 +31,8 @@ mod order_bridge;
 mod payload_bridge;
 #[path = "providers/bridge.rs"]
 mod provider_bridge;
+#[path = "providers/schedule.rs"]
+mod provider_schedule;
 #[path = "routing/rank.rs"]
 mod rank;
 #[path = "storage/vault.rs"]
