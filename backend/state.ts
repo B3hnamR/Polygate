@@ -122,6 +122,7 @@ function loadLibrary(){
 }
 const bindings=loadLibrary();
 const writer=bindings?vaultClient(stateDir,master,bindings.commit):vault;
+export const pickNetworkRoute=bindings?.pickRoute;
 export const classifyCompatibleRefusal=bindings?.classifyRefusal;
 export const compatibleLimit=bindings?.chatLimit;
 export const encodeCompatibleChat=bindings?.encodeChat;

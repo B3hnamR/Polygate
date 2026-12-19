@@ -1,8 +1,9 @@
+import {networkIndex} from './routing/network';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { cancellable, isCancelled, cancelledError, stopIfCancelled, detached } from './cancel';
 import { promisify } from 'node:util';
-import { settings, persist, redactError, tallyRoute } from './state';
+import { settings, persist, redactError, tallyRoute, pickNetworkRoute } from './state';
 import { GatewayError } from './queue';
 import type { Route, Provider, ProviderRoutes } from './types';
 import { socksBridge, parseSocksUrl } from './socks-bridge';
@@ -222,6 +223,20 @@ export function providerRoutes(p: Provider): ProviderRoutes | undefined {
 }
 const spreadAt = new Map<string, number>();
 const routeUsable = (r: Route | undefined, kind?: string): r is Route => !!r && r.enabled && carries(r, kind) && !coolingDownFor(r, kind) && (r.kind !== 'warp' || !!warpTarget(kind, true)) && groupCan(r, kind);
+function listedRoute(p:Provider,set:ProviderRoutes,peek:boolean,current?:Route,tried:readonly string[]=[]){
+  const routes=set.ids.map(id=>findRoute(id));
+  const rows=routes.map(route=>({
+    available:routeUsable(route,p.kind),
+    excluded:!!route&&(route.id===current?.id||tried.includes(route.id)),
+  }));
+  const rotate=!current&&!!set.spread;
+  const at=rotate?spreadAt.get(p.id)??0:0;
+  const index=networkIndex(rows,rotate?'rotate':'ordered',at,pickNetworkRoute);
+  if(index<0)return;
+  if(rotate&&!peek&&rows.filter(r=>r.available).length>1)spreadAt.set(p.id,at+1);
+  return routes[index];
+}
+
 function whyNot(id: string, kind?: string): string {
   const r = settings.routes.find(x => x.id === id);
   if (!r) return `${id} was deleted`;
@@ -249,11 +264,8 @@ export function routeForProvider(p: Provider, model: string, peek=false): Route 
   if (!set) return routeFor(model, '', p.kind, peek);
   // Every connection is paused: that is the user's choice, so nothing else is tried, not even the backup exits.
   if (!set.ids.length) throw new GatewayError(`Every route of ${p.name} is paused. Resume one on the Routing page.`, 503, 'route_unavailable');
-  const usable = set.ids.map(id => findRoute(id)).filter((r): r is Route => routeUsable(r, p.kind));
-  if (usable.length) {
-    if (set.spread && usable.length > 1) { const at = spreadAt.get(p.id) || 0; if (!peek) spreadAt.set(p.id, at + 1); return usable[at % usable.length]; }
-    return usable[0];
-  }
+  const chosen=listedRoute(p,set,peek);
+  if(chosen)return chosen;
   // Nothing in the list can take it. OpenCode Free and Kilo may be allowed the backup exits; every other provider stays inside its list.
   if (set.backups) { const from = settings.routes.find(r => r.id === set.ids[0]) || settings.routes.find(r => r.id === 'direct'); const alt = from && exhaustedAlternative(from, set.paused, p.kind); if (alt) return alt; }
   throw new GatewayError(`None of the routes chosen for ${p.name} can take this request right now: ${set.ids.map(id => whyNot(id, p.kind)).join('; ')}. ${(p.kind === 'free' || p.kind === 'kilo') && !set.backups && settings.exhaustedFailover !== false ? 'Its own route list does not allow the backup exits: on the Routing page, choose "Let it move on to the backup exits", or change its routes on the Providers page.' : 'Change them on the Providers page.'}`, 503, 'route_unavailable');
@@ -264,8 +276,8 @@ export function routeForProvider(p: Provider, model: string, peek=false): Route 
 export function routeAfter(p: Provider, current: Route, tried: readonly string[] = []): Route | undefined {
   if (p.kind === 'zai' && zaiSteadyOnly()) return;
   const set = providerRoutes(p);
-  const next = set ? set.ids.map(id => findRoute(id)).filter((r): r is Route => routeUsable(r, p.kind) && r.id !== current.id) : failoverRoutes(current, p.kind);
-  return next.find(r => !tried.includes(r.id)) || (tried.length ? undefined : next[0]);
+  if(set)return listedRoute(p,set,true,current,tried);
+  return failoverRoutes(current,p.kind).find(r=>!tried.includes(r.id));
 }
 // The route to move to when the one in use has used up the allowance of its address (OpenCode Free's, or Kilo's). `tried` are the exits this
 // request already went through, so an exit whose mark did not stick is not tried twice.
@@ -274,7 +286,7 @@ export function exhaustedRouteAfter(p: Provider, current: Route, tried: readonly
   const set = providerRoutes(p);
   if (!set) return exhaustedAlternative(current, tried, p.kind);
   if (!set.ids.length) return;
-  const next = set.ids.map(id => findRoute(id)).find((r): r is Route => routeUsable(r, p.kind) && r.id !== current.id && !tried.includes(r.id));
+  const next=listedRoute(p,set,true,current,tried);
   return next || (set.backups ? exhaustedAlternative(current, [...(set.paused || []), ...tried], p.kind) : undefined);
 }
 // Spread: every attempt picks again. Otherwise a failed connection moves on to the next route.
