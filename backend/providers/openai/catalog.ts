@@ -1,6 +1,6 @@
 import {completeList,pickerIds,refreshRows} from './discovery';
 import {cancellable} from '../../cancel';
-import {networkFetch} from '../../transport';
+import {compatibleFetch} from './transport';
 import {GatewayError} from '../../queue';
 import {readPage} from './page';
 import {locateCompatiblePage,redactError} from '../../state';
@@ -8,10 +8,7 @@ import type {Provider} from '../../types';
 
 type Connection=Pick<Provider,'baseUrl'|'apiKey'>;
 function requestModels(input:Connection,routeId:string){
-  return networkFetch(input.baseUrl.replace(/\/$/,'')+'/models',{
-    headers:input.apiKey?{authorization:'Bearer '+input.apiKey}:{},
-    signal:cancellable(15000),
-  },routeId);
+  return compatibleFetch(input.baseUrl.replace(/\/$/,'')+'/models',input.apiKey,routeId,cancellable(15000));
 }
 
 export async function compatibleCatalog(p:Provider,route:()=>string){

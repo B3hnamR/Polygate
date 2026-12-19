@@ -8,7 +8,7 @@ delete process.env.POLYGATE_V2_INPUT;
 delete process.env.POLYGATE_V2_PARENT;
 if (!inputSecret || !parentAddress) throw new Error('Missing native request converter');
 const { configureInput }=await import('./native-input');
-configureInput(parentAddress,inputSecret);
+configureInput(parentAddress,inputSecret,true);
 const { startGateway } = await import('./main');
 if (process.env.PG_V2_SMOKE === '1') {
   (await import('./storage/vault-smoke')).verifyNativeVault();

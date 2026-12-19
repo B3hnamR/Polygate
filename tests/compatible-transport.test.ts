@@ -1,0 +1,74 @@
+import {test,expect} from 'bun:test';
+import {gzipSync} from 'node:zlib';
+import {configureInput,clearInput} from '../backend/native-parent';
+import {compatibleFetch} from '../backend/providers/openai/transport';
+
+const api='http://127.0.0.1:1/v1';
+const headers={'x-pg-upstream':'1'};
+async function fixture(handler:(r:Request)=>Promise<Response>,check:()=>Promise<void>){
+  const server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:handler});
+  configureInput('127.0.0.1:'+server.port,'synthetic',true);
+  try{await check();}finally{clearInput();server.stop(true);}
+}
+
+test('direct compatible chat streams before completion and preserves the exact wire payload',async()=>{
+  let end!:()=>void;
+  let received:any;
+  await fixture(async req=>{
+    received=[req.headers.get('x-pg-input'),new URL(req.url).pathname,await req.text()];
+    return new Response(new ReadableStream({
+      start(c){
+        c.enqueue(new TextEncoder().encode('first'));
+        end=()=>{c.enqueue(new TextEncoder().encode('last'));c.close();};
+      }
+    }),{headers});
+  },async()=>{
+    const url=api+'/chat/completions';
+    const result=await compatibleFetch(url,'demo','direct',AbortSignal.timeout(3000),'{"x":2.00}');
+    expect(received).toEqual(['synthetic','/_v2/compatible','{"url":"'+url+'","token":"demo","chat":{"x":2.00}}']);
+    expect(result.headers.has('x-pg-upstream')).toBe(false);
+    const reader=result.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('first');
+    end();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('last');
+    expect((await reader.read()).done).toBe(true);
+  });
+});
+
+test('direct model list distinguishes HTTP failures from parent failures without replay',async()=>{
+  let calls=0;
+  await fixture(async req=>{
+    calls++;
+    const data:any=await req.json();
+    if(data.chat||data.token||!data.url.endsWith('/models'))throw Error('wrong envelope');
+    if(calls===1)return new Response(gzipSync('limit'),{status:429,headers:{...headers,'retry-after':'9','content-encoding':'gzip'}});
+    return new Response('internal failure',{status:502});
+  },async()=>{
+    const send=()=>compatibleFetch(api+'/models',undefined,'direct',AbortSignal.timeout(2000));
+    const reply=await send();
+    expect(reply.status).toBe(429);
+    expect(reply.headers.get('retry-after')).toBe('9');
+    expect(await reply.text()).toBe('limit');
+    await expect(send()).rejects.toThrow('connection failed');
+    expect(calls).toBe(2);
+  });
+});
+
+test('abort interrupts an open stream and a missing route never goes direct',async()=>{
+  let calls=0;
+  await fixture(async ()=>{
+    calls++;
+    return new Response(new ReadableStream({start(c){c.enqueue(new Uint8Array([42]));}}),{headers});
+  },async()=>{
+    const cancel=new AbortController();
+    await expect(compatibleFetch('https://example.invalid/models',undefined,'does-not-exist',cancel.signal)).rejects.toThrow();
+    expect(calls).toBe(0);
+    const result=await compatibleFetch(api+'/models',undefined,'direct',cancel.signal);
+    const reader=result.body!.getReader();
+    expect((await reader.read()).value?.[0]).toBe(42);
+    const pending=reader.read();
+    cancel.abort();
+    await expect(pending).rejects.toThrow();
+    expect(calls).toBe(1);
+  });
+},4000);

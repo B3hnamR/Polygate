@@ -623,9 +623,9 @@ async function viaWarp(route:Route,url:string,init:any,quiet:boolean){
   }
   throw new GatewayError('Cloudflare WARP has no usable tunnel for this request.',503,'route_unavailable');
 }
-export async function networkFetch(raw: string|URL|Request, init: any = {}, explicit?: string): Promise<Response> {
+export async function networkFetch(raw: string|URL|Request, init: any = {}, explicit?: string, direct?:()=>Promise<Response>): Promise<Response> {
   const url=typeof raw==='string'?raw:raw instanceof URL?raw.toString():raw.url;
-  const local=new URL(url);if(LOOPBACK.includes(local.hostname)) return fetch(url,init);
+  const local=new URL(url);if(LOOPBACK.includes(local.hostname)) return direct?direct():fetch(url,init);
   const id=explicit||routeContext.getStore()?.routeId||settings.routeId;
   const route=findRoute(id);
   if(!route)throw new GatewayError('Network route is disabled or missing',503,'route_unavailable');
@@ -682,7 +682,7 @@ export async function networkFetch(raw: string|URL|Request, init: any = {}, expl
         response=await fetch(url,{...init,proxy:await usableProxy(proxyUrl)});
       }
     }
-    else response=await fetch(url,init);
+    else response=await (direct&&route.kind==='direct'?direct():fetch(url,init));
     if(route.kind==='relay'&&response.status===403&&await relayRefusedHost(response)){await response.body?.cancel().catch(()=>{});response=new Response(JSON.stringify({error:{message:`This relay (${route.name}) is an older version that only forwards to OpenCode and Kilo. Press Update on the Relays page so it can reach any host.`,type:'relay_host_not_allowed'}}),{status:400,headers:{'content-type':'application/json'}});}
     finishAttempt(attempt,response);
     // A 429 with a Retry-After that counts down to the daily reset is probably this exit's allowance, but is confirmed first (judgeExhaustion); the gateway learns of it by request id.
