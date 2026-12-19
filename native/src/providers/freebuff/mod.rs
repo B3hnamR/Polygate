@@ -1,6 +1,8 @@
 //! Freebuff's local model policy and workspace prompt conversion.
 mod catalog;
+mod catalog_cache;
 mod economy;
+mod live_catalog;
 mod session;
 mod stream;
 use serde::Deserialize;
@@ -13,6 +15,10 @@ fn trim(s: &str) -> &str {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Request {
+    Catalog {
+        slot: String,
+        command: catalog_cache::Command,
+    },
     Session {
         row: Value,
         model: String,
@@ -73,6 +79,7 @@ fn prompt(messages: &[Value]) -> String {
 
 fn convert(input: &[u8]) -> Option<Vec<u8>> {
     let result = match serde_json::from_slice(input).ok()? {
+        Request::Catalog { slot, command } => catalog_cache::run(slot, command)?,
         Request::Economy {
             previous,
             freebucks,
@@ -105,6 +112,10 @@ pub unsafe extern "C" fn pg_freebuff_policy_v1(
     out: *mut u8,
     capacity: u64,
 ) -> i32 {
+    // Mutations return booleans. Never replay a cooldown reservation on resize.
+    if capacity < 5 {
+        return -5;
+    }
     // SAFETY: disjoint buffers as required by the caller contract.
     unsafe { crate::provider_bridge::transform(convert, input, len, out, capacity) }
 }
