@@ -27,6 +27,8 @@ mod dashboard_auth_policy;
 mod dashboard_session;
 #[path = "dashboard/throttle.rs"]
 mod dashboard_throttle;
+#[path = "providers/deepai/identity.rs"]
+mod deepai_identity;
 #[path = "providers/deepai/policy.rs"]
 mod deepai_policy;
 #[path = "gateway/diagnostics_policy.rs"]

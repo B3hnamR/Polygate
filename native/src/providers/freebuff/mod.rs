@@ -3,6 +3,7 @@ mod catalog;
 mod catalog_cache;
 #[cfg(test)]
 mod catalog_tests;
+mod device_policy;
 mod economy;
 mod lifecycle;
 mod live_catalog;
@@ -45,6 +46,9 @@ enum Request {
     },
     Signing {
         command: signing::Request,
+    },
+    Device {
+        command: device_policy::Request,
     },
     Frame {
         block: String,
@@ -105,6 +109,7 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
         Request::Pool { command } => pool_policy::run(command),
         Request::Probe { snapshot } => probe::project(snapshot),
         Request::Signing { command } => signing::run(command),
+        Request::Device { command } => device_policy::run(command),
         Request::Session {
             row,
             model,

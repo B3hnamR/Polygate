@@ -1,6 +1,8 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { deepaiIdentity } from '../../state';
+import { fingerprintPolicy, validHostIdPolicy } from './identity-policy';
 
 export const DEEPAI_APP_VERSION = '0.3.54';
 export const DEEPAI_DEFAULT_LANE = '9';
@@ -8,19 +10,10 @@ export const DEEPAI_DEFAULT_LANE = '9';
 // Generated once per gateway process to match DeepAI Code's per-process instance header.
 export const PROCESS_INSTANCE = randomBytes(16).toString('hex');
 
-const PLACEHOLDER_UUIDS = new Set([
-  '00000000-0000-0000-0000-000000000000',
-  'ffffffff-ffff-ffff-ffff-ffffffffffff',
-  '03000200-0400-0500-0006-000700080009',
-  '00000000000000000000000000000000',
-]);
-
 let cachedHostId: string | undefined;
 
 export function fingerprint(rawId: string): string {
-  const clean = rawId.trim().toLowerCase();
-  if (!clean) return '';
-  return createHash('sha256').update(clean).digest('hex');
+  return fingerprintPolicy(rawId, deepaiIdentity);
 }
 
 export function newMachineUuid(): string {
@@ -28,9 +21,7 @@ export function newMachineUuid(): string {
 }
 
 function validHostId(raw: string): string {
-  const clean = raw.trim().toLowerCase();
-  if (!clean || PLACEHOLDER_UUIDS.has(clean)) return '';
-  return clean;
+  return validHostIdPolicy(raw, deepaiIdentity);
 }
 
 function detectHostMachineId(): string {

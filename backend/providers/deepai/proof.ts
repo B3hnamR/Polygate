@@ -2,10 +2,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 import path from 'node:path';
+import { deepaiIdentity } from '../../state';
+import { normalizeProofPolicy, validCallNoncePolicy } from './identity-policy';
 import type { DeepaiProofMode } from '../../types';
 
 const PROOF_TIMEOUT_MS = 5000;
-const PROOF_HEX_RE = /^[0-9a-f]{24,64}$/;
 
 export function isValidProofHelperPath(helperPath: string): boolean {
   const trimmed = helperPath.trim();
@@ -14,8 +15,7 @@ export function isValidProofHelperPath(helperPath: string): boolean {
 }
 
 function normalizeProofValue(raw: string): string {
-  const v = raw.trim().toLowerCase();
-  return PROOF_HEX_RE.test(v) ? v : '';
+  return normalizeProofPolicy(raw, deepaiIdentity);
 }
 
 function sha256Hex(input: string | Buffer): string {
@@ -227,7 +227,7 @@ export async function proofCallTag(
   timeoutMs = PROOF_TIMEOUT_MS,
 ): Promise<string> {
   if (mode !== 'random' && mode !== 'helper') return '';
-  if (!/^[0-9a-f]{32}$/.test(params.nonce || '')) return '';
+  if (!validCallNoncePolicy(params.nonce || '', deepaiIdentity)) return '';
   return signProof(mode, helperPath, {
     n: params.nonce,
     b: sha256Hex(params.body),

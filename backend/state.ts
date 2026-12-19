@@ -154,6 +154,7 @@ export const keysPolicy=bindings?.keysPolicy;
 export const toolargsPolicy=bindings?.toolargsPolicy;
 export const planPolicy=bindings?.planPolicy;
 export const deepaiPolicy=bindings?.deepaiPolicy;
+export const deepaiIdentity=bindings?.deepaiIdentity;
 export const deepaiReply=bindings?.deepaiReply;
 export const messagesFrame=bindings?.frame;
 export const providerPayload=bindings?.payload;
