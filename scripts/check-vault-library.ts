@@ -1,3 +1,4 @@
+import {verifyMcpAccess} from './mcp-access-contract';
 import {verifyMcpPending} from './mcp-pending-contract';
 import {verifyMcpLifecycle} from './mcp-lifecycle-contract';
 import {verifyMcpStreams} from './mcp-stream-contract';
@@ -46,6 +47,7 @@ verifyDiff(bindings.agentDiff);
 verifyUndo(bindings.undo);
 verifyMcpStreams(bindings.mcpStream);
 verifyMcpLifecycle(bindings.mcpBridge);
+verifyMcpAccess(bindings.mcpBridge);
 verifyMcpPending(bindings.mcpBridge);
 verifyMcpClient(bindings.mcpBridge);
 verifyMcpRoutes(bindings.mcpBridge);
