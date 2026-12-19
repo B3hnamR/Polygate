@@ -27,6 +27,8 @@ mod layout;
 mod network_route;
 #[path = "routing/order_bridge.rs"]
 mod order_bridge;
+#[path = "providers/bridge.rs"]
+mod provider_bridge;
 #[path = "routing/rank.rs"]
 mod rank;
 #[path = "storage/vault.rs"]
