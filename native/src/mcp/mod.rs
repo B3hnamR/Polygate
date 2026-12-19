@@ -6,6 +6,8 @@ mod names;
 mod protocol;
 mod route;
 mod sessions;
+mod stream;
+mod stream_bridge;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
