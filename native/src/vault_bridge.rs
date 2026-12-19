@@ -41,6 +41,8 @@ mod explain_policy;
 mod files;
 #[path = "providers/freebuff/mod.rs"]
 mod freebuff;
+#[path = "dashboard/keys_policy.rs"]
+mod keys_policy;
 #[path = "providers/kilo.rs"]
 mod kilo_policy;
 #[path = "storage/layout.rs"]
@@ -67,6 +69,8 @@ mod qwenwork_policy;
 mod qwenwork_quota;
 #[path = "routing/rank.rs"]
 mod rank;
+#[path = "gateway/toolargs_policy.rs"]
+mod toolargs_policy;
 #[path = "storage/vault.rs"]
 mod vault;
 #[path = "storage/vault_write.rs"]

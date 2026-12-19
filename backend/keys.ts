@@ -4,7 +4,8 @@ import { nativeEnabled } from './native-pipe';
 import { checkNativeRate, reserveNative } from './native-tokens';
 import type { IncomingMessage } from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { settings, models, persist, equal } from './state';
+import { keysPolicy, settings, models, persist, equal } from './state';
+import { deriveGrantKindsPolicy, grantKindPolicy, modelAllowedPolicy, validateWholePolicy } from './keys-policy';
 import { GatewayError } from './queue';
 import { clientIp, keyGate } from './auth';
 import { notify } from './notifications';
@@ -134,11 +135,16 @@ export function ensureAgentKey(): ApiKey {
 }
 // Legacy slash grants cannot prove whether they were qualified IDs or upstream aliases. Assume
 // qualified without rewriting the vault: catalog removal must never widen an existing grant.
-const grantKind = (key: ApiKey, grant: string): ModelGrantKind => {
-  if (key.modelGrantKinds && Object.hasOwn(key.modelGrantKinds, grant)) return key.modelGrantKinds[grant] === 'upstream' ? 'upstream' : 'qualified';
-  return grant.includes('/') ? 'qualified' : 'upstream';
-};
-export const modelAllowed = (key: ApiKey, model: string) => !key.models?.length || /^auto(:|$)/.test(model) || key.models.some(grant => grantKind(key, grant) === 'qualified' ? grant === model : grant === models.get(model)?.upstreamId);
+const grantKind = (key: ApiKey, grant: string): ModelGrantKind => grantKindPolicy({
+  hasExplicit: !!(key.modelGrantKinds && Object.hasOwn(key.modelGrantKinds, grant)),
+  explicitKind: key.modelGrantKinds?.[grant],
+  grant,
+}, keysPolicy);
+export const modelAllowed = (key: ApiKey, model: string) => modelAllowedPolicy({
+  model,
+  grants: (key.models || []).map(grant => ({ grant, kind: grantKind(key, grant) })),
+  upstreamId: models.get(model)?.upstreamId,
+}, keysPolicy);
 export function recordUsage(keyId: string, tokens: number) {
   const key = settings.keys.find(k => k.id === keyId); if (!key) return;
   key.used = Math.min(Number.MAX_SAFE_INTEGER, (key.used || 0) + tokens);
@@ -146,8 +152,9 @@ export function recordUsage(keyId: string, tokens: number) {
   saveSoon();
 }
 const whole = (v: unknown, lo: number, hi: number, label: string) => {
-  if (v === undefined || v === null || v === '' || v === 0) return undefined; const n = Number(v);
-  if (!Number.isFinite(n) || n < lo || n > hi) throw new GatewayError(`${label} must be between ${lo} and ${hi}`, 400); return Math.floor(n);
+  const res = validateWholePolicy({ raw: v, lo, hi, label }, keysPolicy);
+  if (!res.ok) throw new GatewayError(res.error, 400);
+  return res.value;
 };
 // Shared by create and update so both accept the same fields with the same validation.
 export function keyFields(b: any, saved?: ApiKey): Partial<ApiKey> {
@@ -161,11 +168,13 @@ export function keyFields(b: any, saved?: ApiKey): Partial<ApiKey> {
     out.models = Array.isArray(b.models) ? b.models.filter((x: unknown) => typeof x === 'string' && x.length < 200).slice(0, 200) : [];
     // Metadata is derived here, never trusted from the request. Retained grants keep their meaning
     // even when a UI sends the whole comma-separated list after the catalog has changed.
-    const upstreamIds = new Set([...models.values()].map(m => m.upstreamId));
-    out.modelGrantKinds = Object.fromEntries(out.models!.map(grant => {
-      const kind: ModelGrantKind = saved?.models?.includes(grant) ? grantKind(saved, grant) : models.has(grant) ? 'qualified' : upstreamIds.has(grant) ? 'upstream' : grant.includes('/') ? 'qualified' : 'upstream';
-      return [grant, kind];
-    }));
+    out.modelGrantKinds = deriveGrantKindsPolicy({
+      grants: out.models!,
+      savedGrants: saved?.models || [],
+      savedKinds: saved?.modelGrantKinds || {},
+      modelIds: [...models.keys()],
+      upstreamIds: [...new Set([...models.values()].map(m => m.upstreamId))],
+    }, keysPolicy);
   }
   if (b.expiresAt !== undefined) { if (!b.expiresAt) out.expiresAt = undefined; else { const t = typeof b.expiresAt === 'number' ? b.expiresAt : Date.parse(String(b.expiresAt)); if (!Number.isFinite(t) || t < Date.now()) throw new GatewayError('Expiry must be a date in the future', 400); out.expiresAt = t; } }
   if (b.enabled !== undefined) out.enabled = !!b.enabled;

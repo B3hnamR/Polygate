@@ -35,6 +35,9 @@ export type ChainSummaryResult = {
 const INSTRUCTIONS_RE = /(?:^|\/)(?:AGENTS|CLAUDE)\.md$/i;
 const SOURCE_TEMPLATE_RE = /(?:^|\/)(?:commands?\/[^\r\n]*\.md|skills\/[^\r\n]*\/SKILL\.md)$/i;
 const TEMPLATE_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
+const MIME_RE = /^[\w.+-]+\/[\w.+-]+$/;
+const MAX_AGENT_FILES = 8;
+const MAX_AGENT_FILE_BYTES = 10 * 1024 * 1024;
 const EMPTY_CHAIN_REASON = 'No enabled, permitted tool-capable models are available in this chain.';
 
 function isPlainObject(v: unknown): v is Record<string, any> {
@@ -246,4 +249,62 @@ export function chainSummaryPolicy(
     description: input.description,
     free: members.some(m => m.is_free),
   };
+}
+
+export type AttachmentValidationResult =
+  | { ok: true; normalized: { name: string; mime: string }[] }
+  | { ok: false; error: string };
+
+export function validateAgentFilesPolicy(
+  value: unknown,
+  bridge?: ProviderBridge,
+): AttachmentValidationResult {
+  const present = value !== undefined;
+  const safeFiles = Array.isArray(value) ? value.map(f => (f === undefined ? null : f)) : sanitizeJsonValue(value);
+  const native = callAgentPolicy({ op: 'validate_attachments', present, files: safeFiles }, bridge);
+  if (native) {
+    if (!isPlainObject(native.result) || typeof native.result.ok !== 'boolean') {
+      throw native.invalid();
+    }
+    if (!native.result.ok) {
+      if (typeof native.result.error !== 'string') throw native.invalid();
+      return { ok: false, error: native.result.error };
+    }
+    if (!Array.isArray(native.result.normalized)) throw native.invalid();
+    const out: { name: string; mime: string }[] = [];
+    for (const item of native.result.normalized) {
+      if (!isPlainObject(item) || typeof item.name !== 'string' || typeof item.mime !== 'string') {
+        throw native.invalid();
+      }
+      out.push({ name: item.name, mime: item.mime });
+    }
+    return { ok: true, normalized: out };
+  }
+  if (!present) return { ok: true, normalized: [] };
+  if (!Array.isArray(value) || value.length > MAX_AGENT_FILES) {
+    return { ok: false, error: `Attach up to ${MAX_AGENT_FILES} files per message.` };
+  }
+  let total = 0;
+  const normalized: { name: string; mime: string }[] = [];
+  for (const f of value as any[]) {
+    if (!f || typeof f.name !== 'string' || !f.name.trim() || f.name.length > 255 || /[\x00-\x1f]/.test(f.name)) {
+      return { ok: false, error: 'Each attachment needs a valid file name.' };
+    }
+    if (typeof f.mime !== 'string' || !MIME_RE.test(f.mime)) {
+      return { ok: false, error: 'Each attachment needs a valid file type.' };
+    }
+    if (typeof f.data !== 'string' || !f.data.length || f.data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(f.data)) {
+      return { ok: false, error: 'An attachment contains invalid file data.' };
+    }
+    const bytes = Buffer.from(f.data, 'base64');
+    if (bytes.toString('base64') !== f.data) {
+      return { ok: false, error: 'An attachment contains invalid file data.' };
+    }
+    total += bytes.length;
+    if (total > MAX_AGENT_FILE_BYTES) {
+      return { ok: false, error: 'Attachments must total 10 MiB or less per message.' };
+    }
+    normalized.push({ name: f.name, mime: f.mime.toLowerCase() });
+  }
+  return { ok: true, normalized };
 }

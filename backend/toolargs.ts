@@ -3,20 +3,10 @@
 // tool list, so it holds each streamed tool call until it is complete and renames a misnamed argument when the match is unambiguous.
 // Only calls that would fail anyway are changed: a call whose required arguments are all present is passed on exactly as the model wrote it.
 
-type Schema = { properties: Record<string, any>; required: string[] };
-const norm = (k: string) => k.toLowerCase().replace(/[^a-z0-9]/g, '');
-// Other names models use for the same argument, keyed by the normalized name the tool asks for. Spelling variants (file_path for filePath,
-// old_string for oldString) already match by normalizing, so only true synonyms are listed.
-const SYNONYMS: Record<string, string[]> = {
-  filepath: ['path', 'file', 'filename', 'targetfile', 'absolutepath', 'fullpath'],
-  path: ['filepath', 'file', 'dir', 'directory', 'folder'],
-  command: ['cmd', 'shellcommand', 'script'],
-  content: ['contents', 'text', 'filecontent'],
-  pattern: ['glob', 'regex', 'query'],
-  url: ['uri', 'link'],
-  query: ['q', 'search', 'searchquery'],
-  description: ['desc'],
-};
+import { toolargsPolicy } from './state';
+import { repairArgsPolicy, type ToolSchemaSpec } from './toolargs-policy';
+
+type Schema = ToolSchemaSpec;
 
 function schemas(tools: unknown): Map<string, Schema> {
   const out = new Map<string, Schema>();
@@ -28,39 +18,10 @@ function schemas(tools: unknown): Map<string, Schema> {
   }
   return out;
 }
-const typeFits = (spec: any, v: unknown) => {
-  const t = spec?.type; if (!t || Array.isArray(t)) return true;
-  if (t === 'string') return typeof v === 'string';
-  if (t === 'number' || t === 'integer') return typeof v === 'number';
-  if (t === 'boolean') return typeof v === 'boolean';
-  if (t === 'array') return Array.isArray(v);
-  if (t === 'object') return !!v && typeof v === 'object' && !Array.isArray(v);
-  return true;
-};
 
 // The repaired arguments, or undefined when the call is left as it is.
 export function repairArgs(schema: Schema | undefined, raw: string): { args: string; renamed: string[] } | undefined {
-  if (!schema) return;
-  let a: any; try { a = JSON.parse(raw); } catch { return; }
-  if (!a || typeof a !== 'object' || Array.isArray(a)) return;
-  const missing = schema.required.filter(r => !(r in a));
-  if (!missing.length) return;
-  const extra = Object.keys(a).filter(k => !(k in schema.properties));
-  const renamed: string[] = []; const taken = new Set<string>();
-  for (const want of missing) {
-    const w = norm(want); const alts = SYNONYMS[w] || [];
-    const exact = extra.filter(k => !taken.has(k) && norm(k) === w);
-    const found = exact.length ? exact : extra.filter(k => !taken.has(k) && alts.includes(norm(k)));
-    if (found.length !== 1 || !typeFits(schema.properties[want], a[found[0]])) continue;
-    taken.add(found[0]); renamed.push(`${found[0]} → ${want}`);
-  }
-  if (!renamed.length) return;
-  const out: any = {};
-  for (const [k, v] of Object.entries(a)) {
-    if (!taken.has(k)) { out[k] = v; continue; }
-    const want = missing.find(m => renamed.includes(`${k} → ${m}`))!; out[want] = v;
-  }
-  return { args: JSON.stringify(out), renamed };
+  return repairArgsPolicy(schema, raw, toolargsPolicy);
 }
 
 // A transform over an OpenAI chat SSE stream (LF framed). Argument fragments are held back per tool call and sent in one piece, repaired if

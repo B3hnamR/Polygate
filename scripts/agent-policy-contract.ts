@@ -3,6 +3,7 @@ import {
   chainSummaryPolicy,
   isProjectSourcePolicy,
   trustBehaviorPolicy,
+  validateAgentFilesPolicy,
   validateProjectPreferencesPolicy,
 } from '../backend/agent-policy';
 import type { ProviderBridge } from '../backend/providers/native-transform';
@@ -123,6 +124,20 @@ export function verifyAgentPolicy(bridge: ProviderBridge) {
     },
   ]) {
     assert.deepEqual(chainSummaryPolicy(input, bridge), chainSummaryPolicy(input));
+    count++;
+  }
+  for (const input of [
+    undefined,
+    null,
+    [{ name: 'note.txt', mime: 'Text/Plain', data: 'AA==' }],
+    [{ name: 'bad.txt', mime: 'text/plain', data: 'AB==' }],
+    [{ name: 'bad.txt', mime: 'text/plain', data: 'AAA=' }],
+    [{ name: 'bad.txt', mime: 'text/plain', data: 'AAB=' }],
+    [{ name: 'bad\nname', mime: 'text/plain', data: 'AA==' }],
+    [{ name: 'ok.txt', mime: 'notamime', data: 'AA==' }],
+    Array.from({ length: 9 }, (_, i) => ({ name: `f${i}.txt`, mime: 'text/plain', data: 'AA==' })),
+  ]) {
+    assert.deepEqual(validateAgentFilesPolicy(input, bridge), validateAgentFilesPolicy(input));
     count++;
   }
   return count;

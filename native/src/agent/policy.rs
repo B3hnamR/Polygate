@@ -10,6 +10,9 @@ const MAX_TEXT_BYTES: usize = 32_000;
 const MAX_TOTAL_BYTES: usize = 128_000;
 const MAX_TEMPLATES: usize = 50;
 const MAX_NAME_UTF16: usize = 80;
+const MAX_AGENT_FILES: usize = 8;
+const MAX_AGENT_FILE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_FILE_NAME_UTF16: usize = 255;
 const EMPTY_CHAIN_REASON: &str =
     "No enabled, permitted tool-capable models are available in this chain.";
 
@@ -21,6 +24,8 @@ static SOURCE_TEMPLATE_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static TEMPLATE_ID_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-zA-Z0-9_-]{1,80}$").expect("valid regex"));
+static MIME_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[\w.+-]+/[\w.+-]+$").expect("valid regex"));
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,6 +57,127 @@ enum Request {
         step_names: Vec<String>,
         members: Vec<ChainMember>,
     },
+    ValidateAttachments {
+        present: bool,
+        files: Value,
+    },
+}
+
+fn canonical_base64_len(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let b64_val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let pad = if bytes.ends_with(b"==") {
+        2
+    } else if bytes.ends_with(b"=") {
+        1
+    } else {
+        0
+    };
+    let data_end = bytes.len() - pad;
+    if data_end == 0 {
+        return None;
+    }
+    for &b in &bytes[..data_end] {
+        b64_val(b)?;
+    }
+    if pad == 1 && (b64_val(bytes[data_end - 1])? & 0x03) != 0 {
+        return None;
+    }
+    if pad == 2 && (b64_val(bytes[data_end - 1])? & 0x0f) != 0 {
+        return None;
+    }
+    Some((bytes.len() / 4) * 3 - pad)
+}
+
+fn validate_attachments(present: bool, files: &Value) -> Value {
+    if !present {
+        return json!({ "ok": true, "normalized": [] });
+    }
+    let Some(items) = files.as_array() else {
+        return json!({
+            "ok": false,
+            "error": format!("Attach up to {MAX_AGENT_FILES} files per message.")
+        });
+    };
+    if items.len() > MAX_AGENT_FILES {
+        return json!({
+            "ok": false,
+            "error": format!("Attach up to {MAX_AGENT_FILES} files per message.")
+        });
+    }
+    let mut total: usize = 0;
+    let mut normalized = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            return json!({
+                "ok": false,
+                "error": "Each attachment needs a valid file name."
+            });
+        };
+        let Some(name) = obj.get("name").and_then(Value::as_str) else {
+            return json!({
+                "ok": false,
+                "error": "Each attachment needs a valid file name."
+            });
+        };
+        if name.trim().is_empty()
+            || name.encode_utf16().count() > MAX_FILE_NAME_UTF16
+            || has_ascii_control(name)
+        {
+            return json!({
+                "ok": false,
+                "error": "Each attachment needs a valid file name."
+            });
+        }
+        let Some(mime) = obj.get("mime").and_then(Value::as_str) else {
+            return json!({
+                "ok": false,
+                "error": "Each attachment needs a valid file type."
+            });
+        };
+        if !MIME_RE.is_match(mime) {
+            return json!({
+                "ok": false,
+                "error": "Each attachment needs a valid file type."
+            });
+        }
+        let Some(data) = obj.get("data").and_then(Value::as_str) else {
+            return json!({
+                "ok": false,
+                "error": "An attachment contains invalid file data."
+            });
+        };
+        let Some(decoded_len) = canonical_base64_len(data) else {
+            return json!({
+                "ok": false,
+                "error": "An attachment contains invalid file data."
+            });
+        };
+        total = total.saturating_add(decoded_len);
+        if total > MAX_AGENT_FILE_BYTES {
+            return json!({
+                "ok": false,
+                "error": "Attachments must total 10 MiB or less per message."
+            });
+        }
+        normalized.push(json!({
+            "name": name,
+            "mime": mime.to_lowercase(),
+        }));
+    }
+    json!({ "ok": true, "normalized": normalized })
 }
 
 fn has_ascii_control(s: &str) -> bool {
@@ -248,6 +374,7 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
             step_names,
             members,
         } => chain_summary(name, description, step_names, members),
+        Request::ValidateAttachments { present, files } => validate_attachments(present, &files),
     };
     serde_json::to_vec(&result).ok()
 }
@@ -331,5 +458,19 @@ mod tests {
         assert_eq!(summary["output"], 4096.0);
         assert_eq!(summary["usable"], true);
         assert_eq!(summary["free"], true);
+
+        let att_ok = eval(json!({
+            "op": "validate_attachments",
+            "present": true,
+            "files": [{ "name": "notes.txt", "mime": "Text/Plain", "data": "AA==" }]
+        }));
+        assert_eq!(att_ok["ok"], true);
+        assert_eq!(att_ok["normalized"][0]["mime"], "text/plain");
+        let att_noncanonical = eval(json!({
+            "op": "validate_attachments",
+            "present": true,
+            "files": [{ "name": "notes.txt", "mime": "text/plain", "data": "AB==" }]
+        }));
+        assert_eq!(att_noncanonical["ok"], false);
     }
 }
