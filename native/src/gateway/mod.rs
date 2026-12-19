@@ -13,6 +13,8 @@ mod dashboard;
 #[cfg(test)]
 mod dispatch_tests;
 mod events;
+mod freebuff_body;
+mod freebuff_events;
 mod freebuff_http;
 #[cfg(test)]
 mod freebuff_http_tests;
