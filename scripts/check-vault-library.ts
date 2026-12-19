@@ -1,3 +1,4 @@
+import {verifyCompaction} from './deepai-compact-contract';
 import {verifyFreebuff} from './freebuff-contract';
 import {verifyDeepaiReplies} from './deepai-reply-contract';
 import {verifyDeepaiRequests} from './deepai-request-contract';
@@ -26,6 +27,7 @@ verifyProviderCatalog(bindings.catalog);
 verifyProviderPayload(bindings.payload);
 verifyFreebuff(bindings.freebuffPolicy);
 verifyDeepaiRequests(bindings.payload);
+verifyCompaction(bindings.payload);
 await verifyDeepaiReplies(bindings.deepaiReply);
 await verifyMessageStreams(bindings.frame);
 verifyOrder(bindings.order);
