@@ -12,7 +12,9 @@ test('export anonymous catalog decisions for the Rust comparison',async()=>{
             for(const input of [undefined,['text'],['image/png']]){
               const prior={context:2048,output:512,reasoning:true,learnedOutput} as Model;
               const features=signals(id,{context_length:advertised,maxOutput:advertised,
-                tool_call:!learnedOutput,input_modalities:input},facts,prior);
+                tool_call:kind==='openai'&&!advertised?undefined:!learnedOutput,input_modalities:input,
+                context_window:4096,top_provider:{max_completion_tokens:3072},
+                supported_parameters:['reasoning_effort']},facts,prior,kind);
               const expected=referenceCapabilities(kind,features);
               if(learnedOutput)expect(expected.output).toBeLessThanOrEqual(learnedOutput);
               cases.push({kind,features,expected});
