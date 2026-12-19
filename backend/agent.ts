@@ -17,7 +17,8 @@ import { grantTrust, inspectTrust, revokeTrust, trustedFolders } from './agent-t
 import { pausedAgents, setAgentPause } from './agent-recovery';
 import { mergeUndo } from './agent-merge';
 import { plainError } from './plain-error';
-import { agentFiles, engineFiles } from './agent-attachments';
+import { engineFiles } from './agent-attachments';
+import { agentFiles } from './agent-attachments-native';
 import { agentMcpCatalog, saveAgentMcpSelection } from './mcp';
 import { inspectGit } from './agent-git';
 import {clearTerminal,startTerminal,stopAllTerminals,stopTerminal,terminalState,terminalInFolder} from './agent-terminal';
