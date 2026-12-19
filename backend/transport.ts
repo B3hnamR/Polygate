@@ -206,12 +206,17 @@ export function routeFor(model='', explicit='', kind?: string, peek=false): Rout
     const why=!direct?' Direct is switched off.':settings.allowDirect===true?' Direct, the last resort, is resting too.':' Direct fallback is disabled: choose "As the last resort" or "In the spread" under "Your own address" on the Routing page, or turn spreading off.';
     throw new GatewayError(`All configured routes are unavailable or cooling down.${why}`,503,'route_unavailable');
   }
-  if(settings.strategy==='random')return pool[Math.floor(Math.random()*pool.length)];
-  // "Selected route" used to be an order here, but with the selected route outside the spread it just stuck to the first exit; it now takes turns.
-  if(settings.strategy==='round_robin'||settings.strategy==='single')return pool[(peek?cursor:cursor++)%pool.length];
-  // Unmeasured routes are tried first so every route gets a latency before the fastest one is locked in.
-  if(settings.strategy==='fastest')return pool.find(r=>r.latency==null)||pool.reduce((best,r)=>r.latency!<best.latency!?r:best);
-  return pool.find(x=>x.id===selected)||pool[0];
+  const strategy=settings.strategy;
+  const rotatingOrder=strategy==='round_robin'||strategy==='single';
+  const mode=rotatingOrder||strategy==='random'?'rotate':strategy==='fastest'?'fastest':'preferred';
+  const at=strategy==='random'?Math.floor(Math.random()*pool.length):rotatingOrder?cursor:0;
+  const rows=pool.map(r=>({
+    available:true,excluded:false,preferred:r.id===selected,
+    latency:Number.isFinite(r.latency)?r.latency:undefined,
+  }));
+  const index=networkIndex(rows,mode,at,pickNetworkRoute);
+  if(rotatingOrder&&!peek)cursor++;
+  return pool[index];
 }
 // ---- the routes a provider may use
 // No list: the provider follows the route in use, with the global rotation, failover and backup switches. A list: only those routes, never any other.
