@@ -1,3 +1,4 @@
+import {selectedFetch,proxyFetch,type CompatibleSender} from './routing/selected-fetch';
 import {eligible,carries,type Scope} from './routing/eligibility';
 import {networkIndex} from './routing/network';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -461,14 +462,14 @@ export async function usableProxy(proxy:string):Promise<string>{
   const socks=parseSocksUrl(proxy);if(socks)return socksBridge(socks);
   return proxy;
 }
-async function viaPool(route:Route,url:string,init:any,quiet=false):Promise<Response>{
+async function viaPool(route:Route,url:string,init:any,quiet=false,send?:CompatibleSender):Promise<Response>{
   const attempts=Math.max(1,settings.pool?.retries??3);let last:unknown;let exhausted:Response|undefined;const rid=routeContext.getStore()?.requestId;const failedProxies=new Set<string>();
   for(let i=0;i<attempts;i++){
     const pick=await pickPoolProxy(route,failedProxies);
     if(!pick){if(exhausted)return exhausted;throw new GatewayError('No model-ready proxy is available in the pool. Test the pool with models on the Proxies page, or add proxies.',503,'route_unavailable');}
     const started=now();
     try{
-      const response=await fetch(url,{...init,proxy:await usableProxy(pick.proxy)});
+      const response=await proxyFetch(url,init,send,await usableProxy(pick.proxy));
       // A used-up daily allowance belongs to this proxy's exit address: retire it until the reset and try the next clean one.
       if(!quiet&&response.status===429&&!isCanary(rid)){const seen=await suspectExhaustion(response);if(seen){const ex=await judgeExhaustion('pool:'+pick.url,false,response,seen,rid);if(ex){poolExhausted(pick.url,ex);noteExhaustion(rid,ex);exhausted?.body?.cancel().catch(()=>{});exhausted=response;continue;}if(ex===undefined){takeExhaustion(rid);noteRefused(rid);}else{takeExhaustion(rid);noteInconclusive(rid);}}}
       // Clear any exhaustion recorded on an earlier proxy so this proxy's answer is judged on its own merits.
@@ -480,7 +481,7 @@ async function viaPool(route:Route,url:string,init:any,quiet=false):Promise<Resp
   if(exhausted)return exhausted;
   throw last;
 }
-export async function viaDeepaiCleanPool(route:Route,url:string,init:any,quiet=false,headerTimeoutMs=18_000):Promise<Response>{
+export async function viaDeepaiCleanPool(route:Route,url:string,init:any,quiet=false,headerTimeoutMs=18_000,send?:CompatibleSender):Promise<Response>{
   const tried=new Set<string>();
   let last:unknown;
   let wafFallback:Response|undefined;
@@ -503,7 +504,7 @@ export async function viaDeepaiCleanPool(route:Route,url:string,init:any,quiet=f
       attemptAc.abort(new GatewayError(`DeepAI proxy ${picked.url} timed out after ${headerTimeoutMs} ms`,504,'timeout'));
     },headerTimeoutMs):undefined;
     try{
-      const response=await fetch(url,{...init,signal:attemptAc.signal,proxy:await usableProxy(picked.proxy)});
+      const response=await proxyFetch(url,{...init,signal:attemptAc.signal},send,await usableProxy(picked.proxy));
       clearTimeout(headerTimer);
       const ms=Math.max(1,now()-t0);
       if(response.status===400||response.status===404||response.status===429){
@@ -555,7 +556,7 @@ export async function viaDeepaiCleanPool(route:Route,url:string,init:any,quiet=f
 const exitRegions=new Map<string,string>();
 export const takeExitRegion=(rid:string|undefined)=>{if(!rid)return;const r=exitRegions.get(rid);exitRegions.delete(rid);return r;};
 export const takePsiphonRegion=takeExitRegion;
-async function viaGroup(g:ExitGroup,url:string,init:any,quiet=false):Promise<Response>{
+async function viaGroup(g:ExitGroup,url:string,init:any,quiet=false,send?:CompatibleSender):Promise<Response>{
   const rid=routeContext.getStore()?.requestId;const scope=requestScope(url);const tried=new Set<string>();let last:unknown;let exhausted:Response|undefined;let exhaustedAt='';
   // A request refused through a region whose small check passed: OpenCode's limits are not all per address and per day (one model can be
   // limited on an exit where another still answers), so it goes on to another region, at most twice, before the refusal is returned.
@@ -573,7 +574,7 @@ async function viaGroup(g:ExitGroup,url:string,init:any,quiet=false):Promise<Res
     if(!quiet&&moved&&!isCanary(rid))logEvent('info',g.source,`A request moved from ${g.label} ${moved.from} (${moved.why}) to ${pick.region}`,{from:moved.from,to:pick.region,request:rid});
     moved=undefined;
     try{
-      const response=await fetch(url,{...init,proxy:await socksBridge({host:'127.0.0.1',port:pick.port})});
+      const response=await proxyFetch(url,init,send,await socksBridge({host:'127.0.0.1',port:pick.port}));
       if(!quiet&&response.status===429&&!isCanary(rid)&&scope==='opencode'){const seen=await suspectExhaustion(response);if(seen){const ex=await judgeExhaustion(g.id+':'+pick.region,false,response,seen,rid);
         if(ex){if(!ex.refused)g.spent(pick.region,ex.until);noteExhaustion(rid,ex);if(!g.skips()){refused?.body?.cancel().catch(()=>{});exhausted?.body?.cancel().catch(()=>{});return via(response,pick.region);}exhausted?.body?.cancel().catch(()=>{});exhausted=response;exhaustedAt=pick.region;moved={from:pick.region,why:ex.refused?'refused by OpenCode Free':'its exit is used up for OpenCode Free'};continue;}
         if(ex===undefined){refused?.body?.cancel().catch(()=>{});refused=response;refusedAt=pick.region;if(++refusals<=2&&g.skips()){moved={from:pick.region,why:'OpenCode Free refused the request though a small check passed'};continue;}return giveUp()!;}takeExhaustion(rid);noteInconclusive(rid);}}
@@ -593,7 +594,7 @@ const isReadOnly=(init:any)=>['GET','HEAD'].includes(String(init?.method||'GET')
 class WarpFreeUnavailable extends GatewayError {
   constructor(){super('Cloudflare WARP has no tunnel with available OpenCode Free allowance.',503,'route_unavailable');}
 }
-async function viaWarp(route:Route,url:string,init:any,quiet:boolean){
+async function viaWarp(route:Route,url:string,init:any,quiet:boolean,send?:CompatibleSender){
   const rid=routeContext.getStore()?.requestId;
   const check=!quiet&&!isCanary(rid)&&!isReadOnly(init)&&requestScope(url)==='opencode';
   const tried=new Set<number>();
@@ -605,7 +606,7 @@ async function viaWarp(route:Route,url:string,init:any,quiet:boolean){
     }
     tried.add(target.port);
     let response:Response;
-    try{const proxy=await socksBridge(target);if(!warpTargetActive(target))throw new GatewayError('The selected WARP tunnel changed before dispatch.',503,'route_unavailable');response=await fetch(url,{...init,proxy});}
+    try{const proxy=await socksBridge(target);if(!warpTargetActive(target))throw new GatewayError('The selected WARP tunnel changed before dispatch.',503,'route_unavailable');response=await proxyFetch(url,init,send,proxy);}
     catch(e){if(!callerCancelled(init)&&!quiet&&!isCanary(rid)&&!isReadOnly(init)&&warpTargetActive(target))warpFailure(target.port);throw e;}
     const seen=check?await suspectExhaustion(response):undefined;
     let ex:Exhaustion|undefined|null;
@@ -623,12 +624,9 @@ async function viaWarp(route:Route,url:string,init:any,quiet:boolean){
   }
   throw new GatewayError('Cloudflare WARP has no usable tunnel for this request.',503,'route_unavailable');
 }
-export type SelectedExit={kind:'direct'}|{kind:'proxy',url:string};
-export type CompatibleSender=(exit:SelectedExit,signal:AbortSignal)=>Promise<Response>;
-
 export async function networkFetch(raw: string|URL|Request, init: any = {}, explicit?: string, send?:CompatibleSender): Promise<Response> {
   const url=typeof raw==='string'?raw:raw instanceof URL?raw.toString():raw.url;
-  const local=new URL(url);if(LOOPBACK.includes(local.hostname)) return send?send({kind:'direct'},init.signal):fetch(url,init);
+  const local=new URL(url);if(LOOPBACK.includes(local.hostname)) return selectedFetch(url,init,send);
   const id=explicit||routeContext.getStore()?.routeId||settings.routeId;
   const route=findRoute(id);
   if(!route)throw new GatewayError('Network route is disabled or missing',503,'route_unavailable');
@@ -636,7 +634,7 @@ export async function networkFetch(raw: string|URL|Request, init: any = {}, expl
     // A relay cannot carry this destination, so it would leave from this computer's own address. That is allowed for a local or private
     // address, but not for a public one once Direct is switched off ("Never use my own address").
     if(directOff()&&!privateHost(local.hostname))throw new GatewayError(`${local.protocol==='http:'?'This plain-http address':'This address'} (${local.host}) cannot go through a relay, and Direct is switched off, so it was not sent. Use an HTTPS host name, or another exit.`,503,'route_unavailable');
-    return fetch(url,init);
+    return selectedFetch(url,init,send);
   }
   const started=now();let judged:{seen?:Exhaustion;ex?:Exhaustion|null}|undefined;
   // Diagnostic lookups (egress identity) must not move a route's health or open its breaker.
@@ -671,22 +669,22 @@ export async function networkFetch(raw: string|URL|Request, init: any = {}, expl
         if(!quiet&&!isReadOnly(init)&&!isCanary(rid0))logEvent('warn','routes',off.message,{route:route.id,kind:route.kind,status:response.status});
         throw Object.assign(new GatewayError(off.message,503,'route_unavailable'),{restUntil:off.until});}
     }
-    else if(route.kind==='warp'){const result=await viaWarp(route,url,init,quiet);response=result.response;judged=result.judged;}
+    else if(route.kind==='warp'){const result=await viaWarp(route,url,init,quiet,send);response=result.response;judged=result.judged;}
     else if(route.kind==='proxy'){
       // Only a chat request spends Free allowance; catalog, version and other reads are not limited, so they skip the slow shared proxies.
       // Only while Direct is on: switched off, nothing leaves from this computer's own address, not even a model list.
-      if(route.id==='proxy-pool'&&settings.catalogDirect!==false&&directOn()&&isReadOnly(init))response=await fetch(url,init);
-      else if(route.id==='proxy-pool')response=await viaPool(route,url,init,quiet);
-      else if(route.id===DEEPAI_CLEAN_ROUTE_ID)response=await viaDeepaiCleanPool(route,url,init,quiet);
-      else if(exitGroupOf(route.id))response=await viaGroup(exitGroupOf(route.id)!,url,init,quiet);
+      if(route.id==='proxy-pool'&&settings.catalogDirect!==false&&directOn()&&isReadOnly(init))response=await selectedFetch(url,init,send);
+      else if(route.id==='proxy-pool')response=await viaPool(route,url,init,quiet,send);
+      else if(route.id===DEEPAI_CLEAN_ROUTE_ID)response=await viaDeepaiCleanPool(route,url,init,quiet,undefined,send);
+      else if(exitGroupOf(route.id))response=await viaGroup(exitGroupOf(route.id)!,url,init,quiet,send);
       else {
         const proxyUrl=(route.url||'').trim();
         if(!proxyUrl)throw new GatewayError(`Proxy route "${route.name}" has no proxy URL configured.`,503,'route_unavailable');
         const proxy=await usableProxy(proxyUrl);
-        response=await (send?send({kind:'proxy',url:proxy},init.signal):fetch(url,{...init,proxy}));
+        response=await proxyFetch(url,init,send,proxy);
       }
     }
-    else response=await (send&&route.kind==='direct'?send({kind:'direct'},init.signal):fetch(url,init));
+    else response=await selectedFetch(url,init,send);
     if(route.kind==='relay'&&response.status===403&&await relayRefusedHost(response)){await response.body?.cancel().catch(()=>{});response=new Response(JSON.stringify({error:{message:`This relay (${route.name}) is an older version that only forwards to OpenCode and Kilo. Press Update on the Relays page so it can reach any host.`,type:'relay_host_not_allowed'}}),{status:400,headers:{'content-type':'application/json'}});}
     finishAttempt(attempt,response);
     // A 429 with a Retry-After that counts down to the daily reset is probably this exit's allowance, but is confirmed first (judgeExhaustion); the gateway learns of it by request id.

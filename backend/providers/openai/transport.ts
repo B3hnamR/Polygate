@@ -2,7 +2,8 @@ import type {IncomingMessage} from 'node:http';
 import {Readable} from 'node:stream';
 import {createBrotliDecompress,createGunzip,createInflate} from 'node:zlib';
 import {compatibleRequest,hasCompatibleTransport} from '../../native-parent';
-import {networkFetch,type SelectedExit,type CompatibleSender} from '../../transport';
+import {networkFetch} from '../../transport';
+import type {SelectedExit,CompatibleSender} from '../../routing/selected-fetch';
 
 function failure(){return Error('Compatible provider connection failed');}
 
