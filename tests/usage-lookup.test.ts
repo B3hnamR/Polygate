@@ -26,7 +26,7 @@ test('private usage lookups validate the response and never silently use stale t
 
 test('native relay and MCP log reads preserve filters and reject malformed rows',async()=>{
   const counts={ok:2,refused:0,usedUp:1,redirected:3,failed:1,activeDays:2};
-  const event={id:1,time:40,level:'warn',message:'test',source:'fixture',detail:null};
+  const event={id:1,time:40,level:'warn' as const,message:'test',source:'fixture',detail:null};
   const filter={limit:1,q:'fixture'};
   const server=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
     const body:any=await req.json();
