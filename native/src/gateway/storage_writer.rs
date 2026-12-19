@@ -1,3 +1,4 @@
+use crate::storage::activity::penalties::{Change, Rankings};
 use crate::storage::{
     activity::history::{Clocks, History},
     models::{self, Batch},
@@ -32,12 +33,26 @@ impl Writer {
             pipe.write_all(format!("I row {encoded}\n").as_bytes())
                 .await?;
         }
+        let mut rankings = Rankings::start(&mut db).await.map_err(io::Error::other)?;
+        pipe.write_all(rankings.frame().as_bytes()).await?;
         pipe.write_all(format!("I ok {count}\n").as_bytes()).await?;
         let (send, mut batches) = mpsc::channel::<Write>(2);
         let (results, replies) = mpsc::channel(2);
         tokio::spawn(async move {
             let mut clocks = Clocks::default();
-            while let Some(write) = batches.recv().await {
+            loop {
+                let write = tokio::select! {
+                    message=batches.recv()=>match message {Some(w)=>w,None=>break},
+                    _=tokio::time::sleep(rankings.delay())=>{
+                        if let Some(frame)=rankings.publish(&mut db,Change::None).await
+                            && results.send(frame).await.is_err(){break;}
+                        continue;
+                    }
+                };
+                let change = match &write {
+                    Write::Request(history) => Rankings::change(history, &clocks),
+                    _ => Change::None,
+                };
                 let (prefix, id, commit) = match write {
                     Write::Invalid(prefix, id) => {
                         if results
@@ -56,6 +71,12 @@ impl Writer {
                         history.commit(&mut db, &mut clocks).await,
                     ),
                 };
+                if commit.is_ok()
+                    && let Some(frame) = rankings.publish(&mut db, change).await
+                    && results.send(frame).await.is_err()
+                {
+                    break;
+                }
                 let status = if commit.is_ok() { "ok" } else { "failed" };
                 if results
                     .send(format!("{prefix}{id} {status}\n"))

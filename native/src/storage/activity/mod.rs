@@ -2,6 +2,7 @@ use serde::Deserialize;
 use sqlx::{Connection, SqliteConnection};
 
 pub(crate) mod history;
+pub(crate) mod penalties;
 mod retention;
 #[cfg(test)]
 mod tests;

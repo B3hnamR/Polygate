@@ -34,6 +34,12 @@ pub(crate) struct Clocks {
     routes: i64,
 }
 
+impl Clocks {
+    pub(super) fn will_prune(&self, now: i64) -> bool {
+        now.saturating_sub(self.requests) > 60_000
+    }
+}
+
 impl History {
     pub fn id(&self) -> u64 {
         match self {
