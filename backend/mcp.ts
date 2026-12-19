@@ -1,3 +1,4 @@
+import {PROTOCOLS,initialize,sessionRegistry} from './mcp/protocol';
 import {indexTools} from './mcp/names';
 import {recentLogs} from './storage/usage-lookup';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -22,7 +23,7 @@ import { cancellable, detached } from './cancel';
 // Local programs can only be added or changed from the Windows app or the server's own manager (sudo polygate mcp), never from a web
 // dashboard: the dashboard password must not be enough to run commands on the server.
 
-const PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+
 const MASK = '••••••••';
 type Msg = { jsonrpc: '2.0'; id?: string | number | null; method?: string; params?: any; result?: any; error?: { code: number; message: string; data?: unknown } };
 export type McpTool = { name: string; title?: string; description?: string; inputSchema?: any; outputSchema?: any; annotations?: any };
@@ -420,7 +421,7 @@ export async function callTool(name: string, args: any, key: ApiKey | undefined,
 }
 
 // ------------------------------------------------------------------------------------------------------------------- the /mcp endpoint
-const sessions = new Map<string, { keyId: string; client: string; last: number }>();
+const session = sessionRegistry(mcpBridge);
 const rpcError = (id: Msg['id'], code: number, message: string): Msg => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
 async function readBody(req: IncomingMessage) {
   let size = 0; const chunks: Buffer[] = [];
@@ -448,7 +449,7 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse, p: st
   if (scope && scope !== 'polygate' && !cfg.servers.some(s => s.name === scope)) throw new GatewayError(`No MCP server named "${scope}" on this hub`, 404, 'not_found');
   // No server-initiated stream: tools changes are picked up when the client lists them again.
   if (req.method === 'GET') { res.writeHead(405, { allow: 'POST, DELETE' }); res.end(); return; }
-  if (req.method === 'DELETE') { sessions.delete(String(req.headers['mcp-session-id'] || '')); res.writeHead(204); res.end(); return; }
+  if (req.method === 'DELETE') { session('close',key.id,String(req.headers['mcp-session-id'] || '')); res.writeHead(204); res.end(); return; }
   if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST, DELETE' }); res.end(); return; }
   const body = await readBody(req);
   if (body === undefined || body === null || typeof body !== 'object') return json(res, 400, rpcError(null, -32700, 'The body is not JSON'));
@@ -461,17 +462,16 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse, p: st
       checkAccess(key, admitted, 'client');
       if (m.method === 'initialize') {
         const asked = String(m.params?.protocolVersion || ''); const client = [m.params?.clientInfo?.name, m.params?.clientInfo?.version].filter(Boolean).join(' ') || 'An MCP client';
-        sessionId = randomUUID(); sessions.set(sessionId, { keyId: key.id, client, last: Date.now() });
-        if (sessions.size > 2000) for (const [id, x] of sessions) if (Date.now() - x.last > 86400000 || sessions.size > 2000) sessions.delete(id);
+        const result=initialize(asked,scope,version,mcpBridge);
+        sessionId=session('open',key.id)!;
         logEvent('info', 'mcp', `${client} connected to ${scope ? `/mcp/${scope}` : 'the hub'} with key "${key.name}"`, { client: m.params?.clientInfo, key: key.name, ip: clientIp(req), protocol: asked });
-        out.push({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0], capabilities: { tools: { listChanged: false } }, serverInfo: { name: scope ? `polygate-${scope}` : 'polygate', title: scope ? `${scope} via Polygate` : 'Polygate MCP hub', version },
-          instructions: scope ? undefined : 'Tools from the MCP servers connected to Polygate. Each name starts with its server, as in server__tool; polygate__ tools report on the gateway itself.' } });
+        out.push({jsonrpc:'2.0',id:m.id,result});
       }
       else if (m.method === 'ping') out.push({ jsonrpc: '2.0', id: m.id, result: {} });
       else if (m.method === 'tools/list') out.push({ jsonrpc: '2.0', id: m.id, result: { tools: await hubTools(key, scope, admitted) } });
       else if (m.method === 'tools/call') {
         const name = String(m.params?.name || ''); if (!name) { out.push(rpcError(m.id, -32602, 'Tool name missing')); continue; }
-        const s = sessions.get(String(req.headers['mcp-session-id'] || '')); if (s) s.last = Date.now();
+        if(req.headers['mcp-session-id'])session('touch',key.id,String(req.headers['mcp-session-id']));
         out.push({ jsonrpc: '2.0', id: m.id, result: await callTool(name, m.params?.arguments, key, scope, 'client', admitted) });
       }
       else out.push(rpcError(m.id, -32601, `Polygate does not offer ${m.method}`));
