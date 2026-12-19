@@ -41,6 +41,8 @@ mod daily;
 pub(crate) mod events;
 mod failures;
 mod history;
+#[cfg(test)]
+mod request_tests;
 pub(crate) mod requests;
 mod summary;
 #[cfg(test)]

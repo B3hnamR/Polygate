@@ -96,3 +96,20 @@ test('native log projections require admin access and expose only normalized fil
   expect(file.headers.get('content-disposition')).toContain('.ndjson');
   expect(await file.json()).toEqual({events:{levels:[],sources:[]},format:'json'});
 });
+
+test('native request reads require authentication and keep diagnostics bounded',async()=>{
+  const marker={'x-pg-analytics':'requests'};
+  const headers={...admin,...marker};
+  for(const path of ['/admin/state','/admin/diagnostics','/admin/request?id=demo']){
+    expect((await fetch(base+path,{headers:marker})).status).toBe(401);
+  }
+  const state:any=await (await fetch(base+'/admin/state',{headers})).json();
+  expect(state.activity).toBe('state');
+  expect(state.state.logs).toBeUndefined();
+  expect(state.state.stats).toBeUndefined();
+  expect(state.state.models).toBeArray();
+  const request=await fetch(base+'/admin/request?id=a%2Fb',{headers});
+  expect(await request.json()).toEqual({activity:'request',id:'a/b'});
+  const report=await fetch(base+'/admin/diagnostics?failures=999&baseline=-1',{headers});
+  expect(await report.json()).toEqual({activity:'diagnostics',failures:100,baseline:1});
+});
