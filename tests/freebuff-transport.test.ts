@@ -1,3 +1,4 @@
+import {bearerGetSession,bearerCreateSession,bearerReuseSession,bearerHeartbeat,bearerDeleteSession,bearerStartRun,bearerFinishRun} from '../backend/providers/freebuff/session-client';
 import {test,expect} from 'bun:test';
 import {configureInput,clearInput} from '../backend/native-parent';
 import {settings} from '../backend/state';
@@ -75,5 +76,34 @@ test('Freebuff parent failures do not replay, and cancellation prevents transmis
     await expect(send(exit,AbortSignal.timeout(3000))).rejects.toThrow('connection failed');
     expect(()=>send(exit,AbortSignal.abort())).toThrow();
     expect(frames.map(f=>f.exit)).toEqual([exit]);
+  });
+});
+
+test('Freebuff session lifecycle keeps the selected exit through legacy admission and run tracking',async()=>{
+  await fixture(frame=>frame.url.endsWith('/admission')?
+    new Response('legacy',{status:404,headers:upstream}):
+    Response.json({status:'active',run_id:'fixture-run'},{headers:upstream}),async frames=>{
+    const args=['token','example','direct'] as const;
+    expect((await bearerGetSession(...args)).status).toBe('active');
+    expect((await bearerCreateSession('token','model','example','direct')).status).toBe('active');
+    expect((await bearerReuseSession(...args)).status).toBe('active');
+    expect(await bearerHeartbeat(...args)).toBe(true);
+    const run=await bearerStartRun('token','agent','direct');
+    expect(run).toBe('fixture-run');
+    await bearerFinishRun('token',run,'direct');
+    expect(await bearerDeleteSession(...args)).toBe(true);
+    expect(frames.map(f=>f.freebuff.operation)).toEqual([
+      'sessionRead','sessionWrite','sessionWrite','sessionWrite','sessionRead','agentRun','agentRun','sessionDelete',
+    ]);
+    expect(frames[1].url).toBe(host+'/api/v1/freebuff/session/admission');
+    expect(frames[2].url).toBe(host+'/api/v1/freebuff/session');
+    expect(frames[3].url).toBe(host+'/api/v1/freebuff/session/reuse');
+    expect(frames[5].chat.action).toBe('START');
+    expect(frames[6].chat.runId).toBe(run);
+    for(const frame of frames){
+      expect(frame.exit).toEqual({kind:'direct'});
+      expect(frame.freebuff.headers.authorization).toBe('Bearer token');
+      expect(frame.freebuff.gzip).toBe(false);
+    }
   });
 });
