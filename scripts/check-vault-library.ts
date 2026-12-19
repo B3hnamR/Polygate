@@ -1,3 +1,4 @@
+import {verifySessions} from './session-contract';
 import {verifyEligibility} from './eligibility-contract';
 import {verifyNetwork} from './network-contract';
 import {verifyRefusals,verifyErrorEvidence} from './refusal-contract';
@@ -11,6 +12,7 @@ import {verifyVaultWriter} from './vault-contract';
 if(!process.argv[2])throw Error('Supply the built PolyGate vault library path');
 const library=resolve(process.argv[2]);
 const bindings=desktopLibrary(library);
+verifySessions(bindings.session);
 verifyEligibility(bindings.eligible);
 verifyNetwork(bindings.pickRoute);
 verifyPages(bindings.locatePage);

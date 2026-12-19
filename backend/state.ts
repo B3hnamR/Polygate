@@ -121,6 +121,7 @@ function loadLibrary(){
 }
 const bindings=loadLibrary();
 const writer=bindings?vaultClient(stateDir,master,bindings.commit):vault;
+export const dashboardSession=bindings?.session;
 export const routeEligibility=bindings?.eligible;
 export const pickNetworkRoute=bindings?.pickRoute;
 export const inspectCompatibleError=bindings?.inspectError;

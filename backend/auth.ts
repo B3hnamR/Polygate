@@ -1,8 +1,9 @@
-import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import {issueSession,checkSession} from './dashboard/session';
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
-import { settings, persist, stateDir, deriveKey, equal } from './state';
+import { settings, persist, stateDir, deriveKey, dashboardSession, equal } from './state';
 import { GatewayError } from './queue';
 const day = 86400000;
 const loopbackHost = /^(127\.0\.0\.1|localhost|\[?::1\]?)$/i;
@@ -114,12 +115,11 @@ export function resetPassword(next: string) {
 export function signOutEverywhere() { settings.admin = { ...settings.admin, epoch: (settings.admin?.epoch || 0) + 1 }; persist(); }
 // --- signed session cookie (stateless, survives restarts, revoked by bumping the epoch) ---
 const sessionKey = () => deriveKey('polygate-session');
-const sign = (body: string) => createHmac('sha256', sessionKey()).update(body).digest('hex');
-export function createSession(days = 7) { const body = `${Date.now() + days * day}.${settings.admin?.epoch || 0}`; return `${body}.${sign(body)}`; }
-export function sessionValid(value: string) {
-  const [exp, epoch, sig] = value.split('.'); if (!exp || epoch === undefined || !sig) return false;
-  const body = `${exp}.${epoch}`; const want = sign(body);
-  return equal(sig, want) && Number(exp) > Date.now() && Number(epoch) === (settings.admin?.epoch || 0);
+export function createSession(days=7){
+  return issueSession(sessionKey(),Date.now()+days*day,settings.admin?.epoch||0,dashboardSession);
+}
+export function sessionValid(value:string){
+  return !!value&&checkSession(sessionKey(),value,Date.now(),settings.admin?.epoch||0,dashboardSession);
 }
 const sessionName = 'polygate_session';
 export const sessionCookie = (value: string, secure: boolean, maxAgeSeconds = 7 * 86400) => `${sessionName}=${value}; HttpOnly; SameSite=Strict; Path=${serverConfig().dashboardPath || '/'}; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`;
