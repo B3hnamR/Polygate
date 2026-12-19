@@ -138,6 +138,7 @@ export const qwenPolicy=bindings?.qwenPolicy;
 export const qwenQuota=bindings?.qwenQuota;
 export const workbuddyBalance=bindings?.buddyBalance;
 export const workbuddyPolicy=bindings?.buddyPolicy;
+export const zaiPolicy=bindings?.zaiPolicy;
 export const freebuffPolicy=bindings?.freebuffPolicy;
 export const deepaiPolicy=bindings?.deepaiPolicy;
 export const deepaiReply=bindings?.deepaiReply;

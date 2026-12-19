@@ -1,6 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
-import { changeModels, persist, settings, ZAI_BASE, ZAI_ID } from '../../state';
+import { changeModels, persist, settings, zaiPolicy, ZAI_BASE, ZAI_ID } from '../../state';
+import {
+  WINDOW_GRACE_MS,
+  accountPoolStatePolicy,
+  isModelCappedPolicy,
+  isModelEligiblePolicy,
+  isPlanActivePolicy,
+  isPlanLostPolicy,
+  isQuotaCapPolicy,
+  isTrulyDeadPolicy,
+  type ZaiPlanSnapshot,
+  type ZaiPoolStatus,
+  type ZaiQuotaSnapshot,
+} from './policy';
 import { logEvent } from '../../logbook';
 import { notify } from '../../notifications';
 import type { ZaiAccount, ZaiSettings, ZaiStrategy } from '../../types';
@@ -15,7 +28,7 @@ export const MODEL_CAPS: Record<string, { context: number; maxOutput: number; vi
 };
 export const DEFAULT_MAX_OUTPUT = 128_000;
 export const APP_VERSION = '4.2.0';
-export const WINDOW_GRACE_MS = 30_000;
+export { WINDOW_GRACE_MS };
 export const DEFAULT_POOL_SETTINGS = {
   poolMode: 'pool' as const,
   strategy: 'round_robin' as ZaiStrategy,
@@ -254,40 +267,52 @@ export function isAccountSuspended(a: ZaiAccount): boolean {
   return suspendedAccount(a.problem) || !!a.errorHistory?.some(e => suspendedAccount(e.message));
 }
 
+function planSnapshots(a: ZaiAccount): ZaiPlanSnapshot[] {
+  return (a.plans || []).map(p => ({
+    status: p.status,
+    startsAt: p.startsAt ?? null,
+    endsAt: p.endsAt ?? null,
+  }));
+}
+
+function quotaSnapshot(q: any): ZaiQuotaSnapshot {
+  return {
+    startsAt: q?.startsAt ?? null,
+    resetsAt: q?.resetsAt ?? null,
+    remaining: typeof q?.remaining === 'number' ? q.remaining : null,
+    pendingStartsAt: q?.pendingStartsAt ?? null,
+    pendingRemaining: typeof q?.pendingRemaining === 'number' ? q.pendingRemaining : null,
+  };
+}
+
 export function isPlanActive(a: ZaiAccount, now = Date.now()): boolean {
-  const plans = a.plans;
-  if (!plans || !plans.length) return true;
-  return plans.some(p => p.status === 'active' && (!p.startsAt || p.startsAt <= now) && (!p.endsAt || p.endsAt > now));
+  return isPlanActivePolicy(planSnapshots(a), now, zaiPolicy);
 }
 
 export function isModelEligible(a: ZaiAccount, model: string, now = Date.now()): boolean {
-  if (!isPlanActive(a, now)) return false;
   const quotas = a.quotas;
-  if (!quotas || !Object.keys(quotas).length) return true;
-  const q = quotas[model];
-  if (!q) return false;
-  // A not-yet-open grant window (night-only referral grant) must NOT be routed
-  // to — the upstream rejects it with "exceed quota limit". WINDOW_GRACE_MS
-  // absorbs server clock skew / window boundaries: a startsAt 1-2s in the
-  // future is "open now", and parking for it flashed quota errors at clients.
-  const starts = q.startsAt || 0;
-  if (starts > now + WINDOW_GRACE_MS) return false;
-  const pendingStart = q.pendingStartsAt || 0;
-  return (
-    (q.remaining || 0) > 0
-    || (!!q.resetsAt && q.resetsAt <= now)
-    || (pendingStart > 0 && pendingStart <= now && (q.pendingRemaining || 0) > 0)
+  const hasQuotas = Boolean(quotas && Object.keys(quotas).length);
+  const q = hasQuotas && quotas ? quotas[model] : undefined;
+  return isModelEligiblePolicy(
+    planSnapshots(a),
+    hasQuotas,
+    q ? quotaSnapshot(q) : null,
+    now,
+    zaiPolicy,
   );
 }
 
 export function isModelCapped(a: ZaiAccount, model: string, now = Date.now()): boolean {
-  if (a.blocked?.[model]) return true;
-  if ((a.exhausted?.[model] || 0) > now) return true;
-  const cap = a.modelCaps?.[model];
-  return !!(cap && cap.releaseAt > now);
+  return isModelCappedPolicy(
+    Boolean(a.blocked?.[model]),
+    a.exhausted?.[model] ?? null,
+    a.modelCaps?.[model]?.releaseAt ?? null,
+    now,
+    zaiPolicy,
+  );
 }
 
-export const isQuotaCap = (code: string) => ['WINDOW_CLOSED', 'MODEL_CAPPED', '11113', '1005', 'http_402', '402'].includes(code);
+export const isQuotaCap = (code: string) => isQuotaCapPolicy(code, zaiPolicy);
 const isQuotaCapEntry = (cap?: { code?: string; message?: string }) =>
   !!cap && (isQuotaCap(cap.code || '') || /\bquota\b.*\b(exhausted|exceeded)\b/i.test(cap.message || ''));
 
@@ -307,46 +332,52 @@ export function clearQuotaCap(a: ZaiAccount, model: string) {
   }
 }
 
-export type PoolAccountStatus = 'ready' | 'cooling' | 'exhausted' | 'dead';
+export type PoolAccountStatus = ZaiPoolStatus;
 
 export function isAccountPlanLost(a: ZaiAccount): boolean {
-  return a.deathReason === 'plan_lost'
-    || (!!a.checkedAt && a.checkedAt > 0 && !a.quotaCheckError
-      && (!a.plans || !a.plans.length)
-      && (!a.quotas || !Object.keys(a.quotas).length));
+  return isPlanLostPolicy(
+    {
+      deathReason: a.deathReason || '',
+      checkedAt: a.checkedAt ?? null,
+      hasQuotaCheckError: Boolean(a.quotaCheckError),
+      planCount: a.plans?.length || 0,
+      quotaCount: a.quotas ? Object.keys(a.quotas).length : 0,
+    },
+    zaiPolicy,
+  );
 }
 
 export function isAccountTrulyDead(a: ZaiAccount, now = Date.now()): boolean {
-  return isAccountSuspended(a)
-    || (!!a.problem && !/^Exhausted:/i.test(a.problem))
-    || (!!a.expiresAt && a.expiresAt <= now)
-    || (!!a.plans?.length && !isPlanActive(a, now))
-    || isAccountPlanLost(a);
+  return isTrulyDeadPolicy(
+    {
+      suspended: isAccountSuspended(a),
+      hasNonExhaustedProblem: Boolean(a.problem && !/^Exhausted:/i.test(a.problem)),
+      expiresAt: a.expiresAt ?? null,
+      plans: planSnapshots(a),
+      planLost: isAccountPlanLost(a),
+      now,
+    },
+    zaiPolicy,
+  );
 }
 
 export function accountPoolState(a: ZaiAccount, now = Date.now()): PoolAccountStatus {
-  if (isAccountSuspended(a)) return 'dead';
-  if (!a.enabled) return 'dead';
-  if (a.problem && /^Exhausted:/i.test(a.problem)) return 'exhausted';
-  if (a.problem) return 'dead';
-  if (a.expiresAt && a.expiresAt <= now) return 'dead';
-  if (a.plans?.length && !isPlanActive(a, now)) return 'dead';
-  if (isAccountPlanLost(a)) return 'dead';
-  const quotas = a.quotas;
-  if (quotas && Object.keys(quotas).length > 0) {
-    // Same test as routing (pool.py model_eligible), so purge and selection
-    // agree. A future reset or a grant window that has not opened yet keeps
-    // the account; timestamps already in the past do not.
-    const anyUsable = Object.entries(quotas).some(([model, q]) =>
-      isModelEligible(a, model, now)
-      || (q.resetsAt || 0) > now
-      || (q.startsAt || 0) > now
-      || ((q.pendingStartsAt || 0) > now && (q.pendingRemaining || 0) > 0)
-    );
-    if (!anyUsable) return 'exhausted';
-  }
-  if ((a.cooldownUntil && a.cooldownUntil > now) || (a.suspendedUntil && a.suspendedUntil > now)) return 'cooling';
-  return 'ready';
+  const problemKind = !a.problem ? 'none' : /^Exhausted:/i.test(a.problem) ? 'exhausted' : 'other';
+  return accountPoolStatePolicy(
+    {
+      suspended: isAccountSuspended(a),
+      enabled: Boolean(a.enabled),
+      problemKind,
+      expiresAt: a.expiresAt ?? null,
+      plans: planSnapshots(a),
+      planLost: isAccountPlanLost(a),
+      quotas: a.quotas ? Object.values(a.quotas).map(quotaSnapshot) : [],
+      cooldownUntil: a.cooldownUntil ?? null,
+      suspendedUntil: a.suspendedUntil ?? null,
+      now,
+    },
+    zaiPolicy,
+  );
 }
 
 export function isAccountReady(a: ZaiAccount, now = Date.now()): boolean {

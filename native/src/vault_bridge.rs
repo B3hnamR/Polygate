@@ -57,6 +57,8 @@ mod vault_write;
 mod workbuddy_balance;
 #[path = "providers/workbuddy/policy.rs"]
 mod workbuddy_policy;
+#[path = "providers/zai/policy.rs"]
+mod zai_policy;
 
 use files::{directory, regular};
 use serde::Deserialize;
