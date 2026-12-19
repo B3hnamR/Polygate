@@ -4,6 +4,7 @@ mod catalog_cache;
 #[cfg(test)]
 mod catalog_tests;
 mod economy;
+mod lifecycle;
 mod live_catalog;
 mod pool_policy;
 mod probe;
@@ -31,6 +32,9 @@ enum Request {
         previous: Value,
         freebucks: Value,
         subscription: Value,
+    },
+    Lifecycle {
+        command: lifecycle::Request,
     },
     Pool {
         command: pool_policy::Request,
@@ -93,6 +97,7 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
             freebucks,
             subscription,
         } => economy::updates(previous, &freebucks, &subscription),
+        Request::Lifecycle { command } => lifecycle::run(command),
         Request::Pool { command } => pool_policy::run(command),
         Request::Probe { snapshot } => probe::project(snapshot),
         Request::Session {

@@ -23,7 +23,6 @@ import {
   bearerFinishRun,
   bearerGetSession,
   bearerStartRun,
-  classifyFreeSessionGate,
   codebuffBaseOf,
   freebuffSessions,
   SESSION_HEARTBEAT_INTERVAL_SEC,
@@ -32,6 +31,7 @@ import {
   webDeleteThread,
   webListThreads,
 } from './clients';
+import { classifyRouteCheckStatus, decideAttemptFailure } from './lifecycle-policy';
 import { freebuffDeviceWorker } from './device-worker';
 import {
   CATALOG_ROOT_AGENT_ID,
@@ -194,12 +194,16 @@ export async function freebuffChat(
         }
         const hasMore = !!peekFreebuffAccount('cookie', tried);
         if (e instanceof GatewayError) {
-          if (e.status === 401 || e.status === 403 || e.status === 429) {
-            markFreebuffCooldown(acct.id, 120, e.message);
+          const decision = decideAttemptFailure(
+            { statusCode: e.status, hadActiveSession: false, hasMore, aborted: false },
+            freebuffPolicy,
+          );
+          if (decision.cooldownSeconds !== null) {
+            markFreebuffCooldown(acct.id, decision.cooldownSeconds, e.message);
           } else {
             markFreebuffFailure(acct.id, e.message);
           }
-          if (hasMore && (e.status === 401 || e.status === 403 || e.status === 429 || e.status >= 500)) {
+          if (decision.retry) {
             continue;
           }
           return new Response(JSON.stringify({ error: { message: e.message, type: e.type || 'upstream_error' } }), {
@@ -351,19 +355,28 @@ export async function freebuffChat(
             apiHost: codebuffBaseOf(),
           });
         }
-        const gate = classifyFreeSessionGate(resp.status, errCode);
-        if (resp.status === 403 && errCode === 'free_mode_cli_required' && !hadActiveSession) {
+        const decision = decideAttemptFailure(
+          {
+            statusCode: resp.status,
+            errorCode: errCode,
+            hadActiveSession,
+            hasMore: Boolean(peekFreebuffAccount('bearer', tried)),
+            aborted: signal.aborted,
+          },
+          freebuffPolicy,
+        );
+        if (decision.releaseSession) {
           await freebuffSessions.release(acct, routeId).catch(() => {});
-        } else if (gate) {
+        } else if (decision.clearActive) {
           freebuffSessions.clearActive(acct.id);
         }
-        if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
-          markFreebuffCooldown(acct.id, 120, errCode ? `HTTP ${resp.status} (${errCode})` : `HTTP ${resp.status}`);
+        const errLabel = errCode ? `HTTP ${resp.status} (${errCode})` : `HTTP ${resp.status}`;
+        if (decision.cooldownSeconds !== null) {
+          markFreebuffCooldown(acct.id, decision.cooldownSeconds, errLabel);
         } else {
-          markFreebuffFailure(acct.id, errCode ? `HTTP ${resp.status} (${errCode})` : `HTTP ${resp.status}`);
+          markFreebuffFailure(acct.id, errLabel);
         }
-        const retryable = resp.status === 401 || resp.status === 403 || resp.status === 429 || resp.status >= 500;
-        if (retryable && !signal.aborted && peekFreebuffAccount('bearer', tried)) {
+        if (decision.retry) {
           await resp.body?.cancel().catch(() => {});
           continue;
         }
@@ -409,12 +422,16 @@ export async function freebuffChat(
       }
       const hasMore = !!peekFreebuffAccount('bearer', tried);
       if (e instanceof GatewayError) {
-        if (e.status === 401 || e.status === 403 || e.status === 429) {
-          markFreebuffCooldown(acct.id, 120, e.message);
+        const decision = decideAttemptFailure(
+          { statusCode: e.status, hadActiveSession: false, hasMore, aborted: false },
+          freebuffPolicy,
+        );
+        if (decision.cooldownSeconds !== null) {
+          markFreebuffCooldown(acct.id, decision.cooldownSeconds, e.message);
         } else {
           markFreebuffFailure(acct.id, e.message);
         }
-        if (hasMore && (e.status === 401 || e.status === 403 || e.status === 429 || e.status >= 500)) {
+        if (decision.retry) {
           continue;
         }
         return new Response(JSON.stringify({ error: { message: e.message, type: e.type || 'upstream_error' } }), {
@@ -536,10 +553,21 @@ export async function handleFreebuffToolHttp(
   } catch (e: any) {
     if (req.aborted || req.destroyed) {
       releaseFreebuffProbe(acct.id);
-    } else if (e instanceof GatewayError && (e.status === 401 || e.status === 403 || e.status === 429)) {
-      markFreebuffCooldown(acct.id, 120, e.message);
     } else {
-      markFreebuffFailure(acct.id, String(e?.message || e));
+      const decision = decideAttemptFailure(
+        {
+          statusCode: e instanceof GatewayError ? e.status : undefined,
+          hadActiveSession: false,
+          hasMore: false,
+          aborted: false,
+        },
+        freebuffPolicy,
+      );
+      if (decision.cooldownSeconds !== null) {
+        markFreebuffCooldown(acct.id, decision.cooldownSeconds, e.message);
+      } else {
+        markFreebuffFailure(acct.id, String(e?.message || e));
+      }
     }
     throw e;
   }
@@ -565,16 +593,15 @@ export async function freebuffRouteCheck(routeId: string): Promise<{ chat: strin
       }
       return { chat: 'ok', line: 'and Freebuff API answered a read-only session check (no Freebucks spent)' };
     } catch (e: any) {
-      if (e instanceof GatewayError) {
-        if (e.status === 401 || e.status === 403) {
-          return { chat: 'refused', line: `but Freebuff refused the session check (HTTP ${e.status})` };
-        }
-        if (e.status === 429) {
-          return { chat: 'busy', line: 'but Freebuff was busy (HTTP 429)' };
-        }
+      const chat = classifyRouteCheckStatus(e instanceof GatewayError ? e.status : undefined, freebuffPolicy);
+      if (chat === 'refused') {
+        return { chat, line: `but Freebuff refused the session check (HTTP ${e.status})` };
+      }
+      if (chat === 'busy') {
+        return { chat, line: 'but Freebuff was busy (HTTP 429)' };
       }
       return {
-        chat: 'unknown',
+        chat,
         line: `but Freebuff session check failed (${redactError(String(e?.message || e)).slice(0, 140)})`,
       };
     }
@@ -585,16 +612,15 @@ export async function freebuffRouteCheck(routeId: string): Promise<{ chat: strin
       await webAuthSession(cookie.token, routeId, AbortSignal.timeout(15_000));
       return { chat: 'ok', line: 'and Freebuff web session check succeeded (no Freebucks spent)' };
     } catch (e: any) {
-      if (e instanceof GatewayError) {
-        if (e.status === 401 || e.status === 403) {
-          return { chat: 'refused', line: `but Freebuff web session check was refused (HTTP ${e.status})` };
-        }
-        if (e.status === 429) {
-          return { chat: 'busy', line: 'but Freebuff was busy (HTTP 429)' };
-        }
+      const chat = classifyRouteCheckStatus(e instanceof GatewayError ? e.status : undefined, freebuffPolicy);
+      if (chat === 'refused') {
+        return { chat, line: `but Freebuff web session check was refused (HTTP ${e.status})` };
+      }
+      if (chat === 'busy') {
+        return { chat, line: 'but Freebuff was busy (HTTP 429)' };
       }
       return {
-        chat: 'unknown',
+        chat,
         line: `but Freebuff web session check failed (${redactError(String(e?.message || e)).slice(0, 140)})`,
       };
     }
@@ -606,16 +632,15 @@ export async function freebuffRouteCheck(routeId: string): Promise<{ chat: strin
       await webAuthSession(wsCookie, routeId, AbortSignal.timeout(15_000));
       return { chat: 'ok', line: 'and Freebuff workspace cookie session check succeeded (no Freebucks spent)' };
     } catch (e: any) {
-      if (e instanceof GatewayError) {
-        if (e.status === 401 || e.status === 403) {
-          return { chat: 'refused', line: `but Freebuff workspace session check was refused (HTTP ${e.status})` };
-        }
-        if (e.status === 429) {
-          return { chat: 'busy', line: 'but Freebuff was busy (HTTP 429)' };
-        }
+      const chat = classifyRouteCheckStatus(e instanceof GatewayError ? e.status : undefined, freebuffPolicy);
+      if (chat === 'refused') {
+        return { chat, line: `but Freebuff workspace session check was refused (HTTP ${e.status})` };
+      }
+      if (chat === 'busy') {
+        return { chat, line: 'but Freebuff was busy (HTTP 429)' };
       }
       return {
-        chat: 'unknown',
+        chat,
         line: `but Freebuff workspace session check failed (${redactError(String(e?.message || e)).slice(0, 140)})`,
       };
     }

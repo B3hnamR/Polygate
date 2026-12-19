@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
+import { freebuffPolicy } from '../../state';
 import { freebuffState, instanceIdForCookie } from './pool';
+import { classifySessionGatePolicy, type SessionGateCode } from './lifecycle-policy';
 import { clientEnvironmentHeader, FREEBUFF_CLIENT_ENV_HEADER, freebucksTimeZoneHeaders } from './extras';
 import { DEFAULT_CLI_VERSION } from './models';
 
@@ -46,23 +48,10 @@ export function freebuffCliAttemptId(instanceId?: string): string | undefined {
     : undefined;
 }
 
-export type FreeSessionGateCode =
-  | 'session_expired'
-  | 'waiting_room_required'
-  | 'session_superseded'
-  | null;
+export type FreeSessionGateCode = SessionGateCode;
 
 export function classifyFreeSessionGate(statusCode?: number, errorCode?: string | null): FreeSessionGateCode {
-  if (errorCode === 'session_expired' && (statusCode === undefined || statusCode === 410)) {
-    return 'session_expired';
-  }
-  if (errorCode === 'waiting_room_required' && (statusCode === undefined || statusCode === 428)) {
-    return 'waiting_room_required';
-  }
-  if (errorCode === 'session_superseded' && (statusCode === undefined || statusCode === 409)) {
-    return 'session_superseded';
-  }
-  return null;
+  return classifySessionGatePolicy(statusCode, errorCode, freebuffPolicy);
 }
 
 export function mergeCompactActiveSession<T extends Record<string, any>>(

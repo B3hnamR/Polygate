@@ -8,6 +8,7 @@ import { SESSION_POLL_INTERVAL_SEC, newFreebuffCliInstanceId } from './session-p
 import { bearerAdmitSession, bearerReuseSession, bearerHeartbeat, bearerDeleteSession } from './session-client';
 import { freebuffAds } from './ads';
 import { parseFreebuffEconomyIntoAccount } from './balance';
+import { decideAdmissionOutcome } from './lifecycle-policy';
 
 export class FreebuffSessionManager {
   private sessions = new Map<string, ManagedSession>();
@@ -134,7 +135,17 @@ export class FreebuffSessionManager {
     });
     parseFreebuffEconomyIntoAccount(acct, sess);
     const updatedStatus = this.absorb(entry, sess, model);
-    if (updatedStatus === 'active' && entry.instanceId) {
+    const currentInstanceId = typeof sess?.currentInstanceId === 'string' ? sess.currentInstanceId : '';
+    const decision = decideAdmissionOutcome(
+      {
+        status: updatedStatus,
+        hasInstanceId: Boolean(entry.instanceId),
+        hasCurrentInstanceId: Boolean(currentInstanceId),
+        hadTakeover: Boolean(opts?.takeoverInstanceId),
+      },
+      freebuffPolicy,
+    );
+    if (decision.outcome === 'active' && entry.instanceId) {
       acct.sessionStatus = 'active';
       acct.instanceId = entry.instanceId;
       if (typeof sess?.expires_at === 'string' || typeof sess?.expiresAt === 'string') {
@@ -142,43 +153,27 @@ export class FreebuffSessionManager {
       }
       return entry.instanceId;
     }
-    if (updatedStatus === 'disabled' || updatedStatus === 'country_blocked' || updatedStatus === 'banned') {
-      throw new GatewayError(entry.lastError || `Freebuff session ${updatedStatus}`, 403);
+    if (decision.outcome === 'takeover' && currentInstanceId) {
+      entry.instanceId = undefined;
+      return this.ensureSessionInner(acct, model, key, routeId, signal, {
+        ...opts,
+        takeoverInstanceId: currentInstanceId,
+      });
     }
-    if (updatedStatus === 'model_locked' || updatedStatus === 'model_unavailable') {
-      throw new GatewayError(entry.lastError || `Freebuff session ${updatedStatus}`, 409);
+    if (decision.outcome === 'conflict') {
+      throw new GatewayError(entry.lastError || `Freebuff session conflict: ${updatedStatus}`, decision.httpStatus ?? 409);
     }
-    if (
-      updatedStatus === 'premium_slot_taken' ||
-      updatedStatus === 'purchase_claim_released' ||
-      updatedStatus === 'purchase_in_use' ||
-      updatedStatus === 'purchase_capacity'
-    ) {
-      const currentInstanceId = typeof sess?.currentInstanceId === 'string' ? sess.currentInstanceId : '';
-      if (
-        currentInstanceId &&
-        !opts?.takeoverInstanceId &&
-        updatedStatus !== 'purchase_claim_released'
-      ) {
-        entry.instanceId = undefined;
-        return this.ensureSessionInner(acct, model, key, routeId, signal, {
-          ...opts,
-          takeoverInstanceId: currentInstanceId,
-        });
-      }
-      throw new GatewayError(entry.lastError || `Freebuff session conflict: ${updatedStatus}`, 409);
-    }
-    if (updatedStatus === 'rate_limited' || updatedStatus === 'spend_limited' || updatedStatus === 'ip_capped') {
-      throw new GatewayError(entry.lastError || `Freebuff session ${updatedStatus}`, 429);
-    }
-    if (updatedStatus === 'queued') {
+    if (decision.outcome === 'queued') {
       const waitSec = entry.pollAfterMs ? Math.max(1, Math.ceil((entry.pollAfterMs - Date.now()) / 1000)) : 5;
       throw new GatewayError(
         `waiting_room_queued: position ${entry.position ?? 0}/${entry.queueDepth ?? 0} (retry in ${waitSec}s)`,
-        429,
+        decision.httpStatus ?? 429,
       );
     }
-    throw new GatewayError(entry.lastError || 'Freebuff session did not become active', 503);
+    if (decision.outcome === 'error') {
+      throw new GatewayError(entry.lastError || `Freebuff session ${updatedStatus}`, decision.httpStatus ?? 403);
+    }
+    throw new GatewayError(entry.lastError || 'Freebuff session did not become active', decision.httpStatus ?? 503);
   }
 
   async renew(acct: FreebuffAccount, model: string, routeId: string = freebuffRouteId()) {
