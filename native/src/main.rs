@@ -2,11 +2,20 @@
 mod analytics;
 mod desktop;
 mod gateway;
+#[path = "agent/inspect.rs"]
+mod git_inspection;
 mod protocol;
 mod providers;
 mod routing;
 mod storage;
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsString::from("--agent-git-inspect")])
+    {
+        git_inspection::run()?;
+        return Ok(());
+    }
     desktop::run()
 }
