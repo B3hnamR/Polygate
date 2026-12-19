@@ -1,3 +1,5 @@
+import {freebuffSender} from '../native-transport';
+import type {CompatibleSender} from '../../routing/selected-fetch';
 import {webReader} from './web-reader';
 import {freebuffPolicy} from '../../state';
 import { cancellable } from '../../cancel';
@@ -11,8 +13,9 @@ export async function fetchJson(
   url: string,
   init: RequestInit,
   routeId: string,
+  sender?: CompatibleSender,
 ): Promise<{ status: number; data: any; raw: string; headers: Headers }> {
-  const resp = await networkFetch(url, init, routeId);
+  const resp = await networkFetch(url, init, routeId, sender);
   const raw = await resp.text().catch(() => '');
   let data: any = null;
   try {
@@ -27,12 +30,13 @@ export async function fetchJson(
 // Web Cookie Protocol Endpoints
 // ===========================================================================
 
+function webRead(url: string, cookie: string, routeId: string, signal: AbortSignal) {
+  const headers = webHeaders(cookie, false);
+  return fetchJson(url, { method: 'GET', headers, signal }, routeId, freebuffSender(url, 'webRead', headers));
+}
+
 export async function webFreebuffSession(cookie: string, routeId: string, signal?: AbortSignal) {
-  const { status, data, raw } = await fetchJson(
-    `${webHostOf()}/api/web/freebuff-session`,
-    { method: 'GET', headers: webHeaders(cookie, false), signal: signal ?? cancellable(20_000) },
-    routeId,
-  );
+  const { status, data, raw } = await webRead(`${webHostOf()}/api/web/freebuff-session`, cookie, routeId, signal ?? cancellable(20_000));
   if (status < 200 || status >= 300 || !data) {
     throw new GatewayError(`Web freebuff-session HTTP ${status}: ${raw.slice(0, 240)}`, status >= 400 ? status : 502);
   }
@@ -40,11 +44,7 @@ export async function webFreebuffSession(cookie: string, routeId: string, signal
 }
 
 export async function webAuthSession(cookie: string, routeId: string, signal?: AbortSignal) {
-  const { status, data, raw } = await fetchJson(
-    `${webHostOf()}/api/auth/session`,
-    { method: 'GET', headers: webHeaders(cookie, false), signal: signal ?? cancellable(15_000) },
-    routeId,
-  );
+  const { status, data, raw } = await webRead(`${webHostOf()}/api/auth/session`, cookie, routeId, signal ?? cancellable(15_000));
   if (status < 200 || status >= 300 || !data) {
     throw new GatewayError(`Web auth/session HTTP ${status}: ${raw.slice(0, 240)}`, status >= 400 ? status : 502);
   }
@@ -52,11 +52,7 @@ export async function webAuthSession(cookie: string, routeId: string, signal?: A
 }
 
 export async function webUsageSummary(cookie: string, routeId: string, signal?: AbortSignal) {
-  const { status, data, raw } = await fetchJson(
-    `${webHostOf()}/api/web/usage-summary`,
-    { method: 'GET', headers: webHeaders(cookie, false), signal: signal ?? cancellable(15_000) },
-    routeId,
-  );
+  const { status, data, raw } = await webRead(`${webHostOf()}/api/web/usage-summary`, cookie, routeId, signal ?? cancellable(15_000));
   if (status < 200 || status >= 300) {
     throw new GatewayError(`Web usage-summary HTTP ${status}: ${raw.slice(0, 240)}`, status >= 400 ? status : 502);
   }
@@ -64,11 +60,7 @@ export async function webUsageSummary(cookie: string, routeId: string, signal?: 
 }
 
 export async function webListThreads(cookie: string, routeId: string, signal?: AbortSignal) {
-  const { status, data, raw } = await fetchJson(
-    `${webHostOf()}/api/chat/threads`,
-    { method: 'GET', headers: webHeaders(cookie, false), signal: signal ?? cancellable(15_000) },
-    routeId,
-  );
+  const { status, data, raw } = await webRead(`${webHostOf()}/api/chat/threads`, cookie, routeId, signal ?? cancellable(15_000));
   if (status < 200 || status >= 300) {
     throw new GatewayError(`Web threads HTTP ${status}: ${raw.slice(0, 240)}`, status >= 400 ? status : 502);
   }
@@ -76,10 +68,11 @@ export async function webListThreads(cookie: string, routeId: string, signal?: A
 }
 
 export async function webDeleteThread(cookie: string, threadId: string, routeId: string, signal?: AbortSignal): Promise<boolean> {
+  const url = `${webHostOf()}/api/chat/threads/${encodeURIComponent(threadId)}`;
+  const headers = webHeaders(cookie, false);
   const resp = await networkFetch(
-    `${webHostOf()}/api/chat/threads/${encodeURIComponent(threadId)}`,
-    { method: 'DELETE', headers: webHeaders(cookie, false), signal: signal ?? cancellable(15_000) },
-    routeId,
+    url, { method: 'DELETE', headers, signal: signal ?? cancellable(15_000) },
+    routeId, freebuffSender(url, 'deleteThread', headers),
   );
   await resp.body?.cancel().catch(() => {});
   if (resp.status >= 200 && resp.status < 300) return true;
@@ -113,15 +106,12 @@ export async function webChatStream(opts: {
     images: opts.images ?? [],
     attachments: opts.attachments ?? [],
   };
+  const url = `${base}/api/chat/stream`;
+  const headers = webHeaders(opts.cookie, true);
+  const body = JSON.stringify(payload);
   const resp = await networkFetch(
-    `${base}/api/chat/stream`,
-    {
-      method: 'POST',
-      headers: webHeaders(opts.cookie, true),
-      body: JSON.stringify(payload),
-      signal: opts.signal,
-    },
-    opts.routeId,
+    url, { method: 'POST', headers, body, signal: opts.signal },
+    opts.routeId, freebuffSender(url, 'webChat', headers, body),
   );
   if (!resp.ok) {
     const text = await resp.text().catch(() => '');
