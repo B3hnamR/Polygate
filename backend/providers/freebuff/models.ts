@@ -1,3 +1,4 @@
+import defaults from './catalog-defaults.json';
 /**
  * Freebuff model catalog, availability windows, fallback chain routing,
  * and v0.2.39 catalog metadata.
@@ -5,8 +6,8 @@
 import crypto from 'node:crypto';
 
 export const ROOT_AGENT_ID = 'base2-free';
-export const CATALOG_ROOT_AGENT_ID = 'base3-free-catalog';
-export const DEFAULT_FREEBUFF_MODEL = 'z-ai/glm-5.3-flash';
+export const CATALOG_ROOT_AGENT_ID = defaults.agent;
+export const DEFAULT_FREEBUFF_MODEL = defaults.defaultModel;
 export const DEFAULT_CLI_VERSION = '0.2.39';
 
 export const SUB_AGENTS: ReadonlyArray<readonly [string, string]> = [
@@ -16,12 +17,7 @@ export const SUB_AGENTS: ReadonlyArray<readonly [string, string]> = [
   ['browser-use', 'google/gemini-3.8-flash'],
 ];
 
-export const DEFAULT_FALLBACK_CHAIN: readonly string[] = [
-  'deepseek/deepseek-v4-flash',
-  'z-ai/glm-5.3-flash',
-  'mimo/mimo-v2.5',
-  'google/gemini-3.1-flash-lite',
-];
+export const DEFAULT_FALLBACK_CHAIN: readonly string[] = defaults.fallback;
 
 export const DEEPSEEK_EXPENSIVE_WINDOW_UTC: readonly [number, number] = [0, 10];
 
@@ -77,41 +73,10 @@ export interface LiveCatalogRowInput {
 }
 
 /** Static 20-model baseline catalog from Freebuff-2API (preserving test & fallback invariants). */
-export const FREEBUFF_MODELS: readonly FreebuffModelStatic[] = [
-  { id: 'z-ai/glm-5.3-flash', displayName: 'GLM 5.3 Flash', agent: ROOT_AGENT_ID, premium: false, multimodal: true, available: true, availability: 'always', contextWindow: 128000, efforts: [...EFFORTS_GLM], defaultEffort: 'high', fallback: null },
-  { id: 'google/gemini-3.1-flash-lite', displayName: 'Gemini 3.1 Flash Lite', agent: 'file-picker', premium: false, multimodal: true, available: true, availability: 'always', contextWindow: 1000000, efforts: [...EFFORTS_FULL], fallback: null },
-  { id: 'google/gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash Lite', agent: ROOT_AGENT_ID, premium: false, multimodal: true, available: true, availability: 'always', contextWindow: 1000000, efforts: [...EFFORTS_FULL], fallback: null },
-  { id: 'deepseek/deepseek-v4-flash', displayName: 'DeepSeek V4.1 Flash', agent: ROOT_AGENT_ID, premium: false, multimodal: false, available: true, availability: 'always', contextWindow: 1000000, efforts: [...EFFORTS_GLM], defaultEffort: 'high', fallback: 'openai/gpt-5.6-luna' },
-  { id: 'deepseek/deepseek-v4-flash-max', displayName: 'DeepSeek V4.1 Flash Fast', agent: ROOT_AGENT_ID, premium: true, multimodal: false, available: true, availability: 'always', contextWindow: 1000000, efforts: [...EFFORTS_GLM], defaultEffort: 'max', fallback: null },
-  { id: 'deepseek/deepseek-v4-pro-max', displayName: 'DeepSeek V4 Pro Max', agent: ROOT_AGENT_ID, premium: true, multimodal: false, available: true, availability: 'always', contextWindow: 256000, efforts: [...EFFORTS_GLM], fallback: null },
-  { id: 'openai/gpt-5.6-luna', displayName: 'GPT-5.6 Luna', agent: ROOT_AGENT_ID, premium: true, multimodal: true, available: true, availability: 'always', contextWindow: 128000, efforts: [...EFFORTS_FULL], fallback: null },
-  { id: 'openai/gpt-5.6-luna-es', displayName: 'GPT-5.6 Luna ES', agent: ROOT_AGENT_ID, premium: true, multimodal: false, available: true, availability: 'always', contextWindow: 128000, efforts: [...EFFORTS_FULL], fallback: null },
-  { id: 'openai/gpt-5.6-luna-max', displayName: 'GPT-5.6 Luna Max', agent: ROOT_AGENT_ID, premium: true, multimodal: false, available: true, availability: 'always', contextWindow: 128000, efforts: [...EFFORTS_FULL], fallback: null },
-  { id: 'upstage/solar-pro4', displayName: 'Solar Pro 4', agent: ROOT_AGENT_ID, premium: true, multimodal: false, available: true, availability: 'always', contextWindow: 500000, efforts: null, fallback: null },
-  { id: 'meta/muse-spark-1.2-contributor', displayName: 'Muse Spark 1.2', agent: ROOT_AGENT_ID, premium: true, multimodal: false, available: true, availability: 'always', contextWindow: 128000, efforts: [...EFFORTS_MUSE], fallback: 'deepseek/deepseek-v4-flash' },
-  { id: 'anthropic/claude-fable-5', displayName: 'Claude Fable 5', agent: ROOT_AGENT_ID, premium: true, multimodal: true, available: true, availability: 'always', contextWindow: 200000, efforts: [...EFFORTS_FULL], fallback: null },
-  { id: 'crof/kimi-k3-eco', displayName: 'Kimi K3 Eco', agent: ROOT_AGENT_ID, premium: true, multimodal: false, available: true, availability: 'always', contextWindow: 128000, efforts: null, fallback: null },
-  // Paused/delisted upstream in static baseline (retained with fallback)
-  { id: 'google/gemini-3.8-flash', displayName: 'Gemini 3.8 Flash', agent: 'researcher-web', premium: true, multimodal: true, available: false, availability: 'always', contextWindow: 1000000, efforts: [...EFFORTS_FULL], fallback: 'google/gemini-3.1-flash-lite' },
-  { id: 'deepseek/deepseek-v4-pro', displayName: 'DeepSeek V4 Pro', agent: ROOT_AGENT_ID, premium: true, multimodal: false, available: false, availability: 'always', contextWindow: 256000, efforts: [...EFFORTS_GLM], fallback: 'z-ai/glm-5.3-flash' },
-  { id: 'minimax/minimax-m3', displayName: 'MiniMax M3', agent: ROOT_AGENT_ID, premium: true, multimodal: true, available: false, availability: 'always', contextWindow: 128000, efforts: null, fallback: 'z-ai/glm-5.3-flash' },
-  { id: 'meta/muse-spark-1.3-contributor', displayName: 'Muse Spark 1.3', agent: ROOT_AGENT_ID, premium: true, multimodal: false, available: false, availability: 'always', contextWindow: 128000, efforts: [...EFFORTS_MUSE], fallback: 'deepseek/deepseek-v4-flash' },
-  { id: 'stealth/ox-alpha', displayName: 'Ox Alpha', agent: ROOT_AGENT_ID, premium: false, multimodal: true, available: false, availability: 'always', contextWindow: 128000, efforts: [...EFFORTS_GLM], fallback: 'z-ai/glm-5.3-flash' },
-  { id: 'z-ai/glm-5.2', displayName: 'GLM 5.2', agent: ROOT_AGENT_ID, premium: true, multimodal: false, available: false, availability: 'always', contextWindow: 128000, efforts: null, fallback: 'z-ai/glm-5.3-flash' },
-  { id: 'mimo/mimo-v2.5', displayName: 'MiMo v2.6 Flash', agent: ROOT_AGENT_ID, premium: false, multimodal: true, available: true, availability: 'always', contextWindow: 128000, efforts: null, fallback: null },
-];
+export const FREEBUFF_MODELS: readonly FreebuffModelStatic[] = defaults.models;
 
 /** Newer CLI v0.2.39 models available when using the modern catalog or direct bearer admission. */
-export const FREEBUFF_CLI_COMPILED_EXTRAS: readonly FreebuffModelStatic[] = [
-  { id: 'deepseek/deepseek-v4-flash-fast', displayName: 'DeepSeek V4.1 Flash Fast', agent: CATALOG_ROOT_AGENT_ID, premium: true, multimodal: false, available: true, availability: 'always', contextWindow: 1000000, efforts: [...EFFORTS_GLM], defaultEffort: 'max', fallback: 'deepseek/deepseek-v4-flash' },
-  { id: 'mimo/mimo-v2.6-pro', displayName: 'MiMo 2.6 Pro', agent: CATALOG_ROOT_AGENT_ID, premium: true, multimodal: true, available: true, availability: 'always', contextWindow: 256000, efforts: null, fallback: 'mimo/mimo-v2.5' },
-  { id: 'openai/gpt-6-luna', displayName: 'GPT-6 Luna', agent: CATALOG_ROOT_AGENT_ID, premium: true, multimodal: true, available: true, availability: 'always', contextWindow: 256000, efforts: [...EFFORTS_FULL], defaultEffort: 'medium', fallback: 'deepseek/deepseek-v4-flash' },
-  { id: 'openai/gpt-6.1-sol', displayName: 'GPT-6.1 Sol', agent: CATALOG_ROOT_AGENT_ID, premium: true, multimodal: true, available: true, availability: 'always', contextWindow: 256000, efforts: [...EFFORTS_FULL], defaultEffort: 'high', fallback: 'openai/gpt-6-luna' },
-  { id: 'openai/gpt-6.1-terra', displayName: 'GPT-6.1 Terra', agent: CATALOG_ROOT_AGENT_ID, premium: true, multimodal: true, available: true, availability: 'always', contextWindow: 256000, efforts: [...EFFORTS_FULL], defaultEffort: 'high', fallback: 'openai/gpt-6-luna' },
-  { id: 'upstage/solar-mini-4.5', displayName: 'Solar Mini 4.5', agent: CATALOG_ROOT_AGENT_ID, premium: false, multimodal: false, available: true, availability: 'always', contextWindow: 500000, efforts: null, fallback: 'deepseek/deepseek-v4-flash' },
-  { id: 'google/gemini-4-argon', displayName: 'Gemini 4 Argon', agent: CATALOG_ROOT_AGENT_ID, premium: true, multimodal: true, available: true, availability: 'always', contextWindow: 1000000, efforts: [...EFFORTS_FULL], defaultEffort: 'high', fallback: 'google/gemini-3.1-flash-lite' },
-  { id: 'fbc/claude-haiku-5.5', displayName: 'Claude Haiku 5.5', agent: CATALOG_ROOT_AGENT_ID, premium: true, multimodal: true, available: true, availability: 'always', contextWindow: 200000, efforts: [...EFFORTS_FULL], fallback: 'deepseek/deepseek-v4-flash' },
-];
+export const FREEBUFF_CLI_COMPILED_EXTRAS: readonly FreebuffModelStatic[] = defaults.extras;
 
 const MODEL_MAP = new Map<string, FreebuffModelStatic>(
   [...FREEBUFF_MODELS, ...FREEBUFF_CLI_COMPILED_EXTRAS].map(m => [m.id, m]),
