@@ -5,11 +5,12 @@ import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync,existsSync} from
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {desktopLibrary} from '../backend/native-library';
+import {readNativeCopy,saveNativeCopy} from '../backend/agent-native-copy';
 import {captureNative,restoreNative} from '../backend/agent-native-backup';
 
 const [host,library]=process.argv.slice(2);
 if(!host||!library||!path.isAbsolute(host)||!path.isAbsolute(library))throw Error('Supply absolute host and library paths.');
-const {agentRestore}=desktopLibrary(library);
+const {agentRestore,agentCopy}=desktopLibrary(library);
 const dir=mkdtempSync(path.join(tmpdir(),'pg-backup-'));
 const digest=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
 try {
@@ -27,7 +28,11 @@ try {
   const blob=path.join(root,'backups',saved.hash);
   assert.deepEqual(readFileSync(blob),bytes);
   writeFileSync(blob,Buffer.alloc(bytes.length));
+  assert.throws(()=>readNativeCopy(agentCopy,root,saved.hash));
   assert.deepEqual(await capture(100),first);
+  assert.deepEqual(readNativeCopy(agentCopy,root,saved.hash),bytes);
+  assert.equal(saveNativeCopy(agentCopy,root,empty),digest(empty));
+  assert.deepEqual(readNativeCopy(agentCopy,root,digest(empty)),empty);
   assert.deepEqual(readFileSync(blob),bytes);
   const limited=await capture(1);
   assert.equal(limited.limited,true);

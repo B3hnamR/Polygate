@@ -5,7 +5,8 @@ import { lstat, readdir, readFile, rename, rm, writeFile } from 'node:fs/promise
 import path from 'node:path';
 import { enginePaths } from './agent-engine';
 import { captureNative, restoreNative } from './agent-native-backup';
-import { agentRestore, agentHost, agentDiff, writeFileAtomic } from './state';
+import { readNativeCopy, saveNativeCopy } from './agent-native-copy';
+import { agentCopy, agentRestore, agentHost, agentDiff, writeFileAtomic } from './state';
 
 type SavedFile = { hash: string; mode: number };
 export type FileBackup = SavedFile | null;
@@ -33,6 +34,7 @@ const blob = (hash: string) => {
 // A saved copy used again gets a fresh time: pruning spares recent copies, so it cannot remove one before the record that needs it is written.
 const touch = (dest: string) => { try { const now = new Date(); utimesSync(dest, now, now); } catch { /* best effort */ } };
 export function saveBytes(bytes: Buffer) {
+  if(agentCopy)return saveNativeCopy(agentCopy,path.resolve(enginePaths().root),bytes);
   const hash = digest(bytes), dest = blob(hash);
   mkdirSync(store(), { recursive: true });
   if (!existsSync(dest)) writeFileAtomic(dest, bytes); else touch(dest);
@@ -49,6 +51,7 @@ async function saveBytesAsync(bytes: Buffer) {
   return hash;
 }
 export function backupBytes(file: SavedFile) {
+  if(agentCopy)return readNativeCopy(agentCopy,path.resolve(enginePaths().root),file.hash);
   const bytes = readFileSync(blob(file.hash));
   if (digest(bytes) !== file.hash) throw new Error('The agent backup failed its checksum check. Nothing was undone.');
   return bytes;
