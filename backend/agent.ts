@@ -463,7 +463,7 @@ function restoreUndoFile(folder: string, file: string, desired: FileBackup, othe
   if (matchesBackup(folder, file, desired)) return true;
   const hash = hashOf(folder, file);
   if (hash !== (desired?.hash ?? null) && hash !== (other?.hash ?? null)) return false;
-  restoreFile(folder, file, desired);
+  restoreFile(folder, file, desired, undefined, hash);
   return true;
 }
 // undoable: every file the turn changed has an exact copy from before it; when not, `why` says so in plain words.
@@ -620,7 +620,7 @@ async function undoTurn(s: Session, message: string) {
       // Each file is checked again right before it is replaced: an editor may have saved it after the check above.
       for (const file of files) {
         if (hashOf(s.folder, file) !== (rollback.get(file)?.hash ?? null)) throw new GatewayError('A file changed while Undo was restoring. The files restored so far were put back.', 409, 'agent_undo_conflict');
-        written.push(file); restoreFile(s.folder, file, target.get(file)!, restore.get(file));
+        written.push(file); restoreFile(s.folder, file, target.get(file)!, restore.get(file), rollback.get(file)?.hash ?? null);
       }
       for (const file of files) if (!matchesBackup(s.folder, file, target.get(file)!)) throw new Error('The restored file failed verification.');
       journal.phase='committing';saveJournal();

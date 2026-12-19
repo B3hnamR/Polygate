@@ -1,4 +1,4 @@
-import type {Backup} from './agent-backup';
+import type {Backup,FileBackup} from './agent-backup';
 import {runAgentHelper} from './agent-host';
 import path from 'node:path';
 
@@ -26,4 +26,14 @@ export async function captureNative(host:string,folder:string,root:string,key:st
   if(!path.isAbsolute(folder)||!path.isAbsolute(root)||!/^[a-f0-9]{64}$/.test(key))throw failed();
   const input=JSON.stringify({folder,root,key,files,bytes});
   return snapshotReply(await runAgentHelper(host,'--agent-capture',input,failed),files);
+}
+
+type Restore=(input:Buffer,bytes:Buffer)=>number;
+export function restoreNative(restore:Restore,folder:string,file:string,saved:FileBackup,expected:string|null|undefined,bytes:Buffer){
+  const valid=(hash:unknown)=>typeof hash==='string'&&/^[a-f0-9]{64}$/.test(hash);
+  if(!path.isAbsolute(folder)||!relative(file)||(expected!==null&&!valid(expected))
+    ||(saved===null?bytes.length!==0:!valid(saved?.hash)||!Number.isInteger(saved.mode)||saved.mode<0||saved.mode>0o777))
+    throw Error('Invalid Agent undo target.');
+  const input=Buffer.from(JSON.stringify({folder,file,expected:expected??'',hash:saved?.hash??'',mode:saved?.mode??0}));
+  if(restore(input,bytes)!==0)throw Error('Could not restore the file. Check for edits and folder permissions.');
 }

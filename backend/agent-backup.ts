@@ -4,8 +4,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
 import { lstat, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { enginePaths } from './agent-engine';
-import { captureNative } from './agent-native-backup';
-import { agentHost, agentDiff, writeFileAtomic } from './state';
+import { captureNative, restoreNative } from './agent-native-backup';
+import { agentRestore, agentHost, agentDiff, writeFileAtomic } from './state';
 
 type SavedFile = { hash: string; mode: number };
 export type FileBackup = SavedFile | null;
@@ -179,8 +179,12 @@ export function beforeFile(backup: Backup | undefined, file: string): FileBackup
   if (index.has(rel)) return index.get(rel);
   return backup.excluded.some(x => { const excluded = x ? fileKey(x) : ''; return !excluded || excluded === '.' || rel === excluded || rel.startsWith(excluded + '/'); }) ? undefined : null;
 }
-export function restoreFile(folder: string, file: string, saved: FileBackup, bytes?: Buffer) {
+export function restoreFile(folder: string, file: string, saved: FileBackup, bytes?: Buffer, expected?: string | null) {
   const full = filePath(folder, file);
+  if(agentRestore){
+    const rel=path.relative(folder,full).split(path.sep).join('/');
+    return restoreNative(agentRestore,path.resolve(folder),rel,saved,expected,saved===null?Buffer.alloc(0):bytes??backupBytes(saved));
+  }
   let oldMode: number | undefined;
   const writable = () => {
     if (process.platform !== 'win32') return;
