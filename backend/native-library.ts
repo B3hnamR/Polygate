@@ -6,6 +6,7 @@ export function desktopLibrary(library:string){
   const handle=dlopen(library,{
     pg_dashboard_gate_v1:{args:['buffer','buffer_length'],returns:'i32'},
     pg_dashboard_session_v1:{args:['buffer','buffer_length','buffer','buffer_length','buffer','buffer_length'],returns:'u32'},
+    pg_model_order_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'u32'},
     pg_network_eligible_v1:{args:['buffer','buffer_length'],returns:'i32'},
     pg_network_route_v1:{args:['buffer','buffer_length'],returns:'i32'},
     pg_compatible_error_v1:{args:['buffer','buffer_length','buffer','buffer_length'],returns:'u32'},
@@ -19,6 +20,7 @@ export function desktopLibrary(library:string){
     gate:(input:Buffer)=>handle.symbols.pg_dashboard_gate_v1(input,input),
     session:(key:Buffer,input:Buffer,out:Buffer)=>handle.symbols.pg_dashboard_session_v1(key,key,input,input,out,out),
     commit:(path:Buffer,packet:Buffer)=>handle.symbols.pg_vault_commit_v1(path,path,packet,packet),
+    order:(input:Buffer,out:Buffer)=>handle.symbols.pg_model_order_v1(input,input,out,out),
     eligible:(bytes:Buffer)=>handle.symbols.pg_network_eligible_v1(bytes,bytes),
     pickRoute:(bytes:Buffer)=>handle.symbols.pg_network_route_v1(bytes,bytes),
     inspectError:(input:Buffer,output:Buffer)=>handle.symbols.pg_compatible_error_v1(input,input,output,output),

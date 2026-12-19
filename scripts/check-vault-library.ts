@@ -1,3 +1,4 @@
+import {verifyOrder} from './order-contract';
 import {verifyGates} from './gate-contract';
 import {verifySessions} from './session-contract';
 import {verifyEligibility} from './eligibility-contract';
@@ -13,6 +14,7 @@ import {verifyVaultWriter} from './vault-contract';
 if(!process.argv[2])throw Error('Supply the built PolyGate vault library path');
 const library=resolve(process.argv[2]);
 const bindings=desktopLibrary(library);
+verifyOrder(bindings.order);
 verifySessions(bindings.session);
 verifyGates(bindings.gate);
 verifyEligibility(bindings.eligible);

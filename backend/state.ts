@@ -123,6 +123,7 @@ const bindings=loadLibrary();
 const writer=bindings?vaultClient(stateDir,master,bindings.commit):vault;
 export const dashboardGate=bindings?.gate;
 export const dashboardSession=bindings?.session;
+export const modelOrder=bindings?.order;
 export const routeEligibility=bindings?.eligible;
 export const pickNetworkRoute=bindings?.pickRoute;
 export const inspectCompatibleError=bindings?.inspectError;

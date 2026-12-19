@@ -1,10 +1,11 @@
+import {orderModels} from './routing/model-order';
 import {compatibleChat} from './providers/openai/chat';
 export {namedOutputLimit,withOutputLimit} from './providers/openai/limits';
 import {poolSelection} from './providers/pool-selection';
 import { applyCatalog, beginCatalog } from './routing/catalog';
 export { codingScore } from './routing/catalog';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { providerData, settings, models, usagePenalties, redactError } from './state';
+import { providerData, settings, models, modelOrder, usagePenalties, redactError } from './state';
 import { compatibleCatalog } from './providers/openai/catalog';
 export {detectProviderModels} from './providers/openai/catalog';
 import { networkFetch, routeContext, routeForProvider } from './transport';
@@ -50,7 +51,11 @@ export async function initBridge(){
   bridgeUrl=`http://127.0.0.1:${bridgeServer.port}`;
 }
 export function stopBridge(){const server=bridgeServer;bridgeServer=undefined;bridgeUrl='';bridgeSecret='';server?.stop(true);}
-export function rankedModels(){const penalty=usagePenalties();return [...models.values()].filter(m=>settings.providers.some(p=>p.id===m.providerId&&p.enabled)).sort((a,b)=>{const ca=a.cooldownUntil>Date.now()?1:0,cb=b.cooldownUntil>Date.now()?1:0;return ca-cb||a.priority-b.priority||(b.score-(penalty.get(b.id)||0))-(a.score-(penalty.get(a.id)||0))||(a.latency||1e9)-(b.latency||1e9);});}
+export function rankedModels(){
+  const enabled=new Set(settings.providers.filter(p=>p.enabled).map(p=>p.id));
+  const rows=[...models.values()].filter(m=>enabled.has(m.providerId));
+  return orderModels(rows,usagePenalties(),Date.now(),modelOrder);
+}
 // Providers whose catalog could not be read on the last refresh, with the reason; a successful refresh clears the entry.
 const catalogErrors=new Map<string,string>();
 export const catalogProblems=()=>[...catalogErrors].map(([providerId,error])=>({providerId,error}));
