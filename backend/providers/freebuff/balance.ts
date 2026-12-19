@@ -1,5 +1,5 @@
 import {updateEconomy} from './economy';
-import { persist, redactError } from '../../state';
+import { freebuffPolicy, persist, redactError } from '../../state';
 import { freebuffAccounts, freebuffRouteId, freebuffState } from './pool';
 import { freebuffCatalogManager } from './catalog';
 import { freebuffCheckCloudTurns, freebuffGetMe, freebuffGetStreak } from './extras';
@@ -12,7 +12,7 @@ import { bearerGetSession } from './session-client';
 // ===========================================================================
 
 export function parseFreebuffEconomyIntoAccount(acct: FreebuffAccount, src: any): void {
-  updateEconomy(acct, src);
+  updateEconomy(acct, src, freebuffPolicy);
 }
 
 export async function probeFreebuffAccount(acct: FreebuffAccount, routeId: string = freebuffRouteId()) {

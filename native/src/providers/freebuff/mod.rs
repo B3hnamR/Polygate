@@ -1,5 +1,6 @@
 //! Freebuff's local model policy and workspace prompt conversion.
 mod catalog;
+mod economy;
 mod stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,6 +12,11 @@ fn trim(s: &str) -> &str {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Request {
+    Economy {
+        previous: Value,
+        freebucks: Value,
+        subscription: Value,
+    },
     Frame {
         block: String,
         ids: Vec<String>,
@@ -60,6 +66,11 @@ fn prompt(messages: &[Value]) -> String {
 
 fn convert(input: &[u8]) -> Option<Vec<u8>> {
     let result = match serde_json::from_slice(input).ok()? {
+        Request::Economy {
+            previous,
+            freebucks,
+            subscription,
+        } => economy::updates(previous, &freebucks, &subscription),
         Request::Resolve {
             requested,
             chain,
