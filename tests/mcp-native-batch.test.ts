@@ -1,21 +1,29 @@
 import {test,expect} from 'bun:test';
 import {verifyMcpBatches} from '../scripts/mcp-batch-contract';
-import {planBatch,referenceBatch} from '../backend/mcp/batch';
+import {decodeRequests} from '../backend/mcp/decode';
 
-test('batch planning excludes IDs and arguments and preserves limits and notifications',()=>{
-  let calls=0;
+test('desktop RPC adapter handles raw requests, invalid UTF-8 and expansion',()=>{
+  let retries=0;
   expect(verifyMcpBatches((input,out)=>{
-    calls++;
-    expect(input.toString()).not.toContain('private-value');
-    expect(input.toString()).not.toContain('identifier');
-    const {batch,count,rows}=JSON.parse(input.toString());
-    return out.write(JSON.stringify(referenceBatch(batch,count,rows)));
-  })).toBe(73);
-  expect(calls).toBe(73);
+    const bytes=Buffer.from(JSON.stringify(decodeRequests(input)));
+    if(bytes.length>out.length){retries++;return -bytes.length;}
+    return bytes.copy(out);
+  })).toBe(83);
+  expect(retries).toBe(1);
 });
 
 test('native planner cannot promote a notification or change the requested operation',()=>{
-  for(const body of [{jsonrpc:'2.0',method:'tools/call'},{jsonrpc:'2.0',id:1,method:'ping'}]){
-    expect(()=>planBatch(body,(_,out)=>out.write('{"actions":["tools/call"]}'))).toThrow('Invalid native');
+  for(const m of [{jsonrpc:'2.0',method:'tools/call'},{jsonrpc:'2.0',id:1,method:'ping'}]){
+    expect(()=>decodeRequests(Buffer.from(JSON.stringify(m)),(_,out)=>
+      out.write(JSON.stringify([false,[['tools/call',m]]])))).toThrow('Invalid native');
   }
+});
+
+test('decoder rejects oversize bodies before native entry and drops notifications in order',()=>{
+  expect(()=>decodeRequests(Buffer.alloc(4194305),()=>{throw Error('entered');})).toThrow('4 MiB');
+  const ping={jsonrpc:'2.0',id:0,method:'ping'} as const;
+  const body=[null,ping,{...ping,id:null},{id:1},ping];
+  expect(decodeRequests(Buffer.from(JSON.stringify(body)))).toEqual([true,[
+    ['ping',ping],['invalid',{id:1}],['ping',ping],
+  ]]);
 });

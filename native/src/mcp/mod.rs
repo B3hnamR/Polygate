@@ -1,6 +1,5 @@
 //! MCP hub policy and server response parsing. Transport credentials stay with the caller.
 mod access;
-mod batch;
 mod builtins;
 mod client;
 mod decode;
@@ -52,11 +51,6 @@ enum Request {
     Event {
         block: String,
     },
-    Batch {
-        batch: bool,
-        count: usize,
-        rows: Vec<batch::Envelope>,
-    },
     Initialize {
         asked: String,
         scope: String,
@@ -88,9 +82,6 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
             pin,
         } => serde_json::to_vec(route::select(&routes, &selected, &pin)).ok(),
         Request::Event { block } => serde_json::to_vec(&events::event(&block)).ok(),
-        Request::Batch { batch, count, rows } => {
-            serde_json::to_vec(&batch::plan(batch, count, &rows)?).ok()
-        }
         Request::Initialize {
             asked,
             scope,

@@ -58,7 +58,7 @@ verifyMcpPending(bindings.mcpBridge);
 verifyMcpClient(bindings.mcpBridge);
 verifyMcpRoutes(bindings.mcpBridge);
 verifyMcpEvents(bindings.mcpBridge);
-verifyMcpBatches(bindings.mcpBridge);
+verifyMcpBatches(bindings.mcpDecoder);
 verifyMcpProtocol(bindings.mcpBridge);
 verifyMcpNames(bindings.mcpBridge);
 verifySchedule(bindings.schedule);

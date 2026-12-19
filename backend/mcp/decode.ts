@@ -3,7 +3,8 @@ import type {Msg} from './types';
 
 const methods=['initialize','ping','tools/list','tools/call'] as const;
 type Action=typeof methods[number]|'invalid'|'unsupported';
-type Plan={error:-32700|-32600}|[batch:boolean,actions:[Action,Msg][]];
+type Step=['invalid',Pick<Msg,'id'>]|[Exclude<Action,'invalid'>,Msg];
+type Plan={error:-32700|-32600}|[batch:boolean,actions:Step[]];
 
 function classify(m:any):Action|undefined {
   if(m?.jsonrpc!=='2.0'||typeof m.method!=='string')return m?.id===undefined?undefined:'invalid';
@@ -18,10 +19,11 @@ function standalone(input:Buffer):Plan{
   const batch=Array.isArray(body);
   const items=batch?body:[body];
   if(!items.length||items.length>100)return {error:-32600};
-  const actions:[Action,Msg][]=[];
+  const actions:Step[]=[];
   for(const item of items){
     const action=classify(item);
-    if(action)actions.push([action,item]);
+    if(action==='invalid')actions.push(['invalid',item]);
+    else if(action)actions.push([action,item]);
   }
   return [batch,actions];
 }
