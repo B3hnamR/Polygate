@@ -1,48 +1,48 @@
 import {randomUUID} from 'node:crypto';
 import type {McpServer} from '../types';
-import {settings,maskUrl} from '../state';
+import {editor} from './editor';
+import {settings,maskUrl,mcpBridge} from '../state';
 import {GatewayError} from '../queue';
 import {mcpConfig} from './connections';
 import {mcpDefaultRoute} from './channels';
 
 const MASK='••••••••';
-const NAME = /^[a-z][a-z0-9-]{0,23}$/;
-export function slug(raw: string, taken: string[] = []) {
-  let base = String(raw || 'server').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^[^a-z]+/, '').replace(/-+/g, '-').replace(/-$/, '').slice(0, 24) || 'server';
-  if (base === 'polygate') base = 'polygate-tools';
-  let name = base; for (let i = 2; taken.includes(name); i++) name = `${base.slice(0, 24 - String(i).length - 1)}-${i}`;
-  return name;
+export function slug(raw:string,taken:string[]=[]):string{
+  return editor({kind:'slug',raw:String(raw||'server'),taken},mcpBridge);
 }
 const strings = (v: unknown, max: number) => Array.isArray(v) ? v.map(x => String(x)).filter(x => x.length <= 4000).slice(0, max) : [];
 // Header and environment values shown masked in the dashboard keep their saved value when sent back unchanged.
 function secrets(input: unknown, saved: Record<string, string> | undefined, kind: 'header' | 'env') {
-  if (!input || typeof input !== 'object') return undefined; const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(input as Record<string, unknown>).slice(0, 50)) {
-    const name = k.trim(); if (!name) continue;
-    if (kind === 'header' ? !/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(name) : !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new GatewayError(`"${name}" is not a valid ${kind === 'header' ? 'header' : 'variable'} name`, 400);
-    const value = String(v ?? '');
-    // A masked value stands for the saved secret of that same name; a renamed one has nothing saved, so it must be typed again instead of silently becoming empty.
-    if (value === MASK && saved?.[name] === undefined) throw new GatewayError(`Enter the value of "${name}" again: it has no saved value under this name`, 400);
-    out[name] = value === MASK ? saved![name] : value;
+  if(!input||typeof input!=='object')return undefined;
+  const entries=Object.entries(input).slice(0,50).map(([k,v])=>[k.trim(),String(v??'')] as const).filter(([k])=>k);
+  if(!entries.length)return undefined;
+  const issue=editor({kind:'fields',header:kind==='header',rows:entries.map(([key,value])=>
+    [key,value===MASK,!!saved&&Object.hasOwn(saved,key)&&typeof saved[key]==='string'])},mcpBridge);
+  if(issue){
+    const name=entries[issue[0]][0];
+    if(issue[1]==='invalid')throw new GatewayError('"'+name+'" is not a valid '+(kind==='header'?'header':'variable')+' name',400);
+    throw new GatewayError('Enter the value of "'+name+'" again: it has no saved value under this name',400);
   }
-  return Object.keys(out).length ? out : undefined;
+  return Object.fromEntries(entries.map(([name,value])=>[name,value===MASK?saved![name]:value]));
 }
 // The keys an editor chose. A key deleted since the editor opened is refused, not dropped: dropping the only one would leave an empty list,
 // which means every key, and turn a restriction into open access.
 export function knownKeys(list: unknown[]) {
-  const ids = list.map(String), stale = ids.filter(id => !settings.keys.some(k => k.id === id));
-  if (stale.length) throw new GatewayError('A client key chosen here was deleted since this editor opened. Reopen it and choose the keys again.', 409, 'stale_keys');
+  const ids=list.map(String);
+  if(!editor({kind:'keys',selected:ids,known:settings.keys.map(k=>k.id)},mcpBridge)) throw new GatewayError('A client key chosen here was deleted since this editor opened. Reopen it and choose the keys again.', 409, 'stale_keys');
   return ids;
 }
 export function cleanServer(input: any, saved: McpServer | undefined, local: boolean): McpServer {
   if (!input || typeof input !== 'object') throw new GatewayError('Server details are missing', 400);
   const cfg = mcpConfig(); const transport = (input.transport === undefined ? saved?.transport : input.transport) as McpServer['transport'];
-  if (!['http', 'sse', 'stdio'].includes(transport)) throw new GatewayError('Choose how to connect: remote (HTTP), remote (SSE) or a local program', 400);
-  if (saved && (saved.transport === 'stdio') !== (transport === 'stdio')) throw new GatewayError('Create a new server to change between a remote server and a local program', 400);
-  const name = String(input.name ?? saved?.name ?? '').trim().toLowerCase();
-  if (!NAME.test(name)) throw new GatewayError('Name: 1–24 lowercase letters, digits or dashes, starting with a letter. Tool names start with it.', 400);
-  if (name === 'polygate') throw new GatewayError('The name "polygate" is used by Polygate\'s own tools', 400);
-  if (cfg.servers.some(s => s.name === name && s.id !== saved?.id)) throw new GatewayError(`Another server is already named "${name}"`, 400);
+  const name=String(input.name??saved?.name??'').trim().toLowerCase();
+  const issue=editor({kind:'server',name,transport:typeof transport==='string'?transport:'',
+    previous:saved?.transport,taken:cfg.servers.filter(s=>s.id!==saved?.id).map(s=>s.name)},mcpBridge);
+  if(issue==='transport') throw new GatewayError('Choose how to connect: remote (HTTP), remote (SSE) or a local program', 400);
+  if(issue==='change') throw new GatewayError('Create a new server to change between a remote server and a local program', 400);
+  if(issue==='name') throw new GatewayError('Name: 1–24 lowercase letters, digits or dashes, starting with a letter. Tool names start with it.', 400);
+  if(issue==='reserved') throw new GatewayError('The name "polygate" is used by Polygate\'s own tools', 400);
+  if(issue==='duplicate') throw new GatewayError(`Another server is already named "${name}"`, 400);
   const keys = Array.isArray(input.keys) ? knownKeys(input.keys) : saved?.keys;
   const disabledTools = Array.isArray(input.disabledTools) ? strings(input.disabledTools, 500) : saved?.disabledTools;
   const timeoutSec = input.timeoutSec === undefined ? saved?.timeoutSec : Math.max(5, Math.min(600, Math.floor(Number(input.timeoutSec) || 60)));
@@ -76,11 +76,21 @@ export function parseImport(raw: unknown) {
   let data: any = raw; if (typeof raw === 'string') { try { data = JSON.parse(raw); } catch { throw new GatewayError('That is not valid JSON', 400); } }
   const table = data?.mcpServers || data?.servers || data?.mcp || (data && typeof data === 'object' && !Array.isArray(data) ? data : undefined);
   if (!table || typeof table !== 'object') throw new GatewayError('No servers found. Paste a block with "mcpServers", "servers" or "mcp".', 400);
-  return Object.entries(table as Record<string, any>).filter(([, v]) => v && typeof v === 'object').map(([name, v]) => {
-    const command = Array.isArray(v.command) ? v.command : v.command ? [v.command, ...(v.args || [])] : undefined;
-    const remote = v.url || v.serverUrl || v.httpUrl;
-    if (remote) return { name, transport: v.type === 'sse' || v.transport === 'sse' || /\/sse\/?(\?|$)/.test(remote) ? 'sse' : 'http', url: remote, headers: v.headers, enabled: v.enabled !== false && v.disabled !== true };
-    if (command?.length) return { name, transport: 'stdio', command: String(command[0]), args: command.slice(1).map(String), env: v.env || v.environment, cwd: v.cwd, enabled: v.enabled !== false && v.disabled !== true };
-    return { name, invalid: 'It has neither an address nor a command' };
+  const entries=Object.entries(table as Record<string,any>).filter(([,v])=>v&&typeof v==='object').map(([name,v])=>{
+    const command=Array.isArray(v.command)?v.command:v.command?[v.command,...(Array.isArray(v.args)?v.args:[])]:[];
+    const remote=v.url||v.serverUrl||v.httpUrl;
+    return {name,v,remote,command};
+  });
+  const plan=editor({kind:'import',rows:entries.map(({v,remote,command})=>({
+    remote:!!remote,command:!!command.length,enabled:v.enabled!==false,disabled:v.disabled===true,
+    event:v.type==='sse'||v.transport==='sse'||/\/sse\/?(\?|$)/.test(remote),
+  }))},mcpBridge);
+  return entries.map(({name,v,remote,command},i)=>{
+    const [transport,enabled]=plan[i];
+    if(transport==='stdio'&&!Array.isArray(v.command)&&v.args!=null&&!Array.isArray(v.args))
+      return {name,invalid:'Local program arguments must be an array'};
+    if(transport==='http'||transport==='sse')return {name,transport,url:remote,headers:v.headers,enabled};
+    if(transport==='stdio')return {name,transport,command:String(command[0]),args:command.slice(1).map(String),env:v.env||v.environment,cwd:v.cwd,enabled};
+    return {name,invalid:'It has neither an address nor a command'};
   });
 }
