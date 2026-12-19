@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 
 #[path = "qwenwork/blocks.rs"]
 mod blocks;
+#[path = "deepai/mod.rs"]
+mod deepai;
 #[path = "qwenwork/messages.rs"]
 mod messages;
 
@@ -29,6 +31,9 @@ fn prepare(req: Request) -> Result<Value, &'static str> {
     let mut chat = req.chat;
     if !chat.is_object() {
         return Err("messages");
+    }
+    if req.kind == "deepai" {
+        return Ok(deepai::responses(&req.model, &chat));
     }
     let buddy = req.kind == "workbuddy";
     if buddy {
