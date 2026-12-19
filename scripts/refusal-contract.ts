@@ -3,6 +3,9 @@ import {inspectRefusal,type RefusalClassifier} from '../backend/providers/openai
 
 const samples:[unknown,number][]=[
   ['max_tokens too large',0],
+  ['max_tokens maximum is 16,384',16384],
+  ['max_output_tokens maximum is 1,000,000',1000000],
+  ['max_tokens not allowed',-1],
   ['max_tokens: 32000 > 8192',0],
   ['Invalid max_output_tokens: maximum value is 65536',65536],
   ['The model supports at most 16384 completion tokens',16384],

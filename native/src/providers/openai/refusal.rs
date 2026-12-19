@@ -32,9 +32,10 @@ fn classify(message: &str) -> i32 {
     }
     if let Some(captures) = RULES.named.captures(message) {
         return captures[1]
+            .replace(',', "")
             .parse::<i32>()
             .ok()
-            .filter(|n| *n > 0)
+            .filter(|n| *n > 0 && *n <= 9_999_999)
             .unwrap_or(-1);
     }
     if RULES.oversized.is_match(message) {

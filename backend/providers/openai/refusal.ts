@@ -8,13 +8,14 @@ const oversized=new RegExp(patterns.oversized,'i');
 export type RefusalClassifier=(message:Buffer)=>number;
 
 export function namedOutputLimit(text:string){
-  return Number(named.exec(text)?.[1]??0);
+  const digits=named.exec(text)?.[1]?.replaceAll(',','');
+  return digits?Number(digits):0;
 }
 
 export function referenceRefusal(message:string){
   if(!output.test(message)||exclude.test(message))return -1;
   const match=named.exec(message);
-  if(match)return Number(match[1])||-1;
+  if(match)return Number(match[1].replaceAll(',',''))||-1;
   return oversized.test(message)?0:-1;
 }
 
@@ -23,7 +24,8 @@ function details(text:string){
   try{payload=JSON.parse(text);}
   catch{
     // Never use fields from a truncated JSON response as evidence for another generation.
-    return {message:/^\s*[{[]/.test(text)?'':text,usage:undefined};
+    const first=text.trimStart()[0];
+    return {message:first==='{'||first==='['?'':text,usage:undefined};
   }
   const error=payload?.error??payload;
   const message=typeof error==='string'?error:error?.message??error?.detail;
