@@ -1,4 +1,4 @@
-//! Direct OpenAI-compatible requests. The worker has already selected the exit.
+//! Routed OpenAI-compatible requests. The worker has already selected the exit.
 //! Never forward the private request headers or retry a transport failure here.
 use super::{http::strip, normalize::authorized};
 use axum::{
@@ -13,6 +13,7 @@ use url::Url;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request<'a> {
+    exit: super::compatible_exit::Exit,
     url: String,
     token: Option<String>,
     #[serde(borrow)]
@@ -53,6 +54,7 @@ pub(super) async fn handle(
         .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
     let input: Request<'_> = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
     let mut url = endpoint(&input).ok_or(StatusCode::BAD_REQUEST)?;
+    let client = input.exit.client(client)?;
     let mut chat = input.chat.map(|raw| raw.get().to_owned());
     let mut token = input.token;
     // The host client has automatic redirection and environment proxies disabled.

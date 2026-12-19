@@ -1,3 +1,4 @@
+import {settings} from '../backend/state';
 import {test,expect} from 'bun:test';
 import {gzipSync} from 'node:zlib';
 import {configureInput,clearInput} from '../backend/native-parent';
@@ -25,7 +26,7 @@ test('direct compatible chat streams before completion and preserves the exact w
   },async()=>{
     const url=api+'/chat/completions';
     const result=await compatibleFetch(url,'demo','direct',AbortSignal.timeout(3000),'{"x":2.00}');
-    expect(received).toEqual(['synthetic','/_v2/compatible','{"url":"'+url+'","token":"demo","chat":{"x":2.00}}']);
+    expect(received).toEqual(['synthetic','/_v2/compatible','{"exit":{"kind":"direct"},"url":"'+url+'","token":"demo","chat":{"x":2.00}}']);
     expect(result.headers.has('x-pg-upstream')).toBe(false);
     const reader=result.body!.getReader();
     expect(new TextDecoder().decode((await reader.read()).value)).toBe('first');
@@ -72,3 +73,26 @@ test('abort interrupts an open stream and a missing route never goes direct',asy
     expect(calls).toBe(1);
   });
 },4000);
+
+test('explicit proxy is mandatory for each attempt, including a failed callback',async()=>{
+  const selected={id:'fixture-proxy',name:'test',kind:'proxy' as const,enabled:true,url:'http://127.0.0.1:1234',models:[]};
+  const previous=settings.routes;
+  const seen:any[]=[];
+  settings.routes=[...previous,selected];
+  try{
+    await fixture(async req=>{
+      seen.push(await req.json());
+      return seen.length===1?new Response('ok',{headers}):new Response('unavailable',{status:502});
+    },async()=>{
+      const url='https://example.invalid/v1/models';
+      const send=()=>compatibleFetch(url,'fixture',selected.id,AbortSignal.timeout(2000));
+      expect(await (await send()).text()).toBe('ok');
+      await expect(send()).rejects.toThrow('connection failed');
+      const request={exit:{kind:'proxy',url:selected.url},url,token:'fixture'};
+      expect(seen).toEqual([request,request]);
+      selected.url='';
+      await expect(send()).rejects.toThrow('no proxy URL');
+      expect(seen.length).toBe(2);
+    });
+  }finally{settings.routes=previous;}
+});

@@ -6,6 +6,7 @@ mod attempt;
 mod bounds;
 mod catalog;
 mod compatible;
+mod compatible_exit;
 #[cfg(test)]
 mod compatible_tests;
 mod dashboard;

@@ -2,7 +2,7 @@ import type {IncomingMessage} from 'node:http';
 import {Readable} from 'node:stream';
 import {createBrotliDecompress,createGunzip,createInflate} from 'node:zlib';
 import {compatibleRequest,hasCompatibleTransport} from '../../native-parent';
-import {networkFetch} from '../../transport';
+import {networkFetch,type SelectedExit,type CompatibleSender} from '../../transport';
 
 function failure(){return Error('Compatible provider connection failed');}
 
@@ -33,9 +33,9 @@ function upstream(reply:IncomingMessage){
   return new Response(Readable.toWeb(source) as unknown as ReadableStream<Uint8Array>,{status,headers});
 }
 
-export function nativeCompatible(url:string,token:string|undefined,signal:AbortSignal,chat?:string){
+function nativeCompatible(exit:SelectedExit,url:string,token:string|undefined,signal:AbortSignal,chat?:string){
   signal.throwIfAborted();
-  const prefix=JSON.stringify({url,token:token||undefined});
+  const prefix=JSON.stringify({exit,url,token:token||undefined});
   const bytes=Buffer.from(chat===undefined?prefix:prefix.slice(0,-1)+',"chat":'+chat+'}');
   return new Promise<Response>((resolve,reject)=>{
     const req=compatibleRequest(bytes,signal);
@@ -53,8 +53,8 @@ export function compatibleFetch(url:string,token:string|undefined,routeId:string
   if(token)headers.authorization='Bearer '+token;
   if(chat!==undefined)headers['content-type']='application/json';
   const init=chat===undefined?{headers,signal}:{headers,signal,method:'POST',body:chat};
-  // Only networkFetch can select the direct path. Never retry through another
+  // Only networkFetch can select the exit. Never retry through another
   // transport after sending a request, even if the private connection is lost.
-  const direct=hasCompatibleTransport()?()=>nativeCompatible(url,token,signal,chat):undefined;
-  return networkFetch(url,init,routeId,direct);
+  const send:CompatibleSender|undefined=hasCompatibleTransport()?(exit,attempt)=>nativeCompatible(exit,url,token,attempt,chat):undefined;
+  return networkFetch(url,init,routeId,send);
 }
