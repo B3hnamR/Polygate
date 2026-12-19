@@ -1,5 +1,19 @@
 //! Responses request conversion. No provider sessions, transport or credentials.
 mod input;
+mod reply;
+
+/// # Safety
+/// Caller owns disjoint live input and writable output for the full call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pg_deepai_reply_v1(
+    input: *const u8,
+    len: u64,
+    out: *mut u8,
+    capacity: u64,
+) -> i32 {
+    // SAFETY: disjoint buffers as required by the caller contract.
+    unsafe { crate::provider_bridge::transform(reply::convert, input, len, out, capacity) }
+}
 use super::truthy;
 use serde_json::{Value, json};
 
