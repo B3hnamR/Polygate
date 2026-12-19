@@ -1,3 +1,4 @@
+import {verifyFreebuff} from './freebuff-contract';
 import {verifyDeepaiReplies} from './deepai-reply-contract';
 import {verifyDeepaiRequests} from './deepai-request-contract';
 import {verifyMessageStreams} from './messages-contract';
@@ -23,6 +24,7 @@ const bindings=desktopLibrary(library);
 verifySchedule(bindings.schedule);
 verifyProviderCatalog(bindings.catalog);
 verifyProviderPayload(bindings.payload);
+verifyFreebuff(bindings.freebuffPolicy);
 verifyDeepaiRequests(bindings.payload);
 await verifyDeepaiReplies(bindings.deepaiReply);
 await verifyMessageStreams(bindings.frame);
