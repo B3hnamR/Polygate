@@ -1,3 +1,4 @@
+import {pooledChat} from '../backend/providers/native-transport';
 // Run by the ignored input_loopback test with a real, isolated Axum parent.
 import {expect,test} from 'bun:test';
 import {clearInput,configureInput} from '../backend/native-parent';
@@ -28,4 +29,30 @@ test.if(!!process.env.PG_INPUT_TEST_PARENT)('native discovery and chat preserve 
     expect(seen).toEqual(['GET /models Bearer fixture false','other:false',
       'POST /chat/completions Bearer fixture false',body,'POST /redirect/chat/completions Bearer fixture false']);
   }finally{clearInput();provider.stop(true);other.stop(true);}
+});
+
+test.if(!!process.env.PG_INPUT_TEST_PARENT)('native provider streaming keeps private headers out and rejects redirects',async()=>{
+  const seen:any[]=[];
+  const provider=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req){
+    const path=new URL(req.url).pathname;
+    seen.push([path,req.headers.get('authorization'),req.headers.has('x-pg-input'),await req.json()]);
+    if(path.startsWith('/redirect'))return Response.redirect(req.url,307);
+    return new Response('data: ok\n\n',{headers:{'content-type':'text/event-stream'}});
+  }});
+  try{
+    configureInput(process.env.PG_INPUT_TEST_PARENT!,'synthetic-input',true);
+    const origin='http://127.0.0.1:'+provider.port;
+    const chat={messages:[],model:'demo',stream:true};
+    const send=(kind:'workbuddy'|'qwenwork',path:string,extra:Record<string,string>={})=>
+      pooledChat(kind,origin+path,'direct',AbortSignal.timeout(2000),
+        {authorization:'Bearer demo','content-type':'application/json',...extra},chat);
+    for(const [kind,path] of [['workbuddy','/v2/chat/completions'],['qwenwork','/v1/messages'],['qwenwork','/v1/chat/completions']] as const){
+      expect(await (await send(kind,path)).text()).toBe('data: ok\n\n');
+      expect(seen.pop()).toEqual([path,'Bearer demo',false,chat]);
+    }
+    await expect(send('qwenwork','/v1/messages',{'x-pg-input':'bad'})).rejects.toThrow();
+    expect(seen).toHaveLength(0);
+    await expect(send('workbuddy','/redirect/v2/chat/completions')).rejects.toThrow();
+    expect(seen).toHaveLength(1);
+  }finally{clearInput();provider.stop(true);}
 });

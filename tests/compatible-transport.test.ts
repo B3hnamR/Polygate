@@ -1,3 +1,4 @@
+import {pooledChat} from '../backend/providers/native-transport';
 import {viaDeepaiCleanPool} from '../backend/transport';
 import {proxyFetch} from '../backend/routing/selected-fetch';
 import {settings} from '../backend/state';
@@ -139,4 +140,23 @@ test('compatible relay keeps relay credentials separate and reports redirects wi
       expect(seen).toEqual([{exit:{kind:'relay',url:selected.url,key:selected.token},url,token:'fixture'}]);
     });
   }finally{settings.routes=previous;}
+});
+
+test('pooled chat sends only the selected provider envelope and preserves streamed errors',async()=>{
+  const seen:any[]=[];
+  await fixture(async req=>{
+    const body:any=await req.json();
+    seen.push([req.headers.has('authorization'),body]);
+    return new Response('provider refusal',{headers,status:400});
+  },async()=>{
+    for(const kind of ['workbuddy','qwenwork'] as const){
+      const url=api+(kind==='qwenwork'?'/messages':'/chat/completions');
+      const fields={authorization:'Bearer fixture','content-type':'application/json'};
+      const chat={messages:[],model:'example',stream:true};
+      const response=await pooledChat(kind,url,'direct',AbortSignal.timeout(2000),fields,chat);
+      expect(response.status).toBe(400);
+      expect(await response.text()).toBe('provider refusal');
+      expect(seen.pop()).toEqual([false,{exit:{kind:'direct'},url,provider:{kind,headers:fields},chat}]);
+    }
+  });
 });
