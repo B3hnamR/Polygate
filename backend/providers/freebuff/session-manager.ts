@@ -1,24 +1,13 @@
+import {absorbSession,type ManagedSession} from './session-state';
 import crypto from 'node:crypto';
 import { GatewayError } from '../../queue';
-import { persist } from '../../state';
+import { freebuffPolicy, persist } from '../../state';
 import { freebuffAccounts, freebuffRouteId, freebuffState, registerFreebuffAccountRemovedHook } from './pool';
 import type { FreebuffAccount } from '../../types';
 import { SESSION_POLL_INTERVAL_SEC, newFreebuffCliInstanceId } from './session-protocol';
 import { bearerAdmitSession, bearerReuseSession, bearerHeartbeat, bearerDeleteSession } from './session-client';
 import { freebuffAds } from './ads';
 import { parseFreebuffEconomyIntoAccount } from './balance';
-
-type ManagedSession = {
-  status: 'none' | 'queued' | 'active' | 'disabled' | 'ended' | 'superseded' | string;
-  instanceId?: string;
-  model?: string;
-  expiresAtMs?: number;
-  position?: number;
-  queueDepth?: number;
-  pollAfterMs?: number;
-  lastError?: string;
-  heartbeatCount: number;
-};
 
 export class FreebuffSessionManager {
   private sessions = new Map<string, ManagedSession>();
@@ -239,36 +228,7 @@ export class FreebuffSessionManager {
   }
 
   private absorb(entry: ManagedSession, sess: any, model: string): ManagedSession['status'] {
-    const rawStatus = String(sess?.status || 'none').trim().toLowerCase();
-    entry.model = typeof sess?.model === 'string' ? sess.model : model;
-    entry.lastError = sess?.message || sess?.error || undefined;
-    const iid = sess?.instance_id || sess?.instanceId;
-    if (rawStatus === 'active') {
-      entry.status = 'active';
-      entry.instanceId = typeof iid === 'string' ? iid : entry.instanceId;
-      const exp = sess?.expires_at ?? sess?.expiresAt;
-      entry.expiresAtMs = typeof exp === 'string' ? Date.parse(exp) || undefined : undefined;
-      entry.position = undefined;
-      entry.queueDepth = undefined;
-    } else if (rawStatus === 'queued') {
-      entry.status = 'queued';
-      entry.instanceId = typeof iid === 'string' ? iid : entry.instanceId;
-      entry.position = typeof sess?.position === 'number' ? sess.position : undefined;
-      entry.queueDepth = typeof (sess?.queue_depth ?? sess?.queueDepth) === 'number'
-        ? (sess.queue_depth ?? sess.queueDepth)
-        : entry.position;
-      const estWait = Number(sess?.estimated_wait_ms ?? sess?.estimatedWaitMs) || 5000;
-      const waitMs = Math.min(Math.max(estWait, 1000), SESSION_POLL_INTERVAL_SEC * 1000);
-      entry.pollAfterMs = Date.now() + waitMs;
-    } else if (rawStatus === 'ended' || rawStatus === 'superseded') {
-      entry.status = rawStatus;
-      entry.instanceId = undefined;
-    } else if (rawStatus) {
-      entry.status = rawStatus;
-    } else {
-      entry.status = 'none';
-    }
-    return entry.status;
+    return absorbSession(entry,sess,model,Date.now(),SESSION_POLL_INTERVAL_SEC*1000,freebuffPolicy);
   }
 
   async heartbeatAll(routeId: string) {
