@@ -1,0 +1,79 @@
+import {test,expect} from 'bun:test';
+import {configureInput,clearInput} from '../backend/native-parent';
+import {settings} from '../backend/state';
+import {freebuffState} from '../backend/providers/freebuff/pool';
+import {bearerChatCompletions,resetGzipRefusalForTests} from '../backend/providers/freebuff/chat-client';
+import {webFreebuffSession,webAuthSession,webUsageSummary,webListThreads,webDeleteThread,webChatStream} from '../backend/providers/freebuff/web-client';
+import {freebuffSender} from '../backend/providers/native-transport';
+
+const upstream={'x-pg-upstream':'1'};
+const host='http://127.0.0.1:1';
+async function fixture(reply:(frame:any,index:number)=>Response,run:(frames:any[])=>Promise<void>){
+  const frames:any[]=[];
+  const server=Bun.serve({hostname:'127.0.0.1',port:0,async fetch(request){
+    expect(request.headers.get('x-pg-input')).toBe('synthetic');
+    for(const field of ['cookie','authorization','content-encoding','x-freebuff-device-sig'])
+      expect(request.headers.has(field)).toBe(false);
+    const frame=await request.json();
+    frames.push(frame);
+    return reply(frame,frames.length);
+  }});
+  const previous=settings.freebuff;
+  settings.freebuff={...freebuffState(),accounts:[],webHost:host,baseUrl:host,compressRequests:true};
+  resetGzipRefusalForTests();
+  configureInput('127.0.0.1:'+server.port,'synthetic',true);
+  try{await run(frames);}finally{
+    clearInput();
+    resetGzipRefusalForTests();
+    settings.freebuff=previous;
+    server.stop(true);
+  }
+}
+
+test('Freebuff retries only the explicit gzip refusal with the original chat and honors cooldown',async()=>{
+  await fixture((_,i)=>i===1?
+    Response.json({message:'Invalid JSON in request body'},{headers:upstream,status:400}):
+    new Response('answer',{headers:upstream}),async frames=>{
+    for(let i=0;i<2;i++){
+      const response=await bearerChatCompletions('fixture',{text:'☃'.repeat(500)},'run',undefined,'direct',AbortSignal.timeout(3000));
+      expect(await response.text()).toBe('answer');
+    }
+    expect(frames.map(f=>f.freebuff.gzip)).toEqual([true,false,false]);
+    expect(frames[0].chat).toEqual(frames[1].chat);
+    for(const frame of frames){
+      expect(frame.url).toBe(host+'/api/v1/chat/completions');
+      expect(frame.freebuff.operation).toBe('bearerChat');
+      expect(frame.freebuff.headers.authorization).toBe('Bearer fixture');
+      expect(frame.exit).toEqual({kind:'direct'});
+    }
+  });
+});
+
+test('Freebuff web endpoints keep cookie scope and stream the answer',async()=>{
+  await fixture(({freebuff:f})=>f.operation==='webChat'?
+    new Response('data: {"type":"delta","text":"hello"}\n\ndata: [DONE]\n\n',{headers:upstream}):
+    Response.json({ok:true},{headers:upstream}),async frames=>{
+    for(const read of [webFreebuffSession,webAuthSession,webUsageSummary,webListThreads])
+      expect(await read('fixture=1','direct')).toEqual({ok:true});
+    expect(await webDeleteThread('fixture=1','thread /1','direct')).toBe(true);
+    const {response}=await webChatStream({cookie:'fixture=1',model:'test',content:'question',routeId:'direct',signal:AbortSignal.timeout(3000)});
+    expect(await response.text()).toContain('hello');
+    expect(frames.map(f=>f.freebuff.operation)).toEqual(['webRead','webRead','webRead','webRead','deleteThread','webChat']);
+    expect(frames[4].url).toBe(host+'/api/chat/threads/thread%20%2F1');
+    expect(frames[5].chat.content).toBe('question');
+    for(const {freebuff:f} of frames){
+      expect(f.headers.cookie).toBe('fixture=1');
+      expect(f.headers.authorization).toBeUndefined();
+    }
+  });
+});
+
+test('Freebuff parent failures do not replay, and cancellation prevents transmission',async()=>{
+  await fixture(()=>new Response('unmarked',{status:502}),async frames=>{
+    const send=freebuffSender(host+'/api/web/usage-summary','webRead',{cookie:'fixture=1'})!;
+    const exit={kind:'proxy' as const,url:'http://127.0.0.1:2'};
+    await expect(send(exit,AbortSignal.timeout(3000))).rejects.toThrow('connection failed');
+    expect(()=>send(exit,AbortSignal.abort())).toThrow();
+    expect(frames.map(f=>f.exit)).toEqual([exit]);
+  });
+});
