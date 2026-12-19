@@ -13,6 +13,8 @@ mod envelope;
 mod files;
 #[path = "storage/layout.rs"]
 mod layout;
+#[path = "routing/network.rs"]
+mod network_route;
 #[path = "storage/vault.rs"]
 mod vault;
 #[path = "storage/vault_write.rs"]
