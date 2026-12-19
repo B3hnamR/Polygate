@@ -1,3 +1,4 @@
+import {mcpRoute} from './mcp/route';
 import {readEvents} from './mcp/events';
 import {planBatch} from './mcp/batch';
 import {PROTOCOLS,initialize,sessionRegistry} from './mcp/protocol';
@@ -36,10 +37,10 @@ export const mcpConfig = (): McpSettings => (settings.mcp ||= { enabled: true, b
 const allowed = (key: ApiKey | undefined, keys?: string[]) => !key || !keys?.length || keys.includes(key.id);
 // The route for a remote server: its own, else Direct. Relays only forward OpenCode and Kilo, so they cannot carry MCP traffic.
 // Direct unless the user switched it off; then the selected route, or the first other one that can carry MCP traffic.
-export const mcpDefaultRoute = () => settings.routes.find(r => r.id === 'direct')?.enabled !== false ? 'direct' : (settings.routes.find(r => r.id === settings.routeId && r.enabled && r.kind !== 'relay') || settings.routes.find(r => r.enabled && r.kind !== 'relay'))?.id || 'direct';
+export const mcpDefaultRoute = () => mcpRoute(settings.routes, settings.routeId, '', mcpBridge);
 // A server sent through a route the user chose stays on it: switched off or removed, its requests are refused (the card says why) instead
 // of leaving another way. Direct, the default, follows mcpDefaultRoute when it is switched off.
-const routeOf = (s: McpServer) => s.routeId && s.routeId !== 'direct' ? s.routeId : mcpDefaultRoute();
+const routeOf = (s: McpServer) => mcpRoute(settings.routes, settings.routeId, s.routeId || '', mcpBridge);
 export const __mcpRouteOf = routeOf;
 const plain = (e: any) => redactError(String(e?.message || e)).replace(/^Error: /, '');
 

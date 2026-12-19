@@ -3,12 +3,18 @@ mod batch;
 mod events;
 mod names;
 mod protocol;
+mod route;
 mod sessions;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Request {
+    Route {
+        routes: Vec<route::Route>,
+        selected: String,
+        pin: String,
+    },
     Event {
         block: String,
     },
@@ -34,6 +40,11 @@ enum Request {
 }
 fn convert(input: &[u8]) -> Option<Vec<u8>> {
     match serde_json::from_slice(input).ok()? {
+        Request::Route {
+            routes,
+            selected,
+            pin,
+        } => serde_json::to_vec(route::select(&routes, &selected, &pin)).ok(),
         Request::Event { block } => serde_json::to_vec(&events::event(&block)).ok(),
         Request::Batch { batch, count, rows } => {
             serde_json::to_vec(&batch::plan(batch, count, &rows)?).ok()
