@@ -2,6 +2,7 @@
 mod diff;
 mod git_path;
 mod merge;
+mod restore;
 #[cfg(test)]
 mod tests;
 use merge::{Failure, ResultBytes};
