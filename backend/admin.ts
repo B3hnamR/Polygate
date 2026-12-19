@@ -1,3 +1,4 @@
+import {readRelays} from './storage/usage-lookup';
 import {drainHistory} from './storage/native-activity';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
@@ -1128,7 +1129,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
     return json(res,200,{ok:true});
   }
   // How each relay has done: what came back through it, per day, for the last 7 or 30 days.
-  if(pathname==='/admin/relays/report'&&method==='GET'){const days=new URL(req.url||'/','http://x').searchParams.get('days')==='30'?30:7;return json(res,200,relayReport(days));}
+  if(pathname==='/admin/relays/report'&&method==='GET'){const days=new URL(req.url||'/','http://x').searchParams.get('days')==='30'?30:7;return json(res,200,relayReport(days,await readRelays(days)));}
   // --- Cloudflare WARP ---
   // The dashboard shows the helper field read-only when this session may not change it (see checkHelperPath).
   const local=canManageLocal(req);

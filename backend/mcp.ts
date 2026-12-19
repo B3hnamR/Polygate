@@ -1,3 +1,4 @@
+import {recentLogs} from './storage/usage-lookup';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
@@ -291,7 +292,11 @@ function hubMap() {
 const asResult = (data: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data && typeof data === 'object' && !Array.isArray(data) ? data : { items: data } });
 const since = (minutes: unknown, fallback: number) => Date.now() - Math.max(1, Math.min(10080, Number(minutes) || fallback)) * 60000;
 const limitOf = (v: unknown, fallback: number, max: number) => Math.max(1, Math.min(max, Math.floor(Number(v) || fallback)));
-const logRows = (levels: Level[] | undefined, a: any) => queryEvents({ levels, sources: a.source ? [String(a.source).toLowerCase()] : undefined, q: a.search ? String(a.search).slice(0, 200) : undefined, from: since(a.minutes, 60), limit: limitOf(a.limit, 30, 100) }).entries.map(e => ({ time: new Date(e.time).toISOString(), level: e.level, source: e.source, message: e.message, ...(e.detail ? { detail: e.detail } : {}) }));
+async function logRows(levels: Level[] | undefined, a: any){
+  const filter={ levels, sources: a.source ? [String(a.source).toLowerCase()] : undefined, q: a.search ? String(a.search).slice(0, 200) : undefined, from: Math.ceil(since(a.minutes, 60)), limit: limitOf(a.limit, 30, 100) };
+  const rows=await recentLogs(filter,()=>queryEvents(filter).entries);
+  return rows.map(e => ({ time: new Date(e.time).toISOString(), level: e.level, source: e.source, message: e.message, ...(e.detail ? { detail: e.detail } : {}) }));
+}
 const object = (properties: Record<string, unknown> = {}, required?: string[]) => ({ type: 'object', properties, ...(required ? { required } : {}) });
 const BUILTIN: { def: McpTool; run: (a: any) => Promise<unknown> | unknown }[] = [
   { def: { name: 'gateway_status', title: 'Gateway status', description: 'Polygate at a glance: version, whether it can serve a request right now, the queue, and how many models, routes and MCP servers are usable.', inputSchema: object(), annotations: { readOnlyHint: true } },

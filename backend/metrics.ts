@@ -1,3 +1,4 @@
+import type {RelayCounts} from './storage/usage-lookup';
 import { db, settings, models } from './state';
 import { queue, readiness } from './gateway';
 type Row = Record<string, number | string | null>;
@@ -187,13 +188,17 @@ export function usage(rawDays: number) {
 }
 // How each relay has done lately, from the per-day outcome counters (route_outcomes). A relay that has never worked while being refused, redirected or failing
 // over several days is flagged, so a region OpenCode does not accept from can be replaced by one it does.
-export function relayReport(days: number) {
+export function relayReport(days: number, totals?:ReadonlyMap<string,RelayCounts>) {
   const first = Math.floor(Date.now() / 86400000) - days + 1;
-  const counts = rows('SELECT route, outcome, SUM(n) n FROM route_outcomes WHERE day>=? GROUP BY route, outcome', first);
-  const seen = rows('SELECT route, COUNT(DISTINCT day) d FROM route_outcomes WHERE day>=? GROUP BY route', first);
+  const counts = totals ? [] : rows('SELECT route, outcome, SUM(n) n FROM route_outcomes WHERE day>=? GROUP BY route, outcome', first);
+  const seen = totals ? [] : rows('SELECT route, COUNT(DISTINCT day) d FROM route_outcomes WHERE day>=? GROUP BY route', first);
   const relays = settings.routes.filter(r => r.kind === 'relay').map(r => {
     const n = (outcome: string) => Number(counts.find(c => c.route === r.id && c.outcome === outcome)?.n || 0);
-    const ok = n('ok'), refused = n('refused'), usedUp = n('used_up'), redirected = n('redirected'), failed = n('failed'); const bad = refused + redirected + failed; const total = ok + usedUp + bad; const activeDays = Number(seen.find(s => s.route === r.id)?.d || 0);
+    const {ok,refused,usedUp,redirected,failed,activeDays}=totals?.get(r.id) ?? {
+      ok:n('ok'),refused:n('refused'),usedUp:n('used_up'),redirected:n('redirected'),failed:n('failed'),
+      activeDays:Number(seen.find(s => s.route === r.id)?.d || 0)
+    };
+    const bad=refused+redirected+failed, total=ok+usedUp+bad;
     const region = r.deployed?.region || /^\w+ relay ([a-z]{3}\d) /.exec(r.name)?.[1] || '';
     let tone: 'good' | 'warn' | 'bad' | 'neutral' = 'good'; let advice = 'Working.';
     if (!total) { tone = 'neutral'; advice = 'Nothing has gone through it in this period.'; }
