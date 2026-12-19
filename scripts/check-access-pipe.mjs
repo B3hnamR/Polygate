@@ -58,7 +58,7 @@ try {
       assert.deepEqual(frame, {});
       initialized = true;
       const row=JSON.stringify({id:'demo/a',name:'A model 🌐 with spaces'});
-      const bytes=Buffer.from('I row '+JSON.stringify(row)+'\nI ok 1\n');
+      const bytes=Buffer.from('I row '+JSON.stringify(row)+'\nP {}\nI ok 1\n');
       const cut=bytes.indexOf('🌐')+1;
       worker.stdin.write(bytes.subarray(0,cut));
       await new Promise(resolve=>setTimeout(resolve,15));

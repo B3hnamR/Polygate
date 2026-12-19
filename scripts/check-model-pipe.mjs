@@ -40,7 +40,7 @@ try{
       db.exec(sql('fault'));
       db.exec('ALTER TABLE requests ADD COLUMN detail TEXT; ALTER TABLE requests ADD COLUMN session TEXT; ALTER TABLE requests ADD COLUMN accountId TEXT');
       db.exec(sql('rollups'));
-      worker.stdin.write('I ok 0\n');
+      worker.stdin.write('P {}\nI ok 0\n');
       continue;
     }
     if(line.startsWith('PGW synthetic ')){

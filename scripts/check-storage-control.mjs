@@ -7,7 +7,7 @@ const root=fileURLToPath(new URL('../',import.meta.url));
 const bun=process.platform==='win32'?root+'runtime/bun.exe':'bun';
 const script=`
   import assert from 'node:assert/strict';
-  import {prepareDatabase,databaseReady,takeSnapshot} from './backend/storage/native-init';
+  import {prepareDatabase,databaseReady,takeSnapshot,nativePenalties} from './backend/storage/native-init';
   import {nativeClear,drainHistory} from './backend/storage/native-activity';
   import {listen} from './backend/native-pipe';
   const startup=prepareDatabase();
@@ -20,11 +20,13 @@ const script=`
   await startup;
   assert.deepEqual(takeSnapshot(),[]);
   assert.throws(takeSnapshot);
+  assert.equal(nativePenalties().get('example'),8);
   const completed=[];
   listen('S',async message=>{
     assert.equal(message,'stop');
     await drainHistory();
     assert.deepEqual(completed,[1,2]);
+    assert.equal(nativePenalties().size,0);
     process.exit(0);
   });
   for(const n of [1,2])void nativeClear().then(()=>completed.push(n));
@@ -54,6 +56,7 @@ async function scenario(response,reject){
       assert.ok(line.startsWith('PGW synthetic '));
       const frame=JSON.parse(line.slice('PGW synthetic '.length));
       assert.deepEqual(frame,{op:'clear',id:++writes});
+      if(writes===2)child.stdin.write('P {}\n');
       if(writes===1)child.stdin.write('S stop\n');
       await new Promise(resolve=>setTimeout(resolve,20));
       child.stdin.write('W'+writes+' ok\n');
@@ -69,5 +72,7 @@ async function scenario(response,reject){
 
 await scenario('I ok 1\n',true);
 await scenario('I row "bad"\nI ok 0\n',true);
-await scenario('I ok 0\n',false);
-console.log('Verified incomplete and invalid snapshots are rejected and shutdown drains two queued acknowledgements.');
+await scenario('I ok 0\n',true);
+await scenario('P {"example":9}\nI ok 0\n',true);
+await scenario('P {"example":8}\nI ok 0\nP {"bad":2}\n',false);
+console.log('Verified missing and invalid model and penalty snapshots are rejected and shutdown drains two queued acknowledgements.');
