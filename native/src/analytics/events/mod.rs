@@ -69,3 +69,12 @@ pub async fn page(pool: &SqlitePool, f: &Filter) -> sqlx::Result<Value> {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) async fn recent(pool: &SqlitePool, filter: &Filter) -> sqlx::Result<Value> {
+    let rows = filter.page().build().fetch_all(pool).await?;
+    rows.iter()
+        .take(filter.limit())
+        .map(entry)
+        .collect::<sqlx::Result<Vec<_>>>()
+        .map(Value::Array)
+}
