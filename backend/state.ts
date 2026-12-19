@@ -131,6 +131,7 @@ export const agentCopy=bindings?.agentCopy;
 export const agentRestore=bindings?.agentRestore;
 export const agentDiff=bindings?.agentDiff;
 export const agentUndo=bindings?.undo;
+export const agentPermission=bindings?.agentPermission;
 export const mcpStream=bindings?.mcpStream;
 export const mcpDecoder=bindings?.mcpDecoder;
 export const mcpBridge=bindings?.mcpBridge;
