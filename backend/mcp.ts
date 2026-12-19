@@ -4,13 +4,13 @@ import {McpClient} from './mcp/client';
 import {channelFor,routeOf,plain,mcpDefaultRoute} from './mcp/channels';
 import {RpcError,SessionExpired,type Msg,type McpTool} from './mcp/types';
 export {mcpDefaultRoute,routeOf as __mcpRouteOf,type McpTool};
-import {planBatch} from './mcp/batch';
+import {decodeRequests} from './mcp/decode';
 import {initialize,sessionRegistry} from './mcp/protocol';
 import {indexTools} from './mcp/names';
 import {BUILTIN,asResult} from './mcp/builtins';
 export {slug,knownKeys,cleanServer,parseImport} from './mcp/config';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { mcpBridge, settings, persist, maskMcp } from './state';
+import { mcpDecoder, mcpBridge, settings, persist, maskMcp } from './state';
 import { GatewayError } from './queue';
 import { logEvent } from './logbook';
 import { json } from './gateway';
@@ -137,7 +137,7 @@ const rpcError = (id: Msg['id'], code: number, message: string): Msg => ({ jsonr
 async function readBody(req: IncomingMessage) {
   let size = 0; const chunks: Buffer[] = [];
   for await (const c of req) { size += c.length; if (size > 4 * 1024 * 1024) throw new GatewayError('Request exceeds 4 MiB', 413, 'request_too_large'); chunks.push(Buffer.from(c)); }
-  try { return JSON.parse(Buffer.concat(chunks).toString() || 'null'); } catch { return undefined; }
+  return decodeRequests(Buffer.concat(chunks,size),mcpDecoder);
 }
 const decodePath = (text: string) => { try { return decodeURIComponent(text); } catch { throw new GatewayError('That MCP address is not valid', 400); } };
 export async function handleMcp(req: IncomingMessage, res: ServerResponse, p: string) {
@@ -162,15 +162,12 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse, p: st
   if (req.method === 'GET') { res.writeHead(405, { allow: 'POST, DELETE' }); res.end(); return; }
   if (req.method === 'DELETE') { session('close',key.id,String(req.headers['mcp-session-id'] || '')); res.writeHead(204); res.end(); return; }
   if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST, DELETE' }); res.end(); return; }
-  const body = await readBody(req);
-  const plan=planBatch(body,mcpBridge);
+  const plan = await readBody(req);
   if('error' in plan)return json(res,400,rpcError(null,plan.error,
     plan.error===-32700?'The body is not JSON':'A batch must contain 1–100 requests'));
   const out: Msg[] = []; let sessionId = '';
-  const items=(Array.isArray(body)?body:[body]) as Msg[];
-  for(const [index,action] of plan.actions.entries()){
-    if(action==='skip')continue;
-    const m=items[index];
+  const [batch, actions]=plan;
+  for(const [action,m] of actions){
     if(action==='invalid'){out.push(rpcError(m.id,-32600,'Invalid request'));continue;}
     try {
       checkAccess(key, admitted, 'client');
@@ -193,7 +190,7 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse, p: st
   }
   if (!out.length) { res.writeHead(202); res.end(); return; }
   res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...(sessionId ? { 'mcp-session-id': sessionId } : {}) });
-  res.end(JSON.stringify(Array.isArray(body) ? out : out[0]));
+  res.end(JSON.stringify(batch ? out : out[0]));
 }
 
 // ------------------------------------------------------------------------------------------------------------------- management

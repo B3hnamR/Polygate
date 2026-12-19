@@ -132,6 +132,7 @@ export const agentRestore=bindings?.agentRestore;
 export const agentDiff=bindings?.agentDiff;
 export const agentUndo=bindings?.undo;
 export const mcpStream=bindings?.mcpStream;
+export const mcpDecoder=bindings?.mcpDecoder;
 export const mcpBridge=bindings?.mcpBridge;
 export const qwenQuota=bindings?.qwenQuota;
 export const workbuddyBalance=bindings?.buddyBalance;
