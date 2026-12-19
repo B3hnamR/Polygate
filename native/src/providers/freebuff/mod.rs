@@ -9,6 +9,7 @@ mod live_catalog;
 mod pool_policy;
 mod probe;
 mod session;
+mod signing;
 mod stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,6 +42,9 @@ enum Request {
     },
     Probe {
         snapshot: probe::Request,
+    },
+    Signing {
+        command: signing::Request,
     },
     Frame {
         block: String,
@@ -100,6 +104,7 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
         Request::Lifecycle { command } => lifecycle::run(command),
         Request::Pool { command } => pool_policy::run(command),
         Request::Probe { snapshot } => probe::project(snapshot),
+        Request::Signing { command } => signing::run(command),
         Request::Session {
             row,
             model,

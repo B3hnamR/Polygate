@@ -7,7 +7,13 @@ import crypto from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import path from 'node:path';
 import { freebuffRouteId } from './pool';
-import { redactError, providerData } from '../../state';
+import { freebuffPolicy, redactError, providerData } from '../../state';
+import {
+  recordShapePolicy,
+  registerRetryMsPolicy,
+  signaturePayloadPolicy,
+  unknownKeyErrorPolicy,
+} from './signing-policy';
 import { networkFetch } from '../../transport';
 
 export const FREEBUFF_DEVICE_KEYS_PATH = '/api/v1/freebuff/device-keys';
@@ -74,14 +80,7 @@ export function freebuffDeviceSignaturePayload(params: {
   bodySha256: string;
   fetchId: string | null | undefined;
 }): string {
-  return [
-    'freebuff-device-v1',
-    params.method.toUpperCase(),
-    params.path,
-    String(params.timestampMs),
-    params.bodySha256,
-    params.fetchId ?? '',
-  ].join('\n');
+  return signaturePayloadPolicy(params, freebuffPolicy);
 }
 
 export async function generateFreebuffDeviceKey(
@@ -106,20 +105,18 @@ export async function generateFreebuffDeviceKey(
 export function parseFreebuffDeviceKeyRecord(value: unknown): FreebuffDeviceKeyRecord | null {
   if (!value || typeof value !== 'object') return null;
   const r = value as Record<string, unknown>;
-  if (r.version !== 1 || typeof r.publicKey !== 'string' || typeof r.privateKey !== 'string') {
-    return null;
-  }
-  const registrations: Record<string, string> = {};
-  if (r.registrations && typeof r.registrations === 'object' && !Array.isArray(r.registrations)) {
-    for (const [scope, keyId] of Object.entries(r.registrations)) {
-      if (typeof keyId === 'string' && keyId) registrations[scope] = keyId;
-    }
-  }
+  const shape = recordShapePolicy({
+    versionOk: r.version === 1,
+    hasPublicKey: typeof r.publicKey === 'string',
+    hasPrivateKey: typeof r.privateKey === 'string',
+    registrations: r.registrations,
+  }, freebuffPolicy);
+  if (!shape.valid) return null;
   return {
     version: 1,
-    publicKey: r.publicKey,
-    privateKey: r.privateKey,
-    registrations,
+    publicKey: r.publicKey as string,
+    privateKey: r.privateKey as string,
+    registrations: shape.registrations,
   };
 }
 
@@ -167,7 +164,7 @@ export async function signFreebuffDeviceRequest(params: {
 }
 
 export function isFreebuffDeviceKeyUnknownError(code: string | null | undefined): boolean {
-  return !!code && /device[_-]?key/i.test(code) && /unknown|not[_-]?found|invalid|unregistered/i.test(code);
+  return unknownKeyErrorPolicy(code, freebuffPolicy);
 }
 
 export function freebuffDeviceKeyPath(): string {
@@ -409,9 +406,7 @@ export class FreebuffDeviceSigner {
     }
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
-      return fail(
-        res.status === 404 || res.status === 405 ? REGISTER_UNSUPPORTED_RETRY_MS : REGISTER_RETRY_MS,
-      );
+      return fail(registerRetryMsPolicy(res.status, freebuffPolicy));
     }
     const body = (await res.json().catch(() => null)) as { keyId?: unknown } | null;
     const keyId = typeof body?.keyId === 'string' ? body.keyId : '';
