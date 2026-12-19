@@ -1,5 +1,6 @@
 import {nativeEvent,nativePurge} from './storage/native-activity';
-import { standaloneDatabase, redactError, nativeStorage } from './state';
+import { logbookPolicy, standaloneDatabase, redactError, nativeStorage } from './state';
+import { adminActionPolicy, parseConsoleLinePolicy, parseLogQueryPolicy } from './logbook-policy';
 // The Logs page: one timeline of what the gateway did (requests, model and route changes, dashboard actions, sign-ins, WARP, proxies,
 // HTTPS, start and stop) and anything it printed. Entries are redacted before they are stored and kept for 7 days, at most 50,000 rows.
 export type Level = 'info' | 'warn' | 'error';
@@ -28,17 +29,15 @@ export function logEvent(level: Level, source: string, message: string, detail?:
   if (process.env.NODE_ENV === 'test' || (source === 'requests' && level === 'info')) return;
   (level === 'error' ? original.error : level === 'warn' ? original.warn : original.log)(`[${source}] ${redactError(message, 4000)}`);
 }
-// Printed tags that belong to a part of Polygate the Logs page already names.
-const aliases: Record<string, string> = { 'opencode-free-bridge': 'providers', catalog: 'models', state: 'gateway' };
 // Everything the gateway prints also lands in the log; "[warp] …" lines are filed under warp. JSON lines are for the desktop app and installer.
 export function captureConsole() {
   const text = (args: unknown[]) => args.map(a => typeof a === 'string' ? a : a instanceof Error ? a.stack || a.message : (() => { try { return JSON.stringify(a); } catch { return String(a); } })()).join(' ');
   for (const [method, level] of [['log', 'info'], ['info', 'info'], ['warn', 'warn'], ['error', 'error']] as const) {
     console[method] = (...args: unknown[]) => {
       original[method](...args);
-      const line = text(args); if (line.startsWith('{')) return;
-      const tag = /^\[([a-z][\w -]{0,30})\]\s*/i.exec(line);
-      store(level, tag ? aliases[tag[1].toLowerCase()] || tag[1] : 'gateway', tag ? line.slice(tag[0].length) : line);
+      const parsed = parseConsoleLinePolicy(text(args), logbookPolicy);
+      if (parsed.skip) return;
+      store(level, parsed.source, parsed.message);
     };
   }
 }
@@ -72,36 +71,18 @@ export function exportEvents(f: LogQuery, format: 'txt' | 'json', reader=standal
   return rows.map(r => `${new Date(r.time).toISOString()}  ${r.level.toUpperCase().padEnd(5)}  ${r.source.padEnd(10)}  ${r.message}${r.detail ? '  ' + JSON.stringify(r.detail) : ''}`).join('\n') + (rows.length ? '\n' : '');
 }
 export function clearEvents() { if(nativeStorage)return nativePurge(); standaloneDatabase().exec('DELETE FROM events'); }
-// Dashboard and manager actions (POST to /admin/…) in plain words, filed under the part of Polygate they change.
-const actions: Record<string, [string, string]> = {
-  '/admin/settings': ['settings', 'Gateway settings saved'], '/admin/chains/save': ['chains', 'Model chain saved'], '/admin/chains/delete': ['chains', 'Model chain deleted'], '/admin/password': ['auth', 'Dashboard password changed'], '/admin/signout-all': ['auth', 'Sign-out on every device'],
-  '/admin/shutdown': ['gateway', 'Shutdown requested'], '/admin/identity/refresh': ['providers', 'OpenCode identity refreshed'],
-  '/admin/discover': ['models', 'Model catalog refreshed'], '/admin/probe': ['models', 'Model availability checked'], '/admin/probe/provider': ['models', 'Provider model check started or stopped'], '/admin/model': ['models', 'Model settings changed'],
-  '/admin/providers': ['providers', 'Provider saved'], '/admin/providers/delete': ['providers', 'Provider removed'],
-  '/admin/routes': ['routes', 'Route saved'], '/admin/routes/delete': ['routes', 'Route removed'], '/admin/routes/toggle': ['routes', 'Route switched on or off'], 
-  '/admin/relays/deploy': ['relays', 'Relay deployed'], '/admin/relays/inspect': ['relays', 'Relay checked'],
-  '/admin/agent/engine/install': ['agent', 'Agent engine install started'], '/admin/agent/engine/start': ['agent', 'Agent engine start requested'], '/admin/agent/engine/stop': ['agent', 'Agent engine stop requested'],
-  '/admin/agent/session/create': ['agent', 'Agent session started'], '/admin/agent/session/prompt': ['agent', 'Message sent to the agent'], '/admin/agent/session/approve': ['agent', 'Agent request answered'], '/admin/agent/session/cancel': ['agent', 'Agent turn cancelled'], '/admin/agent/session/mode': ['agent', 'Agent mode changed'],
-  '/admin/keys': ['keys', 'Client API key created'], '/admin/keys/update': ['keys', 'Client API key changed'], '/admin/keys/delete': ['keys', 'Client API key deleted'],
-  '/admin/pool/settings': ['proxies', 'Proxy pool settings saved'], '/admin/pool/test': ['proxies', 'Proxy pool test started'], '/admin/pool/stop': ['proxies', 'Proxy pool test stopped'], '/admin/pool/find': ['proxies', 'Proxy search started'], '/admin/pool/role': ['proxies', 'Proxy role changed'],
-  '/admin/proxies/scan': ['proxies', 'Proxy scan started'], '/admin/proxies/import': ['proxies', 'Proxies imported'], '/admin/proxies/remove': ['proxies', 'Proxies removed'], '/admin/proxies/stop': ['proxies', 'Proxy scan stopped'], '/admin/proxies/sources': ['proxies', 'Proxy list links saved'], '/admin/proxy/attach': ['proxies', 'Proxy attached to a route'],
-  '/admin/warp/connect': ['warp', 'WARP connection requested'], '/admin/warp/disconnect': ['warp', 'WARP disconnected'], '/admin/warp/install': ['warp', 'WARP install started'], '/admin/warp/rotate': ['warp', 'New WARP identity requested'], '/admin/warp/settings': ['warp', 'WARP settings saved'],
-  '/admin/https/apply': ['https', 'HTTPS setup started'], '/admin/https/disable': ['https', 'HTTPS turned off'], '/admin/https/renew': ['https', 'HTTPS certificate renewal requested'],
-  '/admin/notify/settings': ['notify', 'Notification settings saved'], '/admin/notify/test': ['notify', 'Test notification sent'], '/admin/notifications/clear': ['notify', 'Notifications cleared'],
-  '/admin/mcp/settings': ['mcp', 'MCP hub settings saved'], '/admin/mcp/servers': ['mcp', 'MCP server saved'], '/admin/mcp/servers/delete': ['mcp', 'MCP server removed'], '/admin/mcp/servers/toggle': ['mcp', 'MCP server switched on or off'],
-  '/admin/mcp/servers/tools': ['mcp', 'MCP tool choice saved'], '/admin/mcp/servers/reconnect': ['mcp', 'MCP server reconnected'], '/admin/mcp/import': ['mcp', 'MCP servers imported'],
-  '/admin/deepai/settings': ['providers', 'DeepAI settings saved'], '/admin/deepai/login/start': ['providers', 'DeepAI sign-in started'], '/admin/deepai/login/cancel': ['providers', 'DeepAI sign-in cancelled'], '/admin/deepai/login/callback': ['providers', 'DeepAI sign-in completed'], '/admin/deepai/import-app': ['providers', 'DeepAI desktop credentials imported'], '/admin/deepai/add': ['providers', 'DeepAI account added'], '/admin/deepai/remove': ['providers', 'DeepAI account removed'], '/admin/deepai/account': ['providers', 'DeepAI account updated'], '/admin/deepai/probe': ['providers', 'DeepAI account quota checked'], '/admin/deepai/probe-all': ['providers', 'DeepAI accounts checked'], '/admin/deepai/detect-lane': ['providers', 'DeepAI lane checked'],
-  '/admin/logs/clear': ['requests', 'Request activity cleared'], '/admin/events/clear': ['logs', 'Logs cleared'], '/admin/updates/check': ['updates', 'Update check'],
-};
 // [where, what happened, what was attempted (for "… failed: reason")]
-export const adminAction = (p: string): [string, string, string] | undefined => {
-  const a = actions[p]; if (!a) return undefined;
-  const attempted = a[1].replace(/ (saved|removed|started|changed|created|deleted|requested|tested|checked|imported|attached|refreshed|cleared|sent|deployed|disconnected|stopped|turned off|switched on or off)$/, '');
-  return [a[0], a[1], attempted === a[1] ? a[1] : attempted];
-};
+export const adminAction = (p: string): [string, string, string] | undefined => adminActionPolicy(p, logbookPolicy);
 // Reads the filters from a query string, ignoring anything malformed.
 export function parseLogQuery(params: URLSearchParams): LogQuery {
-  const list = (k: string) => (params.get(k) || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-  const num = (k: string) => { const n = Number(params.get(k)); return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined; };
-  return { levels: list('level').filter((l): l is Level => (LEVELS as string[]).includes(l)), sources: list('source').map(s => s.slice(0, 40)), q: (params.get('q') || '').trim().slice(0, 200) || undefined, from: num('from'), to: num('to'), before: num('before'), after: num('after'), limit: num('limit') };
+  return parseLogQueryPolicy({
+    level: params.get('level'),
+    source: params.get('source'),
+    q: params.get('q'),
+    from: params.get('from'),
+    to: params.get('to'),
+    before: params.get('before'),
+    after: params.get('after'),
+    limit: params.get('limit'),
+  }, logbookPolicy);
 }

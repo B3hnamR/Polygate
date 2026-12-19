@@ -1,4 +1,10 @@
-import { settings, models } from './state';
+import { checksPolicy, settings, models } from './state';
+import {
+  autoCheckMinutesPolicy,
+  formatCheckRunNotePolicy,
+  isSharedProviderPolicy,
+  pickNextAutoCheckPolicy,
+} from './model-checks-policy';
 import { probeResult } from './gateway';
 import { GatewayError } from './queue';
 import { logEvent } from './logbook';
@@ -14,7 +20,7 @@ const KEEP_FINISHED_MS = 10 * 60000;
 const AUTO_TICK_MS = 30000;
 const AUTO_BACKOFF_MS = 15 * 60000;
 // Providers with a shared allowance get one check at a time with a pause between them; a server of your own can take a few at once.
-const shared = (p: Provider) => p.kind === 'free' || p.kind === 'kilo' || p.kind === 'zai' || p.kind === 'freebuff';
+const shared = (p: Provider) => isSharedProviderPolicy(p.kind, checksPolicy);
 
 type Probe = (id: string, slots?: number) => Promise<{ model: Model; status: number; scope?: 'model' }>;
 let probe: Probe = probeResult;
@@ -67,18 +73,27 @@ async function work(p: Provider, list: Model[], run: CheckRun) {
   await Promise.all(Array.from({ length: slots }, worker)).catch(() => {});
   const stopped = stopRequests.delete(p.id);
   run.running = false; run.finishedAt = Date.now();
-  const own = run.limited ? `${run.limited === 1 ? '1 model has' : `${run.limited} models have`} no allowance of ${run.limited === 1 ? 'its' : 'their'} own left for now; the other models were still checked.` : '';
-  run.note = [halted || (stopped ? `Stopped after ${run.done} of ${run.total}.` : ''), own].filter(Boolean).join(' ') || undefined;
+  run.note = formatCheckRunNotePolicy({ halted, stopped, done: run.done, total: run.total, limited: run.limited }, checksPolicy);
   logEvent(halted ? 'warn' : 'info', 'models', `Checked ${run.done} of ${run.total} models of ${p.name}: ${run.ok} answered, ${run.failed} did not`, run.note ? { note: run.note } : undefined);
 }
 
 // What the timer does for a provider: its own choice, or (settings from before the choice existed) the old all-providers switch, which never included Kilo.
-export const autoCheckMinutes = (p: Provider) => p.autoCheckMinutes ?? (settings.autoProbe && p.kind !== 'kilo' ? settings.refreshMinutes : 0);
+export const autoCheckMinutes = (p: Provider) => autoCheckMinutesPolicy({
+  ownMinutes: p.autoCheckMinutes,
+  autoProbe: settings.autoProbe,
+  kind: p.kind,
+  refreshMinutes: settings.refreshMinutes,
+}, checksPolicy);
 // The model the timer would check next: the one checked longest ago, among those past the provider's interval. Unavailable models are included, so one that comes back is found.
 export function nextAutoCheck(p: Provider, now = Date.now()) {
   const minutes = autoCheckMinutes(p); if (!minutes) return;
-  const due = now - minutes * 60000;
-  return providerModels(p.id).filter(m => m.cooldownUntil <= now && Math.max(m.checkedAt || 0, attempted.get(m.id) || 0) < due).sort((a, b) => (a.checkedAt || 0) - (b.checkedAt || 0))[0];
+  const list = providerModels(p.id);
+  const picked = pickNextAutoCheckPolicy({
+    minutes,
+    now,
+    candidates: list.map(m => ({ id: m.id, cooldown_until: m.cooldownUntil, checked_at: m.checkedAt || 0, attempted_at: attempted.get(m.id) || 0 })),
+  }, checksPolicy);
+  return picked ? list.find(m => m.id === picked) : undefined;
 }
 export async function autoCheckTick(now = Date.now()) {
   if (!settings.enabled) return;

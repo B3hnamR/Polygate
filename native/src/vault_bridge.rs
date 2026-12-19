@@ -3,10 +3,14 @@
 mod agent;
 #[path = "storage/backup_policy.rs"]
 mod backup_policy;
+#[path = "routing/browser_policy.rs"]
+mod browser_policy;
 #[path = "providers/catalog_bridge.rs"]
 mod catalog_bridge;
 #[path = "gateway/checklist_policy.rs"]
 mod checklist_policy;
+#[path = "gateway/checks_policy.rs"]
+mod checks_policy;
 #[path = "providers/openai/chat.rs"]
 mod compatible_chat;
 #[path = "providers/openai/error.rs"]
@@ -47,6 +51,8 @@ mod keys_policy;
 mod kilo_policy;
 #[path = "storage/layout.rs"]
 mod layout;
+#[path = "dashboard/logbook_policy.rs"]
+mod logbook_policy;
 #[path = "mcp/mod.rs"]
 mod mcp;
 #[path = "providers/messages/mod.rs"]

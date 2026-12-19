@@ -1,4 +1,10 @@
-import { isIP } from 'node:net';
+import { browserPolicy } from './state';
+import {
+  browserArgsPolicy,
+  isSocksProxyPolicy,
+  proxyHostPolicy,
+  publicIpLiteralPolicy,
+} from './browser-identity-policy';
 
 export const CHROME_MAJORS = [131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143];
 
@@ -86,7 +92,7 @@ export const BROWSER_ARGS = [
 ];
 
 export function browserArgs(headless = false): string[] {
-  return headless ? [...BROWSER_ARGS] : BROWSER_ARGS.filter(a => a !== '--hide-scrollbars' && a !== '--disable-gpu');
+  return browserArgsPolicy(headless, browserPolicy);
 }
 
 export type BrowserIdentity = {
@@ -124,35 +130,15 @@ export function randomUserAgent(rng: () => number): string {
 }
 
 export function proxyHost(proxyUrl?: string | null): string {
-  try { return new URL(String(proxyUrl || '')).hostname; } catch { return ''; }
+  return proxyHostPolicy(proxyUrl, browserPolicy);
 }
 
 export function isSocksProxy(proxyUrl?: string | null): boolean {
-  const raw = String(proxyUrl || '').toLowerCase();
-  return raw.startsWith('socks4://') || raw.startsWith('socks5://') || raw.startsWith('socks://') || raw.startsWith('socks4a://') || raw.startsWith('socks5h://');
+  return isSocksProxyPolicy(proxyUrl, browserPolicy);
 }
 
 export function publicIpLiteral(host: string): boolean {
-  const value = String(host || '').trim().replace(/^\[|\]$/g, '');
-  if (!isIP(value)) return false;
-  if (isIP(value) === 4) {
-    const [a, b] = value.split('.').map(Number);
-    if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
-    if (a === 100 && b >= 64 && b <= 127) return false;
-    if (a === 169 && b === 254) return false;
-    if (a === 172 && b >= 16 && b <= 31) return false;
-    if (a === 192 && (b === 168 || b === 0)) return false;
-    if (a === 198 && (b === 18 || b === 19 || b === 51)) return false;
-    if (a === 203 && b === 0) return false;
-    return true;
-  }
-  const lower = value.toLowerCase();
-  if (lower === '::' || lower === '::1') return false;
-  if (/^f[cd]/.test(lower) || /^fe[89ab]/.test(lower)) return false;
-  if (lower.startsWith('2001:db8')) return false;
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower);
-  if (mapped) return publicIpLiteral(mapped[1]);
-  return true;
+  return publicIpLiteralPolicy(host, browserPolicy);
 }
 
 export type GeoLookup = (url: string, init?: RequestInit) => Promise<Response>;
