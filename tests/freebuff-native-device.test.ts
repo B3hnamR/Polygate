@@ -3,8 +3,10 @@ import { verifyFreebuffDevice } from '../scripts/freebuff-device-contract';
 import {
   deviceIdentityPolicy,
   folderBindingPolicy,
+  gateDeviceOperationPolicy,
   toolManifestPolicy,
   validateDeviceConfigPolicy,
+  validateRelPathPolicy,
 } from '../backend/providers/freebuff/device-policy-native';
 import type { ProviderBridge } from '../backend/providers/native-transform';
 
@@ -44,6 +46,21 @@ function referenceBridge(): ProviderBridge {
       case 'tool_manifest':
         result = { tools: toolManifestPolicy(cmd.safety_mode) };
         break;
+      case 'validate_rel_path':
+        result = validateRelPathPolicy({
+          rel: cmd.rel,
+          isAbs: cmd.is_abs,
+          isWin32: cmd.is_win32,
+        });
+        break;
+      case 'gate_operation':
+        result = gateDeviceOperationPolicy({
+          method: cmd.method,
+          toolName: cmd.tool_name,
+          safetyMode: cmd.safety_mode,
+          scopeMode: cmd.scope_mode,
+        });
+        break;
       default:
         throw new Error(`Unknown device op: ${cmd.op}`);
     }
@@ -53,7 +70,7 @@ function referenceBridge(): ProviderBridge {
 
 describe('Freebuff native device policy', () => {
   test('matches TS reference across identities, folder bindings, config checks and manifests', () => {
-    expect(verifyFreebuffDevice(referenceBridge())).toBe(12);
+    expect(verifyFreebuffDevice(referenceBridge())).toBe(28);
   });
 
   test('rejects invalid native replies', () => {

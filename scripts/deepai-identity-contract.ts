@@ -1,6 +1,9 @@
 import { strict as assert } from 'node:assert';
 import {
+  chatBodyFallbackPolicy,
+  effectiveContextPolicy,
   fingerprintPolicy,
+  isDesktopShape400Policy,
   normalizeProofPolicy,
   validCallNoncePolicy,
   validHostIdPolicy,
@@ -30,6 +33,44 @@ export function verifyDeepaiIdentity(bridge: ProviderBridge) {
   }
   for (const nonce of ['', 'a'.repeat(31), 'a'.repeat(32), 'A'.repeat(32), 'g'.repeat(32)]) {
     assert.equal(validCallNoncePolicy(nonce, bridge), validCallNoncePolicy(nonce));
+    count++;
+  }
+  for (const [modelId, rawContext] of [
+    ['mimo-2.6-flash', 200000],
+    ['deepai/mimo-2.6-flash', 0],
+    ['glyph-cluster', 300000],
+    ['other', 100000],
+    ['other', 0],
+  ] as const) {
+    assert.equal(
+      effectiveContextPolicy(modelId, rawContext, bridge),
+      effectiveContextPolicy(modelId, rawContext),
+    );
+    count++;
+  }
+  for (const input of [
+    { status: 400, bodyText: 'bad', parsedCode: 'invalid_request_error' },
+    { status: 400, bodyText: 'not one deepai code sends' },
+    { status: 400, bodyText: 'This request cannot be accepted' },
+    { status: 400, bodyText: 'other error' },
+    { status: 500, bodyText: 'not one deepai code sends' },
+  ]) {
+    assert.equal(isDesktopShape400Policy(input, bridge), isDesktopShape400Policy(input));
+    count++;
+  }
+  for (const payload of [
+    { model: 'm1', messages: [], extra: 1 },
+    { model: 'm1', messages: [{ role: 'user', content: 'hi' }], extra: 1, stream: false },
+    {
+      model: 'm1',
+      messages: [{ role: 'developer', content: 'sys' }, { role: 'user', content: 'hi' }],
+      temperature: 0.2,
+    },
+  ]) {
+    assert.deepEqual(
+      chatBodyFallbackPolicy(payload, 'default sys', bridge),
+      chatBodyFallbackPolicy(payload, 'default sys'),
+    );
     count++;
   }
   return count;

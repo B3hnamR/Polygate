@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
-import { redactError } from '../../state';
-import { PLAN_MODE_REFUSAL, READ_TOOLS, toolManifest } from './device-policy';
+import { freebuffPolicy, redactError } from '../../state';
+import { toolManifest } from './device-policy';
+import { gateDeviceOperationPolicy } from './device-policy-native';
 import { readFiles, readImage, listDirectory, runGlob, runCodeSearch } from './device-read';
 import { writeFileSandboxed, strReplaceSandboxed, applyPatchSandboxed, runCommandSandboxed } from './device-write';
 
@@ -63,11 +64,21 @@ export async function executeDeviceOperationV3(
   const opId = String(op?.id || '');
   const journalDir = opts.journalDir;
 
-  if (method === 'manifest') {
+  const gate = gateDeviceOperationPolicy(
+    {
+      method: String(method || ''),
+      toolName: String(req?.name || ''),
+      safetyMode,
+      scopeMode: String(req?.scope?.mode || ''),
+    },
+    freebuffPolicy,
+  );
+
+  if (gate.action === 'manifest') {
     return { kind: 'value', value: toolManifest(safetyMode) };
   }
 
-  if (method === 'receipt' && journalDir) {
+  if (gate.action === 'receipt' && journalDir) {
     const key = journalKeyFor(sessionId, bindingId, String(req.operationId || opId));
     const startedFile = path.join(journalDir, `${key}.started`);
     const receiptFile = path.join(journalDir, `${key}.json`);
@@ -91,25 +102,16 @@ export async function executeDeviceOperationV3(
     };
   }
 
-  if (method === 'tool' && READ_TOOLS.has(String(req?.name || ''))) {
+  if (gate.action === 'read_tool') {
     return executeDeviceOperation(op, cwdCanon, safetyMode);
   }
 
-  if (method !== 'tool' && method !== 'exec') {
-    return { kind: 'error', code: 'refused', value: { message: 'unsupported method' } };
-  }
-
-  if (safetyMode !== 'full_tools') {
+  if (gate.action === 'refuse') {
     return {
       kind: 'error',
-      code: 'refused',
-      value: { message: `Device Worker is in Read-Only mode (${String(req?.name || method)} requires Full Local Tools mode)` },
+      ...(gate.code ? { code: gate.code } : {}),
+      value: { message: gate.message },
     };
-  }
-
-  const scopeMode = req?.scope?.mode;
-  if (method === 'tool' && scopeMode === 'plan' && ['write_file', 'str_replace', 'apply_patch'].includes(req?.name)) {
-    return { kind: 'error', value: { message: PLAN_MODE_REFUSAL } };
   }
 
   // Crash-safe receipt journaling before mutating tools or command execution

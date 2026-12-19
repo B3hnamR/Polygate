@@ -2,8 +2,10 @@ import { strict as assert } from 'node:assert';
 import {
   deviceIdentityPolicy,
   folderBindingPolicy,
+  gateDeviceOperationPolicy,
   toolManifestPolicy,
   validateDeviceConfigPolicy,
+  validateRelPathPolicy,
 } from '../backend/providers/freebuff/device-policy-native';
 import type { ProviderBridge } from '../backend/providers/native-transform';
 
@@ -98,6 +100,32 @@ export function verifyFreebuffDevice(bridge: ProviderBridge) {
   }
   for (const mode of ['read_only', 'full_tools'] as const) {
     assert.deepEqual(toolManifestPolicy(mode, bridge), toolManifestPolicy(mode));
+    count++;
+  }
+  for (const input of [
+    { rel: 'src/index.ts', isAbs: false, isWin32: true },
+    { rel: '../secret', isAbs: false, isWin32: false },
+    { rel: 'C:\\Windows\\System32', isAbs: false, isWin32: true },
+    { rel: 'sub/CON.txt', isAbs: false, isWin32: true },
+    { rel: 'sub/CON.txt', isAbs: false, isWin32: false },
+    { rel: 'a//b/', isAbs: false, isWin32: false },
+    { rel: '', isAbs: false, isWin32: false },
+    { rel: 'bad\0path', isAbs: false, isWin32: false },
+  ]) {
+    assert.deepEqual(validateRelPathPolicy(input, bridge), validateRelPathPolicy(input));
+    count++;
+  }
+  for (const input of [
+    { method: 'manifest', toolName: '', safetyMode: 'read_only', scopeMode: '' },
+    { method: 'receipt', toolName: '', safetyMode: 'read_only', scopeMode: '' },
+    { method: 'tool', toolName: 'read_file', safetyMode: 'read_only', scopeMode: '' },
+    { method: 'tool', toolName: 'write_file', safetyMode: 'read_only', scopeMode: '' },
+    { method: 'tool', toolName: 'write_file', safetyMode: 'full_tools', scopeMode: 'plan' },
+    { method: 'tool', toolName: 'write_file', safetyMode: 'full_tools', scopeMode: 'build' },
+    { method: 'exec', toolName: '', safetyMode: 'full_tools', scopeMode: 'build' },
+    { method: 'other', toolName: '', safetyMode: 'full_tools', scopeMode: '' },
+  ]) {
+    assert.deepEqual(gateDeviceOperationPolicy(input, bridge), gateDeviceOperationPolicy(input));
     count++;
   }
   return count;

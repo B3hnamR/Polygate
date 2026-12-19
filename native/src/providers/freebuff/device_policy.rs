@@ -12,6 +12,12 @@ static UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PROJECT_ID_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{1,200}$").expect("valid regex"));
+static DRIVE_PREFIX_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[A-Za-z]:").expect("valid regex"));
+static RESERVED_WIN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)").expect("valid regex")
+});
+const PLAN_MODE_REFUSAL: &str = "Plan mode cannot change files. Present the plan instead.";
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -38,6 +44,17 @@ pub(super) enum Request {
     },
     ToolManifest {
         safety_mode: String,
+    },
+    ValidateRelPath {
+        rel: String,
+        is_abs: bool,
+        is_win32: bool,
+    },
+    GateOperation {
+        method: String,
+        tool_name: String,
+        safety_mode: String,
+        scope_mode: String,
     },
 }
 
@@ -233,6 +250,102 @@ pub(super) fn run(req: Request) -> Value {
         }
         Request::ToolManifest { safety_mode } => {
             json!({ "tools": manifest(safety_mode == "full_tools") })
+        }
+        Request::ValidateRelPath {
+            rel,
+            is_abs,
+            is_win32,
+        } => {
+            if rel.is_empty() || rel.encode_utf16().count() > 512 || rel.contains('\0') {
+                return json!({ "ok": false, "error": "invalid path" });
+            }
+            if is_abs
+                || DRIVE_PREFIX_RE.is_match(&rel)
+                || rel.starts_with('/')
+                || rel.starts_with('\\')
+            {
+                return json!({ "ok": false, "error": "absolute paths not allowed" });
+            }
+            let raw_parts: Vec<&str> = rel.split(['/', '\\']).collect();
+            let mut parts: Vec<String> = Vec::new();
+            for (i, seg) in raw_parts.iter().enumerate() {
+                if seg.is_empty() {
+                    if i == raw_parts.len() - 1 {
+                        continue;
+                    }
+                    continue;
+                }
+                if *seg == "." || *seg == ".." {
+                    return json!({ "ok": false, "error": "path escapes sandbox" });
+                }
+                if is_win32 && RESERVED_WIN_RE.is_match(seg) {
+                    return json!({ "ok": false, "error": "reserved device name not allowed" });
+                }
+                parts.push((*seg).to_owned());
+            }
+            if parts.is_empty() {
+                return json!({ "ok": false, "error": "path escapes sandbox" });
+            }
+            json!({ "ok": true, "parts": parts })
+        }
+        Request::GateOperation {
+            method,
+            tool_name,
+            safety_mode,
+            scope_mode,
+        } => {
+            if method == "manifest" {
+                return json!({ "action": "manifest" });
+            }
+            if method == "receipt" {
+                return json!({ "action": "receipt" });
+            }
+            let is_read_tool = matches!(
+                tool_name.as_str(),
+                "read_image"
+                    | "read_files"
+                    | "read_file"
+                    | "list_directory"
+                    | "glob"
+                    | "code_search"
+                    | "end_turn"
+            );
+            if method == "tool" && is_read_tool {
+                return json!({ "action": "read_tool" });
+            }
+            if method != "tool" && method != "exec" {
+                return json!({
+                    "action": "refuse",
+                    "code": "refused",
+                    "message": "unsupported method"
+                });
+            }
+            if safety_mode != "full_tools" {
+                let target = if tool_name.is_empty() {
+                    method.as_str()
+                } else {
+                    tool_name.as_str()
+                };
+                return json!({
+                    "action": "refuse",
+                    "code": "refused",
+                    "message": format!("Device Worker is in Read-Only mode ({target} requires Full Local Tools mode)")
+                });
+            }
+            if method == "tool"
+                && scope_mode == "plan"
+                && matches!(
+                    tool_name.as_str(),
+                    "write_file" | "str_replace" | "apply_patch"
+                )
+            {
+                return json!({
+                    "action": "refuse",
+                    "code": Value::Null,
+                    "message": PLAN_MODE_REFUSAL
+                });
+            }
+            json!({ "action": "execute" })
         }
     }
 }

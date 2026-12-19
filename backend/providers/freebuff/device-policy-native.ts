@@ -244,3 +244,127 @@ export function toolManifestPolicy(
   }
   return base;
 }
+
+const DRIVE_PREFIX_RE = /^[A-Za-z]:/;
+const RESERVED_WIN_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const READ_TOOLS = new Set([
+  'read_image',
+  'read_files',
+  'read_file',
+  'list_directory',
+  'glob',
+  'code_search',
+  'end_turn',
+]);
+const PLAN_MODE_REFUSAL = 'Plan mode cannot change files. Present the plan instead.';
+
+export function validateRelPathPolicy(
+  input: { rel: string; isAbs: boolean; isWin32: boolean },
+  bridge?: ProviderBridge,
+): { ok: true; parts: string[] } | { ok: false; error: string } {
+  const native = callDevice(
+    { op: 'validate_rel_path', rel: input.rel, is_abs: input.isAbs, is_win32: input.isWin32 },
+    bridge,
+  );
+  if (native) {
+    if (!isPlainObject(native.result) || typeof native.result.ok !== 'boolean') {
+      throw native.invalid();
+    }
+    if (!native.result.ok) {
+      if (typeof native.result.error !== 'string') throw native.invalid();
+      return { ok: false, error: native.result.error };
+    }
+    if (
+      !Array.isArray(native.result.parts) ||
+      native.result.parts.some((p: unknown) => typeof p !== 'string')
+    ) {
+      throw native.invalid();
+    }
+    return { ok: true, parts: native.result.parts as string[] };
+  }
+  if (!input.rel || input.rel.length > 512 || input.rel.includes('\0')) {
+    return { ok: false, error: 'invalid path' };
+  }
+  if (
+    input.isAbs ||
+    DRIVE_PREFIX_RE.test(input.rel) ||
+    input.rel.startsWith('/') ||
+    input.rel.startsWith('\\')
+  ) {
+    return { ok: false, error: 'absolute paths not allowed' };
+  }
+  const rawParts = input.rel.split(/[\\/]+/);
+  const parts: string[] = [];
+  for (let i = 0; i < rawParts.length; i++) {
+    const seg = rawParts[i];
+    if (!seg) continue;
+    if (seg === '.' || seg === '..') return { ok: false, error: 'path escapes sandbox' };
+    if (input.isWin32 && RESERVED_WIN_RE.test(seg)) {
+      return { ok: false, error: 'reserved device name not allowed' };
+    }
+    parts.push(seg);
+  }
+  if (!parts.length) return { ok: false, error: 'path escapes sandbox' };
+  return { ok: true, parts };
+}
+
+export type DeviceGateResult =
+  | { action: 'manifest' | 'receipt' | 'read_tool' | 'execute' }
+  | { action: 'refuse'; code: string | null; message: string };
+
+export function gateDeviceOperationPolicy(
+  input: { method: string; toolName: string; safetyMode: string; scopeMode: string },
+  bridge?: ProviderBridge,
+): DeviceGateResult {
+  const native = callDevice(
+    {
+      op: 'gate_operation',
+      method: input.method,
+      tool_name: input.toolName,
+      safety_mode: input.safetyMode,
+      scope_mode: input.scopeMode,
+    },
+    bridge,
+  );
+  if (native) {
+    const r = native.result;
+    if (!isPlainObject(r) || typeof r.action !== 'string') throw native.invalid();
+    if (
+      r.action === 'manifest' ||
+      r.action === 'receipt' ||
+      r.action === 'read_tool' ||
+      r.action === 'execute'
+    ) {
+      return { action: r.action };
+    }
+    if (
+      r.action === 'refuse' &&
+      (r.code === null || typeof r.code === 'string') &&
+      typeof r.message === 'string'
+    ) {
+      return { action: 'refuse', code: r.code, message: r.message };
+    }
+    throw native.invalid();
+  }
+  if (input.method === 'manifest') return { action: 'manifest' };
+  if (input.method === 'receipt') return { action: 'receipt' };
+  if (input.method === 'tool' && READ_TOOLS.has(input.toolName)) return { action: 'read_tool' };
+  if (input.method !== 'tool' && input.method !== 'exec') {
+    return { action: 'refuse', code: 'refused', message: 'unsupported method' };
+  }
+  if (input.safetyMode !== 'full_tools') {
+    return {
+      action: 'refuse',
+      code: 'refused',
+      message: `Device Worker is in Read-Only mode (${input.toolName || input.method} requires Full Local Tools mode)`,
+    };
+  }
+  if (
+    input.method === 'tool' &&
+    input.scopeMode === 'plan' &&
+    ['write_file', 'str_replace', 'apply_patch'].includes(input.toolName)
+  ) {
+    return { action: 'refuse', code: null, message: PLAN_MODE_REFUSAL };
+  }
+  return { action: 'execute' };
+}

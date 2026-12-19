@@ -1,3 +1,9 @@
+import { deepaiIdentity } from '../../state';
+import {
+  chatBodyFallbackPolicy,
+  effectiveContextPolicy,
+  isDesktopShape400Policy,
+} from './identity-policy';
 import {transform,type ProviderBridge} from '../native-transform';
 import {isSystemLike} from './request';
 export {chatToResponsesPayload} from './request';
@@ -7,35 +13,10 @@ import { createHash } from 'node:crypto';
 export const DEFAULT_CONTEXT_BODY_BYTES = 196608;
 export const DEFAULT_DESKTOP_SYSTEM = "You are a helpful AI assistant. Answer the user's request directly.";
 
-const DESKTOP_CHAT_KEYS = new Set([
-  'model',
-  'messages',
-  'tools',
-  'tool_choice',
-  'parallel_tool_calls',
-  'max_tokens',
-  'max_completion_tokens',
-  'temperature',
-  'top_p',
-  'stop',
-  'stream',
-  'stream_options',
-  'store',
-  'seed',
-  'service_tier',
-  'reasoning_effort',
-  'prompt_cache_key',
-]);
-
 const FIT_MIN_SHRINK = 512;
 
 export function effectiveContextWindow(modelId: string, rawContext: number): number {
-  const lower = modelId.trim().toLowerCase();
-  let cap = 320000;
-  if (lower === 'mimo-2.6-flash' || lower.endsWith('/mimo-2.6-flash')) cap = 140000;
-  else if (lower === 'glyph-cluster' || lower.endsWith('/glyph-cluster')) cap = 256000;
-  if (rawContext > 0) return Math.min(rawContext, cap);
-  return cap;
+  return effectiveContextPolicy(modelId, rawContext, deepaiIdentity);
 }
 
 function toolCallIdOf(v: any): string {
@@ -257,20 +238,11 @@ export function ensureSystemMessage(payload: Record<string, any>, prompt = DEFAU
 }
 
 export function chatBodyFallback(payload: Record<string, any>, prompt = DEFAULT_DESKTOP_SYSTEM): Record<string, any> | null {
-  if (!Array.isArray(payload.messages) || payload.messages.length === 0) return null;
-  const strict: Record<string, any> = {};
-  for (const [k, v] of Object.entries(payload)) {
-    if (DESKTOP_CHAT_KEYS.has(k)) strict[k] = v;
-  }
-  strict.stream = payload.stream !== false;
-  return ensureSystemMessage(strict, prompt).payload;
+  return chatBodyFallbackPolicy(payload, prompt, deepaiIdentity);
 }
 
 export function isDesktopShape400(status: number, bodyText: string, parsedCode?: string): boolean {
-  if (status !== 400) return false;
-  if (parsedCode === 'invalid_request_error') return true;
-  const lower = bodyText.toLowerCase();
-  return lower.includes('not one deepai code sends') || lower.includes('this request cannot be accepted');
+  return isDesktopShape400Policy({ status, bodyText, parsedCode }, deepaiIdentity);
 }
 
 export class ShapeMemory {
