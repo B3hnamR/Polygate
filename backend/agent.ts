@@ -1,10 +1,11 @@
+import {nativeUndo} from './agent-native-merge';
 import {readUsage} from './storage/usage-lookup';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
-import { models, sessionUsage, settings, stateDir, writeFileAtomic } from './state';
+import { agentUndo, models, sessionUsage, settings, stateDir, writeFileAtomic } from './state';
 import { GatewayError } from './queue';
 import { logEvent } from './logbook';
 import { ENGINE_MODES, engineConnection, enginePaths, engineStatus, freeIdentityProblem, syncEngineModels } from './agent-engine';
@@ -594,7 +595,7 @@ async function undoTurn(s: Session, message: string) {
         const before = change.before === null ? null : backupBytes(change.before);
         const exact = change.after === (current === null ? null : saveBytes(current));
         const after = exact ? current : change.after === null ? null : backupBytes({ hash: change.after, mode: 0o600 });
-        current = mergeUndo(before, after, current);
+        current = agentUndo ? nativeUndo(agentUndo, before, after, current) : mergeUndo(before, after, current);
         if (!exact) merged++;
         saved = current === null ? null : { hash: saveBytes(current), mode: saved?.mode ?? change.before?.mode ?? 0o644 };
       }
