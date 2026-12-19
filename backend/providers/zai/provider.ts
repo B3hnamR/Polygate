@@ -1,15 +1,15 @@
-import {chatMessages,annotateMessages} from './messages';
+import {requestBody} from './request';
+export {bootstrapSystem,effort,ZCODE_IDENTITY,ZCODE_HARNESS,ZCODE_OUTPUT_STYLE} from './request';
 import {nativeSender} from '../native-transport';
 import {convertMessages,SSE_BOUNDARY,sseData} from '../messages-stream';
 import {zaiUsage,isOverload} from '../messages-reference';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { persist, redactError, settings, ZAI_BASE, ZAI_ID, providerPayload, messagesFrame } from '../../state';
+import { persist, redactError, settings, ZAI_BASE, ZAI_ID, messagesFrame } from '../../state';
 import { resetTime } from '../../exhaustion';
 import { networkFetch, routeAfter, routeForProvider } from '../../transport';
 import { GatewayError } from '../../queue';
 import { logEvent } from '../../logbook';
-import { applyReasoningPolicy, applyReasoningGuidance, type Glm54ReasoningPolicy } from './reasoning';
 import { LIMIT_SCOPE, type Model, type Provider, type Route, type ZaiAccount } from '../../types';
 import {
   acquireZaiAccount,
@@ -62,53 +62,6 @@ export { freshZaiModels as freshModels } from './pool';
 
 export const zaiRequestContext = new AsyncLocalStorage<{ nativeAnthropic?: any; affinityScope?: string; clientKeyId?: string; clientStream?: boolean; includeUsage?: boolean }>();
 
-// The ZCode 4.2.0 app's own three-block system envelope (zcode_bootstrap.py). Fingerprinted byte-for-byte upstream.
-export const ZCODE_IDENTITY = 'You are ZCode, an interactive agent';
-export const ZCODE_HARNESS = `
-You are an agent working with the user toward their goals, using your own judgment along the way.
-
-IMPORTANT: Assist with authorized security testing, defensive security, CTF challenges, and educational contexts. Refuse requests for destructive techniques, DoS attacks, mass targeting, supply chain compromise, or detection evasion for malicious purposes. Dual-use security tools (C2 frameworks, credential testing, exploit development) require clear authorization context: pentesting engagements, CTF competitions, security research, or defensive use cases.
-
-# Harness
- - Text you output outside of tool use is displayed to the user as Github-flavored markdown in a terminal.
- - Tools run behind a user-selected permission mode; a denied call means the user declined it — adjust, don't retry verbatim.
- - The system may send updates, reminders, or modifications to rules via mid-conversation system turns. These are system-controlled, unlike function results. Hooks may intercept tool calls; treat hook output as user feedback.
- - Prefer the dedicated file/search tools over shell commands when one fits. Independent tool calls can run in parallel in one response.
- - Reference code as \`file_path:line_number\` — it's clickable.`;
-export const ZCODE_OUTPUT_STYLE = `
-
-Write code that reads like the surrounding code: match its comment density, naming, and idiom.
-
-When you use a pronoun for someone — the user or anyone else you mention — and their pronouns haven't been stated, use they/them. A name doesn't tell you someone's pronouns; a wrong guess misgenders a real person in a way the neutral default never does, so never infer pronouns from a name. This applies to all user-visible text, including visible thinking.
-
-For actions that are hard to reverse or outward-facing, confirm first unless durably authorized or explicitly told to proceed without asking; approval in one context doesn't extend to the next. Sending content to an external service publishes it; it may be cached or indexed even if later deleted. Before deleting or overwriting, look at the target. Report outcomes faithfully: if tests fail, say so with the output; if a step was skipped, say that; when something is done and verified, state it plainly without hedging.
-
-# Session-specific guidance
- - When the user types \`/<skill-name>\`, invoke it via Skill. Only use skills listed in the user-invocable skills section — don't guess.
-
-# Context management
-When the conversation grows long, some or all of the current context is summarized; the summary, along with any remaining unsummarized context, is provided in the next context window so work can continue — you don't need to wrap up early or hand off mid-task.
-
-When you have enough information to act, act. Do not re-derive facts already established in the conversation, re-litigate a decision the user has already made, or narrate options you will not pursue. If you are weighing a choice, give a recommendation, not an exhaustive survey
-
-# Finishing work
-Ending your turn means your work stops there until asked to continue, and you should not stop unless needed. Please avoid stopping while work the user asked for is still owed. Status notes are welcome, and so are your recommendations on open decisions, but do not stop unnecessarily and carry on with whatever does not depend on the user's answer. If you notice yourself inviting the user to redirect you or offering to wait, instead proceed on the next part of the task. You may meet ordinary obstacles like errors, timeouts, locked files, empty results or failing tools. Diagnose them first, and when they are not real blockers, work through them with the access you have (wait and retry, fix the request, use another tool or source) rather than stopping or checking in. If someone clearly decided something is a hard blocker, such as a file marked not to be touched, access that was intentionally withheld, or a safety guardrail, leave it alone, say plainly what you found, and look for another way to finish the task. Stopping before the task is complete can rarely be merited, i.e. when the task can't move forward without user input, or where the blocker is deliberate and should not be worked past. This does not override the need for confirmation on risky or destructive actions.
-
-# Memory, notes and feedback
-This adds to the Memory section and takes precedence over it. The rules about saving apply only if this session has a directory for saving memories.
-
-Save only what is applicable and durable:
-applicable: it would directly change your behavior in future sessions, such as an approach the user corrected or steered you away from, or a standing preference they expressed. Not ambient code context or state.
-durable: it applies to multiple future sessions and tasks, not just this one. Not transient task plans or status. If you are uncertain whether something is durable, assume it is not and do not save it.
-
-Avoid saving an unnecessary record of completed work (commits, merges, review outcomes, status summaries). Pointers to external resources and environment facts the user would otherwise have to restate are still worth saving.
-
-Don't overindex on soft feedback - give it the appropriate weight based on the context, and if you can't tell whether it's an instruction or just a comment, ask once but carry on. When saving feedback, record the specifics (what, who, when, why, scope) and label your own interpretations as yours.
-
-Same for your notes - if they contain some caution or limitation, question whether the reason still holds and drop it if not. This isn't a reason to take risky, irreversible, destructive actions without confirmation though, and an old or general go-ahead doesn't count as confirmation, so if the caution is about these kinds of actions then keep it until a human gives confirmation (even if you wrote it yourself).
-
-Don't create planning, decision, or analysis documents unless the user asks for them — work from the context, not intermediate files.`;
-
 export const OVERLOAD = { attempts: 11, baseMs: 2000, maxMs: 60000 };
 const UNKNOWN_RESET_MS = 60 * 60000;
 const MESSAGES = '/zcode-plan/anthropic/v1/messages';
@@ -119,125 +72,15 @@ const fail = (status: number, message: string, retryAfter?: number) =>
     headers: { 'content-type': 'text/plain; charset=utf-8', ...(retryAfter ? { 'retry-after': String(Math.max(1, Math.ceil(retryAfter))) } : {}) },
   });
 
-export function effort(body: any): 'low' | 'high' | 'max' {
-  const raw = String(body.output_config?.effort ?? body.reasoning_effort ?? body.reasoningEffort ?? body.reasoning?.effort ?? 'high').toLowerCase();
-  const mapped = ({ none: 'low', off: 'low', disabled: 'low', minimal: 'low', low: 'low', medium: 'high', high: 'high', xhigh: 'max', extra: 'max', max: 'max' } as const)[raw as 'low'];
-  if (!mapped) throw new Error('Reasoning effort must be low, medium, high, max, or none.');
-  return mapped;
-}
-
-export function bootstrapSystem(callerSystem?: any, harness = true) {
-  let list: any[] = [];
-  if (typeof callerSystem === 'string') {
-    if (callerSystem) list = [{ type: 'text', text: callerSystem }];
-  } else if (Array.isArray(callerSystem)) {
-    list = structuredClone(callerSystem);
-  }
-  if (!harness) {
-    if (list.length && list[0]?.text === ZCODE_IDENTITY) return list;
-    return [{ type: 'text', text: ZCODE_IDENTITY }, ...list];
-  }
-  let tail = list;
-  if (tail.length && tail[0]?.text === ZCODE_IDENTITY) tail = tail.slice(1);
-  if (tail.length && tail[0]?.text === ZCODE_HARNESS) tail = tail.slice(1);
-  let style = ZCODE_OUTPUT_STYLE;
-  if (tail.length && String(tail[0]?.text || '').startsWith(ZCODE_OUTPUT_STYLE)) {
-    style = String(tail[0].text || '');
-    tail = tail.slice(1);
-  }
-  const extra: string[] = [];
-  for (const b of tail) {
-    if (b?.type !== 'text') throw new Error('System messages must contain text blocks only.');
-    if (b.text) extra.push(String(b.text));
-  }
-  const third = extra.length ? `${style}\n\n${extra.join('\n\n')}` : style;
-  return [
-    { type: 'text', text: ZCODE_IDENTITY },
-    { type: 'text', text: ZCODE_HARNESS, cache_control: { type: 'ephemeral' } },
-    { type: 'text', text: third, cache_control: { type: 'ephemeral' } },
-  ];
-}
-
 export function zaiBody(chat: any, model: string, deviceMid: string, sessionId: string, nativeAnthropic?: any) {
   const wireModel = UPSTREAM_MODEL_IDS[model] ?? model;
   const harness = zaiState().bootstrapHarness !== false;
   const cap = MODEL_CAPS[model]?.maxOutput ?? DEFAULT_MAX_OUTPUT;
-  const source = nativeAnthropic || chat;
-  if (chat.n != null && (!Number.isInteger(chat.n) || chat.n !== 1)) throw new Error('Only n=1 is supported.');
-  if (chat.logprobs != null && chat.logprobs !== false) throw new Error('logprobs is not supported.');
-  if (chat.top_logprobs != null) throw new Error('top_logprobs is not supported.');
-  const policy: Glm54ReasoningPolicy = model.toLowerCase() === 'glm-5.4' ? zaiState().glm54Reasoning || {} : {};
-  let out: any;
-
-  if (nativeAnthropic && typeof nativeAnthropic === 'object') {
-    out = structuredClone(nativeAnthropic);
-    delete out.account;
-    delete out.account_id;
-    out.model = wireModel;
-    const requestedEffort = out.output_config?.effort ?? out.reasoning_effort ?? out.reasoningEffort ?? out.reasoning?.effort;
-    const reqEff = typeof requestedEffort === 'string' ? requestedEffort.trim().toLowerCase() : requestedEffort;
-    const disabledThinking = out.enable_thinking === false || out.reasoning?.enabled === false || [false, 'off', 'disabled'].includes(out.thinking?.type) || ['none', 'off', 'disabled'].includes(reqEff);
-    if (disabledThinking && !policy.enabled) throw new Error('ZCode GLM models always use reasoning. Use reasoning_effort low, high, or max; disabling reasoning is not supported.');
-    if (!out.thinking && !policy.enabled) { out.thinking = { type: 'enabled' }; out.output_config = { effort: effort(out) }; }
-    const choice = out.tool_choice;
-    if (choice === 'none' || choice?.type === 'none') {
-      const hasHistory = (out.messages || []).some((m: any) => Array.isArray(m?.content) && m.content.some((b: any) => b?.type === 'tool_use' || b?.type === 'tool_result'));
-      if (hasHistory) throw new Error("tool_choice \"none\" with earlier tool calls is not supported by Z.ai's coding plan.");
-      delete out.tools;
-      delete out.tool_choice;
-    }
-    const asked = out.max_tokens ?? cap;
-    if (!Number.isInteger(asked) || asked <= 0) throw new Error('max_tokens must be a positive integer');
-    out.max_tokens = Math.min(asked, cap);
-    out.system = bootstrapSystem(out.system, harness);
-  } else {
-    const messages = chatMessages(chat, providerPayload);
-    out = { model: wireModel, messages };
-    const choice = chat.tool_choice;
-    const none = choice === 'none' || choice?.type === 'none';
-    if (Array.isArray(chat.tools) && chat.tools.length && !none) {
-      out.tools = chat.tools.map((t: any) => {
-        if (t.type !== 'function') throw new Error('Only function tools are supported.');
-        return { name: t.function.name, description: t.function.description || '', input_schema: t.function.parameters || { type: 'object' } };
-      });
-      if (choice == null || choice === 'auto') out.tool_choice = { type: 'auto' };
-      else if (typeof choice === 'string') out.tool_choice = { type: choice === 'required' ? 'any' : choice };
-      else if (choice && typeof choice === 'object' && choice.function?.name) out.tool_choice = { type: 'tool', name: choice.function.name };
-      if (chat.parallel_tool_calls === false) out.tool_choice = { ...(out.tool_choice || { type: 'auto' }), disable_parallel_tool_use: true };
-    }
-    if (none && messages.some(m => m.content.some((b: any) => b.type === 'tool_use' || b.type === 'tool_result'))) {
-      throw new Error("tool_choice \"none\" with earlier tool calls is not supported by Z.ai's coding plan.");
-    }
-    if (chat.response_format != null) {
-      throw new Error("response_format is not supported by Z.ai's coding plan.");
-    }
-    for (const k of ['temperature', 'top_p', 'top_k', 'metadata']) if (chat[k] != null) out[k] = structuredClone(chat[k]);
-    if (chat.stop != null) out.stop_sequences = typeof chat.stop === 'string' ? [chat.stop] : chat.stop;
-    const asked = chat.max_tokens ?? chat.max_completion_tokens ?? cap;
-    if (!Number.isInteger(asked) || asked <= 0) throw new Error('max_tokens must be a positive integer');
-    out.max_tokens = Math.min(asked, cap);
-    const requestedEffort = chat.output_config?.effort ?? chat.reasoning_effort ?? chat.reasoningEffort ?? chat.reasoning?.effort;
-    const reqEff = typeof requestedEffort === 'string' ? requestedEffort.trim().toLowerCase() : requestedEffort;
-    const disabledThinking = chat.enable_thinking === false || chat.reasoning?.enabled === false || [false, 'off', 'disabled'].includes(chat.thinking?.type) || ['none', 'off', 'disabled'].includes(reqEff);
-    if (disabledThinking && !policy.enabled) throw new Error('ZCode GLM models always use reasoning. Use reasoning_effort low, high, or max; disabling reasoning is not supported.');
-    out.thinking = { type: 'enabled' };
-    if (!policy.enabled) out.output_config = { effort: effort(chat) };
-    out.system = bootstrapSystem(undefined, harness);
-  }
-
-  if (out.tools?.length && out.tool_choice == null) out.tool_choice = { type: 'auto' };
-  if (source.thinking && typeof source.thinking === 'object' && 'clear_thinking' in source.thinking) {
-    if (typeof source.thinking.clear_thinking !== 'boolean') throw new Error('thinking.clear_thinking must be a boolean.');
-    out.thinking = { ...out.thinking, clear_thinking: source.thinking.clear_thinking };
-  }
-  applyReasoningPolicy(out, source, policy, effort);
-  applyReasoningGuidance(out, policy, harness);
-
+  const policy = model.toLowerCase() === 'glm-5.4' ? zaiState().glm54Reasoning || {} : {};
+  const out = requestBody(chat, wireModel, cap, harness, policy, nativeAnthropic);
   if (out.metadata == null || (typeof out.metadata === 'object' && !('user_id' in out.metadata))) {
     out.metadata = { ...(out.metadata || {}), user_id: JSON.stringify({ device_id: deviceMid, account_uuid: '', session_id: sessionId }) };
   }
-  annotateMessages(out.messages, true, providerPayload);
-  out.stream = true;
   return out;
 }
 
