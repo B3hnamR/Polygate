@@ -16,6 +16,7 @@ struct Request<'a> {
     exit: super::compatible_exit::Exit,
     url: String,
     token: Option<String>,
+    provider: Option<super::provider_headers::Provider>,
     #[serde(borrow)]
     chat: Option<&'a RawValue>,
 }
@@ -28,6 +29,11 @@ fn endpoint(input: &Request<'_>) -> Option<Url> {
         || url.fragment().is_some()
     {
         return None;
+    }
+    if input.provider.is_some() {
+        return (input.token.is_none()
+            && input.chat.is_some_and(|chat| chat.get().starts_with('{')))
+        .then_some(url);
     }
     let path = if let Some(chat) = input.chat {
         if !chat.get().starts_with('{') {
@@ -54,6 +60,11 @@ pub(super) async fn handle(
         .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
     let input: Request<'_> = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
     let mut url = endpoint(&input).ok_or(StatusCode::BAD_REQUEST)?;
+    let provider = input
+        .provider
+        .as_ref()
+        .map(|p| p.headers(&url))
+        .transpose()?;
     let relay = input.exit.relay(&mut url)?;
     let client = input.exit.client(client)?;
     let mut chat = input.chat.map(|raw| raw.get().to_owned());
@@ -68,6 +79,9 @@ pub(super) async fn handle(
         } else {
             client.get(url.clone())
         };
+        if let Some(headers) = &provider {
+            request = request.headers(headers.clone());
+        }
         if let Some(value) = &token {
             request = request.bearer_auth(value);
         }
@@ -84,6 +98,9 @@ pub(super) async fn handle(
             && matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
             && let Some(location) = reply.headers().get(header::LOCATION)
         {
+            if provider.is_some() {
+                return Err(StatusCode::BAD_GATEWAY);
+            }
             let next = location
                 .to_str()
                 .ok()

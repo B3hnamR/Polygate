@@ -24,6 +24,7 @@ mod metering;
 mod model_loopback;
 mod normalize;
 mod pipe;
+mod provider_headers;
 #[cfg(test)]
 mod relay_tests;
 mod reply_stream;
