@@ -6,14 +6,15 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 static SEMVER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\d+\.\d+\.\d+$").expect("valid regex"));
-static TITLE_VER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)<title>v?(\d+\.\d+\.\d+)</title>").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"^[0-9]+\.[0-9]+\.[0-9]+$").expect("valid regex"));
+static TITLE_VER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)<title>v?([0-9]+\.[0-9]+\.[0-9]+)</title>").expect("valid regex")
+});
 static VER_FLOOR_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(\d+\.\d+\.\d+)\s+or newer").expect("valid regex"));
-static MAJOR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+$").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"(?i)([0-9]+\.[0-9]+\.[0-9]+)\s+or newer").expect("valid regex"));
+static MAJOR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9]+$").expect("valid regex"));
 static TRUSTED_CATALOG_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^https://([a-z0-9-]+\.)*opencode\.ai(/|$)").expect("valid regex")
+    Regex::new(r"(?i-u)^https://([a-z0-9-]+\.)*opencode\.ai(/|$)").expect("valid regex")
 });
 
 fn parse_semver(v: &str) -> Option<(u64, u64, u64)> {
@@ -35,7 +36,7 @@ fn stable_stringify(val: &Value) -> String {
         }
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
+            keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
             let inner: Vec<String> = keys
                 .into_iter()
                 .map(|k| {
@@ -45,6 +46,7 @@ fn stable_stringify(val: &Value) -> String {
                 .collect();
             format!("{{{}}}", inner.join(","))
         }
+        Value::Number(n) => crate::opencode_js::number(n.as_f64().expect("JSON number")),
         other => serde_json::to_string(other).unwrap_or_else(|_| "null".to_owned()),
     }
 }
@@ -114,8 +116,7 @@ fn is_valid_price(v: &Value) -> bool {
     match v {
         Value::Number(n) => n.as_f64().is_some_and(|x| x.is_finite() && x >= 0.0),
         Value::String(s) => {
-            let t = s.trim();
-            !t.is_empty() && t.parse::<f64>().is_ok_and(|x| x.is_finite() && x >= 0.0)
+            crate::opencode_js::numeric_string(s).is_some_and(|x| x.is_finite() && x >= 0.0)
         }
         _ => false,
     }
