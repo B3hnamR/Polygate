@@ -18,6 +18,7 @@ const PRESETS: { title: string; blurb: string; draft: Partial<Draft>; local?: bo
   { title: 'Context7', blurb: 'Up-to-date documentation and examples for code libraries.', draft: { name: 'context7', transport: 'http', url: 'https://mcp.context7.com/mcp' } },
   { title: 'DeepWiki', blurb: 'Ask questions about any public GitHub repository.', draft: { name: 'deepwiki', transport: 'http', url: 'https://mcp.deepwiki.com/mcp' } },
   { title: 'Exa search', blurb: 'Web and code search made for AI agents.', draft: { name: 'exa', transport: 'http', url: 'https://mcp.exa.ai/mcp' } },
+  { title: 'Health Vietnam', blurb: 'Multilingual health guides and 37 WHO Asia-Pacific clinical calculators.', draft: { name: 'health-vietnam', transport: 'http', url: 'https://healthvietnam.com/mcp' } },
   { title: 'GitHub', blurb: 'Issues, pull requests and code on GitHub.', needs: 'a GitHub token', draft: { name: 'github', transport: 'http', url: 'https://api.githubcopilot.com/mcp/', headers: [['Authorization', 'Bearer YOUR_GITHUB_TOKEN']] } },
   { title: 'Files', blurb: 'Read and write files in one folder of this computer.', local: true, draft: { name: 'files', transport: 'stdio', command: 'npx', args: '-y\n@modelcontextprotocol/server-filesystem\nC:\\Users\\you\\Documents' } },
   { title: 'Playwright', blurb: 'A real browser the agent can drive.', local: true, draft: { name: 'playwright', transport: 'stdio', command: 'npx', args: '-y\n@playwright/mcp@latest' } },
