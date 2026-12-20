@@ -180,3 +180,48 @@ async fn web_projection_replaces_wire_headers_and_preserves_http_failures() {
     }
     task.abort();
 }
+
+#[tokio::test]
+async fn device_key_register_validates_bearer_and_forwards_json() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = Router::new().route(
+        "/api/v1/freebuff/device-keys",
+        post(|headers: HeaderMap, body: axum::body::Bytes| async move {
+            assert_eq!(headers["authorization"], "Bearer fb-tok");
+            assert_eq!(headers["content-type"], "application/json");
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["publicKey"], "pub-1");
+            assert_eq!(v["client"], "cli");
+            (StatusCode::OK, axum::Json(json!({"keyId": "dk-1"})))
+        }),
+    );
+    let task = tokio::spawn(async move { axum::serve(listener, router).await });
+    let frame = json!({
+        "exit": {"kind": "direct"},
+        "url": format!("http://{address}/api/v1/freebuff/device-keys"),
+        "chat": {"publicKey": "pub-1", "client": "cli"},
+        "freebuff": {
+            "operation": "deviceKeyRegister",
+            "gzip": false,
+            "headers": {"authorization": "Bearer fb-tok", "content-type": "application/json"}
+        }
+    });
+    let reply = exchange(frame.to_string()).await.unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    let bad = json!({
+        "exit": {"kind": "direct"},
+        "url": format!("http://{address}/api/v1/freebuff/device-keys"),
+        "chat": {"publicKey": "pub-1"},
+        "freebuff": {
+            "operation": "deviceKeyRegister",
+            "gzip": false,
+            "headers": {"content-type": "application/json"}
+        }
+    });
+    assert_eq!(
+        exchange(bad.to_string()).await.unwrap_err(),
+        StatusCode::BAD_REQUEST
+    );
+    task.abort();
+}

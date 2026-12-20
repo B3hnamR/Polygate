@@ -24,6 +24,8 @@ import { invalidateInbox, isMailReady, mailState, markDomainBlocked, usableMailD
 import { clientHeaders, parseBalance, zaiAccounts, zaiBaseUrl, zaiClientVersion, zaiState } from './pool';
 import { zaiProxyStatus } from './proxies';
 import { clearWorkerCaptchaCards, registerCaptchaWorker } from './captcha-cards';
+import { proxyFetch, selectedFetch } from '../../routing/selected-fetch';
+import { zaiSender } from '../native-transport';
 
 const MASK = '••••••••';
 const MAX_LOGS = 500;
@@ -503,10 +505,16 @@ async function registerGeneratedAccountImpl(row: GeneratedRow, opts: Registratio
   let plans: string[] = [];
   for (let attempt = 0; attempt < 3 && !cancelled(); attempt++) {
     try {
-      const response = await fetch(`${zaiBaseUrl()}/zcode-plan/billing/balance?app_version=${encodeURIComponent(zaiClientVersion())}`, {
-        headers: clientHeaders(token, draft.deviceMid, true), proxy: opts.proxy || undefined,
+      const url = `${zaiBaseUrl()}/zcode-plan/billing/balance?app_version=${encodeURIComponent(zaiClientVersion())}`;
+      const headers = clientHeaders(token, draft.deviceMid, true);
+      const reqInit: RequestInit = {
+        headers,
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000),
-      });
+      };
+      const sender = zaiSender(url, 'balance', headers);
+      const response = opts.proxy
+        ? await proxyFetch(url, reqInit, sender, opts.proxy)
+        : await selectedFetch(url, reqInit, sender);
       const body: any = await response.json();
       if (response.ok && body?.code === 0 && body.data && Array.isArray(body.data.plans)) {
         raw = body.data;

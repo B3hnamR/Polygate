@@ -21,6 +21,8 @@ import {
   sortCleanProxyIndicesPolicy,
 } from './proxy-policy';
 import type { DeepaiAccount, Route } from '../../types';
+import { proxyFetch, selectedFetch } from '../../routing/selected-fetch';
+import { nativeSender } from '../native-transport';
 
 export const DEEPAI_CLEAN_ROUTE_ID = 'deepai-proxy-pool';
 export const DEEPAI_CLEAN_PROXIES_FILE = path.join(providerData('deepai'), 'proxies', 'deepai_clean_proxies.json');
@@ -510,22 +512,31 @@ export async function probeDeepaiProxyChat(
     const headers = buildDeepaiHeaders(account, {
       extra: { accept: 'application/json' },
     });
-    const res = await fetch(`${origin}/deepai_code/chat/completions`, {
+    const url = `${origin}/deepai_code/chat/completions`;
+    const body = JSON.stringify({
+      model,
+      messages: [
+        { role: 'system', content: 'Be brief.' },
+        { role: 'user', content: 'Reply with OK.' },
+      ],
+      max_tokens: 24,
+      stream: false,
+    });
+    const reqInit: RequestInit = {
       method: 'POST',
       headers,
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: 'system', content: 'Be brief.' },
-          { role: 'user', content: 'Reply with OK.' },
-        ],
-        max_tokens: 24,
-        stream: false,
-      }),
+      body,
       redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
-      proxy: await usableProxy(proxyUrl),
-    } as any);
+    };
+    const sender = nativeSender(url, undefined, body, {
+      kind: 'deepai',
+      headers: Object.fromEntries(new Headers(headers)),
+    });
+    const resolvedProxy = await usableProxy(proxyUrl);
+    const res = resolvedProxy
+      ? await proxyFetch(url, reqInit, sender, resolvedProxy)
+      : await selectedFetch(url, reqInit, sender);
     const latencyMs = Math.max(1, Date.now() - t0);
     const ct = res.headers.get('content-type') || '';
     const text = await res.text().catch(() => '');

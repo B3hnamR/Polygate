@@ -11,6 +11,7 @@ import {
   weekendWindowPolicy,
 } from './claims-policy';
 import { networkFetch, routeAfter, routeForProvider } from '../../transport';
+import { proxyFetch, selectedFetch } from '../../routing/selected-fetch';
 import { zaiSender, type ZaiOperation } from '../native-transport';
 import type { ZaiAccount, ZaiClaimSchedule } from '../../types';
 import { captchaPool, fetchCaptchaConfig, sidecarMint, type CaptchaTicket } from './captcha';
@@ -119,13 +120,15 @@ function claimFetch(
   op?: ZaiOperation,
 ): Promise<Response> {
   const selected = claimRoute.getStore();
+  const body = typeof init.body === 'string' ? init.body : undefined;
+  const sender = op ? zaiSender(url, op, (init.headers || {}) as Record<string, string>, body) : undefined;
   if (!selected) {
-    const body = typeof init.body === 'string' ? init.body : undefined;
-    const sender = op ? zaiSender(url, op, (init.headers || {}) as Record<string, string>, body) : undefined;
     return networkFetch(url, init, route, sender);
   }
   const { polygateQuiet, ...request } = init;
-  return fetch(url, { ...request, proxy: selected.proxy || '' });
+  return selected.proxy
+    ? proxyFetch(url, request, sender, selected.proxy)
+    : selectedFetch(url, { ...request, proxy: '' } as RequestInit, sender);
 }
 
 export function isStartPlanId(planId: string, includeCampaign = false): boolean {
@@ -167,7 +170,11 @@ export async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: stri
     if (signal) init = { ...init, signal: AbortSignal.any([signal, ...(init.signal ? [init.signal] : [])]) };
     if (proxyUrl === undefined) return claimFetch(url, init, route, op);
     const { polygateQuiet, ...requestInit } = init;
-    return fetch(url, { ...requestInit, proxy: proxyUrl || undefined });
+    const body = typeof requestInit.body === 'string' ? requestInit.body : undefined;
+    const sender = op ? zaiSender(url, op, (requestInit.headers || {}) as Record<string, string>, body) : undefined;
+    return proxyUrl
+      ? proxyFetch(url, requestInit, sender, proxyUrl)
+      : selectedFetch(url, requestInit, sender);
   };
   let pollToken = randomBytes(32).toString('hex');
 

@@ -17,6 +17,7 @@ enum Operation {
     SessionWrite,
     SessionDelete,
     AgentRun,
+    DeviceKeyRegister,
     WebChat,
     WebStream,
     WebRead,
@@ -60,6 +61,7 @@ impl Transport {
                 Method::DELETE
             }
             AgentRun if path.ends_with("/api/v1/agent-runs") => Method::POST,
+            DeviceKeyRegister if path.ends_with("/api/v1/freebuff/device-keys") => Method::POST,
             WebChat | WebStream if path.ends_with("/api/chat/stream") => Method::POST,
             WebRead
                 if [
@@ -96,7 +98,11 @@ impl Transport {
         let session = matches!(self.operation, SessionRead | SessionWrite | SessionDelete);
         let chat = self.operation == BearerChat;
         let catalog = self.operation == Catalog;
-        let bearer = catalog || session || chat || self.operation == AgentRun;
+        let bearer = catalog
+            || session
+            || chat
+            || self.operation == AgentRun
+            || self.operation == DeviceKeyRegister;
         let mut result = HeaderMap::new();
         for (key, value) in &self.headers {
             let allowed = match key.as_str() {

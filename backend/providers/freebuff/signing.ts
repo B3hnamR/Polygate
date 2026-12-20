@@ -15,6 +15,7 @@ import {
   unknownKeyErrorPolicy,
 } from './signing-policy';
 import { networkFetch } from '../../transport';
+import { freebuffSender } from '../native-transport';
 
 export const FREEBUFF_DEVICE_KEYS_PATH = '/api/v1/freebuff/device-keys';
 export const FREEBUFF_DEVICE_KEY_HEADER = 'x-freebuff-device-key';
@@ -400,7 +401,17 @@ export class FreebuffDeviceSigner {
     try {
       res = this.options.fetch
         ? await this.options.fetch(url, init)
-        : await networkFetch(url, init, routeId ?? this.options.routeId?.() ?? freebuffRouteId());
+        : await networkFetch(
+          url,
+          init,
+          routeId ?? this.options.routeId?.() ?? freebuffRouteId(),
+          freebuffSender(
+            url,
+            'deviceKeyRegister',
+            init.headers as Record<string, string>,
+            init.body as string,
+          ),
+        );
     } catch {
       return fail(REGISTER_RETRY_MS);
     }

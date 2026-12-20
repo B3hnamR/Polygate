@@ -62,7 +62,7 @@ export function nativeSender(url:string,token?:string,body?:string,provider?:Pro
 }
 
 export function freebuffSender(url:string,operation:'catalog'|'bearerChat'|'webChat'|'webStream'|'webRead'|'deleteThread'
-    |'sessionRead'|'sessionWrite'|'sessionDelete'|'agentRun',
+    |'sessionRead'|'sessionWrite'|'sessionDelete'|'agentRun'|'deviceKeyRegister',
     headers:Record<string,string>,body?:string,gzip=false):CompatibleSender|undefined{
   if(!hasCompatibleTransport())return;
   return (exit,signal)=>{
