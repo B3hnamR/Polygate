@@ -130,16 +130,18 @@ export const reported=(u:Record<string,unknown>)=>{const out=Object.fromEntries(
 async function realOpenCode(p:Provider,m:Model,body:any,signal:AbortSignal,routeId:string){
   const slash=m.upstreamId.indexOf('/');if(slash<0)throw new GatewayError('OpenCode server models must be provider/model IDs',400);
   const base=p.baseUrl.replace(/\/$/,'');const headers={'content-type':'application/json',...(p.apiKey?{authorization:`Basic ${Buffer.from('opencode:'+p.apiKey).toString('base64')}`}:{})};
-  const r=await networkFetch(base+'/session',{method:'POST',headers,body:JSON.stringify({title:'Polygate request'}),signal},routeId);if(!r.ok)return r;const s:any=await r.json();const sessionUrl=base+`/session/${encodeURIComponent(s.id)}`;
+  const createUrl=base+'/session';const createBody=JSON.stringify({title:'Polygate request'});
+  const r=await networkFetch(createUrl,{method:'POST',headers,body:createBody,signal},routeId,opencodeSender(createUrl,{method:'POST',headers,body:createBody}));if(!r.ok)return r;const s:any=await r.json();const sessionUrl=base+`/session/${encodeURIComponent(s.id)}`;
   try{
     const payload={model:{providerID:m.upstreamId.slice(0,slash),modelID:m.upstreamId.slice(slash+1)},tools:{},parts:[{type:'text',text:body.messages.map((x:any)=>`${x.role}: ${typeof x.content==='string'?x.content:JSON.stringify(x.content)}`).join('\n\n')}]};
-    const reply=await networkFetch(sessionUrl+'/message',{method:'POST',headers,body:JSON.stringify(payload),signal},routeId);if(!reply.ok)return reply;const data:any=await reply.json();
+    const msgUrl=sessionUrl+'/message';const msgBody=JSON.stringify(payload);
+    const reply=await networkFetch(msgUrl,{method:'POST',headers,body:msgBody,signal},routeId,opencodeSender(msgUrl,{method:'POST',headers,body:msgBody}));if(!reply.ok)return reply;const data:any=await reply.json();
     const text=(data.parts||[]).filter((x:any)=>x.type==='text').map((x:any)=>x.text).join('');
     const chunks=[{id:'chatcmpl-'+crypto.randomUUID(),choices:[{index:0,delta:{role:'assistant',content:text},finish_reason:null}]},{choices:[{index:0,delta:{},finish_reason:'stop'}],usage:reported({prompt_tokens:data.info?.tokens?.input,completion_tokens:data.info?.tokens?.output})}];
     return new Response(chunks.map(x=>`data: ${JSON.stringify(x)}\n\n`).join('')+'data: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
   }finally{
     // Every request owns a throwaway session on the user's server; remove it without delaying or failing the reply.
-    networkFetch(sessionUrl,{method:'DELETE',headers,signal:AbortSignal.timeout(5000)},routeId).then(x=>x.body?.cancel().catch(()=>{}),()=>{});
+    networkFetch(sessionUrl,{method:'DELETE',headers,signal:AbortSignal.timeout(5000)},routeId,opencodeSender(sessionUrl,{method:'DELETE',headers})).then(x=>x.body?.cancel().catch(()=>{}),()=>{});
   }
 }
 export function sessionFor(key:string,messages:any[],headers:Record<string,any>){
