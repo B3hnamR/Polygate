@@ -39,12 +39,15 @@ mod http;
 mod inference;
 #[cfg(test)]
 mod input_loopback;
+mod kilo_service;
 mod mcp_http;
 #[cfg(test)]
 mod mcp_http_tests;
 mod metering;
 #[cfg(test)]
 mod model_loopback;
+mod model_registry;
+mod native_server;
 mod normalize;
 mod opencode_catalog;
 mod opencode_framing;
@@ -70,6 +73,7 @@ mod relay_deploy_http_tests;
 mod relay_tests;
 mod reply_stream;
 mod responses;
+mod route_selector;
 mod storage_writer;
 mod tokens;
 mod usage_lookup;

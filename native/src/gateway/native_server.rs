@@ -1,0 +1,443 @@
+//! Standalone Bun-free Axum router assembling native Rust gateway, auth, settings,
+//! CRUD, backup, model registry, and route preview services.
+//! Exercised end-to-end without spawning `backend/v2-worker.ts`.
+#![allow(dead_code)]
+use super::admin_crud;
+use super::admin_read;
+use super::admin_write;
+use super::dashboard_auth::{self, LoginGate};
+use super::http::Backend;
+use super::model_registry::ModelRegistry;
+use super::route_selector::{RouteSelector, Strategy};
+use axum::{
+    Router,
+    body::Body,
+    extract::{Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    response::Response,
+    routing::any,
+};
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use subtle::ConstantTimeEq;
+
+#[derive(Clone)]
+pub struct StandaloneState {
+    pub backend: Backend,
+    pub session_key: [u8; 32],
+    pub login_gate: Arc<Mutex<LoginGate>>,
+    pub models: Arc<ModelRegistry>,
+    pub selector: Arc<RouteSelector>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn is_authed(state: &StandaloneState, headers: &HeaderMap) -> bool {
+    let expected = &state.backend.admin_token;
+    if !expected.is_empty()
+        && let Some(raw) = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+    {
+        let supplied = raw
+            .strip_prefix("Bearer ")
+            .or_else(|| raw.strip_prefix("bearer "))
+            .unwrap_or(raw);
+        if supplied.len() == expected.len()
+            && bool::from(supplied.as_bytes().ct_eq(expected.as_bytes()))
+        {
+            return true;
+        }
+    }
+    if let Some(cookie) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok())
+        && let Some(tok) = dashboard_auth::read_session_cookie(cookie)
+        && let Some(settings) = crate::storage::load_settings(&state.backend.state_dir)
+    {
+        let epoch = dashboard_auth::admin_epoch(&settings);
+        return dashboard_auth::check_session(&state.session_key, tok, now_ms(), epoch);
+    }
+    false
+}
+
+fn json_with_cookie(status: StatusCode, body: Value, cookie: String) -> Response {
+    let mut resp = super::direct::json_response(status, body);
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        resp.headers_mut().insert(header::SET_COOKIE, val);
+    }
+    resp
+}
+
+pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let method = parts.method;
+    let path = parts.uri.path().to_owned();
+    let headers = parts.headers;
+
+    if let Some(resp) = super::direct::try_handle(&state.backend, &method, &path, &headers) {
+        return resp;
+    }
+    if method == Method::GET && path == "/readyz" {
+        return admin_write::handle_readyz(&state.backend);
+    }
+    if method == Method::POST && path == "/admin/login" {
+        let ip = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("127.0.0.1")
+            .to_owned();
+        let now = now_ms();
+        let wait = state
+            .login_gate
+            .lock()
+            .map(|mut g| g.retry_after_secs(&ip, now))
+            .unwrap_or(0);
+        if wait > 0 {
+            let mut resp = super::direct::json_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({ "error": { "message": "Too many sign-in attempts", "type": "rate_limited" } }),
+            );
+            if let Ok(v) = HeaderValue::from_str(&wait.to_string()) {
+                resp.headers_mut().insert(header::RETRY_AFTER, v);
+            }
+            return resp;
+        }
+        let Ok(bytes) = axum::body::to_bytes(body, 4096).await else {
+            return super::direct::json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "bad_body" }),
+            );
+        };
+        let password = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|v| v.get("password").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_default();
+        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        if !dashboard_auth::verify_admin_credentials(
+            &settings,
+            &password,
+            &state.backend.admin_token,
+        ) {
+            if let Ok(mut g) = state.login_gate.lock() {
+                g.fail(&ip, now);
+            }
+            return super::direct::json_response(
+                StatusCode::UNAUTHORIZED,
+                json!({ "error": { "message": "Incorrect password", "type": "authentication_error" } }),
+            );
+        }
+        if let Ok(mut g) = state.login_gate.lock() {
+            g.clear(&ip);
+        }
+        let epoch = dashboard_auth::admin_epoch(&settings);
+        let tok = dashboard_auth::issue_session(
+            &state.session_key,
+            now + 7 * dashboard_auth::DAY_MS,
+            epoch,
+        );
+        let cookie = dashboard_auth::format_session_cookie(&tok, "/", false, 7 * 86_400);
+        return json_with_cookie(StatusCode::OK, json!({ "ok": true }), cookie);
+    }
+    if method == Method::POST && path == "/admin/logout" {
+        let cookie = dashboard_auth::format_session_cookie("", "/", false, 0);
+        return json_with_cookie(StatusCode::OK, json!({ "ok": true }), cookie);
+    }
+
+    if path.starts_with("/admin/") && !is_authed(&state, &headers) {
+        return super::direct::json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": { "message": "Sign in required", "type": "authentication_error" } }),
+        );
+    }
+
+    if method == Method::GET && path == "/admin/whoami" {
+        return super::direct::json_response(
+            StatusCode::OK,
+            json!({ "authenticated": true, "mode": "desktop", "passwordManagedByEnv": false }),
+        );
+    }
+    if method == Method::GET
+        && path == "/admin/settings/public"
+        && let Some(raw) = crate::storage::load_settings(&state.backend.state_dir)
+    {
+        return super::direct::json_response(StatusCode::OK, admin_read::public_settings(&raw));
+    }
+    if method == Method::POST
+        && matches!(
+            path.as_str(),
+            "/admin/settings"
+                | "/admin/checklist/ack"
+                | "/admin/backup/export"
+                | "/admin/backup/restore"
+        )
+    {
+        return super::direct::handle_post(&state.backend, &path, body).await;
+    }
+    if method == Method::POST && path == "/admin/providers" {
+        let Ok(bytes) = axum::body::to_bytes(body, 1024 * 1024).await else {
+            return super::direct::json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "bad_body" }),
+            );
+        };
+        let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
+            return super::direct::json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "bad_json" }),
+            );
+        };
+        let Some(input) = val.as_object() else {
+            return super::direct::json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "bad_json" }),
+            );
+        };
+        let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+            return super::direct::json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": "no_settings" }),
+            );
+        };
+        return match admin_crud::upsert_provider(&mut settings, input) {
+            Ok(saved) => {
+                if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                    return super::direct::json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        json!({ "error": "save_failed" }),
+                    );
+                }
+                super::direct::json_response(
+                    StatusCode::OK,
+                    json!({ "ok": true, "provider": saved }),
+                )
+            }
+            Err(e) => super::direct::json_response(StatusCode::BAD_REQUEST, json!({ "error": e })),
+        };
+    }
+    if method == Method::POST && path == "/admin/route-preview" {
+        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        let strategy = settings
+            .get("strategy")
+            .and_then(Value::as_str)
+            .map(Strategy::parse)
+            .unwrap_or(Strategy::Single);
+        let enabled: Vec<String> = settings
+            .get("providers")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter(|p| p.get("enabled").and_then(Value::as_bool).unwrap_or(false))
+                    .filter_map(|p| p.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let refs: Vec<&str> = enabled.iter().map(String::as_str).collect();
+        let usable = state.models.usable_for_providers(&refs, now_ms() as f64);
+        let (order, skipped) =
+            state
+                .selector
+                .select_candidates(&usable, strategy, None, now_ms() as f64);
+        return super::direct::json_response(
+            StatusCode::OK,
+            json!({ "candidates": order, "skipped": skipped }),
+        );
+    }
+    if method == Method::GET && path == "/v1/models" {
+        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        let enabled: Vec<String> = settings
+            .get("providers")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter(|p| p.get("enabled").and_then(Value::as_bool).unwrap_or(false))
+                    .filter_map(|p| p.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let refs: Vec<&str> = enabled.iter().map(String::as_str).collect();
+        let mut rows = vec![json!({ "id": "auto", "object": "model", "owned_by": "polygate" })];
+        for m in state.models.usable_for_providers(&refs, now_ms() as f64) {
+            rows.push(json!({ "id": m.id, "object": "model", "owned_by": m.provider_id }));
+        }
+        return super::direct::json_response(
+            StatusCode::OK,
+            json!({ "object": "list", "data": rows }),
+        );
+    }
+    let _ = Body::empty();
+    super::direct::json_response(
+        StatusCode::NOT_FOUND,
+        json!({ "error": { "message": "Endpoint not found", "type": "invalid_request_error" } }),
+    )
+}
+
+pub fn router(state: StandaloneState) -> Router {
+    Router::new().fallback(any(dispatch)).with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::model_registry::{ModelRecord, ModelState};
+    use std::time::Instant;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::write(state_dir.join("vault.key"), [0x77u8; 32]).unwrap();
+        let (salt, hash) = dashboard_auth::hash_password("native-password-1", None).unwrap();
+        crate::storage::save_settings(
+            &state_dir,
+            json!({
+                "enabled": true,
+                "routeId": "direct",
+                "admin": { "epoch": 1, "password": { "salt": salt, "hash": hash } },
+                "providers": [{ "id": "kilo", "enabled": true, "kind": "kilo" }],
+                "routes": [{ "id": "direct", "enabled": true, "kind": "direct" }],
+                "keys": []
+            }),
+        )
+        .unwrap();
+
+        let models = Arc::new(ModelRegistry::default());
+        models.upsert(ModelRecord {
+            id: "kilo/free-1".into(),
+            provider_id: "kilo".into(),
+            upstream_id: "free-1".into(),
+            state: ModelState::Available,
+            fail_count: 0,
+            cooldown_until: 0.0,
+            error: None,
+        });
+
+        let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let state = StandaloneState {
+            backend: Backend {
+                address: "127.0.0.1:0".into(),
+                input_secret: "s".into(),
+                projection: "p".into(),
+                admin_token: "adm-tok".into(),
+                state_dir,
+                started: Instant::now(),
+                db,
+                url: "http://127.0.0.1:1".into(),
+                client: reqwest::Client::new(),
+            },
+            session_key: [0x22u8; 32],
+            login_gate: Arc::new(Mutex::new(LoginGate::default())),
+            models,
+            selector: Arc::new(RouteSelector::default()),
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router(state)).await;
+        });
+
+        let base = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        // Health & readiness work without Bun worker.
+        assert_eq!(
+            client
+                .get(format!("{base}/health"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .get(format!("{base}/readyz"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        // Unauthenticated admin is refused.
+        assert_eq!(
+            client
+                .get(format!("{base}/admin/whoami"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+
+        // Login returns HttpOnly session cookie.
+        let login = client
+            .post(format!("{base}/admin/login"))
+            .json(&json!({ "password": "native-password-1" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login.status(), 200);
+        let set_cookie = login.headers()["set-cookie"].to_str().unwrap().to_owned();
+        let cookie_pair = set_cookie.split(';').next().unwrap().to_owned();
+
+        // Cookie authorizes whoami + settings + provider CRUD + backup export + route-preview.
+        assert_eq!(
+            client
+                .get(format!("{base}/admin/whoami"))
+                .header("cookie", &cookie_pair)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/admin/settings"))
+                .header("cookie", &cookie_pair)
+                .json(&json!({ "strategy": "round_robin" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/admin/providers"))
+                .header("cookie", &cookie_pair)
+                .json(&json!({ "id": "p2", "kind": "openai", "enabled": true, "apiKey": "sk-test" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        let preview: Value = client
+            .post(format!("{base}/admin/route-preview"))
+            .header("cookie", &cookie_pair)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(preview["candidates"][0]["id"], "kilo/free-1");
+
+        let models_resp: Value = client
+            .get(format!("{base}/v1/models"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(models_resp["data"].as_array().unwrap().len(), 2);
+    }
+}

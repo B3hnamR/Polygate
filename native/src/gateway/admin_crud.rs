@@ -47,6 +47,13 @@ pub fn upsert_provider(
         return Ok(saved);
     }
     let mut created = input.clone();
+    if !created
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty())
+    {
+        return Err("missing_kind");
+    }
     if is_masked_or_empty(created.get("apiKey")) {
         created.insert("apiKey".into(), Value::String(String::new()));
     }
@@ -176,7 +183,7 @@ mod tests {
             "keys": []
         });
 
-        let p_in = json!({ "id": "p1", "name": "One", "apiKey": "sk-real" })
+        let p_in = json!({ "id": "p1", "kind": "openai", "name": "One", "apiKey": "sk-real" })
             .as_object()
             .unwrap()
             .clone();
