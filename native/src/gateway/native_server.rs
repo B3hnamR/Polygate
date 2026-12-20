@@ -412,7 +412,9 @@ mod tests {
             client
                 .post(format!("{base}/admin/providers"))
                 .header("cookie", &cookie_pair)
-                .json(&json!({ "id": "p2", "kind": "openai", "enabled": true, "apiKey": "sk-test" }))
+                .json(
+                    &json!({ "id": "p2", "kind": "openai", "enabled": true, "apiKey": "sk-test" })
+                )
                 .send()
                 .await
                 .unwrap()
