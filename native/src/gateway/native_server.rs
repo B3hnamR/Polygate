@@ -5,13 +5,15 @@
 use super::admin_crud;
 use super::admin_read;
 use super::admin_write;
+use super::agent_journal::AgentJournal;
 use super::dashboard_auth::{self, LoginGate};
 use super::http::Backend;
+use super::mcp_hub::McpHub;
 use super::model_registry::ModelRegistry;
+use super::provider_registry::ProviderRegistry;
 use super::route_selector::{RouteSelector, Strategy};
 use axum::{
     Router,
-    body::Body,
     extract::{Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::Response,
@@ -29,6 +31,9 @@ pub struct StandaloneState {
     pub login_gate: Arc<Mutex<LoginGate>>,
     pub models: Arc<ModelRegistry>,
     pub selector: Arc<RouteSelector>,
+    pub providers: Arc<ProviderRegistry>,
+    pub mcp: Arc<McpHub>,
+    pub agent: Arc<Mutex<AgentJournal>>,
 }
 
 fn now_ms() -> u64 {
@@ -268,7 +273,12 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
             json!({ "object": "list", "data": rows }),
         );
     }
-    let _ = Body::empty();
+    if method == Method::POST && path == "/v1/chat/completions" {
+        return super::native_inference::handle_chat_completions(&state, body).await;
+    }
+    if let Some(resp) = super::native_admin_routes::try_handle(&state, &method, &path, body).await {
+        return resp;
+    }
     super::direct::json_response(
         StatusCode::NOT_FOUND,
         json!({ "error": { "message": "Endpoint not found", "type": "invalid_request_error" } }),
@@ -317,6 +327,7 @@ mod tests {
             error: None,
         });
 
+        let agent_dir = dir.path().join("agent");
         let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
         let state = StandaloneState {
             backend: Backend {
@@ -334,6 +345,9 @@ mod tests {
             login_gate: Arc::new(Mutex::new(LoginGate::default())),
             models,
             selector: Arc::new(RouteSelector::default()),
+            providers: Arc::new(ProviderRegistry::default()),
+            mcp: Arc::new(McpHub::default()),
+            agent: Arc::new(Mutex::new(AgentJournal::open(&agent_dir).unwrap())),
         };
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -441,5 +455,89 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(models_resp["data"].as_array().unwrap().len(), 2);
+
+        // Extended Bun-free admin routes: state, routes/keys CRUD, accounts->pool sync, MCP, VPN, Agent.
+        assert_eq!(
+            client
+                .post(format!("{base}/admin/routes"))
+                .header("cookie", &cookie_pair)
+                .json(&json!({ "id": "r1", "kind": "proxy", "url": "http://127.0.0.1:8080" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/admin/routes/delete"))
+                .header("cookie", &cookie_pair)
+                .json(&json!({ "id": "direct" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/admin/keys"))
+                .header("cookie", &cookie_pair)
+                .json(&json!({ "id": "k1", "name": "Dev", "value": "pg-test-1" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/admin/accounts"))
+                .header("cookie", &cookie_pair)
+                .json(&json!({
+                    "provider": "zai",
+                    "account": { "id": "z1", "token": "jwt-1", "credits": 5.0 }
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/admin/mcp/servers"))
+                .header("cookie", &cookie_pair)
+                .json(&json!({ "id": "fs", "name": "Files", "enabled": true, "command": "mcp-fs" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/admin/agent/trust"))
+                .header("cookie", &cookie_pair)
+                .json(&json!({ "path": "C:\\Repo" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        let dash: Value = client
+            .get(format!("{base}/admin/state"))
+            .header("cookie", &cookie_pair)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(dash["label"], "v2-Rust");
+        assert_eq!(dash["poolCounts"]["zai"], 1);
+        assert_eq!(dash["mcp"]["servers"].as_array().unwrap().len(), 1);
+        assert_eq!(dash["vpn"]["warp"]["state"], "stopped");
     }
 }

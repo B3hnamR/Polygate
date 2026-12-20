@@ -1,4 +1,5 @@
 mod access;
+mod account_store;
 mod activity;
 mod admin_crud;
 mod admin_read;
@@ -51,6 +52,8 @@ mod metering;
 #[cfg(test)]
 mod model_loopback;
 mod model_registry;
+mod native_admin_routes;
+mod native_inference;
 mod native_server;
 mod normalize;
 mod opencode_catalog;
@@ -84,6 +87,7 @@ mod route_selector;
 mod storage_writer;
 mod tokens;
 mod usage_lookup;
+mod vpn_config;
 mod vpn_supervisor;
 mod workbuddy_http;
 mod workbuddy_service;

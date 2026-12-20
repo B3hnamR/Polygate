@@ -1,0 +1,150 @@
+//! Native Bun-free `POST /v1/chat/completions` dispatcher across all 7 provider services.
+//! Selects eligible models via `RouteSelector`, updates `ModelRegistry` cooldowns,
+//! and keeps every provider strictly isolated.
+#![allow(dead_code)]
+use super::compatible_exit::Exit;
+use super::native_server::StandaloneState;
+use super::route_selector::Strategy;
+use axum::{body::Body, http::StatusCode, response::Response};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Response {
+    let Ok(bytes) = axum::body::to_bytes(body, 4 * 1024 * 1024).await else {
+        return super::direct::json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({ "error": { "message": "Request body too large", "type": "invalid_request_error" } }),
+        );
+    };
+    let Ok(payload) = serde_json::from_slice::<Value>(&bytes) else {
+        return super::direct::json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": { "message": "Invalid JSON body", "type": "invalid_request_error" } }),
+        );
+    };
+    let requested = payload.get("model").and_then(Value::as_str);
+    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let strategy = settings
+        .get("strategy")
+        .and_then(Value::as_str)
+        .map(Strategy::parse)
+        .unwrap_or(Strategy::Single);
+    let enabled: Vec<String> = settings
+        .get("providers")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter(|p| p.get("enabled").and_then(Value::as_bool).unwrap_or(false))
+                .filter_map(|p| p.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let refs: Vec<&str> = enabled.iter().map(String::as_str).collect();
+    let now = now_ms();
+    let usable = state.models.usable_for_providers(&refs, now as f64);
+    let (candidates, _) = state
+        .selector
+        .select_candidates(&usable, strategy, requested, now as f64);
+    if candidates.is_empty() {
+        return super::direct::json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": { "message": "No eligible models available", "type": "server_error" } }),
+        );
+    }
+
+    let cooldowns = settings
+        .get("cooldowns")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let mut last_err = "All candidates failed".to_owned();
+
+    for cand in candidates {
+        let outcome = match cand.provider_id.as_str() {
+            "opencode" => {
+                match state
+                    .providers
+                    .opencode
+                    .send_chat(
+                        Exit::Direct {},
+                        "cli",
+                        "polygate",
+                        BTreeMap::new(),
+                        payload.clone(),
+                        now,
+                    )
+                    .await
+                {
+                    Ok((resp, _, _)) => {
+                        let status = resp.status().as_u16();
+                        let text = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+                            .await
+                            .map(|b| String::from_utf8_lossy(&b).into_owned())
+                            .unwrap_or_default();
+                        Ok((status, text))
+                    }
+                    Err(s) => Err(format!("HTTP {s}")),
+                }
+            }
+            "workbuddy" => state
+                .providers
+                .workbuddy
+                .send_chat(None, &cand.upstream_id, &payload, now)
+                .await
+                .map(|(st, text, _)| (st, text)),
+            "qwenwork" => state
+                .providers
+                .qwenwork
+                .send_chat(None, &cand.upstream_id, &payload, now)
+                .await
+                .map(|(st, text, _)| (st, text)),
+            "zai" => state
+                .providers
+                .zai
+                .send_chat(None, &cand.upstream_id, &payload, now)
+                .await
+                .map(|(st, text, _)| (st, text)),
+            "deepai" => state
+                .providers
+                .deepai
+                .send_chat(None, &cand.upstream_id, None, &payload, now)
+                .await
+                .map(|(st, text, _)| (st, text)),
+            "freebuff" => state
+                .providers
+                .freebuff
+                .send_bearer_chat(None, &cand.upstream_id, &payload, now)
+                .await
+                .map(|(st, text, _)| (st, text)),
+            _ => Err("Unsupported native provider".to_owned()),
+        };
+
+        match outcome {
+            Ok((status, text)) => {
+                state
+                    .models
+                    .record_outcome(&cand.id, status, false, cooldowns, 60_000, 0.0, now);
+                if status < 400 {
+                    let mut resp = Response::new(Body::from(text));
+                    *resp.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+                    return resp;
+                }
+                last_err = format!("{} HTTP {status}", cand.id);
+            }
+            Err(e) => {
+                last_err = e;
+            }
+        }
+    }
+
+    super::direct::json_response(
+        StatusCode::BAD_GATEWAY,
+        json!({ "error": { "message": last_err, "type": "server_error" } }),
+    )
+}
