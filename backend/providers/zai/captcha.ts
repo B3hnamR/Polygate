@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { parseSocksUrl, socksBridge } from '../../socks-bridge';
 import { ZAI_BASE, ZAI_ID, settings } from '../../state';
 import { networkFetch, routeForProvider } from '../../transport';
+import { zaiSender } from '../native-transport';
 import { APP_VERSION, zaiBaseUrl, zaiClientVersion } from './pool';
 
 const execFileAsync = promisify(execFile);
@@ -87,7 +88,9 @@ export async function fetchCaptchaConfig(
       rid = p ? routeForProvider(p, '').id : 'direct';
     }
     const reqInit = { headers: { 'accept-encoding': 'identity' }, signal: AbortSignal.timeout(15_000), polygateQuiet: true };
-    const r = customFetch ? await customFetch(url, reqInit) : await networkFetch(url, reqInit, rid);
+    const r = customFetch
+      ? await customFetch(url, reqInit)
+      : await networkFetch(url, reqInit, rid, zaiSender(url, 'clientConfigs', reqInit.headers));
     if (!r.ok) {
       await r.body?.cancel().catch(() => {});
       return { enabled: true, scene: DEFAULT_SCENE, region: DEFAULT_REGION, prefix: DEFAULT_PREFIX };

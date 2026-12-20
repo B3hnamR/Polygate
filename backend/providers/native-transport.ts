@@ -84,7 +84,9 @@ export type ZaiOperation =
   | 'oauthCliCallback'
   | 'workosAuthenticate'
   | 'chatOauthAuthorize'
-  | 'chatAuthRefresh';
+  | 'chatAuthRefresh'
+  | 'clientConfigs'
+  | 'edgeProbe';
 
 export function zaiSender(
   url: string,

@@ -180,4 +180,35 @@ async fn zai_http_routes_allowed_operations_and_rejects_bad_shapes() {
         .unwrap_err(),
         StatusCode::BAD_REQUEST
     );
+
+    // ClientConfigs and EdgeProbe allow unauthenticated GET
+    let cfg: Transport = serde_json::from_value(json!({
+        "operation": "clientConfigs",
+        "headers": { "accept-encoding": "identity" }
+    }))
+    .unwrap();
+    let resp = send(
+        &client,
+        direct_exit(),
+        format!("{base}/client/configs?app_version=4.2.0&platform=win32-x64"),
+        cfg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let probe: Transport = serde_json::from_value(json!({
+        "operation": "edgeProbe",
+        "headers": {}
+    }))
+    .unwrap();
+    let resp = send(
+        &client,
+        direct_exit(),
+        format!("{base}/zcode-plan/billing/balance"),
+        probe,
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
 }

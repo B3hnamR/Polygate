@@ -21,6 +21,8 @@ pub(super) enum Operation {
     WorkosAuthenticate,
     ChatOauthAuthorize,
     ChatAuthRefresh,
+    ClientConfigs,
+    EdgeProbe,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +56,8 @@ impl Transport {
             WorkosAuthenticate if path.ends_with("/authenticate") => (Method::POST, false),
             ChatOauthAuthorize if path.ends_with("/api/oauth/authorize") => (Method::POST, false),
             ChatAuthRefresh if path.ends_with("/api/v1/auths/refresh") => (Method::POST, false),
+            ClientConfigs if path.ends_with("/client/configs") => (Method::GET, true),
+            EdgeProbe if path.ends_with("/zcode-plan/billing/balance") => (Method::GET, false),
             _ => return Err(StatusCode::BAD_REQUEST),
         };
         if has_query && !allow_query {
@@ -74,12 +78,19 @@ impl Transport {
     fn fields(&self, method: &Method) -> Result<HeaderMap, StatusCode> {
         use Operation::*;
         let is_chat_web = matches!(self.operation, ChatOauthAuthorize | ChatAuthRefresh);
-        let is_workos = self.operation == WorkosAuthenticate;
+        let is_unauth = matches!(
+            self.operation,
+            WorkosAuthenticate | ClientConfigs | EdgeProbe
+        );
         let mut result = HeaderMap::new();
         for (raw_key, value) in &self.headers {
             let key = raw_key.to_ascii_lowercase();
-            let allowed = if is_workos {
-                matches!(key.as_str(), "content-type" | "accept" | "user-agent")
+            let allowed = if is_unauth {
+                if matches!(self.operation, ClientConfigs | EdgeProbe) {
+                    matches!(key.as_str(), "accept" | "accept-encoding" | "user-agent")
+                } else {
+                    matches!(key.as_str(), "content-type" | "accept" | "user-agent")
+                }
             } else if is_chat_web {
                 matches!(
                     key.as_str(),
@@ -153,7 +164,7 @@ impl Transport {
             }
             result.insert(name, field);
         }
-        if !is_workos
+        if !is_unauth
             && result
                 .get(header::AUTHORIZATION)
                 .is_none_or(|v| v.as_bytes().is_empty())

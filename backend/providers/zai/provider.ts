@@ -1,6 +1,6 @@
 import {requestBody} from './request';
 export {bootstrapSystem,effort,ZCODE_IDENTITY,ZCODE_HARNESS,ZCODE_OUTPUT_STYLE} from './request';
-import {nativeSender} from '../native-transport';
+import {nativeSender, zaiSender} from '../native-transport';
 import {convertMessages,SSE_BOUNDARY,sseData} from '../messages-stream';
 import {zaiUsage,isOverload} from '../messages-reference';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -506,7 +506,12 @@ async function zaiChatOnce(
             const curProvider = settings.providers.find(x => x.id === p.id) || p;
             const probeRoute = routeForProvider(curProvider, model);
             const probeUrl = (curProvider.baseUrl || zaiBaseUrl()).replace(/\/$/, '') + '/zcode-plan/billing/balance';
-            const pr = await networkFetch(probeUrl, { signal: AbortSignal.timeout(10000), polygateQuiet: true }, probeRoute.id).catch(() => null);
+            const pr = await networkFetch(
+              probeUrl,
+              { signal: AbortSignal.timeout(10000), polygateQuiet: true },
+              probeRoute.id,
+              zaiSender(probeUrl, 'edgeProbe', {}),
+            ).catch(() => null);
             if (!pr) return false;
             const bodyText = await pr.text().catch(() => '');
             return !looksLikeEdgeBlock(bodyText, pr.status);
