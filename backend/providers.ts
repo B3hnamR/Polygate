@@ -1,3 +1,5 @@
+import {installOpenCodePolicies} from './providers/opencode/runtime';
+import {opencodeIdentityPolicy,opencodeServerPolicy,opencodeBridgePolicy} from './state';
 import {orderModels} from './routing/model-order';
 import {compatibleChat} from './providers/openai/chat';
 export {namedOutputLimit,withOutputLimit} from './providers/openai/limits';
@@ -23,6 +25,7 @@ process.env.AUTO_UPDATE='0';
 process.env.OPENCODE_BRIDGE_STATE_DIR=providerData('opencode')+'/bridge';
 process.env.OPENCODE_CACHE_DIR=providerData('opencode')+'/bridge/cache';
 process.env.ZEN_PROXY_CONFIG=providerData('opencode')+'/unused-protocol-settings.json';
+installOpenCodePolicies({opencodeIdentityPolicy,opencodeServerPolicy,opencodeBridgePolicy});
 const bridge=require('../vendor/bridge/server.js');
 const proxy=require('../vendor/bridge/proxy.js');
 proxy.netFetch=(url:any,init:any)=>networkFetch(url,init);

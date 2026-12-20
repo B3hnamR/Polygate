@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+const nativePolicy = require("./native-policy");
 /**
  * identity.js — adaptive OpenCode CLI identity & security-layer sync.
  *
@@ -330,6 +331,7 @@ let refreshGen = 0;
 let lastSyncedSource = null;
 
 function stableStringify(val) {
+  if (nativePolicy.current && val !== undefined) return nativePolicy.current.stringify(val);
   if (!val || typeof val !== "object") return JSON.stringify(val);
   if (Array.isArray(val)) return "[" + val.map(stableStringify).join(",") + "]";
   const keys = Object.keys(val).sort();
@@ -343,6 +345,7 @@ function clampString(value, max) {
 // --- Version & Handshake Helpers ---------------------------------------------
 
 function sortVersions(list) {
+  if (nativePolicy.current) return nativePolicy.current.sort(list);
   const seen = new Set();
   return list
     .filter((v) => typeof v === "string" && /^\d+\.\d+\.\d+$/.test(v))
@@ -355,6 +358,7 @@ function sortVersions(list) {
 }
 
 function parseVersions(text) {
+  if (nativePolicy.current) return nativePolicy.current.parse(String(text || ""));
   const found = [];
   const re = /<title>v?(\d+\.\d+\.\d+)<\/title>/gi;
   let m;
@@ -363,6 +367,7 @@ function parseVersions(text) {
 }
 
 function selectVersion(versions) {
+  if (nativePolicy.current && Array.isArray(versions)) return nativePolicy.current.select(versions, process.env.OPENCODE_MAJOR);
   if (!Array.isArray(versions) || versions.length === 0) return null;
   const pinned = process.env.OPENCODE_MAJOR;
   if (pinned && /^\d+$/.test(pinned)) {
@@ -372,6 +377,7 @@ function selectVersion(versions) {
 }
 
 function compareVersions(a, b) {
+  if (nativePolicy.current) return nativePolicy.current.compare(String(a), String(b));
   const [a1, a2, a3] = String(a).split(".").map(Number);
   const [b1, b2, b3] = String(b).split(".").map(Number);
   if (a1 !== b1) return a1 - b1;
@@ -380,6 +386,7 @@ function compareVersions(a, b) {
 }
 
 function parseVersionFloor(message) {
+  if (nativePolicy.current) return nativePolicy.current.floor(String(message || ""));
   const m = String(message || "").match(/(\d+\.\d+\.\d+)\s+or newer/i);
   return m ? m[1] : null;
 }
@@ -1237,6 +1244,7 @@ function cachedSourceVersion(cached) {
 }
 
 function isTrustedCatalogBaseUrl(url) {
+  if (nativePolicy.current) return typeof url === "string" && nativePolicy.current.trusted(url);
   return typeof url === "string" && /^https:\/\/([a-z0-9-]+\.)*opencode\.ai(\/|$)/i.test(url);
 }
 
@@ -1245,6 +1253,7 @@ function isChatCatalogModel(m) {
 }
 
 function isValidPrice(v) {
+  if (nativePolicy.current) return (typeof v === "number" || typeof v === "string") && nativePolicy.current.price(v);
   return (
     (typeof v === "number" || typeof v === "string") &&
     String(v).trim() !== "" &&
@@ -2277,6 +2286,7 @@ function ensureFresh() {
  * Retrying only extends the penalty, so callers must not refresh or replay.
  */
 function isIpAbuseRejection(status, errMsg) {
+  if (nativePolicy.current) return nativePolicy.current.rejected(status, String(errMsg || ""));
   if (status !== 403) return false;
   const m = String(errMsg || "").toLowerCase();
   return (
