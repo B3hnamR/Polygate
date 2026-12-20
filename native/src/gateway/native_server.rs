@@ -672,5 +672,42 @@ mod tests {
             .unwrap();
         assert!(oauth["redirectUrl"].as_str().unwrap().contains("/cb"));
         assert_eq!(oauth["challenge"].as_str().unwrap().len(), 43);
+
+        // Core & provider UI workspace routes work natively against isolated shards.
+        for ep in [
+            "/admin/zai",
+            "/admin/freebuff",
+            "/admin/deepai",
+            "/admin/qwenwork/accounts",
+            "/admin/workbuddy/accounts",
+            "/admin/metrics",
+            "/admin/updates",
+            "/admin/events/export",
+            "/admin/https",
+            "/admin/warp/status",
+        ] {
+            assert_eq!(
+                client
+                    .get(format!("{base}{ep}"))
+                    .header("cookie", &cookie_pair)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                200,
+                "GET {ep} failed"
+            );
+        }
+        assert_eq!(
+            client
+                .post(format!("{base}/admin/chains/save"))
+                .header("cookie", &cookie_pair)
+                .json(&json!({ "id": "fast", "models": ["kilo/free-1"] }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
     }
 }

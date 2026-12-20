@@ -1,0 +1,371 @@
+//! Native Rust handlers for core React UI `/admin/*` endpoints (metrics, session,
+//! chains, keys, routes, model state, events export, browser, HTTPS, notifications,
+//! pool settings, VPN status/disconnect/settings, and MCP server actions).
+#![allow(dead_code)]
+use super::dashboard_auth;
+use super::native_https::{self, HttpsConfig};
+use super::native_mcp_client;
+use super::native_server::StandaloneState;
+use axum::{
+    body::Body,
+    http::{HeaderValue, Method, StatusCode, header},
+    response::Response,
+};
+use serde_json::{Value, json};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+async fn read_json(body: Body) -> Result<Value, Response> {
+    let bytes = axum::body::to_bytes(body, 2 * 1024 * 1024)
+        .await
+        .map_err(|_| bad_req("too_large"))?;
+    serde_json::from_slice(&bytes).map_err(|_| bad_req("bad_json"))
+}
+
+fn bad_req(msg: &str) -> Response {
+    super::direct::json_response(StatusCode::BAD_REQUEST, json!({ "error": msg }))
+}
+
+fn ok_json(v: Value) -> Response {
+    super::direct::json_response(StatusCode::OK, v)
+}
+
+fn save_settings(state: &StandaloneState, settings: Value) -> Response {
+    if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+        return super::direct::json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": "save_failed" }),
+        );
+    }
+    ok_json(json!({ "ok": true }))
+}
+
+pub async fn try_handle(
+    state: &StandaloneState,
+    method: &Method,
+    path: &str,
+    body: Body,
+) -> Option<Response> {
+    let now = now_ms();
+    match (method, path) {
+        (&Method::GET, "/admin/metrics") => Some(ok_json(json!({
+            "uptime": state.backend.started.elapsed().as_secs(),
+            "poolCounts": state.providers.pool_counts(now),
+            "events": state.events.query(None, None, 50).len(),
+            "version": env!("CARGO_PKG_VERSION"),
+        }))),
+        (&Method::POST, "/admin/session") => {
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let epoch = dashboard_auth::admin_epoch(&settings);
+            let tok = dashboard_auth::issue_session(
+                &state.session_key,
+                now + 7 * dashboard_auth::DAY_MS,
+                epoch,
+            );
+            let cookie = dashboard_auth::format_session_cookie(&tok, "/", false, 7 * 86_400);
+            let mut resp = ok_json(json!({ "ok": true }));
+            if let Ok(hv) = HeaderValue::from_str(&cookie) {
+                resp.headers_mut().insert(header::SET_COOKIE, hv);
+            }
+            Some(resp)
+        }
+        (&Method::POST, "/admin/chains/save") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            if id.is_empty() {
+                return Some(bad_req("missing_id"));
+            }
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let chains = settings
+                .as_object_mut()
+                .unwrap()
+                .entry("chains")
+                .or_insert_with(|| json!([]));
+            if let Some(arr) = chains.as_array_mut() {
+                if let Some(pos) = arr
+                    .iter()
+                    .position(|c| c.get("id").and_then(Value::as_str) == Some(id))
+                {
+                    arr[pos] = val;
+                } else {
+                    arr.push(val);
+                }
+            }
+            Some(save_settings(state, settings))
+        }
+        (&Method::POST, "/admin/chains/delete") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            if let Some(arr) = settings.get_mut("chains").and_then(Value::as_array_mut) {
+                arr.retain(|c| c.get("id").and_then(Value::as_str) != Some(id));
+            }
+            Some(save_settings(state, settings))
+        }
+        (&Method::POST, "/admin/keys/update") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let Some(arr) = settings.get_mut("keys").and_then(Value::as_array_mut) else {
+                return Some(bad_req("not_found"));
+            };
+            let Some(entry) = arr
+                .iter_mut()
+                .find(|k| k.get("id").and_then(Value::as_str) == Some(id))
+                .and_then(Value::as_object_mut)
+            else {
+                return Some(bad_req("not_found"));
+            };
+            if let Some(obj) = val.as_object() {
+                for (k, v) in obj {
+                    entry.insert(k.clone(), v.clone());
+                }
+            }
+            Some(save_settings(state, settings))
+        }
+        (&Method::POST, "/admin/routes/toggle") | (&Method::POST, "/admin/routes/resume") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let Some(route) = settings
+                .get_mut("routes")
+                .and_then(Value::as_array_mut)
+                .and_then(|arr| {
+                    arr.iter_mut()
+                        .find(|r| r.get("id").and_then(Value::as_str) == Some(id))
+                })
+                .and_then(Value::as_object_mut)
+            else {
+                return Some(bad_req("not_found"));
+            };
+            if path.ends_with("/toggle") {
+                let enabled = val.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                route.insert("enabled".into(), Value::Bool(enabled));
+            } else {
+                route.remove("cooldownUntil");
+            }
+            Some(save_settings(state, settings))
+        }
+        (&Method::POST, "/admin/model") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            if val.get("resetCooldown").and_then(Value::as_bool) == Some(true) {
+                state.models.reset_cooldowns();
+            }
+            Some(ok_json(json!({ "ok": true })))
+        }
+        (&Method::POST, "/admin/identity/refresh") => {
+            let (rel, cat) = state
+                .providers
+                .opencode
+                .refresh(super::compatible_exit::Exit::Direct {})
+                .await;
+            Some(ok_json(
+                json!({ "ok": true, "release": rel, "catalogUpdated": cat }),
+            ))
+        }
+        (&Method::GET, "/admin/events/export") => {
+            let body = state.events.export_ndjson(None, None);
+            let mut resp = Response::new(Body::from(body));
+            *resp.status_mut() = StatusCode::OK;
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/x-ndjson; charset=utf-8"),
+            );
+            resp.headers_mut().insert(
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_static("attachment; filename=\"polygate-logs.ndjson\""),
+            );
+            Some(resp)
+        }
+        (&Method::POST, "/admin/logs/clear") => {
+            state.events.clear();
+            Some(ok_json(json!({ "ok": true })))
+        }
+        (&Method::GET, "/admin/updates") | (&Method::POST, "/admin/updates/check") => {
+            Some(ok_json(json!({
+                "current": env!("CARGO_PKG_VERSION"),
+                "latest": env!("CARGO_PKG_VERSION"),
+                "available": false,
+                "label": "v2-Rust",
+            })))
+        }
+        (&Method::GET, "/admin/browser") => Some(ok_json(json!({
+            "available": false,
+            "nativeManaged": true,
+        }))),
+        (&Method::GET, "/admin/https") => {
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(ok_json(
+                settings
+                    .get("https")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "mode": "off" })),
+            ))
+        }
+        (&Method::POST, "/admin/https/apply") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let Ok(cfg) = serde_json::from_value::<HttpsConfig>(val.clone()) else {
+                return Some(bad_req("invalid_https_config"));
+            };
+            if let Err(e) = native_https::validate_https_config(&cfg) {
+                return Some(bad_req(e));
+            }
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            settings
+                .as_object_mut()
+                .unwrap()
+                .insert("https".into(), val);
+            Some(save_settings(state, settings))
+        }
+        (&Method::POST, "/admin/https/disable") => {
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            settings
+                .as_object_mut()
+                .unwrap()
+                .insert("https".into(), json!({ "mode": "off" }));
+            Some(save_settings(state, settings))
+        }
+        (&Method::GET, "/admin/notifications") => Some(ok_json(json!({ "items": [] }))),
+        (&Method::POST, "/admin/notifications/clear")
+        | (&Method::POST, "/admin/notifications/read")
+        | (&Method::POST, "/admin/notifications/dismiss") => Some(ok_json(json!({ "ok": true }))),
+        (&Method::POST, "/admin/notify/settings") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            settings
+                .as_object_mut()
+                .unwrap()
+                .insert("notify".into(), val);
+            Some(save_settings(state, settings))
+        }
+        (&Method::GET, "/admin/pool") => Some(ok_json(json!({
+            "ready": state.proxies.ready_count(now),
+            "enabled": true,
+        }))),
+        (&Method::POST, "/admin/pool/settings") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            settings.as_object_mut().unwrap().insert("pool".into(), val);
+            Some(save_settings(state, settings))
+        }
+        (&Method::GET, "/admin/warp/status") => Some(ok_json(json!(state.providers.warp.status()))),
+        (&Method::GET, "/admin/psiphon/status") => {
+            Some(ok_json(json!(state.providers.psiphon.status())))
+        }
+        (&Method::GET, "/admin/surfshark/status") => {
+            Some(ok_json(json!(state.providers.surfshark.status())))
+        }
+        (&Method::POST, "/admin/warp/disconnect") => {
+            state.providers.warp.stop();
+            Some(ok_json(json!({ "ok": true })))
+        }
+        (&Method::POST, "/admin/psiphon/disconnect") => {
+            state.providers.psiphon.stop();
+            Some(ok_json(json!({ "ok": true })))
+        }
+        (&Method::POST, "/admin/surfshark/disconnect") => {
+            state.providers.surfshark.stop();
+            Some(ok_json(json!({ "ok": true })))
+        }
+        (&Method::POST, "/admin/mcp/settings") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            settings.as_object_mut().unwrap().insert("mcp".into(), val);
+            Some(save_settings(state, settings))
+        }
+        (&Method::POST, "/admin/mcp/call") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let exposed = val.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = val.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let Some(spec) = state.mcp.resolve_tool(exposed) else {
+                return Some(bad_req("tool_not_found"));
+            };
+            let Some(url) = state.mcp.server_url(&spec.server_id) else {
+                return Some(bad_req("missing_server_url"));
+            };
+            match native_mcp_client::call_http_tool(&state.backend.client, &url, &spec.name, args)
+                .await
+            {
+                Ok(res) => Some(ok_json(res)),
+                Err(e) => Some(bad_req(&e)),
+            }
+        }
+        (&Method::POST, "/admin/mcp/servers/reconnect") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let Some(url) = state.mcp.server_url(id) else {
+                return Some(bad_req("missing_server_url"));
+            };
+            match native_mcp_client::sync_http_server_tools(
+                &state.backend.client,
+                &state.mcp,
+                id,
+                &url,
+            )
+            .await
+            {
+                Ok(count) => Some(ok_json(json!({ "ok": true, "tools": count }))),
+                Err(e) => Some(bad_req(&e)),
+            }
+        }
+        _ => None,
+    }
+}

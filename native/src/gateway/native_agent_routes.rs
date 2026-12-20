@@ -199,6 +199,23 @@ pub async fn try_handle(
                 Err(e) => Some(bad_req(&e)),
             }
         }
-        _ => None,
+        _ => {
+            let bytes = match axum::body::to_bytes(body, 2 * 1024 * 1024).await {
+                Ok(b) => b,
+                Err(_) => return None,
+            };
+            if let Some(resp) = super::native_core_ui_routes::try_handle(
+                state,
+                method,
+                path,
+                Body::from(bytes.clone()),
+            )
+            .await
+            {
+                return Some(resp);
+            }
+            super::native_provider_ui_routes::try_handle(state, method, path, Body::from(bytes))
+                .await
+        }
     }
 }
