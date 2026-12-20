@@ -34,7 +34,11 @@ export function installOpenCodePolicies(bindings: Bindings) {
     description: (text:string) => server.withoutPlatformPolicy(text,s),
     placeholders: (names:string[]) => server.buildPlaceholderNotePolicy(names,s),
     // Only names enter the adapter. Parameters and tool content stay with the caller.
-    toolName: (name:string) => server.getToolNamePolicy({name},s),
+    toolName: (tool: {name?:unknown, function?:{name?:unknown}} | null) =>
+      server.getToolNamePolicy({
+        name: typeof tool?.name === 'string' ? tool.name : undefined,
+        function: typeof tool?.function?.name === 'string' ? {name:tool.function.name} : undefined,
+      },s),
 
     budget: (requested:unknown,reasoning:boolean,limit?:number) =>
       bridge.effectiveMaxTokensPolicy(requested,reasoning,undefined,limit,b),

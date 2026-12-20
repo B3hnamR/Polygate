@@ -1,6 +1,7 @@
-// Run alone with bun test. Use the real loader and DLL, replacing only the
+// Load first in a dedicated bun test process. Use the real loader and DLL, replacing only the
 // three absent bindings in the isolated standalone state before providers loads.
 import {test,expect,mock} from 'bun:test';
+import {installOpenCodePolicies} from '../backend/providers/opencode/runtime';
 import {resolve} from 'node:path';
 import {desktopLibrary} from '../backend/native-library';
 import type {ProviderBridge} from '../backend/providers/native-transform';
@@ -11,7 +12,12 @@ const state=await import('../backend/state');
 const bindings=desktopLibrary(resolve(library));
 const calls=new Set<string>();
 const trace=(delegate:ProviderBridge):ProviderBridge=>(input,out)=>{
-  calls.add(JSON.parse(input.toString()).op);
+  const request = JSON.parse(input.toString());
+  if (request.op === 'get_tool_name') {
+    expect(request.tool?.function?.parameters).toBeUndefined();
+    expect(request.tool?.parameters).toBeUndefined();
+  }
+  calls.add(request.op);
   return delegate(input,out);
 };
 const patched={...state,
@@ -43,10 +49,22 @@ test('production provider entry installs all three DLL adapters before serving r
   expect(server.isFreeTierCliGateError(426,'','')).toBe(true);
   expect(server.isValidV2UserAgent('opencode/cli/2.6.3/win32')).toBe(true);
   server.prepareChatTools([{type:'function',function:{name:'fixture',parameters:{}}}]);
-  for(const name of ['parse_versions','sort_versions','compare_versions','select_version',
+  server.prepareChatTools(server.CANONICAL_TOOLS_CHAT);
+  for(const name of ['stable_stringify','without_platform','parse_versions','sort_versions','compare_versions','select_version',
       'parse_version_floor','is_trusted_catalog_base_url','is_valid_price','is_ip_abuse_rejection',
       'parse_proxy_url','display_proxy_host','effective_max_tokens','is_free_tier_cli_gate_error',
       'is_valid_v2_user_agent','get_tool_name','build_placeholder_note']){
     expect(calls.has(name),name).toBe(true);
+  }
+});
+
+test('partial bindings and invalid native replies never silently fall back',()=>{
+  const identity=require('../vendor/bridge/identity.js');
+  expect(()=>installOpenCodePolicies({opencodeIdentityPolicy:bindings.opencodeIdentityPolicy})).toThrow('Incomplete');
+  try {
+    installOpenCodePolicies({...patched,opencodeIdentityPolicy:()=>0});
+    expect(()=>identity.sortVersions(['1.0.0'])).toThrow('Invalid native');
+  } finally {
+    installOpenCodePolicies(patched);
   }
 });

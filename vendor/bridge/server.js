@@ -923,10 +923,7 @@ function buildPlaceholderNote(appendedNames) {
 }
 
 function getToolName(tool) {
-  if (nativePolicy.current && tool && typeof tool === "object") {
-    const name = typeof tool.name === "string" ? tool.name : tool.function?.name;
-    return nativePolicy.current.toolName(typeof name === "string" ? name : "");
-  }
+  if (nativePolicy.current) return nativePolicy.current.toolName(tool);
   if (!tool || typeof tool !== "object") return "";
   if (typeof tool.name === "string") return tool.name.trim();
   if (tool.function && typeof tool.function.name === "string") return tool.function.name.trim();
