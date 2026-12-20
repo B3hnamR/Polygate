@@ -1,4 +1,4 @@
-import {pooledChat} from '../native-transport';
+import {pooledChat,workbuddySender,type WorkbuddyOperation} from '../native-transport';
 import type {Provider,BuddyAccount} from '../../types';
 import {GatewayError} from '../../queue';
 import {routeForProvider,networkFetch} from '../../transport';
@@ -21,13 +21,14 @@ const sessions=new Map<string,{state:string;site:Site;route:string;expires:numbe
 const refreshes=new WeakMap<BuddyAccount,Promise<void>>();
 export const active=new WeakMap<BuddyAccount,number>();
 
-async function rpc(url:string,route:string,body?:object,token='',refresh='',pending=false){
+async function rpc(url:string,route:string,body?:object,token='',refresh='',pending=false,op?:WorkbuddyOperation){
+  const payload=body?JSON.stringify(body):undefined;
+  const headers={'content-type':'application/json','x-domain':new URL(url).hostname,
+    ...(token?{authorization:'Bearer '+token}:{}),...(refresh?{'x-refresh-token':refresh}:{})};
   let r:Response;
   try{
-    r=await networkFetch(url,{method:body?'POST':'GET',body:body?JSON.stringify(body):undefined,
-      headers:{'content-type':'application/json','x-domain':new URL(url).hostname,
-        ...(token?{authorization:'Bearer '+token}:{}),...(refresh?{'x-refresh-token':refresh}:{})},
-      redirect:'error',signal:cancellable(20000)},route);
+    r=await networkFetch(url,{method:body?'POST':'GET',body:payload,headers,redirect:'error',signal:cancellable(20000)},
+      route,op?workbuddySender(url,op,headers,payload):undefined);
   }catch(e){if(e instanceof GatewayError)throw e;throw new GatewayError('Cannot reach WorkBuddy. Check your route.',502);}
   const data:any=await r.json().catch(()=>null);
   if(pending&&[11217,12151].includes(data?.code))return null;
@@ -46,7 +47,7 @@ export async function authorize(a:BuddyAccount,route:string){
   let task=refreshes.get(a);
   if(!task){
     const original=a.token;
-    task=rpc(origins[a.site]+'/v2/plugin/auth/token/refresh',route,{},a.token,a.refresh).then(d=>{
+    task=rpc(origins[a.site]+'/v2/plugin/auth/token/refresh',route,{},a.token,a.refresh,false,'tokenRefresh').then(d=>{
       if(a.token!==original)return;
       Object.assign(a,tokens(d,a.refresh));persist();
     }).catch(e=>{
@@ -59,7 +60,7 @@ export async function authorize(a:BuddyAccount,route:string){
 }
 export async function config(a:BuddyAccount,route:string){
   await authorize(a,route);
-  return rpc(origins[a.site]+'/v3/config',route,undefined,a.token);
+  return rpc(origins[a.site]+'/v3/config',route,undefined,a.token,'',false,'config');
 }
 export function completion(a:BuddyAccount,route:string,body:object,signal:AbortSignal){
   return pooledChat('workbuddy',origins[a.site]+'/v2/chat/completions',route,signal,
@@ -71,8 +72,8 @@ export async function balance(a:BuddyAccount,route:string){
   const wall=(ms:number)=>new Date(ms+28800000).toISOString().slice(0,19).replace('T',' ');
   const d=a.site==='cn'?await rpc(origins.cn+'/v2/billing/meter/get-user-resource',route,
     {PageNumber:1,PageSize:100,ProductCode:'p_tcaca',Status:[0,3],PackageEndTimeRangeBegin:wall(Date.now()),
-      PackageEndTimeRangeEnd:wall(Date.now()+101*365*86400000)},a.token):
-    await rpc(origins[a.site]+'/billing/meter/get-user-resource-summary',route,{},a.token);
+      PackageEndTimeRangeEnd:wall(Date.now()+101*365*86400000)},a.token,'',false,'resourceCn'):
+    await rpc(origins[a.site]+'/billing/meter/get-user-resource-summary',route,{},a.token,'',false,'resourceSummary');
   const list=a.site==='cn'?d.Response?.Data?.Accounts:d.Packages??d.Response?.Data?.Packages;
   const result=buddyBalance(a.site==='cn',a.credits,list,workbuddyBalance);
   if('error' in result){
@@ -100,7 +101,7 @@ export async function workbuddyAccounts(p:Provider,b:any){
       const route=routeForProvider(p,'',true).id;
       expireLogins();
       if(sessions.size>=20)throw new GatewayError('Too many pending sign-ins. Wait five minutes.',429);
-      const d=await rpc(authOrigin(site)+'/v2/plugin/auth/state?platform='+(site==='cn'?'workbuddy':'workbuddy-ai'),route,{});
+      const d=await rpc(authOrigin(site)+'/v2/plugin/auth/state?platform='+(site==='cn'?'workbuddy':'workbuddy-ai'),route,{},'','',false,'authState');
       const url=URL.parse(d.authUrl);
       if(!url||url.protocol!=='https:'||url.username||url.password||!/(^|\.)(codebuddy\.cn|codebuddy\.ai|workbuddy\.ai|workbuddy\.cn|tencent\.com)$/.test(url.hostname)
         ||!d.state||typeof d.state!=='string')throw new GatewayError('Unexpected WorkBuddy sign-in link.',502);
@@ -118,9 +119,9 @@ export async function workbuddyAccounts(p:Provider,b:any){
       s.busy=true;
       try{
         const base=authOrigin(s.site)+'/v2/plugin/',query='?state='+encodeURIComponent(s.state);
-        s.token??=await rpc(base+'auth/token'+query,s.route,undefined,'','',true);
+        s.token??=await rpc(base+'auth/token'+query,s.route,undefined,'','',true,'authToken');
         if(!s.token?.accessToken)return {done:false};
-        const d=await rpc(base+'login/account'+query,s.route,undefined,s.token.accessToken,'',true);
+        const d=await rpc(base+'login/account'+query,s.route,undefined,s.token.accessToken,'',true,'loginAccount');
         if(!d)return {done:false};
         if(sessions.get(b.state)!==s||s.expires<=Date.now()||pool()!==store)throw new GatewayError('Sign-in cancelled.',409);
         if(typeof d.uid!=='string'||!d.uid||d.uid.length>200)throw new GatewayError('Invalid WorkBuddy identity.',502);

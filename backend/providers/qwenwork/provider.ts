@@ -21,7 +21,7 @@ export async function qwenCatalog(route:string){
   const accounts=qPool().accounts.filter(a=>!a.disabled&&!a.paused);
   if(!accounts.length)throw new GatewayError('Add or resume a QwenWork account first.',400);
   const results=await Promise.allSettled(accounts.map(async a=>{
-    try{return qwenModels(await accountRead(a,route,'/api/desktop/chat-modes'));}
+    try{return qwenModels(await accountRead(a,route,'/api/desktop/chat-modes',{},'chatModes'));}
     catch(e){
       const code=e instanceof GatewayError?e.status:502;
       problem(a,'Catalog',code);

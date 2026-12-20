@@ -100,6 +100,52 @@ export function zaiSender(
   };
 }
 
+export type QwenworkOperation =
+  | 'deviceTokenRefresh'
+  | 'deviceTokenPoll'
+  | 'desktopSessions'
+  | 'accessTokensExchange'
+  | 'chatModes'
+  | 'accountContext'
+  | 'userBalance';
+
+export function qwenworkSender(
+  url: string,
+  operation: QwenworkOperation,
+  headers: Record<string, string>,
+  body?: string,
+): CompatibleSender | undefined {
+  if (!hasCompatibleTransport()) return;
+  return (exit, signal) => {
+    signal.throwIfAborted();
+    const bytes = Buffer.from(JSON.stringify({ exit, url, qwenwork: { operation, headers, body } }));
+    return sendNative(bytes, signal);
+  };
+}
+
+export type WorkbuddyOperation =
+  | 'tokenRefresh'
+  | 'config'
+  | 'resourceCn'
+  | 'resourceSummary'
+  | 'authState'
+  | 'authToken'
+  | 'loginAccount';
+
+export function workbuddySender(
+  url: string,
+  operation: WorkbuddyOperation,
+  headers: Record<string, string>,
+  body?: string,
+): CompatibleSender | undefined {
+  if (!hasCompatibleTransport()) return;
+  return (exit, signal) => {
+    signal.throwIfAborted();
+    const bytes = Buffer.from(JSON.stringify({ exit, url, workbuddy: { operation, headers, body } }));
+    return sendNative(bytes, signal);
+  };
+}
+
 export function mcpSender(url:string,method:string,headers:Record<string,string>,body?:string):CompatibleSender|undefined{
   if(!hasCompatibleTransport())return;
   return (exit,signal)=>{

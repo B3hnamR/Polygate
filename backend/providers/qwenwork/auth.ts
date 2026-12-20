@@ -3,6 +3,7 @@ import type {Provider,QwenAccount} from '../../types';
 import {balanceReport,quotaReport} from './quota';
 import {QWEN_BASE,persist,settings,qwenQuota} from '../../state';
 import {networkFetch,routeForProvider} from '../../transport';
+import {qwenworkSender,type QwenworkOperation} from '../native-transport';
 import {GatewayError} from '../../queue';
 import {details,options,problem,saveOptions} from './options';
 import {cancellable} from '../../cancel';
@@ -38,13 +39,16 @@ function identity(d:any){
   return {token,refresh:str(d.refresh_token),expires:expires(d.expires_at||claims?.exp,(Number(d.expires_in)||604800)*1000),
     uid:str(d.user_id)||str(claims?.user_id)||str(claims?.sub),name:str(d.user_name)||str(claims?.username)||str(claims?.email)};
 }
-async function request(path:string,route:string,token='',body?:object,extra:Record<string,string>={}){
+async function request(path:string,route:string,token='',body?:object,extra:Record<string,string>={},op?:QwenworkOperation){
   const polling=path.startsWith('/api/v1/deviceToken/poll?');
+  const url=QWEN_BASE+path;
+  const payload=body?JSON.stringify(body):undefined;
+  const headers={accept:'application/json','content-type':'application/json','x-request-id':randomUUID(),...CLIENT_HEADERS,
+    ...(token?{authorization:'Bearer '+token}:{}),...extra};
   let r:Response;
   try{
-    r=await networkFetch(QWEN_BASE+path,{method:body?'POST':'GET',body:body?JSON.stringify(body):undefined,
-      headers:{accept:'application/json','content-type':'application/json','x-request-id':randomUUID(),...CLIENT_HEADERS,
-        ...(token?{authorization:'Bearer '+token}:{}),...extra},redirect:'error',signal:cancellable(20000)},route);
+    r=await networkFetch(url,{method:body?'POST':'GET',body:payload,headers,redirect:'error',signal:cancellable(20000)},
+      route,op?qwenworkSender(url,op,headers,payload):undefined);
   }catch(e){if(e instanceof GatewayError)throw e;throw new GatewayError('Cannot reach QwenWork. Check the provider route.',502);}
   if(!r.ok){
     await r.body?.cancel();
@@ -60,7 +64,7 @@ async function authorize(a:QwenAccount,route:string){
     flight=(async()=>{
       try{
         if(!a.refresh)throw new GatewayError('Sign in to QwenWork again.',401);
-        const d=identity(await request('/api/v1/deviceToken/refresh',route,'',{...client,refresh_token:a.refresh}));
+        const d=identity(await request('/api/v1/deviceToken/refresh',route,'',{...client,refresh_token:a.refresh},{},'deviceTokenRefresh'));
         if(d.uid&&d.uid!==a.uid)throw new GatewayError('QwenWork account changed. Sign in again.',401);
         a.token=d.token;a.refresh=d.refresh||a.refresh;a.expires=d.expires;persist();
       }catch(e){
@@ -72,12 +76,12 @@ async function authorize(a:QwenAccount,route:string){
   }
   await flight;
 }
-export async function accountRead(a:QwenAccount,route:string,path:string,extra:Record<string,string>={}){
+export async function accountRead(a:QwenAccount,route:string,path:string,extra:Record<string,string>={},op?:QwenworkOperation){
   await authorize(a,route);
-  try{return await request(path,route,a.token,undefined,extra);}
+  try{return await request(path,route,a.token,undefined,extra,op);}
   catch(e){
     if(!(e instanceof GatewayError)||e.status!==401)throw e;
-    a.expires=0;await authorize(a,route);return request(path,route,a.token,undefined,extra);
+    a.expires=0;await authorize(a,route);return request(path,route,a.token,undefined,extra,op);
   }
 }
 function validBase(s:string){
@@ -95,9 +99,11 @@ export function qSession(a:QwenAccount,route:string){
       validBase(old.base);
       if(old.expires>Date.now()+60000)return old;
       try{
-        const r=await networkFetch(old.base+'/v1/access-tokens/exchange',{method:'POST',redirect:'error',signal:cancellable(15000),
-          headers:{authorization:'Bearer '+old.access,'x-session-id':old.id,'content-type':'application/json',...CLIENT_HEADERS},
-          body:JSON.stringify({ttl_ms:7200000})},route);
+        const exUrl=old.base+'/v1/access-tokens/exchange';
+        const exBody=JSON.stringify({ttl_ms:7200000});
+        const exHeaders={authorization:'Bearer '+old.access,'x-session-id':old.id,'content-type':'application/json',...CLIENT_HEADERS};
+        const r=await networkFetch(exUrl,{method:'POST',redirect:'error',signal:cancellable(15000),headers:exHeaders,body:exBody},
+          route,qwenworkSender(exUrl,'accessTokensExchange',exHeaders,exBody));
         if(r.ok){
           const d:any=await r.json();
           if(str(d.access_token)){
@@ -111,7 +117,7 @@ export function qSession(a:QwenAccount,route:string){
     }
     const id=old?.id||randomUUID();
     await authorize(a,route);
-    const mint=()=>request('/api/desktop-sessions',route,a.token,{session_id:id},{'x-qwenwork-user-id':a.uid});
+    const mint=()=>request('/api/desktop-sessions',route,a.token,{session_id:id},{'x-qwenwork-user-id':a.uid},'desktopSessions');
     let d;
     try{d=await mint();}catch(e){
       if(!(e instanceof GatewayError)||e.status!==401)throw e;
@@ -125,7 +131,7 @@ export function qSession(a:QwenAccount,route:string){
   minting.set(a,task);return task;
 }
 async function quota(a:QwenAccount,route:string,save=true){
-  const result=await accountRead(a,route,'/api/v1/adapter/user/account-context?include=user,plan,quota',{'user-agent':'qoderwork/2.1.0'});
+  const result=await accountRead(a,route,'/api/v1/adapter/user/account-context?include=user,plan,quota',{'user-agent':'qoderwork/2.1.0'},'accountContext');
   const data=result.data??result;
   const report=quotaReport(data,a.credits,qwenQuota);
   if(!report)throw new GatewayError('QwenWork did not report remaining quota.',502);
@@ -137,7 +143,7 @@ async function quota(a:QwenAccount,route:string,save=true){
   a.credits=report.credits;a.total=report.total;a.checked=Date.now();if(save)persist();
 }
 async function readBalance(a:QwenAccount,route:string){
-  const payload=await accountRead(a,route,'/api/v1/adapter/user/balance',{'user-agent':'qoderwork/2.1.0'});
+  const payload=await accountRead(a,route,'/api/v1/adapter/user/balance',{'user-agent':'qoderwork/2.1.0'},'userBalance');
   const data=payload.data??payload;
   const fields=balanceReport(data,qwenQuota);
   if(!fields)throw new GatewayError('QwenWork did not report a numeric balance.',502);
@@ -184,7 +190,7 @@ export async function pollLogin(state:string):Promise<{done:boolean;uid?:string;
   if(s.busy)return {done:false};
   s.busy=true;
   try{
-    const d=await request('/api/v1/deviceToken/poll?'+new URLSearchParams({nonce:s.nonce,verifier:s.verifier,challenge_method:'S256'}),s.route);
+    const d=await request('/api/v1/deviceToken/poll?'+new URLSearchParams({nonce:s.nonce,verifier:s.verifier,challenge_method:'S256'}),s.route,'',undefined,{},'deviceTokenPoll');
     if(!d.token&&!d.device_token)return {done:false};
     if(pending.get(state)!==s||qPool()!==store)throw bad();
     const login=identity(d);

@@ -36,12 +36,16 @@ mod normalize;
 mod pipe;
 mod provider_headers;
 #[cfg(test)]
+mod provider_http_tests;
+mod qwenwork_http;
+#[cfg(test)]
 mod relay_tests;
 mod reply_stream;
 mod responses;
 mod storage_writer;
 mod tokens;
 mod usage_lookup;
+mod workbuddy_http;
 mod zai_http;
 #[cfg(test)]
 mod zai_http_tests;
