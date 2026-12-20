@@ -9,8 +9,13 @@ static V2_UA_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i-u)^opencode/[a-z0-9-]+/([0-9]+)\.[0-9]+\.[0-9]+/[a-z0-9-]+$")
         .expect("valid regex")
 });
-static PLATFORM_SENTENCE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r" ?Commands run on .+? using .+?\.").expect("valid regex"));
+static PLATFORM_SENTENCE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    // Capture the sentence without the space used for the JS lookahead.
+    Regex::new(
+        r"( ?Commands run on [^\r\n\x{2028}\x{2029}]+? using [^\r\n\x{2028}\x{2029}]+?\.)(?: |$)",
+    )
+    .expect("valid regex")
+});
 
 fn is_free_tier_cli_gate_error(status: u16, err_type: &str, err_msg: &str) -> bool {
     if err_type == "FreeTierError" || err_type == "UpgradeRequired" {
@@ -89,16 +94,13 @@ fn build_ip_throttle_headers(
 }
 
 fn without_platform(description: &str) -> String {
-    let mut out = String::with_capacity(description.len());
-    let mut cursor = 0;
-    for m in PLATFORM_SENTENCE_RE.find_iter(description) {
-        let after = description.as_bytes().get(m.end());
-        if after.is_none() || after == Some(&b' ') {
-            out.push_str(&description[cursor..m.start()]);
-            cursor = m.end();
-        }
+    let mut out = description.to_owned();
+    if let Some(sentence) = PLATFORM_SENTENCE_RE
+        .captures(description)
+        .and_then(|c| c.get(1))
+    {
+        out.replace_range(sentence.range(), "");
     }
-    out.push_str(&description[cursor..]);
     crate::opencode_js::trim(&out).to_owned()
 }
 

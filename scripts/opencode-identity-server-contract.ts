@@ -33,7 +33,7 @@ export function verifyOpencodeIdentityPolicy(bridge: ProviderBridge) {
   }
   assert.deepEqual(
     parseVersionsPolicy('<title>v١.٢.٣</title><title>v1.9.0</title><title>v2.6.3</title><title>v2.6.3</title>', bridge),
-    parseVersionsPolicy('<title>v1.9.0</title><title>v2.6.3</title><title>v2.6.3</title>'),
+    parseVersionsPolicy('<title>v١.٢.٣</title><title>v1.9.0</title><title>v2.6.3</title><title>v2.6.3</title>'),
   );
   count++;
   for (const pinned of [undefined, '2', '1', '9']) {
@@ -130,6 +130,8 @@ export function verifyOpencodeServerPolicy(bridge: ProviderBridge) {
     'Run shell. Commands run on Windows using pwsh. Safe.',
     'Commands run on Linux using bash.',
     'No platform line.',
+    'Commands run on Windows using bash.exe. After',
+    'Commands run on foo using a. Commands run on bar using b.',
   ]) {
     assert.equal(withoutPlatformPolicy(desc, bridge), withoutPlatformPolicy(desc));
     count++;
