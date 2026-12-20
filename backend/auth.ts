@@ -5,7 +5,8 @@ import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
-import { authPolicy, settings, persist, stateDir, deriveKey, dashboardSession, dashboardGate, equal } from './state';
+import { authPolicy, kdfCrypto, settings, persist, stateDir, deriveKey, dashboardSession, dashboardGate, equal } from './state';
+import { hashPasswordNative, verifyPasswordNative } from './kdf-crypto';
 import {
   clientIpPolicy,
   dashboardPathPolicy,
@@ -77,8 +78,16 @@ export const loginGate=dashboardGate?new DesktopGate('login',dashboardGate):new 
 export const keyGate=dashboardGate?new DesktopGate('key',dashboardGate):new FailureGate(30,300000);
 // --- dashboard password ---
 const passwordFile = path.join(stateDir, 'admin-password.txt');
-const hashPassword = (password: string, salt = randomBytes(16).toString('hex')) => ({ salt, hash: scryptSync(password, salt, 32).toString('hex') });
-const passwordMatches = (password: string, stored: { salt: string; hash: string }) => { const got = Buffer.from(hashPassword(password, stored.salt).hash, 'hex'); const want = Buffer.from(stored.hash, 'hex'); return got.length === want.length && timingSafeEqual(got, want); };
+const hashPassword = (password: string, salt = randomBytes(16).toString('hex')) =>
+  kdfCrypto
+    ? hashPasswordNative(kdfCrypto, password, salt)
+    : { salt, hash: scryptSync(password, salt, 32).toString('hex') };
+const passwordMatches = (password: string, stored: { salt: string; hash: string }) => {
+  if (kdfCrypto) return verifyPasswordNative(kdfCrypto, password, stored.salt, stored.hash);
+  const got = Buffer.from(hashPassword(password, stored.salt).hash, 'hex');
+  const want = Buffer.from(stored.hash, 'hex');
+  return got.length === want.length && timingSafeEqual(got, want);
+};
 export const passwordManagedByEnv = () => !!process.env.POLYGATE_ADMIN_PASSWORD;
 // Resolves the dashboard password at startup: environment, then a stored hash, then a generated one written to the state directory.
 export function ensureAdminPassword(adminToken?: string) {

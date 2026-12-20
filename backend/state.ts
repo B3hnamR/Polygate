@@ -172,6 +172,7 @@ export const routeEligibility=bindings?.eligible;
 export const edgePolicy=bindings?.edgePolicy;
 export const explainPolicy=bindings?.explainPolicy;
 export const backupPolicy=bindings?.backupPolicy;
+export const kdfCrypto=bindings?.kdfCrypto;
 export const pickNetworkRoute=bindings?.pickRoute;
 export const opencodeBridgePolicy=bindings?.opencodeBridgePolicy;
 export const opencodeIdentityPolicy=bindings?.opencodeIdentityPolicy;

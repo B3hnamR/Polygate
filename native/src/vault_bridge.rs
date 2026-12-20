@@ -51,6 +51,8 @@ mod explain_policy;
 mod files;
 #[path = "providers/freebuff/mod.rs"]
 mod freebuff;
+#[path = "storage/kdf_crypto.rs"]
+mod kdf_crypto;
 #[path = "dashboard/keys_policy.rs"]
 mod keys_policy;
 #[path = "providers/kilo.rs"]
@@ -65,12 +67,12 @@ mod mcp;
 mod messages_bridge;
 #[path = "routing/network.rs"]
 mod network_route;
-#[path = "providers/opencode/js.rs"]
-mod opencode_js;
 #[path = "providers/opencode/bridge_policy.rs"]
 mod opencode_bridge_policy;
 #[path = "providers/opencode/identity_policy.rs"]
 mod opencode_identity_policy;
+#[path = "providers/opencode/js.rs"]
+mod opencode_js;
 #[path = "providers/opencode/server_policy.rs"]
 mod opencode_server_policy;
 #[path = "routing/order_bridge.rs"]

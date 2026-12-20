@@ -25,6 +25,7 @@ axum="0.8"
 reqwest={version="0.12",features=["stream","json","socks"]}
 uuid={version="1",features=["v4"]}
 url="2"
+scrypt = { version = "0.11", default-features = false }
 [profile.dev]
 debug=0
 

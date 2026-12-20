@@ -2,7 +2,8 @@ import { scryptSync, randomBytes, createCipheriv, createDecipheriv } from 'node:
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { GatewayError } from './queue';
-import { backupPolicy, settings, snapshotVault, writeVault, stateDir, initialSettings, withBuiltIns } from './state';
+import { backupPolicy, kdfCrypto, settings, snapshotVault, writeVault, stateDir, initialSettings, withBuiltIns } from './state';
+import { openBackupNative, sealBackupNative } from './kdf-crypto';
 import { checkPassphraseLenPolicy, validateBackupEnvelopePolicy, validateBackupSettingsShapePolicy } from './backup-policy';
 import { version } from './version';
 import type { Settings } from './types';
@@ -19,9 +20,15 @@ export function createBackup(rawPassphrase: unknown) {
   const passphrase = checkPassphrase(rawPassphrase);
   const { admin: _password, ...rawContent } = settings;
   const content = { ...rawContent, routes: rawContent.routes.filter(r => !r.ephemeral) };
-  const salt = randomBytes(16), iv = randomBytes(12); const c = createCipheriv('aes-256-gcm', key(passphrase, salt), iv);
-  const body = Buffer.concat([c.update(JSON.stringify(content)), c.final()]);
-  const file = { format: FORMAT, version: 1, created: new Date().toISOString(), app: version, kdf: { name: 'scrypt', ...KDF, salt: salt.toString('base64') }, iv: iv.toString('base64'), tag: c.getAuthTag().toString('base64'), data: body.toString('base64') };
+  const plaintext = JSON.stringify(content);
+  const sealed = kdfCrypto
+    ? sealBackupNative(kdfCrypto, passphrase, plaintext)
+    : (() => {
+      const salt = randomBytes(16), iv = randomBytes(12); const c = createCipheriv('aes-256-gcm', key(passphrase, salt), iv);
+      const body = Buffer.concat([c.update(plaintext), c.final()]);
+      return { kdf: { name: 'scrypt' as const, ...KDF, salt: salt.toString('base64') }, iv: iv.toString('base64'), tag: c.getAuthTag().toString('base64'), data: body.toString('base64') };
+    })();
+  const file = { format: FORMAT, version: 1, created: new Date().toISOString(), app: version, ...sealed };
   return { filename: `polygate-backup-${new Date().toISOString().slice(0, 10)}.pgbackup`, content: JSON.stringify(file), providers: content.providers.length, routes: content.routes.length, keys: content.keys.length };
 }
 
@@ -33,10 +40,16 @@ export function openBackup(raw: unknown, rawPassphrase: unknown): Settings {
   const envCheck = validateBackupEnvelopePolicy({ format: String(file?.format ?? ''), version: Number(file?.version), hasKdf: Boolean(file?.kdf), hasData: typeof file?.data === 'string', kdfN: params.N, kdfR: params.r, kdfP: params.p }, backupPolicy);
   if (!envCheck.ok) throw new GatewayError(envCheck.error === 'unsupported_kdf' ? 'That backup uses settings this version does not support' : 'That is not a Polygate backup file', 400);
   let text: string;
-  try {
-    const d = createDecipheriv('aes-256-gcm', key(passphrase, Buffer.from(file.kdf.salt, 'base64'), params), Buffer.from(file.iv, 'base64')); d.setAuthTag(Buffer.from(file.tag, 'base64'));
-    text = Buffer.concat([d.update(Buffer.from(file.data, 'base64')), d.final()]).toString();
-  } catch { throw new GatewayError('Wrong passphrase, or the backup file is damaged', 400); }
+  if (kdfCrypto) {
+    const opened = openBackupNative(kdfCrypto, passphrase, params, { salt: String(file.kdf.salt ?? ''), iv: String(file.iv ?? ''), tag: String(file.tag ?? ''), data: String(file.data ?? '') });
+    if (!opened.ok) throw new GatewayError(opened.error === 'unsupported_kdf' ? 'That backup uses settings this version does not support' : 'Wrong passphrase, or the backup file is damaged', 400);
+    text = opened.plaintext;
+  } else {
+    try {
+      const d = createDecipheriv('aes-256-gcm', key(passphrase, Buffer.from(file.kdf.salt, 'base64'), params), Buffer.from(file.iv, 'base64')); d.setAuthTag(Buffer.from(file.tag, 'base64'));
+      text = Buffer.concat([d.update(Buffer.from(file.data, 'base64')), d.final()]).toString();
+    } catch { throw new GatewayError('Wrong passphrase, or the backup file is damaged', 400); }
+  }
   let parsed: any; try { parsed = JSON.parse(text); } catch { throw new GatewayError('The backup could not be read', 400); }
   const isPlain = Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed));
   const providersValid = isPlain && Array.isArray(parsed.providers) && parsed.providers.every((p: any) => p && typeof p.id === 'string');
