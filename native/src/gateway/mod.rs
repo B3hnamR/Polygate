@@ -1,6 +1,7 @@
 mod access;
 mod activity;
 mod admin_read;
+mod admin_write;
 mod admission;
 mod assets;
 mod attempt;
@@ -45,12 +46,14 @@ mod model_loopback;
 mod normalize;
 mod opencode_catalog;
 mod opencode_framing;
+mod opencode_handshake;
 mod opencode_http;
 #[cfg(test)]
 mod opencode_http_tests;
 mod opencode_identity;
 mod opencode_runner;
 mod opencode_sessions;
+mod opencode_sse;
 mod pipe;
 mod provider_headers;
 #[cfg(test)]

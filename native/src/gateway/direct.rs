@@ -18,7 +18,7 @@ fn security_headers(headers: &mut HeaderMap) {
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 }
 
-fn json_response(status: StatusCode, body: serde_json::Value) -> Response {
+pub(super) fn json_response(status: StatusCode, body: serde_json::Value) -> Response {
     let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec());
     let mut response = Response::new(Body::from(bytes));
     *response.status_mut() = status;
@@ -152,6 +152,51 @@ pub(super) fn try_handle(
         ));
     }
     None
+}
+
+// Activated at Bun-free cutover (kept out of live proxy dispatch while `backend/v2-worker.ts`
+// still holds in-memory `settings`, `queue`, MCP, and model-cooldown state).
+#[allow(dead_code)]
+pub(super) fn is_direct_post(
+    backend: &Backend,
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+) -> bool {
+    method == Method::POST
+        && matches!(
+            path,
+            "/admin/settings"
+                | "/admin/checklist/ack"
+                | "/admin/backup/export"
+                | "/admin/backup/restore"
+        )
+        && bearer_matches(headers, &backend.admin_token)
+}
+
+#[allow(dead_code)]
+pub(super) async fn handle_post(backend: &Backend, path: &str, body: Body) -> Response {
+    let limit = if path == "/admin/backup/restore" {
+        16 * 1024 * 1024
+    } else {
+        1024 * 1024
+    };
+    let Ok(bytes) = axum::body::to_bytes(body, limit).await else {
+        return json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({ "error": { "message": "Request body too large", "type": "invalid_request_error" } }),
+        );
+    };
+    match path {
+        "/admin/settings" => super::admin_write::handle_settings(backend, &bytes),
+        "/admin/checklist/ack" => super::admin_write::handle_checklist_ack(backend, &bytes),
+        "/admin/backup/export" => super::admin_write::handle_backup_export(backend, &bytes),
+        "/admin/backup/restore" => super::admin_write::handle_backup_restore(backend, &bytes),
+        _ => json_response(
+            StatusCode::NOT_FOUND,
+            json!({ "error": { "message": "Endpoint not found", "type": "invalid_request_error" } }),
+        ),
+    }
 }
 
 #[cfg(test)]

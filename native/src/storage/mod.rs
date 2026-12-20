@@ -38,6 +38,14 @@ pub(crate) fn load_settings(root: &Path) -> Option<serde_json::Value> {
     vault::load(root).ok().flatten()
 }
 
+pub(crate) fn save_settings(root: &Path, settings: serde_json::Value) -> io::Result<()> {
+    vault_write::save(root, settings)
+}
+
+pub(crate) fn snapshot_settings(root: &Path, stamp: u64) -> io::Result<()> {
+    vault_write::snapshot(root, stamp)
+}
+
 // Run once, after the temporary harness has checked that its profile is empty.
 pub(crate) async fn prepare(root: &Path) -> sqlx::Result<()> {
     database::prepare(root).await?;
