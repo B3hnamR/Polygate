@@ -1,0 +1,186 @@
+//! Direct native Rust HTTP endpoints served without proxying to the Bun worker.
+//! Handles `/v1/*` CORS preflights, bearer-authenticated `/admin/whoami`, and `/health` + `/healthz`.
+use super::http::Backend;
+use axum::{
+    body::Body,
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    response::Response,
+};
+use serde_json::json;
+use subtle::ConstantTimeEq;
+
+fn security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+}
+
+fn json_response(status: StatusCode, body: serde_json::Value) -> Response {
+    let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec());
+    let mut response = Response::new(Body::from(bytes));
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    security_headers(headers);
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    response
+}
+
+fn bearer_matches(headers: &HeaderMap, expected: &str) -> bool {
+    if expected.is_empty() {
+        return false;
+    }
+    let Some(raw) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let supplied = raw
+        .strip_prefix("Bearer ")
+        .or_else(|| raw.strip_prefix("bearer "))
+        .unwrap_or(raw);
+    supplied.len() == expected.len() && bool::from(supplied.as_bytes().ct_eq(expected.as_bytes()))
+}
+
+pub(super) fn try_handle(
+    backend: &Backend,
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    if method == Method::OPTIONS && path.starts_with("/v1/") {
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = StatusCode::NO_CONTENT;
+        let out = response.headers_mut();
+        out.insert(
+            "x-content-type-options",
+            HeaderValue::from_static("nosniff"),
+        );
+        out.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+        out.insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("*"),
+        );
+        out.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static(
+                "authorization, content-type, x-api-key, anthropic-version, anthropic-beta, x-session-id, x-session-affinity, x-zcode-affinity-scope, x-deepai-group, x-freebuff-workspace-id",
+            ),
+        );
+        out.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, OPTIONS"),
+        );
+        out.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static(
+                "x-polygate-model, x-polygate-route, x-polygate-chain, x-polygate-skipped, retry-after",
+            ),
+        );
+        out.insert(
+            header::ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from_static("600"),
+        );
+        return Some(response);
+    }
+    if method == Method::GET
+        && path == "/admin/whoami"
+        && bearer_matches(headers, &backend.admin_token)
+    {
+        return Some(json_response(
+            StatusCode::OK,
+            json!({
+                "authenticated": true,
+                "mode": "desktop",
+                "passwordManagedByEnv": false,
+            }),
+        ));
+    }
+    if method == Method::GET && matches!(path, "/health" | "/healthz") {
+        let enabled = crate::storage::load_enabled(&backend.state_dir);
+        return Some(json_response(
+            StatusCode::OK,
+            json!({
+                "ok": true,
+                "app": "Polygate",
+                "version": env!("CARGO_PKG_VERSION"),
+                "enabled": enabled,
+                "uptime": backend.started.elapsed().as_secs(),
+            }),
+        ));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    async fn fixture_backend(token: &str) -> Backend {
+        let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        Backend {
+            address: "127.0.0.1:14318".into(),
+            input_secret: "secret".into(),
+            projection: "proj".into(),
+            admin_token: token.into(),
+            state_dir: PathBuf::from("nonexistent-fixture-dir"),
+            started: Instant::now(),
+            db,
+            url: "http://127.0.0.1:1".into(),
+            client: reqwest::Client::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn handles_cors_preflight_whoami_and_health_directly() {
+        let backend = fixture_backend("tok-123").await;
+
+        let cors = try_handle(
+            &backend,
+            &Method::OPTIONS,
+            "/v1/chat/completions",
+            &HeaderMap::new(),
+        )
+        .expect("CORS preflight handled");
+        assert_eq!(cors.status(), StatusCode::NO_CONTENT);
+        assert_eq!(cors.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        assert_eq!(cors.headers()[header::ACCESS_CONTROL_MAX_AGE], "600");
+
+        let mut auth = HeaderMap::new();
+        auth.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer tok-123"),
+        );
+        let whoami = try_handle(&backend, &Method::GET, "/admin/whoami", &auth)
+            .expect("bearer whoami handled");
+        assert_eq!(whoami.status(), StatusCode::OK);
+        let raw = axum::body::to_bytes(whoami.into_body(), 1024)
+            .await
+            .unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(data["authenticated"], true);
+        assert_eq!(data["mode"], "desktop");
+
+        // Unauthenticated whoami falls through to worker cookie check
+        assert!(try_handle(&backend, &Method::GET, "/admin/whoami", &HeaderMap::new()).is_none());
+
+        let health = try_handle(&backend, &Method::GET, "/health", &HeaderMap::new())
+            .expect("health handled");
+        assert_eq!(health.status(), StatusCode::OK);
+        let raw = axum::body::to_bytes(health.into_body(), 1024)
+            .await
+            .unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(data["ok"], true);
+        assert_eq!(data["app"], "Polygate");
+        assert_eq!(data["version"], "2.0.0");
+    }
+}

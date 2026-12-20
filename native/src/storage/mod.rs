@@ -26,6 +26,14 @@ pub fn verify(root: &Path) -> io::Result<()> {
     vault::load(root).map(drop)
 }
 
+pub(crate) fn load_enabled(root: &Path) -> bool {
+    vault::load(root)
+        .ok()
+        .flatten()
+        .and_then(|v| v.get("enabled").and_then(|e| e.as_bool()))
+        .unwrap_or(true)
+}
+
 // Run once, after the temporary harness has checked that its profile is empty.
 pub(crate) async fn prepare(root: &Path) -> sqlx::Result<()> {
     database::prepare(root).await?;

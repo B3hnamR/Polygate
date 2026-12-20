@@ -10,6 +10,9 @@ pub(super) struct Backend {
     pub(super) address: String,
     pub(super) input_secret: String,
     pub(super) projection: String,
+    pub(super) admin_token: String,
+    pub(super) state_dir: std::path::PathBuf,
+    pub(super) started: std::time::Instant,
     pub(super) db: sqlx::SqlitePool,
     pub(super) url: String,
     pub(super) client: reqwest::Client,
@@ -67,6 +70,11 @@ pub(super) async fn dispatch(
         );
     }
     parts.headers.remove("x-pg-input");
+    if let Some(direct) =
+        super::direct::try_handle(&backend, &parts.method, parts.uri.path(), &parts.headers)
+    {
+        return Ok(direct);
+    }
     if parts.method == "GET" {
         if let Some(asset) = super::assets::serve(parts.uri.path()) {
             if let Some(origin) = parts.headers.get(header::ORIGIN) {

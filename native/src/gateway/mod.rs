@@ -14,6 +14,7 @@ mod compatible_exit;
 mod compatible_tests;
 mod dashboard;
 mod deepai_http;
+mod direct;
 #[cfg(test)]
 mod dispatch_tests;
 mod events;
@@ -209,6 +210,9 @@ impl Gateway {
             address: address.into(),
             projection,
             input_secret,
+            admin_token: token.clone(),
+            state_dir: profile.join("state"),
+            started: std::time::Instant::now(),
             db: crate::analytics::open(profile).await?,
             url: format!("http://127.0.0.1:{port}"),
             client,

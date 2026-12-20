@@ -15,6 +15,9 @@ async fn input_loopback() {
         address: address.clone(),
         input_secret: "synthetic-input".into(),
         projection: "unrelated".into(),
+        admin_token: String::new(),
+        state_dir: std::path::PathBuf::from("nonexistent-fixture-dir"),
+        started: std::time::Instant::now(),
         db: sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
         url: "http://127.0.0.1:0".into(),
         client: reqwest::Client::builder()
