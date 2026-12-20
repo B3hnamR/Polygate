@@ -59,6 +59,10 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
         );
     }
 
+    let wants_stream = payload
+        .get("stream")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let cooldowns = settings
         .get("cooldowns")
         .and_then(Value::as_bool)
@@ -66,6 +70,49 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
     let mut last_err = "All candidates failed".to_owned();
 
     for cand in candidates {
+        // Zero-buffering BoringSSL streaming path for OpenCode Free.
+        if wants_stream && cand.provider_id == "opencode" {
+            match state
+                .providers
+                .opencode
+                .send_chat(
+                    Exit::Direct {},
+                    "cli",
+                    "polygate",
+                    BTreeMap::new(),
+                    payload.clone(),
+                    now,
+                )
+                .await
+            {
+                Ok((resp, _, _)) => {
+                    let status = resp.status();
+                    state.models.record_outcome(
+                        &cand.id,
+                        status.as_u16(),
+                        false,
+                        cooldowns,
+                        60_000,
+                        0.0,
+                        now,
+                    );
+                    if status.is_success() {
+                        return super::native_streaming::passthrough_body(
+                            status,
+                            resp.into_body(),
+                            &cand.id,
+                        );
+                    }
+                    last_err = format!("{} HTTP {}", cand.id, status.as_u16());
+                    continue;
+                }
+                Err(s) => {
+                    last_err = format!("HTTP {s}");
+                    continue;
+                }
+            }
+        }
+
         let outcome = match cand.provider_id.as_str() {
             "opencode" => {
                 match state
@@ -131,6 +178,10 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
                     .models
                     .record_outcome(&cand.id, status, false, cooldowns, 60_000, 0.0, now);
                 if status < 400 {
+                    if wants_stream {
+                        let content = super::native_streaming::extract_text_from_reply(&text);
+                        return super::native_streaming::single_chunk_sse(&cand.id, &content);
+                    }
                     let mut resp = Response::new(Body::from(text));
                     *resp.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
                     return resp;

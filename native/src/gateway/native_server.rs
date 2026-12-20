@@ -650,5 +650,27 @@ mod tests {
                 .status(),
             200
         );
+        let tools_resp: Value = client
+            .get(format!("{base}/admin/agent/tools"))
+            .header("cookie", &cookie_pair)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(tools_resp["tools"].as_array().unwrap().len(), 5);
+        let oauth: Value = client
+            .post(format!("{base}/admin/oauth/start"))
+            .header("cookie", &cookie_pair)
+            .json(&json!({ "callbackPath": "/cb" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(oauth["redirectUrl"].as_str().unwrap().contains("/cb"));
+        assert_eq!(oauth["challenge"].as_str().unwrap().len(), 43);
     }
 }

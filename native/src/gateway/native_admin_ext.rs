@@ -199,6 +199,47 @@ pub async fn try_handle(
                 Err(e) => Some(bad_req(&e)),
             }
         }
-        _ => None,
+        (&Method::POST, "/admin/discover") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let provider_id = val.get("providerId").and_then(Value::as_str).unwrap_or("");
+            let base_url = val.get("baseUrl").and_then(Value::as_str).unwrap_or("");
+            let api_key = val.get("apiKey").and_then(Value::as_str);
+            let res = match provider_id {
+                "opencode" => Ok(super::native_catalog_sync::sync_opencode_models(
+                    &state.providers,
+                    &state.models,
+                    super::compatible_exit::Exit::Direct {},
+                )
+                .await),
+                "kilo" if !base_url.is_empty() => {
+                    super::native_catalog_sync::sync_kilo_models(
+                        &state.backend.client,
+                        &state.models,
+                        base_url,
+                        api_key,
+                    )
+                    .await
+                }
+                _ if !provider_id.is_empty() && !base_url.is_empty() => {
+                    super::native_catalog_sync::sync_openai_compat_models(
+                        &state.backend.client,
+                        &state.models,
+                        provider_id,
+                        base_url,
+                        api_key,
+                    )
+                    .await
+                }
+                _ => Err("missing_provider_or_url".to_owned()),
+            };
+            match res {
+                Ok(count) => Some(ok_json(json!({ "ok": true, "models": count }))),
+                Err(e) => Some(bad_req(&e)),
+            }
+        }
+        _ => super::native_agent_routes::try_handle(state, method, path, body).await,
     }
 }
