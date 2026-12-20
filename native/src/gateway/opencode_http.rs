@@ -1,6 +1,18 @@
 //! OpenCode Free BoringSSL-backed HTTP client matching Bun 1.4.4's exact TLS ClientHello.
 //! Baseline: `vendor/bridge/transport-baseline.json` (17 cipher suites, 12 extensions, exact order).
-#![allow(dead_code)]
+//! Supports Direct, Proxy, and Relay exits without ever falling back to Direct on proxy failure.
+use super::compatible_exit::Exit;
+use super::deepai_http::decode_base64;
+use super::http::strip;
+use axum::{
+    body::Body,
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
+    response::Response,
+};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+use url::Url;
 use wreq::{
     Client, Proxy,
     tls::{AlpnProtocol, ExtensionType, TlsOptions, TlsVersion},
@@ -44,6 +56,15 @@ pub const BUN_EXTENSIONS: &[ExtensionType] = &[
     ExtensionType::SUPPORTED_VERSIONS,
 ];
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Transport {
+    method: Option<String>,
+    headers: Option<BTreeMap<String, String>>,
+    body: Option<String>,
+    body_base64: Option<String>,
+}
+
 pub fn bun_tls_options() -> TlsOptions {
     TlsOptions::builder()
         .min_tls_version(TlsVersion::TLS_1_2)
@@ -72,4 +93,132 @@ pub fn build_client(proxy_url: Option<&str>) -> Result<Client, wreq::Error> {
         builder = builder.proxy(Proxy::all(url)?);
     }
     builder.build()
+}
+
+fn direct_client() -> Result<&'static Client, StatusCode> {
+    static CLIENT: OnceLock<Option<Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| build_client(None).ok())
+        .as_ref()
+        .ok_or(StatusCode::BAD_GATEWAY)
+}
+
+fn client_for_exit(exit: &Exit) -> Result<Client, StatusCode> {
+    match exit {
+        Exit::Direct {} | Exit::Relay { .. } => Ok(direct_client()?.clone()),
+        Exit::Proxy { url } => {
+            let address = Url::parse(url).map_err(|_| StatusCode::BAD_REQUEST)?;
+            if !matches!(address.scheme(), "http" | "https")
+                || !address.has_host()
+                || address.port() == Some(0)
+                || address.fragment().is_some()
+            {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            // Never share idle connections across selected proxies or credential changes.
+            build_client(Some(url)).map_err(|_| StatusCode::BAD_GATEWAY)
+        }
+    }
+}
+
+fn is_forbidden_request_header(key: &str) -> bool {
+    matches!(
+        key,
+        "host"
+            | "content-length"
+            | "connection"
+            | "transfer-encoding"
+            | "keep-alive"
+            | "upgrade"
+            | "proxy-authorization"
+            | "proxy-connection"
+            | "te"
+            | "trailer"
+    ) || key.starts_with("x-pg-")
+}
+
+impl Transport {
+    fn validate(&self) -> Result<(Method, HeaderMap, Option<Vec<u8>>), StatusCode> {
+        let raw_method = self.method.as_deref().unwrap_or("GET");
+        let method = match raw_method.to_ascii_uppercase().as_str() {
+            "GET" => Method::GET,
+            "POST" => Method::POST,
+            "HEAD" => Method::HEAD,
+            "DELETE" => Method::DELETE,
+            _ => return Err(StatusCode::BAD_REQUEST),
+        };
+        if self.body.is_some() && self.body_base64.is_some() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if matches!(method, Method::GET | Method::HEAD | Method::DELETE)
+            && (self.body.is_some() || self.body_base64.is_some())
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let payload = if let Some(b64) = &self.body_base64 {
+            Some(decode_base64(b64)?)
+        } else {
+            self.body.as_ref().map(|s| s.as_bytes().to_vec())
+        };
+        let mut headers = HeaderMap::new();
+        if let Some(raw_headers) = &self.headers {
+            for (raw_key, value) in raw_headers {
+                let key = raw_key.to_ascii_lowercase();
+                if is_forbidden_request_header(&key) {
+                    continue;
+                }
+                let name =
+                    HeaderName::from_bytes(key.as_bytes()).map_err(|_| StatusCode::BAD_REQUEST)?;
+                let mut field =
+                    HeaderValue::from_str(value).map_err(|_| StatusCode::BAD_REQUEST)?;
+                if matches!(
+                    key.as_str(),
+                    "authorization" | "x-api-key" | "x-relay-key" | "cookie"
+                ) {
+                    field.set_sensitive(true);
+                }
+                headers.insert(name, field);
+            }
+        }
+        Ok((method, headers, payload))
+    }
+}
+
+pub(super) async fn send(
+    exit: Exit,
+    target: String,
+    transport: Transport,
+) -> Result<Response, StatusCode> {
+    let mut url = Url::parse(&target).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let (method, fields, payload) = transport.validate()?;
+    let relay = exit.relay(&mut url)?;
+    let client = client_for_exit(&exit)?;
+    let mut request = client
+        .request(method, url.as_str())
+        .headers(fields)
+        .header(header::ACCEPT_ENCODING, "identity");
+    if let Some(relay_headers) = relay {
+        request = request.headers(relay_headers);
+    }
+    if let Some(bytes) = payload {
+        request = request.body(bytes);
+    }
+    let reply = request.send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let status = reply.status();
+    let mut headers = reply.headers().clone();
+    strip(&mut headers);
+    headers.remove("x-pg-input");
+    headers.insert("x-pg-upstream", HeaderValue::from_static("1"));
+    headers.remove("x-pg-freebuff-stream");
+    let mut response = Response::new(Body::from_stream(reply.bytes_stream()));
+    *response.status_mut() = status;
+    *response.headers_mut() = headers;
+    Ok(response)
 }

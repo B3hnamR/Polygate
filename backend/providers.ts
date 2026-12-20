@@ -1,4 +1,5 @@
 import {installOpenCodePolicies} from './providers/opencode/runtime';
+import {opencodeSender} from './providers/native-transport';
 import {opencodeIdentityPolicy,opencodeServerPolicy,opencodeBridgePolicy} from './state';
 import {orderModels} from './routing/model-order';
 import {compatibleChat} from './providers/openai/chat';
@@ -28,7 +29,20 @@ process.env.ZEN_PROXY_CONFIG=providerData('opencode')+'/unused-protocol-settings
 installOpenCodePolicies({opencodeIdentityPolicy,opencodeServerPolicy,opencodeBridgePolicy});
 const bridge=require('../vendor/bridge/server.js');
 const proxy=require('../vendor/bridge/proxy.js');
-proxy.netFetch=(url:any,init:any)=>networkFetch(url,init);
+proxy.netFetch=(url:any,init:any)=>{
+  const target=typeof url==='string'?url:url instanceof URL?url.toString():String(url?.url||url||'');
+  const method=(init?.method||'GET').toUpperCase();
+  const headers=init?.headers?Object.fromEntries(new Headers(init.headers)):{};
+  const bodyStr=typeof init?.body==='string'?init.body:undefined;
+  const bodyBase64=init?.body instanceof Uint8Array?Buffer.from(init.body).toString('base64'):undefined;
+  const sender=opencodeSender(target,{
+    method,
+    headers,
+    ...(bodyStr!==undefined?{body:bodyStr}:{}),
+    ...(bodyBase64!==undefined?{bodyBase64}:{}),
+  });
+  return networkFetch(url,init,undefined,sender);
+};
 let bridgeUrl='', bridgeSecret=''; let bridgeServer:ReturnType<typeof serve>|undefined; let discovery:Promise<void>|undefined;
 export const identityState=()=>bridge.identity.getState();
 // The OpenCode version the bridge presents to OpenCode Free (its identity recipe); the agent's engine must run the same one. Tests set it.

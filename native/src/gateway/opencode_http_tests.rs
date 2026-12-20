@@ -1,5 +1,12 @@
-use super::opencode_http::build_client;
-use serde_json::Value;
+use super::compatible_exit::Exit;
+use super::opencode_http::{Transport, build_client, send};
+use axum::{
+    Router,
+    extract::Request,
+    http::{HeaderMap, StatusCode},
+    routing::any,
+};
+use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{io::AsyncReadExt, net::TcpListener};
 
@@ -86,5 +93,84 @@ async fn boringssl_client_hello_matches_bun_baseline_exact_order() {
     assert_eq!(
         extensions, expected_extensions,
         "extension list/order mismatch"
+    );
+}
+
+#[tokio::test]
+async fn opencode_http_forwards_headers_base64_body_and_marks_upstream() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().fallback(any(|headers: HeaderMap, req: Request| async move {
+        let method = req.method().to_string();
+        let ua = headers
+            .get("user-agent")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let has_pg = headers.contains_key("x-pg-input");
+        let ce = headers
+            .get("content-encoding")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let body = axum::body::to_bytes(req.into_body(), 1024 * 1024)
+            .await
+            .unwrap_or_default();
+        (
+            StatusCode::OK,
+            axum::Json(json!({
+                "method": method,
+                "ua": ua,
+                "has_pg": has_pg,
+                "ce": ce,
+                "body": String::from_utf8_lossy(&body).into_owned(),
+            })),
+        )
+    }));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{addr}");
+    let exit: Exit = serde_json::from_value(json!({ "kind": "direct" })).unwrap();
+
+    // POST with base64 body + custom headers; x-pg-* must be stripped
+    let t: Transport = serde_json::from_value(json!({
+        "method": "POST",
+        "headers": {
+            "user-agent": "opencode/latest/2.6.3/cli",
+            "content-type": "application/json",
+            "content-encoding": "gzip",
+            "x-pg-input": "should-be-stripped"
+        },
+        "bodyBase64": "aGVsbG8="
+    }))
+    .unwrap();
+    let resp = send(exit, format!("{base}/inference/v1/chat/completions"), t)
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["x-pg-upstream"], "1");
+    let raw = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let data: Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(data["method"], "POST");
+    assert_eq!(data["ua"], "opencode/latest/2.6.3/cli");
+    assert_eq!(data["has_pg"], false);
+    assert_eq!(data["ce"], "gzip");
+    assert_eq!(data["body"], "hello");
+
+    // Reject GET with body
+    let bad_exit: Exit = serde_json::from_value(json!({ "kind": "direct" })).unwrap();
+    let bad: Transport = serde_json::from_value(json!({
+        "method": "GET",
+        "body": "nope"
+    }))
+    .unwrap();
+    assert_eq!(
+        send(bad_exit, format!("{base}/models"), bad)
+            .await
+            .unwrap_err(),
+        StatusCode::BAD_REQUEST
     );
 }
