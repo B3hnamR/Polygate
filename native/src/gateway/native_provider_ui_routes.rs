@@ -278,6 +278,18 @@ pub async fn try_handle(
                 .unwrap_or_else(|| json!({}));
             Some(ok_json(mail))
         }
-        _ => None,
+        _ => {
+            if path.starts_with("/admin/zai/") {
+                return super::native_zai_routes::try_handle(state, method, path, body).await;
+            }
+            if path.starts_with("/admin/freebuff/") {
+                return super::native_freebuff_routes::try_handle(state, method, path, body).await;
+            }
+            if path.starts_with("/admin/deepai/") || path.starts_with("/admin/qwenwork/") {
+                return super::native_deepai_qwen_routes::try_handle(state, method, path, body)
+                    .await;
+            }
+            None
+        }
     }
 }

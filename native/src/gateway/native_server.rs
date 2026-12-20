@@ -709,5 +709,86 @@ mod tests {
                 .status(),
             200
         );
+        // Wave 2 isolated provider workspace routes.
+        for ep in [
+            "/admin/zai/doctor",
+            "/admin/zai/claims/status",
+            "/admin/zai/autogen",
+            "/admin/zai/generator",
+            "/admin/zai/proxies",
+            "/admin/freebuff/account/session",
+            "/admin/freebuff/threads",
+            "/admin/freebuff/proposals",
+            "/admin/deepai/routing",
+            "/admin/qwenwork/signup",
+        ] {
+            assert_eq!(
+                client
+                    .get(format!("{base}{ep}"))
+                    .header("cookie", &cookie_pair)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                200,
+                "GET {ep} failed"
+            );
+        }
+        assert_eq!(
+            client
+                .post(format!("{base}/admin/qwenwork/mail/blocked/clear"))
+                .header("cookie", &cookie_pair)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        // Wave 3 VPN/proxy/relay/MCP/misc routes.
+        assert_eq!(
+            client
+                .post(format!("{base}/admin/proxies/import"))
+                .header("cookie", &cookie_pair)
+                .json(&json!({ "proxies": ["socks5://127.0.0.1:1080", "ftp://bad"] }))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()["imported"],
+            1
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/admin/mcp/servers/toggle"))
+                .header("cookie", &cookie_pair)
+                .json(&json!({ "id": "fs", "enabled": false }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .get(format!("{base}/admin/surfshark/keys"))
+                .header("cookie", &cookie_pair)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .get(format!("{base}/admin/browser/install"))
+                .header("cookie", &cookie_pair)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
     }
 }

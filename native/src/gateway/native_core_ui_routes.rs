@@ -366,6 +366,6 @@ pub async fn try_handle(
                 Err(e) => Some(bad_req(&e)),
             }
         }
-        _ => None,
+        _ => super::native_net_misc_routes::try_handle(state, method, path, body).await,
     }
 }
