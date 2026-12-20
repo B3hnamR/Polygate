@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+const nativePolicy = require("./native-policy");
 /**
  * proxy.js: runtime-configurable egress proxy.
  *
@@ -42,6 +43,7 @@ function configFile() {
  * value rather than a separate verb, so both paths share one validator.
  */
 function parseProxyUrl(raw) {
+  if (nativePolicy.current) return nativePolicy.current.proxy(String(raw ?? ""));
   const value = String(raw === undefined || raw === null ? "" : raw).trim();
   if (!value) return { ok: true, url: "" };
 
@@ -75,6 +77,7 @@ function parseProxyUrl(raw) {
 
 /** `host:port` for display. Credentials are never part of this string. */
 function displayHost(url) {
+  if (nativePolicy.current) return nativePolicy.current.proxyHost(String(url || ""));
   if (!url) return null;
   try {
     const u = new URL(url);

@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+const nativePolicy = require("./native-policy");
 const dns = require("dns");
 dns.setDefaultResultOrder(process.env.DNS_RESULT_ORDER || "ipv4first");
 const http = require("http");
@@ -374,6 +375,7 @@ async function checkAndApplyUpdate() {
 }
 
 function isFreeTierCliGateError(status, errType, errMsg) {
+  if (nativePolicy.current) return nativePolicy.current.gate(status, String(errType || ""), String(errMsg || ""));
   if (errType === "FreeTierError" || errType === "UpgradeRequired") return true;
   // 426 is the version-floor handshake: upstream names the minimum client
   // version it will accept. Treat it as a gate signal so the identity layer can
@@ -455,6 +457,7 @@ function upstreamFetch(url, init) {
 }
 
 function isValidV2UserAgent(ua) {
+  if (nativePolicy.current) return nativePolicy.current.userAgent(String(ua || ""));
   const match = String(ua || "")
     .trim()
     .match(/^opencode\/[a-z0-9-]+\/(\d+)\.\d+\.\d+\/[a-z0-9-]+$/i);
@@ -843,6 +846,7 @@ function getCanonicalTools(flat, scope = null, modelId = null) {
  * definitions that differ only in property order are the same schema.
  */
 function stableStringify(val) {
+  if (nativePolicy.current && val !== undefined) return nativePolicy.current.stringify(val);
   if (!val || typeof val !== "object") return JSON.stringify(val);
   if (Array.isArray(val)) return "[" + val.map(stableStringify).join(",") + "]";
   const keys = Object.keys(val).sort();
@@ -862,6 +866,7 @@ function getParamSig(params) {
 }
 
 function buildIpThrottleHeaders(freeTierMsg, diagnostic = null) {
+  if (nativePolicy.current) return nativePolicy.current.headers(freeTierMsg ? "limited" : "", Number(GATE_RETRY_COOLDOWN_MS), diagnostic?.shapeOk, diagnostic?.logId);
   if (!freeTierMsg) return { "Content-Type": "application/json" };
   const retryAfterSec = Math.max(1, Math.ceil((GATE_RETRY_COOLDOWN_MS || 30000) / 1000));
   const headers = {
@@ -878,6 +883,7 @@ function buildIpThrottleHeaders(freeTierMsg, diagnostic = null) {
 }
 
 function resolveIpThrottleStatus(upstreamStatus, freeTierMsg) {
+  if (nativePolicy.current) return nativePolicy.current.throttle(upstreamStatus, freeTierMsg ? "limited" : "", process.env.IP_LIMIT_STATUS);
   if (freeTierMsg && process.env.IP_LIMIT_STATUS === "429") return 429;
   return upstreamStatus;
 }
@@ -889,6 +895,7 @@ function resolveIpThrottleStatus(upstreamStatus, freeTierMsg) {
 // user's platform, not a different tool, so it is left out of the comparison.
 const PLATFORM_SENTENCE = / ?Commands run on .+? using .+?\.(?= |$)/;
 function withoutPlatform(description) {
+  if (nativePolicy.current && typeof description === "string") return nativePolicy.current.description(description);
   return typeof description === "string" ? description.replace(PLATFORM_SENTENCE, "").trim() : description;
 }
 
@@ -907,6 +914,7 @@ function isExactFingerprintDef(tool, key) {
 }
 
 function buildPlaceholderNote(appendedNames) {
+  if (nativePolicy.current && Array.isArray(appendedNames)) return nativePolicy.current.placeholders(appendedNames);
   if (!Array.isArray(appendedNames) || appendedNames.length === 0) return "";
   const list = appendedNames.map((n) => `\`${n}\``).join(" or ");
   return appendedNames.length > 1
@@ -915,6 +923,10 @@ function buildPlaceholderNote(appendedNames) {
 }
 
 function getToolName(tool) {
+  if (nativePolicy.current && tool && typeof tool === "object") {
+    const name = typeof tool.name === "string" ? tool.name : tool.function?.name;
+    return nativePolicy.current.toolName(typeof name === "string" ? name : "");
+  }
   if (!tool || typeof tool !== "object") return "";
   if (typeof tool.name === "string") return tool.name.trim();
   if (tool.function && typeof tool.function.name === "string") return tool.function.name.trim();

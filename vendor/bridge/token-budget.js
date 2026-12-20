@@ -1,3 +1,4 @@
+const nativePolicy = require("./native-policy");
 // Token budgeting for reasoning models.
 //
 // Reasoning models (Muse Spark, MiMo, Nemotron, LongCat, ...) emit
@@ -78,6 +79,12 @@ function parseRequestedTokens(requested) {
 }
 
 function effectiveMaxTokens(requested, modelId, body) {
+  if (nativePolicy.current) {
+    let output;
+    try { output = require("./identity").getModelFacts(modelId)?.maxOutput; } catch {}
+    const limit = Number.isSafeInteger(output) && output > 0 ? output : undefined;
+    return nativePolicy.current.budget(requested, isReasoningRequest(body, modelId), limit);
+  }
   const wanted = parseRequestedTokens(requested);
 
   const effective = isReasoningRequest(body, modelId)

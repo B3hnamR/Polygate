@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+const nativePolicy = require("./native-policy");
 /**
  * transport-fingerprint.js — record and compare the outbound TLS ClientHello.
  *
@@ -32,6 +33,7 @@ const BASELINE = path.join(__dirname, "transport-baseline.json");
 
 /** Parse a TLS ClientHello record. No TLS library: the bytes are the API. */
 function parseClientHello(buf) {
+  if (nativePolicy.current) return nativePolicy.current.hello(buf);
   if (!Buffer.isBuffer(buf) || buf.length < 43 || buf[0] !== 0x16) {
     throw new Error("not a TLS handshake record");
   }
