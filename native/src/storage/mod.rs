@@ -34,6 +34,10 @@ pub(crate) fn load_enabled(root: &Path) -> bool {
         .unwrap_or(true)
 }
 
+pub(crate) fn load_settings(root: &Path) -> Option<serde_json::Value> {
+    vault::load(root).ok().flatten()
+}
+
 // Run once, after the temporary harness has checked that its profile is empty.
 pub(crate) async fn prepare(root: &Path) -> sqlx::Result<()> {
     database::prepare(root).await?;

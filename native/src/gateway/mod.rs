@@ -1,5 +1,6 @@
 mod access;
 mod activity;
+mod admin_read;
 mod admission;
 mod assets;
 mod attempt;
@@ -45,6 +46,9 @@ mod opencode_framing;
 mod opencode_http;
 #[cfg(test)]
 mod opencode_http_tests;
+mod opencode_identity;
+mod opencode_runner;
+mod opencode_sessions;
 mod pipe;
 mod provider_headers;
 #[cfg(test)]

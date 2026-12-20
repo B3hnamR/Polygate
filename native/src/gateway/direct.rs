@@ -102,6 +102,28 @@ pub(super) fn try_handle(
             }),
         ));
     }
+    if method == Method::GET
+        && path == "/admin/version"
+        && bearer_matches(headers, &backend.admin_token)
+    {
+        return Some(json_response(
+            StatusCode::OK,
+            json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "label": "v2-Rust",
+            }),
+        ));
+    }
+    if method == Method::GET
+        && path == "/admin/settings/public"
+        && bearer_matches(headers, &backend.admin_token)
+        && let Some(raw) = crate::storage::load_settings(&backend.state_dir)
+    {
+        return Some(json_response(
+            StatusCode::OK,
+            super::admin_read::public_settings(&raw),
+        ));
+    }
     if method == Method::GET && matches!(path, "/health" | "/healthz") {
         let enabled = crate::storage::load_enabled(&backend.state_dir);
         return Some(json_response(
