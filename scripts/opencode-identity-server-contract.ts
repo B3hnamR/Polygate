@@ -23,16 +23,16 @@ import type { ProviderBridge } from '../backend/providers/native-transform';
 
 export function verifyOpencodeIdentityPolicy(bridge: ProviderBridge) {
   let count = 0;
-  for (const val of [null, 42, { b: 2, a: [3, { z: 1, y: 2 }] }]) {
+  for (const val of [null, 42, {rate: 0.000001}, {'😀':1,'\ue000':2}, [1e-7,1.25e-6,1e20,1e21,0.00000123456789123456], { b: 2, a: [3, { z: 1, y: 2 }] }]) {
     assert.equal(stableStringifyPolicy(val, bridge), stableStringifyPolicy(val));
     count++;
   }
-  for (const list of [[], ['1.9.0', 'bad', '2.1.3', '2.1.3', '2.0.0']]) {
+  for (const list of [[], ['1.0.0','١.٢.٣'], ['1.9.0', 'bad', '2.1.3', '2.1.3', '2.0.0']]) {
     assert.deepEqual(sortVersionsPolicy(list, bridge), sortVersionsPolicy(list));
     count++;
   }
   assert.deepEqual(
-    parseVersionsPolicy('<title>v1.9.0</title><title>v2.6.3</title><title>v2.6.3</title>', bridge),
+    parseVersionsPolicy('<title>v١.٢.٣</title><title>v1.9.0</title><title>v2.6.3</title><title>v2.6.3</title>', bridge),
     parseVersionsPolicy('<title>v1.9.0</title><title>v2.6.3</title><title>v2.6.3</title>'),
   );
   count++;
@@ -67,7 +67,7 @@ export function verifyOpencodeIdentityPolicy(bridge: ProviderBridge) {
     );
     count++;
   }
-  for (const p of [0, '0.25', '', -1, null, 'abc']) {
+  for (const p of [0, '0.25', '', -1, null, 'abc','0x10','0b11','0O32','0x','-0x10','0b21','\ufeff0.25']) {
     assert.equal(isValidPricePolicy(p, bridge), isValidPricePolicy(p));
     count++;
   }
@@ -115,6 +115,9 @@ export function verifyOpencodeServerPolicy(bridge: ProviderBridge) {
   for (const [msg, ms, shapeOk, logId] of [
     ['', 30000, undefined, undefined],
     ['limited', 0, false, 'req-1'],
+    ['limited', 1000.5, true, undefined],
+    ['limited', 0.01, true, undefined],
+    ['limited', -1, true, undefined],
     ['limited', 1500, true, undefined],
   ] as const) {
     assert.deepEqual(
@@ -135,7 +138,7 @@ export function verifyOpencodeServerPolicy(bridge: ProviderBridge) {
     assert.equal(buildPlaceholderNotePolicy(names, bridge), buildPlaceholderNotePolicy(names));
     count++;
   }
-  for (const tool of [null, { name: ' read ' }, { function: { name: ' bash ' } }, {}]) {
+  for (const tool of [null, { name: '\ufeffread' }, {function:{name:'\u0085read\ufeff'}}, { name: ' read ' }, { function: { name: ' bash ' } }, {}]) {
     assert.equal(getToolNamePolicy(tool, bridge), getToolNamePolicy(tool));
     count++;
   }

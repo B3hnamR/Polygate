@@ -114,8 +114,8 @@ function serverBridge(): ProviderBridge {
 
 describe('OpenCode native identity and server policies', () => {
   test('matches TS reference across identity and server contracts', () => {
-    expect(verifyOpencodeIdentityPolicy(identityBridge())).toBe(28);
-    expect(verifyOpencodeServerPolicy(serverBridge())).toBe(24);
+    expect(verifyOpencodeIdentityPolicy(identityBridge())).toBe(39);
+    expect(verifyOpencodeServerPolicy(serverBridge())).toBe(29);
   });
 
   test('rejects invalid native replies', () => {
