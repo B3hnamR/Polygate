@@ -7,6 +7,7 @@ import {
   normalizeKiloStatusPolicy,
 } from './policy';
 import { networkFetch } from '../../transport';
+import { nativeSender } from '../native-transport';
 import { cancellable } from '../../cancel';
 import type { Provider, Model } from '../../types';
 import type { GenerationAccounting } from '../../providers';
@@ -41,7 +42,13 @@ export function freeCatalog(list: any[]) {
   );
 }
 export async function kiloCatalog(p: Provider, routeId: string) {
-  const r = await networkFetch(base(p) + '/models', { headers: p.apiKey ? { authorization: `Bearer ${p.apiKey}` } : {}, signal: cancellable(30000) }, routeId);
+  const url = base(p) + '/models';
+  const r = await networkFetch(
+    url,
+    { headers: p.apiKey ? { authorization: `Bearer ${p.apiKey}` } : {}, signal: cancellable(30000) },
+    routeId,
+    nativeSender(url, p.apiKey || undefined),
+  );
   if (!r.ok) throw new Error(`Catalog HTTP ${r.status}`);
   const data: any = await r.json(); const list = data.data || data.models;
   if (!Array.isArray(list)) throw new Error('Catalog response has no model list');
@@ -58,7 +65,17 @@ async function asUnavailable(r: Response): Promise<Response> {
   return new Response(text, { status, headers: { 'content-type': r.headers.get('content-type') || 'application/json' } });
 }
 export async function kiloChat(p: Provider, m: Model, body: any, signal: AbortSignal, routeId: string, accounting?: GenerationAccounting): Promise<Response> {
-  const send = async (b: any) => { await accounting?.before(b); return networkFetch(base(p) + '/chat/completions', { method: 'POST', headers: headers(p), body: JSON.stringify({ ...b, model: m.upstreamId, stream: true }), signal }, routeId); };
+  const send = async (b: any) => {
+    await accounting?.before(b);
+    const url = base(p) + '/chat/completions';
+    const payload = JSON.stringify({ ...b, model: m.upstreamId, stream: true });
+    return networkFetch(
+      url,
+      { method: 'POST', headers: headers(p), body: payload, signal },
+      routeId,
+      nativeSender(url, p.apiKey || undefined, payload),
+    );
+  };
   let r = await send(body);
   if (r.status === 400) {
     // A request asking for more output than the model allows is refused with 400; the same request with a smaller ceiling usually passes.
