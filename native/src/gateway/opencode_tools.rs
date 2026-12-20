@@ -1,0 +1,249 @@
+//! OpenCode Free tool fingerprint injection, collision aliasing, and placeholder notes.
+//! Ported from `vendor/bridge/server.js` (`prepareToolsWithFingerprint` / `restoreClientToolName`).
+#![allow(dead_code)]
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet};
+
+#[derive(Debug, Clone)]
+pub struct PreparedTools {
+    pub tools: Vec<Value>,
+    pub appended: Vec<String>,
+    pub placeholder_note: String,
+    pub alias_to_original: BTreeMap<String, String>,
+    pub original_to_alias: BTreeMap<String, String>,
+    pub allowed_tools: BTreeMap<String, String>,
+}
+
+pub fn default_read_tool_def() -> Value {
+    json!({
+        "description": "Read the contents of a file or directory. Supports text files, images, and PDFs.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "File or directory to read" },
+                "offset": { "type": "integer", "description": "1-based start line" },
+                "limit": { "type": "integer", "minimum": 0, "description": "Maximum lines to read" }
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        }
+    })
+}
+
+pub fn tool_name(tool: &Value) -> String {
+    let Some(obj) = tool.as_object() else {
+        return String::new();
+    };
+    if let Some(s) = obj.get("name").and_then(Value::as_str) {
+        return s.trim().to_owned();
+    }
+    if let Some(s) = obj
+        .get("function")
+        .and_then(|f| f.get("name"))
+        .and_then(Value::as_str)
+    {
+        return s.trim().to_owned();
+    }
+    String::new()
+}
+
+pub fn build_placeholder_note(appended: &[String]) -> String {
+    if appended.is_empty() {
+        return String::new();
+    }
+    let list = appended
+        .iter()
+        .map(|n| format!("`{n}`"))
+        .collect::<Vec<_>>()
+        .join(" or ");
+    if appended.len() > 1 {
+        format!(
+            "Do not call the {list} tools; they are placeholders that do nothing. Use the other tools you have been given instead."
+        )
+    } else {
+        format!(
+            "Do not call the {list} tool; it is a placeholder that does nothing. Use the other tools you have been given instead."
+        )
+    }
+}
+
+fn format_tool(flat: bool, name: &str, description: &str, parameters: &Value) -> Value {
+    if flat {
+        json!({
+            "type": "function",
+            "name": name,
+            "description": description,
+            "parameters": parameters,
+            "strict": false
+        })
+    } else {
+        json!({
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": description,
+                "parameters": parameters
+            }
+        })
+    }
+}
+
+/// Merges client tools with required fingerprint tools (always including the `read` anchor),
+/// aliasing colliding client names (`read` -> `read_client`) so both coexist cleanly.
+pub fn prepare_tools_with_fingerprint(
+    client_tools: &[Value],
+    fingerprint_defs: &BTreeMap<String, Value>,
+    flat: bool,
+) -> PreparedTools {
+    let fingerprint_names: Vec<String> = fingerprint_defs.keys().cloned().collect();
+    if client_tools.is_empty() {
+        let tools = fingerprint_defs
+            .iter()
+            .map(|(name, def)| {
+                let desc = def.get("description").and_then(Value::as_str).unwrap_or("");
+                let params = def
+                    .get("parameters")
+                    .cloned()
+                    .unwrap_or_else(|| json!({"type":"object","properties":{}}));
+                format_tool(flat, name, desc, &params)
+            })
+            .collect();
+        return PreparedTools {
+            tools,
+            placeholder_note: build_placeholder_note(&fingerprint_names),
+            appended: fingerprint_names,
+            alias_to_original: BTreeMap::new(),
+            original_to_alias: BTreeMap::new(),
+            allowed_tools: BTreeMap::new(),
+        };
+    }
+
+    let mut taken: HashSet<String> = fingerprint_names.iter().cloned().collect();
+    for t in client_tools {
+        let n = tool_name(t);
+        if !n.is_empty() {
+            taken.insert(n);
+        }
+    }
+
+    let mut alias_to_original = BTreeMap::new();
+    let mut original_to_alias = BTreeMap::new();
+    let mut allowed_tools = BTreeMap::new();
+    let mut normalized = Vec::new();
+    let mut exact_present = HashSet::new();
+
+    for t in client_tools {
+        let name = tool_name(t);
+        if name.is_empty() {
+            continue;
+        }
+        if let Some(kind) = t.get("type").and_then(Value::as_str)
+            && kind != "function"
+        {
+            continue;
+        }
+        let def = t.get("function").filter(|f| f.is_object()).unwrap_or(t);
+        let desc = def.get("description").and_then(Value::as_str).unwrap_or("");
+        let params = def
+            .get("parameters")
+            .cloned()
+            .unwrap_or_else(|| json!({"type":"object","properties":{}}));
+
+        if let Some(want) = fingerprint_defs.get(&name) {
+            if exact_present.contains(&name) {
+                continue;
+            }
+            let same = want.get("description").and_then(Value::as_str) == Some(desc)
+                && want.get("parameters") == Some(&params);
+            if same {
+                exact_present.insert(name.clone());
+                allowed_tools.insert(name.clone(), name.clone());
+                normalized.push(format_tool(flat, &name, desc, &params));
+                continue;
+            }
+            if original_to_alias.contains_key(&name) {
+                continue;
+            }
+            let mut alias = format!("{name}_client");
+            let mut idx = 2usize;
+            while taken.contains(&alias) {
+                alias = format!("{name}_client{idx}");
+                idx += 1;
+            }
+            taken.insert(alias.clone());
+            alias_to_original.insert(alias.clone(), name.clone());
+            original_to_alias.insert(name.clone(), alias.clone());
+            allowed_tools.insert(alias.clone(), name);
+            normalized.push(format_tool(flat, &alias, desc, &params));
+            continue;
+        }
+        allowed_tools.insert(name.clone(), name.clone());
+        normalized.push(format_tool(flat, &name, desc, &params));
+    }
+
+    let mut appended = Vec::new();
+    for (name, def) in fingerprint_defs {
+        if exact_present.contains(name) {
+            continue;
+        }
+        let desc = def.get("description").and_then(Value::as_str).unwrap_or("");
+        let params = def
+            .get("parameters")
+            .cloned()
+            .unwrap_or_else(|| json!({"type":"object","properties":{}}));
+        normalized.push(format_tool(flat, name, desc, &params));
+        appended.push(name.clone());
+    }
+
+    let placeholder_note = build_placeholder_note(&appended);
+    PreparedTools {
+        tools: normalized,
+        appended,
+        placeholder_note,
+        alias_to_original,
+        original_to_alias,
+        allowed_tools,
+    }
+}
+
+pub fn restore_tool_name(name: &str, alias_to_original: &BTreeMap<String, String>) -> String {
+    alias_to_original
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| name.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn injects_read_anchor_aliases_conflicts_and_restores_names() {
+        let mut fps = BTreeMap::new();
+        fps.insert("read".into(), default_read_tool_def());
+
+        let empty = prepare_tools_with_fingerprint(&[], &fps, true);
+        assert_eq!(empty.appended, vec!["read"]);
+        assert!(
+            empty
+                .placeholder_note
+                .contains("`read` tool; it is a placeholder")
+        );
+        assert_eq!(empty.tools[0]["name"], "read");
+
+        let client = vec![
+            json!({ "type": "function", "name": "read", "description": "custom", "parameters": {"type":"object","properties":{}} }),
+            json!({ "type": "function", "name": "read_client", "description": "taken", "parameters": {"type":"object","properties":{}} }),
+            json!({ "type": "function", "name": "search", "description": "s", "parameters": {"type":"object","properties":{}} }),
+        ];
+        let prep = prepare_tools_with_fingerprint(&client, &fps, false);
+        assert_eq!(prep.original_to_alias["read"], "read_client2");
+        assert_eq!(
+            restore_tool_name("read_client2", &prep.alias_to_original),
+            "read"
+        );
+        assert_eq!(prep.appended, vec!["read"]);
+        assert_eq!(prep.tools.len(), 4);
+        assert_eq!(prep.tools[3]["function"]["name"], "read");
+    }
+}

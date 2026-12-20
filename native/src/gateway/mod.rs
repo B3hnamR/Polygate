@@ -1,5 +1,6 @@
 mod access;
 mod activity;
+mod admin_crud;
 mod admin_read;
 mod admin_write;
 mod admission;
@@ -16,6 +17,7 @@ mod compatible_exit;
 #[cfg(test)]
 mod compatible_tests;
 mod dashboard;
+mod dashboard_auth;
 mod deepai_http;
 mod direct;
 #[cfg(test)]
@@ -52,8 +54,10 @@ mod opencode_http;
 mod opencode_http_tests;
 mod opencode_identity;
 mod opencode_runner;
+mod opencode_service;
 mod opencode_sessions;
 mod opencode_sse;
+mod opencode_tools;
 mod pipe;
 mod provider_headers;
 #[cfg(test)]
