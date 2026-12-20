@@ -2,6 +2,8 @@ import { randomBytes, createHash } from 'node:crypto';
 import { GatewayError } from './queue';
 import { cancellable, isCancelled, cancelledError, stopIfCancelled, afterCancel, requestSignal } from './cancel';
 import { setTimeout as delay } from 'node:timers/promises';
+import { selectedFetch } from './routing/selected-fetch';
+import { relayDeploySender, type ZaiMailMultipartPart } from './providers/native-transport';
 import vercelModule from '../relays/vercel-bun/api/relay.js' with { type: 'text' };
 import netlifyModule from '../relays/netlify-relay.js' with { type: 'text' };
 import cloudflareModule from '../relays/cloudflare-worker.js' with { type: 'text' };
@@ -36,8 +38,32 @@ function reason(data: any, text: string, secrets: string[]) {
   const found = data?.errors?.[0]?.message || data?.error?.message || (typeof data?.error === 'string' ? data.error : '') || data?.message || (Array.isArray(data?.errors) && typeof data.errors[0] === 'string' ? data.errors[0] : '') || text;
   return secrets.filter(Boolean).reduce((s, x) => s.split(x).join('***'), String(found)).replace(/\s+/g, ' ').slice(0, 300);
 }
-async function api(label: string, url: string, init: RequestInit, secrets: string[], okStatuses: number[] = []): Promise<any> {
-  const r = await fetch(url, { ...init, signal: cancellable(90000) }).catch(e => { if (isCancelled()) throw cancelledError(); throw fail(`${label} could not be reached: ${reason(undefined, String(e?.message || e), secrets)}`); });
+function sendRelayHttp(url: string, init: RequestInit, op: 'platformApi' | 'relayVerify', multipart?: ZaiMailMultipartPart[]) {
+  const headers = Object.fromEntries(new Headers(init.headers));
+  const method = (init.method || 'GET').toUpperCase();
+  const bodyStr = !multipart && typeof init.body === 'string' ? init.body : undefined;
+  const bodyBase64 = !multipart && init.body instanceof Uint8Array ? Buffer.from(init.body).toString('base64') : undefined;
+  const sender = relayDeploySender(url, op, {
+    method,
+    headers,
+    ...(bodyStr !== undefined ? { body: bodyStr } : {}),
+    ...(bodyBase64 !== undefined ? { bodyBase64 } : {}),
+    ...(multipart ? { multipart } : {}),
+  });
+  let body = init.body;
+  if (!sender && multipart) {
+    const form = new FormData();
+    for (const part of multipart) {
+      const blob = new Blob([part.value], { type: part.contentType || 'application/octet-stream' });
+      if (part.filename) form.append(part.name, blob, part.filename);
+      else form.append(part.name, blob);
+    }
+    body = form;
+  }
+  return selectedFetch(url, { ...init, body }, sender);
+}
+async function api(label: string, url: string, init: RequestInit, secrets: string[], okStatuses: number[] = [], multipart?: ZaiMailMultipartPart[]): Promise<any> {
+  const r = await sendRelayHttp(url, { ...init, signal: cancellable(90000) }, 'platformApi', multipart).catch(e => { if (isCancelled()) throw cancelledError(); throw fail(`${label} could not be reached: ${reason(undefined, String(e?.message || e), secrets)}`); });
   const text = await r.text(); let data: any; try { data = JSON.parse(text); } catch { data = undefined; }
   if (!r.ok && !okStatuses.includes(r.status)) throw fail(`${label} refused the request (HTTP ${r.status}${r.status === 401 || r.status === 403 ? ', check the token and its permissions' : ''}): ${reason(data, text, secrets)}`, r.status === 401 || r.status === 403 ? 400 : 502);
   return data ?? {};
@@ -62,7 +88,7 @@ async function deployVercel(i: DeployInput, access: string): Promise<{ name: str
   const config = JSON.stringify({ ...(node ? {} : { bunVersion: '1.x' }), regions: [region], rewrites: [{ source: '/(.*)', destination: '/api/relay' }], functions: { 'api/relay.js': { maxDuration: 300 } } });
   // A new relay never goes into a project that already exists (typing the name of one would deploy over it, and a cancel or failure
   // would then delete it). So everything removed below on a cancel is a project this deploy created.
-  if (!i.update) { const r = await fetch(`https://api.vercel.com/v9/projects/${encodeURIComponent(name)}${i.teamId ? `?teamId=${encodeURIComponent(i.teamId)}` : ''}`, { headers: { authorization: 'Bearer ' + i.token }, signal: cancellable(30000) }).catch(e => { if (isCancelled()) throw cancelledError(); throw fail(`Vercel could not be reached: ${reason(undefined, String(e?.message || e), secrets)}`); }); await r.body?.cancel().catch(() => {}); if (r.ok) throw fail(`A Vercel project named "${name}" already exists in this account. Choose another name, or leave the name empty for a generated one.`, 409); if (r.status !== 404) throw fail(`Vercel could not confirm that the project name is available (HTTP ${r.status}). Nothing was deployed.`); }
+  if (!i.update) { const r = await sendRelayHttp(`https://api.vercel.com/v9/projects/${encodeURIComponent(name)}${i.teamId ? `?teamId=${encodeURIComponent(i.teamId)}` : ''}`, { headers: { authorization: 'Bearer ' + i.token }, signal: cancellable(30000) }, 'platformApi').catch(e => { if (isCancelled()) throw cancelledError(); throw fail(`Vercel could not be reached: ${reason(undefined, String(e?.message || e), secrets)}`); }); await r.body?.cancel().catch(() => {}); if (r.ok) throw fail(`A Vercel project named "${name}" already exists in this account. Choose another name, or leave the name empty for a generated one.`, 409); if (r.status !== 404) throw fail(`Vercel could not confirm that the project name is available (HTTP ${r.status}). Nothing was deployed.`); }
   // Cancelled at any step: the new project is removed again (an update keeps its project).
   const dropProject = () => afterCancel(() => api('Vercel', `https://api.vercel.com/v9/projects/${encodeURIComponent(name)}${i.teamId ? `?teamId=${encodeURIComponent(i.teamId)}` : ''}`, { method: 'DELETE', headers: { authorization: 'Bearer ' + i.token } }, secrets, [404])).catch(() => {});
   let d: any;
@@ -85,7 +111,7 @@ async function deployNetlify(i: DeployInput, access: string): Promise<{ name: st
   let site: any; let name = named(i, 'polygate-relay');
   if (i.update) { site = await api('Netlify', `${base}/sites/${encodeURIComponent(i.update.siteId || name + '.netlify.app')}`, { headers: auth }, secrets); name = String(site?.name || name); }
   else for (let tries = 0; tries < 3 && !site?.id; tries++) {
-    const r = await fetch(`${base}/sites`, { method: 'POST', headers: auth, body: JSON.stringify({ name }), signal: cancellable(60000) });
+    const r = await sendRelayHttp(`${base}/sites`, { method: 'POST', headers: auth, body: JSON.stringify({ name }), signal: cancellable(60000) }, 'platformApi');
     const text = await r.text(); let data: any; try { data = JSON.parse(text); } catch { data = {}; }
     if (r.ok) site = data; else if (r.status === 422) name = slug(i.name, 'polygate-relay') + '-' + randomBytes(2).toString('hex'); else throw fail(`Netlify refused the request (HTTP ${r.status}${r.status === 401 ? ', check the token' : ''}): ${reason(data, text, secrets)}`, r.status === 401 ? 400 : 502);
   }
@@ -110,7 +136,7 @@ async function deployNetlify(i: DeployInput, access: string): Promise<{ name: st
       await sleep(__timing.poll); d = await api('Netlify', `${base}/deploys/${deploy.id}`, { headers: auth }, secrets);
     }
     if (d.state !== 'ready') throw fail('Netlify did not finish the deployment within two minutes. Check the site in the Netlify dashboard.');
-  } catch (e) { if (!i.update) await fetch(`${base}/sites/${site.id}`, { method: 'DELETE', headers: auth, signal: AbortSignal.timeout(30000) }).catch(() => {}); throw e; }
+  } catch (e) { if (!i.update) await sendRelayHttp(`${base}/sites/${site.id}`, { method: 'DELETE', headers: auth, signal: AbortSignal.timeout(30000) }, 'platformApi').catch(() => {}); throw e; }
   const host = String(site.default_domain || site.ssl_url?.replace(/^https:\/\//, '') || `${name}.netlify.app`);
   return { name, url: `https://${host}/.netlify/functions/relay`, buffered: true, runtime: 'node-bun-ciphers', siteId: String(site.id) };
 }
@@ -123,16 +149,17 @@ async function deployCloudflare(i: DeployInput, access: string): Promise<{ name:
   const subdomain = (await api('Cloudflare', `${base}/workers/subdomain`, { headers: auth }, secrets))?.result?.subdomain;
   if (!subdomain) throw fail('This Cloudflare account has no workers.dev address yet. Open Workers & Pages in the Cloudflare dashboard once to create it, then deploy again.', 400);
   // A new relay never replaces a Worker that already exists (the upload would overwrite it, and a failure would then delete it).
-  if (!i.update) { const r = await fetch(`${base}/workers/scripts/${encodeURIComponent(name)}`, { headers: auth, signal: cancellable(30000) }).catch(e => { if (isCancelled()) throw cancelledError(); throw fail(`Cloudflare could not be reached: ${reason(undefined, String(e?.message || e), secrets)}`); }); await r.body?.cancel().catch(() => {}); if (r.ok) throw fail(`A Worker named "${name}" already exists in this Cloudflare account. Choose another name, or leave the name empty for a generated one.`, 409); if (r.status !== 404) throw fail(`Cloudflare could not confirm that the Worker name is available (HTTP ${r.status}). Nothing was deployed.`); }
-  const form = new FormData();
-  form.append('metadata', new Blob([JSON.stringify({ main_module: 'worker.js', compatibility_date: '2025-01-01', bindings: [{ type: 'secret_text', name: 'RELAY_TOKEN', text: access }] })], { type: 'application/json' }));
-  form.append('worker.js', new Blob([sources.cloudflare], { type: 'application/javascript+module' }), 'worker.js');
+  if (!i.update) { const r = await sendRelayHttp(`${base}/workers/scripts/${encodeURIComponent(name)}`, { headers: auth, signal: cancellable(30000) }, 'platformApi').catch(e => { if (isCancelled()) throw cancelledError(); throw fail(`Cloudflare could not be reached: ${reason(undefined, String(e?.message || e), secrets)}`); }); await r.body?.cancel().catch(() => {}); if (r.ok) throw fail(`A Worker named "${name}" already exists in this Cloudflare account. Choose another name, or leave the name empty for a generated one.`, 409); if (r.status !== 404) throw fail(`Cloudflare could not confirm that the Worker name is available (HTTP ${r.status}). Nothing was deployed.`); }
+  const multipart: ZaiMailMultipartPart[] = [
+    { name: 'metadata', contentType: 'application/json', value: JSON.stringify({ main_module: 'worker.js', compatibility_date: '2025-01-01', bindings: [{ type: 'secret_text', name: 'RELAY_TOKEN', text: access }] }) },
+    { name: 'worker.js', filename: 'worker.js', contentType: 'application/javascript+module', value: sources.cloudflare },
+  ];
   // A failed upload does not establish ownership: never delete a name after an uncertain write.
   let uploaded = false;
-  try { await api('Cloudflare', `${base}/workers/scripts/${encodeURIComponent(name)}`, { method: 'PUT', headers: auth, body: form }, secrets);
+  try { await api('Cloudflare', `${base}/workers/scripts/${encodeURIComponent(name)}`, { method: 'PUT', headers: auth }, secrets, [], multipart);
     uploaded = true;
     await api('Cloudflare', `${base}/workers/scripts/${encodeURIComponent(name)}/subdomain`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ enabled: true }) }, secrets); }
-  catch (e) { if (!i.update && uploaded) await fetch(`${base}/workers/scripts/${encodeURIComponent(name)}`, { method: 'DELETE', headers: auth, signal: AbortSignal.timeout(30000) }).catch(() => {}); throw e; }
+  catch (e) { if (!i.update && uploaded) await sendRelayHttp(`${base}/workers/scripts/${encodeURIComponent(name)}`, { method: 'DELETE', headers: auth, signal: AbortSignal.timeout(30000) }, 'platformApi').catch(() => {}); throw e; }
   return { name, url: `https://${name}.${subdomain}.workers.dev`, buffered: false, runtime: 'cloudflare-worker', only: 'kilo', account };
 }
 const normalizeDenoOrg = (raw: string | undefined) =>
@@ -148,7 +175,7 @@ async function deployDeno(i: DeployInput, access: string): Promise<{ name: strin
   const name = named(i, 'polygate-relay');
   let appId = i.update?.siteId || '';
   if (!i.update) {
-    const exists = await fetch(`${base}/apps/${encodeURIComponent(name)}`, { headers: { authorization: 'Bearer ' + i.token }, signal: cancellable(30000) })
+    const exists = await sendRelayHttp(`${base}/apps/${encodeURIComponent(name)}`, { headers: { authorization: 'Bearer ' + i.token }, signal: cancellable(30000) }, 'platformApi')
       .catch(e => { if (isCancelled()) throw cancelledError(); throw fail(`Deno Deploy could not be reached: ${reason(undefined, String(e?.message || e), secrets)}`); });
     await exists.body?.cancel().catch(() => {});
     if (exists.ok) throw fail(`A Deno Deploy app named "${name}" already exists. Choose another name, or leave the name empty for a generated one.`, 409);
@@ -217,7 +244,7 @@ async function verifyWorker(url: string, token: string): Promise<{ reachable: bo
   let status = 0, streak = 0;
   for (let i = 0; i < 60 && streak < 4; i++) {
     stopIfCancelled();
-    try { const r = await fetch(url, { headers: { 'x-relay-key': token, 'x-relay-control': 'ping' }, signal: cancellable(15000) }); status = r.status; const json = (r.headers.get('content-type') || '').includes('json'); await r.body?.cancel(); streak = r.ok && json ? streak + 1 : 0; } catch { stopIfCancelled(); streak = 0; }
+    try { const r = await sendRelayHttp(url, { headers: { 'x-relay-key': token, 'x-relay-control': 'ping' }, signal: cancellable(15000) }, 'relayVerify'); status = r.status; const json = (r.headers.get('content-type') || '').includes('json'); await r.body?.cancel(); streak = r.ok && json ? streak + 1 : 0; } catch { stopIfCancelled(); streak = 0; }
     if (streak < 4 && i < 59) await sleep(__timing.verify);
   }
   return { reachable: streak >= 4, status };
@@ -226,7 +253,7 @@ export async function verifyRelay(url: string, token: string): Promise<{ reachab
   let status = 0;
   for (let i = 0; i < 8; i++) {
     stopIfCancelled();
-    try { const r = await fetch(url, { headers: { 'x-relay-key': token, 'x-relay-target': 'https://opencode.ai', 'x-relay-path': '/inference/v1/models' }, signal: cancellable(15000) }); status = r.status; await r.body?.cancel(); if (r.ok) return { reachable: true, status }; } catch { stopIfCancelled(); status = 0; }
+    try { const r = await sendRelayHttp(url, { headers: { 'x-relay-key': token, 'x-relay-target': 'https://opencode.ai', 'x-relay-path': '/inference/v1/models' }, signal: cancellable(15000) }, 'relayVerify'); status = r.status; await r.body?.cancel(); if (r.ok) return { reachable: true, status }; } catch { stopIfCancelled(); status = 0; }
     if (i < 7) await sleep(__timing.verify);
   }
   return { reachable: false, status };

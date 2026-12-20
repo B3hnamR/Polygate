@@ -42,7 +42,7 @@ fn valid_part_token(s: &str, allow_empty: bool) -> bool {
             .any(|b| b == b'\r' || b == b'\n' || b == b'"' || b == 0)
 }
 
-fn build_multipart(parts: &[MultipartPart]) -> Result<(String, Vec<u8>), StatusCode> {
+pub(super) fn build_multipart(parts: &[MultipartPart]) -> Result<(String, Vec<u8>), StatusCode> {
     if parts.is_empty() || parts.len() > 16 {
         return Err(StatusCode::BAD_REQUEST);
     }

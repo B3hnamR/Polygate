@@ -39,7 +39,7 @@ fn decode_b64_val(b: u8) -> Option<u8> {
     }
 }
 
-fn decode_base64(input: &str) -> Result<Vec<u8>, StatusCode> {
+pub(super) fn decode_base64(input: &str) -> Result<Vec<u8>, StatusCode> {
     let bytes = input.as_bytes();
     if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
         return Err(StatusCode::BAD_REQUEST);

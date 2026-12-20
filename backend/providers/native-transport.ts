@@ -230,6 +230,27 @@ export function workbuddySender(
   };
 }
 
+export type RelayDeployOperation = 'platformApi' | 'relayVerify';
+
+export function relayDeploySender(
+  url: string,
+  operation: RelayDeployOperation,
+  opts: {
+    method?: string;
+    headers: Record<string, string>;
+    body?: string;
+    bodyBase64?: string;
+    multipart?: ZaiMailMultipartPart[];
+  },
+): CompatibleSender | undefined {
+  if (!hasCompatibleTransport()) return;
+  return (exit, signal) => {
+    signal.throwIfAborted();
+    const bytes = Buffer.from(JSON.stringify({ exit, url, relayDeploy: { operation, ...opts } }));
+    return sendNative(bytes, signal);
+  };
+}
+
 export function mcpSender(url:string,method:string,headers:Record<string,string>,body?:string):CompatibleSender|undefined{
   if(!hasCompatibleTransport())return;
   return (exit,signal)=>{

@@ -42,6 +42,9 @@ mod provider_headers;
 #[cfg(test)]
 mod provider_http_tests;
 mod qwenwork_http;
+mod relay_deploy_http;
+#[cfg(test)]
+mod relay_deploy_http_tests;
 #[cfg(test)]
 mod relay_tests;
 mod reply_stream;
