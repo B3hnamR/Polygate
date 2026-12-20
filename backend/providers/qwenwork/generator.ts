@@ -12,6 +12,7 @@ import { pickPoolProxy, poolSummary } from '../../pool';
 import { psiphonRegionsReady, psiphonVirtualRoute } from '../../psiphon';
 import { GatewayError } from '../../queue';
 import { cancelLogin, pollLogin, startLogin } from './auth';
+import { auxHttpSender } from '../native-transport';
 import {
   normalizeTempMailLolSettings, pollTempMailLolVerification, publicTempMailLolSettings,
   sanitizeTempMailLolPrefix, tempMailLolCreateInbox, tempMailLolDeleteInbox,
@@ -465,7 +466,16 @@ async function chromiumDriver(routeId: string): Promise<SignupDriver> {
         throw err;
       }
     },
-    geo: (url, init) => networkFetch(url, { ...(init as any), polygateQuiet: true }, routeId),
+    geo: (url, init) => {
+      const geoUrl = String(url);
+      const geoHeaders = init?.headers ? Object.fromEntries(new Headers(init.headers)) : {};
+      return networkFetch(
+        url,
+        { ...(init as any), polygateQuiet: true },
+        routeId,
+        auxHttpSender(geoUrl, 'geoLookup', { headers: geoHeaders }),
+      );
+    },
   };
 }
 
@@ -802,10 +812,16 @@ export function resetSignupForTests(): void {
 
 async function probeExit(rec: WorkerRecord, signal: AbortSignal): Promise<void> {
   const started = Date.now();
-  const r = await networkFetch(QWEN_SITE, {
-    signal, redirect: 'manual', polygateQuiet: true,
-    headers: { 'user-agent': 'Mozilla/5.0', accept: 'text/html' },
-  }, rec.routeId);
+  const probeHeaders = { 'user-agent': 'Mozilla/5.0', accept: 'text/html' };
+  const r = await networkFetch(
+    QWEN_SITE,
+    {
+      signal, redirect: 'manual', polygateQuiet: true,
+      headers: probeHeaders,
+    },
+    rec.routeId,
+    auxHttpSender(QWEN_SITE, 'htmlProbe', { headers: probeHeaders }),
+  );
   const type = r.headers.get('content-type') || '';
   const body = await r.text().catch(() => '');
   if (!qwenPageLooksReal(r.status, type, body)) {

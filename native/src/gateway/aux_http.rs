@@ -18,6 +18,9 @@ pub(super) enum Operation {
     ProxyList,
     SurfsharkServers,
     WarpTrace,
+    GeoLookup,
+    HtmlProbe,
+    TempMail,
 }
 
 #[derive(Deserialize)]
@@ -46,13 +49,15 @@ impl Transport {
             "GET" => Method::GET,
             "HEAD" => Method::HEAD,
             "POST" => Method::POST,
+            "DELETE" => Method::DELETE,
             _ => return Err(StatusCode::BAD_REQUEST),
         };
         if self.insecure_loopback && (self.operation != Acme || !is_loopback(url)) {
             return Err(StatusCode::BAD_REQUEST);
         }
         match self.operation {
-            PublicIpTrace | PoolWarm | ProxyList | SurfsharkServers | WarpTrace => {
+            PublicIpTrace | PoolWarm | ProxyList | SurfsharkServers | WarpTrace | GeoLookup
+            | HtmlProbe => {
                 if method != Method::GET || self.body.is_some() {
                     return Err(StatusCode::BAD_REQUEST);
                 }
@@ -70,6 +75,11 @@ impl Transport {
                     return Err(StatusCode::BAD_REQUEST);
                 }
             }
+            TempMail => {
+                if matches!(method, Method::GET | Method::DELETE) && self.body.is_some() {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+            }
         }
         let mut headers = HeaderMap::new();
         if let Some(raw_headers) = &self.headers {
@@ -79,6 +89,11 @@ impl Transport {
                     Webhook => key == "content-type" && value.starts_with("application/json"),
                     Acme => key == "content-type" && value.starts_with("application/jose+json"),
                     ProxyList | WarpTrace => key == "user-agent",
+                    GeoLookup | HtmlProbe => matches!(key.as_str(), "user-agent" | "accept"),
+                    TempMail => matches!(
+                        key.as_str(),
+                        "accept" | "authorization" | "content-type" | "user-agent"
+                    ),
                     PublicIpTrace | PoolWarm | SurfsharkServers => false,
                 };
                 if !allowed {
@@ -86,7 +101,11 @@ impl Transport {
                 }
                 let name =
                     HeaderName::from_bytes(key.as_bytes()).map_err(|_| StatusCode::BAD_REQUEST)?;
-                let field = HeaderValue::from_str(value).map_err(|_| StatusCode::BAD_REQUEST)?;
+                let mut field =
+                    HeaderValue::from_str(value).map_err(|_| StatusCode::BAD_REQUEST)?;
+                if key == "authorization" {
+                    field.set_sensitive(true);
+                }
                 headers.insert(name, field);
             }
         }

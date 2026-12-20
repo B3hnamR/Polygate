@@ -258,7 +258,10 @@ export type AuxHttpOperation =
   | 'poolWarm'
   | 'proxyList'
   | 'surfsharkServers'
-  | 'warpTrace';
+  | 'warpTrace'
+  | 'geoLookup'
+  | 'htmlProbe'
+  | 'tempMail';
 
 export function auxHttpSender(
   url: string,

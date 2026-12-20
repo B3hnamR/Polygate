@@ -1,5 +1,7 @@
 import { GatewayError } from './queue';
 import { networkFetch } from './transport';
+import { selectedFetch } from './routing/selected-fetch';
+import { auxHttpSender } from './providers/native-transport';
 import type { TempTfProvider, TempTfSettings } from './types';
 
 export const TEMPTF_BASE_URL = 'https://temp.tf/api';
@@ -76,21 +78,28 @@ async function tempTfRequest<T>(
   const method = opts.method || 'GET';
   const url = `${TEMPTF_BASE_URL}${path}`;
   const hasBody = opts.body !== undefined;
-  const doFetch = opts.fetchImpl || tempTfFetchOverride || fetch;
+  const headers = tempTfHeaders(hasBody);
+  const bodyStr = hasBody ? JSON.stringify(opts.body) : undefined;
+  const sender = auxHttpSender(url, 'tempMail', {
+    method,
+    headers,
+    ...(bodyStr !== undefined ? { body: bodyStr } : {}),
+  });
+  const doFetch = opts.fetchImpl || tempTfFetchOverride;
   const buildInit = (): RequestInit => ({
     method,
-    headers: tempTfHeaders(hasBody),
-    ...(hasBody ? { body: JSON.stringify(opts.body) } : {}),
+    headers,
+    ...(bodyStr !== undefined ? { body: bodyStr } : {}),
     signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),
   });
 
   let resp: Response;
   try {
-    resp = await doFetch(url, buildInit());
+    resp = doFetch ? await doFetch(url, buildInit()) : await selectedFetch(url, buildInit(), sender);
     // Retry once through the worker's PolyGate exit route on 429 so concurrent workers don't exhaust one IP's 60 req/min limit.
-    if (resp.status === 429 && opts.routeId && !opts.fetchImpl && !tempTfFetchOverride) {
+    if (resp.status === 429 && opts.routeId && !doFetch) {
       await resp.body?.cancel().catch(() => {});
-      resp = await networkFetch(url, { ...buildInit(), polygateQuiet: true } as any, opts.routeId);
+      resp = await networkFetch(url, { ...buildInit(), polygateQuiet: true } as any, opts.routeId, sender);
     }
   } catch (e: any) {
     if (e instanceof GatewayError) throw e;

@@ -1,5 +1,7 @@
 import { GatewayError } from './queue';
 import { networkFetch } from './transport';
+import { selectedFetch } from './routing/selected-fetch';
+import { auxHttpSender } from './providers/native-transport';
 import type { TempMailLolSettings } from './types';
 
 export const TEMPMAIL_LOL_BASE_URL = 'https://api.tempmail.lol/v3';
@@ -98,23 +100,29 @@ async function tempMailLolRequest<T>(
   const method = opts.method || 'GET';
   const url = `${TEMPMAIL_LOL_BASE_URL}${path}`;
   const hasBody = opts.body !== undefined;
-  const doFetch = opts.fetchImpl || tempMailLolFetchOverride || fetch;
   const headers: Record<string, string> = {
     accept: 'application/json',
     ...(opts.apiKey ? { authorization: `Bearer ${opts.apiKey}` } : {}),
     ...(hasBody ? { 'content-type': 'application/json' } : {}),
   };
+  const bodyStr = hasBody ? JSON.stringify(opts.body) : undefined;
+  const sender = auxHttpSender(url, 'tempMail', {
+    method,
+    headers,
+    ...(bodyStr !== undefined ? { body: bodyStr } : {}),
+  });
+  const doFetch = opts.fetchImpl || tempMailLolFetchOverride;
   const buildInit = (): RequestInit => ({
     method,
     headers,
-    ...(hasBody ? { body: JSON.stringify(opts.body) } : {}),
+    ...(bodyStr !== undefined ? { body: bodyStr } : {}),
     signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),
   });
 
-  let resp = await doFetch(url, buildInit());
-  if (resp.status === 429 && opts.routeId && !opts.fetchImpl && !tempMailLolFetchOverride) {
+  let resp = doFetch ? await doFetch(url, buildInit()) : await selectedFetch(url, buildInit(), sender);
+  if (resp.status === 429 && opts.routeId && !doFetch) {
     await resp.body?.cancel().catch(() => {});
-    resp = await networkFetch(url, { ...buildInit(), polygateQuiet: true } as any, opts.routeId);
+    resp = await networkFetch(url, { ...buildInit(), polygateQuiet: true } as any, opts.routeId, sender);
   }
 
   if (resp.status === 429) {
