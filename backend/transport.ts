@@ -1,4 +1,5 @@
 import {selectedFetch,proxyFetch,relayFetch,type CompatibleSender} from './routing/selected-fetch';
+import {relayDeploySender} from './providers/native-transport';
 import {eligible,carries,type Scope} from './routing/eligibility';
 import {networkIndex} from './routing/network';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -359,7 +360,8 @@ export const relayInfo = (id: string) => ({ egress: liveEgress.get(id) || '', sp
 const markSpent = (id: string, ip: string | null | undefined, until: number) => { if (!ip) return; let m = spentEgress.get(id); if (!m) spentEgress.set(id, m = new Map()); m.set(ip, until); };
 const pause = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function relayControl(route: Route, control: string): Promise<{ instance: string; egress: string }> {
-  const r = await fetch(route.url, { headers: { 'x-relay-key': route.token || '', 'x-relay-control': control }, signal: cancellable(10000) });
+  const ctrlHeaders = { 'x-relay-key': route.token || '', 'x-relay-control': control };
+  const r = await selectedFetch(route.url, { headers: ctrlHeaders, signal: cancellable(10000) }, relayDeploySender(route.url, 'relayVerify', { headers: ctrlHeaders }));
   if (!r.ok) { await r.body?.cancel(); throw new Error('HTTP ' + r.status); } return await r.json() as any;
 }
 // One rotation at a time per relay; concurrent requests that hit the same used-up instance wait for the same new one.

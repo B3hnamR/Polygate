@@ -4,6 +4,8 @@ import net from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
+import { proxyFetch } from './routing/selected-fetch';
+import { auxHttpSender } from './providers/native-transport';
 import { settings, persist, stateDir, redactError } from './state';
 import { GatewayError } from './queue';
 import { socksBridge, socksConnect } from './socks-bridge';
@@ -142,7 +144,9 @@ export async function traceVia(host: string, port: number, timeoutMs = 20000, si
   try {
     const proxy = await socksBridge({ host, port });
     signal?.throwIfAborted();
-    const r = await fetch(process.env.POLYGATE_WARP_TRACE_URL || 'https://1.1.1.1/cdn-cgi/trace', { proxy, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'curl/8.0' } } as any);
+    const traceUrl = process.env.POLYGATE_WARP_TRACE_URL || 'https://1.1.1.1/cdn-cgi/trace';
+    const traceHeaders = { 'user-agent': 'curl/8.0' };
+    const r = await proxyFetch(traceUrl, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs), headers: traceHeaders }, auxHttpSender(traceUrl, 'warpTrace', { headers: traceHeaders }), proxy);
     if (!r.ok) return null;
     const text = await r.text(); const pick = (k: string) => text.match(new RegExp(`^${k}=(.+)$`, 'm'))?.[1]?.trim() || '';
     const ip = pick('ip'); if (!ip) return null;

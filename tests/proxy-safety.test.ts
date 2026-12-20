@@ -192,7 +192,10 @@ test('SOCKS4a wire encoding does not perform local DNS; legacy SOCKS4 still does
 function listEngine(response: Response) {
   let signal: AbortSignal | undefined;
   const engine = isolated('../backend/proxy-engine.ts', {
-    ...base(), fetch: async (_: unknown, init: RequestInit) => { signal = init.signal as AbortSignal; return response; },
+    ...base(),
+    auxHttpSender: () => undefined,
+    selectedFetch: async (_: unknown, init: RequestInit) => { signal = init.signal as AbortSignal; return response; },
+    fetch: async (_: unknown, init: RequestInit) => { signal = init.signal as AbortSignal; return response; },
   }, ['fetchList']);
   return { engine, aborted: () => signal?.aborted };
 }

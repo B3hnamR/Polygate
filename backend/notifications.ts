@@ -4,6 +4,8 @@ import path from 'node:path';
 import { explainPolicy, settings, models, stateDir, redactError, writeFileAtomic } from './state';
 import { classifyWebhookHostPolicy, noticeSourcePolicy, webhookErrorKindPolicy, webhookPlanPolicy } from './explain-policy';
 import { GatewayError } from './queue';
+import { selectedFetch } from './routing/selected-fetch';
+import { auxHttpSender } from './providers/native-transport';
 import { logEvent } from './logbook';
 export type Notice = { id: string; title: string; message: string; type: 'info' | 'success' | 'warning' | 'error'; time: number; read: boolean };
 const file = path.join(stateDir, 'notifications.json');
@@ -38,7 +40,9 @@ async function deliver(item: Notice, force = false): Promise<{ ok: boolean; erro
   const text = `[Polygate] ${item.title}: ${item.message}`;
   try {
     const body = plan.format === 'discord' ? { content: text } : plan.format === 'slack' ? { text } : { title: item.title, message: item.message, type: item.type, time: new Date(item.time).toISOString(), text };
-    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+    const payload = JSON.stringify(body);
+    const reqHeaders = { 'content-type': 'application/json' };
+    const r = await selectedFetch(url, { method: 'POST', headers: reqHeaders, body: payload, signal: AbortSignal.timeout(8000) }, auxHttpSender(url, 'webhook', { method: 'POST', headers: reqHeaders, body: payload }));
     await r.body?.cancel();
     if (!r.ok) return { ok: false, error: `the webhook answered HTTP ${r.status}` };
     return { ok: true };

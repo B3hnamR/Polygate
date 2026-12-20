@@ -1,5 +1,7 @@
 import net from 'node:net';
 import { lookup } from 'node:dns/promises';
+import { selectedFetch } from './routing/selected-fetch';
+import { auxHttpSender } from './providers/native-transport';
 import tls from 'node:tls';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -271,7 +273,9 @@ async function publicGet(start: URL, signal: AbortSignal): Promise<Response> {
     if (!['http:', 'https:'].includes(u.protocol) || !isPublicHost(u.hostname)) throw new Error('Only public http(s) addresses can be downloaded');
     const bare = u.hostname.replace(/^\[|\]$/g, '');
     if (!net.isIP(bare)) { const addresses = await lookup(bare, { all: true }).catch(() => []); if (!addresses.length || addresses.some(a => !isPublicHost(a.address))) throw new Error('That name does not lead to a public address'); }
-    const r = await fetch(u, { signal, redirect: 'manual', headers: { 'user-agent': 'polygate' } });
+    const listUrl = u.toString();
+    const listHeaders = { 'user-agent': 'polygate' };
+    const r = await selectedFetch(listUrl, { signal, redirect: 'manual', headers: listHeaders }, auxHttpSender(listUrl, 'proxyList', { headers: listHeaders }));
     const next = r.status >= 300 && r.status < 400 ? r.headers.get('location') : null;
     if (!next) return r;
     await r.body?.cancel().catch(() => {}); u = new URL(next, u);

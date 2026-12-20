@@ -1,4 +1,6 @@
 import { serverConfig } from './auth';
+import { selectedFetch } from './routing/selected-fetch';
+import { auxHttpSender } from './providers/native-transport';
 import { X509Certificate, createPrivateKey, generateKeyPairSync, createHash, sign as signData, type KeyObject } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import dns from 'node:dns/promises';
@@ -73,7 +75,7 @@ export async function detectPublicIp(force = false, signal?: AbortSignal): Promi
   if(process.env.POLYGATE_PUBLIC_IP && net.isIPv4(process.env.POLYGATE_PUBLIC_IP))return process.env.POLYGATE_PUBLIC_IP;
   if (!force && publicIpCache && Date.now() - publicIpCache.at < 600000) return publicIpCache.ip;
   for (const url of ['https://1.1.1.1/cdn-cgi/trace', 'https://api.ipify.org', 'https://ifconfig.me/ip']) {
-    try { const text = await (await fetch(url, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000) })).text(); signal?.throwIfAborted(); const ip = text.match(/^ip=(.+)$/m)?.[1] || text.trim(); if (net.isIPv4(ip)) { publicIpCache = { ip, at: Date.now() }; return ip; } } catch { signal?.throwIfAborted(); /* try the next one */ }
+    try { const text = await (await selectedFetch(url, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000) }, auxHttpSender(url, 'publicIpTrace'))).text(); signal?.throwIfAborted(); const ip = text.match(/^ip=(.+)$/m)?.[1] || text.trim(); if (net.isIPv4(ip)) { publicIpCache = { ip, at: Date.now() }; return ip; } } catch { signal?.throwIfAborted(); /* try the next one */ }
   }
   return '';
 }
@@ -83,7 +85,9 @@ class Acme {
   constructor(private directoryUrl: string, private signal: AbortSignal) {}
   private async fetch(url: string, init: RequestInit = {}) {
     this.signal.throwIfAborted();
-    const response = await fetch(url, { ...init, signal: AbortSignal.any([this.signal, AbortSignal.timeout(30000)]), ...(process.env.POLYGATE_ACME_INSECURE === '1' ? { tls: { rejectUnauthorized: false } } : {}) } as any);
+    const insecure = process.env.POLYGATE_ACME_INSECURE === '1';
+    const acmeHeaders = Object.fromEntries(new Headers(init.headers));
+    const response = await selectedFetch(url, { ...init, signal: AbortSignal.any([this.signal, AbortSignal.timeout(30000)]), ...(insecure ? { tls: { rejectUnauthorized: false } } : {}) } as any, auxHttpSender(url, 'acme', { method: init.method || 'GET', headers: acmeHeaders, ...(typeof init.body === 'string' ? { body: init.body } : {}), ...(insecure ? { insecureLoopback: true } : {}) }));
     this.signal.throwIfAborted(); return response;
   }
   async init() {

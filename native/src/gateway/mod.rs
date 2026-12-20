@@ -3,6 +3,9 @@ mod activity;
 mod admission;
 mod assets;
 mod attempt;
+mod aux_http;
+#[cfg(test)]
+mod aux_http_tests;
 mod bounds;
 mod catalog;
 mod compatible;

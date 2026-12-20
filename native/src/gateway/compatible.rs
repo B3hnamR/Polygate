@@ -27,6 +27,7 @@ struct Request<'a> {
     workbuddy: Option<super::workbuddy_http::Transport>,
     #[serde(rename = "relayDeploy")]
     relay_deploy: Option<super::relay_deploy_http::Transport>,
+    aux: Option<super::aux_http::Transport>,
     mcp: Option<super::mcp_http::Transport>,
     provider: Option<super::provider_headers::Provider>,
     #[serde(borrow)]
@@ -79,6 +80,7 @@ pub(super) async fn handle(
             || input.qwenwork.is_some()
             || input.workbuddy.is_some()
             || input.relay_deploy.is_some()
+            || input.aux.is_some()
             || input.token.is_some()
             || input.provider.is_some()
             || input.mcp.is_some()
@@ -197,7 +199,8 @@ pub(super) async fn handle(
         return Ok(upstream(reply));
     }
     if let Some(transport) = input.relay_deploy {
-        if input.token.is_some()
+        if input.aux.is_some()
+            || input.token.is_some()
             || input.provider.is_some()
             || input.mcp.is_some()
             || input.chat.is_some()
@@ -206,6 +209,17 @@ pub(super) async fn handle(
         }
         let reply =
             super::relay_deploy_http::send(client, input.exit, input.url, transport).await?;
+        return Ok(upstream(reply));
+    }
+    if let Some(transport) = input.aux {
+        if input.token.is_some()
+            || input.provider.is_some()
+            || input.mcp.is_some()
+            || input.chat.is_some()
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let reply = super::aux_http::send(client, input.exit, input.url, transport).await?;
         return Ok(upstream(reply));
     }
     if let Some(transport) = input.mcp {

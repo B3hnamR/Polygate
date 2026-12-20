@@ -2,6 +2,8 @@ import { existsSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { settings, stateDir, redactError, persist, writeFileAtomic } from './state';
 import { GatewayError } from './queue';
+import { proxyFetch } from './routing/selected-fetch';
+import { auxHttpSender } from './providers/native-transport';
 import { storedProxies, verify, engineJob, aliveUrl, type Candidate } from './proxy-engine';
 export { aliveUrl };
 import { notify } from './notifications';
@@ -315,7 +317,8 @@ export async function warmTick(count = 3) {
     await Promise.all(candidates.map(async e => {
       const h = entryHealth(e.url); const t0 = Date.now();
       try {
-        const r = await fetch(apiUrl(), { proxy: await usableProxy(e.proxy), signal: AbortSignal.timeout(10000) });
+        const target = apiUrl();
+        const r = await proxyFetch(target, { signal: AbortSignal.timeout(10000) }, auxHttpSender(target, 'poolWarm'), await usableProxy(e.proxy));
         await r.arrayBuffer();   // read to the end so the connection goes back to the pool instead of being closed
         if (r.status >= 400) throw new Error('HTTP ' + r.status);
         h.warm = { at: Date.now(), ms: Date.now() - t0, fails: 0 };

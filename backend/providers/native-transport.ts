@@ -251,6 +251,33 @@ export function relayDeploySender(
   };
 }
 
+export type AuxHttpOperation =
+  | 'publicIpTrace'
+  | 'acme'
+  | 'webhook'
+  | 'poolWarm'
+  | 'proxyList'
+  | 'surfsharkServers'
+  | 'warpTrace';
+
+export function auxHttpSender(
+  url: string,
+  operation: AuxHttpOperation,
+  opts: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    insecureLoopback?: boolean;
+  } = {},
+): CompatibleSender | undefined {
+  if (!hasCompatibleTransport()) return;
+  return (exit, signal) => {
+    signal.throwIfAborted();
+    const bytes = Buffer.from(JSON.stringify({ exit, url, aux: { operation, ...opts } }));
+    return sendNative(bytes, signal);
+  };
+}
+
 export function mcpSender(url:string,method:string,headers:Record<string,string>,body?:string):CompatibleSender|undefined{
   if(!hasCompatibleTransport())return;
   return (exit,signal)=>{

@@ -4,6 +4,8 @@
 // change on this computer, only the gateway's own requests use it. Together the locations are the route "surfshark", an exit group like
 // Psiphon (backend/exit-group.ts): taking turns or staying on one, used-up exits skipped per provider, new addresses checked first.
 import { spawn, type ChildProcess } from 'node:child_process';
+import { selectedFetch } from './routing/selected-fetch';
+import { auxHttpSender } from './providers/native-transport';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { accessSync, constants as fsConstants, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -99,7 +101,7 @@ export function surfsharkUpdateServers() {
     let last = '';
     for (const url of LIST_URLS) {
       try {
-        const r = await fetch(url, { signal: cancellable(30000) });
+        const r = await selectedFetch(url, { signal: cancellable(30000) }, auxHttpSender(url, 'surfsharkServers'));
         if (!r.ok) { last = `HTTP ${r.status}`; await r.body?.cancel().catch(() => {}); continue; }
         const list = parseServers(await r.json());
         if (list.length) {
