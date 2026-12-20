@@ -17,6 +17,7 @@ struct Request<'a> {
     url: String,
     token: Option<String>,
     freebuff: Option<super::freebuff_http::Transport>,
+    zai: Option<super::zai_http::Transport>,
     mcp: Option<super::mcp_http::Transport>,
     provider: Option<super::provider_headers::Provider>,
     #[serde(borrow)]
@@ -62,7 +63,11 @@ pub(super) async fn handle(
         .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
     let input: Request<'_> = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
     if let Some(transport) = input.freebuff {
-        if input.token.is_some() || input.provider.is_some() || input.mcp.is_some() {
+        if input.zai.is_some()
+            || input.token.is_some()
+            || input.provider.is_some()
+            || input.mcp.is_some()
+        {
             return Err(StatusCode::BAD_REQUEST);
         }
         let convert = transport.convert_stream();
@@ -91,6 +96,17 @@ pub(super) async fn handle(
             *response.headers_mut() = headers;
             return Ok(response);
         }
+        return Ok(upstream(reply));
+    }
+    if let Some(transport) = input.zai {
+        if input.token.is_some()
+            || input.provider.is_some()
+            || input.mcp.is_some()
+            || input.chat.is_some()
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let reply = super::zai_http::send(client, input.exit, input.url, transport).await?;
         return Ok(upstream(reply));
     }
     if let Some(transport) = input.mcp {

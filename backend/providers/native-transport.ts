@@ -73,6 +73,33 @@ export function freebuffSender(url:string,operation:'catalog'|'bearerChat'|'webC
   };
 }
 
+export type ZaiOperation =
+  | 'balance'
+  | 'billingPreview'
+  | 'billingClaim'
+  | 'marketingTouch'
+  | 'eventReport'
+  | 'oauthCliInit'
+  | 'oauthCliPoll'
+  | 'oauthCliCallback'
+  | 'workosAuthenticate'
+  | 'chatOauthAuthorize'
+  | 'chatAuthRefresh';
+
+export function zaiSender(
+  url: string,
+  operation: ZaiOperation,
+  headers: Record<string, string>,
+  body?: string,
+): CompatibleSender | undefined {
+  if (!hasCompatibleTransport()) return;
+  return (exit, signal) => {
+    signal.throwIfAborted();
+    const bytes = Buffer.from(JSON.stringify({ exit, url, zai: { operation, headers, body } }));
+    return sendNative(bytes, signal);
+  };
+}
+
 export function mcpSender(url:string,method:string,headers:Record<string,string>,body?:string):CompatibleSender|undefined{
   if(!hasCompatibleTransport())return;
   return (exit,signal)=>{

@@ -42,6 +42,9 @@ mod responses;
 mod storage_writer;
 mod tokens;
 mod usage_lookup;
+mod zai_http;
+#[cfg(test)]
+mod zai_http_tests;
 use axum::Router;
 use http::{Backend, dispatch};
 

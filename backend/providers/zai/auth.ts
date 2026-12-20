@@ -15,6 +15,7 @@ import {
   splitSnapshotBlocksPolicy,
 } from './import-policy';
 import { networkFetch, routeForProvider } from '../../transport';
+import { zaiSender, type ZaiOperation } from '../native-transport';
 import type { ZaiAccount } from '../../types';
 import {
   accountPoolState,
@@ -45,12 +46,14 @@ const DEFAULT_WORKOS_ISSUER = 'https://api.workos.com/user_management';
 const SAFE = (v: unknown, max = 254) => typeof v === 'string' && v.length <= max && !/[\x00-\x1f\x7f]/.test(v);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function zaiFetch(url: string, init: RequestInit, before?: (routeName: string) => void) {
+export function zaiFetch(url: string, init: RequestInit, before?: (routeName: string) => void, op?: ZaiOperation) {
   const p = settings.providers.find(x => x.id === ZAI_ID);
   if (!p) throw new GatewayError('Z.ai provider is missing', 503, 'route_unavailable');
   const route = routeForProvider(p, '');
   before?.(route.name);
-  return networkFetch(url, { ...init, polygateQuiet: true }, route.id);
+  const body = typeof init.body === 'string' ? init.body : undefined;
+  const sender = op ? zaiSender(url, op, (init.headers || {}) as Record<string, string>, body) : undefined;
+  return networkFetch(url, { ...init, polygateQuiet: true }, route.id, sender);
 }
 
 export function jwtClaims(token: string): Record<string, any> {
@@ -155,7 +158,9 @@ export async function balance(token: string, deviceMid: string, base = ZAI_BASE)
   try {
     r = await zaiFetch(
       base.replace(/\/$/, '') + `/zcode-plan/billing/balance?app_version=${encodeURIComponent(ver || APP_VERSION)}`,
-      { headers: clientHeaders(token, deviceMid, true), signal: AbortSignal.timeout(20000), redirect: 'manual' }
+      { headers: clientHeaders(token, deviceMid, true), signal: AbortSignal.timeout(20000), redirect: 'manual' },
+      undefined,
+      'balance'
     );
   } catch {
     throw Object.assign(new Error('Could not reach Z.ai to check this account. Try again later.'), { status: 502 });
@@ -767,7 +772,7 @@ export async function startDeviceLogin() {
       headers,
       body: JSON.stringify({ provider: 'zai' }),
       signal: AbortSignal.timeout(20000),
-    });
+    }, undefined, 'oauthCliInit');
     if (!r.ok) throw new Error(`ZCode OAuth init answered HTTP ${r.status}`);
     const env: any = await r.json();
     const data = env?.data || {};
@@ -810,7 +815,7 @@ async function runDevicePoll(session: DeviceLoginSession, base: string) {
         const r = await zaiFetch(base + '/oauth/cli/poll/' + encodeURIComponent(session.flowId!), {
           headers,
           signal: AbortSignal.timeout(15000),
-        });
+        }, undefined, 'oauthCliPoll');
         if (!r.ok) continue;
         const env: any = await r.json().catch(() => null);
         const data = env?.data || {};
@@ -922,7 +927,7 @@ async function doRefreshAccountToken(a: ZaiAccount, force: boolean): Promise<boo
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ client_id: clientId, grant_type: 'refresh_token', refresh_token: refresh }),
         signal: AbortSignal.timeout(20000),
-      });
+      }, undefined, 'workosAuthenticate');
       if (!current()) { void resp.body?.cancel().catch(() => {}); return false; }
       if (resp.status !== 404) break;
       void resp.body?.cancel().catch(() => {});

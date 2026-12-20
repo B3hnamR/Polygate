@@ -11,6 +11,7 @@ import {
   weekendWindowPolicy,
 } from './claims-policy';
 import { networkFetch, routeAfter, routeForProvider } from '../../transport';
+import { zaiSender, type ZaiOperation } from '../native-transport';
 import type { ZaiAccount, ZaiClaimSchedule } from '../../types';
 import { captchaPool, fetchCaptchaConfig, sidecarMint, type CaptchaTicket } from './captcha';
 import {
@@ -111,9 +112,18 @@ export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> 
 const sleep = abortableSleep;
 const claimRoute = new AsyncLocalStorage<{ proxy: string }>();
 
-function claimFetch(url: string, init: RequestInit & { polygateQuiet?: boolean }, route: string): Promise<Response> {
+function claimFetch(
+  url: string,
+  init: RequestInit & { polygateQuiet?: boolean },
+  route: string,
+  op?: ZaiOperation,
+): Promise<Response> {
   const selected = claimRoute.getStore();
-  if (!selected) return networkFetch(url, init, route);
+  if (!selected) {
+    const body = typeof init.body === 'string' ? init.body : undefined;
+    const sender = op ? zaiSender(url, op, (init.headers || {}) as Record<string, string>, body) : undefined;
+    return networkFetch(url, init, route, sender);
+  }
   const { polygateQuiet, ...request } = init;
   return fetch(url, { ...request, proxy: selected.proxy || '' });
 }
@@ -152,10 +162,10 @@ export async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: stri
   const base = rootZaiApi();
   const ver = zaiClientVersion() || APP_VERSION;
   const mid = perAccountDeviceMid(account);
-  const request = (url: string, init: RequestInit & { polygateQuiet?: boolean }, route: string) => {
+  const request = (url: string, init: RequestInit & { polygateQuiet?: boolean }, route: string, op?: ZaiOperation) => {
     signal?.throwIfAborted();
     if (signal) init = { ...init, signal: AbortSignal.any([signal, ...(init.signal ? [init.signal] : [])]) };
-    if (proxyUrl === undefined) return claimFetch(url, init, route);
+    if (proxyUrl === undefined) return claimFetch(url, init, route, op);
     const { polygateQuiet, ...requestInit } = init;
     return fetch(url, { ...requestInit, proxy: proxyUrl || undefined });
   };
@@ -171,7 +181,8 @@ export async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: stri
       signal: AbortSignal.timeout(25_000),
       polygateQuiet: true,
     },
-    routeId
+    routeId,
+    'oauthCliInit'
   );
   const initJson: any = await initResp.json().catch(() => undefined);
   if (!initResp.ok || initJson?.code !== 0 || !initJson?.data?.flow_id) {
@@ -213,7 +224,8 @@ export async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: stri
       signal: AbortSignal.timeout(25_000),
       polygateQuiet: true,
     },
-    routeId
+    routeId,
+    'chatOauthAuthorize'
   );
   let authResp = await authorize();
   let authJson: any = await authResp.json().catch(() => undefined);
@@ -227,7 +239,7 @@ export async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: stri
         'x-webui-csrf': '1', 'content-type': 'application/json', origin: 'https://chat.z.ai',
         'user-agent': 'Mozilla/5.0',
       }, body: '{}', signal: AbortSignal.timeout(30_000), polygateQuiet: true,
-    }, routeId);
+    }, routeId, 'chatAuthRefresh');
     const fresh: any = await refreshed.json().catch(() => undefined);
     if (refreshed.ok && typeof fresh?.data?.token === 'string' && fresh.data.token.split('.').length === 3
       && (account.chatToken || account.token) === credentials && account.refreshCookie === grant) {
@@ -254,7 +266,8 @@ export async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: stri
   const cbResp = await request(
     `${base}/oauth/cli/callback/zai?code=${encodeURIComponent(codeMatch[1])}&state=${encodeURIComponent(state)}`,
     { headers: initHeaders, signal: AbortSignal.timeout(25_000), polygateQuiet: true },
-    routeId
+    routeId,
+    'oauthCliCallback'
   );
   await cbResp.body?.cancel().catch(() => {});
 
@@ -262,7 +275,8 @@ export async function exchangeChatForZcodeJwt(account: ZaiAccount, routeId: stri
     const pollResp = await request(
       `${base}/oauth/cli/poll/${encodeURIComponent(flowId)}`,
       { headers: clientHeaders(pollToken, mid, false), signal: AbortSignal.timeout(20_000), polygateQuiet: true },
-      routeId
+      routeId,
+      'oauthCliPoll'
     );
     const pollJson: any = await pollResp.json().catch(() => undefined);
     const data = pollJson?.data;
@@ -292,7 +306,8 @@ async function resolveZcodeJwtForClaim(account: ZaiAccount, routeId: string, cac
     const probe = await claimFetch(
       `${base}/zcode-plan/billing/balance?app_version=${encodeURIComponent(ver)}`,
       { headers: clientHeaders(account.token, mid, true), signal: claimSignal(15_000, signal), polygateQuiet: true },
-      routeId
+      routeId,
+      'balance'
     );
     const env: any = await probe.json().catch(() => undefined);
     if (probe.ok && env?.code === 0 && env.data) return account.token;
@@ -346,7 +361,8 @@ async function reportAppActivity(zcodeJwt: string, mid: string, routeId: string,
           signal: claimSignal(15_000, signal),
           polygateQuiet: true,
         },
-        routeId
+        routeId,
+        'eventReport'
       );
       await r.body?.cancel().catch(() => {});
     } catch {
@@ -380,7 +396,8 @@ async function fetchBillingPreview(zcodeJwt: string, mid: string, routeId: strin
   const r = await claimFetch(
     `${base}/zcode-plan/billing/preview?app_version=${encodeURIComponent(ver)}&platform=${encodeURIComponent(claimPlatform())}`,
     { headers: clientHeaders(zcodeJwt, mid, true), signal: claimSignal(20_000, signal), polygateQuiet: true },
-    routeId
+    routeId,
+    'billingPreview'
   );
   if (!r.ok) {
     await r.body?.cancel().catch(() => {});
@@ -407,7 +424,8 @@ async function fetchMarketingPlans(zcodeJwt: string, mid: string, routeId: strin
   const r = await claimFetch(
     `${base}/marketing/touch?seq=0`,
     { headers: clientHeaders(zcodeJwt, mid, true), signal: claimSignal(20_000, signal), polygateQuiet: true },
-    routeId
+    routeId,
+    'marketingTouch'
   );
   if (!r.ok) {
     await r.body?.cancel().catch(() => {});
@@ -460,7 +478,8 @@ async function fetchClaimBalance(zcodeJwt: string, mid: string, routeId: string,
   const r = await claimFetch(
     `${base}/zcode-plan/billing/balance?app_version=${encodeURIComponent(ver)}`,
     { headers: clientHeaders(zcodeJwt, mid, true), signal: claimSignal(20_000, signal), polygateQuiet: true },
-    routeId
+    routeId,
+    'balance'
   );
   if (!r.ok) {
     await r.body?.cancel().catch(() => {});
@@ -507,7 +526,8 @@ async function postClaimPlan(
         signal: claimSignal(25_000, signal),
         polygateQuiet: true,
       },
-      routeId
+      routeId,
+      'billingClaim'
     );
     if (!r.ok) {
       await r.body?.cancel().catch(() => {});
