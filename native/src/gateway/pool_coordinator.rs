@@ -1,0 +1,314 @@
+//! Isolated per-provider account pool coordinator for Bun-free multi-account orchestration.
+//! Tracks account eligibility, per-account in-flight RAII leases, session affinity,
+//! cooldowns, credit exhaustion, and an edge circuit breaker without sharing state across providers.
+#![allow(dead_code)]
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolAccount {
+    pub id: String,
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_at_ms: Option<u64>,
+    pub credits: Option<f64>,
+    pub paused: bool,
+    pub disabled: bool,
+    pub exceeded: bool,
+    pub cooldown_until_ms: u64,
+    pub last_used_ms: u64,
+    pub in_flight: usize,
+    pub fail_count: u32,
+}
+
+impl PoolAccount {
+    pub fn is_eligible(&self, now_ms: u64, max_in_flight: usize) -> bool {
+        !self.paused
+            && !self.disabled
+            && !self.exceeded
+            && self.credits.is_none_or(|c| c > 0.0)
+            && self.cooldown_until_ms <= now_ms
+            && self.in_flight < max_in_flight
+    }
+
+    pub fn needs_refresh(&self, now_ms: u64, lead_ms: u64) -> bool {
+        self.refresh_token.as_deref().is_some_and(|s| !s.is_empty())
+            && self
+                .expires_at_ms
+                .is_some_and(|exp| exp <= now_ms.saturating_add(lead_ms))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PoolConfig {
+    pub max_in_flight_per_account: usize,
+    pub max_attempts: usize,
+    pub cooldown_ms: u64,
+    pub refresh_lead_ms: u64,
+    pub affinity_ttl_ms: u64,
+}
+
+impl Default for PoolConfig {
+    fn default() -> Self {
+        Self {
+            max_in_flight_per_account: 2,
+            max_attempts: 3,
+            cooldown_ms: 60_000,
+            refresh_lead_ms: 300_000,
+            affinity_ttl_ms: 1_800_000,
+        }
+    }
+}
+
+struct Inner {
+    accounts: BTreeMap<String, PoolAccount>,
+    affinity: HashMap<String, (String, u64)>,
+}
+
+/// Thread-safe, per-provider account pool. Each provider instance owns its own `PoolCoordinator`.
+#[derive(Clone)]
+pub struct PoolCoordinator {
+    config: PoolConfig,
+    inner: Arc<Mutex<Inner>>,
+}
+
+pub struct AccountLease {
+    pool: PoolCoordinator,
+    pub account: PoolAccount,
+    released: bool,
+}
+
+impl Drop for AccountLease {
+    fn drop(&mut self) {
+        if !self.released {
+            self.pool.release(&self.account.id);
+        }
+    }
+}
+
+impl AccountLease {
+    pub fn finish_ok(mut self, now_ms: u64) {
+        self.released = true;
+        self.pool.mark_success(&self.account.id, now_ms);
+    }
+
+    pub fn finish_fail(mut self, status: u16, exhausted: bool, retry_after_ms: u64, now_ms: u64) {
+        self.released = true;
+        self.pool
+            .mark_failure(&self.account.id, status, exhausted, retry_after_ms, now_ms);
+    }
+}
+
+impl PoolCoordinator {
+    pub fn new(config: PoolConfig) -> Self {
+        Self {
+            config,
+            inner: Arc::new(Mutex::new(Inner {
+                accounts: BTreeMap::new(),
+                affinity: HashMap::new(),
+            })),
+        }
+    }
+
+    pub fn config(&self) -> &PoolConfig {
+        &self.config
+    }
+
+    pub fn upsert(&self, account: PoolAccount) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.accounts.insert(account.id.clone(), account);
+        }
+    }
+
+    pub fn ready_count(&self, now_ms: u64) -> usize {
+        self.inner.lock().map_or(0, |guard| {
+            guard
+                .accounts
+                .values()
+                .filter(|a| a.is_eligible(now_ms, self.config.max_in_flight_per_account))
+                .count()
+        })
+    }
+
+    pub fn total_count(&self) -> usize {
+        self.inner.lock().map_or(0, |g| g.accounts.len())
+    }
+
+    pub fn update_tokens(
+        &self,
+        id: &str,
+        access_token: String,
+        refresh_token: Option<String>,
+        expires_at_ms: Option<u64>,
+    ) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(acct) = guard.accounts.get_mut(id)
+        {
+            acct.access_token = access_token;
+            if let Some(rt) = refresh_token {
+                acct.refresh_token = Some(rt);
+            }
+            if let Some(exp) = expires_at_ms {
+                acct.expires_at_ms = Some(exp);
+            }
+        }
+    }
+
+    pub fn update_credits(&self, id: &str, credits: f64) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(acct) = guard.accounts.get_mut(id)
+        {
+            acct.credits = Some(credits);
+            acct.exceeded = credits <= 0.0;
+        }
+    }
+
+    /// Acquires the best eligible account lease (honoring session affinity, then LRU).
+    pub fn acquire(
+        &self,
+        affinity_key: Option<&str>,
+        exclude: &[String],
+        now_ms: u64,
+    ) -> Option<AccountLease> {
+        let mut guard = self.inner.lock().ok()?;
+        let max_in_flight = self.config.max_in_flight_per_account;
+        let ttl = self.config.affinity_ttl_ms;
+        guard
+            .affinity
+            .retain(|_, (_, last)| last.saturating_add(ttl) > now_ms);
+
+        let preferred_id = affinity_key
+            .and_then(|k| guard.affinity.get(k))
+            .map(|(id, _)| id.clone())
+            .filter(|id| {
+                !exclude.contains(id)
+                    && guard
+                        .accounts
+                        .get(id)
+                        .is_some_and(|a| a.is_eligible(now_ms, max_in_flight))
+            });
+
+        let chosen_id = preferred_id.or_else(|| {
+            guard
+                .accounts
+                .values()
+                .filter(|a| !exclude.contains(&a.id) && a.is_eligible(now_ms, max_in_flight))
+                .min_by_key(|a| (a.in_flight, a.last_used_ms))
+                .map(|a| a.id.clone())
+        })?;
+
+        let acct = guard.accounts.get_mut(&chosen_id)?;
+        acct.in_flight += 1;
+        acct.last_used_ms = now_ms;
+        let snapshot = acct.clone();
+        if let Some(key) = affinity_key {
+            guard.affinity.insert(key.to_owned(), (chosen_id, now_ms));
+        }
+        drop(guard);
+        Some(AccountLease {
+            pool: self.clone(),
+            account: snapshot,
+            released: false,
+        })
+    }
+
+    fn release(&self, id: &str) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(acct) = guard.accounts.get_mut(id)
+        {
+            acct.in_flight = acct.in_flight.saturating_sub(1);
+        }
+    }
+
+    fn mark_success(&self, id: &str, now_ms: u64) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(acct) = guard.accounts.get_mut(id)
+        {
+            acct.in_flight = acct.in_flight.saturating_sub(1);
+            acct.fail_count = 0;
+            acct.cooldown_until_ms = 0;
+            acct.last_used_ms = now_ms;
+        }
+    }
+
+    fn mark_failure(
+        &self,
+        id: &str,
+        status: u16,
+        exhausted: bool,
+        retry_after_ms: u64,
+        now_ms: u64,
+    ) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(acct) = guard.accounts.get_mut(id)
+        {
+            acct.in_flight = acct.in_flight.saturating_sub(1);
+            acct.fail_count = acct.fail_count.saturating_add(1);
+            if exhausted {
+                acct.exceeded = true;
+                acct.credits = Some(0.0);
+                return;
+            }
+            if status == 429 || status == 401 || status == 403 || status >= 500 {
+                let backoff = self
+                    .config
+                    .cooldown_ms
+                    .saturating_mul(1u64 << acct.fail_count.saturating_sub(1).min(4));
+                acct.cooldown_until_ms = now_ms.saturating_add(retry_after_ms.max(backoff));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk(id: &str, credits: f64) -> PoolAccount {
+        PoolAccount {
+            id: id.into(),
+            access_token: format!("tok-{id}"),
+            refresh_token: Some(format!("ref-{id}")),
+            expires_at_ms: Some(10_000),
+            credits: Some(credits),
+            paused: false,
+            disabled: false,
+            exceeded: false,
+            cooldown_until_ms: 0,
+            last_used_ms: 0,
+            in_flight: 0,
+            fail_count: 0,
+        }
+    }
+
+    #[test]
+    fn enforces_affinity_in_flight_limits_cooldowns_and_exhaustion() {
+        let pool = PoolCoordinator::new(PoolConfig {
+            max_in_flight_per_account: 1,
+            cooldown_ms: 5_000,
+            ..Default::default()
+        });
+        pool.upsert(mk("a1", 10.0));
+        pool.upsert(mk("a2", 10.0));
+        assert_eq!(pool.ready_count(1000), 2);
+
+        let lease1 = pool.acquire(Some("sess-1"), &[], 1000).unwrap();
+        assert_eq!(lease1.account.id, "a1");
+        assert_eq!(pool.ready_count(1000), 1);
+        lease1.finish_ok(1100);
+
+        // Affinity reuses a1.
+        let lease2 = pool.acquire(Some("sess-1"), &[], 1200).unwrap();
+        assert_eq!(lease2.account.id, "a1");
+        lease2.finish_fail(429, false, 0, 1300);
+
+        // After 429 cooldown, rotates cleanly to a2.
+        let lease3 = pool.acquire(Some("sess-1"), &[], 1400).unwrap();
+        assert_eq!(lease3.account.id, "a2");
+        lease3.finish_fail(402, true, 0, 1500);
+        assert_eq!(pool.ready_count(1500), 0);
+        assert_eq!(pool.ready_count(7000), 1);
+    }
+}

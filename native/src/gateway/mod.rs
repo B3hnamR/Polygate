@@ -4,6 +4,7 @@ mod admin_crud;
 mod admin_read;
 mod admin_write;
 mod admission;
+mod agent_journal;
 mod assets;
 mod attempt;
 mod aux_http;
@@ -19,6 +20,7 @@ mod compatible_tests;
 mod dashboard;
 mod dashboard_auth;
 mod deepai_http;
+mod deepai_service;
 mod direct;
 #[cfg(test)]
 mod dispatch_tests;
@@ -33,6 +35,7 @@ mod freebuff_http;
 mod freebuff_http_tests;
 #[cfg(test)]
 mod freebuff_parity;
+mod freebuff_service;
 mod grants;
 mod health;
 mod http;
@@ -43,6 +46,7 @@ mod kilo_service;
 mod mcp_http;
 #[cfg(test)]
 mod mcp_http_tests;
+mod mcp_hub;
 mod metering;
 #[cfg(test)]
 mod model_loopback;
@@ -62,10 +66,13 @@ mod opencode_sessions;
 mod opencode_sse;
 mod opencode_tools;
 mod pipe;
+mod pool_coordinator;
 mod provider_headers;
 #[cfg(test)]
 mod provider_http_tests;
+mod provider_registry;
 mod qwenwork_http;
+mod qwenwork_service;
 mod relay_deploy_http;
 #[cfg(test)]
 mod relay_deploy_http_tests;
@@ -77,11 +84,14 @@ mod route_selector;
 mod storage_writer;
 mod tokens;
 mod usage_lookup;
+mod vpn_supervisor;
 mod workbuddy_http;
+mod workbuddy_service;
 mod zai_http;
 #[cfg(test)]
 mod zai_http_tests;
 mod zai_mail_http;
+mod zai_service;
 use axum::Router;
 use http::{Backend, dispatch};
 
