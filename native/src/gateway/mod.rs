@@ -40,6 +40,9 @@ mod metering;
 #[cfg(test)]
 mod model_loopback;
 mod normalize;
+mod opencode_http;
+#[cfg(test)]
+mod opencode_http_tests;
 mod pipe;
 mod provider_headers;
 #[cfg(test)]
