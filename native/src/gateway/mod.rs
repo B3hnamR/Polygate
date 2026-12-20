@@ -41,6 +41,7 @@ mod metering;
 #[cfg(test)]
 mod model_loopback;
 mod normalize;
+mod opencode_framing;
 mod opencode_http;
 #[cfg(test)]
 mod opencode_http_tests;
