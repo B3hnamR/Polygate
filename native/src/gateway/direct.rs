@@ -124,6 +124,20 @@ pub(super) fn try_handle(
             super::admin_read::public_settings(&raw),
         ));
     }
+    if method == Method::GET
+        && let Some(field) = match path {
+            "/admin/providers" => Some("providers"),
+            "/admin/routes" => Some("routes"),
+            "/admin/keys" => Some("keys"),
+            _ => None,
+        }
+        && bearer_matches(headers, &backend.admin_token)
+        && let Some(raw) = crate::storage::load_settings(&backend.state_dir)
+    {
+        let public = super::admin_read::public_settings(&raw);
+        let value = public.get(field).cloned().unwrap_or_else(|| json!([]));
+        return Some(json_response(StatusCode::OK, json!({ field: value })));
+    }
     if method == Method::GET && matches!(path, "/health" | "/healthz") {
         let enabled = crate::storage::load_enabled(&backend.state_dir);
         return Some(json_response(

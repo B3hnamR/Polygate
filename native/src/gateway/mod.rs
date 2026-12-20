@@ -7,6 +7,7 @@ mod attempt;
 mod aux_http;
 #[cfg(test)]
 mod aux_http_tests;
+mod backup_service;
 mod bounds;
 mod catalog;
 mod compatible;
@@ -42,6 +43,7 @@ mod metering;
 #[cfg(test)]
 mod model_loopback;
 mod normalize;
+mod opencode_catalog;
 mod opencode_framing;
 mod opencode_http;
 #[cfg(test)]
