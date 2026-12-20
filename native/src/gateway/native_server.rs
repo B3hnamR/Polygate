@@ -251,6 +251,25 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
             json!({ "candidates": order, "skipped": skipped }),
         );
     }
+    if method == Method::POST && path == "/mcp" {
+        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        if !super::native_protocols::client_key_allowed(&settings, &headers) {
+            return super::direct::json_response(
+                StatusCode::UNAUTHORIZED,
+                json!({ "error": { "message": "Invalid API key", "type": "authentication_error" } }),
+            );
+        }
+        return super::native_mcp_http::handle_mcp_post(&state, &headers, body).await;
+    }
+    if path.starts_with("/v1/") {
+        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        if !super::native_protocols::client_key_allowed(&settings, &headers) {
+            return super::direct::json_response(
+                StatusCode::UNAUTHORIZED,
+                json!({ "error": { "message": "Invalid API key", "type": "authentication_error" } }),
+            );
+        }
+    }
     if method == Method::GET && path == "/v1/models" {
         let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
         let enabled: Vec<String> = settings
@@ -272,6 +291,15 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
             StatusCode::OK,
             json!({ "object": "list", "data": rows }),
         );
+    }
+    if method == Method::POST && path == "/v1/messages/count_tokens" {
+        return super::native_protocols::handle_count_tokens(body).await;
+    }
+    if method == Method::POST && path == "/v1/messages" {
+        return super::native_protocols::handle_protocol_chat(&state, "messages", body).await;
+    }
+    if method == Method::POST && path == "/v1/responses" {
+        return super::native_protocols::handle_protocol_chat(&state, "responses", body).await;
     }
     if method == Method::POST && path == "/v1/chat/completions" {
         return super::native_inference::handle_chat_completions(&state, body).await;
@@ -539,5 +567,38 @@ mod tests {
         assert_eq!(dash["poolCounts"]["zai"], 1);
         assert_eq!(dash["mcp"]["servers"].as_array().unwrap().len(), 1);
         assert_eq!(dash["vpn"]["warp"]["state"], "stopped");
+
+        // After creating key k1, unauthenticated /v1/models and /mcp are refused; Bearer k1 passes.
+        assert_eq!(
+            client
+                .get(format!("{base}/v1/models"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/mcp"))
+                .header("authorization", "Bearer pg-test-1")
+                .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/v1/messages/count_tokens"))
+                .header("x-api-key", "pg-test-1")
+                .json(&json!({ "messages": [{ "role": "user", "content": "hi" }] }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
     }
 }

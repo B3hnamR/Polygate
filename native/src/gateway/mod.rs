@@ -53,7 +53,10 @@ mod metering;
 mod model_loopback;
 mod model_registry;
 mod native_admin_routes;
+mod native_agent_loop;
 mod native_inference;
+mod native_mcp_http;
+mod native_protocols;
 mod native_server;
 mod normalize;
 mod opencode_catalog;
@@ -74,6 +77,7 @@ mod provider_headers;
 #[cfg(test)]
 mod provider_http_tests;
 mod provider_registry;
+mod proxy_pool;
 mod qwenwork_http;
 mod qwenwork_service;
 mod relay_deploy_http;

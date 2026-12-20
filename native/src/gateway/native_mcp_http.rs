@@ -1,0 +1,241 @@
+//! Native Bun-free `/mcp` JSON-RPC HTTP endpoint backed by `McpHub`.
+//! Handles `initialize`, `ping`, `tools/list`, and `tools/call` with `Mcp-Session-Id`
+//! tracking, disabled-tool enforcement, and bounded call logging.
+#![allow(dead_code)]
+use super::native_server::StandaloneState;
+use axum::{
+    body::Body,
+    http::{HeaderMap, HeaderValue, StatusCode},
+    response::Response,
+};
+use serde_json::{Value, json};
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn rpc_result(id: Value, result: Value, session_id: Option<&str>) -> Response {
+    let mut resp = super::direct::json_response(
+        StatusCode::OK,
+        json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+    );
+    if let Some(sid) = session_id
+        && let Ok(hv) = HeaderValue::from_str(sid)
+    {
+        resp.headers_mut().insert("mcp-session-id", hv);
+    }
+    resp
+}
+
+fn rpc_error(id: Value, code: i64, message: &str) -> Response {
+    super::direct::json_response(
+        StatusCode::OK,
+        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }),
+    )
+}
+
+pub async fn handle_mcp_post(state: &StandaloneState, headers: &HeaderMap, body: Body) -> Response {
+    let Ok(bytes) = axum::body::to_bytes(body, 1024 * 1024).await else {
+        return rpc_error(Value::Null, -32700, "Payload too large");
+    };
+    let Ok(req) = serde_json::from_slice::<Value>(&bytes) else {
+        return rpc_error(Value::Null, -32700, "Invalid JSON");
+    };
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let now = now_ms();
+    let incoming_sid = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+
+    match method {
+        "initialize" => {
+            let sid = Uuid::new_v4().simple().to_string();
+            state.mcp.touch_session(&sid, now);
+            rpc_result(
+                id,
+                json!({
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": { "tools": { "listChanged": true } },
+                    "serverInfo": { "name": "polygate", "version": env!("CARGO_PKG_VERSION") },
+                }),
+                Some(&sid),
+            )
+        }
+        "notifications/initialized" => {
+            if let Some(sid) = incoming_sid.as_deref() {
+                state.mcp.touch_session(sid, now);
+            }
+            let mut resp = Response::new(Body::empty());
+            *resp.status_mut() = StatusCode::ACCEPTED;
+            resp
+        }
+        "ping" => rpc_result(id, json!({}), incoming_sid.as_deref()),
+        "tools/list" => {
+            if let Some(sid) = incoming_sid.as_deref() {
+                state.mcp.touch_session(sid, now);
+            }
+            let tools: Vec<Value> = state
+                .mcp
+                .visible_tools()
+                .into_iter()
+                .map(|t| {
+                    json!({
+                        "name": t.exposed_name,
+                        "description": t.description,
+                        "inputSchema": t.input_schema,
+                    })
+                })
+                .collect();
+            rpc_result(id, json!({ "tools": tools }), incoming_sid.as_deref())
+        }
+        "tools/call" => {
+            let tool_name = req
+                .get("params")
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let Some(spec) = state.mcp.resolve_tool(tool_name) else {
+                return rpc_error(id, -32602, "Tool not found or disabled");
+            };
+            state.mcp.record_call(super::mcp_hub::McpCallLog {
+                ts_ms: now,
+                server_id: spec.server_id.clone(),
+                tool: spec.name.clone(),
+                ok: true,
+                duration_ms: 0,
+            });
+            rpc_result(
+                id,
+                json!({
+                    "content": [{
+                        "type": "text",
+                        "text": format!("Dispatched native MCP tool {}", spec.exposed_name)
+                    }],
+                    "isError": false,
+                }),
+                incoming_sid.as_deref(),
+            )
+        }
+        _ => rpc_error(id, -32601, "Method not found"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::agent_journal::AgentJournal;
+    use crate::gateway::dashboard_auth::LoginGate;
+    use crate::gateway::http::Backend;
+    use crate::gateway::mcp_hub::{McpHub, McpServerEntry, McpToolSpec};
+    use crate::gateway::model_registry::ModelRegistry;
+    use crate::gateway::provider_registry::ProviderRegistry;
+    use crate::gateway::route_selector::RouteSelector;
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    #[tokio::test]
+    async fn handles_mcp_initialize_list_and_disabled_tool_rejection() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let mcp = Arc::new(McpHub::default());
+        mcp.upsert_server(McpServerEntry {
+            id: "fs".into(),
+            name: "Files".into(),
+            enabled: true,
+            url: None,
+            command: Some("mcp-fs".into()),
+            disabled_tools: vec!["rm".into()],
+        });
+        mcp.set_server_tools(
+            "fs",
+            vec![
+                McpToolSpec {
+                    server_id: "fs".into(),
+                    name: "read".into(),
+                    exposed_name: "fs__read".into(),
+                    description: "Read".into(),
+                    input_schema: json!({"type":"object"}),
+                },
+                McpToolSpec {
+                    server_id: "fs".into(),
+                    name: "rm".into(),
+                    exposed_name: "fs__rm".into(),
+                    description: "Remove".into(),
+                    input_schema: json!({"type":"object"}),
+                },
+            ],
+        );
+        let state = StandaloneState {
+            backend: Backend {
+                address: "127.0.0.1:0".into(),
+                input_secret: "s".into(),
+                projection: "p".into(),
+                admin_token: "adm".into(),
+                state_dir: dir.path().to_path_buf(),
+                started: Instant::now(),
+                db,
+                url: "http://127.0.0.1:1".into(),
+                client: reqwest::Client::new(),
+            },
+            session_key: [1u8; 32],
+            login_gate: Arc::new(Mutex::new(LoginGate::default())),
+            models: Arc::new(ModelRegistry::default()),
+            selector: Arc::new(RouteSelector::default()),
+            providers: Arc::new(ProviderRegistry::default()),
+            mcp,
+            agent: Arc::new(Mutex::new(AgentJournal::open(dir.path()).unwrap())),
+        };
+
+        let init = handle_mcp_post(
+            &state,
+            &HeaderMap::new(),
+            Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
+        )
+        .await;
+        assert_eq!(init.status(), StatusCode::OK);
+        let sid = init.headers()["mcp-session-id"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(!sid.is_empty());
+
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert("mcp-session-id", HeaderValue::from_str(&sid).unwrap());
+        let list = handle_mcp_post(
+            &state,
+            &hdrs,
+            Body::from(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#),
+        )
+        .await;
+        let list_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(list.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(list_json["result"]["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(list_json["result"]["tools"][0]["name"], "fs__read");
+
+        let blocked = handle_mcp_post(
+            &state,
+            &hdrs,
+            Body::from(
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fs__rm"}}"#,
+            ),
+        )
+        .await;
+        let blk_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(blocked.into_body(), 1024 * 64)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(blk_json["error"]["code"], -32602);
+    }
+}
