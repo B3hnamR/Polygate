@@ -18,6 +18,8 @@ struct Request<'a> {
     token: Option<String>,
     freebuff: Option<super::freebuff_http::Transport>,
     zai: Option<super::zai_http::Transport>,
+    #[serde(rename = "zaiMail")]
+    zai_mail: Option<super::zai_mail_http::Transport>,
     qwenwork: Option<super::qwenwork_http::Transport>,
     workbuddy: Option<super::workbuddy_http::Transport>,
     mcp: Option<super::mcp_http::Transport>,
@@ -66,6 +68,7 @@ pub(super) async fn handle(
     let input: Request<'_> = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_REQUEST)?;
     if let Some(transport) = input.freebuff {
         if input.zai.is_some()
+            || input.zai_mail.is_some()
             || input.qwenwork.is_some()
             || input.workbuddy.is_some()
             || input.token.is_some()
@@ -103,7 +106,8 @@ pub(super) async fn handle(
         return Ok(upstream(reply));
     }
     if let Some(transport) = input.zai {
-        if input.qwenwork.is_some()
+        if input.zai_mail.is_some()
+            || input.qwenwork.is_some()
             || input.workbuddy.is_some()
             || input.token.is_some()
             || input.provider.is_some()
@@ -113,6 +117,19 @@ pub(super) async fn handle(
             return Err(StatusCode::BAD_REQUEST);
         }
         let reply = super::zai_http::send(client, input.exit, input.url, transport).await?;
+        return Ok(upstream(reply));
+    }
+    if let Some(transport) = input.zai_mail {
+        if input.qwenwork.is_some()
+            || input.workbuddy.is_some()
+            || input.token.is_some()
+            || input.provider.is_some()
+            || input.mcp.is_some()
+            || input.chat.is_some()
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let reply = super::zai_mail_http::send(client, input.exit, input.url, transport).await?;
         return Ok(upstream(reply));
     }
     if let Some(transport) = input.qwenwork {

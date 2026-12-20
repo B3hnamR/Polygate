@@ -49,6 +49,7 @@ mod workbuddy_http;
 mod zai_http;
 #[cfg(test)]
 mod zai_http_tests;
+mod zai_mail_http;
 use axum::Router;
 use http::{Backend, dispatch};
 

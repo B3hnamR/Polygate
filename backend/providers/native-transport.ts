@@ -100,6 +100,32 @@ export function zaiSender(
   };
 }
 
+export type ZaiMailOperation = 'cfApi' | 'inboxProbe' | 'inboxFetch';
+export type ZaiMailMultipartPart = {
+  name: string;
+  filename?: string;
+  contentType?: string;
+  value: string;
+};
+
+export function zaiMailSender(
+  url: string,
+  operation: ZaiMailOperation,
+  opts: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    multipart?: ZaiMailMultipartPart[];
+  } = {},
+): CompatibleSender | undefined {
+  if (!hasCompatibleTransport()) return;
+  return (exit, signal) => {
+    signal.throwIfAborted();
+    const bytes = Buffer.from(JSON.stringify({ exit, url, zaiMail: { operation, ...opts } }));
+    return sendNative(bytes, signal);
+  };
+}
+
 export type QwenworkOperation =
   | 'deviceTokenRefresh'
   | 'deviceTokenPoll'

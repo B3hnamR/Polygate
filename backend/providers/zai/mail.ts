@@ -16,6 +16,8 @@ import {
   validDomainPolicy,
 } from './mail-policy';
 import type { ZaiMailDomain, ZaiMailSettings } from '../../types';
+import { selectedFetch } from '../../routing/selected-fetch';
+import { zaiMailSender, type ZaiMailMultipartPart } from '../native-transport';
 import { zaiState } from './pool';
 
 const CF_API = 'https://api.cloudflare.com/client/v4';
@@ -338,23 +340,43 @@ function scrub(msg: string, extraSecrets: string[]): string {
 async function cfCall<T = any>(
   method: string,
   path: string,
-  opts: { body?: any; override?: CfAuthOverride; rawBody?: BodyInit } = {}
+  opts: { body?: any; override?: CfAuthOverride; rawBody?: BodyInit; multipart?: ZaiMailMultipartPart[] } = {}
 ): Promise<T> {
   const { headers, secrets } = cfHeaders(opts.override);
   const reqHeaders: Record<string, string> = { ...headers };
-  let body: BodyInit | undefined = opts.rawBody;
-  if (body === undefined && opts.body !== undefined) {
+  const url = `${CF_API}${path}`;
+  const jsonBody = opts.rawBody === undefined && !opts.multipart && opts.body !== undefined
+    ? JSON.stringify(opts.body)
+    : undefined;
+  if (jsonBody !== undefined) {
     reqHeaders['content-type'] = 'application/json';
-    body = JSON.stringify(opts.body);
+  }
+  const sender = opts.rawBody === undefined
+    ? zaiMailSender(url, 'cfApi', {
+      method,
+      headers: reqHeaders,
+      ...(jsonBody !== undefined ? { body: jsonBody } : {}),
+      ...(opts.multipart ? { multipart: opts.multipart } : {}),
+    })
+    : undefined;
+  let body: BodyInit | undefined = opts.rawBody ?? jsonBody;
+  if (!sender && opts.multipart) {
+    const form = new FormData();
+    for (const part of opts.multipart) {
+      const blob = new Blob([part.value], { type: part.contentType || 'application/octet-stream' });
+      if (part.filename) form.append(part.name, blob, part.filename);
+      else form.append(part.name, blob);
+    }
+    body = form;
   }
   let r: Response;
   try {
-    r = await fetch(`${CF_API}${path}`, {
+    r = await selectedFetch(url, {
       method,
       headers: reqHeaders,
       body,
       signal: AbortSignal.timeout(30_000),
-    });
+    }, sender);
   } catch (e: any) {
     throw new GatewayError(`Cloudflare API unreachable: ${scrub(String(e?.message || e), secrets)}`, 502);
   }
@@ -587,10 +609,11 @@ export async function testWorkerInbox(rawUrl?: string, rawSecret?: string): Prom
   let workersDevBlocked = false;
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      const r = await fetch(`${inboxUrl}?k=${encodeURIComponent(secret)}`, {
+      const probeUrl = `${inboxUrl}?k=${encodeURIComponent(secret)}`;
+      const r = await selectedFetch(probeUrl, {
         signal: AbortSignal.timeout(8_000),
         redirect: 'manual',
-      });
+      }, zaiMailSender(probeUrl, 'inboxProbe'));
       workersDevBlocked = false;
       lastStatus = r.status;
       if (r.status === 200) {
@@ -649,24 +672,26 @@ export async function deployMailWorker(opts: CfAuthOverride & { workerName?: str
     mail.inboxSecret ||
     randomBytes(24).toString('base64url');
 
-  const form = new FormData();
-  form.append(
-    'metadata',
-    new Blob(
-      [
-        JSON.stringify({
-          main_module: 'index.js',
-          compatibility_date: '2025-01-01',
-          bindings: [
-            { type: 'kv_namespace', name: 'MAIL', namespace_id: kvId },
-            { type: 'secret_text', name: 'INBOX_SECRET', text: secret },
-          ],
-        }),
-      ],
-      { type: 'application/json' }
-    )
-  );
-  form.append('index.js', new Blob([mailWorkerSource], { type: 'application/javascript+module' }), 'index.js');
+  const multipart: ZaiMailMultipartPart[] = [
+    {
+      name: 'metadata',
+      contentType: 'application/json',
+      value: JSON.stringify({
+        main_module: 'index.js',
+        compatibility_date: '2025-01-01',
+        bindings: [
+          { type: 'kv_namespace', name: 'MAIL', namespace_id: kvId },
+          { type: 'secret_text', name: 'INBOX_SECRET', text: secret },
+        ],
+      }),
+    },
+    {
+      name: 'index.js',
+      filename: 'index.js',
+      contentType: 'application/javascript+module',
+      value: mailWorkerSource,
+    },
+  ];
 
   if (initialRevision !== mailRevisionOf(scope)) throw new GatewayError('Mail settings changed while preparing deployment. Review settings and retry.', 409);
 
@@ -677,7 +702,7 @@ export async function deployMailWorker(opts: CfAuthOverride & { workerName?: str
   persist();
 
   await cfCall('PUT', `/accounts/${accountId}/workers/scripts/${encodeURIComponent(workerName)}`, {
-    rawBody: form,
+    multipart,
     override: opts,
   });
 
@@ -887,7 +912,8 @@ export async function fetchInboxMessages(toAddress?: string, kind?: 'link' | 'co
     u.searchParams.set('to', toAddress);
     if (kind) u.searchParams.set('kind', kind);
   }
-  const r = await fetch(u.toString(), { signal: AbortSignal.timeout(10_000), redirect: 'manual' });
+  const fetchUrl = u.toString();
+  const r = await selectedFetch(fetchUrl, { signal: AbortSignal.timeout(10_000), redirect: 'manual' }, zaiMailSender(fetchUrl, 'inboxFetch'));
   if (!r.ok) {
     await r.body?.cancel().catch(() => {});
     throw new GatewayError(`Worker inbox answered HTTP ${r.status}`, r.status === 401 ? 401 : 502);
