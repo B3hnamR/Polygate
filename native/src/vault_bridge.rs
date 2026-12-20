@@ -67,6 +67,10 @@ mod messages_bridge;
 mod network_route;
 #[path = "providers/opencode/bridge_policy.rs"]
 mod opencode_bridge_policy;
+#[path = "providers/opencode/identity_policy.rs"]
+mod opencode_identity_policy;
+#[path = "providers/opencode/server_policy.rs"]
+mod opencode_server_policy;
 #[path = "routing/order_bridge.rs"]
 mod order_bridge;
 #[path = "providers/payload_bridge.rs"]
