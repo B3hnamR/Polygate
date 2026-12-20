@@ -95,32 +95,44 @@ pub async fn handle_mcp_post(state: &StandaloneState, headers: &HeaderMap, body:
             rpc_result(id, json!({ "tools": tools }), incoming_sid.as_deref())
         }
         "tools/call" => {
-            let tool_name = req
-                .get("params")
-                .and_then(|p| p.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+            let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             let Some(spec) = state.mcp.resolve_tool(tool_name) else {
                 return rpc_error(id, -32602, "Tool not found or disabled");
             };
-            state.mcp.record_call(super::mcp_hub::McpCallLog {
-                ts_ms: now,
-                server_id: spec.server_id.clone(),
-                tool: spec.name.clone(),
-                ok: true,
-                duration_ms: 0,
-            });
-            rpc_result(
-                id,
-                json!({
+            let result = if let Some(url) = state.mcp.server_url(&spec.server_id) {
+                super::native_mcp_client::call_http_tool(
+                    &state.backend.client,
+                    &url,
+                    &spec.name,
+                    args,
+                )
+                .await
+            } else {
+                Ok(json!({
                     "content": [{
                         "type": "text",
                         "text": format!("Dispatched native MCP tool {}", spec.exposed_name)
                     }],
                     "isError": false,
-                }),
-                incoming_sid.as_deref(),
-            )
+                }))
+            };
+            let ok = result.is_ok();
+            state.mcp.record_call(super::mcp_hub::McpCallLog {
+                ts_ms: now,
+                server_id: spec.server_id.clone(),
+                tool: spec.name.clone(),
+                ok,
+                duration_ms: now_ms().saturating_sub(now),
+            });
+            match result {
+                Ok(val) => rpc_result(id, val, incoming_sid.as_deref()),
+                Err(err) => rpc_error(id, -32000, &err),
+            }
         }
         _ => rpc_error(id, -32601, "Method not found"),
     }

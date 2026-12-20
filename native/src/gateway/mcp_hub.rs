@@ -113,6 +113,10 @@ impl McpHub {
         out
     }
 
+    pub fn server_url(&self, server_id: &str) -> Option<String> {
+        self.inner.lock().ok()?.servers.get(server_id)?.url.clone()
+    }
+
     pub fn resolve_tool(&self, exposed_name: &str) -> Option<McpToolSpec> {
         self.visible_tools()
             .into_iter()

@@ -1,0 +1,127 @@
+//! Unified native Rust Agent tool dispatcher connecting `native_agent_loop`
+//! policy checks with sandboxed `native_agent_tools` execution.
+#![allow(dead_code)]
+use super::native_agent_loop::AgentPolicy;
+use super::native_agent_tools;
+use serde_json::{Value, json};
+use std::path::Path;
+
+pub async fn execute_tool(
+    workspace_root: &Path,
+    policy: &AgentPolicy,
+    name: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    if !policy.tool_permitted(name) {
+        return Err(format!("Tool denied by policy: {name}"));
+    }
+    match name {
+        "read_file" | "read" => {
+            let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
+            let offset = args
+                .get("offset")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize);
+            native_agent_tools::read_file_tool(workspace_root, rel, offset, limit)
+                .map_err(str::to_owned)
+        }
+        "write_file" | "write" => {
+            let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
+            let content = args.get("content").and_then(Value::as_str).unwrap_or("");
+            native_agent_tools::write_file_tool(workspace_root, rel, content).map_err(str::to_owned)
+        }
+        "list_dir" => {
+            let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
+            native_agent_tools::list_dir_tool(workspace_root, rel).map_err(str::to_owned)
+        }
+        "search_text" | "grep" => {
+            let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+            let max_hits = args.get("maxHits").and_then(Value::as_u64).unwrap_or(50) as usize;
+            native_agent_tools::search_text_tool(workspace_root, query, max_hits)
+                .map_err(str::to_owned)
+        }
+        "run_command" => {
+            let program = args.get("program").and_then(Value::as_str).unwrap_or("");
+            if program.is_empty() {
+                return Err("missing_program".to_owned());
+            }
+            let cmd_args: Vec<String> = args
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let timeout = args
+                .get("timeoutMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(15_000);
+            native_agent_tools::run_command_tool(workspace_root, program, &cmd_args, timeout)
+                .await
+                .map_err(str::to_owned)
+        }
+        _ => Err(format!("Unknown tool: {name}")),
+    }
+}
+
+pub fn built_in_tool_schemas() -> Vec<Value> {
+    vec![
+        json!({ "name": "read_file", "description": "Read a sandboxed workspace file" }),
+        json!({ "name": "write_file", "description": "Atomically write a sandboxed workspace file" }),
+        json!({ "name": "list_dir", "description": "List files inside a workspace directory" }),
+        json!({ "name": "search_text", "description": "Search literal text across workspace files" }),
+        json!({ "name": "run_command", "description": "Run a bounded command inside the workspace" }),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn executes_allowed_tools_and_blocks_denied_and_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut policy = AgentPolicy::default();
+        policy.denied_tools.insert("run_command".into());
+
+        let wrote = execute_tool(
+            dir.path(),
+            &policy,
+            "write_file",
+            &json!({ "path": "a.txt", "content": "hello world" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(wrote["bytes"], 11);
+
+        let read = execute_tool(dir.path(), &policy, "read", &json!({ "path": "a.txt" }))
+            .await
+            .unwrap();
+        assert_eq!(read["content"], "1: hello world");
+
+        assert!(
+            execute_tool(
+                dir.path(),
+                &policy,
+                "run_command",
+                &json!({ "program": "echo" }),
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            execute_tool(dir.path(), &policy, "read_file", &json!({ "path": "../x" }))
+                .await
+                .unwrap_err(),
+            "path_traversal_denied"
+        );
+        assert_eq!(built_in_tool_schemas().len(), 5);
+    }
+}
