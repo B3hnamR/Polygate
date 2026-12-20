@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { logEvent } from './logbook';
 import { GatewayError } from './queue';
 import { redactError } from './state';
-import { findBunExecutable } from './providers/zai/captcha';
 import {
   defaultPlaywrightBrowsersDir, findBundledPlaywrightBrowsersDir, hasRunnablePlaywrightChromium,
   playwrightBrowsersDir, writablePlaywrightBrowsersDir,
@@ -52,23 +52,70 @@ export function findChromiumExecutable(): string {
   return '';
 }
 
-export function browserStatus() {
-  const executable = findChromiumExecutable();
-  const cli = findPlaywrightCli();
-  return { available: Boolean(executable), executable, installDir: browserInstallDir(), canInstall: Boolean(cli), install: installStatus() };
+const DEFAULT_CHROMIUM_REVISION = '1248';
+const DEFAULT_CHROMIUM_VERSION = '156.0.8078.4';
+
+export type ChromiumSpec = {
+  revision: string;
+  version: string;
+  platform: 'win64' | 'linux64' | 'mac-x64' | 'mac-arm64';
+  url: string;
+  executableRel: string;
+};
+
+export function resolveChromiumSpec(manifestPath?: string): ChromiumSpec {
+  let revision = DEFAULT_CHROMIUM_REVISION;
+  let version = DEFAULT_CHROMIUM_VERSION;
+  const candidate = manifestPath || resolve(process.cwd(), 'node_modules', 'playwright-core', 'browsers.json');
+  if (candidate && existsSync(candidate)) {
+    try {
+      const parsed = JSON.parse(readFileSync(candidate, 'utf8'));
+      const entry = Array.isArray(parsed?.browsers) ? parsed.browsers.find((b: any) => b?.name === 'chromium') : undefined;
+      if (entry && /^\d+$/.test(String(entry.revision || '')) && /^\d+(?:\.\d+)+$/.test(String(entry.browserVersion || ''))) {
+        revision = String(entry.revision);
+        version = String(entry.browserVersion);
+      }
+    } catch { /* fall back to pinned revision */ }
+  }
+  const platform: ChromiumSpec['platform'] =
+    process.platform === 'win32' ? 'win64'
+      : process.platform === 'darwin' ? (process.arch === 'arm64' ? 'mac-arm64' : 'mac-x64')
+        : 'linux64';
+  const executableRel =
+    platform === 'win64' ? 'chrome-win64/chrome.exe'
+      : platform === 'linux64' ? 'chrome-linux64/chrome'
+        : `chrome-${platform}/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing`;
+  return {
+    revision,
+    version,
+    platform,
+    url: `https://storage.googleapis.com/chrome-for-testing-public/${version}/${platform}/chrome-${platform}.zip`,
+    executableRel,
+  };
 }
 
-function findPlaywrightCli(): string {
-  const roots = [
-    resolve(process.cwd(), 'node_modules', 'playwright-core', 'cli.js'),
-    resolve(dirname(import.meta.dir), 'node_modules', 'playwright-core', 'cli.js'),
-    ...(typeof (process as any).resourcesPath === 'string'
-      ? [join((process as any).resourcesPath, 'playwright', 'cli.js')]
-      : []),
-    resolve(import.meta.dir, 'playwright', 'cli.js'),
-  ];
-  for (const candidate of roots) if (existsSync(candidate)) return candidate;
-  return '';
+export function browserStatus() {
+  const executable = findChromiumExecutable();
+  return { available: Boolean(executable), executable, installDir: browserInstallDir(), canInstall: true, install: installStatus() };
+}
+
+function extractArchive(zipPath: string, targetDir: string): Promise<string> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn('tar', ['-xf', zipPath, '-C', targetDir], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout = (stdout + chunk).slice(-20_000); });
+    child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-20_000); });
+    const timer = setTimeout(() => { child.kill(); reject(new Error('Chromium extraction timed out')); }, 180_000);
+    child.once('error', err => { clearTimeout(timer); reject(err); });
+    child.once('close', code => {
+      clearTimeout(timer);
+      if (code === 0) resolvePromise(stdout);
+      else reject(new Error(stderr || `tar exited with code ${code}`));
+    });
+  });
 }
 
 export type BrowserInstallJob = {
@@ -87,39 +134,37 @@ export function installStatus(): BrowserInstallJob { return { ...installJob }; }
 export async function installChromium(force = false): Promise<BrowserInstallJob> {
   if (installJob.running) return installStatus();
   installJob = { running: true, ok: false, output: '', error: '', startedAt: Date.now(), finishedAt: 0 };
+  const tempZip = join(tmpdir(), `polygate-chromium-${Date.now()}.zip`);
   try {
-    const cli = findPlaywrightCli();
-    if (!cli) throw new Error('The Playwright installer is not available in this build.');
+    const spec = resolveChromiumSpec(
+      resolve(dirname(import.meta.dir), 'node_modules', 'playwright-core', 'browsers.json'),
+    );
     const dir = browserInstallDir();
-    const args = [cli, 'install', ...(force ? ['--force'] : []), 'chromium'];
-    const output = await new Promise<string>((resolvePromise, reject) => {
-      const child = spawn(findBunExecutable(), args, {
-        env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: dir },
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      let stdout = '', stderr = '';
-      child.stdout.on('data', chunk => { stdout = (stdout + chunk).slice(-200_000); });
-      child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-20_000); });
-      const timer = setTimeout(() => { child.kill(); reject(new Error('Chromium download timed out')); }, 600_000);
-      child.once('error', err => { clearTimeout(timer); reject(err); });
-      child.once('close', code => {
-        clearTimeout(timer);
-        if (code === 0) resolvePromise(stdout);
-        else reject(new Error(stderr || `Playwright installer exited with code ${code}`));
-      });
-    });
-    if (!hasRunnablePlaywrightChromium(dir) && !findChromiumExecutable()) {
+    const targetDir = join(dir, `chromium-${spec.revision}`);
+    const exePath = join(targetDir, spec.executableRel);
+    if (!force && existsSync(exePath)) {
+      installJob.ok = true;
+      installJob.output = `Chromium ${spec.version} already installed at ${exePath}`;
+      return installStatus();
+    }
+    mkdirSync(targetDir, { recursive: true });
+    const resp = await fetch(spec.url, { signal: AbortSignal.timeout(600_000) });
+    if (!resp.ok) throw new Error(`Chromium download answered HTTP ${resp.status}`);
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    writeFileSync(tempZip, bytes);
+    await extractArchive(tempZip, targetDir);
+    if (!existsSync(exePath) && !hasRunnablePlaywrightChromium(dir) && !findChromiumExecutable()) {
       throw new Error('Chromium was downloaded but no runnable browser was found.');
     }
     installJob.ok = true;
-    installJob.output = redactError(output.trim(), 4000);
-    logEvent('info', 'browser', `Chromium ready at ${findChromiumExecutable() || dir}`);
+    installJob.output = `Installed Chromium ${spec.version} (${spec.platform}) to ${targetDir}`;
+    logEvent('info', 'browser', `Chromium ready at ${findChromiumExecutable() || exePath}`);
   } catch (e: any) {
     installJob.ok = false;
     installJob.error = redactError(String(e?.message || e), 1500);
     logEvent('warn', 'browser', `Chromium install failed: ${installJob.error}`);
   } finally {
+    try { rmSync(tempZip, { force: true }); } catch { /* ignore */ }
     installJob.running = false;
     installJob.finishedAt = Date.now();
   }
@@ -152,4 +197,4 @@ export async function loadChromium(): Promise<any> {
   throw new GatewayError('The Playwright browser driver is not available in this build.', 500, 'browser_driver_missing');
 }
 
-export const __browserTest = { chromiumInDir, revisionOf, findPlaywrightCli };
+export const __browserTest = { chromiumInDir, revisionOf, resolveChromiumSpec };

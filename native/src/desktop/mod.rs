@@ -1,3 +1,4 @@
+mod chromium;
 mod tray;
 mod window;
 use crate::gateway::{Gateway, ORIGIN};
