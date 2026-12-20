@@ -10,6 +10,7 @@ mod compatible_exit;
 #[cfg(test)]
 mod compatible_tests;
 mod dashboard;
+mod deepai_http;
 #[cfg(test)]
 mod dispatch_tests;
 mod events;

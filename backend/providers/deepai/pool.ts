@@ -1,4 +1,4 @@
-import {nativeSender} from '../native-transport';
+import {deepaiSender, nativeSender, type DeepaiOperation} from '../native-transport';
 import { settings, persist, redactError, deepaiPolicy, DEEPAI_ID, DEEPAI_BASE } from '../../state';
 import {
   ERROR_STALE_MS,
@@ -468,6 +468,38 @@ export function buildDeepaiHeaders(
   return headers;
 }
 
+function deepaiTransportSender(url: string, init: RequestInit) {
+  const headers = Object.fromEntries(new Headers(init.headers));
+  const method = (init.method || 'GET').toUpperCase();
+  let pathname = '';
+  try { pathname = new URL(url).pathname; } catch { return undefined; }
+  if (method === 'POST' && (pathname.endsWith('/deepai_code/chat/completions') || pathname.endsWith('/deepai_code/responses'))) {
+    return typeof init.body === 'string' ? nativeSender(url, undefined, init.body, { kind: 'deepai', headers }) : undefined;
+  }
+  let op: DeepaiOperation | undefined;
+  if (method === 'GET' && pathname.endsWith('/deepai_code/models')) op = 'models';
+  else if (method === 'GET' && pathname.endsWith('/deepai_code/theos')) op = 'theos';
+  else if (method === 'GET' && pathname.endsWith('/get_usage_summary')) op = 'usageSummary';
+  else if (method === 'POST' && (pathname.endsWith('/desktop_auth/exchange/') || pathname.endsWith('/desktop_auth/exchange/v2/'))) op = 'authExchange';
+  else if (method === 'POST' && pathname.endsWith('/deepai_code/web_search')) op = 'webSearch';
+  else if (method === 'POST' && pathname.endsWith('/deepai_code/find_service')) op = 'findService';
+  else if (method === 'POST' && pathname.endsWith('/speech_to_text')) op = 'speechToText';
+  if (!op) return undefined;
+  if (op === 'speechToText') {
+    const raw = init.body instanceof Uint8Array ? Buffer.from(init.body) : typeof init.body === 'string' ? Buffer.from(init.body) : undefined;
+    return raw ? deepaiSender(url, op, headers, { bodyBase64: raw.toString('base64') }) : undefined;
+  }
+  if (method === 'POST') {
+    const body = typeof init.body === 'string'
+      ? init.body
+      : init.body instanceof Uint8Array
+        ? Buffer.from(init.body).toString('utf8')
+        : undefined;
+    return body ? deepaiSender(url, op, headers, { body }) : undefined;
+  }
+  return deepaiSender(url, op, headers);
+}
+
 /**
  * Performs an upstream fetch that never follows HTTP redirects (3xx -> normalized 401 auth_required JSON).
  */
@@ -476,12 +508,7 @@ export async function deepaiFetch(
   init: RequestInit,
   routeId?: string,
 ): Promise<Response> {
-  // Preserve the serialized request exactly. Catalog, session, and extension calls
-  // have separate contracts and must stay outside the generation adapter.
-  const generation = init.method === 'POST' && /\/deepai_code\/(?:chat\/completions|responses)$/.test(url);
-  const send = generation && typeof init.body === 'string'
-    ? nativeSender(url, undefined, init.body, {kind:'deepai',headers:Object.fromEntries(new Headers(init.headers))})
-    : undefined;
+  const send = deepaiTransportSender(url, init);
   const res = await networkFetch(url, { ...init, redirect: 'manual' }, deepaiRouteId(routeId), send);
   if (res.status >= 300 && res.status < 400) {
     await res.body?.cancel().catch(() => {});

@@ -1,5 +1,5 @@
 use super::compatible_exit::Exit;
-use super::{qwenwork_http, workbuddy_http, zai_mail_http};
+use super::{deepai_http, qwenwork_http, workbuddy_http, zai_mail_http};
 use axum::{
     Router,
     extract::Request,
@@ -355,6 +355,135 @@ async fn zai_mail_http_validates_cf_api_multipart_and_inbox_queries() {
             direct_exit(),
             format!("{base}/inbox?k=secret&kind=all"),
             fetch_bad_kind
+        )
+        .await
+        .unwrap_err(),
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn deepai_http_validates_operations_headers_and_base64_multipart() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().fallback(any(|headers: HeaderMap, req: Request| async move {
+        let method = req.method().to_string();
+        let path = req.uri().path().to_owned();
+        let body = axum::body::to_bytes(req.into_body(), 1024 * 1024)
+            .await
+            .unwrap_or_default();
+        (
+            StatusCode::OK,
+            axum::Json(json!({
+                "method": method,
+                "path": path,
+                "has_key": headers.contains_key("api-key"),
+                "body": String::from_utf8_lossy(&body).into_owned(),
+            })),
+        )
+    }));
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    // Models GET requires api-key
+    let ok_models: deepai_http::Transport = serde_json::from_value(json!({
+        "operation": "models",
+        "headers": { "api-key": "da-tok", "x-deepai-code-theos": "1" }
+    }))
+    .unwrap();
+    let data: serde_json::Value = deepai_http::send(
+        &client,
+        direct_exit(),
+        format!("{base}/deepai_code/models"),
+        ok_models,
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(data["method"], "GET");
+    assert_eq!(data["has_key"], true);
+
+    // AuthExchange POST allows no api-key
+    let ok_auth: deepai_http::Transport = serde_json::from_value(json!({
+        "operation": "authExchange",
+        "headers": { "content-type": "application/json" },
+        "body": "{\"code\":\"abc\"}"
+    }))
+    .unwrap();
+    let data: serde_json::Value = deepai_http::send(
+        &client,
+        direct_exit(),
+        format!("{base}/desktop_auth/exchange/v2/"),
+        ok_auth,
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(data["method"], "POST");
+    assert_eq!(data["has_key"], false);
+    assert_eq!(data["body"], "{\"code\":\"abc\"}");
+
+    // SpeechToText decodes base64 multipart body ("hello" = "aGVsbG8=")
+    let ok_stt: deepai_http::Transport = serde_json::from_value(json!({
+        "operation": "speechToText",
+        "headers": { "api-key": "da-tok", "content-type": "multipart/form-data; boundary=xyz" },
+        "bodyBase64": "aGVsbG8="
+    }))
+    .unwrap();
+    let data: serde_json::Value = deepai_http::send(
+        &client,
+        direct_exit(),
+        format!("{base}/speech_to_text"),
+        ok_stt,
+    )
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(data["body"], "hello");
+
+    // Reject missing api-key on Theos
+    let bad_theos: deepai_http::Transport = serde_json::from_value(json!({
+        "operation": "theos",
+        "headers": {}
+    }))
+    .unwrap();
+    assert_eq!(
+        deepai_http::send(
+            &client,
+            direct_exit(),
+            format!("{base}/deepai_code/theos"),
+            bad_theos
+        )
+        .await
+        .unwrap_err(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Reject invalid base64 on SpeechToText
+    let bad_stt: deepai_http::Transport = serde_json::from_value(json!({
+        "operation": "speechToText",
+        "headers": { "api-key": "da-tok", "content-type": "multipart/form-data; boundary=xyz" },
+        "bodyBase64": "!!!"
+    }))
+    .unwrap();
+    assert_eq!(
+        deepai_http::send(
+            &client,
+            direct_exit(),
+            format!("{base}/speech_to_text"),
+            bad_stt
         )
         .await
         .unwrap_err(),

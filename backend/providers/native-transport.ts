@@ -73,6 +73,29 @@ export function freebuffSender(url:string,operation:'catalog'|'bearerChat'|'webC
   };
 }
 
+export type DeepaiOperation =
+  | 'models'
+  | 'theos'
+  | 'usageSummary'
+  | 'authExchange'
+  | 'webSearch'
+  | 'findService'
+  | 'speechToText';
+
+export function deepaiSender(
+  url: string,
+  operation: DeepaiOperation,
+  headers: Record<string, string>,
+  payload?: { body?: string; bodyBase64?: string },
+): CompatibleSender | undefined {
+  if (!hasCompatibleTransport()) return;
+  return (exit, signal) => {
+    signal.throwIfAborted();
+    const bytes = Buffer.from(JSON.stringify({ exit, url, deepai: { operation, headers, ...payload } }));
+    return sendNative(bytes, signal);
+  };
+}
+
 export type ZaiOperation =
   | 'balance'
   | 'billingPreview'
