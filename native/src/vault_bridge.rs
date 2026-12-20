@@ -65,6 +65,8 @@ mod mcp;
 mod messages_bridge;
 #[path = "routing/network.rs"]
 mod network_route;
+#[path = "providers/opencode/bridge_policy.rs"]
+mod opencode_bridge_policy;
 #[path = "routing/order_bridge.rs"]
 mod order_bridge;
 #[path = "providers/payload_bridge.rs"]

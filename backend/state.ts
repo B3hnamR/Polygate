@@ -173,6 +173,7 @@ export const edgePolicy=bindings?.edgePolicy;
 export const explainPolicy=bindings?.explainPolicy;
 export const backupPolicy=bindings?.backupPolicy;
 export const pickNetworkRoute=bindings?.pickRoute;
+export const opencodeBridgePolicy=bindings?.opencodeBridgePolicy;
 export const inspectCompatibleError=bindings?.inspectError;
 export const compatibleLimit=bindings?.chatLimit;
 export const encodeCompatibleChat=bindings?.encodeChat;
