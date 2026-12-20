@@ -96,7 +96,7 @@ export function buildIpThrottleHeadersPolicy(
     {
       op: 'build_ip_throttle_headers',
       free_tier_msg: freeTierMsg,
-      cooldown_ms: Math.max(0, Math.trunc(cooldownMs)),
+      cooldown_ms: Number.isFinite(cooldownMs) ? cooldownMs : 0,
       shape_ok: shapeOk ?? null,
       log_id: logId ?? null,
     },

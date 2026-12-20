@@ -6,7 +6,8 @@ use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
 static V2_UA_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^opencode/[a-z0-9-]+/(\d+)\.\d+\.\d+/[a-z0-9-]+$").expect("valid regex")
+    Regex::new(r"(?i-u)^opencode/[a-z0-9-]+/([0-9]+)\.[0-9]+\.[0-9]+/[a-z0-9-]+$")
+        .expect("valid regex")
 });
 static PLATFORM_SENTENCE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r" ?Commands run on .+? using .+?\.").expect("valid regex"));
@@ -32,7 +33,7 @@ fn is_free_tier_cli_gate_error(status: u16, err_type: &str, err_msg: &str) -> bo
 }
 
 fn is_valid_v2_user_agent(ua: &str) -> bool {
-    let trimmed = ua.trim();
+    let trimmed = crate::opencode_js::trim(ua);
     V2_UA_RE
         .captures(trimmed)
         .and_then(|c| c[1].parse::<u64>().ok())
@@ -53,7 +54,7 @@ fn resolve_ip_throttle_status(
 
 fn build_ip_throttle_headers(
     free_tier_msg: &str,
-    cooldown_ms: u64,
+    cooldown_ms: f64,
     shape_ok: Option<bool>,
     log_id: Option<&str>,
 ) -> Value {
@@ -65,15 +66,15 @@ fn build_ip_throttle_headers(
     if free_tier_msg.is_empty() {
         return Value::Object(headers);
     }
-    let base_ms = if cooldown_ms == 0 {
-        30_000
+    let base_ms = if cooldown_ms == 0.0 {
+        30_000.0
     } else {
         cooldown_ms
     };
-    let retry_after_sec = base_ms.div_ceil(1000).max(1);
+    let retry_after_sec = (base_ms / 1000.0).ceil().max(1.0);
     headers.insert(
         "Retry-After".to_owned(),
-        Value::String(retry_after_sec.to_string()),
+        Value::String(crate::opencode_js::number(retry_after_sec)),
     );
     let gate = if shape_ok == Some(false) {
         "shape-rejected"
@@ -98,7 +99,7 @@ fn without_platform(description: &str) -> String {
         }
     }
     out.push_str(&description[cursor..]);
-    out.trim().to_owned()
+    crate::opencode_js::trim(&out).to_owned()
 }
 
 fn build_placeholder_note(appended_names: &[String]) -> String {
@@ -126,7 +127,7 @@ fn get_tool_name(tool: &Value) -> String {
         return String::new();
     };
     if let Some(name) = obj.get("name").and_then(Value::as_str) {
-        return name.trim().to_owned();
+        return crate::opencode_js::trim(name).to_owned();
     }
     if let Some(name) = obj
         .get("function")
@@ -134,7 +135,7 @@ fn get_tool_name(tool: &Value) -> String {
         .and_then(|f| f.get("name"))
         .and_then(Value::as_str)
     {
-        return name.trim().to_owned();
+        return crate::opencode_js::trim(name).to_owned();
     }
     String::new()
 }
@@ -157,7 +158,7 @@ enum Request {
     },
     BuildIpThrottleHeaders {
         free_tier_msg: String,
-        cooldown_ms: u64,
+        cooldown_ms: f64,
         shape_ok: Option<bool>,
         log_id: Option<String>,
     },
@@ -237,7 +238,7 @@ mod tests {
         assert!(is_valid_v2_user_agent("opencode/cli/2.6.3/win32"));
         assert!(!is_valid_v2_user_agent("opencode/cli/1.9.0/win32"));
         assert_eq!(resolve_ip_throttle_status(403, "msg", Some("429")), 429);
-        let hdrs = build_ip_throttle_headers("limited", 30_000, Some(false), Some("req-1"));
+        let hdrs = build_ip_throttle_headers("limited", 30_000.0, Some(false), Some("req-1"));
         assert_eq!(hdrs["X-OpenCode-Gate"], "shape-rejected");
         assert_eq!(hdrs["Retry-After"], "30");
         assert_eq!(hdrs["X-OpenCode-Log-Id"], "req-1");
