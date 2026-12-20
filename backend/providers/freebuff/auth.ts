@@ -16,6 +16,7 @@ import {
   withCliFlowAttributionPolicy,
 } from './auth-policy';
 import { networkFetch } from '../../transport';
+import { freebuffControlSender } from '../native-transport';
 import { addFreebuffAccount, freebuffRouteId, freebuffState } from './pool';
 import { codebuffBaseOf, freebuffSessions, probeFreebuffAccount } from './clients';
 import type { FreebuffAccount } from '../../types';
@@ -290,15 +291,19 @@ export async function startFreebuffLogin(opts: {
   activeFlow = flow;
 
   try {
+    const codeUrl = `${baseUrl}/api/auth/cli/code`;
+    const codeHeaders = { 'content-type': 'application/json' };
+    const codeBody = JSON.stringify({ fingerprintId });
     const resp = await networkFetch(
-      `${baseUrl}/api/auth/cli/code`,
+      codeUrl,
       {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ fingerprintId }),
+        headers: codeHeaders,
+        body: codeBody,
         signal: AbortSignal.any([flow.abort.signal, AbortSignal.timeout(20_000)]),
       },
       routeId,
+      freebuffControlSender(codeUrl, 'cliCode', codeHeaders, codeBody),
     );
     const raw = await resp.text().catch(() => '');
     let data: any = null;
@@ -394,13 +399,15 @@ async function pollFreebuffLogin(params: {
       url.searchParams.set('fingerprintHash', fingerprintHash);
       url.searchParams.set('expiresAt', expiresAt);
 
+      const statusUrl = url.toString();
       const resp = await networkFetch(
-        url.toString(),
+        statusUrl,
         {
           method: 'GET',
           signal: AbortSignal.any([flow.abort.signal, AbortSignal.timeout(15_000)]),
         },
         routeId,
+        freebuffControlSender(statusUrl, 'cliStatus', {}),
       );
       if (resp.ok) {
         const data = (await resp.json().catch(() => null)) as { user?: Record<string, any> } | null;
@@ -457,22 +464,26 @@ export async function freebuffLogoutAccount(
     throw new GatewayError('CLI logout applies only to Bearer PAT accounts', 400);
   }
   const baseUrl = codebuffBaseOf();
+  const logoutUrl = `${baseUrl}/api/auth/cli/logout`;
+  const logoutHeaders = {
+    authorization: `Bearer ${acct.token}`,
+    'content-type': 'application/json',
+  };
+  const logoutBody = JSON.stringify({
+    ...(acct.userId ? { userId: acct.userId } : {}),
+    ...(acct.fingerprintId ? { fingerprintId: acct.fingerprintId } : {}),
+    ...(acct.fingerprintHash ? { fingerprintHash: acct.fingerprintHash } : {}),
+  });
   const resp = await networkFetch(
-    `${baseUrl}/api/auth/cli/logout`,
+    logoutUrl,
     {
       method: 'POST',
-      headers: {
-        authorization: `Bearer ${acct.token}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        ...(acct.userId ? { userId: acct.userId } : {}),
-        ...(acct.fingerprintId ? { fingerprintId: acct.fingerprintId } : {}),
-        ...(acct.fingerprintHash ? { fingerprintHash: acct.fingerprintHash } : {}),
-      }),
+      headers: logoutHeaders,
+      body: logoutBody,
       signal: AbortSignal.timeout(15_000),
     },
     routeId,
+    freebuffControlSender(logoutUrl, 'cliLogout', logoutHeaders, logoutBody),
   );
   await resp.body?.cancel().catch(() => {});
   if (!resp.ok && resp.status !== 401 && resp.status !== 404) {

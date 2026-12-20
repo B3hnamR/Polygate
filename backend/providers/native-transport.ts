@@ -73,6 +73,39 @@ export function freebuffSender(url:string,operation:'catalog'|'bearerChat'|'webC
   };
 }
 
+export type FreebuffControlOperation =
+  | 'adsAuction'
+  | 'adsImpression'
+  | 'cliCode'
+  | 'cliStatus'
+  | 'cliLogout'
+  | 'extrasGet'
+  | 'extrasPost'
+  | 'deviceCapabilities'
+  | 'deviceConnect'
+  | 'deviceRegister'
+  | 'deviceProject'
+  | 'deviceEvents'
+  | 'deviceAuthorize'
+  | 'deviceResults'
+  | 'workspaceRead'
+  | 'workspaceStream'
+  | 'workspaceSend';
+
+export function freebuffControlSender(
+  url: string,
+  operation: FreebuffControlOperation,
+  headers: Record<string, string>,
+  body?: string,
+): CompatibleSender | undefined {
+  if (!hasCompatibleTransport()) return;
+  return (exit, signal) => {
+    signal.throwIfAborted();
+    const bytes = Buffer.from(JSON.stringify({ exit, url, freebuffControl: { operation, headers, body } }));
+    return sendNative(bytes, signal);
+  };
+}
+
 export type DeepaiOperation =
   | 'models'
   | 'theos'

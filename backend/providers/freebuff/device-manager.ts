@@ -4,6 +4,7 @@ import path from 'node:path';
 import { GatewayError } from '../../queue';
 import { redactError, providerData } from '../../state';
 import { networkFetch } from '../../transport';
+import { freebuffControlSender } from '../native-transport';
 import { freebuffRouteId, freebuffState, maskSecret, registerFreebuffDeviceWorkerProbe } from './pool';
 import type { FreebuffDeviceWorkerSettings } from '../../types';
 import { MAX_NDJSON_BUFFER, DEVICE_HEARTBEAT_MS, WATCHDOG_MS, RECONNECT_DELAYS_MS, RECEIPT_MS, TOMBSTONE_MS, PRUNE_MS, DEVICE_SESSION_HEADER, DEVICE_TOKEN_HEADER, DEVICE_PROJECT_HEADER, resolveDeviceBearer, validateDeviceWorkerConfig } from './device-policy';
@@ -178,10 +179,12 @@ class FreebuffDeviceWorkerManager {
       while (!signal.aborted) {
         try {
           if (useConnect === undefined) {
+            const capUrl = `${apiBase}/api/v1/cloud/device-execution/capabilities?protocolVersion=3&connect=1`;
             const capResp = await networkFetch(
-              `${apiBase}/api/v1/cloud/device-execution/capabilities?protocolVersion=3&connect=1`,
+              capUrl,
               { method: 'GET', headers: authHeader, signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) },
               routeId,
+              freebuffControlSender(capUrl, 'deviceCapabilities', authHeader),
             );
             const capData: any = await capResp.json().catch(() => null);
             if (!capResp.ok) throw new Error(`device capabilities failed (${capResp.status})`);
@@ -194,18 +197,21 @@ class FreebuffDeviceWorkerManager {
 
           let body: ReadableStream<Uint8Array> | null = null;
           if (this.sessionId && this.sessionToken) {
+            const evUrl = `${apiBase}/api/v1/cloud/device-execution/${encodeURIComponent(this.sessionId)}/events`;
+            const evHeaders = {
+              ...authHeader,
+              [DEVICE_TOKEN_HEADER]: this.sessionToken,
+              accept: 'application/x-ndjson',
+            };
             const ev = await networkFetch(
-              `${apiBase}/api/v1/cloud/device-execution/${encodeURIComponent(this.sessionId)}/events`,
+              evUrl,
               {
                 method: 'GET',
-                headers: {
-                  ...authHeader,
-                  [DEVICE_TOKEN_HEADER]: this.sessionToken,
-                  accept: 'application/x-ndjson',
-                },
+                headers: evHeaders,
                 signal,
               },
               routeId,
+              freebuffControlSender(evUrl, 'deviceEvents', evHeaders),
             );
             if (ev.status === 410) {
               await ev.body?.cancel().catch(() => {});
@@ -221,30 +227,34 @@ class FreebuffDeviceWorkerManager {
 
           if (!body) {
             if (useConnect) {
+              const connUrl = `${apiBase}/api/v1/cloud/device-execution/connect`;
+              const connHeaders = { ...authHeader, 'content-type': 'application/json' };
+              const connBody = JSON.stringify({
+                registration: {
+                  protocolVersion: 3,
+                  deviceId: cfg.deviceId,
+                  bindingId: cfg.bindingId,
+                  context: {
+                    platform: process.platform,
+                    displayName: 'PolyGate',
+                    nativeTools: true,
+                    cwd: cwdCanon,
+                    rg: '',
+                  },
+                },
+                project: { id: cfg.projectId, name: cfg.projectName || 'Freebuff' },
+                ...(this.sessionId ? { sessionId: this.sessionId } : {}),
+              });
               const conn = await networkFetch(
-                `${apiBase}/api/v1/cloud/device-execution/connect`,
+                connUrl,
                 {
                   method: 'POST',
-                  headers: { ...authHeader, 'content-type': 'application/json' },
-                  body: JSON.stringify({
-                    registration: {
-                      protocolVersion: 3,
-                      deviceId: cfg.deviceId,
-                      bindingId: cfg.bindingId,
-                      context: {
-                        platform: process.platform,
-                        displayName: 'PolyGate',
-                        nativeTools: true,
-                        cwd: cwdCanon,
-                        rg: '',
-                      },
-                    },
-                    project: { id: cfg.projectId, name: cfg.projectName || 'Freebuff' },
-                    ...(this.sessionId ? { sessionId: this.sessionId } : {}),
-                  }),
+                  headers: connHeaders,
+                  body: connBody,
                   signal,
                 },
                 routeId,
+                freebuffControlSender(connUrl, 'deviceConnect', connHeaders, connBody),
               );
               if (!conn.ok || !conn.body) {
                 const raw = await conn.text().catch(() => '');
@@ -258,20 +268,24 @@ class FreebuffDeviceWorkerManager {
               this.projectId = conn.headers.get(DEVICE_PROJECT_HEADER) || this.projectId;
               body = conn.body;
             } else {
+              const regUrl = `${apiBase}/api/v1/cloud/device-execution/register`;
+              const regHeaders = { ...authHeader, 'content-type': 'application/json' };
+              const regBody = JSON.stringify({
+                protocolVersion: 3,
+                context: { cwd: cwdCanon, rg: '', platform: process.platform, nativeTools: true },
+                deviceId: cfg.deviceId,
+                bindingId: cfg.bindingId,
+              });
               const reg = await networkFetch(
-                `${apiBase}/api/v1/cloud/device-execution/register`,
+                regUrl,
                 {
                   method: 'POST',
-                  headers: { ...authHeader, 'content-type': 'application/json' },
-                  body: JSON.stringify({
-                    protocolVersion: 3,
-                    context: { cwd: cwdCanon, rg: '', platform: process.platform, nativeTools: true },
-                    deviceId: cfg.deviceId,
-                    bindingId: cfg.bindingId,
-                  }),
+                  headers: regHeaders,
+                  body: regBody,
                   signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
                 },
                 routeId,
+                freebuffControlSender(regUrl, 'deviceRegister', regHeaders, regBody),
               );
               if (!reg.ok) {
                 await reg.body?.cancel().catch(() => {});
@@ -282,27 +296,34 @@ class FreebuffDeviceWorkerManager {
               this.sessionToken = String(regData?.token || '');
               if (!this.sessionId || !this.sessionToken) throw new Error('register missing sessionId/token');
 
+              const projUrl = `${apiBase}/api/v1/cloud/device-execution/${encodeURIComponent(this.sessionId)}/project`;
+              const projHeaders = { ...authHeader, [DEVICE_TOKEN_HEADER]: this.sessionToken, 'content-type': 'application/json' };
+              const projBody = JSON.stringify({ id: cfg.projectId, name: cfg.projectName || 'Freebuff' });
               const proj = await networkFetch(
-                `${apiBase}/api/v1/cloud/device-execution/${encodeURIComponent(this.sessionId)}/project`,
+                projUrl,
                 {
                   method: 'POST',
-                  headers: { ...authHeader, [DEVICE_TOKEN_HEADER]: this.sessionToken, 'content-type': 'application/json' },
-                  body: JSON.stringify({ id: cfg.projectId, name: cfg.projectName || 'Freebuff' }),
+                  headers: projHeaders,
+                  body: projBody,
                   signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
                 },
                 routeId,
+                freebuffControlSender(projUrl, 'deviceProject', projHeaders, projBody),
               );
               await proj.body?.cancel().catch(() => {});
               if (!proj.ok) throw new Error(`device project association failed (${proj.status})`);
 
+              const evUrl = `${apiBase}/api/v1/cloud/device-execution/${encodeURIComponent(this.sessionId)}/events`;
+              const evHeaders = { ...authHeader, [DEVICE_TOKEN_HEADER]: this.sessionToken, accept: 'application/x-ndjson' };
               const ev = await networkFetch(
-                `${apiBase}/api/v1/cloud/device-execution/${encodeURIComponent(this.sessionId)}/events`,
+                evUrl,
                 {
                   method: 'GET',
-                  headers: { ...authHeader, [DEVICE_TOKEN_HEADER]: this.sessionToken, accept: 'application/x-ndjson' },
+                  headers: evHeaders,
                   signal,
                 },
                 routeId,
+                freebuffControlSender(evUrl, 'deviceEvents', evHeaders),
               );
               if (!ev.ok || !ev.body) {
                 await ev.body?.cancel().catch(() => {});
@@ -378,15 +399,19 @@ class FreebuffDeviceWorkerManager {
       this.pendingOps.set(opId, opCtrl);
       const opSig = AbortSignal.any([opts.signal, opCtrl.signal]);
       try {
+        const authUrl = `${opts.apiBase}/api/v1/cloud/device-execution/${encodeURIComponent(this.sessionId)}/authorize`;
+        const authHeaders = devHeaders();
+        const authBody = JSON.stringify({ id: opId });
         const authRes = await networkFetch(
-          `${opts.apiBase}/api/v1/cloud/device-execution/${encodeURIComponent(this.sessionId)}/authorize`,
+          authUrl,
           {
             method: 'POST',
-            headers: devHeaders(),
-            body: JSON.stringify({ id: opId }),
+            headers: authHeaders,
+            body: authBody,
             signal: AbortSignal.any([opSig, AbortSignal.timeout(15_000)]),
           },
           opts.routeId,
+          freebuffControlSender(authUrl, 'deviceAuthorize', authHeaders, authBody),
         );
         await authRes.body?.cancel().catch(() => {});
         if (!authRes.ok) return;
@@ -414,15 +439,19 @@ class FreebuffDeviceWorkerManager {
         }
         this.operationsHandled += 1;
 
+        const resUrl = `${opts.apiBase}/api/v1/cloud/device-execution/${encodeURIComponent(this.sessionId)}/results`;
+        const resHeaders = devHeaders();
+        const resBody = JSON.stringify({ id: opId, result });
         const postRes = await networkFetch(
-          `${opts.apiBase}/api/v1/cloud/device-execution/${encodeURIComponent(this.sessionId)}/results`,
+          resUrl,
           {
             method: 'POST',
-            headers: devHeaders(),
-            body: JSON.stringify({ id: opId, result }),
+            headers: resHeaders,
+            body: resBody,
             signal: AbortSignal.any([opts.signal, AbortSignal.timeout(15_000)]),
           },
           opts.routeId,
+          freebuffControlSender(resUrl, 'deviceResults', resHeaders, resBody),
         );
         await postRes.body?.cancel().catch(() => {});
       } catch (err: any) {

@@ -8,6 +8,7 @@ import { GatewayError } from '../../queue';
 import { freebuffRouteId, freebuffState } from './pool';
 import { redactError } from '../../state';
 import { networkFetch } from '../../transport';
+import { freebuffControlSender } from '../native-transport';
 
 export const FREEBUCKS_TIMEZONE_HEADER = 'x-fb-timezone';
 export const FREEBUFF_CLIENT_ENV_HEADER = 'x-freebuff-env';
@@ -104,22 +105,25 @@ async function callCodebuffApi(opts: {
 
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
+      const reqHeaders: Record<string, string> = {
+        authorization: `Bearer ${opts.token}`,
+        'x-codebuff-api-key': opts.token,
+        ...(opts.body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...freebucksTimeZoneHeaders(),
+        [FREEBUFF_CLIENT_ENV_HEADER]: clientEnvironmentHeader(),
+        ...opts.extraHeaders,
+      };
+      const reqBody = opts.body !== undefined ? JSON.stringify(opts.body) : undefined;
       const resp = await networkFetch(
         url,
         {
           method: opts.method,
-          headers: {
-            authorization: `Bearer ${opts.token}`,
-            'x-codebuff-api-key': opts.token,
-            ...(opts.body !== undefined ? { 'content-type': 'application/json' } : {}),
-            ...freebucksTimeZoneHeaders(),
-            [FREEBUFF_CLIENT_ENV_HEADER]: clientEnvironmentHeader(),
-            ...opts.extraHeaders,
-          },
-          ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+          headers: reqHeaders,
+          ...(reqBody !== undefined ? { body: reqBody } : {}),
           signal: AbortSignal.timeout(opts.timeoutMs ?? 25_000),
         },
         routeId,
+        freebuffControlSender(url, opts.method === 'GET' ? 'extrasGet' : 'extrasPost', reqHeaders, reqBody),
       );
       const raw = await resp.text().catch(() => '');
       let data: any = null;

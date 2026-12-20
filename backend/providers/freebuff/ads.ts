@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { redactError } from '../../state';
 import { networkFetch } from '../../transport';
+import { freebuffControlSender } from '../native-transport';
 import { freebuffRouteId } from './pool';
 import { freebucksTimeZoneHeaders, freebuffFetchAdsPolicy } from './extras';
 import { DESKTOP_UA, DESKTOP_BELOW_CHAT, codebuffBaseOf, bearerHeaders } from './session-protocol';
@@ -44,15 +45,19 @@ export class FreebuffAdRefresher {
       adSequenceId: `agent:${crypto.randomUUID().replace(/-/g, '')}`,
     };
     try {
+      const adUrl = `${codebuffBaseOf()}/api/v1/ads`;
+      const adHeaders = bearerHeaders(token);
+      const adBody = JSON.stringify(adSession);
       const { status, data, raw } = await fetchJson(
-        `${codebuffBaseOf()}/api/v1/ads`,
+        adUrl,
         {
           method: 'POST',
-          headers: bearerHeaders(token),
-          body: JSON.stringify(adSession),
+          headers: adHeaders,
+          body: adBody,
           signal: AbortSignal.timeout(10_000),
         },
         routeId,
+        freebuffControlSender(adUrl, 'adsAuction', adHeaders, adBody),
       );
       if (status < 200 || status >= 300) {
         this.lastError = `ad auction HTTP ${status}: ${raw.slice(0, 160)}`;
@@ -61,15 +66,19 @@ export class FreebuffAdRefresher {
       const ad = Array.isArray(data?.ads) ? data.ads[0] : null;
       const impUrl = ad?.imp_url || ad?.impUrl;
       if (typeof impUrl !== 'string' || !impUrl) return false;
+      const impEndpoint = `${codebuffBaseOf()}/api/v1/ads/impression`;
+      const impHeaders = bearerHeaders(token);
+      const impBody = JSON.stringify({ impUrl, mode: 'desktop', userAgent: DESKTOP_UA, os: process.platform });
       const impResp = await networkFetch(
-        `${codebuffBaseOf()}/api/v1/ads/impression`,
+        impEndpoint,
         {
           method: 'POST',
-          headers: bearerHeaders(token),
-          body: JSON.stringify({ impUrl, mode: 'desktop', userAgent: DESKTOP_UA, os: process.platform }),
+          headers: impHeaders,
+          body: impBody,
           signal: AbortSignal.timeout(10_000),
         },
         routeId,
+        freebuffControlSender(impEndpoint, 'adsImpression', impHeaders, impBody),
       );
       await impResp.body?.cancel().catch(() => {});
       if (!impResp.ok) {

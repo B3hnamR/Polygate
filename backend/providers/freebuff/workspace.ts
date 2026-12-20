@@ -17,6 +17,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { readJson, json } from '../../gateway';
 import { modelAllowed } from '../../keys';
+import { freebuffControlSender } from '../native-transport';
 import { GatewayError } from '../../queue';
 import { FREEBUFF_ID, freebuffPolicy, settings, providerData } from '../../state';
 import {
@@ -333,7 +334,21 @@ export class FreebuffWorkspaceClient {
     this.cfg = opts.config;
     this.cookie = opts.cookie;
     this.baseUrl = (opts.baseUrl || 'https://freebuff.com').replace(/\/+$/, '');
-    this.fetchFn = opts.fetchFn || ((u, init, routeId) => networkFetch(u, init, routeId));
+    this.fetchFn = opts.fetchFn || ((u, init, routeId) => {
+      const headers = Object.fromEntries(new Headers(init.headers));
+      const method = (init.method || 'GET').toUpperCase();
+      let pathname = '';
+      try { pathname = new URL(u).pathname; } catch { pathname = ''; }
+      const op = method === 'POST' && pathname.endsWith('/api/workspace/cloud/sends')
+        ? 'workspaceSend'
+        : method === 'GET' && pathname.endsWith('/stream')
+          ? 'workspaceStream'
+          : method === 'GET' && pathname.includes('/api/workspace/cloud/history/runs/')
+            ? 'workspaceRead'
+            : undefined;
+      const body = typeof init.body === 'string' ? init.body : undefined;
+      return networkFetch(u, init, routeId, op ? freebuffControlSender(u, op, headers, body) : undefined);
+    });
     this.timeoutMs = Math.max(1000, opts.timeoutMs ?? 120_000);
     this.pendingFile = opts.pendingPathOverride || resolvePendingPath(opts.config.pendingPath);
   }

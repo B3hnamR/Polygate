@@ -15,6 +15,9 @@ mod deepai_http;
 mod dispatch_tests;
 mod events;
 mod freebuff_body;
+mod freebuff_control_http;
+#[cfg(test)]
+mod freebuff_control_http_tests;
 mod freebuff_events;
 mod freebuff_http;
 #[cfg(test)]
