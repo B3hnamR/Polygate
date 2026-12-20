@@ -1,0 +1,204 @@
+//! Secondary native Rust `/admin/*` endpoints for events, diagnostics, bulk account
+//! import/export/delete, MCP upstream tool sync, HTTPS validation, proxy checks, and webhooks.
+#![allow(dead_code)]
+use super::account_store;
+use super::native_https::{self, HttpsConfig};
+use super::native_mcp_client;
+use super::native_provider_import;
+use super::native_server::StandaloneState;
+use super::proxy_pool;
+use axum::{
+    body::Body,
+    http::{Method, StatusCode},
+    response::Response,
+};
+use serde_json::{Value, json};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+async fn read_json(body: Body) -> Result<Value, Response> {
+    let bytes = axum::body::to_bytes(body, 2 * 1024 * 1024)
+        .await
+        .map_err(|_| {
+            super::direct::json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({ "error": "too_large" }),
+            )
+        })?;
+    serde_json::from_slice(&bytes).map_err(|_| {
+        super::direct::json_response(StatusCode::BAD_REQUEST, json!({ "error": "bad_json" }))
+    })
+}
+
+fn bad_req(msg: &str) -> Response {
+    super::direct::json_response(StatusCode::BAD_REQUEST, json!({ "error": msg }))
+}
+
+fn ok_json(v: Value) -> Response {
+    super::direct::json_response(StatusCode::OK, v)
+}
+
+fn pool_for<'a>(
+    state: &'a StandaloneState,
+    provider: &str,
+) -> Option<&'a super::pool_coordinator::PoolCoordinator> {
+    match provider {
+        "zai" => Some(&state.providers.zai.pool),
+        "qwenwork" => Some(&state.providers.qwenwork.pool),
+        "workbuddy" => Some(&state.providers.workbuddy.pool),
+        "deepai" => Some(&state.providers.deepai.pool),
+        "freebuff" => Some(&state.providers.freebuff.pool),
+        _ => None,
+    }
+}
+
+pub async fn try_handle(
+    state: &StandaloneState,
+    method: &Method,
+    path: &str,
+    body: Body,
+) -> Option<Response> {
+    match (method, path) {
+        (&Method::GET, "/admin/events") => Some(ok_json(
+            json!({ "events": state.events.query(None, None, 200) }),
+        )),
+        (&Method::POST, "/admin/events/clear") => {
+            state.events.clear();
+            Some(ok_json(json!({ "ok": true })))
+        }
+        (&Method::GET, "/admin/diagnostics") => Some(ok_json(state.events.diagnostics_summary(20))),
+        (&Method::POST, "/admin/accounts/import") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let provider = val.get("provider").and_then(Value::as_str).unwrap_or("");
+            let raw = val.get("raw").and_then(Value::as_str).unwrap_or("");
+            let parsed = native_provider_import::parse_bulk_accounts(raw, provider);
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let mut imported = 0usize;
+            for acct in &parsed.accounts {
+                if account_store::upsert_account(&mut settings, provider, acct).is_ok() {
+                    imported += 1;
+                }
+            }
+            if let Some(pool) = pool_for(state, provider) {
+                account_store::sync_into_pool(&settings, provider, pool);
+            }
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "save_failed" }),
+                ));
+            }
+            Some(ok_json(json!({
+                "ok": true,
+                "imported": imported,
+                "skipped": parsed.skipped,
+                "duplicates": parsed.duplicates,
+            })))
+        }
+        (&Method::POST, "/admin/accounts/export") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let provider = val.get("provider").and_then(Value::as_str).unwrap_or("");
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            match account_store::export_accounts(&settings, provider) {
+                Ok(out) => Some(ok_json(out)),
+                Err(e) => Some(bad_req(e)),
+            }
+        }
+        (&Method::POST, "/admin/accounts/delete") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let provider = val.get("provider").and_then(Value::as_str).unwrap_or("");
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            if let Err(e) = account_store::delete_account(&mut settings, provider, id) {
+                return Some(bad_req(e));
+            }
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "save_failed" }),
+                ));
+            }
+            Some(ok_json(json!({ "ok": true })))
+        }
+        (&Method::POST, "/admin/mcp/sync") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let Some(url) = state.mcp.server_url(id) else {
+                return Some(bad_req("missing_server_url"));
+            };
+            match native_mcp_client::sync_http_server_tools(
+                &state.backend.client,
+                &state.mcp,
+                id,
+                &url,
+            )
+            .await
+            {
+                Ok(count) => Some(ok_json(json!({ "ok": true, "tools": count }))),
+                Err(e) => Some(bad_req(&e)),
+            }
+        }
+        (&Method::POST, "/admin/https/validate") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let Ok(cfg) = serde_json::from_value::<HttpsConfig>(val) else {
+                return Some(bad_req("invalid_https_config"));
+            };
+            match native_https::validate_https_config(&cfg) {
+                Ok(()) => Some(ok_json(json!({ "ok": true }))),
+                Err(e) => Some(bad_req(e)),
+            }
+        }
+        (&Method::POST, "/admin/proxy/check") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let url = val.get("url").and_then(Value::as_str).unwrap_or("");
+            match proxy_pool::validate_proxy_url(url) {
+                Ok(()) => Some(ok_json(json!({ "ok": true }))),
+                Err(e) => Some(bad_req(e)),
+            }
+        }
+        (&Method::POST, "/admin/notify/test") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let url = val.get("webhookUrl").and_then(Value::as_str).unwrap_or("");
+            match state
+                .notifier
+                .send_webhook(url, "test", "PolyGate test", "Native webhook OK", now_ms())
+                .await
+            {
+                Ok(sent) => Some(ok_json(json!({ "ok": true, "sent": sent }))),
+                Err(e) => Some(bad_req(&e)),
+            }
+        }
+        _ => None,
+    }
+}

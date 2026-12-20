@@ -321,6 +321,6 @@ pub async fn try_handle(
             }
             Some(ok_json(json!({ "ok": true })))
         }
-        _ => None,
+        _ => super::native_admin_ext::try_handle(state, method, path, body).await,
     }
 }

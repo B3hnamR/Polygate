@@ -202,6 +202,10 @@ mod tests {
             providers: Arc::new(ProviderRegistry::default()),
             mcp,
             agent: Arc::new(Mutex::new(AgentJournal::open(dir.path()).unwrap())),
+            events: crate::gateway::native_diagnostics::EventLogbook::default(),
+            notifier: crate::gateway::native_notifications::Notifier::default(),
+            proxies: crate::gateway::proxy_pool::ProxyPool::default(),
+            relays: crate::gateway::native_relay::RelayPool::default(),
         };
 
         let init = handle_mcp_post(

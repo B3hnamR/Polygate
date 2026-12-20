@@ -52,6 +52,7 @@ mod metering;
 #[cfg(test)]
 mod model_loopback;
 mod model_registry;
+mod native_admin_ext;
 mod native_admin_routes;
 mod native_agent_exec;
 mod native_agent_loop;
@@ -132,17 +133,21 @@ pub const ADDRESS: &str = "127.0.0.1:14317";
 pub const ORIGIN: &str = "http://127.0.0.1:14317";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub struct Gateway {
-    worker: Child,
+    worker: Option<Child>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
-    pipe: tokio::task::JoinHandle<()>,
+    pipe: Option<tokio::task::JoinHandle<()>>,
     server: tokio::task::JoinHandle<()>,
     pub token: String,
 }
 impl Drop for Gateway {
     fn drop(&mut self) {
         self.server.abort();
-        self.pipe.abort();
-        let _ = self.worker.start_kill();
+        if let Some(ref pipe) = self.pipe {
+            pipe.abort();
+        }
+        if let Some(ref mut worker) = self.worker {
+            let _ = worker.start_kill();
+        }
     }
 }
 impl Gateway {
@@ -152,13 +157,16 @@ impl Gateway {
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
         }
-        if timeout(Duration::from_secs(5), self.worker.wait())
-            .await
-            .is_err()
+        if let Some(ref mut worker) = self.worker
+            && timeout(Duration::from_secs(5), worker.wait())
+                .await
+                .is_err()
         {
-            let _ = self.worker.kill().await;
+            let _ = worker.kill().await;
         }
-        self.pipe.abort();
+        if let Some(ref pipe) = self.pipe {
+            pipe.abort();
+        }
     }
     pub async fn start(root: &Path, profile: &Path, smoke: bool) -> Result<Self> {
         let address = if smoke { "127.0.0.1:14318" } else { ADDRESS };
@@ -172,6 +180,37 @@ impl Gateway {
         } else {
             format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
         };
+        if native_mode::native_only_enabled() {
+            let state_dir = profile.join("state");
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?;
+            let backend = Backend {
+                address: address.into(),
+                projection: Uuid::new_v4().simple().to_string(),
+                input_secret: Uuid::new_v4().simple().to_string(),
+                admin_token: token.clone(),
+                state_dir,
+                started: std::time::Instant::now(),
+                db: crate::analytics::open(profile).await?,
+                url: "http://127.0.0.1:0".into(),
+                client,
+            };
+            let router = native_mode::build_native_router(backend, &profile.join("agent"))?;
+            let server = tokio::spawn(async move {
+                if let Err(e) = axum::serve(listener, router).await {
+                    eprintln!("Native gateway stopped: {e}");
+                }
+            });
+            return Ok(Self {
+                worker: None,
+                shutdown: None,
+                pipe: None,
+                server,
+                token,
+            });
+        }
         let runtime = root.join(if cfg!(windows) {
             "runtime/bun.exe"
         } else {
@@ -270,9 +309,9 @@ impl Gateway {
             }
         });
         Ok(Self {
-            worker,
+            worker: Some(worker),
             shutdown: Some(shutdown),
-            pipe,
+            pipe: Some(pipe),
             server,
             token,
         })

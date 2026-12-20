@@ -2,13 +2,18 @@
 //! proxying to the standalone Bun-free Rust server (`native_server::router`).
 //! Defaults to `false` until full live parity verification completes.
 #![allow(dead_code)]
+use super::account_store;
 use super::agent_journal::AgentJournal;
 use super::dashboard_auth::LoginGate;
 use super::http::Backend;
 use super::mcp_hub::McpHub;
 use super::model_registry::ModelRegistry;
+use super::native_diagnostics::EventLogbook;
+use super::native_notifications::Notifier;
+use super::native_relay::RelayPool;
 use super::native_server::{self, StandaloneState};
 use super::provider_registry::ProviderRegistry;
+use super::proxy_pool::ProxyPool;
 use super::route_selector::RouteSelector;
 use axum::Router;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -28,15 +33,27 @@ pub fn build_native_router(backend: Backend, agent_dir: &Path) -> std::io::Resul
     SystemRandom::new()
         .fill(&mut session_key)
         .map_err(|_| std::io::Error::other("Cannot generate session key"))?;
+    let providers = Arc::new(ProviderRegistry::default());
+    if let Some(settings) = crate::storage::load_settings(&backend.state_dir) {
+        account_store::sync_into_pool(&settings, "zai", &providers.zai.pool);
+        account_store::sync_into_pool(&settings, "qwenwork", &providers.qwenwork.pool);
+        account_store::sync_into_pool(&settings, "workbuddy", &providers.workbuddy.pool);
+        account_store::sync_into_pool(&settings, "deepai", &providers.deepai.pool);
+        account_store::sync_into_pool(&settings, "freebuff", &providers.freebuff.pool);
+    }
     let state = StandaloneState {
         backend,
         session_key,
         login_gate: Arc::new(Mutex::new(LoginGate::default())),
         models: Arc::new(ModelRegistry::default()),
         selector: Arc::new(RouteSelector::default()),
-        providers: Arc::new(ProviderRegistry::default()),
+        providers,
         mcp: Arc::new(McpHub::default()),
         agent: Arc::new(Mutex::new(AgentJournal::open(agent_dir)?)),
+        events: EventLogbook::default(),
+        notifier: Notifier::default(),
+        proxies: ProxyPool::default(),
+        relays: RelayPool::default(),
     };
     Ok(native_server::router(state))
 }

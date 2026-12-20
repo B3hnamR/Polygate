@@ -10,7 +10,11 @@ use super::dashboard_auth::{self, LoginGate};
 use super::http::Backend;
 use super::mcp_hub::McpHub;
 use super::model_registry::ModelRegistry;
+use super::native_diagnostics::EventLogbook;
+use super::native_notifications::Notifier;
+use super::native_relay::RelayPool;
 use super::provider_registry::ProviderRegistry;
+use super::proxy_pool::ProxyPool;
 use super::route_selector::{RouteSelector, Strategy};
 use axum::{
     Router,
@@ -34,6 +38,10 @@ pub struct StandaloneState {
     pub providers: Arc<ProviderRegistry>,
     pub mcp: Arc<McpHub>,
     pub agent: Arc<Mutex<AgentJournal>>,
+    pub events: EventLogbook,
+    pub notifier: Notifier,
+    pub proxies: ProxyPool,
+    pub relays: RelayPool,
 }
 
 fn now_ms() -> u64 {
@@ -307,6 +315,11 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
     if let Some(resp) = super::native_admin_routes::try_handle(&state, &method, &path, body).await {
         return resp;
     }
+    if method == Method::GET
+        && let Some(asset) = super::assets::serve(&path)
+    {
+        return asset;
+    }
     super::direct::json_response(
         StatusCode::NOT_FOUND,
         json!({ "error": { "message": "Endpoint not found", "type": "invalid_request_error" } }),
@@ -376,6 +389,10 @@ mod tests {
             providers: Arc::new(ProviderRegistry::default()),
             mcp: Arc::new(McpHub::default()),
             agent: Arc::new(Mutex::new(AgentJournal::open(&agent_dir).unwrap())),
+            events: EventLogbook::default(),
+            notifier: Notifier::default(),
+            proxies: ProxyPool::default(),
+            relays: RelayPool::default(),
         };
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -594,6 +611,39 @@ mod tests {
                 .post(format!("{base}/v1/messages/count_tokens"))
                 .header("x-api-key", "pg-test-1")
                 .json(&json!({ "messages": [{ "role": "user", "content": "hi" }] }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        let imp: Value = client
+            .post(format!("{base}/admin/accounts/import"))
+            .header("cookie", &cookie_pair)
+            .json(&json!({ "provider": "qwenwork", "raw": "a@b.com:jwt-q1\na@b.com:jwt-q1\n" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(imp["imported"], 1);
+        assert_eq!(imp["duplicates"], 1);
+        assert_eq!(
+            client
+                .get(format!("{base}/admin/diagnostics"))
+                .header("cookie", &cookie_pair)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/admin/proxy/check"))
+                .header("cookie", &cookie_pair)
+                .json(&json!({ "url": "socks5://127.0.0.1:1080" }))
                 .send()
                 .await
                 .unwrap()
