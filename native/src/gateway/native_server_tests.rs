@@ -267,7 +267,19 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         assert_eq!(client.get(format!("{base}{ep}")).header("cookie", &cookie_pair).send().await.unwrap().status(), 200, "GET {ep} failed");
     }
 
-    assert_eq!(client.post(format!("{base}/admin/chains/save")).header("cookie", &cookie_pair).json(&json!({ "id": "fast", "models": ["kilo/free-1"] })).send().await.unwrap().status(), 200);
+    let saved_chain: Value = client
+        .post(format!("{base}/admin/chains/save"))
+        .header("cookie", &cookie_pair)
+        .json(&json!({ "name": "fast", "models": ["kilo/free-1"] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved_chain["ok"], true);
+    assert_eq!(saved_chain["chain"]["name"], "fast");
+    assert!(!saved_chain["chain"]["id"].as_str().unwrap().is_empty());
     assert_eq!(client.post(format!("{base}/admin/qwenwork/mail/blocked/clear")).header("cookie", &cookie_pair).json(&json!({})).send().await.unwrap().status(), 200);
     assert_eq!(client.post(format!("{base}/admin/proxies/import")).header("cookie", &cookie_pair).json(&json!({ "proxies": ["socks5://127.0.0.1:1080", "ftp://bad"] })).send().await.unwrap().json::<Value>().await.unwrap()["imported"], 1);
     assert_eq!(client.post(format!("{base}/admin/mcp/servers/toggle")).header("cookie", &cookie_pair).json(&json!({ "id": "fs", "enabled": false })).send().await.unwrap().status(), 200);

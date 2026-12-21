@@ -115,8 +115,10 @@ pub async fn sync_from_settings(
     client: &reqwest::Client,
     providers: &ProviderRegistry,
     models: &ModelRegistry,
+    proxies: &super::proxy_pool::ProxyPool,
     settings: &Value,
     provider_filter: Option<&str>,
+    now_ms: u64,
 ) -> (usize, Vec<String>) {
     let entries = settings
         .get("providers")
@@ -141,27 +143,71 @@ pub async fn sync_from_settings(
         let kind = p.get("kind").and_then(Value::as_str).unwrap_or("");
         let base_url = p.get("baseUrl").and_then(Value::as_str).unwrap_or("");
         let api_key = p.get("apiKey").and_then(Value::as_str);
+        let prov_route = p.get("routeId").and_then(Value::as_str);
         match (kind, id) {
             ("free", _) | (_, "opencode") => {
-                let n = sync_opencode_models(providers, models, Exit::Direct {}).await;
+                let exit = match super::native_exit_resolver::resolve_exit(
+                    settings, prov_route, proxies, now_ms,
+                ) {
+                    Ok((_, e)) => e,
+                    Err(e) => {
+                        errors.push(format!("{id}: {e}"));
+                        continue;
+                    }
+                };
+                let n = sync_opencode_models(providers, models, exit).await;
                 if n == 0 {
                     errors.push(format!("{id}: no active free models found"));
                 }
                 total += n;
             }
             ("kilo", _) | (_, "kilo") => {
+                let exit = match super::native_exit_resolver::resolve_exit(
+                    settings, prov_route, proxies, now_ms,
+                ) {
+                    Ok((_, e)) => e,
+                    Err(e) => {
+                        errors.push(format!("{id}: {e}"));
+                        continue;
+                    }
+                };
+                let exit_client =
+                    match super::native_exit_resolver::reqwest_client_for_exit(client, &exit) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            errors.push(format!("{id}: {e}"));
+                            continue;
+                        }
+                    };
                 let url = if base_url.is_empty() {
                     kilo_service::KILO_BASE
                 } else {
                     base_url
                 };
-                match sync_kilo_models(client, models, url, api_key).await {
+                match sync_kilo_models(&exit_client, models, url, api_key).await {
                     Ok(n) => total += n,
                     Err(e) => errors.push(format!("{id}: {e}")),
                 }
             }
             ("openai", _) | ("opencode", _) if !base_url.is_empty() => {
-                match sync_openai_compat_models(client, models, id, base_url, api_key).await {
+                let exit = match super::native_exit_resolver::resolve_exit(
+                    settings, prov_route, proxies, now_ms,
+                ) {
+                    Ok((_, e)) => e,
+                    Err(e) => {
+                        errors.push(format!("{id}: {e}"));
+                        continue;
+                    }
+                };
+                let exit_client =
+                    match super::native_exit_resolver::reqwest_client_for_exit(client, &exit) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            errors.push(format!("{id}: {e}"));
+                            continue;
+                        }
+                    };
+                match sync_openai_compat_models(&exit_client, models, id, base_url, api_key).await {
                     Ok(n) => total += n,
                     Err(e) => errors.push(format!("{id}: {e}")),
                 }

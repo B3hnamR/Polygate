@@ -54,6 +54,24 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .route(
             "/proxies.txt",
             get(|| async { "http://127.0.0.1:8080\nsocks5://127.0.0.1:1080\n\n" }),
+        )
+        .route(
+            "/openai/chat/completions",
+            post(|axum::Json(req): axum::Json<Value>| async move {
+                if req["stream"] == true {
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n",
+                    )
+                } else {
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        "{\"id\":\"c1\",\"model\":\"m-live\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}",
+                    )
+                }
+            }),
         );
     tokio::spawn(async move {
         let _ = axum::serve(upstream_listener, upstream_app).await;
@@ -329,4 +347,101 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .await
         .unwrap();
     assert_eq!(fb_cp["ok"], true);
+
+    // Real providers/detect returns array shape expected by UI.
+    let det: Value = client
+        .post(format!("{base}/admin/providers/detect"))
+        .header("authorization", auth)
+        .json(&json!({ "baseUrl": format!("{up}/kilo") }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(det["ok"], true);
+    assert!(det["models"].is_array());
+    assert_eq!(det["models"][0]["id"], "free-live");
+
+    // Honest VPN binary lookup (no generic nativePending).
+    let warp_conn: Value = client
+        .post(format!("{base}/admin/warp/connect"))
+        .header("authorization", auth)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(warp_conn.get("nativePending").is_none());
+    assert!(warp_conn.get("binary").is_some());
+
+    // Live OpenAI-compatible chat + zero-buffer SSE + metrics recording + strict no-Direct fallback.
+    client
+        .post(format!("{base}/admin/providers"))
+        .header("authorization", auth)
+        .json(&json!({ "id": "oa", "kind": "openai", "enabled": true, "baseUrl": format!("{up}/openai") }))
+        .send()
+        .await
+        .unwrap();
+    models.upsert(crate::gateway::model_registry::ModelRecord {
+        id: "oa/m-live".into(),
+        provider_id: "oa".into(),
+        upstream_id: "m-live".into(),
+        name: "M Live".into(),
+        state: crate::gateway::model_registry::ModelState::Available,
+        ..Default::default()
+    });
+    let chat_resp = client
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&json!({ "model": "oa/m-live", "messages": [{ "role": "user", "content": "hi" }], "stream": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(chat_resp.status(), 200);
+    let sse_resp = client
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&json!({ "model": "oa/m-live", "messages": [{ "role": "user", "content": "hi" }], "stream": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), 200);
+    assert!(sse_resp.text().await.unwrap().contains("[DONE]"));
+
+    let live_metrics: Value = client
+        .get(format!("{base}/admin/metrics"))
+        .header("authorization", auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(live_metrics["requests"], 2);
+    assert_eq!(live_metrics["inputTokens"], 10);
+    assert_eq!(live_metrics["outputTokens"], 5);
+
+    // Switch to empty proxy-pool: MUST fail closed (never fall back to Direct).
+    client
+        .post(format!("{base}/admin/proxies/remove"))
+        .header("authorization", auth)
+        .json(&json!({ "id": "px-0" }))
+        .send()
+        .await
+        .unwrap();
+    client
+        .post(format!("{base}/admin/pool/role"))
+        .header("authorization", auth)
+        .json(&json!({ "select": true }))
+        .send()
+        .await
+        .unwrap();
+    let refused = client
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&json!({ "model": "oa/m-live", "messages": [{ "role": "user", "content": "hi" }], "stream": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 502);
 }

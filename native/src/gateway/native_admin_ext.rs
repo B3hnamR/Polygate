@@ -264,8 +264,10 @@ pub async fn try_handle(
                 &state.backend.client,
                 &state.providers,
                 &state.models,
+                &state.proxies,
                 &settings,
                 provider_id,
+                now_ms(),
             )
             .await;
             let summary = if errors.is_empty() {

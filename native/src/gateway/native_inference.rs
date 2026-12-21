@@ -156,10 +156,18 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
                 prov_base
             };
             if !base.is_empty() {
+                let exit_client = match super::native_exit_resolver::reqwest_client_for_exit(
+                    &state.backend.client,
+                    &exit,
+                ) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        last_err = e;
+                        continue;
+                    }
+                };
                 let url = format!("{}/chat/completions", base.trim_end_matches('/'));
-                let mut req = state
-                    .backend
-                    .client
+                let mut req = exit_client
                     .post(&url)
                     .header("accept", "text/event-stream")
                     .json(&upstream_body);
@@ -237,29 +245,43 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
                 } else {
                     prov_base
                 };
-                super::kilo_service::send_chat(
+                match super::native_exit_resolver::reqwest_client_for_exit(
                     &state.backend.client,
-                    base,
-                    prov_key,
-                    &cand.upstream_id,
-                    &upstream_body,
-                )
-                .await
-                .map(|(st, text, _)| (st, text))
+                    &exit,
+                ) {
+                    Ok(exit_client) => super::kilo_service::send_chat(
+                        &exit_client,
+                        base,
+                        prov_key,
+                        &cand.upstream_id,
+                        &upstream_body,
+                    )
+                    .await
+                    .map(|(st, text, _)| (st, text)),
+                    Err(e) => Err(e),
+                }
             }
             "openai" if !prov_base.is_empty() => {
-                let url = format!("{}/chat/completions", prov_base.trim_end_matches('/'));
-                let mut req = state.backend.client.post(&url).json(&upstream_body);
-                if let Some(k) = prov_key.filter(|s| !s.is_empty()) {
-                    req = req.bearer_auth(k);
-                }
-                match req.send().await {
-                    Ok(resp) => {
-                        let status = resp.status().as_u16();
-                        let text = resp.text().await.unwrap_or_default();
-                        Ok((status, text))
+                match super::native_exit_resolver::reqwest_client_for_exit(
+                    &state.backend.client,
+                    &exit,
+                ) {
+                    Ok(exit_client) => {
+                        let url = format!("{}/chat/completions", prov_base.trim_end_matches('/'));
+                        let mut req = exit_client.post(&url).json(&upstream_body);
+                        if let Some(k) = prov_key.filter(|s| !s.is_empty()) {
+                            req = req.bearer_auth(k);
+                        }
+                        match req.send().await {
+                            Ok(resp) => {
+                                let status = resp.status().as_u16();
+                                let text = resp.text().await.unwrap_or_default();
+                                Ok((status, text))
+                            }
+                            Err(e) => Err(e.to_string()),
+                        }
                     }
-                    Err(e) => Err(e.to_string()),
+                    Err(e) => Err(e),
                 }
             }
             "workbuddy" => state

@@ -205,11 +205,54 @@ pub async fn try_handle(
         }
         (&Method::POST, "/admin/warp/connect")
         | (&Method::POST, "/admin/warp/install")
-        | (&Method::POST, "/admin/warp/rotate")
         | (&Method::POST, "/admin/psiphon/connect")
+        | (&Method::POST, "/admin/surfshark/connect") => {
+            let binary = if path.contains("/warp/") {
+                if cfg!(windows) { "usque.exe" } else { "usque" }
+            } else if path.contains("/psiphon/") {
+                if cfg!(windows) {
+                    "psiphon-tunnel-core.exe"
+                } else {
+                    "psiphon-tunnel-core"
+                }
+            } else if cfg!(windows) {
+                "wireproxy.exe"
+            } else {
+                "wireproxy"
+            };
+            let found = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+                .and_then(|dir| {
+                    [dir.join(binary), dir.join("resources").join(binary)]
+                        .into_iter()
+                        .find(|cand| cand.is_file())
+                })
+                .or_else(|| {
+                    std::env::var_os("PATH").and_then(|paths| {
+                        std::env::split_paths(&paths)
+                            .map(|d| d.join(binary))
+                            .find(|cand| cand.is_file())
+                    })
+                });
+            match found {
+                Some(p) => Some(ok_json(json!({
+                    "ok": true,
+                    "installed": true,
+                    "path": p.to_string_lossy(),
+                    "binary": binary,
+                }))),
+                None => Some(ok_json(json!({
+                    "ok": false,
+                    "installed": false,
+                    "binary": binary,
+                    "error": format!("{binary} is not installed on this machine"),
+                }))),
+            }
+        }
+        (&Method::POST, "/admin/warp/rotate")
         | (&Method::POST, "/admin/psiphon/renew")
         | (&Method::POST, "/admin/psiphon/update")
-        | (&Method::POST, "/admin/surfshark/connect")
         | (&Method::POST, "/admin/surfshark/renew")
         | (&Method::POST, "/admin/surfshark/update") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
@@ -700,17 +743,39 @@ pub async fn try_handle(
             if base_url.is_empty() {
                 return Some(bad_req("missing_url"));
             }
-            match super::native_catalog_sync::sync_openai_compat_models(
-                &state.backend.client,
-                &state.models,
-                "detect",
-                base_url,
-                api_key,
-            )
-            .await
-            {
-                Ok(count) => Some(ok_json(json!({ "ok": true, "models": count }))),
-                Err(e) => Some(ok_json(json!({ "ok": false, "error": e }))),
+            let url = format!("{}/models", base_url.trim_end_matches('/'));
+            let mut req = state.backend.client.get(&url);
+            if let Some(k) = api_key.filter(|s| !s.is_empty()) {
+                req = req.bearer_auth(k);
+            }
+            match req.send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let doc: Value = resp.json().await.unwrap_or(json!({}));
+                    let models: Vec<Value> = doc
+                        .get("data")
+                        .or_else(|| doc.get("models"))
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|e| {
+                                    let id = e.get("id").and_then(Value::as_str)?;
+                                    let name = e
+                                        .get("name")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or(id);
+                                    Some(json!({ "id": id, "name": name }))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Some(ok_json(json!({ "ok": true, "models": models })))
+                }
+                Ok(resp) => Some(ok_json(json!({
+                    "ok": false,
+                    "error": format!("HTTP {}", resp.status().as_u16()),
+                    "models": [],
+                }))),
+                Err(e) => Some(ok_json(json!({ "ok": false, "error": e.to_string(), "models": [] }))),
             }
         }
         (&Method::POST, "/admin/https/renew") => {

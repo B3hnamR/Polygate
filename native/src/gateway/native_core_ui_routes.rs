@@ -77,13 +77,29 @@ pub async fn try_handle(
             Some(resp)
         }
         (&Method::POST, "/admin/chains/save") => {
-            let val = match read_json(body).await {
+            let mut val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            if id.is_empty() {
-                return Some(bad_req("missing_id"));
+            let id = val
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| uuid::Uuid::new_v4().simple().to_string(), str::to_owned);
+            let name = val
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            if name.is_empty() {
+                return Some(bad_req("missing_name"));
+            }
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("id".into(), json!(id));
+                obj.insert("name".into(), json!(name));
+                obj.entry("enabled").or_insert(json!(true));
+                obj.entry("models").or_insert(json!([]));
             }
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
@@ -96,14 +112,20 @@ pub async fn try_handle(
             if let Some(arr) = chains.as_array_mut() {
                 if let Some(pos) = arr
                     .iter()
-                    .position(|c| c.get("id").and_then(Value::as_str) == Some(id))
+                    .position(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
                 {
-                    arr[pos] = val;
+                    arr[pos] = val.clone();
                 } else {
-                    arr.push(val);
+                    arr.push(val.clone());
                 }
             }
-            Some(save_settings(state, settings))
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "save_failed" }),
+                ));
+            }
+            Some(ok_json(json!({ "ok": true, "chain": val })))
         }
         (&Method::POST, "/admin/chains/delete") => {
             let val = match read_json(body).await {
@@ -140,10 +162,29 @@ pub async fn try_handle(
             };
             if let Some(obj) = val.as_object() {
                 for (k, v) in obj {
-                    entry.insert(k.clone(), v.clone());
+                    if k != "resetUsage" && k != "regenerate" {
+                        entry.insert(k.clone(), v.clone());
+                    }
                 }
             }
-            Some(save_settings(state, settings))
+            if val.get("resetUsage").and_then(Value::as_bool) == Some(true) {
+                entry.insert("used".into(), json!(0));
+                entry.insert("requests".into(), json!(0));
+            }
+            if val.get("regenerate").and_then(Value::as_bool) == Some(true) {
+                entry.insert(
+                    "value".into(),
+                    json!(format!("pg-{}", uuid::Uuid::new_v4().simple())),
+                );
+            }
+            let saved = Value::Object(entry.clone());
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "save_failed" }),
+                ));
+            }
+            Some(ok_json(json!({ "ok": true, "key": saved })))
         }
         (&Method::POST, "/admin/routes/toggle") | (&Method::POST, "/admin/routes/resume") => {
             let val = match read_json(body).await {

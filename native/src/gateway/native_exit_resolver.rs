@@ -77,6 +77,25 @@ pub fn resolve_exit(
     }
 }
 
+/// Builds a `reqwest::Client` bound strictly to `exit` (never falling back to Direct).
+pub fn reqwest_client_for_exit(
+    direct: &reqwest::Client,
+    exit: &Exit,
+) -> Result<reqwest::Client, String> {
+    match exit {
+        Exit::Direct {} | Exit::Relay { .. } => Ok(direct.clone()),
+        Exit::Proxy { url } => {
+            let proxy = reqwest::Proxy::all(url).map_err(|e| format!("Invalid proxy URL: {e}"))?;
+            reqwest::Client::builder()
+                .no_proxy()
+                .proxy(proxy)
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| format!("Failed to build proxy client: {e}"))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
