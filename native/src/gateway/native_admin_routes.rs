@@ -76,15 +76,117 @@ pub async fn try_handle(
     let now = now_ms();
     match (method, path) {
         (&Method::GET, "/admin/state") => {
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let raw = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let mut public = admin_read::public_settings(&raw);
+            if let Some(obj) = public.as_object_mut() {
+                obj.entry("enabled").or_insert(json!(true));
+                obj.entry("providers").or_insert(json!([]));
+                obj.entry("routes").or_insert(json!([]));
+                obj.entry("keys").or_insert(json!([]));
+                obj.entry("chains").or_insert(json!([]));
+                obj.entry("routeId").or_insert(json!("direct"));
+                obj.entry("strategy").or_insert(json!("single"));
+                obj.entry("fallback").or_insert(json!(true));
+                obj.entry("rotate").or_insert(json!(false));
+                obj.entry("cooldowns").or_insert(json!(true));
+                obj.entry("autoProbe").or_insert(json!(true));
+                obj.entry("failover").or_insert(json!(true));
+                obj.entry("allowDirect").or_insert(json!(true));
+                obj.entry("maxConcurrent").or_insert(json!(4));
+                obj.entry("maxQueue").or_insert(json!(32));
+                obj.entry("queueWaitMs").or_insert(json!(15000));
+                obj.entry("timeoutMs").or_insert(json!(120000));
+                obj.entry("retries").or_insert(json!(1));
+                obj.entry("refreshMinutes").or_insert(json!(30));
+                obj.entry("deployTokens").or_insert(json!({}));
+                obj.entry("deployAccounts").or_insert(json!({}));
+            }
+            let enabled = public
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let surfshark_enabled = raw
+                .get("surfshark")
+                .and_then(|s| s.get("enabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let models_list = state.models.all();
+            let routes_count = public
+                .get("routes")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let providers_count = public
+                .get("providers")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let mut issues = Vec::new();
+            if providers_count == 0 {
+                issues.push(json!({
+                    "code": "no_provider",
+                    "message": "No enabled providers",
+                    "page": "providers",
+                }));
+            }
+            let ready_state = if !enabled {
+                "paused"
+            } else if !issues.is_empty() {
+                "attention"
+            } else {
+                "ready"
+            };
+            let logs = state.events.query(None, None, 100);
+            let identity = state.providers.opencode.snapshot();
+            let platform = if cfg!(windows) {
+                "win32"
+            } else if cfg!(target_os = "macos") {
+                "darwin"
+            } else {
+                "linux"
+            };
             Some(ok_json(json!({
-                "settings": admin_read::public_settings(&settings),
+                "settings": public,
+                "surfsharkEnabled": surfshark_enabled,
+                "inboxWarnings": [],
                 "poolCounts": state.providers.pool_counts(now),
-                "vpn": state.providers.vpn_status(),
-                "mcp": state.mcp.snapshot(),
+                "models": models_list,
+                "logs": logs,
+                "stats": {
+                    "total": 0,
+                    "ok": 0,
+                    "failed": 0,
+                    "errors": 0,
+                    "avgLatencyMs": 0,
+                    "byProvider": {},
+                    "byModel": {},
+                },
+                "queue": { "active": 0, "waiting": 0 },
+                "identity": {
+                    "version": identity.version,
+                    "userAgent": identity.user_agent,
+                    "source": "native",
+                },
+                "ready": {
+                    "ready": ready_state == "ready",
+                    "state": ready_state,
+                    "issues": issues,
+                    "checklist": [],
+                    "acknowledged": 0,
+                    "enabled": enabled,
+                    "models": models_list.len(),
+                    "routes": routes_count,
+                    "queue": { "active": 0, "waiting": 0 },
+                },
+                "notices": 0,
+                "server": { "platform": platform, "mode": "desktop" },
                 "version": env!("CARGO_PKG_VERSION"),
                 "label": "v2-Rust",
+                "runtime": "native-rust",
+                "routeInfo": [],
+                "backup": [],
+                "spread": [],
+                "checks": [],
+                "vpn": state.providers.vpn_status(),
+                "mcp": state.mcp.snapshot(),
                 "uptime": state.backend.started.elapsed().as_secs(),
             })))
         }

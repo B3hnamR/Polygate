@@ -581,6 +581,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(dash["label"], "v2-Rust");
+        assert_eq!(dash["server"]["mode"], "desktop");
+        assert!(dash["models"].is_array());
+        assert!(dash["logs"].is_array());
+        assert!(dash["ready"]["issues"].is_array());
+        assert!(dash["inboxWarnings"].is_array());
+        assert!(dash["settings"]["providers"].is_array());
         assert_eq!(dash["poolCounts"]["zai"], 1);
         assert_eq!(dash["mcp"]["servers"].as_array().unwrap().len(), 1);
         assert_eq!(dash["vpn"]["warp"]["state"], "stopped");

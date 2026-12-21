@@ -42,6 +42,13 @@ impl ModelRegistry {
         self.models.read().ok()?.get(id).cloned()
     }
 
+    pub fn all(&self) -> Vec<ModelRecord> {
+        self.models
+            .read()
+            .map(|g| g.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
     pub fn usable_for_providers(
         &self,
         enabled_providers: &[&str],
