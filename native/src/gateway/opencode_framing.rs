@@ -55,8 +55,32 @@ pub fn generate_session_id() -> String {
     format!("ses_{}{tail}", hex_lower(&ts_bytes))
 }
 
+/// Extracts `[remote "origin"] url = ...` from a `.git/config` file without spawning git.
+fn read_git_origin_url(dir: &std::path::Path) -> Option<String> {
+    let config = std::fs::read_to_string(dir.join(".git").join("config")).ok()?;
+    let mut in_origin = false;
+    for raw in config.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            in_origin = line.eq_ignore_ascii_case("[remote \"origin\"]");
+            continue;
+        }
+        if in_origin
+            && let Some((k, v)) = line.split_once('=')
+            && k.trim().eq_ignore_ascii_case("url")
+        {
+            let url = v.trim();
+            if !url.is_empty() {
+                return Some(url.to_owned());
+            }
+        }
+    }
+    None
+}
+
 /// Derives a CLI-compatible 40-char SHA-1 `x-opencode-project` ID (cached per process),
-/// checking an `opencode` marker file in cwd before hashing `directory:<cwd>`.
+/// checking an `opencode` marker file, then `git-remote:<normalized>` from `.git/config`,
+/// before falling back to `directory:<cwd>`.
 pub fn project_id_for_cwd() -> String {
     use std::sync::OnceLock;
     static CACHED: OnceLock<String> = OnceLock::new();
@@ -68,6 +92,17 @@ pub fn project_id_for_cwd() -> String {
                 let trimmed = raw.trim();
                 if !trimmed.is_empty() {
                     return trimmed.to_owned();
+                }
+            }
+            if let Some(remote) = read_git_origin_url(&cwd) {
+                let normalized = normalize_git_remote(&remote);
+                if !normalized.is_empty() {
+                    let key = format!("git-remote:{normalized}");
+                    let sum = ring::digest::digest(
+                        &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+                        key.as_bytes(),
+                    );
+                    return hex_lower(sum.as_ref());
                 }
             }
             let key = format!("directory:{}", cwd.to_string_lossy());

@@ -107,6 +107,7 @@ mod opencode_runner;
 mod opencode_service;
 mod opencode_sessions;
 mod opencode_sse;
+mod opencode_tool_defs;
 mod opencode_tools;
 mod pipe;
 mod pool_coordinator;

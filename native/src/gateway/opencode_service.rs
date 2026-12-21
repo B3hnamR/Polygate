@@ -76,9 +76,7 @@ impl OpenCodeService {
                 models_url: Some(DEFAULT_MODELS_URL.to_owned()),
                 ..Default::default()
             });
-        let mut fingerprint_defs = BTreeMap::new();
-        fingerprint_defs.insert("read".to_owned(), opencode_tools::default_read_tool_def());
-        fingerprint_defs.insert("shell".to_owned(), opencode_tools::default_shell_tool_def());
+        let fingerprint_defs = super::opencode_tool_defs::default_tools();
         Self {
             config,
             identity: RwLock::new(initial),
@@ -184,8 +182,8 @@ impl OpenCodeService {
                     .or_insert_with(|| json!({ "include_usage": true }));
             }
             obj.insert("tools".into(), Value::Array(prep.tools.clone()));
-            if !prep.placeholder_note.is_empty() {
-                if flat {
+            if flat {
+                if !prep.placeholder_note.is_empty() {
                     let existing = obj
                         .get("instructions")
                         .and_then(Value::as_str)
@@ -196,15 +194,49 @@ impl OpenCodeService {
                         format!("{existing}\n\n{}", prep.placeholder_note)
                     };
                     obj.insert("instructions".into(), Value::String(next));
-                } else {
-                    let msgs = obj
-                        .entry("messages")
-                        .or_insert_with(|| Value::Array(Vec::new()));
-                    if let Some(arr) = msgs.as_array_mut() {
-                        arr.insert(
-                            0,
-                            json!({ "role": "system", "content": prep.placeholder_note }),
-                        );
+                }
+            } else {
+                let msgs = obj
+                    .entry("messages")
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                if let Some(arr) = msgs.as_array_mut() {
+                    let has_env = arr.iter().any(|m| {
+                        m.get("role").and_then(Value::as_str) == Some("system")
+                            && m.get("content")
+                                .and_then(Value::as_str)
+                                .is_some_and(|c| c.contains("<env>"))
+                    });
+                    let mut parts = Vec::new();
+                    if !has_env {
+                        parts.push(super::opencode_tool_defs::default_env_tail());
+                    }
+                    if !prep.placeholder_note.is_empty() {
+                        parts.push(prep.placeholder_note.clone());
+                    }
+                    if !parts.is_empty() {
+                        let note = parts.join("\n\n");
+                        if let Some(sys) = arr.iter_mut().find(|m| {
+                            m.get("role").and_then(Value::as_str) == Some("system")
+                                && m.get("content").and_then(Value::as_str).is_some()
+                        }) {
+                            let prev = sys
+                                .get("content")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned();
+                            if let Some(mobj) = sys.as_object_mut() {
+                                mobj.insert(
+                                    "content".into(),
+                                    Value::String(if prev.is_empty() {
+                                        note
+                                    } else {
+                                        format!("{prev}\n\n{note}")
+                                    }),
+                                );
+                            }
+                        } else {
+                            arr.insert(0, json!({ "role": "system", "content": note }));
+                        }
                     }
                 }
             }
@@ -404,9 +436,46 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert!(retried);
-        assert_eq!(prep.appended, vec!["read", "shell"]);
+        assert_eq!(prep.appended.len(), 12);
+        assert!(prep.appended.iter().any(|n| n == "read"));
+        assert!(prep.appended.iter().any(|n| n == "shell"));
         assert_eq!(svc.snapshot().version, "2.9.0");
         assert_eq!(svc.active_free_models(), vec!["glm-5.3-flash"]);
         assert!(cache.is_file());
+    }
+
+    #[tokio::test]
+    #[ignore = "live OpenCode Free check against opencode.ai"]
+    async fn live_opencode_free_direct_reply() {
+        let svc = OpenCodeService::new(ServiceConfig::default());
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0u64, |d| d.as_millis() as u64);
+        let (resp, prep, _) = svc
+            .send_chat(
+                Exit::Direct {},
+                "cli",
+                "polygate",
+                BTreeMap::new(),
+                json!({
+                    "model": "deepseek-v4.1-flash-free",
+                    "messages": [{ "role": "user", "content": "Reply with just OK" }],
+                    "max_tokens": 64
+                }),
+                now_ms,
+            )
+            .await
+            .expect("live send_chat failed");
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 256 * 1024)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        eprintln!(
+            "LIVE status={status} tools={} body_head={}",
+            prep.tools.len(),
+            &text[..text.len().min(300)]
+        );
+        assert_eq!(status, StatusCode::OK, "unexpected live response: {text}");
     }
 }
