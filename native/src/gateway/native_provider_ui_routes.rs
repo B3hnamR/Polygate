@@ -344,6 +344,10 @@ pub(super) fn public_mail_snapshot(provider: &str, settings: &Value) -> Value {
                 .collect()
         })
         .unwrap_or_default();
+    let mail_val = settings
+        .get(provider)
+        .and_then(|p| p.get("mail"))
+        .unwrap_or(&Value::Null);
     let mut domains: Vec<Value> = Vec::new();
     let mut usable: Vec<String> = Vec::new();
     if let Some(arr) = raw.and_then(|m| m.get("domains")).and_then(Value::as_array) {
@@ -363,6 +367,22 @@ pub(super) fn public_mail_snapshot(provider: &str, settings: &Value) -> Value {
                 if let Some(cm) = cloned.as_object_mut() {
                     cm.insert("domain".into(), json!(d));
                     cm.insert("enabled".into(), json!(en));
+                    // Hide stale delivery status when settings changed since verification.
+                    let has_fp = cm.contains_key("deliveryFingerprint");
+                    if has_fp {
+                        let stored = cm
+                            .get("deliveryFingerprint")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let expected = super::native_mail_probe::delivery_fingerprint(
+                            mail_val,
+                            &Value::Object(m.clone()),
+                        );
+                        if stored != expected {
+                            cm.remove("delivery");
+                        }
+                        cm.remove("deliveryFingerprint");
+                    }
                 }
                 (d, en, cloned)
             } else {
@@ -371,8 +391,13 @@ pub(super) fn public_mail_snapshot(provider: &str, settings: &Value) -> Value {
             if dom.is_empty() {
                 continue;
             }
-            domains.push(obj);
-            if enabled && !blocked.contains(&dom) && !usable.contains(&dom) {
+            domains.push(obj.clone());
+            let verified = if item.get("deliveryFingerprint").is_some() {
+                super::native_mail_probe::delivery_verified(mail_val, item)
+            } else {
+                true
+            };
+            if enabled && !blocked.contains(&dom) && verified && !usable.contains(&dom) {
                 usable.push(dom);
             }
         }
@@ -385,7 +410,10 @@ pub(super) fn public_mail_snapshot(provider: &str, settings: &Value) -> Value {
         .and_then(|m| m.get("inboxOk"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let ready = !inbox_url.trim().is_empty() && !usable.is_empty();
+    let ready = !inbox_url.trim().is_empty()
+        && non_empty("inboxSecret")
+        && inbox_ok
+        && !usable.is_empty();
     let cf_token_set = non_empty("cfApiToken");
     let cf_global_set = non_empty("cfGlobalKey");
     let inbox_secret_set = non_empty("inboxSecret");

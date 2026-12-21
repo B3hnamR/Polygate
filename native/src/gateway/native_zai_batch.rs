@@ -540,6 +540,11 @@ pub async fn check_mail_delivery(
             "error": if mx_ok { Value::Null } else { json!(err_msg) },
         },
     });
+    let mail_snapshot = settings
+        .get(scope)
+        .and_then(|s| s.get("mail"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     if let Some(arr) = settings
         .get_mut(scope)
         .and_then(|s| s.get_mut("mail"))
@@ -561,6 +566,11 @@ pub async fn check_mail_delivery(
         if catch_all_ok {
             obj.insert("routingStatus".into(), json!("routed"));
         }
+        let fp = super::native_mail_probe::delivery_fingerprint(
+            &mail_snapshot,
+            &Value::Object(obj.clone()),
+        );
+        obj.insert("deliveryFingerprint".into(), json!(fp));
         let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
     }
     (StatusCode::OK, delivery)

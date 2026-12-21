@@ -106,7 +106,7 @@ pub(super) fn creds_from_body_or_settings(
         val.get(k)
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.contains('•'))
+            .filter(|s| !s.is_empty() && *s != "••••••••")
             .or_else(|| {
                 saved
                     .get(k)

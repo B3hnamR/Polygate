@@ -1,11 +1,93 @@
 //! Cloudflare Mail Worker `/inbox` probe with retries, strict array validation,
-//! `workers.dev` block detection, secret scrubbing, paginated CF listing, and
-//! catch-all routing conflict confirmation (ported from `backend/providers/zai/mail.ts`).
+//! `workers.dev` block detection, delivery fingerprint/verification, secret scrubbing,
+//! paginated CF listing, and catch-all routing conflict confirmation
+//! (ported from `backend/providers/zai/mail.ts`).
 use super::compatible_exit::Exit;
 use super::native_mail_worker::{MailEndpoints, cf_headers, cf_request, resolve_account_id};
 use super::zai_mail_http::{self, Transport};
 use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+/// Exact SHA-256 delivery fingerprint matching `backend/providers/zai/mail.ts:89-94`.
+pub fn delivery_fingerprint(mail: &Value, domain: &Value) -> String {
+    let s = |obj: &Value, k: &str| {
+        obj.get(k)
+            .and_then(Value::as_str)
+            .map(|v| json!(v))
+            .unwrap_or(Value::Null)
+    };
+    let enabled = domain
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .map(|b| json!(b))
+        .unwrap_or(Value::Null);
+    let tuple = json!([
+        s(domain, "domain"),
+        enabled,
+        s(domain, "zoneId"),
+        s(domain, "catchAllTag"),
+        s(domain, "routingStatus"),
+        s(mail, "workerName"),
+        s(mail, "cfAccountId"),
+        s(mail, "cfAuthMode"),
+        s(mail, "cfEmail"),
+        s(mail, "cfApiToken"),
+        s(mail, "cfGlobalKey"),
+        s(mail, "inboxUrl"),
+        s(mail, "inboxSecret"),
+    ]);
+    let bytes = serde_json::to_vec(&tuple).unwrap_or_default();
+    let d = digest(&SHA256, &bytes);
+    let mut out = String::with_capacity(d.as_ref().len() * 2);
+    for b in d.as_ref() {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+pub fn delivery_verified(mail: &Value, domain: &Value) -> bool {
+    let ok = domain
+        .get("delivery")
+        .and_then(|d| d.get("ok"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    let stored = domain
+        .get("deliveryFingerprint")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    ok && !stored.is_empty() && stored == delivery_fingerprint(mail, domain)
+}
+
+/// Returns lowercased blocked domains merged with Z.ai's `blocked_domains.txt` ledger.
+pub fn blocked_domains_set(state_dir: Option<&Path>, scope: &str, mail: &Value) -> BTreeSet<String> {
+    let mut blocked = BTreeSet::new();
+    if let Some(arr) = mail.get("blockedDomains").and_then(Value::as_array) {
+        for x in arr.iter().filter_map(Value::as_str) {
+            let clean = x.trim().to_ascii_lowercase();
+            if !clean.is_empty() {
+                blocked.insert(clean);
+            }
+        }
+    }
+    if scope == "zai"
+        && let Some(dir) = state_dir
+        && let Ok(txt) = std::fs::read_to_string(
+            super::native_zai_generator::generator_output_dir(dir).join("blocked_domains.txt"),
+        )
+    {
+        for line in txt.lines() {
+            if let Some(first) = line.split('\t').next() {
+                let clean = first.trim().to_ascii_lowercase();
+                if !clean.is_empty() {
+                    blocked.insert(clean);
+                }
+            }
+        }
+    }
+    blocked
+}
 
 fn rule_semantics(rule: &Value) -> Value {
     let enabled = rule.get("enabled").and_then(Value::as_bool).unwrap_or(false);

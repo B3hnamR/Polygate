@@ -656,81 +656,20 @@ pub async fn try_handle(
             })))
         }
         (&Method::GET, "/admin/zai/doctor") => {
-            let exe_dir = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
-            let res_path = |rel: &str| {
-                exe_dir
-                    .as_ref()
-                    .map(|d| d.join(rel))
-                    .filter(|p| p.exists())
-                    .or_else(|| {
-                        let p = std::path::PathBuf::from(rel);
-                        p.exists().then_some(p)
-                    })
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            };
-            let gen_dir = res_path("resources/generator");
-            let mail_worker = res_path("resources/mail-worker/src/index.js");
-            let mint_script = res_path("vendor/captcha-mint/mint.ts");
-            let python_exe = super::native_zai_generator::resolve_python_exe(
-                &state.backend.state_dir,
-                &crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({})),
-            )
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-            let doctor_ok = !gen_dir.is_empty() && !python_exe.is_empty();
-            Some(ok_json(json!({
-                "ok": doctor_ok,
-                "platform": std::env::consts::OS,
-                "canRunLocal": doctor_ok,
-                "pythonExe": python_exe,
-                "genenvDir": "",
-                "generatorDir": gen_dir,
-                "mailWorkerPath": mail_worker,
-                "mintScriptPath": mint_script,
-                "displayMode": "desktop",
-                "checks": [
-                    {
-                        "id": "zai-pool",
-                        "label": "Z.ai native pool",
-                        "ok": true,
-                        "detail": format!(
-                            "{} ready / {} total accounts (edge breaker: {})",
-                            state.providers.zai.pool.ready_count(now),
-                            state.providers.zai.pool.total_count(),
-                            if state.providers.zai.edge_is_open(now) { "open" } else { "closed" },
-                        ),
-                    },
-                    {
-                        "id": "mail-worker",
-                        "label": "Embedded Cloudflare mail worker",
-                        "ok": true,
-                        "detail": "Compiled natively into polygate-v2 (resources/mail-worker/src/index.js).",
-                    },
-                    {
-                        "id": "python",
-                        "label": "Python runtime (optional generator)",
-                        "ok": !python_exe.is_empty(),
-                        "detail": if python_exe.is_empty() { "Not found on PATH" } else { python_exe.as_str() },
-                    }
-                ],
-                "checkedAt": now,
-                "ready": state.providers.zai.pool.ready_count(now),
-                "total": state.providers.zai.pool.total_count(),
-                "breakerOpen": state.providers.zai.edge_is_open(now),
-            })))
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let mut report =
+                super::native_zai_doctor::run_doctor(&state.backend.state_dir, &settings, true);
+            if let Some(obj) = report.as_object_mut() {
+                obj.insert("ready".into(), json!(state.providers.zai.pool.ready_count(now)));
+                obj.insert("total".into(), json!(state.providers.zai.pool.total_count()));
+                obj.insert("breakerOpen".into(), json!(state.providers.zai.edge_is_open(now)));
+            }
+            Some(ok_json(report))
         }
-        (&Method::GET, "/admin/zai/doctor/repair") => Some(ok_json(json!({
-            "running": false,
-            "action": "",
-            "ok": false,
-            "output": "",
-            "error": "",
-            "startedAt": 0,
-            "finishedAt": 0,
-        }))),
+        (&Method::GET, "/admin/zai/doctor/repair") => {
+            Some(ok_json(super::native_zai_doctor::repair_status()))
+        }
         (&Method::GET, "/admin/zai/client-sync") => {
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -886,7 +825,7 @@ pub async fn try_handle(
         }
         (&Method::POST, "/admin/zai/doctor/repair") => {
             let val = read_json(body).await.unwrap_or(json!({}));
-            Some(super::native_zai_import::doctor_repair(state, &val))
+            Some(super::native_zai_doctor::doctor_repair(state, &val))
         }
         (&Method::POST, "/admin/zai/import-app") => {
             let val = read_json(body).await.unwrap_or(json!({}));

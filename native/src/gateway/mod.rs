@@ -111,6 +111,7 @@ mod native_vpn_live;
 mod native_vpn_status;
 mod native_zai_batch;
 mod native_zai_client;
+mod native_zai_doctor;
 mod native_zai_gen_results;
 mod native_zai_generator;
 mod native_zai_import;

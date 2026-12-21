@@ -116,16 +116,15 @@ pub fn public_generator_snapshot(state: &StandaloneState, settings: &Value) -> V
         .get("zai")
         .and_then(|z| z.get("mail"))
         .and_then(Value::as_object);
-    let blocked: Vec<String> = mail
-        .and_then(|m| m.get("blockedDomains"))
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .collect()
-        })
-        .unwrap_or_default();
+    let mail_val = settings
+        .get("zai")
+        .and_then(|z| z.get("mail"))
+        .unwrap_or(&Value::Null);
+    let blocked = super::native_mail_probe::blocked_domains_set(
+        Some(&state.backend.state_dir),
+        "zai",
+        mail_val,
+    );
     let mut usable_domains: Vec<String> = Vec::new();
     if let Some(arr) = mail
         .and_then(|m| m.get("domains"))
@@ -139,9 +138,15 @@ pub fn public_generator_snapshot(state: &StandaloneState, settings: &Value) -> V
                 .trim()
                 .to_ascii_lowercase();
             let enabled = item.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            let verified = if item.get("deliveryFingerprint").is_some() {
+                super::native_mail_probe::delivery_verified(mail_val, item)
+            } else {
+                true
+            };
             if enabled
                 && !dom.is_empty()
                 && !blocked.contains(&dom)
+                && verified
                 && !usable_domains.contains(&dom)
             {
                 usable_domains.push(dom);
@@ -152,7 +157,15 @@ pub fn public_generator_snapshot(state: &StandaloneState, settings: &Value) -> V
         .and_then(|m| m.get("inboxUrl"))
         .and_then(Value::as_str)
         .is_some_and(|s| !s.trim().is_empty());
-    let mail_ready = has_inbox && !usable_domains.is_empty();
+    let has_secret = mail
+        .and_then(|m| m.get("inboxSecret"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let inbox_ok = mail
+        .and_then(|m| m.get("inboxOk"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mail_ready = has_inbox && has_secret && inbox_ok && !usable_domains.is_empty();
     let platform = if cfg!(windows) {
         "win32"
     } else if cfg!(target_os = "macos") {
@@ -226,24 +239,9 @@ pub fn public_claims_status(settings: &Value) -> Value {
     })
 }
 
+#[allow(dead_code)]
 pub fn doctor_repair(state: &StandaloneState, val: &Value) -> Response {
-    let action = val.get("action").and_then(Value::as_str).unwrap_or("all");
-    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-    let python =
-        super::native_zai_generator::resolve_python_exe(&state.backend.state_dir, &settings);
-    let gen_dir = super::native_zai_generator::find_generator_dir(&settings);
-    let ok = python.is_some() && gen_dir.is_some();
-    super::direct::json_response(
-        StatusCode::OK,
-        json!({
-            "ok": ok,
-            "running": false,
-            "action": action,
-            "pythonExe": python.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
-            "generatorDir": gen_dir.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
-            "error": if ok { "" } else { "Install Python 3 and verify resources/generator/main.py" },
-        }),
-    )
+    super::native_zai_doctor::doctor_repair(state, val)
 }
 
 pub fn zcode_status() -> Value {
