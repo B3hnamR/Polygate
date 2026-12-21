@@ -210,6 +210,16 @@ pub fn claims_status_overlay(state: &StandaloneState, mut base: Value) -> Value 
                 .iter()
                 .filter(|r| r.get("ok").and_then(Value::as_bool) == Some(true))
                 .count();
+            let already_claimed = rt
+                .results
+                .iter()
+                .filter(|r| r.get("alreadyClaimed").and_then(Value::as_bool) == Some(true))
+                .count();
+            let needs_captcha = rt
+                .results
+                .iter()
+                .filter(|r| r.get("needsCaptcha").and_then(Value::as_bool) == Some(true))
+                .count();
             let failed = rt.results.len().saturating_sub(succeeded);
             batch.insert("running".into(), json!(rt.running));
             batch.insert("stopRequested".into(), json!(stop_req));
@@ -218,6 +228,8 @@ pub fn claims_status_overlay(state: &StandaloneState, mut base: Value) -> Value 
             batch.insert("total".into(), json!(rt.total));
             batch.insert("done".into(), json!(rt.done));
             batch.insert("succeeded".into(), json!(succeeded));
+            batch.insert("alreadyClaimed".into(), json!(already_claimed));
+            batch.insert("needsCaptcha".into(), json!(needs_captcha));
             batch.insert("failed".into(), json!(failed));
             batch.insert("results".into(), json!(rt.results));
         }
@@ -300,7 +312,15 @@ pub async fn handle_claims_action(state: &StandaloneState, action: &str) -> Resp
             let resp =
                 super::native_zai_import::claim_account(&st, &json!({ "id": id, "dryRun": false }))
                     .await;
-            let ok = resp.status().is_success();
+            let status_code = resp.status().as_u16();
+            let bytes = axum::body::to_bytes(resp.into_body(), 128 * 1024)
+                .await
+                .unwrap_or_default();
+            let doc: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+            let ok = status_code < 400 && doc.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            let already = doc.get("alreadyClaimed").and_then(Value::as_bool).unwrap_or(false);
+            let needs_cap = doc.get("needsCaptcha").and_then(Value::as_bool).unwrap_or(false);
+            let err = doc.get("error").cloned().unwrap_or(Value::Null);
             if let Ok(mut guard) = registry().lock()
                 && let Some(rt) = guard.claims.get_mut(&key)
             {
@@ -308,7 +328,10 @@ pub async fn handle_claims_action(state: &StandaloneState, action: &str) -> Resp
                 rt.results.push(json!({
                     "id": id,
                     "ok": ok,
-                    "status": resp.status().as_u16(),
+                    "alreadyClaimed": already,
+                    "needsCaptcha": needs_cap,
+                    "status": status_code,
+                    "error": err,
                     "at": now_ms(),
                 }));
             }

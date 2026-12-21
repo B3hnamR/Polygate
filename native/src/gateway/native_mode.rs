@@ -97,6 +97,11 @@ pub fn build_native_router(backend: Backend, agent_dir: &Path) -> std::io::Resul
         captcha_cards: super::native_captcha_cards::CaptchaCardHub::default(),
         zai_generator: super::native_zai_generator::ZaiGeneratorHub::default(),
     };
+    let spawn_bg = state.backend.address != "127.0.0.1:0" && !state.backend.address.ends_with(":0");
+    let bg_state = state.clone();
+    if spawn_bg && tokio::runtime::Handle::try_current().is_ok() {
+        super::native_zai_maint::spawn_zai_background_loops(bg_state);
+    }
     Ok(native_server::router(state))
 }
 

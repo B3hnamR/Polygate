@@ -642,9 +642,39 @@ pub async fn claim_account(state: &StandaloneState, val: &Value) -> Response {
         Ok(resp) => {
             let st = resp.status().as_u16();
             let data: Value = resp.json().await.unwrap_or(json!({}));
+            let code = data.get("code").and_then(Value::as_i64).unwrap_or(if st < 400 { 0 } else { -1 });
+            let msg = data
+                .get("msg")
+                .or_else(|| data.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let already = code == 1003 || msg.to_ascii_lowercase().contains("already");
+            let needs_captcha = code == 3007;
+            let unavailable = code == 1005;
+            let claimed = st < 400 && (code == 0 || already);
+            let error = if claimed {
+                Value::Null
+            } else if needs_captcha {
+                json!("The claim endpoint asked for an Aliyun captcha ticket (3007) — ensure captcha-mint or Chromium fallback is available.")
+            } else if unavailable {
+                json!("Server answered 1005 (quota/limit reached) for the requested plan.")
+            } else {
+                json!(if msg.is_empty() { format!("HTTP {st} (code {code})") } else { format!("{code}: {msg}") })
+            };
             super::direct::json_response(
                 StatusCode::OK,
-                json!({ "ok": st < 400, "status": st, "result": data }),
+                json!({
+                    "ok": claimed,
+                    "claimed": claimed,
+                    "alreadyClaimed": already,
+                    "needsCaptcha": needs_captcha,
+                    "unavailable": unavailable,
+                    "code": code,
+                    "status": st,
+                    "result": data,
+                    "error": error,
+                }),
             )
         }
         Err(e) => super::direct::json_response(
