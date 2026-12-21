@@ -44,7 +44,17 @@ pub async fn sync_kilo_models(
     base_url: &str,
     api_key: Option<&str>,
 ) -> Result<usize, String> {
-    let found = kilo_service::fetch_catalog(client, base_url, api_key).await?;
+    sync_kilo_models_via_exit(client, &Exit::Direct {}, models, base_url, api_key).await
+}
+
+pub(super) async fn sync_kilo_models_via_exit(
+    client: &reqwest::Client,
+    exit: &Exit,
+    models: &ModelRegistry,
+    base_url: &str,
+    api_key: Option<&str>,
+) -> Result<usize, String> {
+    let found = kilo_service::fetch_catalog_via_exit(client, exit, base_url, api_key).await?;
     for m in &found {
         models.upsert(ModelRecord {
             id: format!("kilo/{}", m.id),
@@ -69,8 +79,28 @@ pub async fn sync_openai_compat_models(
     base_url: &str,
     api_key: Option<&str>,
 ) -> Result<usize, String> {
+    sync_openai_compat_models_via_exit(
+        client,
+        &Exit::Direct {},
+        models,
+        provider_id,
+        base_url,
+        api_key,
+    )
+    .await
+}
+
+pub(super) async fn sync_openai_compat_models_via_exit(
+    client: &reqwest::Client,
+    exit: &Exit,
+    models: &ModelRegistry,
+    provider_id: &str,
+    base_url: &str,
+    api_key: Option<&str>,
+) -> Result<usize, String> {
     let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let mut req = client.get(&url);
+    let mut req =
+        super::native_exit_resolver::request_for_exit(client, exit, reqwest::Method::GET, &url)?;
     if let Some(k) = api_key.filter(|s| !s.is_empty()) {
         req = req.bearer_auth(k);
     }
@@ -171,20 +201,12 @@ pub async fn sync_from_settings(
                         continue;
                     }
                 };
-                let exit_client =
-                    match super::native_exit_resolver::reqwest_client_for_exit(client, &exit) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            errors.push(format!("{id}: {e}"));
-                            continue;
-                        }
-                    };
                 let url = if base_url.is_empty() {
                     kilo_service::KILO_BASE
                 } else {
                     base_url
                 };
-                match sync_kilo_models(&exit_client, models, url, api_key).await {
+                match sync_kilo_models_via_exit(client, &exit, models, url, api_key).await {
                     Ok(n) => total += n,
                     Err(e) => errors.push(format!("{id}: {e}")),
                 }
@@ -199,15 +221,11 @@ pub async fn sync_from_settings(
                         continue;
                     }
                 };
-                let exit_client =
-                    match super::native_exit_resolver::reqwest_client_for_exit(client, &exit) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            errors.push(format!("{id}: {e}"));
-                            continue;
-                        }
-                    };
-                match sync_openai_compat_models(&exit_client, models, id, base_url, api_key).await {
+                match sync_openai_compat_models_via_exit(
+                    client, &exit, models, id, base_url, api_key,
+                )
+                .await
+                {
                     Ok(n) => total += n,
                     Err(e) => errors.push(format!("{id}: {e}")),
                 }

@@ -281,21 +281,16 @@ pub async fn handle_chat_completions_for(
                 } else {
                     prov_base
                 };
-                match super::native_exit_resolver::reqwest_client_for_exit(
+                super::kilo_service::send_chat_via_exit(
                     &state.backend.client,
                     &exit,
-                ) {
-                    Ok(exit_client) => super::kilo_service::send_chat(
-                        &exit_client,
-                        base,
-                        prov_key,
-                        &cand.upstream_id,
-                        &upstream_body,
-                    )
-                    .await
-                    .map(|(st, text, _)| (st, text)),
-                    Err(e) => Err(e),
-                }
+                    base,
+                    prov_key,
+                    &cand.upstream_id,
+                    &upstream_body,
+                )
+                .await
+                .map(|(st, text, _)| (st, text))
             }
             "openai" if !prov_base.is_empty() => {
                 let url = format!("{}/chat/completions", prov_base.trim_end_matches('/'));

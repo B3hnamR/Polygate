@@ -121,8 +121,25 @@ pub async fn fetch_catalog(
     base_url: &str,
     api_key: Option<&str>,
 ) -> Result<Vec<KiloModel>, String> {
+    fetch_catalog_via_exit(
+        client,
+        &super::compatible_exit::Exit::Direct {},
+        base_url,
+        api_key,
+    )
+    .await
+}
+
+pub(super) async fn fetch_catalog_via_exit(
+    client: &reqwest::Client,
+    exit: &super::compatible_exit::Exit,
+    base_url: &str,
+    api_key: Option<&str>,
+) -> Result<Vec<KiloModel>, String> {
     let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let mut req = client.get(&url).timeout(Duration::from_secs(30));
+    let mut req =
+        super::native_exit_resolver::request_for_exit(client, exit, reqwest::Method::GET, &url)?
+            .timeout(Duration::from_secs(30));
     if let Some(key) = api_key.filter(|k| !k.is_empty()) {
         req = req.bearer_auth(key);
     }
@@ -141,29 +158,54 @@ pub async fn send_chat(
     upstream_model: &str,
     body: &Value,
 ) -> Result<(u16, String, bool), String> {
+    send_chat_via_exit(
+        client,
+        &super::compatible_exit::Exit::Direct {},
+        base_url,
+        api_key,
+        upstream_model,
+        body,
+    )
+    .await
+}
+
+pub(super) async fn send_chat_via_exit(
+    client: &reqwest::Client,
+    exit: &super::compatible_exit::Exit,
+    base_url: &str,
+    api_key: Option<&str>,
+    upstream_model: &str,
+    body: &Value,
+) -> Result<(u16, String, bool), String> {
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let wants_stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
     let send_once = |payload: Value| {
-        let mut req = client
-            .post(&url)
-            .timeout(Duration::from_secs(120))
-            .header("accept", "text/event-stream")
-            .json(&payload);
-        // Never send placeholder Authorization header on Kilo anonymous free tier.
-        if let Some(key) = api_key.filter(|k| !k.is_empty()) {
-            req = req.bearer_auth(key);
+        let req_res = super::native_exit_resolver::request_for_exit(
+            client,
+            exit,
+            reqwest::Method::POST,
+            &url,
+        );
+        async move {
+            let mut req = req_res?.timeout(Duration::from_secs(120)).json(&payload);
+            if wants_stream {
+                req = req.header("accept", "text/event-stream");
+            }
+            // Never send placeholder Authorization header on Kilo anonymous free tier.
+            if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+                req = req.bearer_auth(key);
+            }
+            req.send().await.map_err(|e| e.to_string())
         }
-        req.send()
     };
 
     let mut payload = body.clone();
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("model".into(), Value::String(upstream_model.to_owned()));
-        obj.insert("stream".into(), Value::Bool(true));
+        obj.insert("stream".into(), Value::Bool(wants_stream));
     }
 
-    let first = send_once(payload.clone())
-        .await
-        .map_err(|e| e.to_string())?;
+    let first = send_once(payload.clone()).await?;
     let mut status = first.status().as_u16();
     let mut text = first.text().await.map_err(|e| e.to_string())?;
     let mut clamped = false;
@@ -261,7 +303,7 @@ mod tests {
             &base,
             None,
             "free-chat",
-            &json!({ "max_tokens": 8192, "messages": [] }),
+            &json!({ "max_tokens": 8192, "messages": [], "stream": true }),
         )
         .await
         .unwrap();
