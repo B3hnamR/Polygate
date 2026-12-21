@@ -177,8 +177,10 @@ pub async fn try_handle(
             }
             Some(save_settings(state, settings))
         }
+        (&Method::POST, "/admin/freebuff/workspace/clear-pending") => {
+            Some(update_freebuff_section(state, "pending", Value::Null))
+        }
         (&Method::POST, "/admin/freebuff/tools/run")
-        | (&Method::POST, "/admin/freebuff/workspace/clear-pending")
         | (&Method::POST, "/admin/freebuff/workspace/reconcile") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }

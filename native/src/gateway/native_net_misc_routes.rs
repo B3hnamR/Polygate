@@ -292,14 +292,141 @@ pub async fn try_handle(
             }
             Some(save_settings(state, settings))
         }
-        (&Method::POST, "/admin/proxies/sources")
-        | (&Method::POST, "/admin/proxies/sources/test")
-        | (&Method::POST, "/admin/proxies/stop")
-        | (&Method::POST, "/admin/proxy/attach")
-        | (&Method::POST, "/admin/pool/find")
-        | (&Method::POST, "/admin/pool/role")
-        | (&Method::POST, "/admin/relays/deploy")
-        | (&Method::POST, "/admin/relays/inspect")
+        (&Method::POST, "/admin/proxies/sources") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let sources = val
+                .get("sources")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            Some(update_section(state, "proxySources", sources))
+        }
+        (&Method::POST, "/admin/proxies/sources/test") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let target = val.get("url").and_then(Value::as_str).unwrap_or("");
+            let parsed = match url::Url::parse(target) {
+                Ok(u) if matches!(u.scheme(), "http" | "https") => u,
+                _ => return Some(bad_req("invalid_url")),
+            };
+            let started = std::time::Instant::now();
+            match state
+                .backend
+                .client
+                .get(parsed)
+                .timeout(std::time::Duration::from_secs(10))
+                .send()
+                .await
+            {
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    let text = resp.text().await.unwrap_or_default();
+                    let lines = text.lines().filter(|l| !l.trim().is_empty()).count();
+                    Some(ok_json(json!({
+                        "ok": (200..300).contains(&status),
+                        "status": status,
+                        "lines": lines,
+                        "latencyMs": started.elapsed().as_millis() as u64,
+                    })))
+                }
+                Err(e) => Some(ok_json(json!({
+                    "ok": false,
+                    "error": e.to_string(),
+                    "latencyMs": started.elapsed().as_millis() as u64,
+                }))),
+            }
+        }
+        (&Method::POST, "/admin/proxies/stop") => {
+            Some(ok_json(json!({ "ok": true, "running": false })))
+        }
+        (&Method::POST, "/admin/pool/find") => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            Some(ok_json(json!({
+                "ok": true,
+                "ready": state.proxies.ready_count(now),
+                "total": state.proxies.total_count(),
+            })))
+        }
+        (&Method::POST, "/admin/pool/role") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let select = val.get("select").and_then(Value::as_bool).unwrap_or(false);
+            let next_route = if select { "proxy-pool" } else { "direct" };
+            Some(update_section(state, "routeId", json!(next_route)))
+        }
+        (&Method::POST, "/admin/proxy/attach") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let mut added = 0usize;
+            if let Some(arr) = val.get("urls").and_then(Value::as_array) {
+                let offset = state.proxies.total_count();
+                for (i, item) in arr.iter().enumerate() {
+                    if let Some(u) = item.as_str()
+                        && proxy_pool::validate_proxy_url(u).is_ok()
+                        && state.proxies.add(format!("px-{}", offset + i), u).is_ok()
+                    {
+                        added += 1;
+                    }
+                }
+            }
+            if val.get("select").and_then(Value::as_bool) == Some(true)
+                && let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir)
+            {
+                settings
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("routeId".into(), json!("proxy-pool"));
+                let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+            }
+            Some(ok_json(json!({
+                "ok": true,
+                "attached": true,
+                "added": added,
+                "total": state.proxies.total_count(),
+            })))
+        }
+        (&Method::POST, "/admin/relays/inspect") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let target = val.get("url").and_then(Value::as_str).unwrap_or("");
+            let parsed = match url::Url::parse(target) {
+                Ok(u) if matches!(u.scheme(), "http" | "https") => u,
+                _ => return Some(bad_req("invalid_url")),
+            };
+            let started = std::time::Instant::now();
+            match state
+                .backend
+                .client
+                .get(parsed)
+                .timeout(std::time::Duration::from_secs(10))
+                .send()
+                .await
+            {
+                Ok(resp) => Some(ok_json(json!({
+                    "ok": resp.status().is_success(),
+                    "status": resp.status().as_u16(),
+                    "latencyMs": started.elapsed().as_millis() as u64,
+                }))),
+                Err(e) => Some(ok_json(json!({
+                    "ok": false,
+                    "error": e.to_string(),
+                    "latencyMs": started.elapsed().as_millis() as u64,
+                }))),
+            }
+        }
+        (&Method::POST, "/admin/relays/deploy")
         | (&Method::POST, "/admin/relays/update") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
@@ -512,10 +639,13 @@ pub async fn try_handle(
                 json!({ "ok": false, "error": "missing_provider_or_url" }),
             ))
         }
+        (&Method::GET, "/admin/request") => Some(ok_json(json!({
+            "ok": true,
+            "detail": null,
+        }))),
         (&Method::POST, "/admin/browser/install")
         | (&Method::POST, "/admin/https/renew")
-        | (&Method::POST, "/admin/providers/detect")
-        | (&Method::GET, "/admin/request") => {
+        | (&Method::POST, "/admin/providers/detect") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
         _ => None,

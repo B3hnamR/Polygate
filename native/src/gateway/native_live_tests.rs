@@ -50,6 +50,10 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .route(
             "/api/v1/freebuff/models",
             get(|| async { axum::Json(json!({ "data": [{ "id": "fb-live-1" }] })) }),
+        )
+        .route(
+            "/proxies.txt",
+            get(|| async { "http://127.0.0.1:8080\nsocks5://127.0.0.1:1080\n\n" }),
         );
     tokio::spawn(async move {
         let _ = axum::serve(upstream_listener, upstream_app).await;
@@ -230,4 +234,98 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .unwrap();
     assert_eq!(b["revision"], "1248");
     assert_eq!(b["version"], "156.0.8078.4");
+
+    // Proxy sources save + live test + attach + role switch + real /admin/pool entries.
+    let ps: Value = client
+        .post(format!("{base}/admin/proxies/sources"))
+        .header("authorization", auth)
+        .json(&json!({ "sources": [format!("{up}/proxies.txt")] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ps["ok"], true);
+    let pst: Value = client
+        .post(format!("{base}/admin/proxies/sources/test"))
+        .header("authorization", auth)
+        .json(&json!({ "url": format!("{up}/proxies.txt") }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pst["ok"], true);
+    assert_eq!(pst["lines"], 2);
+    let att: Value = client
+        .post(format!("{base}/admin/proxy/attach"))
+        .header("authorization", auth)
+        .json(&json!({ "urls": ["http://127.0.0.1:8080"], "select": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(att["ok"], true);
+    assert_eq!(att["added"], 1);
+    let pool: Value = client
+        .get(format!("{base}/admin/pool"))
+        .header("authorization", auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pool["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(pool["route"]["active"], true);
+    let role: Value = client
+        .post(format!("{base}/admin/pool/role"))
+        .header("authorization", auth)
+        .json(&json!({ "select": false }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(role["ok"], true);
+
+    // Relay inspect over real loopback + /admin/request + freebuff clear-pending.
+    let ri: Value = client
+        .post(format!("{base}/admin/relays/inspect"))
+        .header("authorization", auth)
+        .json(&json!({ "url": format!("{up}/ping") }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ri["ok"], true);
+    assert_eq!(ri["status"], 200);
+    let req_d: Value = client
+        .get(format!("{base}/admin/request?id=missing"))
+        .header("authorization", auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(req_d["ok"], true);
+    let fb_cp: Value = client
+        .post(format!("{base}/admin/freebuff/workspace/clear-pending"))
+        .header("authorization", auth)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fb_cp["ok"], true);
 }

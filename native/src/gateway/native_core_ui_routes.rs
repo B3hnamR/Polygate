@@ -333,10 +333,50 @@ pub async fn try_handle(
             Some(save_settings(state, settings))
         }
         (&Method::GET, "/admin/pool") => {
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let route_id = settings
+                .get("routeId")
+                .and_then(Value::as_str)
+                .unwrap_or("direct");
             let ready = state.proxies.ready_count(now);
-            let total = state.proxies.total_count();
+            let raw_list = state.proxies.list();
+            let total = raw_list.len();
+            let entries: Vec<Value> = raw_list
+                .iter()
+                .map(|p| {
+                    let parsed = url::Url::parse(&p.url).ok();
+                    let proto = parsed
+                        .as_ref()
+                        .map_or("http", url::Url::scheme)
+                        .to_owned();
+                    let host = parsed
+                        .as_ref()
+                        .and_then(url::Url::host_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let port = parsed.as_ref().and_then(url::Url::port).unwrap_or(0);
+                    let healthy = p.enabled && p.cooldown_until_ms <= now;
+                    json!({
+                        "url": p.url,
+                        "proto": proto,
+                        "host": host,
+                        "port": port,
+                        "latencyMs": p.latency_ms.unwrap_or(0),
+                        "stage": if p.latency_ms.is_some() { "api" } else { "untested" },
+                        "health": {
+                            "status": if !healthy { "limited" } else if p.latency_ms.is_some() { "ready" } else { "untested" },
+                            "latency": p.latency_ms.unwrap_or(0),
+                            "checkedAt": 0,
+                            "deep": false,
+                            "error": "",
+                            "coolUntil": p.cooldown_until_ms,
+                        },
+                    })
+                })
+                .collect();
             Some(ok_json(json!({
-                "entries": [],
+                "entries": entries,
                 "total": total,
                 "page": 1,
                 "pages": 1,
@@ -386,9 +426,9 @@ pub async fn try_handle(
                 "ready": ready,
                 "enabled": true,
                 "route": {
-                    "attached": false,
-                    "active": false,
-                    "previous": "direct",
+                    "attached": total > 0,
+                    "active": route_id == "proxy-pool",
+                    "previous": if route_id == "proxy-pool" { "direct" } else { route_id },
                 },
                 "api": {
                     "running": false,

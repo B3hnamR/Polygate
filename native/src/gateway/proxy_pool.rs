@@ -71,6 +71,10 @@ impl ProxyPool {
         self.inner.lock().map_or(0, |g| g.len())
     }
 
+    pub fn list(&self) -> Vec<ProxyEntry> {
+        self.inner.lock().map_or_else(|_| Vec::new(), |g| g.clone())
+    }
+
     /// Selects the fastest healthy proxy. Returns `None` rather than falling back to Direct.
     pub fn select_fastest(&self, now_ms: u64) -> Option<ProxyEntry> {
         let g = self.inner.lock().ok()?;

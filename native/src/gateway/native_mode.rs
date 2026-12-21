@@ -33,7 +33,11 @@ pub fn build_native_router(backend: Backend, agent_dir: &Path) -> std::io::Resul
     SystemRandom::new()
         .fill(&mut session_key)
         .map_err(|_| std::io::Error::other("Cannot generate session key"))?;
-    let providers = Arc::new(ProviderRegistry::default());
+    let oc_cfg = super::opencode_service::ServiceConfig {
+        cache_file: Some(backend.state_dir.join("opencode-identity.json")),
+        ..Default::default()
+    };
+    let providers = Arc::new(ProviderRegistry::new(oc_cfg));
     if let Some(settings) = crate::storage::load_settings(&backend.state_dir) {
         account_store::sync_into_pool(&settings, "zai", &providers.zai.pool);
         account_store::sync_into_pool(&settings, "qwenwork", &providers.qwenwork.pool);
@@ -41,11 +45,34 @@ pub fn build_native_router(backend: Backend, agent_dir: &Path) -> std::io::Resul
         account_store::sync_into_pool(&settings, "deepai", &providers.deepai.pool);
         account_store::sync_into_pool(&settings, "freebuff", &providers.freebuff.pool);
     }
+    let models = Arc::new(ModelRegistry::default());
+    // Hydrate cached OpenCode Free models immediately without blocking startup on network I/O.
+    let snap = providers.opencode.snapshot();
+    for id in providers.opencode.active_free_models() {
+        let facts = snap.models.get(&id.to_ascii_lowercase());
+        let name = facts
+            .map(|f| f.name.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id.as_str())
+            .to_owned();
+        models.upsert(super::model_registry::ModelRecord {
+            id: format!("opencode/{id}"),
+            provider_id: "opencode".to_owned(),
+            upstream_id: id,
+            name,
+            state: super::model_registry::ModelState::Available,
+            tools: facts.is_none_or(|f| f.tools),
+            reasoning: facts.is_some_and(|f| f.reasoning),
+            context: facts.and_then(|f| f.context_limit).unwrap_or(0),
+            priority: 100,
+            ..Default::default()
+        });
+    }
     let state = StandaloneState {
         backend,
         session_key,
         login_gate: Arc::new(Mutex::new(LoginGate::default())),
-        models: Arc::new(ModelRegistry::default()),
+        models,
         selector: Arc::new(RouteSelector::default()),
         providers,
         mcp: Arc::new(McpHub::default()),
