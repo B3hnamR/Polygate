@@ -144,11 +144,155 @@ pub async fn try_handle(
             "ready": state.providers.freebuff.pool.ready_count(now),
             "total": state.providers.freebuff.pool.total_count(),
         }))),
+        (&Method::POST, "/admin/freebuff/account/session") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let action = val.get("action").and_then(Value::as_str).unwrap_or("");
+            if !matches!(action, "renew" | "takeover" | "reuse" | "release") {
+                return Some(bad_req(
+                    "session action must be renew, takeover, reuse, or release",
+                ));
+            }
+            if action == "takeover"
+                && val
+                    .get("takeoverInstanceId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty()
+            {
+                return Some(bad_req("takeoverInstanceId is required"));
+            }
+            let Some(settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let acct = settings
+                .pointer("/freebuff/accounts")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.iter().find(|a| a.get("id").and_then(Value::as_str) == Some(id)));
+            let Some(acct) = acct else {
+                return Some(super::direct::json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": "account_not_found" }),
+                ));
+            };
+            if acct.get("kind").and_then(Value::as_str) != Some("bearer") {
+                return Some(bad_req("Session controls apply only to Bearer PAT accounts"));
+            }
+            let token = acct.get("token").and_then(Value::as_str).unwrap_or("");
+            let base = settings
+                .pointer("/freebuff/baseUrl")
+                .and_then(Value::as_str)
+                .unwrap_or("https://www.codebuff.com")
+                .trim_end_matches('/');
+            let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
+            let exit = match super::native_exit_resolver::resolve_exit(
+                &settings,
+                route_id,
+                &state.proxies,
+                now,
+            ) {
+                Ok((_, e)) => e,
+                Err(e) => return Some(super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": e }))),
+            };
+            let (method_req, ep, payload) = match action {
+                "renew" => (
+                    reqwest::Method::POST,
+                    "/api/v1/freebuff/session",
+                    Some(json!({ "model": val.get("model").and_then(Value::as_str).unwrap_or("deepseek/deepseek-v4-flash") })),
+                ),
+                "takeover" => (
+                    reqwest::Method::POST,
+                    "/api/v1/freebuff/session",
+                    Some(json!({
+                        "model": val.get("model").and_then(Value::as_str).unwrap_or("deepseek/deepseek-v4-flash"),
+                        "takeoverInstanceId": val.get("takeoverInstanceId").and_then(Value::as_str).unwrap_or("").trim(),
+                    })),
+                ),
+                "reuse" => (reqwest::Method::POST, "/api/v1/freebuff/session/reuse", Some(json!({}))),
+                _ => (reqwest::Method::DELETE, "/api/v1/freebuff/session", None),
+            };
+            let Ok(mut req) = super::native_exit_resolver::request_for_exit(
+                &state.backend.client,
+                &exit,
+                method_req,
+                &format!("{base}{ep}"),
+            ) else {
+                return Some(super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": "request_build_failed" })));
+            };
+            req = req
+                .bearer_auth(token)
+                .header("x-codebuff-api-key", token)
+                .timeout(std::time::Duration::from_secs(20));
+            if let Some(p) = payload {
+                req = req.json(&p);
+            }
+            match req.send().await {
+                Ok(resp) => {
+                    let st = resp.status().as_u16();
+                    let data: Value = resp.json().await.unwrap_or(json!({}));
+                    Some(super::direct::json_response(
+                        if st < 400 { StatusCode::OK } else { StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_GATEWAY) },
+                        json!({
+                            "ok": st < 400,
+                            "action": action,
+                            "instanceId": data.get("instanceId").cloned().unwrap_or(Value::Null),
+                            "session": data,
+                        }),
+                    ))
+                }
+                Err(e) => Some(super::direct::json_response(
+                    StatusCode::BAD_GATEWAY,
+                    json!({ "ok": false, "error": e.to_string() }),
+                )),
+            }
+        }
         (&Method::POST, "/admin/freebuff/ads/policy") => {
             let v = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
+            if let Some(id) = v.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+                let token = settings
+                    .pointer("/freebuff/accounts")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.iter().find(|a| a.get("id").and_then(Value::as_str) == Some(id)))
+                    .and_then(|a| a.get("token"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if token.is_empty() {
+                    return Some(bad_req("No matching Freebuff bearer account found"));
+                }
+                let base = settings
+                    .pointer("/freebuff/baseUrl")
+                    .and_then(Value::as_str)
+                    .unwrap_or("https://www.codebuff.com")
+                    .trim_end_matches('/');
+                let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
+                let Ok((_, exit)) = super::native_exit_resolver::resolve_exit(&settings, route_id, &state.proxies, now) else {
+                    return Some(super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": "route_unavailable" })));
+                };
+                let Ok(req) = super::native_exit_resolver::request_for_exit(
+                    &state.backend.client,
+                    &exit,
+                    reqwest::Method::GET,
+                    &format!("{base}/api/v1/ads/policy"),
+                ) else {
+                    return Some(super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": "request_build_failed" })));
+                };
+                return match req.bearer_auth(token).header("x-codebuff-api-key", token).timeout(std::time::Duration::from_secs(12)).send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        let policy: Value = resp.json().await.unwrap_or(json!({}));
+                        Some(ok_json(json!({ "ok": true, "policy": policy })))
+                    }
+                    Ok(resp) => Some(super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": format!("HTTP {}", resp.status().as_u16()) }))),
+                    Err(e) => Some(super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": e.to_string() }))),
+                };
+            }
             Some(update_freebuff_section(state, "adsPolicy", v))
         }
         (&Method::POST, "/admin/freebuff/ad-refresh") => {
@@ -516,6 +660,64 @@ pub async fn try_handle(
                 .unwrap_or(json!([]));
             Some(ok_json(json!({ "proposals": proposals })))
         }
+        (&Method::POST, "/admin/freebuff/proposals") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let ws = val.get("workspace").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            let repo = val.get("repo").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            if ws.is_empty() && repo.is_empty() {
+                return Some(bad_req("workspace or repo parameter is required"));
+            }
+            let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let token = settings
+                .pointer("/freebuff/accounts")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter().find(|a| {
+                        a.get("kind").and_then(Value::as_str) == Some("bearer")
+                            && (id.is_empty() || a.get("id").and_then(Value::as_str) == Some(id))
+                    })
+                })
+                .and_then(|a| a.get("token"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if token.is_empty() {
+                return Some(bad_req("No matching Freebuff bearer account found"));
+            }
+            let base = settings
+                .pointer("/freebuff/baseUrl")
+                .and_then(Value::as_str)
+                .unwrap_or("https://www.codebuff.com")
+                .trim_end_matches('/');
+            let query = if !ws.is_empty() {
+                format!("surface=cli&workspace={}", super::native_relay_deploy::pct_encode(ws))
+            } else {
+                format!("surface=cli&repo={}", super::native_relay_deploy::pct_encode(repo))
+            };
+            let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
+            let Ok((_, exit)) = super::native_exit_resolver::resolve_exit(&settings, route_id, &state.proxies, now) else {
+                return Some(super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": "route_unavailable" })));
+            };
+            let Ok(req) = super::native_exit_resolver::request_for_exit(
+                &state.backend.client,
+                &exit,
+                reqwest::Method::GET,
+                &format!("{base}/api/v1/ads/proposal?{query}"),
+            ) else {
+                return Some(super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": "request_build_failed" })));
+            };
+            match req.bearer_auth(token).header("x-codebuff-api-key", token).timeout(std::time::Duration::from_secs(15)).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let result: Value = resp.json().await.unwrap_or(json!({}));
+                    Some(ok_json(json!({ "ok": true, "result": result })))
+                }
+                Ok(resp) => Some(super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": format!("HTTP {}", resp.status().as_u16()) }))),
+                Err(e) => Some(super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": e.to_string() }))),
+            }
+        }
         (&Method::GET, "/admin/freebuff/threads") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let threads = s
@@ -525,12 +727,40 @@ pub async fn try_handle(
                 .unwrap_or(json!([]));
             Some(ok_json(json!({ "threads": threads })))
         }
-        (&Method::POST, "/admin/freebuff/threads/delete") => {
+        (&Method::POST, "/admin/freebuff/threads") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let acct = s
+                .pointer("/freebuff/accounts")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.iter().find(|a| a.get("id").and_then(Value::as_str) == Some(id)));
+            let Some(acct) = acct else {
+                return Some(super::direct::json_response(StatusCode::NOT_FOUND, json!({ "error": "account_not_found" })));
+            };
+            if acct.get("kind").and_then(Value::as_str) != Some("cookie") {
+                return Some(bad_req("Threads belong to Web Cookie accounts"));
+            }
+            let threads = s.pointer("/freebuff/threads").cloned().unwrap_or(json!([]));
+            Some(ok_json(json!({ "accountId": id, "threads": threads })))
+        }
+        (&Method::POST, "/admin/freebuff/threads/delete") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let tid = val
+                .get("threadId")
+                .or_else(|| val.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if tid.is_empty() {
+                return Some(bad_req("threadId is required"));
+            }
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
@@ -539,7 +769,7 @@ pub async fn try_handle(
                 .and_then(|f| f.get_mut("threads"))
                 .and_then(Value::as_array_mut)
             {
-                arr.retain(|t| t.get("id").and_then(Value::as_str) != Some(id));
+                arr.retain(|t| t.get("id").and_then(Value::as_str) != Some(tid));
             }
             Some(save_settings(state, settings))
         }
@@ -552,13 +782,16 @@ pub async fn try_handle(
                 Err(r) => return Some(r),
             };
             let tool = val.get("tool").and_then(Value::as_str).unwrap_or("");
-            let sub_path = match tool {
-                "web-search" => "/api/v1/web-search",
-                "web-fetch" => "/api/v1/web-fetch",
-                "docs-search" => "/api/v1/docs-search",
-                "generate-image" => "/api/v1/generate-image",
-                "title" => "/api/v1/freebuff/title",
-                "quick-status" => "/api/v1/cloud/quick-status",
+            let (http_method, sub_path) = match tool {
+                "web-search" => (reqwest::Method::POST, "/api/v1/web-search"),
+                "web-fetch" => (reqwest::Method::POST, "/api/v1/web-fetch"),
+                "docs-search" => (reqwest::Method::POST, "/api/v1/docs-search"),
+                "generate-image" => (reqwest::Method::POST, "/api/v1/generate-image"),
+                "title" => (reqwest::Method::POST, "/api/v1/freebuff/title"),
+                "quick-status" => (reqwest::Method::POST, "/api/v1/cloud/quick-status"),
+                "streak" => (reqwest::Method::GET, "/api/v1/freebuff/streak"),
+                "cloud-turns" => (reqwest::Method::POST, "/api/v1/freebuff/cloud-turns"),
+                "me" => (reqwest::Method::GET, "/api/v1/me?fields=id,email,discord_id"),
                 _ => return Some(bad_req("Unsupported Freebuff hosted tool")),
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
@@ -600,22 +833,25 @@ pub async fn try_handle(
                 .unwrap_or("https://www.codebuff.com")
                 .trim_end_matches('/');
             let url = format!("{base}{sub_path}");
-            let input = val.get("input").cloned().unwrap_or_else(|| val.clone());
+            let input = val.get("input").cloned().unwrap_or_else(|| json!({}));
+            let is_get = http_method == reqwest::Method::GET;
             let req = match super::native_exit_resolver::request_for_exit(
                 &state.backend.client,
                 &exit,
-                reqwest::Method::POST,
+                http_method,
                 &url,
             ) {
                 Ok(r) => r,
                 Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
             };
-            match req
+            let mut req = req
                 .bearer_auth(token)
-                .timeout(std::time::Duration::from_secs(30))
-                .json(&input)
-                .send()
-                .await
+                .header("x-codebuff-api-key", token)
+                .timeout(std::time::Duration::from_secs(30));
+            if !is_get {
+                req = req.json(&input);
+            }
+            match req.send().await
             {
                 Ok(resp) if resp.status().is_success() => {
                     let result: Value = resp.json().await.unwrap_or(json!({}));

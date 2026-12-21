@@ -371,11 +371,9 @@ pub async fn try_handle(
             }
         }
         (&Method::POST, "/admin/deepai/probe") | (&Method::POST, "/admin/deepai/probe-all") => {
-            Some(ok_json(json!({
-                "ok": true,
-                "ready": state.providers.deepai.pool.ready_count(now),
-                "total": state.providers.deepai.pool.total_count(),
-            })))
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let target_id = val.get("id").and_then(Value::as_str).filter(|s| !s.is_empty());
+            Some(super::native_deepai_app::probe_accounts(state, target_id, now).await)
         }
         (&Method::GET, "/admin/deepai/routing") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));

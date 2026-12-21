@@ -141,3 +141,104 @@ pub fn import_app(state: &StandaloneState, val: &Value) -> Response {
         }),
     )
 }
+
+/// Probes one or all enabled DeepAI accounts against `GET /theos` through the configured exit.
+pub async fn probe_accounts(
+    state: &StandaloneState,
+    target_id: Option<&str>,
+    now: u64,
+) -> Response {
+    let mut settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let base = settings
+        .pointer("/deepai/baseUrl")
+        .and_then(Value::as_str)
+        .unwrap_or("https://api.deepai.org")
+        .trim_end_matches('/')
+        .replace("https://api2.deepai.org", "https://api.deepai.org");
+    let route_id = settings.pointer("/deepai/routeId").and_then(Value::as_str);
+    let exit = super::native_exit_resolver::resolve_exit(&settings, route_id, &state.proxies, now)
+        .map(|(_, e)| e)
+        .unwrap_or(super::compatible_exit::Exit::Direct {});
+    let mut probed = 0usize;
+    let mut ok_count = 0usize;
+    let mut failed = 0usize;
+    if let Some(arr) = settings
+        .get_mut("deepai")
+        .and_then(|d| d.get_mut("accounts"))
+        .and_then(Value::as_array_mut)
+    {
+        for acct in arr.iter_mut() {
+            let id = acct.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+            let enabled = acct.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            if !enabled || target_id.is_some_and(|t| t != id) {
+                continue;
+            }
+            let key = acct.get("apiKey").and_then(Value::as_str).unwrap_or("").to_owned();
+            if key.is_empty() {
+                continue;
+            }
+            probed += 1;
+            let Ok(req) = super::native_exit_resolver::request_for_exit(
+                &state.backend.client,
+                &exit,
+                reqwest::Method::GET,
+                &format!("{base}/theos"),
+            ) else {
+                failed += 1;
+                continue;
+            };
+            match req
+                .header("api-key", &key)
+                .timeout(std::time::Duration::from_secs(15))
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    ok_count += 1;
+                    if let Some(obj) = acct.as_object_mut() {
+                        obj.insert("checkInAt".into(), json!(now));
+                        obj.insert("status".into(), json!("ok"));
+                        obj.remove("lastError");
+                    }
+                }
+                Ok(resp) => {
+                    failed += 1;
+                    let st = resp.status().as_u16();
+                    if let Some(obj) = acct.as_object_mut() {
+                        obj.insert("checkInAt".into(), json!(now));
+                        obj.insert(
+                            "status".into(),
+                            json!(if st == 401 || st == 403 { "blocked" } else { "error" }),
+                        );
+                        obj.insert("lastError".into(), json!(format!("HTTP {st}")));
+                    }
+                }
+                Err(e) => {
+                    failed += 1;
+                    if let Some(obj) = acct.as_object_mut() {
+                        obj.insert("checkInAt".into(), json!(now));
+                        obj.insert("status".into(), json!("error"));
+                        obj.insert("lastError".into(), json!(e.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    if probed > 0 {
+        let snap = settings.clone();
+        if crate::storage::save_settings(&state.backend.state_dir, settings).is_ok() {
+            account_store::sync_into_pool(&snap, "deepai", &state.providers.deepai.pool);
+        }
+    }
+    super::direct::json_response(
+        StatusCode::OK,
+        json!({
+            "ok": failed == 0,
+            "probed": probed,
+            "succeeded": ok_count,
+            "failed": failed,
+            "ready": state.providers.deepai.pool.ready_count(now),
+            "total": state.providers.deepai.pool.total_count(),
+        }),
+    )
+}
