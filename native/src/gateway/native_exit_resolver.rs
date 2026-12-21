@@ -100,6 +100,29 @@ pub fn reqwest_client_for_exit(
     }
 }
 
+/// Builds a `reqwest::RequestBuilder` bound strictly to `exit` (`direct`, `proxy`, or `relay`).
+/// For `Exit::Relay`, rewrites the destination URL to the relay and injects signed `x-relay-*` headers.
+pub fn request_for_exit(
+    direct: &reqwest::Client,
+    exit: &Exit,
+    method: reqwest::Method,
+    raw_url: &str,
+) -> Result<reqwest::RequestBuilder, String> {
+    let mut url = url::Url::parse(raw_url).map_err(|e| format!("Invalid target URL: {e}"))?;
+    let relay_headers = exit
+        .relay(&mut url)
+        .map_err(|st| format!("Relay exit rejected target (HTTP {})", st.as_u16()))?;
+    let client = exit
+        .clone()
+        .client(direct)
+        .map_err(|st| format!("Failed to build exit client (HTTP {})", st.as_u16()))?;
+    let mut req = client.request(method, url);
+    if let Some(hdrs) = relay_headers {
+        req = req.headers(hdrs);
+    }
+    Ok(req)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +156,41 @@ mod tests {
         pool.add("p1", "socks5://127.0.0.1:1080").unwrap();
         let (pid, _) = resolve_exit(&settings, Some("proxy-pool"), &pool, 1000).unwrap();
         assert_eq!(pid, "proxy-pool");
+    }
+
+    #[tokio::test]
+    async fn forwards_relay_exit_with_signed_headers_to_relay_listener() {
+        use axum::{Router, http::HeaderMap, routing::post};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/relay",
+            post(|headers: HeaderMap| async move {
+                assert_eq!(headers["x-relay-key"], "rk-live");
+                assert_eq!(headers["x-relay-target"], "https://api.example.com");
+                assert_eq!(headers["x-relay-path"], "/v1/chat/completions");
+                "relayed-ok"
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let exit = Exit::Relay {
+            url: format!("http://{addr}/relay"),
+            key: Some("rk-live".into()),
+            avoid: None,
+        };
+        let resp = request_for_exit(
+            &reqwest::Client::new(),
+            &exit,
+            reqwest::Method::POST,
+            "https://api.example.com/v1/chat/completions",
+        )
+        .unwrap()
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.text().await.unwrap(), "relayed-ok");
     }
 }

@@ -678,14 +678,15 @@ pub async fn try_handle(
                         }
                     }
                     "openai" if !prov_base.is_empty() => {
-                        match super::native_exit_resolver::reqwest_client_for_exit(
+                        let url = format!("{}/chat/completions", prov_base.trim_end_matches('/'));
+                        match super::native_exit_resolver::request_for_exit(
                             &state.backend.client,
                             &exit,
+                            reqwest::Method::POST,
+                            &url,
                         ) {
-                            Ok(c) => {
-                                let url =
-                                    format!("{}/chat/completions", prov_base.trim_end_matches('/'));
-                                let mut req = c.post(&url).json(&probe_body);
+                            Ok(req_builder) => {
+                                let mut req = req_builder.json(&probe_body);
                                 if let Some(k) = prov_key.filter(|s| !s.is_empty()) {
                                     req = req.bearer_auth(k);
                                 }
@@ -884,14 +885,15 @@ pub async fn try_handle(
                 Ok(pair) => pair,
                 Err(e) => return Some(ok_json(json!({ "ok": false, "error": e, "models": [] }))),
             };
-            let exit_client = match super::native_exit_resolver::reqwest_client_for_exit(
+            let mut req = match super::native_exit_resolver::request_for_exit(
                 &state.backend.client,
                 &exit,
+                reqwest::Method::GET,
+                &url,
             ) {
-                Ok(c) => c,
+                Ok(r) => r,
                 Err(e) => return Some(ok_json(json!({ "ok": false, "error": e, "models": [] }))),
             };
-            let mut req = exit_client.get(&url);
             if let Some(k) = api_key.filter(|s| !s.is_empty()) {
                 req = req.bearer_auth(k);
             }
