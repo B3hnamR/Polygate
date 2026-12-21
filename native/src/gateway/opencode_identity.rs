@@ -22,14 +22,24 @@ const GATE_ANCHORS: &[&str] = &[
 pub struct ModelFacts {
     pub id: String,
     #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub is_chat: bool,
+    #[serde(default)]
     pub free: bool,
     #[serde(default)]
     pub reasoning: bool,
+    #[serde(default = "default_true")]
+    pub tools: bool,
     #[serde(default)]
     pub deprecated: bool,
     pub context_limit: Option<u64>,
     pub output_limit: Option<u64>,
     pub recommended_api: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -129,9 +139,19 @@ pub fn parse_catalog_models(doc: &Value) -> BTreeMap<String, ModelFacts> {
         let Some(obj) = entry.as_object() else {
             continue;
         };
+        let is_chat = obj
+            .get("type")
+            .and_then(Value::as_str)
+            .is_none_or(|t| t.eq_ignore_ascii_case("chat"));
         let cost_input = obj
             .get("cost")
-            .and_then(|c| c.get("input"))
+            .and_then(|c| {
+                c.get("input").or_else(|| {
+                    c.get("text")
+                        .and_then(|t| t.get("input"))
+                        .and_then(|i| i.get("price"))
+                })
+            })
             .and_then(Value::as_f64);
         let free = obj
             .get("free")
@@ -140,7 +160,25 @@ pub fn parse_catalog_models(doc: &Value) -> BTreeMap<String, ModelFacts> {
         let reasoning = obj
             .get("reasoning")
             .and_then(Value::as_bool)
+            .or_else(|| {
+                obj.get("capabilities")
+                    .and_then(|c| c.get("reasoning"))
+                    .and_then(|r| r.get("supported"))
+                    .and_then(Value::as_bool)
+            })
             .unwrap_or(false);
+        let tools = obj
+            .get("capabilities")
+            .and_then(|c| c.get("tools"))
+            .and_then(|t| t.get("supported"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id)
+            .to_owned();
         let deprecated = obj
             .get("status")
             .and_then(Value::as_str)
@@ -161,8 +199,11 @@ pub fn parse_catalog_models(doc: &Value) -> BTreeMap<String, ModelFacts> {
             id.to_ascii_lowercase(),
             ModelFacts {
                 id: id.clone(),
+                name,
+                is_chat,
                 free,
                 reasoning,
+                tools,
                 deprecated,
                 context_limit,
                 output_limit,
@@ -219,5 +260,43 @@ mod tests {
             "ses_0123456789abcdef0123456789"
         );
         assert_eq!(unsent, vec!["x-unknown-future"]);
+    }
+
+    #[test]
+    fn parses_v2_nested_pricing_and_capabilities_schema() {
+        let parsed = parse_catalog_models(&json!({
+            "opencode": {
+                "models": {
+                    "big-pickle": {
+                        "type": "chat",
+                        "name": "Big Pickle",
+                        "cost": { "text": { "input": { "price": 0 }, "output": { "price": 0 } } },
+                        "capabilities": {
+                            "tools": { "supported": true },
+                            "reasoning": { "supported": true }
+                        },
+                        "limit": { "context": 200000, "output": 32000 }
+                    },
+                    "jev-1.13-free": {
+                        "type": "decision",
+                        "cost": { "text": { "input": { "price": 0 }, "output": { "price": 0 } } },
+                        "capabilities": { "tools": { "supported": false } }
+                    },
+                    "paid-v2": {
+                        "type": "chat",
+                        "cost": { "text": { "input": { "price": 0.75 }, "output": { "price": 3.75 } } }
+                    }
+                }
+            }
+        }));
+        let pickle = &parsed["big-pickle"];
+        assert!(pickle.free);
+        assert!(pickle.is_chat);
+        assert!(pickle.reasoning);
+        assert!(pickle.tools);
+        assert_eq!(pickle.name, "Big Pickle");
+        assert_eq!(pickle.context_limit, Some(200000));
+        assert!(!parsed["jev-1.13-free"].is_chat);
+        assert!(!parsed["paid-v2"].free);
     }
 }

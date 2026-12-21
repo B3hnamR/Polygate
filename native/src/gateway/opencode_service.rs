@@ -96,7 +96,7 @@ impl OpenCodeService {
         let mut ids: Vec<String> = snap
             .models
             .values()
-            .filter(|m| m.free && !m.deprecated)
+            .filter(|m| m.free && !m.deprecated && m.is_chat)
             .map(|m| m.id.clone())
             .collect();
         ids.sort();

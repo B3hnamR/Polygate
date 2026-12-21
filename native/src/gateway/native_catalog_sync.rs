@@ -16,14 +16,19 @@ pub async fn sync_opencode_models(
     let snap = providers.opencode.snapshot();
     let ids = providers.opencode.active_free_models();
     for id in &ids {
-        let facts = snap.models.get(id);
+        let facts = snap.models.get(&id.to_ascii_lowercase());
+        let name = facts
+            .map(|f| f.name.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id.as_str())
+            .to_owned();
         models.upsert(ModelRecord {
             id: format!("opencode/{id}"),
             provider_id: "opencode".to_owned(),
             upstream_id: id.clone(),
-            name: id.clone(),
+            name,
             state: ModelState::Available,
-            tools: true,
+            tools: facts.is_none_or(|f| f.tools),
             reasoning: facts.is_some_and(|f| f.reasoning),
             context: facts.and_then(|f| f.context_limit).unwrap_or(0),
             priority: 100,
@@ -138,7 +143,11 @@ pub async fn sync_from_settings(
         let api_key = p.get("apiKey").and_then(Value::as_str);
         match (kind, id) {
             ("free", _) | (_, "opencode") => {
-                total += sync_opencode_models(providers, models, Exit::Direct {}).await;
+                let n = sync_opencode_models(providers, models, Exit::Direct {}).await;
+                if n == 0 {
+                    errors.push(format!("{id}: no active free models found"));
+                }
+                total += n;
             }
             ("kilo", _) | (_, "kilo") => {
                 let url = if base_url.is_empty() {
