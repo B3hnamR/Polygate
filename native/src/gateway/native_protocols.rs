@@ -60,9 +60,53 @@ pub async fn handle_count_tokens(body: Body) -> Response {
     super::direct::json_response(StatusCode::OK, catalog::estimate(&payload))
 }
 
+/// Returns the matched client API key's display name or id (never the raw secret).
+pub fn matched_key_label(settings: &Value, headers: &HeaderMap) -> String {
+    let Some(keys) = settings.get("keys").and_then(Value::as_array) else {
+        return String::new();
+    };
+    let supplied = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .map(|raw| {
+            raw.strip_prefix("Bearer ")
+                .or_else(|| raw.strip_prefix("bearer "))
+                .unwrap_or(raw)
+        })
+        .or_else(|| headers.get("x-api-key").and_then(|v| v.to_str().ok()));
+    let Some(candidate) = supplied else {
+        return String::new();
+    };
+    for k in keys {
+        if !k.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+            continue;
+        }
+        let Some(expected) = k.get("value").and_then(Value::as_str).filter(|v| !v.is_empty())
+        else {
+            continue;
+        };
+        if candidate.len() == expected.len()
+            && bool::from(candidate.as_bytes().ct_eq(expected.as_bytes()))
+        {
+            return k
+                .get("name")
+                .or_else(|| k.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("key")
+                .to_owned();
+        }
+    }
+    String::new()
+}
+
 /// Converts a minimal Anthropic `/v1/messages` or OpenAI `/v1/responses` payload
 /// into Chat Completions shape, dispatches natively, and projects the reply back.
-pub async fn handle_protocol_chat(state: &StandaloneState, kind: &str, body: Body) -> Response {
+pub async fn handle_protocol_chat(
+    state: &StandaloneState,
+    kind: &str,
+    key_label: &str,
+    body: Body,
+) -> Response {
     let Ok(bytes) = axum::body::to_bytes(body, 4 * 1024 * 1024).await else {
         return super::direct::json_response(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -89,8 +133,13 @@ pub async fn handle_protocol_chat(state: &StandaloneState, kind: &str, body: Bod
         }
     }
     let normalized = serde_json::to_vec(&payload).unwrap_or_else(|_| b"{}".to_vec());
-    let resp =
-        super::native_inference::handle_chat_completions(state, Body::from(normalized)).await;
+    let resp = super::native_inference::handle_chat_completions_for(
+        state,
+        kind,
+        key_label,
+        Body::from(normalized),
+    )
+    .await;
     if !resp.status().is_success() {
         return resp;
     }

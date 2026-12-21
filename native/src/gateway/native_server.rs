@@ -348,13 +348,24 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
         return super::native_protocols::handle_count_tokens(body).await;
     }
     if method == Method::POST && path == "/v1/messages" {
-        return super::native_protocols::handle_protocol_chat(&state, "messages", body).await;
+        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        let key_label = super::native_protocols::matched_key_label(&settings, &headers);
+        return super::native_protocols::handle_protocol_chat(&state, "messages", &key_label, body)
+            .await;
     }
     if method == Method::POST && path == "/v1/responses" {
-        return super::native_protocols::handle_protocol_chat(&state, "responses", body).await;
+        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        let key_label = super::native_protocols::matched_key_label(&settings, &headers);
+        return super::native_protocols::handle_protocol_chat(&state, "responses", &key_label, body)
+            .await;
     }
     if method == Method::POST && path == "/v1/chat/completions" {
-        return super::native_inference::handle_chat_completions(&state, body).await;
+        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        let key_label = super::native_protocols::matched_key_label(&settings, &headers);
+        return super::native_inference::handle_chat_completions_for(
+            &state, "openai", &key_label, body,
+        )
+        .await;
     }
     if let Some(resp) = super::native_admin_routes::try_handle(&state, &method, &path, body).await {
         return resp;

@@ -182,7 +182,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
     assert_eq!(kp["models"], 1);
     assert!(models.get("kilo/free-live").is_some());
 
-    // Real Freebuff catalog refresh.
+    // Real Freebuff catalog refresh also registers models in ModelRegistry.
     let fb: Value = client
         .post(format!("{base}/admin/freebuff/catalog/refresh"))
         .header("authorization", auth)
@@ -195,6 +195,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .unwrap();
     assert_eq!(fb["ok"], true);
     assert_eq!(fb["models"], json!(["fb-live-1"]));
+    assert!(models.get("freebuff/fb-live-1").is_some());
 
     // Real proxy import -> scan -> remove.
     client
@@ -421,6 +422,29 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
     assert_eq!(live_metrics["requests"], 2);
     assert_eq!(live_metrics["inputTokens"], 10);
     assert_eq!(live_metrics["outputTokens"], 5);
+    assert_eq!(live_metrics["byStatus"].as_array().unwrap().len(), 1);
+
+    // Agent git inspection requires explicit consent; cancel returns ok.
+    let git_unconfirmed = client
+        .post(format!("{base}/admin/agent/session/git"))
+        .header("authorization", auth)
+        .json(&json!({ "id": "s1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(git_unconfirmed.status(), 400);
+    let ag_cancel: Value = client
+        .post(format!("{base}/admin/agent/session/cancel"))
+        .header("authorization", auth)
+        .json(&json!({ "id": "s1" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ag_cancel["ok"], true);
+    assert_eq!(ag_cancel["canceled"], true);
 
     // Switch to empty proxy-pool: MUST fail closed (never fall back to Direct).
     client

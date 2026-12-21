@@ -17,6 +17,8 @@ pub struct RequestRecord {
     pub model: String,
     pub provider: String,
     pub protocol: String,
+    #[serde(default)]
+    pub key: String,
     pub route: String,
     pub status: u16,
     pub ms: u64,
@@ -147,6 +149,8 @@ impl MetricsStore {
         let mut model_map = BTreeMap::<String, (u64, u64, u64, u64)>::new();
         let mut route_map = BTreeMap::<String, (u64, u64, u64)>::new();
         let mut provider_map = BTreeMap::<String, (u64, u64, u64, u64)>::new();
+        let mut status_map = BTreeMap::<u16, u64>::new();
+        let mut key_map = BTreeMap::<String, (u64, u64, u64)>::new();
         let mut failure_map = BTreeMap::<(u16, String), (u64, u64, String)>::new();
         for r in &rows {
             let bucket = (r.time / 3_600_000) * 3_600_000;
@@ -179,6 +183,16 @@ impl MetricsStore {
             }
             p.2 += r.input_tokens + r.output_tokens;
             p.3 += r.ms;
+
+            *status_map.entry(r.status).or_insert(0) += 1;
+            if !r.key.is_empty() {
+                let k = key_map.entry(r.key.clone()).or_default();
+                k.0 += 1;
+                if r.status >= 400 {
+                    k.1 += 1;
+                }
+                k.2 += r.input_tokens + r.output_tokens;
+            }
 
             if r.status >= 400 {
                 let f = failure_map
@@ -215,6 +229,16 @@ impl MetricsStore {
                 json!({ "provider": provider, "requests": requests, "errors": errors, "tokens": tokens, "avgMs": ms_sum / requests.max(1) })
             })
             .collect();
+        let by_status: Vec<Value> = status_map
+            .into_iter()
+            .map(|(status, count)| json!({ "status": status, "count": count }))
+            .collect();
+        let by_key: Vec<Value> = key_map
+            .into_iter()
+            .map(|(key, (requests, errors, tokens))| {
+                json!({ "key": key, "requests": requests, "errors": errors, "tokens": tokens })
+            })
+            .collect();
         let failures: Vec<Value> = failure_map
             .into_iter()
             .map(|((status, message), (count, last_at, model))| {
@@ -248,10 +272,10 @@ impl MetricsStore {
             "hourly": hourly,
             "byModel": by_model,
             "byRoute": by_route,
-            "byStatus": [],
+            "byStatus": by_status,
             "byProvider": by_provider,
             "byLink": [],
-            "byKey": [],
+            "byKey": by_key,
             "byAccount": [],
             "previousRequests": 0,
             "failures": failures,
@@ -364,6 +388,7 @@ mod tests {
             model: "kilo/free-1".into(),
             provider: "kilo".into(),
             protocol: "openai".into(),
+            key: "dev-key".into(),
             route: "direct".into(),
             status: 200,
             ms: 120,
@@ -378,6 +403,7 @@ mod tests {
             model: "kilo/free-1".into(),
             provider: "kilo".into(),
             protocol: "openai".into(),
+            key: "dev-key".into(),
             route: "direct".into(),
             status: 502,
             ms: 300,
@@ -391,6 +417,8 @@ mod tests {
         assert_eq!(m["errors"], 1);
         assert_eq!(m["successRate"], 50.0);
         assert_eq!(m["byModel"].as_array().unwrap().len(), 1);
+        assert_eq!(m["byStatus"].as_array().unwrap().len(), 2);
+        assert_eq!(m["byKey"].as_array().unwrap().len(), 1);
         assert_eq!(m["failures"].as_array().unwrap().len(), 1);
         let u = store.usage_json(30);
         assert_eq!(u["totals"]["requests"], 2);

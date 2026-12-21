@@ -212,6 +212,21 @@ pub async fn sync_from_settings(
                     Err(e) => errors.push(format!("{id}: {e}")),
                 }
             }
+            ("freebuff", _) | (_, "freebuff") => {
+                let cached = providers.freebuff.cached_models();
+                for mid in &cached {
+                    models.upsert(ModelRecord {
+                        id: format!("freebuff/{mid}"),
+                        provider_id: "freebuff".to_owned(),
+                        upstream_id: mid.clone(),
+                        name: mid.clone(),
+                        state: ModelState::Available,
+                        priority: 100,
+                        ..ModelRecord::default()
+                    });
+                }
+                total += cached.len();
+            }
             _ => {}
         }
     }

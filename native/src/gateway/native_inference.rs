@@ -16,6 +16,15 @@ fn now_ms() -> u64 {
 }
 
 pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Response {
+    handle_chat_completions_for(state, "openai", "", body).await
+}
+
+pub async fn handle_chat_completions_for(
+    state: &StandaloneState,
+    protocol: &str,
+    key_label: &str,
+    body: Body,
+) -> Response {
     let Ok(bytes) = axum::body::to_bytes(body, 4 * 1024 * 1024).await else {
         return super::direct::json_response(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -122,6 +131,7 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
             {
                 Ok((resp, _, _)) => {
                     let status = resp.status();
+                    let elapsed = started.elapsed().as_millis() as u64;
                     state.models.record_outcome(
                         &cand.id,
                         status.as_u16(),
@@ -131,6 +141,25 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
                         0.0,
                         now,
                     );
+                    state.metrics.record(super::native_metrics::RequestRecord {
+                        id: uuid::Uuid::new_v4().simple().to_string(),
+                        time: now,
+                        model: cand.id.clone(),
+                        provider: cand.provider_id.clone(),
+                        protocol: protocol.to_owned(),
+                        key: key_label.to_owned(),
+                        route: resolved_route.clone(),
+                        status: status.as_u16(),
+                        ms: elapsed,
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        error: if status.is_success() {
+                            String::new()
+                        } else {
+                            format!("HTTP {}", status.as_u16())
+                        },
+                        has_detail: true,
+                    });
                     if status.is_success() {
                         return super::native_streaming::passthrough_body(
                             status,
@@ -186,7 +215,8 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
                             time: now,
                             model: cand.id.clone(),
                             provider: cand.provider_id.clone(),
-                            protocol: "openai".to_owned(),
+                            protocol: protocol.to_owned(),
+                            key: key_label.to_owned(),
                             route: resolved_route.clone(),
                             status,
                             ms: elapsed,
@@ -353,7 +383,8 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
                     time: now,
                     model: cand.id.clone(),
                     provider: cand.provider_id.clone(),
-                    protocol: "openai".to_owned(),
+                    protocol: protocol.to_owned(),
+                    key: key_label.to_owned(),
                     route: resolved_route,
                     status,
                     ms: elapsed,

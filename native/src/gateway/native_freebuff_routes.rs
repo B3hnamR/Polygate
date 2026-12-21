@@ -124,7 +124,20 @@ pub async fn try_handle(
                 .filter(|t| !t.is_empty())
             {
                 return match state.providers.freebuff.refresh_catalog(token).await {
-                    Ok(models) => Some(ok_json(json!({ "ok": true, "models": models }))),
+                    Ok(models) => {
+                        for mid in &models {
+                            state.models.upsert(super::model_registry::ModelRecord {
+                                id: format!("freebuff/{mid}"),
+                                provider_id: "freebuff".to_owned(),
+                                upstream_id: mid.clone(),
+                                name: mid.clone(),
+                                state: super::model_registry::ModelState::Available,
+                                priority: 100,
+                                ..Default::default()
+                            });
+                        }
+                        Some(ok_json(json!({ "ok": true, "models": models })))
+                    }
                     Err(e) => Some(ok_json(json!({ "ok": false, "error": e }))),
                 };
             }
