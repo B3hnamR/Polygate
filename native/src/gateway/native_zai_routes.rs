@@ -743,26 +743,7 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let found = settings
-                .get("zai")
-                .and_then(|z| z.get("accounts"))
-                .and_then(Value::as_array)
-                .is_some_and(|arr| {
-                    arr.iter()
-                        .any(|a| a.get("id").and_then(Value::as_str) == Some(id))
-                });
-            if !found {
-                return Some(super::direct::json_response(
-                    StatusCode::NOT_FOUND,
-                    json!({ "error": "That Z.ai account is not in the list" }),
-                ));
-            }
-            Some(ok_json(
-                json!({ "ok": false, "nativePending": true, "id": id }),
-            ))
+            Some(super::native_zai_import::claim_account(state, &val).await)
         }
         (&Method::POST, "/admin/zai/generator/workers/password")
         | (&Method::POST, "/admin/zai/generator/workers/log")
