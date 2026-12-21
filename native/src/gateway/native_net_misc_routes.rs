@@ -554,34 +554,8 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let target = val
-                .get("url")
-                .and_then(Value::as_str)
-                .unwrap_or("https://example.com");
-            let parsed = match url::Url::parse(target) {
-                Ok(u) if matches!(u.scheme(), "http" | "https") => u,
-                _ => return Some(bad_req("invalid_url")),
-            };
-            let started = std::time::Instant::now();
-            match state
-                .backend
-                .client
-                .get(parsed)
-                .timeout(std::time::Duration::from_secs(10))
-                .send()
-                .await
-            {
-                Ok(resp) => Some(ok_json(json!({
-                    "ok": resp.status().is_success(),
-                    "status": resp.status().as_u16(),
-                    "latencyMs": started.elapsed().as_millis() as u64,
-                }))),
-                Err(e) => Some(ok_json(json!({
-                    "ok": false,
-                    "error": e.to_string(),
-                    "latencyMs": started.elapsed().as_millis() as u64,
-                }))),
-            }
+            let (st, doc) = super::native_route_test::handle(state, &val).await;
+            Some(super::direct::json_response(st, doc))
         }
         (&Method::POST, "/admin/probe") | (&Method::POST, "/admin/probe/provider") => {
             let val = match read_json(body).await {
@@ -641,8 +615,18 @@ pub async fn try_handle(
                     }
                 };
                 let started = std::time::Instant::now();
-                let res = match prov_kind {
-                    "free" | "opencode" => state
+                let clip = |st: u16, text: String| {
+                    (
+                        st,
+                        if st >= 400 {
+                            super::native_route_test::extract_error_detail(&text)
+                        } else {
+                            String::new()
+                        },
+                    )
+                };
+                let res: Result<(u16, String), String> = match prov_kind {
+                    "free" | "opencode" => match state
                         .providers
                         .opencode
                         .send_chat(
@@ -654,8 +638,23 @@ pub async fn try_handle(
                             now,
                         )
                         .await
-                        .map(|(resp, _, _)| resp.status().as_u16())
-                        .map_err(|s| format!("HTTP {s}")),
+                    {
+                        Ok((resp, _, _)) => {
+                            let st = resp.status().as_u16();
+                            let detail = if st >= 400 {
+                                let b = axum::body::to_bytes(resp.into_body(), 8 * 1024)
+                                    .await
+                                    .unwrap_or_default();
+                                super::native_route_test::extract_error_detail(
+                                    &String::from_utf8_lossy(&b),
+                                )
+                            } else {
+                                String::new()
+                            };
+                            Ok((st, detail))
+                        }
+                        Err(s) => Err(format!("HTTP {s}")),
+                    },
                     "kilo" => {
                         let base = if prov_base.is_empty() {
                             super::kilo_service::KILO_BASE
@@ -671,7 +670,7 @@ pub async fn try_handle(
                             &probe_body,
                         )
                         .await
-                        .map(|(st, _, _)| st)
+                        .map(|(st, t, _)| clip(st, t))
                     }
                     "openai" if !prov_base.is_empty() => {
                         let url = format!("{}/chat/completions", prov_base.trim_end_matches('/'));
@@ -686,10 +685,18 @@ pub async fn try_handle(
                                 if let Some(k) = prov_key.filter(|s| !s.is_empty()) {
                                     req = req.bearer_auth(k);
                                 }
-                                req.send()
-                                    .await
-                                    .map(|r| r.status().as_u16())
-                                    .map_err(|e| e.to_string())
+                                match req.send().await {
+                                    Ok(r) => {
+                                        let st = r.status().as_u16();
+                                        let raw = if st >= 400 {
+                                            r.text().await.unwrap_or_default()
+                                        } else {
+                                            String::new()
+                                        };
+                                        Ok(clip(st, raw))
+                                    }
+                                    Err(e) => Err(e.to_string()),
+                                }
                             }
                             Err(e) => Err(e),
                         }
@@ -699,25 +706,25 @@ pub async fn try_handle(
                         .zai
                         .send_chat_via_exit(&exit, None, &model.upstream_id, &probe_body, now)
                         .await
-                        .map(|(st, _, _)| st),
+                        .map(|(st, t, _)| clip(st, t)),
                     "deepai" => state
                         .providers
                         .deepai
                         .send_chat_via_exit(&exit, None, &model.upstream_id, None, &probe_body, now)
                         .await
-                        .map(|(st, _, _)| st),
+                        .map(|(st, t, _)| clip(st, t)),
                     "qwenwork" => state
                         .providers
                         .qwenwork
                         .send_chat_via_exit(&exit, None, &model.upstream_id, &probe_body, now)
                         .await
-                        .map(|(st, _, _)| st),
+                        .map(|(st, t, _)| clip(st, t)),
                     "workbuddy" => state
                         .providers
                         .workbuddy
                         .send_chat_via_exit(&exit, None, &model.upstream_id, &probe_body, now)
                         .await
-                        .map(|(st, _, _)| st),
+                        .map(|(st, t, _)| clip(st, t)),
                     "freebuff" => state
                         .providers
                         .freebuff
@@ -729,12 +736,12 @@ pub async fn try_handle(
                             now,
                         )
                         .await
-                        .map(|(st, _, _)| st),
+                        .map(|(st, t, _)| clip(st, t)),
                     _ => Err("Unsupported native probe provider".to_owned()),
                 };
                 let latency_ms = started.elapsed().as_millis() as u64;
                 return Some(match res {
-                    Ok(status) if status < 400 => {
+                    Ok((status, _)) if status < 400 => {
                         state
                             .models
                             .record_probe(model_id, status, latency_ms, true, None, now);
@@ -745,8 +752,12 @@ pub async fn try_handle(
                             "summary": format!("{model_id} answered in {latency_ms} ms"),
                         }))
                     }
-                    Ok(status) => {
-                        let err = format!("HTTP {status}");
+                    Ok((status, detail)) => {
+                        let err = if detail.is_empty() {
+                            format!("HTTP {status}")
+                        } else {
+                            format!("HTTP {status}: {detail}")
+                        };
                         state.models.record_probe(
                             model_id,
                             status,

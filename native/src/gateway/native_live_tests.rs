@@ -177,6 +177,28 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .unwrap();
     assert_eq!(rt["ok"], true);
     assert_eq!(rt["status"], 200);
+    assert_eq!(rt["chat"], "ok");
+    assert!(!rt["summary"].as_str().unwrap_or("").is_empty());
+
+    // Route test dialog mode ({ id, providerId }) returns non-empty summary & fail-closes missing route.
+    let rt_miss: Value = client
+        .post(format!("{base}/admin/routes/test"))
+        .header("authorization", auth)
+        .json(&json!({ "id": "missing-route", "providerId": "opencode" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(rt_miss["ok"], false);
+    assert_eq!(rt_miss["chat"], "unknown");
+    assert!(
+        rt_miss["summary"]
+            .as_str()
+            .unwrap()
+            .contains("missing-route")
+    );
 
     // Real MCP connectivity test.
     let mt: Value = client

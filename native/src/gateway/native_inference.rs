@@ -15,6 +15,25 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+fn format_upstream_error(model_id: &str, status: u16, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(doc) = serde_json::from_str::<Value>(trimmed)
+        && let Some(msg) = doc
+            .get("error")
+            .and_then(|e| e.get("message").or(Some(e)))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+    {
+        let snippet: String = msg.trim().chars().take(240).collect();
+        return format!("{model_id} HTTP {status}: {snippet}");
+    }
+    if !trimmed.is_empty() {
+        let snippet: String = trimmed.chars().take(200).collect();
+        return format!("{model_id} HTTP {status}: {snippet}");
+    }
+    format!("{model_id} HTTP {status}")
+}
+
 pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Response {
     handle_chat_completions_for(state, "openai", "", body).await
 }
@@ -166,13 +185,21 @@ pub async fn handle_chat_completions_for(
                         has_detail: true,
                     });
                     if status.is_success() {
-                        return super::native_streaming::passthrough_body(
+                        let mut streamed = super::native_streaming::passthrough_body(
                             status,
                             resp.into_body(),
                             &cand.id,
                         );
+                        if let Ok(rv) = axum::http::HeaderValue::from_str(&resolved_route) {
+                            streamed.headers_mut().insert("x-polygate-route", rv);
+                        }
+                        return streamed;
                     }
-                    last_err = format!("{} HTTP {}", cand.id, status.as_u16());
+                    let err_raw = axum::body::to_bytes(resp.into_body(), 8 * 1024)
+                        .await
+                        .map(|b| String::from_utf8_lossy(&b).into_owned())
+                        .unwrap_or_default();
+                    last_err = format_upstream_error(&cand.id, status.as_u16(), &err_raw);
                     continue;
                 }
                 Err(s) => {
@@ -236,9 +263,15 @@ pub async fn handle_chat_completions_for(
                             has_detail: true,
                         });
                         if status < 400 {
-                            return super::native_streaming::passthrough_sse(resp, &cand.id);
+                            let mut streamed =
+                                super::native_streaming::passthrough_sse(resp, &cand.id);
+                            if let Ok(rv) = axum::http::HeaderValue::from_str(&resolved_route) {
+                                streamed.headers_mut().insert("x-polygate-route", rv);
+                            }
+                            return streamed;
                         }
-                        last_err = format!("{} HTTP {status}", cand.id);
+                        let err_raw = resp.text().await.unwrap_or_default();
+                        last_err = format_upstream_error(&cand.id, status, &err_raw);
                         continue;
                     }
                     Err(e) => {
@@ -388,7 +421,7 @@ pub async fn handle_chat_completions_for(
                     provider: cand.provider_id.clone(),
                     protocol: protocol.to_owned(),
                     key: key_label.to_owned(),
-                    route: resolved_route,
+                    route: resolved_route.clone(),
                     status,
                     ms: elapsed,
                     input_tokens: in_tok,
@@ -411,13 +444,28 @@ pub async fn handle_chat_completions_for(
                 if status < 400 {
                     if wants_stream {
                         let content = super::native_streaming::extract_text_from_reply(&text);
-                        return super::native_streaming::single_chunk_sse(&cand.id, &content);
+                        let mut streamed =
+                            super::native_streaming::single_chunk_sse(&cand.id, &content);
+                        if let Ok(rv) = axum::http::HeaderValue::from_str(&resolved_route) {
+                            streamed.headers_mut().insert("x-polygate-route", rv);
+                        }
+                        return streamed;
                     }
                     let mut resp = Response::new(Body::from(text));
                     *resp.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+                    resp.headers_mut().insert(
+                        axum::http::header::CONTENT_TYPE,
+                        axum::http::HeaderValue::from_static("application/json"),
+                    );
+                    if let Ok(mv) = axum::http::HeaderValue::from_str(&cand.id) {
+                        resp.headers_mut().insert("x-polygate-model", mv);
+                    }
+                    if let Ok(rv) = axum::http::HeaderValue::from_str(&resolved_route) {
+                        resp.headers_mut().insert("x-polygate-route", rv);
+                    }
                     return resp;
                 }
-                last_err = format!("{} HTTP {status}", cand.id);
+                last_err = format_upstream_error(&cand.id, status, &text);
             }
             Err(e) => {
                 last_err = e;
