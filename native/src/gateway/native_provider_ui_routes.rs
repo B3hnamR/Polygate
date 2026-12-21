@@ -103,6 +103,18 @@ pub async fn try_handle(
                 .unwrap_or_else(|| json!({}));
             let ready = state.providers.freebuff.pool.ready_count(now_ms());
             let total = accounts.len();
+            let cached_models = state.providers.freebuff.cached_models();
+            let pending = settings
+                .get("freebuff")
+                .and_then(|f| f.get("pending"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let device_pub = settings
+                .get("freebuff")
+                .and_then(|f| f.get("deviceKey"))
+                .and_then(|d| d.get("publicKey"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             Some(ok_json(json!({
                 "provider": "freebuff",
                 "accounts": accounts,
@@ -110,21 +122,22 @@ pub async fn try_handle(
                     "total": total,
                     "enabled": total,
                     "ready": ready,
-                    "cooling": 0,
+                    "cooling": total.saturating_sub(ready),
                     "cookieCount": 0,
-                    "bearerCount": 0,
+                    "bearerCount": total,
                     "totalFreebucks": 0,
                     "workspaceEnabled": false,
                     "deviceWorkerRunning": false,
                 },
                 "settings": cfg,
-                "models": [],
+                "models": cached_models,
+                "deviceKey": { "publicKey": device_pub, "configured": !device_pub.is_empty() },
                 "ads": {
                     "requests": 0,
                     "impressionsConfirmed": 0,
                     "lastError": null,
                 },
-                "pending": null,
+                "pending": pending,
                 "deviceWorker": {
                     "running": false,
                     "state": "stopped",
