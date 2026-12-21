@@ -594,6 +594,9 @@ pub async fn try_handle(
                 let prov_key = prov_cfg
                     .and_then(|p| p.get("apiKey"))
                     .and_then(Value::as_str);
+                let prov_route = prov_cfg
+                    .and_then(|p| p.get("routeId"))
+                    .and_then(Value::as_str);
                 let probe_body = json!({
                     "model": model.upstream_id,
                     "messages": [{ "role": "user", "content": "ping" }],
@@ -603,13 +606,29 @@ pub async fn try_handle(
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64);
+                let exit = match super::native_exit_resolver::resolve_exit(
+                    &settings,
+                    prov_route,
+                    &state.proxies,
+                    now,
+                ) {
+                    Ok((_, e)) => e,
+                    Err(e) => {
+                        return Some(ok_json(json!({
+                            "ok": false,
+                            "state": "unchecked",
+                            "latencyMs": 0,
+                            "summary": e,
+                        })));
+                    }
+                };
                 let started = std::time::Instant::now();
                 let res = match prov_kind {
                     "free" | "opencode" => state
                         .providers
                         .opencode
                         .send_chat(
-                            super::compatible_exit::Exit::Direct {},
+                            exit,
                             "cli",
                             "polygate",
                             std::collections::BTreeMap::new(),
@@ -625,27 +644,72 @@ pub async fn try_handle(
                         } else {
                             prov_base
                         };
-                        super::kilo_service::send_chat(
+                        match super::native_exit_resolver::reqwest_client_for_exit(
                             &state.backend.client,
-                            base,
-                            prov_key,
-                            &model.upstream_id,
-                            &probe_body,
-                        )
-                        .await
-                        .map(|(st, _, _)| st)
+                            &exit,
+                        ) {
+                            Ok(c) => super::kilo_service::send_chat(
+                                &c,
+                                base,
+                                prov_key,
+                                &model.upstream_id,
+                                &probe_body,
+                            )
+                            .await
+                            .map(|(st, _, _)| st),
+                            Err(e) => Err(e),
+                        }
                     }
                     "openai" if !prov_base.is_empty() => {
-                        let url = format!("{}/chat/completions", prov_base.trim_end_matches('/'));
-                        let mut req = state.backend.client.post(&url).json(&probe_body);
-                        if let Some(k) = prov_key.filter(|s| !s.is_empty()) {
-                            req = req.bearer_auth(k);
+                        match super::native_exit_resolver::reqwest_client_for_exit(
+                            &state.backend.client,
+                            &exit,
+                        ) {
+                            Ok(c) => {
+                                let url =
+                                    format!("{}/chat/completions", prov_base.trim_end_matches('/'));
+                                let mut req = c.post(&url).json(&probe_body);
+                                if let Some(k) = prov_key.filter(|s| !s.is_empty()) {
+                                    req = req.bearer_auth(k);
+                                }
+                                req.send()
+                                    .await
+                                    .map(|r| r.status().as_u16())
+                                    .map_err(|e| e.to_string())
+                            }
+                            Err(e) => Err(e),
                         }
-                        req.send()
-                            .await
-                            .map(|r| r.status().as_u16())
-                            .map_err(|e| e.to_string())
                     }
+                    "zai" => state
+                        .providers
+                        .zai
+                        .send_chat(None, &model.upstream_id, &probe_body, now)
+                        .await
+                        .map(|(st, _, _)| st),
+                    "deepai" => state
+                        .providers
+                        .deepai
+                        .send_chat(None, &model.upstream_id, None, &probe_body, now)
+                        .await
+                        .map(|(st, _, _)| st),
+                    "qwenwork" => state
+                        .providers
+                        .qwenwork
+                        .send_chat(None, &model.upstream_id, &probe_body, now)
+                        .await
+                        .map(|(st, _, _)| st),
+                    "workbuddy" => state
+                        .providers
+                        .workbuddy
+                        .send_chat(None, &model.upstream_id, &probe_body, now)
+                        .await
+                        .map(|(st, _, _)| st),
+                    "freebuff" => state
+                        .providers
+                        .freebuff
+                        .send_bearer_chat(None, &model.upstream_id, &probe_body, now)
+                        .await
+                        .map(|(st, _, _)| st),
                     _ => Err("Unsupported native probe provider".to_owned()),
                 };
                 let latency_ms = started.elapsed().as_millis() as u64;
