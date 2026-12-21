@@ -194,13 +194,91 @@ pub async fn preflight(
     token: &str,
     email: Option<&str>,
 ) -> Result<Value, (u16, String)> {
-    let acct = valid_account_id(account_id)?;
     if token.trim().is_empty() {
         return Err((
             400,
             "Enter your Cloudflare API token or Global API key.".into(),
         ));
     }
+    let mut accounts: Vec<Value> = Vec::new();
+    let mut checks: Vec<Value> = Vec::new();
+    if let Ok(accts_doc) = cf_request(
+        client,
+        exit.clone(),
+        &format!("{}/accounts?per_page=50", ep.cf_api),
+        "GET",
+        cf_headers(token, email, false),
+        None,
+        None,
+        token,
+    )
+    .await
+        && let Some(arr) = accts_doc.get("result").and_then(Value::as_array)
+    {
+        for a in arr {
+            let id = a.get("id").and_then(Value::as_str).unwrap_or("").trim();
+            if !id.is_empty() {
+                let name = a
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(id);
+                accounts.push(json!({ "id": id, "name": name }));
+            }
+        }
+    }
+    let mut acct = account_id.trim().to_ascii_lowercase();
+    if acct.is_empty() && accounts.len() == 1 {
+        acct = accounts[0]
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+    }
+    if acct.is_empty() {
+        if accounts.len() > 1 {
+            checks.push(json!({
+                "name": "account",
+                "title": "Cloudflare account",
+                "status": "warn",
+                "detail": format!("Found {} Cloudflare accounts. Choose the one that owns your domain.", accounts.len()),
+                "fix": "Select your account above, save settings, and rerun preflight."
+            }));
+            return Ok(json!({
+                "ok": false,
+                "accountId": "",
+                "subdomain": "",
+                "zones": [],
+                "accounts": accounts,
+                "checks": checks,
+                "caveat": "Workers deployment and Email Routing changes apply directly to your Cloudflare account."
+            }));
+        }
+        return Err((
+            400,
+            "Enter a valid 32-character Cloudflare Account ID.".into(),
+        ));
+    }
+    let acct = valid_account_id(&acct)?;
+    if accounts.is_empty() {
+        accounts.push(json!({ "id": acct, "name": acct }));
+    }
+    checks.push(json!({
+        "name": "auth",
+        "title": "Cloudflare credentials",
+        "status": "ok",
+        "detail": if email.is_some_and(|e| !e.trim().is_empty()) {
+            "Global API key and email accepted."
+        } else {
+            "API token accepted."
+        }
+    }));
+    checks.push(json!({
+        "name": "account",
+        "title": "Cloudflare account",
+        "status": "ok",
+        "detail": format!("Using account {acct}.")
+    }));
     let sub_doc = cf_request(
         client,
         exit.clone(),
@@ -217,6 +295,22 @@ pub async fn preflight(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
+    if subdomain.is_empty() {
+        checks.push(json!({
+            "name": "subdomain",
+            "title": "Workers subdomain",
+            "status": "warn",
+            "detail": "No workers.dev subdomain configured on this account yet.",
+            "fix": "Open Workers & Pages in Cloudflare and create a workers.dev subdomain."
+        }));
+    } else {
+        checks.push(json!({
+            "name": "subdomain",
+            "title": "Workers subdomain",
+            "status": "ok",
+            "detail": format!("{subdomain}.workers.dev")
+        }));
+    }
     let zones_doc = cf_request(
         client,
         exit,
@@ -243,11 +337,30 @@ pub async fn preflight(
                 .collect()
         })
         .unwrap_or_default();
+    if zones.is_empty() {
+        checks.push(json!({
+            "name": "zones",
+            "title": "DNS zones",
+            "status": "warn",
+            "detail": "No domains/zones returned for this credential.",
+            "fix": "Ensure your domain is active in Cloudflare DNS and included in token scope."
+        }));
+    } else {
+        checks.push(json!({
+            "name": "zones",
+            "title": "DNS zones",
+            "status": "ok",
+            "detail": format!("{} zone(s) visible.", zones.len())
+        }));
+    }
     Ok(json!({
         "ok": !subdomain.is_empty(),
         "accountId": acct,
         "subdomain": subdomain,
         "zones": zones,
+        "accounts": accounts,
+        "checks": checks,
+        "caveat": "Workers deployment and Email Routing changes apply directly to your Cloudflare account."
     }))
 }
 
@@ -332,9 +445,11 @@ pub async fn deploy(
     Ok(json!({
         "ok": true,
         "workerName": worker_name,
+        "workerUrl": inbox_url,
         "inboxUrl": inbox_url,
         "inboxSecret": secret,
         "subdomain": subdomain,
+        "probe": null,
     }))
 }
 
@@ -436,7 +551,7 @@ pub async fn handle_route(
             )
             .await
             {
-                Ok(doc) => {
+                Ok(mut doc) => {
                     if let Some(root) = settings.as_object_mut() {
                         let sc = root.entry(scope).or_insert_with(|| json!({}));
                         if let Some(sc_obj) = sc.as_object_mut() {
@@ -448,7 +563,13 @@ pub async fn handle_route(
                             }
                         }
                     }
+                    let mail_pub =
+                        super::native_provider_ui_routes::public_mail_snapshot(scope, &settings);
                     let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+                    if let Some(obj) = doc.as_object_mut() {
+                        obj.remove("inboxSecret");
+                        obj.insert("mail".into(), mail_pub);
+                    }
                     Ok(doc)
                 }
                 Err(e) => Err(e),
@@ -504,6 +625,12 @@ mod tests {
         let acct = "abcdef0123456789abcdef0123456789";
         let app = Router::new()
             .route(
+                "/client/v4/accounts",
+                get(|| async {
+                    axum::Json(json!({ "result": [{ "id": "abcdef0123456789abcdef0123456789", "name": "Test Acct" }] }))
+                }),
+            )
+            .route(
                 &format!("/client/v4/accounts/{acct}/workers/subdomain"),
                 get(|| async { axum::Json(json!({ "result": { "subdomain": "mailteam" } })) }),
             )
@@ -530,12 +657,24 @@ mod tests {
         let ep = MailEndpoints {
             cf_api: format!("http://{addr}/client/v4"),
         };
-        let pre = preflight(&client, Exit::Direct {}, &ep, acct, "cf-tok-1234", None)
-            .await
-            .unwrap();
+        let pre = preflight(
+            &client,
+            Exit::Direct {},
+            &ep,
+            "",
+            "cf-tok-1234",
+            Some("u@example.test"),
+        )
+        .await
+        .unwrap();
         assert_eq!(pre["ok"], true);
+        assert_eq!(pre["accountId"], acct);
         assert_eq!(pre["subdomain"], "mailteam");
         assert_eq!(pre["zones"][0]["name"], "example.com");
+        assert_eq!(pre["accounts"][0]["id"], acct);
+        assert_eq!(pre["accounts"][0]["name"], "Test Acct");
+        assert!(pre["checks"].as_array().unwrap().len() >= 3);
+        assert!(pre["caveat"].is_string());
 
         let dep = deploy(
             &client,
@@ -550,6 +689,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(dep["ok"], true);
+        assert_eq!(dep["workerUrl"], "https://zai-mail.mailteam.workers.dev");
         assert_eq!(dep["inboxUrl"], "https://zai-mail.mailteam.workers.dev");
         assert_eq!(dep["inboxSecret"].as_str().unwrap().len(), 48);
 

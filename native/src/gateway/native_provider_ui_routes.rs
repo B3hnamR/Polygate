@@ -218,7 +218,7 @@ fn mask_mail_secrets(val: &mut Value) {
     }
 }
 
-fn public_mail_snapshot(provider: &str, settings: &Value) -> Value {
+pub(super) fn public_mail_snapshot(provider: &str, settings: &Value) -> Value {
     let raw = settings
         .get(provider)
         .and_then(|p| p.get("mail"))
