@@ -275,6 +275,186 @@ pub fn inspect_kilo_config(settings: &Value, explicit_path: Option<&Path>) -> Va
     })
 }
 
+/// Finds the byte range `(open_brace, close_brace)` of the JSON object for a property key inside `text[start..end]`, skipping comments and strings.
+fn find_object_property(text: &str, start: usize, end: usize, key: &str) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut i = start;
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut pending_key: Option<String> = None;
+    let mut expect_val = false;
+    let mut str_start = 0usize;
+
+    while i < end {
+        let ch = bytes[i] as char;
+        let next = bytes.get(i + 1).map(|b| *b as char);
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+                let s = &text[str_start..i];
+                if depth == 1 && !expect_val {
+                    pending_key = Some(s.to_owned());
+                } else if depth == 1 && expect_val {
+                    pending_key = None;
+                    expect_val = false;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '/' && next == Some('/') {
+            while i < end && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '/' && next == Some('*') {
+            i += 2;
+            while i + 1 < end && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(end);
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+            str_start = i + 1;
+            i += 1;
+            continue;
+        }
+        match ch {
+            '{' => {
+                if depth == 1 && expect_val && pending_key.as_deref() == Some(key) {
+                    let close = find_matching_brace(text, i, end)?;
+                    return Some((i, close));
+                }
+                depth += 1;
+                if depth == 2 && expect_val {
+                    pending_key = None;
+                    expect_val = false;
+                }
+            }
+            '}' => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            ':' if depth == 1 && pending_key.is_some() => expect_val = true,
+            ',' if depth == 1 => {
+                pending_key = None;
+                expect_val = false;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_matching_brace(text: &str, open: usize, end: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = open;
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    while i < end {
+        let ch = bytes[i] as char;
+        let next = bytes.get(i + 1).map(|b| *b as char);
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '/' && next == Some('/') {
+            while i < end && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '/' && next == Some('*') {
+            i += 2;
+            while i + 1 < end && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(end);
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if ch == '{' {
+            depth += 1;
+        } else if ch == '}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn patch_jsonc_model_blocks(raw: &str, providers: &[String], missing: &[String]) -> (String, usize) {
+    let mut edits: Vec<(usize, String)> = Vec::new();
+    let Some((prov_open, prov_close)) = find_object_property(raw, 0, raw.len(), "provider") else {
+        return (raw.to_owned(), 0);
+    };
+    for pname in providers {
+        let Some((p_open, p_close)) = find_object_property(raw, prov_open, prov_close + 1, pname)
+        else {
+            continue;
+        };
+        let Some((m_open, m_close)) = find_object_property(raw, p_open, p_close + 1, "models")
+        else {
+            continue;
+        };
+        for mid in missing {
+            let Some((open, close)) = find_object_property(raw, m_open, m_close + 1, mid) else {
+                continue;
+            };
+            let inner = raw[open + 1..close].trim();
+            let has_props = !inner.is_empty();
+            let mut snippet = "\"reasoning\": true".to_owned();
+            if let Some(ladder) = ladder_for_model(mid) {
+                snippet.push_str(", \"variants\": ");
+                snippet.push_str(&serde_json::to_string(&ladder).unwrap_or_else(|_| "{}".into()));
+            }
+            if has_props {
+                edits.push((open + 1, format!(" {snippet},")));
+            } else {
+                edits.push((open + 1, format!(" {snippet} ")));
+            }
+        }
+    }
+    if edits.is_empty() {
+        return (raw.to_owned(), 0);
+    }
+    edits.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let mut out = raw.to_owned();
+    let count = edits.len();
+    for (pos, ins) in edits {
+        out.insert_str(pos, &ins);
+    }
+    (out, count)
+}
+
 pub fn sync_kilo_reasoning(settings: &Value, explicit_path: Option<&Path>, dry_run: bool) -> Value {
     let status = inspect_kilo_config(settings, explicit_path);
     if status["found"] != true {
@@ -306,12 +486,6 @@ pub fn sync_kilo_reasoning(settings: &Value, explicit_path: Option<&Path>, dry_r
             return json!({ "ok": false, "changed": 0, "models": [], "backup": "", "path": status["path"], "error": e.to_string() });
         }
     };
-    let mut doc: Value = match serde_json::from_str(&strip_json_comments(&raw)) {
-        Ok(v) => v,
-        Err(e) => {
-            return json!({ "ok": false, "changed": 0, "models": [], "backup": "", "path": status["path"], "error": e.to_string() });
-        }
-    };
     let providers: Vec<String> = status["gatewayProviders"]
         .as_array()
         .map(|a| {
@@ -321,35 +495,18 @@ pub fn sync_kilo_reasoning(settings: &Value, explicit_path: Option<&Path>, dry_r
                 .collect()
         })
         .unwrap_or_default();
-    let mut changed = 0usize;
-    if let Some(prov_map) = doc.get_mut("provider").and_then(Value::as_object_mut) {
-        for pname in providers {
-            if let Some(models) = prov_map
-                .get_mut(&pname)
-                .and_then(|p| p.get_mut("models"))
-                .and_then(Value::as_object_mut)
-            {
-                for mid in &missing {
-                    if let Some(obj) = models.get_mut(mid).and_then(Value::as_object_mut) {
-                        obj.insert("reasoning".into(), json!(true));
-                        if let Some(ladder) = ladder_for_model(mid) {
-                            obj.insert("variants".into(), ladder);
-                        }
-                        changed += 1;
-                    }
-                }
-            }
-        }
-    }
+    let (rendered, changed) = patch_jsonc_model_blocks(&raw, &providers, &missing);
     if changed == 0 {
         return json!({ "ok": false, "changed": 0, "models": [], "backup": "", "path": status["path"], "error": "No model blocks matched in config" });
+    }
+    if serde_json::from_str::<Value>(&strip_json_comments(&rendered)).is_err() {
+        return json!({ "ok": false, "changed": 0, "models": [], "backup": "", "path": status["path"], "error": "Patched JSONC failed validation" });
     }
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let backup = PathBuf::from(format!("{}.bak-{stamp}", path.to_string_lossy()));
     let tmp = PathBuf::from(format!("{}.{stamp}.tmp", path.to_string_lossy()));
-    let rendered = serde_json::to_string_pretty(&doc).unwrap_or_default();
     if std::fs::copy(&path, &backup).is_err()
         || std::fs::write(&tmp, rendered).is_err()
         || std::fs::rename(&tmp, &path).is_err()
@@ -404,7 +561,9 @@ mod tests {
         let res = sync_kilo_reasoning(&settings, Some(&cfg), false);
         assert_eq!(res["ok"], true);
         assert_eq!(res["changed"], 1);
-        let updated: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        let raw_after = std::fs::read_to_string(&cfg).unwrap();
+        assert!(raw_after.contains("// Local PolyGate"), "JSONC comment must be preserved");
+        let updated: Value = serde_json::from_str(&strip_json_comments(&raw_after)).unwrap();
         assert_eq!(
             updated["provider"]["polygate"]["models"]["glm-5.4"]["reasoning"],
             true

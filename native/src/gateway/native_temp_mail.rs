@@ -103,9 +103,19 @@ pub async fn temptf_test(
             .send()
             .await
             .map_err(|e| format!("temp.tf account request failed: {e}"))?;
-        if aresp.status().is_success()
-            && let Ok(doc) = aresp.json::<Value>().await
-            && let Some(em) = doc.get("email").and_then(Value::as_str)
+        let astatus = aresp.status().as_u16();
+        let atext = aresp.text().await.unwrap_or_default();
+        if astatus >= 400 {
+            let short: String = atext.trim().chars().take(160).collect();
+            return Err(if short.is_empty() {
+                format!("temp.tf /account HTTP {astatus}")
+            } else {
+                format!("temp.tf /account HTTP {astatus}: {short}")
+            });
+        }
+        let doc: Value = serde_json::from_str(&atext)
+            .map_err(|_| "temp.tf /account returned non-JSON response".to_owned())?;
+        if let Some(em) = doc.get("email").and_then(Value::as_str)
             && em.contains('@')
         {
             sample_email = em.trim().to_owned();
@@ -202,27 +212,38 @@ pub async fn tempmail_lol_test(
             .header("authorization", format!("Bearer {api_key}"))
             .json(&Value::Object(body))
             .timeout(Duration::from_secs(15));
-        if let Ok(cresp) = creq.send().await
-            && cresp.status().is_success()
-            && let Ok(doc) = cresp.json::<Value>().await
+        let cresp = creq
+            .send()
+            .await
+            .map_err(|e| scrub(&format!("TempMail.lol /inboxes failed: {e}"), api_key))?;
+        let cstatus = cresp.status().as_u16();
+        let ctext = cresp.text().await.unwrap_or_default();
+        if cstatus >= 400 {
+            let msg = scrub(&ctext, api_key);
+            let short: String = msg.trim().chars().take(160).collect();
+            return Err(if short.is_empty() {
+                format!("TempMail.lol /inboxes HTTP {cstatus}")
+            } else {
+                format!("TempMail.lol /inboxes HTTP {cstatus}: {short}")
+            });
+        }
+        let doc: Value = serde_json::from_str(&ctext)
+            .map_err(|_| "TempMail.lol /inboxes returned invalid JSON.".to_owned())?;
+        if let Some(addr) = doc.get("address").and_then(Value::as_str) {
+            sample_email = addr.trim().to_owned();
+        }
+        if let Some(tok) = doc
+            .get("token")
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
         {
-            if let Some(addr) = doc.get("address").and_then(Value::as_str) {
-                sample_email = addr.trim().to_owned();
-            }
-            if let Some(tok) = doc
-                .get("token")
-                .and_then(Value::as_str)
-                .filter(|t| !t.is_empty())
-            {
-                let del_url = format!("{base}/inboxes/{tok}");
-                if let Ok(dreq) = request_for_exit(client, exit, reqwest::Method::DELETE, &del_url)
-                {
-                    let _ = dreq
-                        .header("authorization", format!("Bearer {api_key}"))
-                        .timeout(Duration::from_secs(8))
-                        .send()
-                        .await;
-                }
+            let del_url = format!("{base}/inboxes/{tok}");
+            if let Ok(dreq) = request_for_exit(client, exit, reqwest::Method::DELETE, &del_url) {
+                let _ = dreq
+                    .header("authorization", format!("Bearer {api_key}"))
+                    .timeout(Duration::from_secs(8))
+                    .send()
+                    .await;
             }
         }
     }

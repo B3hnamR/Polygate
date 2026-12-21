@@ -349,6 +349,12 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             json!({ "error": "This action is available on the gateway computer only" }),
         );
     }
+    if method == Method::GET && path == "/admin/pool" {
+        return super::native_core_ui_routes::pool_json(&state, parts.uri.query().unwrap_or(""));
+    }
+    if method == Method::GET && path == "/admin/events" {
+        return super::native_admin_ext::events_json(&state, parts.uri.query().unwrap_or(""));
+    }
     if method == Method::GET && path == "/admin/zai/captcha-cards" {
         let kind = parts
             .uri

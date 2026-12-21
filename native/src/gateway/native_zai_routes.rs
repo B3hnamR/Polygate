@@ -462,6 +462,16 @@ pub async fn try_handle(
                     }
                 }
             }
+            let countries: std::collections::BTreeSet<String> = list
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|p| p.get("country").and_then(Value::as_str))
+                        .map(|c| c.trim().to_ascii_uppercase())
+                        .filter(|c| !c.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
             let count = list.as_array().map_or(0, Vec::len);
             let preset = s
                 .get("zai")
@@ -474,7 +484,7 @@ pub async fn try_handle(
                 "usedCount": used,
                 "badCount": bad,
                 "deadCount": dead,
-                "countryCount": 0,
+                "countryCount": countries.len(),
                 "verifyJob": { "running": false, "done": 0, "total": 0 },
                 "config": { "preset": preset },
             })))

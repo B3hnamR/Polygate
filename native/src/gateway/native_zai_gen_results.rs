@@ -176,6 +176,15 @@ pub async fn register_disk_results_live(
     let mut emails: Vec<String> = Vec::new();
     let mut imported = 0usize;
     let mut seen = HashSet::new();
+    // Deduplicate against previously registered accounts when scanning all disk results.
+    if worker_id.is_none()
+        && let Ok(txt) = std::fs::read_to_string(gen_dir.join("registered.json"))
+        && let Ok(arr) = serde_json::from_str::<Vec<String>>(&txt)
+    {
+        for em in arr {
+            seen.insert(em.trim().to_ascii_lowercase());
+        }
+    }
     for path in files {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;

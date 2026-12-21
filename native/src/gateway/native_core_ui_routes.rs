@@ -27,6 +27,193 @@ async fn read_json(body: Body) -> Result<Value, Response> {
     serde_json::from_slice(&bytes).map_err(|_| bad_req("bad_json"))
 }
 
+pub fn pool_json(state: &StandaloneState, query: &str) -> Response {
+    let now = now_ms();
+    let param = |key: &str| {
+        query.split('&').find_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            (k == key).then(|| {
+                url::form_urlencoded::parse(format!("v={v}").as_bytes())
+                    .map(|(_, val)| val.into_owned())
+                    .next()
+                    .unwrap_or_else(|| v.to_owned())
+            })
+        })
+    };
+    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let route_id = settings
+        .get("routeId")
+        .and_then(Value::as_str)
+        .unwrap_or("direct");
+    let prev_route = settings
+        .get("previousRouteId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && *s != "proxy-pool")
+        .unwrap_or(if route_id == "proxy-pool" {
+            "direct"
+        } else {
+            route_id
+        });
+    let ready = state.proxies.ready_count(now);
+    let raw_list = state.proxies.list();
+    let all_count = raw_list.len();
+    let mut untested_count = 0usize;
+    let mut exhausted_count = 0usize;
+    let mut all_entries: Vec<Value> = raw_list
+        .iter()
+        .map(|p| {
+            let parsed = url::Url::parse(&p.url).ok();
+            let proto = parsed
+                .as_ref()
+                .map_or("http", url::Url::scheme)
+                .to_ascii_lowercase();
+            let host = parsed
+                .as_ref()
+                .and_then(url::Url::host_str)
+                .unwrap_or("")
+                .to_owned();
+            let port = parsed.as_ref().and_then(url::Url::port).unwrap_or(0);
+            let healthy = p.enabled && p.cooldown_until_ms <= now;
+            let status = if !healthy {
+                exhausted_count += 1;
+                "limited"
+            } else if p.latency_ms.is_some() {
+                "ready"
+            } else {
+                untested_count += 1;
+                "untested"
+            };
+            json!({
+                "url": p.url,
+                "proto": proto,
+                "host": host,
+                "port": port,
+                "latencyMs": p.latency_ms.unwrap_or(0),
+                "stage": if p.latency_ms.is_some() { "api" } else { "untested" },
+                "health": {
+                    "status": status,
+                    "latency": p.latency_ms.unwrap_or(0),
+                    "checkedAt": 0,
+                    "deep": false,
+                    "error": "",
+                    "coolUntil": p.cooldown_until_ms,
+                },
+            })
+        })
+        .collect();
+    let tab = param("tab").unwrap_or_default().to_ascii_lowercase();
+    if !tab.is_empty() && tab != "all" {
+        all_entries.retain(|e| {
+            let st = e.pointer("/health/status").and_then(Value::as_str).unwrap_or("");
+            match tab.as_str() {
+                "ready" | "api" => st == "ready",
+                "exhausted" | "limited" => st == "limited",
+                "untested" => st == "untested",
+                "failed" => st == "failed",
+                _ => true,
+            }
+        });
+    }
+    if let Some(proto_f) = param("proto").map(|s| s.to_ascii_lowercase()).filter(|s| !s.is_empty() && s != "all") {
+        all_entries.retain(|e| {
+            let p = e.get("proto").and_then(Value::as_str).unwrap_or("");
+            if proto_f == "socks" {
+                p.starts_with("socks")
+            } else {
+                p == proto_f
+            }
+        });
+    }
+    if let Some(q) = param("q").map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()) {
+        all_entries.retain(|e| {
+            e.get("url")
+                .and_then(Value::as_str)
+                .is_some_and(|u| u.to_ascii_lowercase().contains(&q))
+                || e.get("host")
+                    .and_then(Value::as_str)
+                    .is_some_and(|h| h.to_ascii_lowercase().contains(&q))
+        });
+    }
+    match param("sort").as_deref() {
+        Some("latency") => all_entries.sort_by_key(|e| {
+            let l = e.get("latencyMs").and_then(Value::as_u64).unwrap_or(0);
+            if l == 0 { u64::MAX } else { l }
+        }),
+        Some("host") => all_entries.sort_by(|a, b| {
+            a.get("host")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .cmp(b.get("host").and_then(Value::as_str).unwrap_or(""))
+        }),
+        _ => {}
+    }
+    let filtered_total = all_entries.len();
+    let page_size = param("pageSize")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(25)
+        .clamp(1, 200);
+    let pages = filtered_total.div_ceil(page_size).max(1);
+    let page = param("page")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, pages);
+    let start = (page - 1) * page_size;
+    let slice: Vec<Value> = all_entries.into_iter().skip(start).take(page_size).collect();
+    ok_json(json!({
+        "entries": slice,
+        "total": filtered_total,
+        "page": page,
+        "pages": pages,
+        "pageSize": page_size,
+        "counts": {
+            "all": all_count,
+            "ready": ready,
+            "api": 0,
+            "exhausted": exhausted_count,
+            "failed": 0,
+            "untested": untested_count,
+        },
+        "job": {
+            "running": false,
+            "phase": "",
+            "total": 0,
+            "done": 0,
+            "ready": ready,
+            "failed": 0,
+            "message": "",
+            "finishedAt": 0,
+            "deep": false,
+        },
+        "list": {
+            "running": false,
+            "kind": "",
+            "phase": "",
+            "total": 0,
+            "done": 0,
+            "passed": 0,
+            "message": "",
+            "finishedAt": 0,
+        },
+        "config": super::native_vpn_status::pool_config(&settings),
+        "ready": ready,
+        "enabled": true,
+        "route": {
+            "attached": all_count > 0,
+            "active": route_id == "proxy-pool",
+            "previous": prev_route,
+        },
+        "api": {
+            "running": false,
+            "at": 0,
+            "checked": 0,
+            "passed": 0,
+            "message": "",
+            "gate": 2500,
+            "url": "",
+        },
+    }))
+}
+
 fn bad_req(msg: &str) -> Response {
     super::direct::json_response(StatusCode::BAD_REQUEST, json!({ "error": msg }))
 }
@@ -489,103 +676,7 @@ pub async fn try_handle(
             }
             Some(save_settings(state, settings))
         }
-        (&Method::GET, "/admin/pool") => {
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let route_id = settings
-                .get("routeId")
-                .and_then(Value::as_str)
-                .unwrap_or("direct");
-            let ready = state.proxies.ready_count(now);
-            let raw_list = state.proxies.list();
-            let total = raw_list.len();
-            let entries: Vec<Value> = raw_list
-                .iter()
-                .map(|p| {
-                    let parsed = url::Url::parse(&p.url).ok();
-                    let proto = parsed
-                        .as_ref()
-                        .map_or("http", url::Url::scheme)
-                        .to_owned();
-                    let host = parsed
-                        .as_ref()
-                        .and_then(url::Url::host_str)
-                        .unwrap_or("")
-                        .to_owned();
-                    let port = parsed.as_ref().and_then(url::Url::port).unwrap_or(0);
-                    let healthy = p.enabled && p.cooldown_until_ms <= now;
-                    json!({
-                        "url": p.url,
-                        "proto": proto,
-                        "host": host,
-                        "port": port,
-                        "latencyMs": p.latency_ms.unwrap_or(0),
-                        "stage": if p.latency_ms.is_some() { "api" } else { "untested" },
-                        "health": {
-                            "status": if !healthy { "limited" } else if p.latency_ms.is_some() { "ready" } else { "untested" },
-                            "latency": p.latency_ms.unwrap_or(0),
-                            "checkedAt": 0,
-                            "deep": false,
-                            "error": "",
-                            "coolUntil": p.cooldown_until_ms,
-                        },
-                    })
-                })
-                .collect();
-            Some(ok_json(json!({
-                "entries": entries,
-                "total": total,
-                "page": 1,
-                "pages": 1,
-                "pageSize": 25,
-                "counts": {
-                    "all": total,
-                    "ready": ready,
-                    "api": 0,
-                    "exhausted": 0,
-                    "failed": 0,
-                    "untested": total.saturating_sub(ready),
-                },
-                "job": {
-                    "running": false,
-                    "phase": "",
-                    "total": 0,
-                    "done": 0,
-                    "ready": ready,
-                    "failed": 0,
-                    "message": "",
-                    "finishedAt": 0,
-                    "deep": false,
-                },
-                "list": {
-                    "running": false,
-                    "kind": "",
-                    "phase": "",
-                    "total": 0,
-                    "done": 0,
-                    "passed": 0,
-                    "message": "",
-                    "finishedAt": 0,
-                },
-                "config": super::native_vpn_status::pool_config(&settings),
-                "ready": ready,
-                "enabled": true,
-                "route": {
-                    "attached": total > 0,
-                    "active": route_id == "proxy-pool",
-                    "previous": if route_id == "proxy-pool" { "direct" } else { route_id },
-                },
-                "api": {
-                    "running": false,
-                    "at": 0,
-                    "checked": 0,
-                    "passed": 0,
-                    "message": "",
-                    "gate": 2500,
-                    "url": "",
-                },
-            })))
-        }
+        (&Method::GET, "/admin/pool") => Some(pool_json(state, "")),
         (&Method::POST, "/admin/pool/settings") => {
             let val = match read_json(body).await {
                 Ok(v) => v,

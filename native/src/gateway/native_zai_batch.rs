@@ -114,12 +114,112 @@ pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &V
                     "autogen",
                 ) {
                     Ok(ids) => {
+                        let first_id = ids.first().cloned().unwrap_or_default();
+                        ctrl.counts.attempts = ctrl.counts.attempts.saturating_add(ids.len() as u64);
                         ctrl.push_event(
                             "info",
                             format!("Spawned {} autogen worker(s).", ids.len()),
-                            ids.first().map(String::as_str),
+                            (!first_id.is_empty()).then_some(first_id.as_str()),
                         );
                         let _ = ctrl.save_journal();
+                        // Monitor spawned worker(s), record outcomes, and loop until goal/limit/stop.
+                        let watch_state = state.clone();
+                        let watch_cfg = cfg.clone();
+                        let watch_hub_url = hub_url.clone();
+                        let watch_opts = opts.clone();
+                        let mut current_ids = ids;
+                        tokio::spawn(async move {
+                            loop {
+                                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                                let workers = watch_state.zai_generator.list_workers();
+                                let any_running = current_ids.iter().any(|wid| {
+                                    workers.iter().any(|w| {
+                                        w.get("id").and_then(Value::as_str) == Some(wid.as_str())
+                                            && w.get("status").and_then(Value::as_str)
+                                                == Some("running")
+                                    })
+                                });
+                                if any_running {
+                                    continue;
+                                }
+                                let keep_going = super::native_zai_autogen::with_controller(
+                                    &watch_state.backend.state_dir,
+                                    &watch_cfg,
+                                    |c| {
+                                        for wid in &current_ids {
+                                            let w = workers.iter().find(|x| {
+                                                x.get("id").and_then(Value::as_str)
+                                                    == Some(wid.as_str())
+                                            });
+                                            let cat = w
+                                                .and_then(|x| x.get("category"))
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("failed");
+                                            let aid = w
+                                                .and_then(|x| x.get("accountId"))
+                                                .and_then(Value::as_str)
+                                                .filter(|s| !s.is_empty());
+                                            c.record_attempt_finished(wid, cat, aid);
+                                        }
+                                        c.status == "running"
+                                            && c.budget_remaining()
+                                            && !c.target_reached()
+                                    },
+                                );
+                                if !keep_going {
+                                    break;
+                                }
+                                let cooldown_s = watch_cfg
+                                    .get("cooldownSeconds")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(60)
+                                    .min(600);
+                                tokio::time::sleep(std::time::Duration::from_secs(cooldown_s)).await;
+                                let still_active = super::native_zai_autogen::with_controller(
+                                    &watch_state.backend.state_dir,
+                                    &watch_cfg,
+                                    |c| c.status == "running" && c.budget_remaining() && !c.target_reached(),
+                                );
+                                if !still_active {
+                                    break;
+                                }
+                                let latest = crate::storage::load_settings(&watch_state.backend.state_dir)
+                                    .unwrap_or(json!({}));
+                                match watch_state.zai_generator.start_worker_inner(
+                                    &watch_state.backend.state_dir,
+                                    &latest,
+                                    &watch_opts,
+                                    &watch_hub_url,
+                                    &watch_state.backend.admin_token,
+                                    Some(watch_state.providers.zai.pool.clone()),
+                                    Some(watch_state.backend.client.clone()),
+                                    "autogen",
+                                ) {
+                                    Ok(next_ids) => {
+                                        super::native_zai_autogen::with_controller(
+                                            &watch_state.backend.state_dir,
+                                            &watch_cfg,
+                                            |c| {
+                                                c.counts.attempts = c
+                                                    .counts
+                                                    .attempts
+                                                    .saturating_add(next_ids.len() as u64);
+                                                let _ = c.save_journal();
+                                            },
+                                        );
+                                        current_ids = next_ids;
+                                    }
+                                    Err(e) => {
+                                        super::native_zai_autogen::with_controller(
+                                            &watch_state.backend.state_dir,
+                                            &watch_cfg,
+                                            |c| c.fail(e),
+                                        );
+                                        break;
+                                    }
+                                }
+                            }
+                        });
                     }
                     Err(e) => {
                         ctrl.fail(e);

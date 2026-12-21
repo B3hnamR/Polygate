@@ -57,6 +57,80 @@ fn pool_for<'a>(
     }
 }
 
+pub fn events_json(state: &StandaloneState, query: &str) -> Response {
+    let param = |key: &str| {
+        query.split('&').find_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            (k == key).then(|| {
+                url::form_urlencoded::parse(format!("v={v}").as_bytes())
+                    .map(|(_, val)| val.into_owned())
+                    .next()
+                    .unwrap_or_else(|| v.to_owned())
+            })
+        })
+    };
+    let level_f = param("level")
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+    let source_f = param("source")
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "all");
+    let q_f = param("q")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let limit = param("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(200)
+        .clamp(1, 500);
+    let raw = state.events.query(None, None, 1000);
+    let mut levels = serde_json::Map::new();
+    let mut sources = std::collections::BTreeSet::new();
+    let mut entries = Vec::new();
+    let mut filtered_events = Vec::new();
+    for (i, e) in raw.iter().enumerate() {
+        let lvl = if e.level == "warning" {
+            "warn"
+        } else {
+            e.level.as_str()
+        };
+        let next = levels.get(lvl).and_then(Value::as_u64).unwrap_or(0) + 1;
+        levels.insert(lvl.to_owned(), json!(next));
+        sources.insert(e.tag.clone());
+        if level_f.as_deref().is_some_and(|f| lvl != f) {
+            continue;
+        }
+        if source_f.as_deref().is_some_and(|f| !e.tag.eq_ignore_ascii_case(f)) {
+            continue;
+        }
+        if q_f.as_deref().is_some_and(|q| {
+            !e.message.to_ascii_lowercase().contains(q)
+                && !e.tag.to_ascii_lowercase().contains(q)
+        }) {
+            continue;
+        }
+        entries.push(json!({
+            "id": (raw.len() - i) as u64,
+            "time": e.ts_ms,
+            "level": lvl,
+            "source": e.tag,
+            "message": e.message,
+        }));
+        filtered_events.push(e.clone());
+    }
+    let total = entries.len();
+    let more = total > limit;
+    entries.truncate(limit);
+    filtered_events.truncate(limit);
+    ok_json(json!({
+        "entries": entries,
+        "events": filtered_events,
+        "more": more,
+        "levels": Value::Object(levels),
+        "sources": sources.into_iter().collect::<Vec<_>>(),
+        "total": total,
+    }))
+}
+
 pub async fn try_handle(
     state: &StandaloneState,
     method: &Method,
@@ -64,31 +138,7 @@ pub async fn try_handle(
     body: Body,
 ) -> Option<Response> {
     match (method, path) {
-        (&Method::GET, "/admin/events") => {
-            let events = state.events.query(None, None, 200);
-            let entries: Vec<Value> = events
-                .iter()
-                .enumerate()
-                .map(|(i, e)| {
-                    json!({
-                        "id": (events.len() - i) as u64,
-                        "time": e.ts_ms,
-                        "level": if e.level == "warning" { "warn" } else { &e.level },
-                        "source": e.tag,
-                        "message": e.message,
-                    })
-                })
-                .collect();
-            let total = entries.len();
-            Some(ok_json(json!({
-                "entries": entries,
-                "events": events,
-                "more": false,
-                "levels": {},
-                "sources": [],
-                "total": total,
-            })))
-        }
+        (&Method::GET, "/admin/events") => Some(events_json(state, "")),
         (&Method::POST, "/admin/events/clear") => {
             state.events.clear();
             Some(ok_json(json!({ "ok": true })))
