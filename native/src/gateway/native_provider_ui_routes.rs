@@ -92,7 +92,53 @@ pub async fn try_handle(
 ) -> Option<Response> {
     match (method, path) {
         (&Method::GET, "/admin/zai") => Some(provider_summary(state, "zai")),
-        (&Method::GET, "/admin/freebuff") => Some(provider_summary(state, "freebuff")),
+        (&Method::GET, "/admin/freebuff") => {
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let accounts = account_store::list_public(&settings, "freebuff").unwrap_or_default();
+            let cfg = settings
+                .get("freebuff")
+                .and_then(|p| p.get("settings"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let ready = state.providers.freebuff.pool.ready_count(now_ms());
+            let total = accounts.len();
+            Some(ok_json(json!({
+                "provider": "freebuff",
+                "accounts": accounts,
+                "pool": {
+                    "total": total,
+                    "enabled": total,
+                    "ready": ready,
+                    "cooling": 0,
+                    "cookieCount": 0,
+                    "bearerCount": 0,
+                    "totalFreebucks": 0,
+                    "workspaceEnabled": false,
+                    "deviceWorkerRunning": false,
+                },
+                "settings": cfg,
+                "models": [],
+                "ads": {
+                    "requests": 0,
+                    "impressionsConfirmed": 0,
+                    "lastError": null,
+                },
+                "pending": null,
+                "deviceWorker": {
+                    "running": false,
+                    "state": "stopped",
+                    "startedAt": 0,
+                    "sessionIdMasked": "",
+                    "operationsHandled": 0,
+                    "lastEventAt": 0,
+                    "lastError": "",
+                    "cwd": "",
+                },
+                "ready": ready,
+                "total": total,
+            })))
+        }
         (&Method::GET, "/admin/deepai") => Some(provider_summary(state, "deepai")),
         (&Method::GET, "/admin/qwenwork/accounts") => Some(provider_summary(state, "qwenwork")),
         (&Method::GET, "/admin/workbuddy/accounts") => Some(provider_summary(state, "workbuddy")),

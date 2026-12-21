@@ -188,7 +188,7 @@ pub async fn try_handle(
                 "routeInfo": {},
                 "backup": [],
                 "spread": [],
-                "checks": [],
+                "checks": {},
                 "vpn": state.providers.vpn_status(),
                 "mcp": state.mcp.snapshot(),
                 "uptime": state.backend.started.elapsed().as_secs(),
@@ -370,7 +370,34 @@ pub async fn try_handle(
             }
             Some(ok_json(json!({ "ok": true })))
         }
-        (&Method::GET, "/admin/mcp") => Some(ok_json(state.mcp.snapshot())),
+        (&Method::GET, "/admin/mcp") => {
+            let mut snap = state.mcp.snapshot();
+            if let Some(obj) = snap.as_object_mut() {
+                obj.entry("enabled").or_insert(json!(false));
+                obj.entry("builtin").or_insert(json!(false));
+                obj.entry("builtinKeys").or_insert(json!([]));
+                obj.entry("canAddLocal").or_insert(json!(true));
+                obj.entry("mode").or_insert(json!("desktop"));
+                obj.entry("builtinTools").or_insert(json!([]));
+                if let Some(servers) = obj.get_mut("servers").and_then(Value::as_array_mut) {
+                    for s in servers {
+                        if let Some(so) = s.as_object_mut() {
+                            so.entry("transport").or_insert(json!("http"));
+                            so.entry("status").or_insert_with(|| {
+                                json!({
+                                    "state": "off",
+                                    "calls": 0,
+                                    "failures": 0,
+                                    "avgMs": 0,
+                                    "tools": [],
+                                })
+                            });
+                        }
+                    }
+                }
+            }
+            Some(ok_json(snap))
+        }
         (&Method::POST, "/admin/mcp/servers") => {
             let val = match read_json(body).await {
                 Ok(v) => v,

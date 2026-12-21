@@ -702,6 +702,71 @@ mod tests {
         assert_eq!(oauth["challenge"].as_str().unwrap().len(), 43);
 
         // Core & provider UI workspace routes work natively against isolated shards.
+        for (ep, check) in [
+            ("/admin/state", "state"),
+            ("/admin/pool", "pool"),
+            ("/admin/relays/report?days=7", "relays"),
+            ("/admin/warp/status", "warp"),
+            ("/admin/psiphon/status", "psiphon"),
+            ("/admin/surfshark/status", "surfshark"),
+            ("/admin/mcp", "mcp"),
+            ("/admin/events", "events"),
+            ("/admin/freebuff", "freebuff"),
+        ] {
+            let body: Value = client
+                .get(format!("{base}{ep}"))
+                .header("cookie", &cookie_pair)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            match check {
+                "state" => {
+                    assert!(body["checks"].is_object());
+                    assert!(body["routeInfo"].is_object());
+                    assert_eq!(body["server"]["mode"], "desktop");
+                    assert!(body["ready"]["checklist"].is_array());
+                }
+                "pool" => {
+                    assert!(body["api"]["gate"].is_number());
+                    assert!(body["entries"].is_array());
+                    assert!(body["counts"]["all"].is_number());
+                }
+                "relays" => assert!(body["relays"].is_array()),
+                "warp" => {
+                    assert!(body["tunnels"].is_array());
+                    assert!(body["helper"]["installed"].is_boolean());
+                    assert!(body["config"]["split"].is_string());
+                }
+                "psiphon" => {
+                    assert!(body["regions"].is_array());
+                    assert!(body["available"].is_array());
+                    assert!(body["config"]["regions"].is_array());
+                }
+                "surfshark" => {
+                    assert!(body["regions"].is_array());
+                    assert!(body["servers"].is_array());
+                    assert!(body["keys"]["saved"].is_boolean());
+                }
+                "mcp" => {
+                    assert!(body["builtinTools"].is_array());
+                    assert!(body["servers"].is_array());
+                }
+                "events" => {
+                    assert!(body["entries"].is_array());
+                    assert!(body["sources"].is_array());
+                    assert!(body["levels"].is_object());
+                }
+                "freebuff" => {
+                    assert!(body["deviceWorker"]["running"].is_boolean());
+                    assert!(body["pool"]["cooling"].is_number());
+                    assert!(body["ads"]["requests"].is_number());
+                }
+                _ => unreachable!(),
+            }
+        }
         for ep in [
             "/admin/zai",
             "/admin/freebuff",

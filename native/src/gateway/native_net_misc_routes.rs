@@ -257,6 +257,10 @@ pub async fn try_handle(
                 "total": state.proxies.total_count(),
             })))
         }
+        (&Method::GET, "/admin/relays/report") => Some(ok_json(json!({
+            "days": 7,
+            "relays": [],
+        }))),
         (&Method::POST, "/admin/relays/remove") => {
             let val = match read_json(body).await {
                 Ok(v) => v,

@@ -64,9 +64,31 @@ pub async fn try_handle(
     body: Body,
 ) -> Option<Response> {
     match (method, path) {
-        (&Method::GET, "/admin/events") => Some(ok_json(
-            json!({ "events": state.events.query(None, None, 200) }),
-        )),
+        (&Method::GET, "/admin/events") => {
+            let events = state.events.query(None, None, 200);
+            let entries: Vec<Value> = events
+                .iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    json!({
+                        "id": (events.len() - i) as u64,
+                        "time": e.ts_ms,
+                        "level": if e.level == "warning" { "warn" } else { &e.level },
+                        "source": e.tag,
+                        "message": e.message,
+                    })
+                })
+                .collect();
+            let total = entries.len();
+            Some(ok_json(json!({
+                "entries": entries,
+                "events": events,
+                "more": false,
+                "levels": {},
+                "sources": [],
+                "total": total,
+            })))
+        }
         (&Method::POST, "/admin/events/clear") => {
             state.events.clear();
             Some(ok_json(json!({ "ok": true })))

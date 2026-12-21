@@ -309,10 +309,75 @@ pub async fn try_handle(
                 .insert("notify".into(), val);
             Some(save_settings(state, settings))
         }
-        (&Method::GET, "/admin/pool") => Some(ok_json(json!({
-            "ready": state.proxies.ready_count(now),
-            "enabled": true,
-        }))),
+        (&Method::GET, "/admin/pool") => {
+            let ready = state.proxies.ready_count(now);
+            let total = state.proxies.total_count();
+            Some(ok_json(json!({
+                "entries": [],
+                "total": total,
+                "page": 1,
+                "pages": 1,
+                "pageSize": 25,
+                "counts": {
+                    "all": total,
+                    "ready": ready,
+                    "api": 0,
+                    "exhausted": 0,
+                    "failed": 0,
+                    "untested": total.saturating_sub(ready),
+                },
+                "job": {
+                    "running": false,
+                    "phase": "",
+                    "total": 0,
+                    "done": 0,
+                    "ready": ready,
+                    "failed": 0,
+                    "message": "",
+                    "finishedAt": 0,
+                    "deep": false,
+                },
+                "list": {
+                    "running": false,
+                    "kind": "",
+                    "phase": "",
+                    "total": 0,
+                    "done": 0,
+                    "passed": 0,
+                    "message": "",
+                    "finishedAt": 0,
+                },
+                "config": {
+                    "mode": "standby",
+                    "deepTest": false,
+                    "recheckMinutes": 15,
+                    "maxTested": 50,
+                    "concurrency": 8,
+                    "retries": 3,
+                    "standby": false,
+                    "standbyTarget": 5,
+                    "apiMaxLatencyMs": 2500,
+                    "apiTimeoutSec": 8,
+                    "keepWarm": false,
+                },
+                "ready": ready,
+                "enabled": true,
+                "route": {
+                    "attached": false,
+                    "active": false,
+                    "previous": "direct",
+                },
+                "api": {
+                    "running": false,
+                    "at": 0,
+                    "checked": 0,
+                    "passed": 0,
+                    "message": "",
+                    "gate": 2500,
+                    "url": "",
+                },
+            })))
+        }
         (&Method::POST, "/admin/pool/settings") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
@@ -324,12 +389,87 @@ pub async fn try_handle(
             settings.as_object_mut().unwrap().insert("pool".into(), val);
             Some(save_settings(state, settings))
         }
-        (&Method::GET, "/admin/warp/status") => Some(ok_json(json!(state.providers.warp.status()))),
+        (&Method::GET, "/admin/warp/status") => {
+            let st = state.providers.warp.status();
+            let running = st.state == super::vpn_supervisor::HelperState::Running;
+            Some(ok_json(json!({
+                "engine": "embedded",
+                "state": if running { "connected" } else { "disconnected" },
+                "busy": false,
+                "port": 40000,
+                "helper": { "path": "", "installed": false, "kind": "usque" },
+                "egress": null,
+                "tunnels": [],
+                "progress": { "percent": 0, "stage": "", "message": "" },
+                "lastError": st.last_error.unwrap_or_default(),
+                "autoStart": false,
+                "pool": 1,
+                "rotateMinutes": 0,
+                "platform": std::env::consts::OS,
+                "canRotate": false,
+                "canSetHelper": false,
+                "config": { "helperPath": "", "endpoint": "", "split": "auto" },
+                "install": {
+                    "kind": "usque",
+                    "automatic": false,
+                    "note": "Native WARP tunnel helper (usque) is not configured.",
+                },
+            })))
+        }
         (&Method::GET, "/admin/psiphon/status") => {
-            Some(ok_json(json!(state.providers.psiphon.status())))
+            let st = state.providers.psiphon.status();
+            let running = st.state == super::vpn_supervisor::HelperState::Running;
+            Some(ok_json(json!({
+                "installed": false,
+                "problem": "Native Psiphon tunnel helper (psiphon-tunnel-core) is not configured.",
+                "platform": std::env::consts::OS,
+                "busy": "",
+                "lastError": st.last_error.unwrap_or_default(),
+                "running": running,
+                "live": 0,
+                "config": {
+                    "enabled": false,
+                    "autoStart": false,
+                    "regions": [],
+                    "mode": "spread",
+                    "pinned": "",
+                    "skip": true,
+                    "renew": false,
+                },
+                "available": [],
+                "updatedAt": 0,
+                "regions": [],
+                "spent": 0,
+                "route": { "exists": false, "enabled": false, "inUse": false },
+            })))
         }
         (&Method::GET, "/admin/surfshark/status") => {
-            Some(ok_json(json!(state.providers.surfshark.status())))
+            let st = state.providers.surfshark.status();
+            let running = st.state == super::vpn_supervisor::HelperState::Running;
+            Some(ok_json(json!({
+                "installed": false,
+                "problem": "Native Surfshark WireGuard helper (wireproxy) is not configured.",
+                "platform": std::env::consts::OS,
+                "busy": "",
+                "lastError": st.last_error.unwrap_or_default(),
+                "running": running,
+                "live": 0,
+                "keys": { "saved": false, "publicKey": "" },
+                "config": {
+                    "enabled": false,
+                    "autoStart": false,
+                    "regions": [],
+                    "mode": "spread",
+                    "pinned": "",
+                    "skip": true,
+                    "renew": false,
+                },
+                "servers": [],
+                "updatedAt": 0,
+                "regions": [],
+                "spent": 0,
+                "route": { "exists": false, "enabled": false, "inUse": false },
+            })))
         }
         (&Method::POST, "/admin/warp/disconnect") => {
             state.providers.warp.stop();
