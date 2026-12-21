@@ -83,6 +83,8 @@ mod native_provider_import;
 mod native_provider_ui_routes;
 mod native_relay;
 mod native_relay_deploy;
+#[cfg(test)]
+mod native_relay_deploy_tests;
 mod native_relay_platforms;
 mod native_server;
 #[cfg(test)]
