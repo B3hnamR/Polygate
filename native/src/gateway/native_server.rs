@@ -586,7 +586,29 @@ mod tests {
         assert!(dash["logs"].is_array());
         assert!(dash["ready"]["issues"].is_array());
         assert!(dash["inboxWarnings"].is_array());
+        assert!(dash["routeInfo"].is_object());
         assert!(dash["settings"]["providers"].is_array());
+        let metrics_json: Value = client
+            .get(format!("{base}/admin/metrics"))
+            .header("cookie", &cookie_pair)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        for arr in [
+            "hourly",
+            "byModel",
+            "byRoute",
+            "byProvider",
+            "byKey",
+            "failures",
+            "performance",
+            "providerHistory",
+        ] {
+            assert!(metrics_json[arr].is_array(), "metrics.{arr} must be array");
+        }
         assert_eq!(dash["poolCounts"]["zai"], 1);
         assert_eq!(dash["mcp"]["servers"].as_array().unwrap().len(), 1);
         assert_eq!(dash["vpn"]["warp"]["state"], "stopped");

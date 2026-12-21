@@ -54,7 +54,34 @@ pub async fn try_handle(
     let now = now_ms();
     match (method, path) {
         (&Method::GET, "/admin/metrics") => Some(ok_json(json!({
+            "rangeHours": 24,
+            "uptimeSeconds": state.backend.started.elapsed().as_secs(),
             "uptime": state.backend.started.elapsed().as_secs(),
+            "requests": 0,
+            "successRate": null,
+            "errors": 0,
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "avgMs": 0,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "rpm": 0,
+            "tpm": 0,
+            "tokensPerSecond": 0,
+            "hourly": [],
+            "byModel": [],
+            "byRoute": [],
+            "byStatus": [],
+            "byProvider": [],
+            "byLink": [],
+            "byKey": [],
+            "byAccount": [],
+            "previousRequests": 0,
+            "failures": [],
+            "keys": [],
+            "performance": [],
+            "providerHistory": [],
             "poolCounts": state.providers.pool_counts(now),
             "events": state.events.query(None, None, 50).len(),
             "version": env!("CARGO_PKG_VERSION"),
@@ -262,7 +289,9 @@ pub async fn try_handle(
                 .insert("https".into(), json!({ "mode": "off" }));
             Some(save_settings(state, settings))
         }
-        (&Method::GET, "/admin/notifications") => Some(ok_json(json!({ "items": [] }))),
+        (&Method::GET, "/admin/notifications") => {
+            Some(ok_json(json!({ "items": [], "unread": 0 })))
+        }
         (&Method::POST, "/admin/notifications/clear")
         | (&Method::POST, "/admin/notifications/read")
         | (&Method::POST, "/admin/notifications/dismiss") => Some(ok_json(json!({ "ok": true }))),
