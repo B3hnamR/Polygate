@@ -103,12 +103,7 @@ pub async fn try_handle(
         }
         (&Method::GET, "/admin/zai/claims/status") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let sched = s
-                .get("zai")
-                .and_then(|z| z.get("claimsSchedule"))
-                .cloned()
-                .unwrap_or(json!({}));
-            Some(ok_json(json!({ "running": false, "schedule": sched })))
+            Some(ok_json(super::native_zai_import::public_claims_status(&s)))
         }
         (&Method::POST, "/admin/zai/claims/schedule") => {
             let v = match read_json(body).await {
@@ -147,48 +142,57 @@ pub async fn try_handle(
         }
         (&Method::GET, "/admin/zai/autogen") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let cfg = s
-                .get("zai")
-                .and_then(|z| z.get("autogen"))
-                .cloned()
-                .unwrap_or(json!({}));
-            Some(ok_json(
-                json!({ "running": false, "paused": false, "config": cfg }),
-            ))
+            Some(ok_json(json!({
+                "status": super::native_zai_import::public_autogen_snapshot(&s),
+                "savedConfig": super::native_zai_import::public_autogen_config(&s),
+            })))
         }
         (&Method::POST, "/admin/zai/autogen/config") => {
             let v = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            Some(update_zai_section(state, "autogen", v))
+            let res = update_zai_section(state, "autogen", v);
+            if res.status() != StatusCode::OK {
+                return Some(res);
+            }
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(ok_json(json!({
+                "ok": true,
+                "savedConfig": super::native_zai_import::public_autogen_config(&s),
+                "status": super::native_zai_import::public_autogen_snapshot(&s),
+            })))
         }
         (&Method::POST, "/admin/zai/autogen/pause")
         | (&Method::POST, "/admin/zai/autogen/reset")
         | (&Method::POST, "/admin/zai/autogen/resume")
         | (&Method::POST, "/admin/zai/autogen/start")
         | (&Method::POST, "/admin/zai/autogen/stop") => {
-            Some(ok_json(json!({ "ok": true, "running": false })))
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(ok_json(super::native_zai_import::public_autogen_snapshot(
+                &s,
+            )))
         }
         (&Method::GET, "/admin/zai/generator") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let cfg = s
-                .get("zai")
-                .and_then(|z| z.get("generator"))
-                .cloned()
-                .unwrap_or(json!({}));
-            Some(ok_json(json!({
-                "running": state.zai_generator.is_running(),
-                "workers": state.zai_generator.list_workers(),
-                "settings": cfg,
-            })))
+            Some(ok_json(
+                super::native_zai_import::public_generator_snapshot(state, &s),
+            ))
         }
         (&Method::POST, "/admin/zai/generator/settings") => {
             let v = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            Some(update_zai_section(state, "generator", v))
+            let res = update_zai_section(state, "generator", v);
+            if res.status() != StatusCode::OK {
+                return Some(res);
+            }
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(ok_json(json!({
+                "ok": true,
+                "settings": super::native_zai_import::public_generator_settings(&s),
+            })))
         }
         (&Method::POST, "/admin/zai/generator/stop") => {
             let val = read_json(body).await.unwrap_or(json!({}));

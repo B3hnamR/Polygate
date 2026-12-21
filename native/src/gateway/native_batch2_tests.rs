@@ -296,4 +296,46 @@ async fn batch1_and_batch2_routes_enforce_auth_guards_and_persist_state() {
         .await
         .unwrap();
     assert_eq!(ag.status(), 403);
+
+    // Z.ai generator & autogen snapshots include full UI-required defaults (options.ipSources, usableDomains, autogen.config).
+    let gen_snap: Value = client
+        .get(format!("{base}/admin/zai/generator"))
+        .bearer_auth("mgr-tok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(gen_snap["settings"]["options"]["ipSources"][0], "direct");
+    assert!(gen_snap["usableDomains"].is_array());
+    assert_eq!(gen_snap["autogen"]["config"]["ipSources"][0], "direct");
+    assert!(gen_snap["autogen"]["counts"].is_object());
+    assert!(gen_snap["autogen"]["events"].is_array());
+
+    let ag_snap: Value = client
+        .get(format!("{base}/admin/zai/autogen"))
+        .bearer_auth("mgr-tok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ag_snap["status"]["config"]["ipSources"][0], "direct");
+    assert_eq!(ag_snap["savedConfig"]["ipSources"][0], "direct");
+
+    let cl_st: Value = client
+        .get(format!("{base}/admin/zai/claims/status"))
+        .bearer_auth("mgr-tok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(cl_st["batch"]["results"].is_array());
+    assert!(cl_st["schedule"]["dailyTime"].is_string());
+    assert!(cl_st["weekend"].is_object());
+    assert!(cl_st["captcha"].is_object());
 }
