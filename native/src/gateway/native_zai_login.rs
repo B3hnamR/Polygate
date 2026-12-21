@@ -305,21 +305,32 @@ impl ZaiLoginHub {
                 && let Some(token) = data.get("token").and_then(Value::as_str)
                 && !token.is_empty()
             {
+                if let Ok(mut g) = self.active.lock()
+                    && let Some(ref mut s) = *g
+                    && s.id == id
+                {
+                    s.state = "registering".to_owned();
+                }
+                let claims = super::native_zai_client::decode_jwt_claims(token);
                 let user = data.get("user").cloned().unwrap_or(json!({}));
-                let acct_id = user
+                let acct_id = claims
                     .get("user_id")
+                    .or_else(|| claims.get("sub"))
+                    .or_else(|| user.get("user_id"))
                     .and_then(Value::as_str)
+                    .map(str::to_ascii_lowercase)
                     .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                 let email = user
                     .get("email")
+                    .or_else(|| claims.get("email"))
                     .and_then(Value::as_str)
                     .unwrap_or("")
-                    .to_owned();
+                    .to_ascii_lowercase();
                 let name = user
                     .get("name")
                     .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
                     .unwrap_or(&email)
                     .to_owned();
                 let mut acct = serde_json::Map::new();
@@ -329,18 +340,40 @@ impl ZaiLoginHub {
                 acct.insert("token".into(), json!(token));
                 acct.insert("deviceMid".into(), json!(device_mid));
                 acct.insert("enabled".into(), json!(true));
+                acct.insert("source".into(), json!("oauth"));
+                if let Some(exp) = claims.get("exp").and_then(Value::as_u64) {
+                    acct.insert("expiresAt".into(), json!(exp.saturating_mul(1000)));
+                }
+                if let Some(rf) = data.get("refresh_token").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    acct.insert("refreshToken".into(), json!(rf));
+                }
+                if let Some(cid) = claims.get("client_id").and_then(Value::as_str) {
+                    acct.insert("clientId".into(), json!(cid));
+                }
+                if let Some(iss) = claims.get("iss").and_then(Value::as_str) {
+                    acct.insert("issuer".into(), json!(iss));
+                }
+                let mut saved_ok = false;
                 if let Some(mut settings) = crate::storage::load_settings(&state_dir)
                     && account_store::upsert_account(&mut settings, "zai", &acct).is_ok()
                 {
-                    account_store::sync_into_pool(&settings, "zai", &pool);
-                    let _ = crate::storage::save_settings(&state_dir, settings);
+                    let snap = settings.clone();
+                    if crate::storage::save_settings(&state_dir, settings).is_ok() {
+                        account_store::sync_into_pool(&snap, "zai", &pool);
+                        saved_ok = true;
+                    }
                 }
                 if let Ok(mut g) = self.active.lock()
                     && let Some(ref mut s) = *g
                     && s.id == id
                 {
                     s.email = email;
-                    s.state = "done".to_owned();
+                    if saved_ok {
+                        s.state = "done".to_owned();
+                    } else {
+                        s.state = "error".to_owned();
+                        s.error = "Failed to save account to vault.".to_owned();
+                    }
                 }
                 return;
             }

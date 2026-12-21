@@ -98,15 +98,17 @@ pub struct CaptchaCardHub {
 
 fn validate_data_url(raw: &str, label: &str) -> Result<(Vec<u8>, String), String> {
     let trimmed = raw.trim();
-    let Some(rest) = trimmed
-        .strip_prefix("data:image/")
-        .or_else(|| trimmed.strip_prefix("DATA:IMAGE/"))
-    else {
+    if trimmed.len() < 11 || !trimmed[..11].eq_ignore_ascii_case("data:image/") {
+        return Err(format!("Invalid {label} image data URL"));
+    }
+    let rest = &trimmed[11..];
+    let Some(pos) = rest.find(';').filter(|&i| {
+        rest.len() >= i + 8 && rest[i..i + 8].eq_ignore_ascii_case(";base64,")
+    }) else {
         return Err(format!("Invalid {label} image data URL"));
     };
-    let Some((mime_part, b64)) = rest.split_once(";base64,") else {
-        return Err(format!("Invalid {label} image data URL"));
-    };
+    let mime_part = &rest[..pos];
+    let b64 = &rest[pos + 8..];
     let mime = match mime_part.to_ascii_lowercase().as_str() {
         "png" => "image/png",
         "jpeg" | "jpg" => "image/jpeg",
@@ -138,7 +140,7 @@ fn prune_stale(inner: &mut HubInner, now: u64) {
     let stale: Vec<String> = inner
         .cards
         .iter()
-        .filter(|(_, c)| now.saturating_sub(c.updated_at) >= STALE_CARD_MS)
+        .filter(|(_, c)| now.saturating_sub(c.updated_at) > STALE_CARD_MS)
         .map(|(k, _)| k.clone())
         .collect();
     for id in stale {

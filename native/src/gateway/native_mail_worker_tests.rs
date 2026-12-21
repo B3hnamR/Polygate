@@ -42,12 +42,26 @@ async fn preflights_deploys_with_kv_routes_and_probes_inbox_over_loopback() {
             }),
         )
         .route(
+            "/client/v4/zones/z1/email/routing/dns",
+            post(|| async { axum::Json(json!({ "success": true })) }),
+        )
+        .route(
             "/client/v4/zones/z1/email/routing/enable",
             post(|| async { axum::Json(json!({ "success": true })) }),
         )
         .route(
             "/client/v4/zones/z1/email/routing/rules/catch_all",
-            put(|| async { axum::Json(json!({ "success": true })) }),
+            put(|| async { axum::Json(json!({ "success": true })) }).get(|| async {
+                axum::Json(json!({
+                    "success": true,
+                    "result": {
+                        "tag": "ca-1",
+                        "enabled": true,
+                        "matchers": [{ "type": "all" }],
+                        "actions": [{ "type": "worker", "value": ["zai-mail"] }]
+                    }
+                }))
+            }),
         )
         .route(
             &format!("/client/v4/accounts/{acct}/workers/scripts/zai-mail"),

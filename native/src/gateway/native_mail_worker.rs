@@ -187,7 +187,17 @@ pub(super) async fn cf_request(
             ),
         ));
     }
-    Ok(doc.unwrap_or_else(|| json!({})))
+    let parsed = doc.unwrap_or_else(|| json!({}));
+    if parsed.get("success").and_then(Value::as_bool) == Some(false) {
+        return Err((
+            502,
+            format!(
+                "Cloudflare returned success=false: {}",
+                extract_cf_error(Some(&parsed), &text, secret)
+            ),
+        ));
+    }
+    Ok(parsed)
 }
 
 async fn resolve_account_id(
@@ -324,6 +334,17 @@ pub async fn configure_routing(
     let _ = cf_request(
         client,
         exit.clone(),
+        &format!("{}/zones/{zone_id}/email/routing/dns", ep.cf_api),
+        "POST",
+        cf_headers(token, email, true),
+        Some("{}".into()),
+        None,
+        token,
+    )
+    .await;
+    let _ = cf_request(
+        client,
+        exit.clone(),
         &format!("{}/zones/{zone_id}/email/routing/enable", ep.cf_api),
         "POST",
         cf_headers(token, email, true),
@@ -333,13 +354,14 @@ pub async fn configure_routing(
     )
     .await;
     let desired = json!({
+        "name": format!("{worker_name} catch-all"),
         "enabled": true,
         "matchers": [{ "type": "all" }],
         "actions": [{ "type": "worker", "value": [worker_name] }],
     });
     let _ = cf_request(
         client,
-        exit,
+        exit.clone(),
         &format!(
             "{}/zones/{zone_id}/email/routing/rules/catch_all",
             ep.cf_api
@@ -351,6 +373,40 @@ pub async fn configure_routing(
         token,
     )
     .await?;
+    // Read back catch-all rule to verify Cloudflare actually persisted the worker route.
+    let readback = cf_request(
+        client,
+        exit,
+        &format!(
+            "{}/zones/{zone_id}/email/routing/rules/catch_all",
+            ep.cf_api
+        ),
+        "GET",
+        cf_headers(token, email, false),
+        None,
+        None,
+        token,
+    )
+    .await?;
+    let rb = readback.get("result").unwrap_or(&readback);
+    let rb_ok = rb.get("enabled").and_then(Value::as_bool) == Some(true)
+        && rb
+            .get("actions")
+            .and_then(Value::as_array)
+            .is_some_and(|acts| {
+                acts.len() == 1
+                    && acts[0].get("type").and_then(Value::as_str) == Some("worker")
+                    && acts[0]
+                        .get("value")
+                        .and_then(Value::as_array)
+                        .is_some_and(|vals| vals.len() == 1 && vals[0].as_str() == Some(worker_name))
+            });
+    if !rb_ok {
+        return Err((
+            502,
+            format!("Cloudflare catch-all rule did not verify routing to worker {worker_name}."),
+        ));
+    }
     Ok(json!({
         "ok": true,
         "domain": dom,
@@ -359,6 +415,7 @@ pub async fn configure_routing(
         "accountId": acct,
         "worker": worker_name,
         "routingStatus": "routed",
+        "catchAllTag": rb.get("tag").and_then(Value::as_str).unwrap_or(""),
     }))
 }
 
@@ -504,7 +561,7 @@ pub async fn preflight(
     }))
 }
 
-fn normalize_inbox_url(raw: &str) -> String {
+pub(super) fn normalize_inbox_url(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return String::new();
@@ -677,75 +734,7 @@ pub async fn deploy(
     }))
 }
 
-pub async fn test_inbox(
-    client: &reqwest::Client,
-    exit: Exit,
-    inbox_url: &str,
-    inbox_secret: &str,
-) -> Result<Value, (u16, String)> {
-    let base = normalize_inbox_url(inbox_url);
-    if base.is_empty() || inbox_secret.trim().is_empty() {
-        return Err((400, "Inbox URL and secret are required.".into()));
-    }
-    let sep = if base.contains('?') { '&' } else { '?' };
-    let target = format!(
-        "{base}{sep}k={}",
-        super::native_relay_deploy::pct_encode(inbox_secret.trim())
-    );
-    let transport: Transport = serde_json::from_value(json!({
-        "operation": "inboxProbe",
-        "method": "GET",
-    }))
-    .map_err(|e| (400, e.to_string()))?;
-    let resp = zai_mail_http::send(client, exit, target, transport)
-        .await
-        .map_err(|st| {
-            (
-                st.as_u16(),
-                format!("Inbox probe failed (HTTP {})", st.as_u16()),
-            )
-        })?;
-    let status = resp.status().as_u16();
-    let body_text = resp.text().await.unwrap_or_default();
-    let body_json: Value = serde_json::from_str(&body_text).unwrap_or(json!({}));
-    let ok = (200..300).contains(&status);
-    let count = body_json
-        .as_array()
-        .map(Vec::len)
-        .or_else(|| {
-            body_json
-                .get("messages")
-                .or_else(|| body_json.get("items"))
-                .and_then(Value::as_array)
-                .map(Vec::len)
-        })
-        .unwrap_or(0);
-    if !ok {
-        let hint = body_json
-            .get("error")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(body_text.trim());
-        let short: String = hint.chars().take(160).collect();
-        return Ok(json!({
-            "ok": false,
-            "status": status,
-            "count": 0,
-            "inboxUrl": base,
-            "error": if short.is_empty() {
-                format!("Inbox answered HTTP {status} (expected 200 JSON from /inbox).")
-            } else {
-                format!("Inbox answered HTTP {status}: {short}")
-            },
-        }));
-    }
-    Ok(json!({
-        "ok": true,
-        "status": status,
-        "count": count,
-        "inboxUrl": base,
-    }))
-}
+pub use super::native_mail_probe::test_inbox;
 
 /// Dispatch helper for `POST /admin/<scope>/mail/{preflight,deploy,test}`.
 pub async fn handle_route(

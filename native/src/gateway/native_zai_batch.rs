@@ -93,21 +93,56 @@ pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &V
     });
     match action {
         "start" => {
-            let script = std::env::current_dir()
-                .ok()
-                .map(|d| d.join("resources/generator/main.py"))
-                .filter(|p| p.is_file());
-            if script.is_none() {
+            let gen_dir = super::native_zai_generator::find_generator_dir(settings);
+            if gen_dir.is_none() {
                 rt.status = "failed".into();
                 rt.reason = "resources/generator/main.py not found.".into();
                 rt.finished_at = now_ms();
                 push_event(rt, "error", rt.reason.clone());
             } else {
-                rt.status = "running".into();
-                rt.reason.clear();
-                rt.started_at = now_ms();
-                rt.finished_at = 0;
-                push_event(rt, "info", "Auto Generate started.".into());
+                let hub_url = if !state.backend.address.is_empty()
+                    && !state.backend.address.ends_with(":0")
+                {
+                    format!("http://{}", state.backend.address)
+                } else {
+                    state.backend.url.clone()
+                };
+                let cfg = super::native_zai_import::public_autogen_config(settings);
+                let opts = json!({
+                    "count": cfg.get("concurrency").and_then(Value::as_u64).unwrap_or(1).clamp(1, 8),
+                    "captcha": cfg.get("captcha").and_then(Value::as_str).unwrap_or("ai"),
+                    "ipSources": cfg.get("ipSources").cloned().unwrap_or_else(|| json!(["direct"])),
+                    "browserDisplay": if cfg.get("browserDisplay").and_then(Value::as_str) == Some("background") { "headless" } else { "auto" },
+                    "claimStart": true,
+                });
+                match state.zai_generator.start_worker_inner(
+                    &state.backend.state_dir,
+                    settings,
+                    &opts,
+                    &hub_url,
+                    &state.backend.admin_token,
+                    Some(state.providers.zai.pool.clone()),
+                    Some(state.backend.client.clone()),
+                    "autogen",
+                ) {
+                    Ok(ids) => {
+                        rt.status = "running".into();
+                        rt.reason.clear();
+                        rt.started_at = now_ms();
+                        rt.finished_at = 0;
+                        push_event(
+                            rt,
+                            "info",
+                            format!("Auto Generate started ({} worker(s)).", ids.len()),
+                        );
+                    }
+                    Err(e) => {
+                        rt.status = "failed".into();
+                        rt.reason = e.clone();
+                        rt.finished_at = now_ms();
+                        push_event(rt, "error", e);
+                    }
+                }
             }
         }
         "pause" => {
@@ -147,17 +182,45 @@ pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &V
     super::direct::json_response(StatusCode::OK, snap)
 }
 
+pub fn autogen_status_overlay(state: &StandaloneState, mut snap: Value) -> Value {
+    if let Ok(guard) = registry().lock()
+        && let Some(rt) = guard.autogen.get(&state.backend.state_dir)
+        && let Some(obj) = snap.as_object_mut()
+    {
+        obj.insert("status".into(), json!(rt.status));
+        obj.insert("reason".into(), json!(rt.reason));
+        obj.insert("startedAt".into(), json!(rt.started_at));
+        obj.insert("finishedAt".into(), json!(rt.finished_at));
+        obj.insert("events".into(), json!(rt.events));
+    }
+    snap
+}
+
 pub fn claims_status_overlay(state: &StandaloneState, mut base: Value) -> Value {
     if let Ok(guard) = registry().lock()
         && let Some(rt) = guard.claims.get(&state.backend.state_dir)
-        && let Some(batch) = base.get_mut("batch").and_then(Value::as_object_mut)
     {
-        batch.insert("running".into(), json!(rt.running));
-        batch.insert("startedAt".into(), json!(rt.started_at));
-        batch.insert("finishedAt".into(), json!(rt.finished_at));
-        batch.insert("total".into(), json!(rt.total));
-        batch.insert("done".into(), json!(rt.done));
-        batch.insert("results".into(), json!(rt.results));
+        if let Some(root) = base.as_object_mut() {
+            root.insert("running".into(), json!(rt.running));
+        }
+        if let Some(batch) = base.get_mut("batch").and_then(Value::as_object_mut) {
+            let stop_req = rt.cancel.load(Ordering::SeqCst);
+            let succeeded = rt
+                .results
+                .iter()
+                .filter(|r| r.get("ok").and_then(Value::as_bool) == Some(true))
+                .count();
+            let failed = rt.results.len().saturating_sub(succeeded);
+            batch.insert("running".into(), json!(rt.running));
+            batch.insert("stopRequested".into(), json!(stop_req));
+            batch.insert("startedAt".into(), json!(rt.started_at));
+            batch.insert("finishedAt".into(), json!(rt.finished_at));
+            batch.insert("total".into(), json!(rt.total));
+            batch.insert("done".into(), json!(rt.done));
+            batch.insert("succeeded".into(), json!(succeeded));
+            batch.insert("failed".into(), json!(failed));
+            batch.insert("results".into(), json!(rt.results));
+        }
     }
     base
 }
@@ -235,7 +298,7 @@ pub async fn handle_claims_action(state: &StandaloneState, action: &str) -> Resp
                 break;
             }
             let resp =
-                super::native_zai_import::claim_account(&st, &json!({ "id": id, "dryRun": true }))
+                super::native_zai_import::claim_account(&st, &json!({ "id": id, "dryRun": false }))
                     .await;
             let ok = resp.status().is_success();
             if let Ok(mut guard) = registry().lock()
@@ -395,17 +458,20 @@ pub async fn check_mail_delivery(
             .get("actions")
             .and_then(Value::as_array)
             .is_some_and(|acts| {
-                acts.iter().any(|a| {
-                    a.get("type").and_then(Value::as_str) == Some("worker")
-                        && a.get("value")
-                            .and_then(Value::as_array)
-                            .is_some_and(|vals| {
-                                vals.iter()
-                                    .any(|v| v.as_str() == Some(worker_name.as_str()))
-                            })
-                })
+                acts.len() == 1
+                    && acts[0].get("type").and_then(Value::as_str) == Some("worker")
+                    && acts[0]
+                        .get("value")
+                        .and_then(Value::as_array)
+                        .is_some_and(|vals| {
+                            vals.len() == 1 && vals[0].as_str() == Some(worker_name.as_str())
+                        })
             });
-        enabled && routed
+        let match_all = r
+            .get("matchers")
+            .and_then(Value::as_array)
+            .is_some_and(|ms| ms.len() == 1 && ms[0].get("type").and_then(Value::as_str) == Some("all"));
+        enabled && routed && match_all
     });
 
     const CF_MX: &[&str] = &[

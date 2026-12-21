@@ -1,0 +1,324 @@
+//! Disk result parsing, OAuth CLI exchange registration, blocked-domain persistence,
+//! inbox invalidation, and Windows/Unix worker cleanup for the Z.ai generator.
+use super::native_zai_client;
+use super::pool_coordinator::PoolCoordinator;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+pub fn generator_output_dir(state_dir: &Path) -> PathBuf {
+    let dir = state_dir.join("zai").join("generator");
+    let _ = std::fs::create_dir_all(dir.join("results"));
+    let _ = std::fs::create_dir_all(dir.join("logs").join("workers"));
+    dir
+}
+
+/// Parses `email:password:[refreshCookie:]eyJ...` lines written by `resources/generator/main.py`.
+pub fn parse_account_line(line: &str) -> Option<(String, String, Option<String>, String)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let jwt_idx = trimmed.find(":eyJ")?;
+    let token = trimmed[jwt_idx + 1..].trim();
+    if token.split('.').count() != 3 || !token.starts_with("eyJ") {
+        return None;
+    }
+    let head = &trimmed[..jwt_idx];
+    let mut parts = head.splitn(3, ':');
+    let email = parts.next()?.trim().to_ascii_lowercase();
+    if !email.contains('@') {
+        return None;
+    }
+    let password = parts.next().unwrap_or("").trim().to_owned();
+    let refresh_cookie = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Some((email, password, refresh_cookie, token.to_owned()))
+}
+
+fn collect_result_files(gen_dir: &Path, worker_id: Option<&str>) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    if let Some(wid) = worker_id {
+        for name in [
+            format!("accounts{wid}.txt"),
+            format!("startplan{wid}.txt"),
+            format!("starter{wid}.txt"),
+            format!("accounts500m{wid}.txt"),
+        ] {
+            let p = gen_dir.join("results").join(&name);
+            if p.is_file() {
+                files.push(p);
+            }
+        }
+    } else {
+        for base in [gen_dir.join("results"), gen_dir.to_path_buf()] {
+            let Ok(entries) = std::fs::read_dir(&base) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let n = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if p.is_file()
+                    && n.ends_with(".txt")
+                    && (n.starts_with("accounts")
+                        || n.starts_with("startplan")
+                        || n.starts_with("starter"))
+                {
+                    files.push(p);
+                }
+            }
+        }
+    }
+    files
+}
+
+pub type ImportSummary = (usize, Vec<String>, Option<(String, String)>, Option<Value>);
+
+fn read_last_plan_rec(gen_dir: &Path, worker_id: Option<&str>) -> Option<Value> {
+    let wid = worker_id?;
+    let p = gen_dir.join("results").join(format!("plans{wid}.jsonl"));
+    std::fs::read_to_string(&p)
+        .ok()?
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+        .next_back()
+}
+
+/// Offline disk import (used for tests or failed/stopped workers where no OAuth exchange runs).
+pub fn import_disk_results(
+    state_dir: &Path,
+    worker_id: Option<&str>,
+    pool: Option<&PoolCoordinator>,
+) -> ImportSummary {
+    let gen_dir = generator_output_dir(state_dir);
+    let files = collect_result_files(&gen_dir, worker_id);
+    let mut last_cred: Option<(String, String)> = None;
+    let mut emails: Vec<String> = Vec::new();
+    let mut imported = 0usize;
+    let mut settings = crate::storage::load_settings(state_dir);
+    for path in files {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in text.lines() {
+            let Some((email, password, refresh_cookie, token)) = parse_account_line(line) else {
+                continue;
+            };
+            last_cred = Some((email.clone(), password.clone()));
+            if let Some(ref mut s) = settings {
+                let mut obj = serde_json::Map::new();
+                obj.insert("id".into(), json!(email));
+                obj.insert("email".into(), json!(email));
+                obj.insert("token".into(), json!(token));
+                obj.insert("enabled".into(), json!(true));
+                obj.insert("source".into(), json!("generator"));
+                if !password.is_empty() {
+                    obj.insert("password".into(), json!(password));
+                }
+                if let Some(rc) = refresh_cookie {
+                    obj.insert("refreshCookie".into(), json!(rc));
+                }
+                if super::account_store::upsert_account(s, "zai", &obj).is_ok() {
+                    imported += 1;
+                    if !emails.contains(&email) {
+                        emails.push(email);
+                    }
+                }
+            }
+        }
+    }
+    if imported > 0
+        && let Some(s) = settings
+    {
+        let snap = s.clone();
+        if crate::storage::save_settings(state_dir, s).is_ok()
+            && let Some(p) = pool
+        {
+            super::account_store::sync_into_pool(&snap, "zai", p);
+        }
+    }
+    (
+        imported,
+        emails,
+        last_cred,
+        read_last_plan_rec(&gen_dir, worker_id),
+    )
+}
+
+/// Exact port of `backend/providers/zai/generator.ts:registerGeneratedAccount` + disk scan:
+/// exchanges each `chat.z.ai` JWT via OAuth CLI into a ZCode coding JWT, fetches live billing
+/// balance, saves vault BEFORE syncing pool, and records email in `registered.json`.
+pub async fn register_disk_results_live(
+    client: &reqwest::Client,
+    state_dir: &Path,
+    worker_id: Option<&str>,
+    base: &str,
+    ver: &str,
+    pool: Option<&PoolCoordinator>,
+) -> ImportSummary {
+    let gen_dir = generator_output_dir(state_dir);
+    let files = collect_result_files(&gen_dir, worker_id);
+    let plan_rec = read_last_plan_rec(&gen_dir, worker_id);
+    let hinted = plan_rec.as_ref().is_some_and(|r| {
+        r.get("starter").and_then(Value::as_bool) == Some(true)
+            || r.get("start_plan").and_then(Value::as_bool) == Some(true)
+            || r.get("giveaway500").and_then(Value::as_bool) == Some(true)
+    });
+    let mut last_cred: Option<(String, String)> = None;
+    let mut emails: Vec<String> = Vec::new();
+    let mut imported = 0usize;
+    let mut seen = HashSet::new();
+    for path in files {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in text.lines() {
+            let Some((email, password, refresh_cookie, chat_tok)) = parse_account_line(line) else {
+                continue;
+            };
+            last_cred = Some((email.clone(), password.clone()));
+            if !seen.insert(email.clone()) {
+                continue;
+            }
+            let device_mid = uuid::Uuid::new_v4().to_string();
+            let exit = super::compatible_exit::Exit::Direct {};
+            let mut minted = None;
+            for attempt in 0..3 {
+                if let Ok(res) = native_zai_client::exchange_chat_for_zcode_jwt(
+                    client,
+                    &exit,
+                    base,
+                    ver,
+                    &email,
+                    &chat_tok,
+                    refresh_cookie.as_deref(),
+                    &device_mid,
+                )
+                .await
+                {
+                    minted = Some(res);
+                    break;
+                }
+                if attempt < 2 {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+            }
+            let (final_tok, cur_chat, cur_cookie) =
+                minted.unwrap_or_else(|| (chat_tok.clone(), chat_tok.clone(), refresh_cookie.clone()));
+            let raw_bal = native_zai_client::fetch_balance(
+                client,
+                &exit,
+                base,
+                ver,
+                &final_tok,
+                &device_mid,
+            )
+            .await
+            .ok();
+            if native_zai_client::adopt_generated_account(
+                state_dir,
+                &gen_dir,
+                &email,
+                &final_tok,
+                &cur_chat,
+                &password,
+                cur_cookie.as_deref(),
+                &device_mid,
+                raw_bal.as_ref(),
+                hinted,
+                pool,
+            )
+            .is_ok()
+            {
+                imported += 1;
+                emails.push(email);
+            }
+        }
+    }
+    (imported, emails, last_cred, plan_rec)
+}
+
+pub fn kill_process_tree(pid: u32) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/pid", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(unix)]
+    {
+        let _ = pid;
+    }
+}
+
+pub fn remove_worker_profiles(out_dir: &Path, worker_id: &str) {
+    let profiles = out_dir.join("profiles");
+    let Ok(entries) = std::fs::read_dir(&profiles) else {
+        return;
+    };
+    let prefix: String = worker_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(40)
+        .collect();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let s = name.to_string_lossy();
+        if s == format!(".pw-profile{worker_id}")
+            || s.starts_with(&format!(".pw-profile-{prefix}-"))
+        {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+pub fn mark_domain_blocked(state_dir: &Path, domain: &str) {
+    let clean = domain.trim().trim_start_matches('@').to_ascii_lowercase();
+    if clean.is_empty() {
+        return;
+    }
+    if let Some(mut s) = crate::storage::load_settings(state_dir)
+        && let Some(m) = s
+            .as_object_mut()
+            .and_then(|r| r.entry("zai").or_insert_with(|| json!({})).as_object_mut())
+            .and_then(|z| z.entry("mail").or_insert_with(|| json!({})).as_object_mut())
+    {
+        let arr = m.entry("blockedDomains").or_insert_with(|| json!([]));
+        if let Some(list) = arr.as_array_mut()
+            && !list
+                .iter()
+                .any(|x| x.as_str().is_some_and(|v| v.eq_ignore_ascii_case(&clean)))
+        {
+            list.push(json!(clean));
+            let _ = crate::storage::save_settings(state_dir, s);
+        }
+    }
+}
+
+pub fn invalidate_inbox(state_dir: &Path) {
+    if let Some(mut s) = crate::storage::load_settings(state_dir)
+        && let Some(m) = s
+            .as_object_mut()
+            .and_then(|r| r.entry("zai").or_insert_with(|| json!({})).as_object_mut())
+            .and_then(|z| z.entry("mail").or_insert_with(|| json!({})).as_object_mut())
+    {
+        m.insert("inboxOk".into(), json!(false));
+        let _ = crate::storage::save_settings(state_dir, s);
+    }
+}

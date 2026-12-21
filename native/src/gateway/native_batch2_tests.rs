@@ -195,7 +195,7 @@ async fn batch1_and_batch2_routes_enforce_auth_guards_and_persist_state() {
     let zcred = dir.path().join("zcode-creds.json");
     std::fs::write(
         &zcred,
-        r#"[{"account_id":"z-imp","access_token":"tok-imp","email":"imp@test.local"}]"#,
+        r#"[{"account_id":"z-imp","access_token":"eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyX2lkIjoiei1pbXAiLCJlbWFpbCI6ImltcEB0ZXN0LmxvY2FsIn0.sig","email":"imp@test.local"}]"#,
     )
     .unwrap();
     let zi: Value = client

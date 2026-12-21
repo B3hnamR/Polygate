@@ -114,7 +114,7 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            Some(update_zai_section(state, "claimsSchedule", v))
+            Some(update_zai_section(state, "claimSchedule", v))
         }
         (&Method::POST, "/admin/zai/claims/start") => {
             Some(super::native_zai_batch::handle_claims_action(state, "start").await)
@@ -141,8 +141,9 @@ pub async fn try_handle(
         }
         (&Method::GET, "/admin/zai/autogen") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let snap = super::native_zai_import::public_autogen_snapshot(&s);
             Some(ok_json(json!({
-                "status": super::native_zai_import::public_autogen_snapshot(&s),
+                "status": super::native_zai_batch::autogen_status_overlay(state, snap),
                 "savedConfig": super::native_zai_import::public_autogen_config(&s),
             })))
         }
@@ -156,10 +157,11 @@ pub async fn try_handle(
                 return Some(res);
             }
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let snap = super::native_zai_import::public_autogen_snapshot(&s);
             Some(ok_json(json!({
                 "ok": true,
                 "savedConfig": super::native_zai_import::public_autogen_config(&s),
-                "status": super::native_zai_import::public_autogen_snapshot(&s),
+                "status": super::native_zai_batch::autogen_status_overlay(state, snap),
             })))
         }
         (&Method::POST, "/admin/zai/autogen/pause")
@@ -184,15 +186,48 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let res = update_zai_section(state, "generator", v);
-            if res.status() != StatusCode::OK {
-                return Some(res);
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            if let (Some(root), Some(patch)) = (settings.as_object_mut(), v.as_object()) {
+                let gen_slot = root
+                    .entry("zai")
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                    .unwrap()
+                    .entry("generator")
+                    .or_insert_with(|| json!({}));
+                if let Some(go) = gen_slot.as_object_mut() {
+                    for (k, val) in patch {
+                        if k == "options" && val.is_object() {
+                            let slot = go.entry("options").or_insert_with(|| json!({}));
+                            super::native_zai_batch::merge_json(slot, val.clone());
+                        } else if k == "aiJudge" && let Some(jpatch) = val.as_object() {
+                            let slot = go.entry("aiJudge").or_insert_with(|| json!({}));
+                            if let Some(dst) = slot.as_object_mut() {
+                                for (jk, jv) in jpatch {
+                                    if jk == "apiKey"
+                                        && jv.as_str() == Some(super::native_zai_client::MASK)
+                                    {
+                                        continue;
+                                    }
+                                    dst.insert(jk.clone(), jv.clone());
+                                }
+                            }
+                        } else {
+                            go.insert(k.clone(), val.clone());
+                        }
+                    }
+                }
             }
-            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            Some(ok_json(json!({
-                "ok": true,
-                "settings": super::native_zai_import::public_generator_settings(&s),
-            })))
+            let snap = super::native_zai_import::public_generator_settings(&settings);
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "save_failed" }),
+                ));
+            }
+            Some(ok_json(json!({ "ok": true, "settings": snap })))
         }
         (&Method::POST, "/admin/zai/generator/stop") => {
             let val = read_json(body).await.unwrap_or(json!({}));
@@ -245,17 +280,20 @@ pub async fn try_handle(
             };
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let hub_url = if state.backend.url.is_empty() {
+            let hub_url = if !state.backend.address.is_empty()
+                && !state.backend.address.ends_with(":0")
+            {
                 format!("http://{}", state.backend.address)
             } else {
                 state.backend.url.clone()
             };
-            match state.zai_generator.start_manual(
+            match state.zai_generator.start_manual_with_pool(
                 &state.backend.state_dir,
                 &settings,
                 &val,
                 &hub_url,
                 &state.backend.admin_token,
+                Some(state.providers.zai.pool.clone()),
             ) {
                 Ok(started) => Some(ok_json(json!({
                     "ok": true,
@@ -273,64 +311,20 @@ pub async fn try_handle(
             }
         }
         (&Method::POST, "/admin/zai/generator/import-results") => {
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            let gen_dir = state.backend.state_dir.join("zai").join("generator");
-            let mut imported = 0usize;
-            let mut emails = Vec::new();
-            for base in [gen_dir.join("results"), gen_dir] {
-                let Ok(entries) = std::fs::read_dir(&base) else {
-                    continue;
-                };
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    let name = path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    let ok_name = name.ends_with(".txt")
-                        && (name.starts_with("startplan")
-                            || name.starts_with("starter")
-                            || name.starts_with("accounts500m"));
-                    if !ok_name || !path.is_file() {
-                        continue;
-                    }
-                    let Ok(text) = std::fs::read_to_string(&path) else {
-                        continue;
-                    };
-                    for line in text.lines() {
-                        let trimmed = line.trim();
-                        if trimmed.is_empty() || trimmed.starts_with('#') {
-                            continue;
-                        }
-                        let mut parts = trimmed.splitn(3, [':', '|', '\t']);
-                        let email = parts.next().unwrap_or("").trim();
-                        let password = parts.next().unwrap_or("").trim();
-                        let token = parts.next().unwrap_or("").trim();
-                        if !email.contains('@') {
-                            continue;
-                        }
-                        let mut obj = serde_json::Map::new();
-                        obj.insert("email".into(), json!(email));
-                        if !password.is_empty() {
-                            obj.insert("password".into(), json!(password));
-                        }
-                        if !token.is_empty() {
-                            obj.insert("token".into(), json!(token));
-                        }
-                        if account_store::upsert_account(&mut settings, "zai", &obj).is_ok() {
-                            imported += 1;
-                            emails.push(email.to_owned());
-                        }
-                    }
-                }
-            }
-            if imported > 0 {
-                account_store::sync_into_pool(&settings, "zai", &state.providers.zai.pool);
-                let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
-            }
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let base = super::native_zai_client::zai_base_url(&settings);
+            let ver = super::native_zai_client::zai_client_version(&settings);
+            let (imported, emails, _, _) =
+                super::native_zai_generator::register_disk_results_live(
+                    &state.backend.client,
+                    &state.backend.state_dir,
+                    None,
+                    &base,
+                    &ver,
+                    Some(&state.providers.zai.pool),
+                )
+                .await;
             Some(ok_json(json!({
                 "ok": true,
                 "imported": imported,
@@ -353,6 +347,10 @@ pub async fn try_handle(
                     m.insert("blockedDomains".into(), json!([]));
                 }
             }
+            let _ = std::fs::remove_file(
+                super::native_zai_generator::generator_output_dir(&state.backend.state_dir)
+                    .join("blocked_domains.txt"),
+            );
             Some(save_settings(state, settings))
         }
         (&Method::POST, "/admin/zai/mail/block") => {
@@ -882,44 +880,7 @@ pub async fn try_handle(
             Some(resp)
         }
         (&Method::GET, "/admin/zai/zcode-status") => {
-            let home = std::env::var_os("ZCODE_DATA_DIR")
-                .map(std::path::PathBuf::from)
-                .or_else(|| {
-                    if cfg!(windows) {
-                        std::env::var_os("APPDATA")
-                            .map(|p| std::path::PathBuf::from(p).join("ZCode"))
-                    } else {
-                        std::env::var_os("HOME")
-                            .map(|p| std::path::PathBuf::from(p).join(".config").join("ZCode"))
-                    }
-                })
-                .unwrap_or_default();
-            let cred_path = home.join("v2").join("credentials.json");
-            let global_path = home.join("data").join("globalState.json");
-            let has_creds = cred_path.is_file();
-            let installed = has_creds || global_path.is_file() || home.is_dir();
-            let chip_kind = if installed { "installed" } else { "off" };
-            let detail = if installed {
-                "ZCode installed"
-            } else {
-                "ZCode not found"
-            };
-            Some(ok_json(json!({
-                "ok": true,
-                "found": installed,
-                "installed": installed,
-                "running": false,
-                "loggedIn": false,
-                "detected": false,
-                "path": cred_path.to_string_lossy(),
-                "count": 0,
-                "email": "",
-                "accountId": "",
-                "expiresAt": 0,
-                "error": "",
-                "chipKind": chip_kind,
-                "detail": detail,
-            })))
+            Some(ok_json(super::native_zai_import::zcode_status()))
         }
         (&Method::POST, "/admin/zai/doctor/repair") => {
             let val = read_json(body).await.unwrap_or(json!({}));

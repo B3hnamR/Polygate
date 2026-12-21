@@ -56,7 +56,9 @@ pub fn public_generator_settings(settings: &Value) -> Value {
 pub fn public_autogen_config(settings: &Value) -> Value {
     let raw = settings
         .get("zai")
-        .and_then(|z| z.get("autogen"))
+        .and_then(|z| z.get("generator"))
+        .and_then(|g| g.get("autoGenerate"))
+        .or_else(|| settings.get("zai").and_then(|z| z.get("autogen")))
         .and_then(Value::as_object);
     let ip_source = raw
         .and_then(|m| m.get("ipSource"))
@@ -70,16 +72,16 @@ pub fn public_autogen_config(settings: &Value) -> Value {
         .unwrap_or_else(|| json!([ip_source]));
     json!({
         "mode": raw.and_then(|m| m.get("mode")).and_then(Value::as_str).unwrap_or("goal"),
-        "target": raw.and_then(|m| m.get("target")).and_then(Value::as_u64).unwrap_or(5),
-        "attemptLimit": raw.and_then(|m| m.get("attemptLimit")).and_then(Value::as_u64).unwrap_or(20),
+        "target": raw.and_then(|m| m.get("target")).and_then(Value::as_u64).unwrap_or(20),
+        "attemptLimit": raw.and_then(|m| m.get("attemptLimit")).and_then(Value::as_u64).unwrap_or(100),
         "concurrency": raw.and_then(|m| m.get("concurrency")).and_then(Value::as_u64).unwrap_or(1),
-        "cooldownSeconds": raw.and_then(|m| m.get("cooldownSeconds")).and_then(Value::as_u64).unwrap_or(15),
+        "cooldownSeconds": raw.and_then(|m| m.get("cooldownSeconds")).and_then(Value::as_u64).unwrap_or(60),
         "ipSource": ip_source,
         "ipSources": ip_sources,
         "ipMode": raw.and_then(|m| m.get("ipMode")).and_then(Value::as_str).unwrap_or("spread"),
         "ipPick": raw.and_then(|m| m.get("ipPick")).and_then(Value::as_str).unwrap_or(""),
-        "captcha": raw.and_then(|m| m.get("captcha")).and_then(Value::as_str).unwrap_or("auto"),
-        "timeoutSeconds": raw.and_then(|m| m.get("timeoutSeconds")).and_then(Value::as_u64).unwrap_or(240),
+        "captcha": raw.and_then(|m| m.get("captcha")).and_then(Value::as_str).unwrap_or("ai"),
+        "timeoutSeconds": raw.and_then(|m| m.get("timeoutSeconds")).and_then(Value::as_u64).unwrap_or(900),
         "failureLimit": raw.and_then(|m| m.get("failureLimit")).and_then(Value::as_u64).unwrap_or(5),
         "browserDisplay": raw.and_then(|m| m.get("browserDisplay")).and_then(Value::as_str).unwrap_or("background"),
     })
@@ -99,6 +101,7 @@ pub fn public_autogen_snapshot(settings: &Value) -> Value {
             "duplicates": 0,
             "noPlan": 0,
             "consecutiveFailures": 0,
+            "interruptedAttempts": 0,
         },
         "categories": {},
         "active": 0,
@@ -171,7 +174,7 @@ pub fn public_generator_snapshot(state: &StandaloneState, settings: &Value) -> V
 pub fn public_claims_status(settings: &Value) -> Value {
     let sched = settings
         .get("zai")
-        .and_then(|z| z.get("claimsSchedule"))
+        .and_then(|z| z.get("claimSchedule").or_else(|| z.get("claimsSchedule")))
         .and_then(Value::as_object);
     let cap = settings
         .get("zai")
@@ -179,8 +182,12 @@ pub fn public_claims_status(settings: &Value) -> Value {
         .and_then(Value::as_object);
     let offset = sched
         .and_then(|s| s.get("utcOffsetHours"))
-        .and_then(Value::as_i64)
-        .unwrap_or(8);
+        .and_then(Value::as_f64)
+        .unwrap_or(8.0);
+    let weekend = super::native_zai_client::weekend_window(
+        super::native_zai_client::now_ms(),
+        offset,
+    );
     json!({
         "running": false,
         "batch": {
@@ -196,20 +203,18 @@ pub fn public_claims_status(settings: &Value) -> Value {
             "finishedAt": 0,
             "currentEmail": "",
             "lastError": "",
+            "batchError": "",
             "results": [],
         },
         "schedule": {
             "enabled": sched.and_then(|s| s.get("enabled")).and_then(Value::as_bool).unwrap_or(false),
-            "dailyTime": sched.and_then(|s| s.get("dailyTime")).and_then(Value::as_str).unwrap_or("09:00"),
+            "dailyTime": sched.and_then(|s| s.get("dailyTime")).and_then(Value::as_str).unwrap_or("19:02"),
             "utcOffsetHours": offset,
+            "lastRunDate": sched.and_then(|s| s.get("lastRunDate")).and_then(Value::as_str).unwrap_or(""),
+            "lastRunAt": sched.and_then(|s| s.get("lastRunAt")).and_then(Value::as_u64).unwrap_or(0),
+            "lastError": sched.and_then(|s| s.get("lastError")).and_then(Value::as_str).unwrap_or(""),
         },
-        "weekend": {
-            "active": false,
-            "startsAt": 0,
-            "endsAt": 0,
-            "nextStartsAt": 0,
-            "utcOffsetHours": offset,
-        },
+        "weekend": weekend,
         "captcha": {
             "enabled": cap.and_then(|c| c.get("enabled")).and_then(Value::as_bool).unwrap_or(false),
             "size": cap.and_then(|c| c.get("size")).and_then(Value::as_u64).unwrap_or(0),
@@ -241,92 +246,130 @@ pub fn doctor_repair(state: &StandaloneState, val: &Value) -> Response {
     )
 }
 
+pub fn zcode_status() -> Value {
+    let home = super::native_zai_client::zcode_home_dir();
+    let cred_path = home.join("v2").join("credentials.json");
+    let detected = super::native_zai_client::read_zcode_desktop_accounts(None).unwrap_or_default();
+    let count = detected.len();
+    let first = detected.first();
+    let installed = cred_path.is_file() || home.is_dir();
+    let logged_in = count > 0;
+    let email = first
+        .and_then(|a| a.get("email"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let account_id = first
+        .and_then(|a| a.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let expires_at = first
+        .and_then(|a| a.get("expiresAt"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let chip_kind = if logged_in {
+        "ready"
+    } else if installed {
+        "installed"
+    } else {
+        "off"
+    };
+    let detail = if logged_in {
+        if email.is_empty() {
+            format!("{count} account(s) ready")
+        } else {
+            email.to_owned()
+        }
+    } else if installed {
+        "ZCode installed".to_owned()
+    } else {
+        "ZCode not found".to_owned()
+    };
+    json!({
+        "ok": true,
+        "found": installed,
+        "installed": installed,
+        "running": false,
+        "loggedIn": logged_in,
+        "detected": logged_in,
+        "path": cred_path.to_string_lossy(),
+        "count": count,
+        "email": email,
+        "accountId": account_id,
+        "expiresAt": expires_at,
+        "error": "",
+        "chipKind": chip_kind,
+        "detail": detail,
+    })
+}
+
+#[allow(dead_code)]
 pub fn default_zcode_credentials_path() -> PathBuf {
-    std::env::var_os("ZCODE_DATA_DIR")
-        .map(PathBuf::from)
-        .or_else(|| {
-            if cfg!(windows) {
-                std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("ZCode"))
-            } else {
-                std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config").join("ZCode"))
-            }
-        })
-        .unwrap_or_default()
+    super::native_zai_client::zcode_home_dir()
         .join("v2")
         .join("credentials.json")
 }
 
 pub fn import_app(state: &StandaloneState, val: &Value) -> Response {
-    let path = val
+    let custom = val
         .get("path")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(default_zcode_credentials_path);
-    if !path.is_file() {
-        return super::direct::json_response(
-            StatusCode::NOT_FOUND,
-            json!({ "error": "ZCode desktop credentials were not found on this machine. Open ZCode and sign in, or use Login with ZCode." }),
-        );
-    }
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return super::direct::json_response(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "Could not read ZCode credentials file" }),
-        );
-    };
-    let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
-        return super::direct::json_response(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "Invalid JSON in ZCode credentials file" }),
-        );
+        .map(PathBuf::from);
+    let list = match super::native_zai_client::read_zcode_desktop_accounts(custom.as_deref()) {
+        Ok(l) => l,
+        Err(msg) => {
+            return super::direct::json_response(
+                StatusCode::NOT_FOUND,
+                json!({ "error": msg }),
+            );
+        }
     };
     let mut imported = 0usize;
+    let mut updated = 0usize;
     if let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) {
-        let list: Vec<Value> = doc
-            .as_array()
-            .cloned()
-            .or_else(|| doc.get("accounts").and_then(Value::as_array).cloned())
-            .unwrap_or_else(|| vec![doc]);
-        for entry in list {
-            let token = entry
-                .get("access_token")
-                .or_else(|| entry.get("token"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if token.is_empty() {
-                continue;
-            }
-            let id = entry
-                .get("account_id")
-                .or_else(|| entry.get("id"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            let mut acct = serde_json::Map::new();
-            acct.insert("id".into(), json!(id));
-            acct.insert("token".into(), json!(token));
-            acct.insert("enabled".into(), json!(true));
-            if let Some(e) = entry.get("email").and_then(Value::as_str) {
-                acct.insert("email".into(), json!(e));
-            }
+        for acct in list {
+            let id = acct.get("id").and_then(Value::as_str).unwrap_or("");
+            let existed = settings
+                .get("zai")
+                .and_then(|z| z.get("accounts"))
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .any(|a| a.get("id").and_then(Value::as_str) == Some(id))
+                });
             if account_store::upsert_account(&mut settings, "zai", &acct).is_ok() {
-                imported += 1;
+                if existed {
+                    updated += 1;
+                } else {
+                    imported += 1;
+                }
             }
         }
-        account_store::sync_into_pool(&settings, "zai", &state.providers.zai.pool);
-        let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+        let snap = settings.clone();
+        if crate::storage::save_settings(&state.backend.state_dir, settings).is_ok() {
+            account_store::sync_into_pool(&snap, "zai", &state.providers.zai.pool);
+        }
     }
-    if imported == 0 {
+    if imported == 0 && updated == 0 {
         return super::direct::json_response(
             StatusCode::NOT_FOUND,
             json!({ "error": "No ZCode coding-plan accounts were found in the local credentials file." }),
         );
     }
-    super::direct::json_response(StatusCode::OK, json!({ "ok": true, "imported": imported }))
+    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let accounts = account_store::list_public(&settings, "zai").unwrap_or_default();
+    super::direct::json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "imported": imported,
+            "updated": updated,
+            "errors": [],
+            "total": accounts.len(),
+            "accounts": accounts,
+        }),
+    )
 }
 
 /// Runs Z.ai Start Plan billing preview or claim strictly through the configured `Exit`.
@@ -391,25 +434,53 @@ pub async fn claim_account(state: &StandaloneState, val: &Value) -> Response {
                 );
             }
         };
-    let base = settings
-        .get("providers")
-        .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter()
-                .find(|p| p.get("id").and_then(Value::as_str) == Some("zai"))
-        })
-        .and_then(|p| p.get("baseUrl"))
-        .and_then(Value::as_str)
-        .unwrap_or("https://zcode.z.ai/api/v1")
-        .trim_end_matches('/');
+    let ver = super::native_zai_client::zai_client_version(&settings);
+    let base = super::native_zai_client::zai_base_url(&settings);
     let dry_run = val.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
     let device_mid = acct
         .get("deviceMid")
         .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
         .unwrap_or("polygate");
-    let platform = if cfg!(windows) { "win32" } else { "linux" };
+    let platform = super::native_zai_client::claim_platform();
+    let email = acct.get("email").and_then(Value::as_str).unwrap_or("");
+    let refresh_cookie = acct.get("refreshCookie").and_then(Value::as_str);
+    // Use ZCode JWT directly if balance accepts it; otherwise exchange chat.z.ai token via OAuth CLI.
+    let active_tok = if super::native_zai_client::fetch_balance(
+        &state.backend.client,
+        &exit,
+        &base,
+        &ver,
+        token,
+        device_mid,
+    )
+    .await
+    .is_ok()
+    {
+        token.to_owned()
+    } else if let Ok((minted, _, _)) = super::native_zai_client::exchange_chat_for_zcode_jwt(
+        &state.backend.client,
+        &exit,
+        &base,
+        &ver,
+        email,
+        token,
+        refresh_cookie,
+        device_mid,
+    )
+    .await
+    {
+        minted
+    } else {
+        token.to_owned()
+    };
+    let headers = super::native_zai_client::zai_client_headers(&active_tok, device_mid, true, &ver);
     if dry_run {
-        let preview_url = format!("{base}/zcode-plan/billing/preview?platform={platform}");
+        let preview_url = format!(
+            "{base}/zcode-plan/billing/preview?platform={}&app_version={}",
+            super::native_relay_deploy::pct_encode(&platform),
+            super::native_relay_deploy::pct_encode(&ver)
+        );
         let req = match super::native_exit_resolver::request_for_exit(
             &state.backend.client,
             &exit,
@@ -425,9 +496,7 @@ pub async fn claim_account(state: &StandaloneState, val: &Value) -> Response {
             }
         };
         return match req
-            .bearer_auth(token)
-            .header("x-device-mid", device_mid)
-            .header("x-platform", platform)
+            .headers(headers)
             .timeout(std::time::Duration::from_secs(20))
             .send()
             .await
@@ -459,9 +528,7 @@ pub async fn claim_account(state: &StandaloneState, val: &Value) -> Response {
         &claim_url,
     ) {
         Ok(r) => r
-            .bearer_auth(token)
-            .header("x-device-mid", device_mid)
-            .header("x-platform", platform)
+            .headers(headers)
             .timeout(std::time::Duration::from_secs(25)),
         Err(e) => {
             return super::direct::json_response(
