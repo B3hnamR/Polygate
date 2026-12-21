@@ -621,6 +621,91 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .unwrap();
     assert_eq!(disc_fail.status(), 400);
 
+    // Newly ported backend/admin.ts routes: mail/block, proxies/mark, captcha/status, generator/logs,
+    // qwenwork/mail/provider (masked apiKey), workbuddy/qwenwork inspect, pool/stop.
+    let zblock: Value = client
+        .post(format!("{base}/admin/zai/mail/block"))
+        .header("authorization", auth)
+        .json(&json!({ "domain": "Spam.Example" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(zblock["blockedDomains"], json!(["spam.example"]));
+    let zmark: Value = client
+        .post(format!("{base}/admin/zai/proxies/mark"))
+        .header("authorization", auth)
+        .json(&json!({ "url": "http://127.0.0.1:9999", "outcome": "bad" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(zmark["ok"], true);
+    let zcap: Value = client
+        .get(format!("{base}/admin/zai/captcha/status"))
+        .header("authorization", auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(zcap["minting"], false);
+    let zlogs: Value = client
+        .get(format!("{base}/admin/zai/generator/logs?id=w-none"))
+        .header("authorization", auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(zlogs["logs"], json!([]));
+    let qprov: Value = client
+        .post(format!("{base}/admin/qwenwork/mail/provider"))
+        .header("authorization", auth)
+        .json(&json!({
+            "mailProvider": "tempmail-lol",
+            "tempmailLol": { "apiKey": "super-secret-mail-key" }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(qprov["ok"], true);
+    assert_ne!(
+        qprov["mail"]["tempmailLol"]["apiKey"],
+        "super-secret-mail-key"
+    );
+    let wb_insp: Value = client
+        .post(format!("{base}/admin/workbuddy/inspect"))
+        .header("authorization", auth)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(wb_insp["provider"], "workbuddy");
+    let pool_stop: Value = client
+        .post(format!("{base}/admin/pool/stop"))
+        .header("authorization", auth)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pool_stop["ok"], true);
+
     // Switch to empty proxy-pool: MUST fail closed (never fall back to Direct).
     client
         .post(format!("{base}/admin/proxies/remove"))

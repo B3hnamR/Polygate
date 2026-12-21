@@ -275,6 +275,26 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
             ),
         };
     }
+    if method == Method::GET && path == "/admin/zai/generator/logs" {
+        let id = parts
+            .uri
+            .query()
+            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("id=")))
+            .unwrap_or("");
+        let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        let logs = s
+            .get("zai")
+            .and_then(|z| z.get("workers"))
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|w| w.get("id").and_then(Value::as_str) == Some(id))
+            })
+            .and_then(|w| w.get("logs"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        return super::direct::json_response(StatusCode::OK, json!({ "id": id, "logs": logs }));
+    }
     if method == Method::GET && path == "/admin/agent/session" {
         let id = parts
             .uri

@@ -348,7 +348,10 @@ pub async fn try_handle(
             if path.starts_with("/admin/freebuff/") {
                 return super::native_freebuff_routes::try_handle(state, method, path, body).await;
             }
-            if path.starts_with("/admin/deepai/") || path.starts_with("/admin/qwenwork/") {
+            if path.starts_with("/admin/deepai/")
+                || path.starts_with("/admin/qwenwork/")
+                || path.starts_with("/admin/workbuddy/")
+            {
                 return super::native_deepai_qwen_routes::try_handle(state, method, path, body)
                     .await;
             }

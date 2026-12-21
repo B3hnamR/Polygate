@@ -128,6 +128,21 @@ pub async fn try_handle(
         (&Method::POST, "/admin/zai/captcha/mint") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
+        (&Method::GET, "/admin/zai/captcha/status") => {
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let mode = s
+                .get("zai")
+                .and_then(|z| z.get("captcha"))
+                .and_then(|c| c.get("mode"))
+                .and_then(Value::as_str)
+                .unwrap_or("manual");
+            Some(ok_json(json!({
+                "ready": 0,
+                "pending": 0,
+                "minting": false,
+                "mode": mode,
+            })))
+        }
         (&Method::GET, "/admin/zai/autogen") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let cfg = s
@@ -269,6 +284,43 @@ pub async fn try_handle(
         (&Method::POST, "/admin/zai/mail/blocked/clear") => {
             Some(update_zai_section(state, "blockedDomains", json!([])))
         }
+        (&Method::POST, "/admin/zai/mail/block") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let domain = val
+                .get("domain")
+                .and_then(Value::as_str)
+                .map(|d| d.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if domain.is_empty() {
+                return Some(bad_req("domain is required"));
+            }
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let zai = settings
+                .as_object_mut()
+                .unwrap()
+                .entry("zai")
+                .or_insert_with(|| json!({}));
+            let arr = zai
+                .as_object_mut()
+                .unwrap()
+                .entry("blockedDomains")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .unwrap();
+            if !arr.iter().any(|x| x.as_str() == Some(domain.as_str())) {
+                arr.push(json!(domain));
+            }
+            let out = arr.clone();
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(bad_req("save_failed"));
+            }
+            Some(ok_json(json!({ "ok": true, "blockedDomains": out })))
+        }
         (&Method::GET, "/admin/zai/mail/delivery") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let mail = s.get("zai").and_then(|z| z.get("mail"));
@@ -327,6 +379,44 @@ pub async fn try_handle(
         }
         (&Method::POST, "/admin/zai/proxies/clear") => {
             Some(update_zai_section(state, "proxies", json!([])))
+        }
+        (&Method::POST, "/admin/zai/proxies/mark") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let url = val
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let outcome = val.get("outcome").and_then(Value::as_str).unwrap_or("");
+            if url.is_empty() || !matches!(outcome, "used" | "bad" | "dead") {
+                return Some(bad_req("url and valid outcome (used|bad|dead) required"));
+            }
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let zai = settings
+                .as_object_mut()
+                .unwrap()
+                .entry("zai")
+                .or_insert_with(|| json!({}));
+            let map = zai
+                .as_object_mut()
+                .unwrap()
+                .entry("proxyOutcomes")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .unwrap();
+            map.insert(url.to_owned(), json!(outcome));
+            let count = map.len();
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(bad_req("save_failed"));
+            }
+            Some(ok_json(
+                json!({ "ok": true, "url": url, "outcome": outcome, "count": count }),
+            ))
         }
         (&Method::POST, "/admin/zai/proxies/stop")
         | (&Method::POST, "/admin/zai/proxies/verify") => {

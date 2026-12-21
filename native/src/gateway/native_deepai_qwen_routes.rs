@@ -413,6 +413,174 @@ pub async fn try_handle(
             }
             Some(save_settings(state, settings))
         }
+        (&Method::POST, "/admin/qwenwork/mail/block") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let domain = val
+                .get("domain")
+                .and_then(Value::as_str)
+                .map(|d| d.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if domain.is_empty() {
+                return Some(bad_req("domain is required"));
+            }
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let qw = settings
+                .as_object_mut()
+                .unwrap()
+                .entry("qwenwork")
+                .or_insert_with(|| json!({}));
+            let arr = qw
+                .as_object_mut()
+                .unwrap()
+                .entry("blockedDomains")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .unwrap();
+            if !arr.iter().any(|x| x.as_str() == Some(domain.as_str())) {
+                arr.push(json!(domain));
+            }
+            let out = arr.clone();
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(bad_req("save_failed"));
+            }
+            Some(ok_json(json!({ "ok": true, "blockedDomains": out })))
+        }
+        (&Method::POST, "/admin/qwenwork/mail/provider") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let qw = settings
+                .as_object_mut()
+                .unwrap()
+                .entry("qwenwork")
+                .or_insert_with(|| json!({}));
+            let mail = qw
+                .as_object_mut()
+                .unwrap()
+                .entry("mail")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .unwrap();
+            for key in ["mailProvider", "temptf", "tempmailLol"] {
+                if let Some(v) = val.get(key) {
+                    mail.insert(key.to_owned(), v.clone());
+                }
+            }
+            let mut safe = Value::Object(mail.clone());
+            if let Some(lol) = safe.get_mut("tempmailLol").and_then(Value::as_object_mut)
+                && lol
+                    .get("apiKey")
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| !k.is_empty())
+            {
+                lol.insert("apiKey".into(), json!("••••••••"));
+            }
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(bad_req("save_failed"));
+            }
+            Some(ok_json(json!({ "ok": true, "mail": safe })))
+        }
+        (&Method::POST, "/admin/qwenwork/inspect")
+        | (&Method::POST, "/admin/workbuddy/inspect") => {
+            let provider = if path.contains("workbuddy") {
+                "workbuddy"
+            } else {
+                "qwenwork"
+            };
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let accounts = account_store::list_public(&settings, provider).unwrap_or_default();
+            let pool = if provider == "workbuddy" {
+                &state.providers.workbuddy.pool
+            } else {
+                &state.providers.qwenwork.pool
+            };
+            Some(ok_json(json!({
+                "ok": true,
+                "provider": provider,
+                "ready": pool.ready_count(now),
+                "total": pool.total_count(),
+                "accounts": accounts,
+            })))
+        }
+        (&Method::POST, "/admin/qwenwork/capacity")
+        | (&Method::POST, "/admin/workbuddy/capacity") => {
+            let provider = if path.contains("workbuddy") {
+                "workbuddy"
+            } else {
+                "qwenwork"
+            };
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let acct = settings
+                .get(provider)
+                .and_then(|p| p.get("accounts"))
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+                });
+            let Some(acct) = acct else {
+                return Some(super::direct::json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": "Account not found" }),
+                ));
+            };
+            let token = acct
+                .get("accessToken")
+                .or_else(|| acct.get("token"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if token.is_empty() {
+                return Some(bad_req("Account has no access token"));
+            }
+            let route_id = settings
+                .get(provider)
+                .and_then(|p| p.get("routeId"))
+                .and_then(Value::as_str);
+            let exit = match super::native_exit_resolver::resolve_exit(
+                &settings,
+                route_id,
+                &state.proxies,
+                now,
+            ) {
+                Ok((_, e)) => e,
+                Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
+            };
+            let res = if provider == "workbuddy" {
+                state
+                    .providers
+                    .workbuddy
+                    .fetch_resource_summary_via_exit(&exit, id, token)
+                    .await
+            } else {
+                state
+                    .providers
+                    .qwenwork
+                    .fetch_balance_via_exit(&exit, id, token)
+                    .await
+            };
+            Some(match res {
+                Ok(data) => ok_json(json!({ "ok": true, "id": id, "capacity": data })),
+                Err(e) => {
+                    super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "error": e }))
+                }
+            })
+        }
         (&Method::GET, "/admin/qwenwork/mail/delivery") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let mail = s.get("qwenwork").and_then(|q| q.get("mail"));

@@ -630,6 +630,82 @@ pub async fn try_handle(
                 Err(e) => Some(bad_req(&e)),
             }
         }
+        (&Method::POST, "/admin/pool/test") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let target = val
+                .get("target")
+                .and_then(Value::as_str)
+                .unwrap_or("https://cloudflare.com/cdn-cgi/trace");
+            let entries: Vec<(String, String)> =
+                if let Some(arr) = val.get("urls").and_then(Value::as_array) {
+                    arr.iter()
+                        .enumerate()
+                        .filter_map(|(i, v)| v.as_str().map(|u| (format!("url-{i}"), u.to_owned())))
+                        .collect()
+                } else {
+                    state
+                        .proxies
+                        .list()
+                        .into_iter()
+                        .map(|e| (e.id, e.url))
+                        .collect()
+                };
+            let now = now_ms();
+            let mut passed = 0usize;
+            let mut results = Vec::new();
+            for (id, url) in &entries {
+                let exit = super::compatible_exit::Exit::Proxy { url: url.clone() };
+                let started = std::time::Instant::now();
+                let res = match super::native_exit_resolver::reqwest_client_for_exit(
+                    &state.backend.client,
+                    &exit,
+                ) {
+                    Ok(c) => c
+                        .head(target)
+                        .timeout(std::time::Duration::from_secs(6))
+                        .send()
+                        .await
+                        .map(|r| r.status().as_u16())
+                        .map_err(|e| e.to_string()),
+                    Err(e) => Err(e),
+                };
+                let ms = started.elapsed().as_millis() as u64;
+                match res {
+                    Ok(st) if st < 500 => {
+                        passed += 1;
+                        state.proxies.record_ok(id, ms);
+                        results.push(
+                            json!({ "id": id, "url": url, "ok": true, "status": st, "latencyMs": ms }),
+                        );
+                    }
+                    Ok(st) => {
+                        state.proxies.record_fail(id, now, 30_000);
+                        results.push(
+                            json!({ "id": id, "url": url, "ok": false, "status": st, "latencyMs": ms }),
+                        );
+                    }
+                    Err(e) => {
+                        state.proxies.record_fail(id, now, 30_000);
+                        results.push(
+                            json!({ "id": id, "url": url, "ok": false, "error": e, "latencyMs": ms }),
+                        );
+                    }
+                }
+            }
+            let _ = state
+                .proxies
+                .save_to_file(&state.backend.state_dir.join("proxy-pool.json"));
+            Some(ok_json(json!({
+                "ok": true,
+                "tested": entries.len(),
+                "passed": passed,
+                "results": results,
+            })))
+        }
+        (&Method::POST, "/admin/pool/stop") => Some(ok_json(json!({ "ok": true }))),
         _ => super::native_net_misc_routes::try_handle(state, method, path, body).await,
     }
 }
