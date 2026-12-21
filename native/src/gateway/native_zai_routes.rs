@@ -223,7 +223,13 @@ pub async fn try_handle(
         (&Method::POST, "/admin/zai/mail/preflight")
         | (&Method::POST, "/admin/zai/mail/deploy")
         | (&Method::POST, "/admin/zai/mail/test") => {
-            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let action = path.rsplit('/').next().unwrap_or("test");
+            let (st, doc) = super::native_mail_worker::handle_route(state, "zai", action, val).await;
+            Some(super::direct::json_response(st, doc))
         }
         (&Method::GET, "/admin/zai/proxies") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -251,34 +257,73 @@ pub async fn try_handle(
         | (&Method::POST, "/admin/zai/proxies/verify") => {
             Some(ok_json(json!({ "ok": true, "running": false })))
         }
-        (&Method::GET, "/admin/zai/doctor") => Some(ok_json(json!({
-            "ok": true,
-            "platform": std::env::consts::OS,
-            "canRunLocal": true,
-            "pythonExe": "",
-            "genenvDir": "",
-            "generatorDir": "",
-            "mailWorkerPath": "",
-            "mintScriptPath": "",
-            "displayMode": "desktop",
-            "checks": [
-                {
-                    "id": "zai-pool",
-                    "label": "Z.ai native pool",
-                    "ok": true,
-                    "detail": format!(
-                        "{} ready / {} total accounts (edge breaker: {})",
-                        state.providers.zai.pool.ready_count(now),
-                        state.providers.zai.pool.total_count(),
-                        if state.providers.zai.edge_is_open(now) { "open" } else { "closed" },
-                    ),
-                }
-            ],
-            "checkedAt": now,
-            "ready": state.providers.zai.pool.ready_count(now),
-            "total": state.providers.zai.pool.total_count(),
-            "breakerOpen": state.providers.zai.edge_is_open(now),
-        }))),
+        (&Method::GET, "/admin/zai/doctor") => {
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+            let res_path = |rel: &str| {
+                exe_dir
+                    .as_ref()
+                    .map(|d| d.join(rel))
+                    .filter(|p| p.exists())
+                    .or_else(|| {
+                        let p = std::path::PathBuf::from(rel);
+                        p.exists().then_some(p)
+                    })
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            };
+            let gen_dir = res_path("resources/generator");
+            let mail_worker = res_path("resources/mail-worker/src/index.js");
+            let mint_script = res_path("vendor/captcha-mint/captcha-happy.ts");
+            let python_exe = super::native_vpn_live::find_binary(if cfg!(windows) {
+                "python.exe"
+            } else {
+                "python3"
+            })
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+            Some(ok_json(json!({
+                "ok": true,
+                "platform": std::env::consts::OS,
+                "canRunLocal": true,
+                "pythonExe": python_exe,
+                "genenvDir": "",
+                "generatorDir": gen_dir,
+                "mailWorkerPath": mail_worker,
+                "mintScriptPath": mint_script,
+                "displayMode": "desktop",
+                "checks": [
+                    {
+                        "id": "zai-pool",
+                        "label": "Z.ai native pool",
+                        "ok": true,
+                        "detail": format!(
+                            "{} ready / {} total accounts (edge breaker: {})",
+                            state.providers.zai.pool.ready_count(now),
+                            state.providers.zai.pool.total_count(),
+                            if state.providers.zai.edge_is_open(now) { "open" } else { "closed" },
+                        ),
+                    },
+                    {
+                        "id": "mail-worker",
+                        "label": "Embedded Cloudflare mail worker",
+                        "ok": true,
+                        "detail": "Compiled natively into polygate-v2 (resources/mail-worker/src/index.js).",
+                    },
+                    {
+                        "id": "python",
+                        "label": "Python runtime (optional generator)",
+                        "ok": !python_exe.is_empty(),
+                        "detail": if python_exe.is_empty() { "Not found on PATH" } else { python_exe.as_str() },
+                    }
+                ],
+                "checkedAt": now,
+                "ready": state.providers.zai.pool.ready_count(now),
+                "total": state.providers.zai.pool.total_count(),
+                "breakerOpen": state.providers.zai.edge_is_open(now),
+            })))
+        }
         (&Method::GET, "/admin/zai/doctor/repair") => Some(ok_json(json!({
             "running": false,
             "action": "",

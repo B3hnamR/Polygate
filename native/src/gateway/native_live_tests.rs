@@ -446,6 +446,30 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
     assert_eq!(ag_cancel["ok"], true);
     assert_eq!(ag_cancel["canceled"], true);
 
+    // Real /admin/relays/report and /admin/deepai/routing/fix (no nativePending).
+    let rep: Value = client
+        .get(format!("{base}/admin/relays/report"))
+        .header("authorization", auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(rep["days"], 7);
+    assert!(rep["relays"].is_array());
+    let fix: Value = client
+        .post(format!("{base}/admin/deepai/routing/fix"))
+        .header("authorization", auth)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fix["ok"], true);
+
     // Switch to empty proxy-pool: MUST fail closed (never fall back to Direct).
     client
         .post(format!("{base}/admin/proxies/remove"))

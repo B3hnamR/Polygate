@@ -158,10 +158,100 @@ pub async fn try_handle(
         (&Method::POST, "/admin/deepai/routing/stop") => {
             Some(ok_json(json!({ "ok": true, "running": false })))
         }
-        (&Method::POST, "/admin/deepai/routing/fix")
-        | (&Method::POST, "/admin/deepai/routing/retest")
-        | (&Method::POST, "/admin/deepai/routing/test") => {
-            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+        (&Method::POST, "/admin/deepai/routing/test")
+        | (&Method::POST, "/admin/deepai/routing/retest") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let raw_urls: Vec<String> = if let Some(u) = val.get("url").and_then(Value::as_str) {
+                vec![u.to_owned()]
+            } else {
+                settings
+                    .get("deepai")
+                    .and_then(|d| d.get("routing"))
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| {
+                                item.get("url")
+                                    .and_then(Value::as_str)
+                                    .or_else(|| item.as_str())
+                                    .map(str::to_owned)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let target = val
+                .get("target")
+                .and_then(Value::as_str)
+                .unwrap_or("https://api.deepai.org");
+            let mut results = Vec::new();
+            let mut clean = 0usize;
+            for proxy_url in &raw_urls {
+                let exit = super::compatible_exit::Exit::Proxy {
+                    url: proxy_url.clone(),
+                };
+                let started = std::time::Instant::now();
+                let res = match super::native_exit_resolver::reqwest_client_for_exit(
+                    &state.backend.client,
+                    &exit,
+                ) {
+                    Ok(c) => c
+                        .head(target)
+                        .timeout(std::time::Duration::from_secs(8))
+                        .send()
+                        .await
+                        .map(|r| r.status().as_u16())
+                        .map_err(|e| e.to_string()),
+                    Err(e) => Err(e),
+                };
+                let ms = started.elapsed().as_millis() as u64;
+                match res {
+                    Ok(st) if st < 500 => {
+                        clean += 1;
+                        results.push(json!({ "url": proxy_url, "ok": true, "status": st, "latencyMs": ms }));
+                    }
+                    Ok(st) => {
+                        results.push(json!({ "url": proxy_url, "ok": false, "status": st, "latencyMs": ms }));
+                    }
+                    Err(e) => {
+                        results.push(json!({ "url": proxy_url, "ok": false, "error": e, "latencyMs": ms }));
+                    }
+                }
+            }
+            Some(ok_json(json!({
+                "ok": true,
+                "tested": raw_urls.len(),
+                "clean": clean,
+                "results": results,
+            })))
+        }
+        (&Method::POST, "/admin/deepai/routing/fix") => {
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let mut kept = 0usize;
+            if let Some(arr) = settings
+                .get_mut("deepai")
+                .and_then(|d| d.get_mut("routing"))
+                .and_then(Value::as_array_mut)
+            {
+                arr.retain(|item| {
+                    let u = item
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .or_else(|| item.as_str())
+                        .unwrap_or("");
+                    super::proxy_pool::validate_proxy_url(u).is_ok()
+                });
+                kept = arr.len();
+            }
+            let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+            Some(ok_json(json!({ "ok": true, "kept": kept })))
         }
         (&Method::POST, "/admin/qwenwork/mail/blocked/clear") => {
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
@@ -184,11 +274,32 @@ pub async fn try_handle(
             "running": false,
             "workers": [],
         }))),
-        (&Method::POST, "/admin/qwenwork/mail/deploy")
-        | (&Method::POST, "/admin/qwenwork/mail/preflight")
-        | (&Method::POST, "/admin/qwenwork/mail/route")
+        (&Method::POST, "/admin/qwenwork/mail/route") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let root = settings.as_object_mut().unwrap();
+            let qw = root.entry("qwenwork").or_insert_with(|| json!({}));
+            if let Some(obj) = qw.as_object_mut() {
+                obj.insert("mailRouteId".into(), val);
+            }
+            Some(save_settings(state, settings))
+        }
+        (&Method::POST, "/admin/qwenwork/mail/preflight")
+        | (&Method::POST, "/admin/qwenwork/mail/deploy")
         | (&Method::POST, "/admin/qwenwork/mail/test") => {
-            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let action = path.rsplit('/').next().unwrap_or("test");
+            let (st, doc) =
+                super::native_mail_worker::handle_route(state, "qwenwork", action, val).await;
+            Some(super::direct::json_response(st, doc))
         }
         _ => None,
     }

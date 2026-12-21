@@ -493,6 +493,89 @@ pub async fn deploy_relay(
     })
 }
 
+/// Inspects a Vercel account's teams, billing plan, published limits, and project count.
+pub async fn inspect_vercel(
+    client: &reqwest::Client,
+    exit: Exit,
+    ep: &Endpoints,
+    raw_token: &str,
+    team_id: Option<&str>,
+) -> Result<Value, (u16, String)> {
+    let token = raw_token.trim();
+    if token.len() < 8 {
+        return Err((400, "Enter the platform API token".into()));
+    }
+    let secrets = [token];
+    let teams_doc = api_json(
+        client,
+        exit.clone(),
+        "Vercel",
+        &format!("{}/v2/teams", ep.vercel),
+        "GET",
+        token,
+        None,
+        &[],
+        &secrets,
+    )
+    .await?;
+    let teams = teams_doc
+        .get("teams")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let team = match team_id.filter(|s| !s.is_empty()) {
+        Some(tid) => teams.iter().find(|t| {
+            t.get("id").and_then(Value::as_str) == Some(tid)
+                || t.get("slug").and_then(Value::as_str) == Some(tid)
+        }),
+        None => teams.first(),
+    };
+    let plan = team
+        .and_then(|t| t.pointer("/billing/plan"))
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_ascii_lowercase();
+    let scope = team
+        .and_then(|t| t.get("id"))
+        .and_then(Value::as_str)
+        .map(|id| format!("&teamId={}", pct_encode(id)))
+        .unwrap_or_default();
+    let list_doc = api_json(
+        client,
+        exit,
+        "Vercel",
+        &format!("{}/v9/projects?limit=100{scope}", ep.vercel),
+        "GET",
+        token,
+        None,
+        &[],
+        &secrets,
+    )
+    .await?;
+    let projects = list_doc
+        .get("projects")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let projects_more = list_doc.pointer("/pagination/next").is_some_and(|v| !v.is_null());
+    let limits = match plan.as_str() {
+        "hobby" => json!({ "regionsPerProject": 1, "deploymentsPerDay": 100, "projects": 200 }),
+        "pro" => json!({ "regionsPerProject": 5, "deploymentsPerDay": 6000, "projects": null }),
+        "enterprise" => json!({ "regionsPerProject": 99, "deploymentsPerDay": 24000, "projects": null }),
+        _ => Value::Null,
+    };
+    let mut out = json!({
+        "plan": plan,
+        "team": team.and_then(|t| t.get("slug")).and_then(Value::as_str).unwrap_or(""),
+        "teams": teams.len(),
+        "projects": projects,
+        "projectsMore": projects_more,
+    });
+    if !limits.is_null() {
+        out["limits"] = limits;
+    }
+    Ok(out)
+}
+
 /// Removes a deployed relay project, site, Worker, or Deno app from its platform.
 #[allow(clippy::too_many_arguments)]
 pub async fn remove_from_platform(
@@ -575,6 +658,20 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let cf_acct = "0123456789abcdef0123456789abcdef";
         let app = Router::new()
+            .route(
+                "/v2/teams",
+                get(|| async {
+                    axum::Json(json!({
+                        "teams": [{ "id": "team_1", "slug": "demo-team", "billing": { "plan": "hobby" } }]
+                    }))
+                }),
+            )
+            .route(
+                "/v9/projects",
+                get(|| async {
+                    axum::Json(json!({ "projects": [{ "id": "p1" }], "pagination": {} }))
+                }),
+            )
             .route(
                 "/v9/projects/my-relay",
                 get(|| async { (StatusCode::NOT_FOUND, "{}") })
@@ -771,5 +868,14 @@ mod tests {
         assert_eq!(dn.url, "https://dn-relay.my-org.deno.net");
         assert_eq!(dn.site_id.as_deref(), Some("app-1"));
         remove_from_platform(&client, Exit::Direct {}, &ep, "deno", "ddp-secret-token", "dn-relay", Some("app-1"), Some("my-org"), None).await.unwrap();
+
+        // Vercel plan inspection.
+        let plan = inspect_vercel(&client, Exit::Direct {}, &ep, "vcp-secret-token", None)
+            .await
+            .unwrap();
+        assert_eq!(plan["plan"], "hobby");
+        assert_eq!(plan["team"], "demo-team");
+        assert_eq!(plan["projects"], 1);
+        assert_eq!(plan["limits"]["regionsPerProject"], 1);
     }
 }

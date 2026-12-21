@@ -286,10 +286,12 @@ pub async fn try_handle(
                 "total": state.proxies.total_count(),
             })))
         }
-        (&Method::GET, "/admin/relays/report") => Some(ok_json(json!({
-            "days": 7,
-            "relays": [],
-        }))),
+        (&Method::GET, "/admin/relays/report") => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            Some(ok_json(state.metrics.relay_report_json(7, now)))
+        }
         (&Method::POST, "/admin/relays/remove") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
@@ -423,6 +425,41 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
+            if val.get("platform").and_then(Value::as_str) == Some("vercel") {
+                let settings =
+                    crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+                let use_saved = val.get("useSaved").and_then(Value::as_bool) == Some(true);
+                let token = if use_saved {
+                    settings
+                        .get("deployTokens")
+                        .and_then(|m| m.get("vercel"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned()
+                } else {
+                    val.get("token")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_owned()
+                };
+                let team_id = val.get("teamId").and_then(Value::as_str);
+                return match super::native_relay_deploy::inspect_vercel(
+                    &state.backend.client,
+                    super::compatible_exit::Exit::Direct {},
+                    &super::native_relay_deploy::Endpoints::default(),
+                    &token,
+                    team_id,
+                )
+                .await
+                {
+                    Ok(plan) => Some(ok_json(plan)),
+                    Err((st, msg)) => Some(super::direct::json_response(
+                        StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_GATEWAY),
+                        json!({ "ok": false, "error": msg }),
+                    )),
+                };
+            }
             let target = val.get("url").and_then(Value::as_str).unwrap_or("");
             let parsed = match url::Url::parse(target) {
                 Ok(u) if matches!(u.scheme(), "http" | "https") => u,

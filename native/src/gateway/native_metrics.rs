@@ -288,6 +288,50 @@ impl MetricsStore {
         })
     }
 
+    pub fn relay_report_json(&self, days: u64, now_ms: u64) -> Value {
+        let cutoff = now_ms.saturating_sub(days.max(1) * 86_400_000);
+        let rows = self
+            .inner
+            .lock()
+            .map_or_else(|_| Vec::new(), |g| g.iter().filter(|r| r.time >= cutoff).cloned().collect());
+        type RouteAgg = (u64, u64, u64, BTreeMap<u64, (u64, u64)>);
+        let mut by_route: BTreeMap<String, RouteAgg> = BTreeMap::new();
+        for r in &rows {
+            if r.route.is_empty() || r.route == "direct" {
+                continue;
+            }
+            let day = (r.time / 86_400_000) * 86_400_000;
+            let entry = by_route.entry(r.route.clone()).or_default();
+            entry.0 += 1;
+            if r.status >= 400 {
+                entry.1 += 1;
+            }
+            entry.2 += r.ms;
+            let d = entry.3.entry(day).or_default();
+            d.0 += 1;
+            if r.status >= 400 {
+                d.1 += 1;
+            }
+        }
+        let relays: Vec<Value> = by_route
+            .into_iter()
+            .map(|(id, (requests, errors, ms_sum, daily_map))| {
+                let daily: Vec<Value> = daily_map
+                    .into_iter()
+                    .map(|(day, (req, err))| json!({ "day": day, "requests": req, "errors": err }))
+                    .collect();
+                json!({
+                    "id": id,
+                    "requests": requests,
+                    "errors": errors,
+                    "avgMs": ms_sum / requests.max(1),
+                    "daily": daily,
+                })
+            })
+            .collect();
+        json!({ "days": days, "relays": relays })
+    }
+
     pub fn usage_json(&self, days: u64) -> Value {
         let rows = self
             .inner
