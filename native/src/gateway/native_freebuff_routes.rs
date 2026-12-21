@@ -123,7 +123,27 @@ pub async fn try_handle(
                 .and_then(Value::as_str)
                 .filter(|t| !t.is_empty())
             {
-                return match state.providers.freebuff.refresh_catalog(token).await {
+                let settings =
+                    crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+                let route_id = settings
+                    .get("freebuff")
+                    .and_then(|f| f.get("routeId"))
+                    .and_then(Value::as_str);
+                let exit = match super::native_exit_resolver::resolve_exit(
+                    &settings,
+                    route_id,
+                    &state.proxies,
+                    now,
+                ) {
+                    Ok((_, e)) => e,
+                    Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
+                };
+                return match state
+                    .providers
+                    .freebuff
+                    .refresh_catalog_via_exit(&exit, token)
+                    .await
+                {
                     Ok(models) => {
                         for mid in &models {
                             state.models.upsert(super::model_registry::ModelRecord {

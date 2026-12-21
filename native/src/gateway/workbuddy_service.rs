@@ -31,6 +31,22 @@ impl WorkBuddyService {
         refresh_token: &str,
         access_token: &str,
     ) -> Result<Value, String> {
+        self.refresh_account_token_via_exit(
+            &Exit::Direct {},
+            account_id,
+            refresh_token,
+            access_token,
+        )
+        .await
+    }
+
+    pub(super) async fn refresh_account_token_via_exit(
+        &self,
+        exit: &Exit,
+        account_id: &str,
+        refresh_token: &str,
+        access_token: &str,
+    ) -> Result<Value, String> {
         let mut headers: BTreeMap<String, String> = BTreeMap::new();
         headers.insert("content-type".into(), "application/json".into());
         headers.insert("x-domain".into(), self.domain.clone());
@@ -43,7 +59,7 @@ impl WorkBuddyService {
         }))
         .map_err(|e| e.to_string())?;
         let url = format!("{}/v2/plugin/auth/token/refresh", self.base_url);
-        let resp = workbuddy_http::send(&self.client, Exit::Direct {}, url, transport)
+        let resp = workbuddy_http::send(&self.client, exit.clone(), url, transport)
             .await
             .map_err(|s| format!("HTTP {s}"))?;
         if !resp.status().is_success() {
@@ -133,7 +149,9 @@ impl WorkBuddyService {
                 .account
                 .needs_refresh(now_ms, self.pool.config().refresh_lead_ms)
                 && let Some(ref rt) = lease.account.refresh_token
-                && let Ok(refreshed) = self.refresh_account_token(&acct_id, rt, &token).await
+                && let Ok(refreshed) = self
+                    .refresh_account_token_via_exit(exit, &acct_id, rt, &token)
+                    .await
                 && let Some(fresh) = refreshed
                     .get("accessToken")
                     .or_else(|| refreshed.get("data").and_then(|d| d.get("accessToken")))

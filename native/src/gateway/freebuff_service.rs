@@ -30,10 +30,23 @@ impl FreebuffService {
     }
 
     pub async fn refresh_catalog(&self, access_token: &str) -> Result<Vec<String>, String> {
+        self.refresh_catalog_via_exit(&super::compatible_exit::Exit::Direct {}, access_token)
+            .await
+    }
+
+    pub(super) async fn refresh_catalog_via_exit(
+        &self,
+        exit: &super::compatible_exit::Exit,
+        access_token: &str,
+    ) -> Result<Vec<String>, String> {
         let url = format!("{}/api/v1/freebuff/models", self.base_url);
-        let resp = self
-            .client
-            .get(&url)
+        let req = super::native_exit_resolver::request_for_exit(
+            &self.client,
+            exit,
+            reqwest::Method::GET,
+            &url,
+        )?;
+        let resp = req
             .bearer_auth(access_token)
             .send()
             .await

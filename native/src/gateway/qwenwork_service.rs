@@ -28,6 +28,16 @@ impl QwenWorkService {
         account_id: &str,
         refresh_token: &str,
     ) -> Result<Value, String> {
+        self.refresh_device_token_via_exit(&Exit::Direct {}, account_id, refresh_token)
+            .await
+    }
+
+    pub(super) async fn refresh_device_token_via_exit(
+        &self,
+        exit: &Exit,
+        account_id: &str,
+        refresh_token: &str,
+    ) -> Result<Value, String> {
         let mut headers: BTreeMap<String, String> = BTreeMap::new();
         headers.insert("content-type".into(), "application/json".into());
         let body = serde_json::to_string(&json!({ "refreshToken": refresh_token }))
@@ -39,7 +49,7 @@ impl QwenWorkService {
         }))
         .map_err(|e| e.to_string())?;
         let url = format!("{}/api/v1/deviceToken/refresh", self.base_url);
-        let resp = qwenwork_http::send(&self.client, Exit::Direct {}, url, transport)
+        let resp = qwenwork_http::send(&self.client, exit.clone(), url, transport)
             .await
             .map_err(|s| format!("HTTP {s}"))?;
         if !resp.status().is_success() {
@@ -119,7 +129,7 @@ impl QwenWorkService {
                 .account
                 .needs_refresh(now_ms, self.pool.config().refresh_lead_ms)
                 && let Some(ref rt) = lease.account.refresh_token
-                && let Ok(refreshed) = self.refresh_device_token(&acct_id, rt).await
+                && let Ok(refreshed) = self.refresh_device_token_via_exit(exit, &acct_id, rt).await
                 && let Some(fresh) = refreshed
                     .get("accessToken")
                     .or_else(|| refreshed.get("data").and_then(|d| d.get("accessToken")))
