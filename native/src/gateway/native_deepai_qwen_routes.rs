@@ -235,7 +235,21 @@ pub async fn try_handle(
             let mut candidates = Vec::new();
             if let Some(p) = explicit {
                 candidates.push(p);
-            } else if cfg!(windows) {
+            } else {
+                for var in ["T3CODE_HOME", "DEEPAI_CODE_HOME"] {
+                    if let Some(base) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+                        let b = std::path::PathBuf::from(base);
+                        for sub in [".", "userdata/secrets", "secrets", "dev"] {
+                            candidates.push(b.join(sub).join("deepai-account.bin"));
+                        }
+                    }
+                }
+                if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+                    let b = std::path::PathBuf::from(home).join(".deepai-code");
+                    for sub in [".", "userdata/secrets", "secrets", "dev"] {
+                        candidates.push(b.join(sub).join("deepai-account.bin"));
+                    }
+                }
                 if let Some(app) = std::env::var_os("APPDATA") {
                     candidates.push(
                         std::path::PathBuf::from(app)
@@ -243,13 +257,6 @@ pub async fn try_handle(
                             .join("deepai-account.bin"),
                     );
                 }
-            } else if let Some(home) = std::env::var_os("HOME") {
-                candidates.push(
-                    std::path::PathBuf::from(home)
-                        .join(".config")
-                        .join("deepai-code")
-                        .join("deepai-account.bin"),
-                );
             }
             let Some(file) = candidates.into_iter().find(|p| p.is_file()) else {
                 return Some(super::direct::json_response(
@@ -297,13 +304,14 @@ pub async fn try_handle(
             if let Err(e) = account_store::upsert_account(&mut settings, "deepai", &acct) {
                 return Some(bad_req(e));
             }
-            account_store::sync_into_pool(&settings, "deepai", &state.providers.deepai.pool);
+            let snap = settings.clone();
             if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
                 return Some(super::direct::json_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     json!({ "error": "save_failed" }),
                 ));
             }
+            account_store::sync_into_pool(&snap, "deepai", &state.providers.deepai.pool);
             Some(ok_json(json!({
                 "ok": true,
                 "imported": true,
@@ -360,8 +368,24 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let code = val.get("code").and_then(Value::as_str).unwrap_or("");
-            let cb_state = val.get("state").and_then(Value::as_str).unwrap_or("");
+            let (mut code, mut cb_state) = (
+                val.get("code").and_then(Value::as_str).unwrap_or("").to_owned(),
+                val.get("state").and_then(Value::as_str).unwrap_or("").to_owned(),
+            );
+            if (code.is_empty() || cb_state.is_empty())
+                && let Some(raw_url) = val.get("url").and_then(Value::as_str)
+                && let Ok(parsed) = url::Url::parse(raw_url.trim())
+            {
+                for (k, v) in parsed.query_pairs() {
+                    if k == "code" && code.is_empty() {
+                        code = v.into_owned();
+                    } else if k == "state" && cb_state.is_empty() {
+                        cb_state = v.into_owned();
+                    }
+                }
+            }
+            let code = code.as_str();
+            let cb_state = cb_state.as_str();
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let prov_route = settings

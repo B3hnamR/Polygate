@@ -241,10 +241,15 @@ impl DeepaiLoginHub {
         if id.is_empty() {
             return Err((409, "No active DeepAI sign-in session.".to_owned()));
         }
-        let origin = origin_override
+        let raw_origin = origin_override
             .map(|s| s.trim().trim_end_matches('/'))
             .filter(|s| !s.is_empty())
             .unwrap_or(DEFAULT_DEEPAI_ORIGIN);
+        let origin = if raw_origin.eq_ignore_ascii_case("https://api2.deepai.org") {
+            "https://api.deepai.org"
+        } else {
+            raw_origin
+        };
         self.redeem(&id, code, cb_state, client, exit, origin, state_dir, pool)
             .await?;
         Ok(self.status())
@@ -263,11 +268,11 @@ impl DeepaiLoginHub {
         pool: &PoolCoordinator,
     ) -> Result<(), (u16, String)> {
         let verifier = {
-            let g = self
+            let mut g = self
                 .active
                 .lock()
                 .map_err(|_| (500, "lock_failed".to_owned()))?;
-            let Some(ref s) = *g else {
+            let Some(ref mut s) = *g else {
                 return Err((409, "No active sign-in session.".to_owned()));
             };
             if s.id != sid || s.status != "pending" || now_ms() >= s.expires_at {
@@ -282,6 +287,7 @@ impl DeepaiLoginHub {
             {
                 return Err((400, "Invalid DeepAI sign-in callback.".to_owned()));
             }
+            s.status = "exchanging".to_owned();
             s.verifier.clone()
         };
         let v2_url = format!("{origin}{DEEPAI_PATH_PREFIX}/desktop_auth/exchange/v2/");
@@ -352,11 +358,38 @@ impl DeepaiLoginHub {
         acct.insert("apiKey".into(), json!(api_key));
         acct.insert("isPro".into(), json!(is_pro));
         acct.insert("enabled".into(), json!(true));
-        if let Some(mut settings) = crate::storage::load_settings(state_dir)
-            && account_store::upsert_account(&mut settings, "deepai", &acct).is_ok()
-        {
-            account_store::sync_into_pool(&settings, "deepai", pool);
-            let _ = crate::storage::save_settings(state_dir, settings);
+        let mut saved_ok = false;
+        if let Some(mut settings) = crate::storage::load_settings(state_dir) {
+            let existing_id = settings
+                .get("deepai")
+                .and_then(|d| d.get("accounts"))
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|a| a.get("apiKey").and_then(Value::as_str) == Some(api_key.as_str()))
+                        .and_then(|a| a.get("id").and_then(Value::as_str))
+                        .map(str::to_owned)
+                });
+            if let Some(eid) = existing_id {
+                acct.insert("id".into(), json!(eid));
+            }
+            if account_store::upsert_account(&mut settings, "deepai", &acct).is_ok() {
+                let snap = settings.clone();
+                if crate::storage::save_settings(state_dir, settings).is_ok() {
+                    account_store::sync_into_pool(&snap, "deepai", pool);
+                    saved_ok = true;
+                }
+            }
+        }
+        if !saved_ok {
+            if let Ok(mut g) = self.active.lock()
+                && let Some(ref mut s) = *g
+                && s.id == sid
+            {
+                s.status = "failed".to_owned();
+                s.error = "Failed to save DeepAI account to vault.".to_owned();
+            }
+            return Err((500, "save_failed".to_owned()));
         }
         if let Ok(mut g) = self.active.lock()
             && let Some(ref mut s) = *g

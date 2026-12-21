@@ -275,11 +275,15 @@ impl FreebuffLoginHub {
             acct.insert("token".into(), json!(token));
             acct.insert("kind".into(), json!("bearer"));
             acct.insert("enabled".into(), json!(true));
+            let mut saved_ok = false;
             if let Some(mut settings) = crate::storage::load_settings(&state_dir)
                 && account_store::upsert_account(&mut settings, "freebuff", &acct).is_ok()
             {
-                account_store::sync_into_pool(&settings, "freebuff", &pool);
-                let _ = crate::storage::save_settings(&state_dir, settings);
+                let snap = settings.clone();
+                if crate::storage::save_settings(&state_dir, settings).is_ok() {
+                    account_store::sync_into_pool(&snap, "freebuff", &pool);
+                    saved_ok = true;
+                }
             }
             if let Ok(mut g) = self.active.lock()
                 && let Some(ref mut f) = *g
@@ -287,7 +291,12 @@ impl FreebuffLoginHub {
             {
                 f.email = email;
                 f.account_id = acct_id;
-                f.state = "done".to_owned();
+                if saved_ok {
+                    f.state = "done".to_owned();
+                } else {
+                    f.state = "error".to_owned();
+                    f.error = "Failed to save Freebuff account to vault.".to_owned();
+                }
             }
             return;
         }

@@ -151,6 +151,11 @@ pub(super) fn parse_expiry_ms(val: Option<&Value>, ttl_ms: u64) -> u64 {
             n as u64
         };
     }
+    if let Some(s) = val.and_then(Value::as_str)
+        && let Some(ms) = super::native_zai_client::parse_rfc3339_ms(s)
+    {
+        return ms;
+    }
     now_ms().saturating_add(ttl_ms)
 }
 

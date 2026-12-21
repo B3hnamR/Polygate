@@ -457,7 +457,7 @@ pub async fn try_handle(
             })))
         }
         (&Method::GET, "/admin/freebuff/login/status") => {
-            Some(ok_json(state.providers.freebuff_login.status()))
+            Some(ok_json(json!({ "login": state.providers.freebuff_login.status() })))
         }
         (&Method::POST, "/admin/freebuff/login/cancel") => {
             Some(ok_json(state.providers.freebuff_login.cancel()))

@@ -419,7 +419,7 @@ pub fn handle_accounts_action(state: &StandaloneState, provider: &str, val: &Val
             if !valid {
                 return err_json(StatusCode::BAD_REQUEST, "Invalid scheduling strategy.");
             }
-            if !prev.is_empty() && prev != strategy {
+            if prev != strategy {
                 return err_json(
                     StatusCode::CONFLICT,
                     "Scheduling changed. Reopen scheduling.",
@@ -483,17 +483,46 @@ pub fn handle_accounts_action(state: &StandaloneState, provider: &str, val: &Val
             }))
         }
         "exportAll" => {
+            if provider == "workbuddy" {
+                return err_json(StatusCode::BAD_REQUEST, "Unsupported account action.");
+            }
             let accounts: Vec<Value> = settings
                 .get(provider)
                 .and_then(|p| p.get("accounts"))
                 .and_then(Value::as_array)
-                .cloned()
+                .map(|arr| {
+                    arr.iter()
+                        .map(|a| {
+                            let mut obj = json!({
+                                "user_id": a.get("uid").or_else(|| a.get("id")).cloned().unwrap_or(json!("")),
+                                "user_name": a.get("name").cloned().unwrap_or(json!("")),
+                                "email": a.get("email").cloned().unwrap_or(json!("")),
+                                "account_token": a.get("token").cloned().unwrap_or(json!("")),
+                                "refresh_token": a.get("refresh").or_else(|| a.get("refreshToken")).cloned().unwrap_or(json!("")),
+                                "expires_at": a.get("expires").or_else(|| a.get("expiresAt")).cloned().unwrap_or(json!(0)),
+                                "group": a.get("group").cloned().unwrap_or(json!("")),
+                                "disabled": a.get("disabled").cloned().unwrap_or(json!(false)),
+                            });
+                            if let Some(sess) = a.get("session")
+                                && let Some(m) = obj.as_object_mut()
+                            {
+                                m.insert("session".into(), sess.clone());
+                            }
+                            obj
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
-            ok_json(json!({
+            let mut resp = ok_json(json!({
                 "format": format!("polygate-{provider}-accounts"),
                 "version": 1,
                 "accounts": accounts,
-            }))
+            }));
+            resp.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-store, private"),
+            );
+            resp
         }
         "group" | "remark" | "pause" | "resume" | "remove" | "activate" | "invalidate" => {
             let uid = val.get("uid").and_then(Value::as_str).unwrap_or("");
@@ -559,19 +588,40 @@ pub fn handle_accounts_action(state: &StandaloneState, provider: &str, val: &Val
         }
         "purgeUnusable" => {
             let mut removed = 0usize;
-            if let Some(arr) = settings
-                .get_mut(provider)
-                .and_then(|p| p.get_mut("accounts"))
-                .and_then(Value::as_array_mut)
+            if let Some(sec) = settings.get_mut(provider).and_then(Value::as_object_mut)
+                && let Some(arr) = sec.get_mut("accounts").and_then(Value::as_array_mut)
             {
                 let before = arr.len();
                 arr.retain(|a| {
                     let disabled = a.get("disabled").and_then(Value::as_bool).unwrap_or(false);
                     let exceeded = a.get("exceeded").and_then(Value::as_bool).unwrap_or(false);
-                    let zero = a.get("credits").and_then(Value::as_i64) == Some(0);
+                    let zero = a
+                        .get("credits")
+                        .and_then(Value::as_f64)
+                        .is_some_and(|c| c <= 0.0);
                     !(disabled || exceeded || zero)
                 });
                 removed = before - arr.len();
+                if removed > 0 {
+                    let keep: std::collections::HashSet<String> = arr
+                        .iter()
+                        .filter_map(|a| {
+                            a.get("uid")
+                                .or_else(|| a.get("id"))
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                        })
+                        .collect();
+                    for key in ["selected", "next"] {
+                        if sec
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .is_some_and(|u| !keep.contains(u))
+                        {
+                            sec.remove(key);
+                        }
+                    }
+                }
             }
             if removed > 0
                 && let Err(r) = save_and_sync(state, provider, settings)
@@ -593,7 +643,12 @@ pub fn handle_accounts_action(state: &StandaloneState, provider: &str, val: &Val
                     .get("uid")
                     .or_else(|| a.get("id"))
                     .and_then(Value::as_str)?;
+                let credits_ok = a
+                    .get("credits")
+                    .and_then(Value::as_f64)
+                    .is_none_or(|c| c > 0.0);
                 let ok = uid != selected
+                    && credits_ok
                     && !a.get("paused").and_then(Value::as_bool).unwrap_or(false)
                     && !a.get("disabled").and_then(Value::as_bool).unwrap_or(false)
                     && !a.get("exceeded").and_then(Value::as_bool).unwrap_or(false)

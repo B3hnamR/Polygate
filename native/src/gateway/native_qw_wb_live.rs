@@ -107,14 +107,15 @@ pub async fn handle_async_action(
             };
             let resp = match req.send().await {
                 Ok(r) => r,
-                Err(e) => {
+                Err(_) => {
                     state.providers.qwenwork_login.clear_busy(sid);
-                    return Some(err_json(
-                        StatusCode::BAD_GATEWAY,
-                        &format!("Cannot reach QwenWork: {e}"),
-                    ));
+                    return Some(ok_json(json!({ "done": false })));
                 }
             };
+            if matches!(resp.status().as_u16(), 404 | 502 | 503 | 504) {
+                state.providers.qwenwork_login.clear_busy(sid);
+                return Some(ok_json(json!({ "done": false })));
+            }
             let doc: Value = resp.json().await.unwrap_or(json!({}));
             let d = doc.get("data").unwrap_or(&doc);
             let tok = d
@@ -292,7 +293,7 @@ pub async fn handle_async_action(
             if tok_obj.is_none() {
                 let url = format!(
                     "{auth_origin}/v2/plugin/auth/token?state={}",
-                    pend.remote_state
+                    super::native_relay_deploy::pct_encode(&pend.remote_state)
                 );
                 let Ok(req) = native_exit_resolver::request_for_exit(
                     client,
@@ -313,6 +314,13 @@ pub async fn handle_async_action(
                         .finish_busy(sid, None, false);
                     return Some(err_json(StatusCode::BAD_GATEWAY, "Cannot reach WorkBuddy."));
                 };
+                if !resp.status().is_success() {
+                    state
+                        .providers
+                        .workbuddy_login
+                        .finish_busy(sid, None, false);
+                    return Some(ok_json(json!({ "done": false })));
+                }
                 let doc: Value = resp.json().await.unwrap_or(json!({}));
                 let code = doc.get("code").and_then(Value::as_i64).unwrap_or(0);
                 if matches!(code, 11217 | 12151) {
@@ -321,6 +329,13 @@ pub async fn handle_async_action(
                         .workbuddy_login
                         .finish_busy(sid, None, false);
                     return Some(ok_json(json!({ "done": false })));
+                }
+                if code != 0 {
+                    state
+                        .providers
+                        .workbuddy_login
+                        .finish_busy(sid, None, false);
+                    return Some(err_json(StatusCode::BAD_GATEWAY, "WorkBuddy rejected token poll."));
                 }
                 let d = doc.get("data").cloned().unwrap_or(doc);
                 if d.get("accessToken")
@@ -340,7 +355,7 @@ pub async fn handle_async_action(
             let access = tok.get("accessToken").and_then(Value::as_str).unwrap_or("");
             let url = format!(
                 "{auth_origin}/v2/plugin/login/account?state={}",
-                pend.remote_state
+                super::native_relay_deploy::pct_encode(&pend.remote_state)
             );
             let Ok(req) =
                 native_exit_resolver::request_for_exit(client, &exit, reqwest::Method::GET, &url)
