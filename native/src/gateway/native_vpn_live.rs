@@ -192,7 +192,7 @@ pub fn connect_service(state: &StandaloneState, service: &str, settings: &Value)
             let cfg_path = vpn_dir.join("usque.json");
             if !cfg_path.is_file() {
                 return json!({
-                    "ok": true,
+                    "ok": false,
                     "installed": true,
                     "running": false,
                     "path": path.to_string_lossy(),
@@ -220,7 +220,18 @@ pub fn connect_service(state: &StandaloneState, service: &str, settings: &Value)
         "psiphon" => {
             let cfg = settings.get("psiphon").unwrap_or(&Value::Null);
             let port = cfg.get("port").and_then(Value::as_u64).unwrap_or(40001) as u16;
-            let region = cfg.get("region").and_then(Value::as_str);
+            let region = cfg
+                .get("pinned")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    cfg.get("regions")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| cfg.get("region").and_then(Value::as_str).filter(|s| !s.is_empty()));
             let psi_dir = vpn_dir.join("psiphon");
             let _ = std::fs::create_dir_all(&psi_dir);
             let doc = match vpn_config::build_psiphon_config(
@@ -265,7 +276,7 @@ pub fn connect_service(state: &StandaloneState, service: &str, settings: &Value)
                 || endpoint.is_empty()
             {
                 return json!({
-                    "ok": true,
+                    "ok": false,
                     "installed": true,
                     "running": false,
                     "path": path.to_string_lossy(),

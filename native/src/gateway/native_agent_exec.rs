@@ -73,11 +73,64 @@ pub async fn execute_tool(
 
 pub fn built_in_tool_schemas() -> Vec<Value> {
     vec![
-        json!({ "name": "read_file", "description": "Read a sandboxed workspace file" }),
-        json!({ "name": "write_file", "description": "Atomically write a sandboxed workspace file" }),
-        json!({ "name": "list_dir", "description": "List files inside a workspace directory" }),
-        json!({ "name": "search_text", "description": "Search literal text across workspace files" }),
-        json!({ "name": "run_command", "description": "Run a bounded command inside the workspace" }),
+        json!({
+            "name": "read_file",
+            "description": "Read a sandboxed workspace file",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Relative path inside the workspace" }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "write_file",
+            "description": "Atomically write a sandboxed workspace file",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Relative path inside the workspace" },
+                    "content": { "type": "string", "description": "Full UTF-8 file contents" }
+                },
+                "required": ["path", "content"]
+            }
+        }),
+        json!({
+            "name": "list_dir",
+            "description": "List files inside a workspace directory",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Relative directory path (default '.')" }
+                }
+            }
+        }),
+        json!({
+            "name": "search_text",
+            "description": "Search literal text across workspace files",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Literal search string" },
+                    "path": { "type": "string", "description": "Optional relative subdirectory" }
+                },
+                "required": ["query"]
+            }
+        }),
+        json!({
+            "name": "run_command",
+            "description": "Run a bounded command inside the workspace",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "program": { "type": "string", "description": "Executable name or path" },
+                    "args": { "type": "array", "items": { "type": "string" }, "description": "Command arguments" },
+                    "timeoutMs": { "type": "integer", "description": "Timeout in milliseconds (default 15000)" }
+                },
+                "required": ["program"]
+            }
+        }),
     ]
 }
 

@@ -167,9 +167,22 @@ pub(super) async fn deploy_vercel(
     let aliases = d.get("alias").and_then(Value::as_array);
     let alias = aliases
         .and_then(|arr| {
+            let is_ephemeral = |a: &str| {
+                a.split('-').any(|seg| {
+                    seg.len() == 9
+                        && seg.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                        && seg.bytes().any(|b| b.is_ascii_digit())
+                        && seg.bytes().any(|b| b.is_ascii_lowercase())
+                })
+            };
             arr.iter()
                 .filter_map(Value::as_str)
-                .find(|a| a.ends_with(".vercel.app"))
+                .find(|a| a.ends_with(".vercel.app") && !is_ephemeral(a))
+                .or_else(|| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .find(|a| a.ends_with(".vercel.app"))
+                })
                 .or_else(|| arr.first().and_then(Value::as_str))
         })
         .or_else(|| d.get("url").and_then(Value::as_str))
@@ -354,6 +367,20 @@ pub(super) async fn deploy_netlify(
     )
     .await?;
     if !(200..300).contains(&fn_st) {
+        if i.update.is_none() {
+            let _ = api_json(
+                client,
+                exit.clone(),
+                "Netlify",
+                &format!("{}/sites/{}", ep.netlify, pct_encode(&site_id)),
+                "DELETE",
+                &i.token,
+                None,
+                &[],
+                &secrets,
+            )
+            .await;
+        }
         return Err((
             502,
             format!(
@@ -391,6 +418,26 @@ pub(super) async fn deploy_netlify(
             &secrets,
         )
         .await?;
+    }
+    if deploy.get("state").and_then(Value::as_str) != Some("ready") {
+        if i.update.is_none() {
+            let _ = api_json(
+                client,
+                exit.clone(),
+                "Netlify",
+                &format!("{}/sites/{}", ep.netlify, pct_encode(&site_id)),
+                "DELETE",
+                &i.token,
+                None,
+                &[],
+                &secrets,
+            )
+            .await;
+        }
+        return Err((
+            502,
+            "Netlify did not finish publishing the relay within two minutes.".into(),
+        ));
     }
     let host = site
         .get("default_domain")
@@ -446,6 +493,28 @@ pub(super) async fn deploy_cloudflare(
     let secrets = [i.token.as_str(), access];
     let base = format!("{}/accounts/{account}", ep.cloudflare);
     let name = named(i, "polygate-relay")?;
+    if i.update.is_none() {
+        let mut ch = BTreeMap::new();
+        ch.insert("authorization".into(), format!("Bearer {}", i.token));
+        if let Ok((st, _, _)) = send_platform(
+            client,
+            exit.clone(),
+            &format!("{base}/workers/scripts/{}", pct_encode(&name)),
+            "GET",
+            ch,
+            None,
+            None,
+            None,
+        )
+        .await
+            && (200..300).contains(&st)
+        {
+            return Err((
+                409,
+                format!("A Cloudflare Worker named {name} already exists. Pick another name."),
+            ));
+        }
+    }
     let sub_doc = api_json(
         client,
         exit.clone(),
@@ -499,9 +568,9 @@ pub(super) async fn deploy_cloudflare(
             ),
         ));
     }
-    api_json(
+    if let Err(err) = api_json(
         client,
-        exit,
+        exit.clone(),
         "Cloudflare",
         &format!("{base}/workers/scripts/{}/subdomain", pct_encode(&name)),
         "POST",
@@ -510,7 +579,25 @@ pub(super) async fn deploy_cloudflare(
         &[],
         &secrets,
     )
-    .await?;
+    .await
+    {
+        if i.update.is_none() {
+            let mut dh = BTreeMap::new();
+            dh.insert("authorization".into(), format!("Bearer {}", i.token));
+            let _ = send_platform(
+                client,
+                exit,
+                &format!("{base}/workers/scripts/{}", pct_encode(&name)),
+                "DELETE",
+                dh,
+                None,
+                None,
+                None,
+            )
+            .await;
+        }
+        return Err(err);
+    }
     Ok((
         name.clone(),
         format!("https://{name}.{sub}.workers.dev"),
@@ -567,6 +654,26 @@ pub(super) async fn deploy_deno(
         .and_then(|u| u.site_id.clone())
         .unwrap_or_default();
     if i.update.is_none() {
+        let mut ch = BTreeMap::new();
+        ch.insert("authorization".into(), format!("Bearer {}", i.token));
+        if let Ok((st, _, _)) = send_platform(
+            client,
+            exit.clone(),
+            &format!("{}/apps/{}", ep.deno, pct_encode(&name)),
+            "GET",
+            ch,
+            None,
+            None,
+            None,
+        )
+        .await
+            && (200..300).contains(&st)
+        {
+            return Err((
+                409,
+                format!("A Deno Deploy app named {name} already exists. Pick another name."),
+            ));
+        }
         let created = api_json(
             client,
             exit.clone(),

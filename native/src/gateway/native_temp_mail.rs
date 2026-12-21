@@ -65,9 +65,30 @@ pub async fn temptf_test(
         .await
         .map_err(|e| format!("temp.tf request failed: {e}"))?;
     let status = resp.status().as_u16();
+    let retry_after = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let text = resp.text().await.unwrap_or_default();
     if status >= 400 {
-        return Err(format!("temp.tf HTTP {status}"));
+        let detail = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .or_else(|| v.get("message"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        let mut msg = format!("temp.tf HTTP {status}");
+        if !detail.is_empty() {
+            msg.push_str(&format!(": {detail}"));
+        }
+        if let Some(ra) = retry_after.filter(|s| !s.is_empty()) {
+            msg.push_str(&format!(" (retry after {ra}s)"));
+        }
+        return Err(msg);
     }
     let raw: Value =
         serde_json::from_str(&text).map_err(|_| "temp.tf returned non-JSON response".to_owned())?;

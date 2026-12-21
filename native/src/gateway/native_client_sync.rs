@@ -252,7 +252,7 @@ pub fn inspect_kilo_config(settings: &Value, explicit_path: Option<&Path>) -> Va
                     total += 1;
                     if mcfg
                         .get("reasoning")
-                        .is_some_and(|v| v != &Value::Bool(false))
+                        .is_some_and(|v| !v.is_null() && v != &Value::Bool(false))
                         || mcfg.get("variants").is_some()
                     {
                         flagged += 1;
@@ -348,12 +348,13 @@ pub fn sync_kilo_reasoning(settings: &Value, explicit_path: Option<&Path>, dry_r
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let backup = PathBuf::from(format!("{}.bak-{stamp}", path.to_string_lossy()));
-    let tmp = path.with_extension("tmp");
+    let tmp = PathBuf::from(format!("{}.{stamp}.tmp", path.to_string_lossy()));
     let rendered = serde_json::to_string_pretty(&doc).unwrap_or_default();
     if std::fs::copy(&path, &backup).is_err()
         || std::fs::write(&tmp, rendered).is_err()
         || std::fs::rename(&tmp, &path).is_err()
     {
+        let _ = std::fs::remove_file(&tmp);
         return json!({ "ok": false, "changed": 0, "models": [], "backup": "", "path": status["path"], "error": "Failed writing Kilo config backup/update" });
     }
     json!({
