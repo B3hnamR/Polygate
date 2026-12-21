@@ -99,6 +99,12 @@ pub async fn try_handle(
             "installed": false,
             "error": "External agent CLI engine install is optional; the built-in native Agent loop is active."
         }))),
+        (&Method::POST, "/admin/agent/engine/start") => Some(ok_json(json!({
+            "ok": true,
+            "state": "not_installed",
+            "installed": false,
+            "message": "Built-in native Agent loop is ready; optional external CLI engine is not installed."
+        }))),
         (&Method::POST, "/admin/agent/engine/install/cancel")
         | (&Method::POST, "/admin/agent/engine/stop") => {
             Some(ok_json(json!({ "ok": true, "running": false })))
@@ -144,6 +150,15 @@ pub async fn try_handle(
                 .cloned()
                 .unwrap_or_else(|| json!([]));
             Some(ok_json(json!({ "folders": folders, "scratch": "" })))
+        }
+        (&Method::GET, "/admin/agent/trust") => {
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let trusted = s
+                .pointer("/agent/trustedFolders")
+                .or_else(|| s.pointer("/agent/trust"))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            Some(ok_json(json!({ "folders": trusted, "trusted": trusted })))
         }
         (&Method::POST, "/admin/agent/trust/allow") => {
             let val = match read_json(body).await {

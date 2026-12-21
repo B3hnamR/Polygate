@@ -205,14 +205,21 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let url = val.get("url").and_then(Value::as_str).unwrap_or("");
-            if url.is_empty() {
+            let explicit_url = val.get("url").and_then(Value::as_str).unwrap_or("").trim();
+            let resolved_url = if !explicit_url.is_empty() {
+                explicit_url.to_owned()
+            } else if let Some(id) = val.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                state.mcp.server_url(id).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            if resolved_url.is_empty() {
                 return Some(bad_req("missing_url"));
             }
             let started = std::time::Instant::now();
             match super::native_mcp_client::http_rpc(
                 &state.backend.client,
-                url,
+                &resolved_url,
                 "tools/list",
                 json!({}),
             )
@@ -384,24 +391,54 @@ pub async fn try_handle(
                 Err(r) => return Some(r),
             };
             let select = val.get("select").and_then(Value::as_bool).unwrap_or(false);
-            let next_route = if select { "proxy-pool" } else { "direct" };
-            Some(update_section(state, "routeId", json!(next_route)))
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            if let Some(root) = settings.as_object_mut() {
+                let current = root
+                    .get("routeId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("direct")
+                    .to_owned();
+                if select {
+                    if current != "proxy-pool" {
+                        root.insert("previousRouteId".into(), json!(current));
+                    }
+                    root.insert("routeId".into(), json!("proxy-pool"));
+                } else {
+                    let prev = root
+                        .remove("previousRouteId")
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                        .filter(|s| !s.is_empty() && s != "proxy-pool")
+                        .unwrap_or_else(|| "direct".to_owned());
+                    root.insert("routeId".into(), json!(prev));
+                }
+            }
+            Some(save_settings(state, settings))
         }
         (&Method::POST, "/admin/proxy/attach") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let mut added = 0usize;
+            let mut urls: Vec<String> = Vec::new();
+            if let Some(u) = val.get("url").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                urls.push(u.to_owned());
+            }
             if let Some(arr) = val.get("urls").and_then(Value::as_array) {
-                let offset = state.proxies.total_count();
-                for (i, item) in arr.iter().enumerate() {
-                    if let Some(u) = item.as_str()
-                        && proxy_pool::validate_proxy_url(u).is_ok()
-                        && state.proxies.add(format!("px-{}", offset + i), u).is_ok()
-                    {
-                        added += 1;
+                for item in arr {
+                    if let Some(u) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        urls.push(u.to_owned());
                     }
+                }
+            }
+            let mut added = 0usize;
+            let offset = state.proxies.total_count();
+            for (i, u) in urls.iter().enumerate() {
+                if proxy_pool::validate_proxy_url(u).is_ok()
+                    && state.proxies.add(format!("px-{}", offset + i), u).is_ok()
+                {
+                    added += 1;
                 }
             }
             if val.get("select").and_then(Value::as_bool) == Some(true)

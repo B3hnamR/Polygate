@@ -81,25 +81,20 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let id = val
+            let explicit_id = val
                 .get("id")
                 .and_then(Value::as_str)
+                .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map_or_else(|| uuid::Uuid::new_v4().simple().to_string(), str::to_owned);
+                .map(str::to_owned);
             let name = val
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim()
                 .to_owned();
-            if name.is_empty() {
+            if name.is_empty() && explicit_id.is_none() {
                 return Some(bad_req("missing_name"));
-            }
-            if let Some(obj) = val.as_object_mut() {
-                obj.insert("id".into(), json!(id));
-                obj.insert("name".into(), json!(name));
-                obj.entry("enabled").or_insert(json!(true));
-                obj.entry("models").or_insert(json!([]));
             }
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
@@ -108,23 +103,52 @@ pub async fn try_handle(
                 return Some(bad_req("corrupt_settings"));
             };
             let chains = root.entry("chains").or_insert_with(|| json!([]));
-            if let Some(arr) = chains.as_array_mut() {
-                if let Some(pos) = arr
-                    .iter()
-                    .position(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
-                {
-                    arr[pos] = val.clone();
+            let saved_chain = if let Some(arr) = chains.as_array_mut() {
+                if let Some(id) = explicit_id {
+                    let Some(pos) = arr
+                        .iter()
+                        .position(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                    else {
+                        return Some(super::direct::json_response(
+                            StatusCode::NOT_FOUND,
+                            json!({ "error": "Chain not found" }),
+                        ));
+                    };
+                    if let (Some(dst), Some(src)) = (arr[pos].as_object_mut(), val.as_object()) {
+                        for (k, v) in src {
+                            if k != "id" {
+                                dst.insert(k.clone(), v.clone());
+                            }
+                        }
+                        if !name.is_empty() {
+                            dst.insert("name".into(), json!(name));
+                        }
+                    }
+                    arr[pos].clone()
                 } else {
+                    if arr.len() >= 100 {
+                        return Some(bad_req("Up to 100 chains are supported."));
+                    }
+                    let id = uuid::Uuid::new_v4().simple().to_string();
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("id".into(), json!(id));
+                        obj.insert("name".into(), json!(name));
+                        obj.entry("enabled").or_insert(json!(true));
+                        obj.entry("models").or_insert(json!([]));
+                    }
                     arr.push(val.clone());
+                    val
                 }
-            }
+            } else {
+                return Some(bad_req("corrupt_settings"));
+            };
             if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
                 return Some(super::direct::json_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     json!({ "error": "save_failed" }),
                 ));
             }
-            Some(ok_json(json!({ "ok": true, "chain": val })))
+            Some(ok_json(json!({ "ok": true, "chain": saved_chain })))
         }
         (&Method::POST, "/admin/chains/delete") => {
             let val = match read_json(body).await {
