@@ -262,9 +262,22 @@ pub async fn handle_relay_deploy(
         account_id,
         update: None,
     };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let (_, exit) =
+        match super::native_exit_resolver::resolve_exit(&settings, None, &state.proxies, now) {
+            Ok(pair) => pair,
+            Err(msg) => {
+                return (
+                    axum::http::StatusCode::BAD_GATEWAY,
+                    json!({ "ok": false, "error": msg }),
+                );
+            }
+        };
     match native_relay_deploy::deploy_relay(
         &state.backend.client,
-        super::compatible_exit::Exit::Direct {},
+        exit,
         &Endpoints::default(),
         input,
     )
@@ -471,9 +484,22 @@ pub async fn handle_relay_update(
                 .map(str::to_owned),
         }),
     };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let (_, exit) =
+        match super::native_exit_resolver::resolve_exit(&settings, None, &state.proxies, now) {
+            Ok(pair) => pair,
+            Err(msg) => {
+                return (
+                    axum::http::StatusCode::BAD_GATEWAY,
+                    json!({ "ok": false, "error": msg }),
+                );
+            }
+        };
     match native_relay_deploy::deploy_relay(
         &state.backend.client,
-        super::compatible_exit::Exit::Direct {},
+        exit,
         &Endpoints::default(),
         input,
     )
@@ -566,9 +592,26 @@ pub async fn handle_relay_remove(
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .or_else(|| deployed.get("account").and_then(Value::as_str));
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let (_, exit) = match super::native_exit_resolver::resolve_exit(
+                &settings,
+                None,
+                &state.proxies,
+                now,
+            ) {
+                Ok(pair) => pair,
+                Err(msg) => {
+                    return (
+                        axum::http::StatusCode::BAD_GATEWAY,
+                        json!({ "ok": false, "error": msg }),
+                    );
+                }
+            };
             if let Err((st, msg)) = native_relay_deploy::remove_from_platform(
                 &state.backend.client,
-                super::compatible_exit::Exit::Direct {},
+                exit,
                 &Endpoints::default(),
                 platform,
                 &token,

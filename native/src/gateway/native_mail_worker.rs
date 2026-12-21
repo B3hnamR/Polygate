@@ -384,11 +384,32 @@ pub async fn handle_route(
     let mut settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let (acct, token, email, worker_name) = creds_from_body_or_settings(&val, &settings, scope);
     let ep = MailEndpoints::default();
+    let mail_route = settings
+        .get(scope)
+        .and_then(|s| s.get("mailRouteId"))
+        .and_then(|v| {
+            v.as_str()
+                .or_else(|| v.get("routeId").and_then(Value::as_str))
+        });
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let (_, exit) =
+        match super::native_exit_resolver::resolve_exit(&settings, mail_route, &state.proxies, now)
+        {
+            Ok(pair) => pair,
+            Err(msg) => {
+                return (
+                    axum::http::StatusCode::BAD_GATEWAY,
+                    json!({ "ok": false, "error": msg }),
+                );
+            }
+        };
     let result = match action {
         "preflight" => {
             preflight(
                 &state.backend.client,
-                Exit::Direct {},
+                exit,
                 &ep,
                 &acct,
                 &token,
@@ -405,7 +426,7 @@ pub async fn handle_route(
                 .map(str::to_owned);
             match deploy(
                 &state.backend.client,
-                Exit::Direct {},
+                exit,
                 &ep,
                 &acct,
                 &token,
@@ -455,7 +476,7 @@ pub async fn handle_route(
                         .and_then(Value::as_str)
                 })
                 .unwrap_or("");
-            test_inbox(&state.backend.client, Exit::Direct {}, url, secret).await
+            test_inbox(&state.backend.client, exit, url, secret).await
         }
     };
     match result {

@@ -78,12 +78,16 @@ pub fn resolve_exit(
 }
 
 /// Builds a `reqwest::Client` bound strictly to `exit` (never falling back to Direct).
+/// Rejects `Exit::Relay` because relays require URL rewriting and signing headers via `Exit::relay`.
 pub fn reqwest_client_for_exit(
     direct: &reqwest::Client,
     exit: &Exit,
 ) -> Result<reqwest::Client, String> {
     match exit {
-        Exit::Direct {} | Exit::Relay { .. } => Ok(direct.clone()),
+        Exit::Direct {} => Ok(direct.clone()),
+        Exit::Relay { .. } => Err(
+            "Relay routes require relay header signing and cannot use a plain client".to_owned(),
+        ),
         Exit::Proxy { url } => {
             let proxy = reqwest::Proxy::all(url).map_err(|e| format!("Invalid proxy URL: {e}"))?;
             reqwest::Client::builder()
@@ -122,7 +126,9 @@ mod tests {
 
         let (rid, rexit) = resolve_exit(&settings, Some("rel1"), &pool, 1000).unwrap();
         assert_eq!(rid, "rel1");
-        assert!(matches!(rexit, Exit::Relay { key: Some(k), .. } if k == "rk"));
+        assert!(matches!(rexit, Exit::Relay { key: Some(ref k), .. } if k == "rk"));
+        // Plain reqwest client must refuse Relay exits rather than silently leaking Direct.
+        assert!(reqwest_client_for_exit(&reqwest::Client::new(), &rexit).is_err());
 
         pool.add("p1", "socks5://127.0.0.1:1080").unwrap();
         let (pid, _) = resolve_exit(&settings, Some("proxy-pool"), &pool, 1000).unwrap();
