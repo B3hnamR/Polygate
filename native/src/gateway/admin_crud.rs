@@ -21,6 +21,29 @@ fn ensure_array<'a>(
     entry.as_array_mut().ok_or("invalid_settings")
 }
 
+fn same_server(a: Option<&str>, b: Option<&str>) -> bool {
+    let parse = |raw: Option<&str>| -> Option<(String, String, Option<u16>)> {
+        let s = raw?.trim();
+        if s.is_empty() {
+            return None;
+        }
+        let u = url::Url::parse(s).ok()?;
+        Some((
+            u.scheme().to_ascii_lowercase(),
+            u.host_str()?.to_ascii_lowercase(),
+            u.port_or_known_default(),
+        ))
+    };
+    matches!((parse(a), parse(b)), (Some(x), Some(y)) if x == y)
+}
+
+fn is_local_url(raw: &str) -> bool {
+    let Ok(u) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "::1"))
+}
+
 pub fn upsert_provider(
     settings: &mut Value,
     input: &Map<String, Value>,
@@ -36,8 +59,14 @@ pub fn upsert_provider(
         .position(|p| p.get("id").and_then(Value::as_str) == Some(id))
     {
         let mut next = list[pos].as_object().cloned().unwrap_or_default();
+        let old_url = next.get("baseUrl").and_then(Value::as_str).map(str::to_owned);
+        let new_url = input.get("baseUrl").and_then(Value::as_str);
+        let url_changed = new_url.is_some() && !same_server(new_url, old_url.as_deref());
         for (k, v) in input {
             if k == "apiKey" && v.as_str() == Some(MASK) {
+                if url_changed {
+                    return Err("reenter_secret_for_new_server");
+                }
                 continue;
             }
             next.insert(k.clone(), v.clone());
@@ -64,6 +93,9 @@ pub fn upsert_provider(
 }
 
 pub fn delete_provider(settings: &mut Value, id: &str) -> Result<(), &'static str> {
+    if id == "opencode" {
+        return Err("protected_provider");
+    }
     let list = ensure_array(settings, "providers")?;
     let before = list.len();
     list.retain(|p| p.get("id").and_then(Value::as_str) != Some(id));
@@ -82,6 +114,12 @@ pub fn upsert_route(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .ok_or("missing_id")?;
+    if let Some(u) = input.get("url").and_then(Value::as_str)
+        && u.starts_with("http://")
+        && !is_local_url(u)
+    {
+        return Err("insecure_relay_url");
+    }
     let list = ensure_array(settings, "routes")?;
     if let Some(pos) = list
         .iter()
@@ -94,9 +132,23 @@ pub fn upsert_route(
         {
             return Err("ephemeral_route");
         }
+        if list[pos]
+            .get("managed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || matches!(id, "direct" | "proxy-pool" | "deepai-clean")
+        {
+            return Err("protected_route");
+        }
         let mut next = list[pos].as_object().cloned().unwrap_or_default();
+        let old_url = next.get("url").and_then(Value::as_str).map(str::to_owned);
+        let new_url = input.get("url").and_then(Value::as_str);
+        let url_changed = new_url.is_some() && !same_server(new_url, old_url.as_deref());
         for (k, v) in input {
             if k == "token" && v.as_str() == Some(MASK) {
+                if url_changed {
+                    return Err("reenter_secret_for_new_server");
+                }
                 continue;
             }
             next.insert(k.clone(), v.clone());
@@ -116,17 +168,36 @@ pub fn upsert_route(
 }
 
 pub fn delete_route(settings: &mut Value, id: &str) -> Result<(), &'static str> {
-    if id == "direct" {
+    if matches!(id, "direct" | "proxy-pool" | "psiphon" | "surfshark") {
         return Err("protected_route");
     }
     if settings.get("routeId").and_then(Value::as_str) == Some(id) {
         return Err("active_route");
     }
     let list = ensure_array(settings, "routes")?;
+    if list.iter().any(|r| {
+        r.get("id").and_then(Value::as_str) == Some(id)
+            && (r.get("ephemeral").and_then(Value::as_bool).unwrap_or(false)
+                || r.get("managed").and_then(Value::as_bool).unwrap_or(false))
+    }) {
+        return Err("protected_route");
+    }
     let before = list.len();
     list.retain(|r| r.get("id").and_then(Value::as_str) != Some(id));
     if list.len() == before {
         return Err("not_found");
+    }
+    // Strip deleted route ID from provider route lists.
+    if let Some(providers) = settings.get_mut("providers").and_then(Value::as_array_mut) {
+        for p in providers {
+            if let Some(ids) = p
+                .get_mut("routes")
+                .and_then(|r| r.get_mut("ids"))
+                .and_then(Value::as_array_mut)
+            {
+                ids.retain(|x| x.as_str() != Some(id));
+            }
+        }
     }
     Ok(())
 }
@@ -137,20 +208,27 @@ pub fn create_key(
     name: &str,
     value: &str,
 ) -> Result<Value, &'static str> {
-    if id.is_empty() || value.is_empty() {
-        return Err("invalid_key");
-    }
+    let real_id = if id.is_empty() {
+        uuid::Uuid::new_v4().to_string()
+    } else {
+        id.to_owned()
+    };
+    let real_val = if value.is_empty() {
+        format!("pg-{}", uuid::Uuid::new_v4().simple())
+    } else {
+        value.to_owned()
+    };
     let list = ensure_array(settings, "keys")?;
     if list
         .iter()
-        .any(|k| k.get("id").and_then(Value::as_str) == Some(id))
+        .any(|k| k.get("id").and_then(Value::as_str) == Some(real_id.as_str()))
     {
         return Err("duplicate_id");
     }
     let record = json!({
-        "id": id,
+        "id": real_id,
         "name": name,
-        "value": value,
+        "value": real_val,
         "enabled": true,
     });
     list.push(record.clone());
@@ -159,10 +237,33 @@ pub fn create_key(
 
 pub fn delete_key(settings: &mut Value, id: &str) -> Result<(), &'static str> {
     let list = ensure_array(settings, "keys")?;
+    if list.len() <= 1 && list.iter().any(|k| k.get("id").and_then(Value::as_str) == Some(id)) {
+        return Err("last_key");
+    }
     let before = list.len();
     list.retain(|k| k.get("id").and_then(Value::as_str) != Some(id));
     if list.len() == before {
         return Err("not_found");
+    }
+    if let Some(mcp) = settings.get_mut("mcp").and_then(Value::as_object_mut) {
+        if let Some(bks) = mcp.get_mut("builtinKeys").and_then(Value::as_array_mut) {
+            bks.retain(|v| v.as_str() != Some(id));
+            if bks.is_empty() {
+                mcp.insert("builtin".into(), json!(false));
+            }
+        }
+        if let Some(srvs) = mcp.get_mut("servers").and_then(Value::as_array_mut) {
+            for srv in srvs {
+                if let Some(ks) = srv.get_mut("keys").and_then(Value::as_array_mut) {
+                    ks.retain(|v| v.as_str() != Some(id));
+                    if ks.is_empty()
+                        && let Some(so) = srv.as_object_mut()
+                    {
+                        so.insert("enabled".into(), json!(false));
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -236,6 +337,8 @@ mod tests {
             create_key(&mut settings, "k1", "Dup", "pg-2").unwrap_err(),
             "duplicate_id"
         );
+        assert_eq!(delete_key(&mut settings, "k1").unwrap_err(), "last_key");
+        create_key(&mut settings, "k2", "Second", "pg-2").unwrap();
         delete_key(&mut settings, "k1").unwrap();
     }
 }

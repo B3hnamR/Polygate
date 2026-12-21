@@ -75,6 +75,7 @@ mod native_https;
 mod native_inference;
 #[cfg(test)]
 mod native_live_tests;
+mod native_mail_probe;
 mod native_mail_worker;
 #[cfg(test)]
 mod native_mail_worker_tests;
@@ -88,6 +89,7 @@ mod native_oauth;
 mod native_protocols;
 mod native_provider_import;
 mod native_provider_ui_routes;
+mod native_proxy_routes;
 mod native_qw_wb_accounts;
 mod native_qw_wb_hubs;
 mod native_qw_wb_live;
@@ -107,6 +109,8 @@ mod native_temp_mail;
 mod native_vpn_live;
 mod native_vpn_status;
 mod native_zai_batch;
+mod native_zai_client;
+mod native_zai_gen_results;
 mod native_zai_generator;
 mod native_zai_import;
 mod native_zai_login;
@@ -259,7 +263,7 @@ impl Gateway {
                 state_dir,
                 started: std::time::Instant::now(),
                 db: crate::analytics::open(profile).await?,
-                url: "http://127.0.0.1:0".into(),
+                url: format!("http://{address}"),
                 client,
             };
             let router = native_mode::build_native_router(backend, &profile.join("agent"))?;

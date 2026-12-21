@@ -129,6 +129,59 @@ pub fn import_accounts(
     Ok(added)
 }
 
+pub fn upsert_account_auto_id(
+    settings: &mut Value,
+    provider: &str,
+    input: &Map<String, Value>,
+) -> Result<Value, &'static str> {
+    if input
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty())
+    {
+        return upsert_account(settings, provider, input);
+    }
+    let mut copy = input.clone();
+    copy.insert("id".into(), json!(uuid::Uuid::new_v4().to_string()));
+    upsert_account(settings, provider, &copy)
+}
+
+fn parse_expiry_ms(v: Option<&Value>) -> Option<u64> {
+    let val = v?;
+    if let Some(n) = val.as_u64() {
+        return Some(if n > 0 && n < 1_000_000_000_000 {
+            n.saturating_mul(1000)
+        } else {
+            n
+        });
+    }
+    if let Some(f) = val.as_f64()
+        && f.is_finite()
+        && f > 0.0
+    {
+        let n = f as u64;
+        return Some(if n < 1_000_000_000_000 {
+            n.saturating_mul(1000)
+        } else {
+            n
+        });
+    }
+    if let Some(s) = val.as_str() {
+        let t = s.trim();
+        if let Some(ms) = super::native_zai_client::parse_rfc3339_ms(t) {
+            return Some(ms);
+        }
+        if let Ok(n) = t.parse::<u64>() {
+            return Some(if n > 0 && n < 1_000_000_000_000 {
+                n.saturating_mul(1000)
+            } else {
+                n
+            });
+        }
+    }
+    None
+}
+
 /// Hydrates a provider's isolated `PoolCoordinator` from the encrypted vault JSON,
 /// pruning any in-memory accounts and affinity entries removed from settings.
 pub fn sync_into_pool(settings: &Value, provider: &str, pool: &PoolCoordinator) {
@@ -142,7 +195,12 @@ pub fn sync_into_pool(settings: &Value, provider: &str, pool: &PoolCoordinator) 
         return;
     };
     for item in arr {
-        let Some(id) = item.get("id").and_then(Value::as_str) else {
+        let Some(id) = item
+            .get("id")
+            .or_else(|| item.get("uid"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         let access_token = item
@@ -161,9 +219,10 @@ pub fn sync_into_pool(settings: &Value, provider: &str, pool: &PoolCoordinator) 
             access_token,
             refresh_token: item
                 .get("refreshToken")
+                .or_else(|| item.get("refresh"))
                 .and_then(Value::as_str)
                 .map(str::to_owned),
-            expires_at_ms: item.get("expiresAt").and_then(Value::as_u64),
+            expires_at_ms: parse_expiry_ms(item.get("expiresAt").or_else(|| item.get("expires"))),
             credits: item.get("credits").and_then(Value::as_f64),
             paused: item.get("paused").and_then(Value::as_bool).unwrap_or(false),
             disabled: item
@@ -176,6 +235,7 @@ pub fn sync_into_pool(settings: &Value, provider: &str, pool: &PoolCoordinator) 
                 .unwrap_or(false),
             cooldown_until_ms: item
                 .get("cooldownUntil")
+                .or_else(|| item.get("cooldown"))
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
             last_used_ms: 0,
@@ -195,6 +255,15 @@ pub fn export_accounts(settings: &Value, provider: &str) -> Result<Value, &'stat
         .cloned()
         .unwrap_or_default();
     Ok(json!({ "provider": provider, "accounts": arr }))
+}
+
+pub fn no_store_json(status: axum::http::StatusCode, val: Value) -> axum::response::Response {
+    let mut resp = super::direct::json_response(status, val);
+    resp.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store, private"),
+    );
+    resp
 }
 
 #[cfg(test)]

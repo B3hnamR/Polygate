@@ -57,12 +57,18 @@ fn provider_summary(state: &StandaloneState, provider: &str) -> Response {
         .cloned()
         .unwrap_or_else(|| json!({}));
     let ready = pool_for(state, provider).map_or(0, |p| p.ready_count(now_ms()));
+    let total = accounts.len();
     ok_json(json!({
         "provider": provider,
         "accounts": accounts,
+        "pool": {
+            "total": total,
+            "ready": ready,
+            "cooling": total.saturating_sub(ready),
+        },
         "settings": cfg,
         "ready": ready,
-        "total": accounts.len(),
+        "total": total,
     }))
 }
 
@@ -71,6 +77,36 @@ fn freebuff_snapshot(state: &StandaloneState, settings: &Value) -> Value {
     let cfg = super::native_qw_wb_accounts::public_freebuff_settings(settings);
     let ready = state.providers.freebuff.pool.ready_count(now_ms());
     let total = accounts.len();
+    let raw_accounts = settings
+        .get("freebuff")
+        .and_then(|f| f.get("accounts"))
+        .and_then(Value::as_array);
+    let cookie_count = raw_accounts
+        .map(|arr| {
+            arr.iter()
+                .filter(|a| {
+                    a.get("cookie")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                        || a.get("kind").and_then(Value::as_str) == Some("cookie")
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    let enabled_count = raw_accounts
+        .map(|arr| {
+            arr.iter()
+                .filter(|a| a.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+                .count()
+        })
+        .unwrap_or(total);
+    let total_freebucks: f64 = raw_accounts
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|a| a.get("freebucks").and_then(Value::as_f64))
+                .sum()
+        })
+        .unwrap_or(0.0);
     let cached_models = state.providers.freebuff.cached_models();
     let pending = settings
         .get("freebuff")
@@ -93,17 +129,18 @@ fn freebuff_snapshot(state: &StandaloneState, settings: &Value) -> Value {
         "accounts": accounts,
         "pool": {
             "total": total,
-            "enabled": total,
+            "enabled": enabled_count,
             "ready": ready,
             "cooling": total.saturating_sub(ready),
-            "cookieCount": 0,
-            "bearerCount": total,
-            "totalFreebucks": 0,
+            "cookieCount": cookie_count,
+            "bearerCount": total.saturating_sub(cookie_count),
+            "totalFreebucks": total_freebucks,
             "workspaceEnabled": ws_enabled,
             "deviceWorkerRunning": false,
         },
         "settings": cfg,
         "models": cached_models,
+        "login": state.providers.freebuff_login.status(),
         "deviceKey": { "publicKey": device_pub, "configured": !device_pub.is_empty() },
         "ads": {
             "requests": 0,
@@ -127,6 +164,7 @@ fn freebuff_snapshot(state: &StandaloneState, settings: &Value) -> Value {
 }
 
 fn save_freebuff_settings(state: &StandaloneState, val: Value) -> Response {
+    const MASK: &str = "••••••••";
     let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
         return bad_req("no_settings");
     };
@@ -137,29 +175,63 @@ fn save_freebuff_settings(state: &StandaloneState, val: Value) -> Response {
     let Some(sec_obj) = section.as_object_mut() else {
         return bad_req("corrupt_settings");
     };
-    let target = sec_obj.entry("settings").or_insert_with(|| json!({}));
-    if let (Some(dst), Some(src)) = (target.as_object_mut(), val.as_object()) {
+    if let Some(src) = val.as_object() {
+        // Mirror top-level route/baseUrl/deviceWorker onto settings.freebuff AND settings.freebuff.settings.
+        let mut clean = serde_json::Map::new();
         for (k, v) in src {
             if matches!(k.as_str(), "workspace" | "deviceWorker")
                 && let Some(sub_src) = v.as_object()
             {
-                let sub_dst = dst.entry(k.clone()).or_insert_with(|| json!({}));
-                if let Some(sub_map) = sub_dst.as_object_mut() {
-                    for (sk, sv) in sub_src {
-                        sub_map.insert(sk.clone(), sv.clone());
+                let mut sub_clean = serde_json::Map::new();
+                for (sk, sv) in sub_src {
+                    if matches!(sk.as_str(), "cookie" | "bearerToken")
+                        && sv.as_str() == Some(MASK)
+                    {
+                        continue;
                     }
+                    if sk == "clearCookie" && sv.as_bool() == Some(true) {
+                        sub_clean.insert("cookie".into(), json!(""));
+                        continue;
+                    }
+                    if sk == "clearBearerToken" && sv.as_bool() == Some(true) {
+                        sub_clean.insert("bearerToken".into(), json!(""));
+                        continue;
+                    }
+                    sub_clean.insert(sk.clone(), sv.clone());
                 }
+                if k == "deviceWorker" {
+                    let top_dw = sec_obj.entry("deviceWorker").or_insert_with(|| json!({}));
+                    super::native_zai_batch::merge_json(top_dw, Value::Object(sub_clean.clone()));
+                }
+                clean.insert(k.clone(), Value::Object(sub_clean));
             } else {
-                dst.insert(k.clone(), v.clone());
+                if matches!(k.as_str(), "baseUrl" | "routeId") {
+                    sec_obj.insert(k.clone(), v.clone());
+                }
+                clean.insert(k.clone(), v.clone());
+            }
+        }
+        let target = sec_obj.entry("settings").or_insert_with(|| json!({}));
+        if let Some(dst) = target.as_object_mut() {
+            for (k, v) in clean {
+                if matches!(k.as_str(), "workspace" | "deviceWorker") {
+                    let sub_dst = dst.entry(k).or_insert_with(|| json!({}));
+                    super::native_zai_batch::merge_json(sub_dst, v);
+                } else {
+                    dst.insert(k, v);
+                }
             }
         }
     }
-    let snapshot = freebuff_snapshot(state, &settings);
+    let mut snapshot = freebuff_snapshot(state, &settings);
     if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
         return super::direct::json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "error": "save_failed" }),
         );
+    }
+    if let Some(obj) = snapshot.as_object_mut() {
+        obj.insert("ok".into(), json!(true));
     }
     ok_json(snapshot)
 }
@@ -173,16 +245,42 @@ fn save_provider_settings(state: &StandaloneState, provider: &str, val: Value) -
     };
     let section = root.entry(provider).or_insert_with(|| json!({}));
     if let Some(obj) = section.as_object_mut() {
+        if provider == "deepai"
+            && let Some(src) = val.as_object()
+        {
+            for k in ["lane", "origin", "routeId", "bodyCapMode", "proofMode"] {
+                if let Some(v) = src.get(k) {
+                    obj.insert(k.to_owned(), v.clone());
+                }
+            }
+        }
         let slot = obj.entry("settings").or_insert_with(|| json!({}));
         super::native_zai_batch::merge_json(slot, val);
     }
+    let snap = if provider == "deepai" {
+        let accounts = account_store::list_public(&settings, "deepai").unwrap_or_default();
+        let ready = state.providers.deepai.pool.ready_count(now_ms());
+        let cfg = settings
+            .get("deepai")
+            .and_then(|p| p.get("settings"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        json!({
+            "ok": true,
+            "accounts": accounts,
+            "pool": { "total": accounts.len(), "ready": ready, "cooling": accounts.len().saturating_sub(ready) },
+            "settings": cfg,
+        })
+    } else {
+        json!({ "ok": true })
+    };
     if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
         return super::direct::json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "error": "save_failed" }),
         );
     }
-    ok_json(json!({ "ok": true }))
+    ok_json(snap)
 }
 
 fn mask_mail_secrets(val: &mut Value) {
@@ -356,9 +454,7 @@ fn save_mail_patch(state: &StandaloneState, provider: &str, patch: Value) -> Res
         }
         if let Some(mail_obj) = mail.as_object_mut() {
             for (k, v) in patch_obj {
-                if SECRET_KEYS.contains(&k.as_str())
-                    && v.as_str().is_some_and(|s| s == "••••••••" || s.is_empty())
-                {
+                if SECRET_KEYS.contains(&k.as_str()) && v.as_str() == Some("••••••••") {
                     continue;
                 }
                 if k == "tempmailLol"
@@ -370,9 +466,11 @@ fn save_mail_patch(state: &StandaloneState, provider: &str, patch: Value) -> Res
                     }
                     if let Some(lol_obj) = lol.as_object_mut() {
                         for (lk, lv) in new_lol {
-                            if lk == "apiKey"
-                                && lv.as_str().is_some_and(|s| s == "••••••••" || s.is_empty())
-                            {
+                            if lk == "apiKey" && lv.as_str() == Some("••••••••") {
+                                continue;
+                            }
+                            if lk == "clearApiKey" && lv.as_bool() == Some(true) {
+                                lol_obj.insert("apiKey".into(), json!(""));
                                 continue;
                             }
                             lol_obj.insert(lk.clone(), lv.clone());
@@ -453,10 +551,23 @@ pub async fn try_handle(
             Some(save_provider_settings(state, "deepai", v))
         }
         (&Method::POST, "/admin/zai/export") | (&Method::POST, "/admin/zai/export-all") => {
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let want_id = if path.ends_with("/export") {
+                val.get("id").and_then(Value::as_str).filter(|s| !s.is_empty())
+            } else {
+                None
+            };
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             Some(match account_store::export_accounts(&settings, "zai") {
-                Ok(out) => ok_json(out),
+                Ok(mut out) => {
+                    if let Some(id) = want_id
+                        && let Some(arr) = out.get_mut("accounts").and_then(Value::as_array_mut)
+                    {
+                        arr.retain(|a| a.get("id").and_then(Value::as_str) == Some(id));
+                    }
+                    account_store::no_store_json(StatusCode::OK, out)
+                }
                 Err(e) => bad_req(e),
             })
         }
@@ -465,7 +576,7 @@ pub async fn try_handle(
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             Some(
                 match account_store::export_accounts(&settings, "freebuff") {
-                    Ok(out) => ok_json(out),
+                    Ok(out) => account_store::no_store_json(StatusCode::OK, out),
                     Err(e) => bad_req(e),
                 },
             )
@@ -482,32 +593,74 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let raw = val
-                .get("raw")
-                .or_else(|| val.get("text"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let parsed = native_provider_import::parse_bulk_accounts(raw, provider);
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
             let mut count = 0usize;
-            for acct in &parsed.accounts {
-                if account_store::upsert_account(&mut settings, provider, acct).is_ok() {
-                    count += 1;
+            let mut skipped = 0usize;
+            let mut duplicates = 0usize;
+            if let Some(arr) = val
+                .get("accounts")
+                .or_else(|| val.get("tokens"))
+                .and_then(Value::as_array)
+            {
+                for item in arr {
+                    if let Some(obj) = item.as_object() {
+                        if account_store::upsert_account_auto_id(&mut settings, provider, obj)
+                            .is_ok()
+                        {
+                            count += 1;
+                        } else {
+                            skipped += 1;
+                        }
+                    } else if let Some(s) = item.as_str() {
+                        let parsed = native_provider_import::parse_bulk_accounts(s, provider);
+                        skipped += parsed.skipped;
+                        duplicates += parsed.duplicates;
+                        for acct in &parsed.accounts {
+                            if account_store::upsert_account_auto_id(&mut settings, provider, acct)
+                                .is_ok()
+                            {
+                                count += 1;
+                            }
+                        }
+                    }
+                }
+            } else {
+                let raw = val
+                    .get("raw")
+                    .or_else(|| val.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let parsed = native_provider_import::parse_bulk_accounts(raw, provider);
+                skipped = parsed.skipped;
+                duplicates = parsed.duplicates;
+                for acct in &parsed.accounts {
+                    if account_store::upsert_account_auto_id(&mut settings, provider, acct).is_ok()
+                    {
+                        count += 1;
+                    }
                 }
             }
-            if let Some(pool) = pool_for(state, provider) {
-                account_store::sync_into_pool(&settings, provider, pool);
-            }
+            let snap_for_pool = settings.clone();
             if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
                 return Some(bad_req("save_failed"));
             }
+            if let Some(pool) = pool_for(state, provider) {
+                account_store::sync_into_pool(&snap_for_pool, provider, pool);
+            }
+            let accounts = account_store::list_public(&snap_for_pool, provider).unwrap_or_default();
+            let ready = pool_for(state, provider).map_or(0, |p| p.ready_count(now_ms()));
             Some(ok_json(json!({
                 "ok": true,
                 "imported": count,
-                "skipped": parsed.skipped,
-                "duplicates": parsed.duplicates,
+                "added": count,
+                "updated": 0,
+                "skipped": skipped,
+                "duplicates": duplicates,
+                "failed": skipped,
+                "accounts": accounts,
+                "pool": { "total": accounts.len(), "ready": ready },
             })))
         }
         (&Method::POST, "/admin/zai/remove")
@@ -531,11 +684,12 @@ pub async fn try_handle(
             if let Err(e) = account_store::delete_account(&mut settings, provider, id) {
                 return Some(bad_req(e));
             }
-            if let Some(pool) = pool_for(state, provider) {
-                account_store::sync_into_pool(&settings, provider, pool);
-            }
+            let snap_for_pool = settings.clone();
             if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
                 return Some(bad_req("save_failed"));
+            }
+            if let Some(pool) = pool_for(state, provider) {
+                account_store::sync_into_pool(&snap_for_pool, provider, pool);
             }
             Some(ok_json(json!({ "ok": true })))
         }
@@ -555,16 +709,23 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            if let Err(e) = account_store::upsert_account(&mut settings, provider, obj) {
-                return Some(bad_req(e));
-            }
-            if let Some(pool) = pool_for(state, provider) {
-                account_store::sync_into_pool(&settings, provider, pool);
-            }
+            let saved = match account_store::upsert_account_auto_id(&mut settings, provider, obj) {
+                Ok(v) => v,
+                Err(e) => return Some(bad_req(e)),
+            };
+            let snap_for_pool = settings.clone();
             if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
                 return Some(bad_req("save_failed"));
             }
-            Some(ok_json(json!({ "ok": true })))
+            if let Some(pool) = pool_for(state, provider) {
+                account_store::sync_into_pool(&snap_for_pool, provider, pool);
+            }
+            let accounts = account_store::list_public(&snap_for_pool, provider).unwrap_or_default();
+            Some(ok_json(json!({
+                "ok": true,
+                "id": saved.get("id").cloned().unwrap_or(json!("")),
+                "accounts": accounts,
+            })))
         }
         (&Method::GET, "/admin/zai/availability")
         | (&Method::GET, "/admin/freebuff/availability")

@@ -111,14 +111,15 @@ pub async fn try_handle(
                     imported += 1;
                 }
             }
-            if let Some(pool) = pool_for(state, provider) {
-                account_store::sync_into_pool(&settings, provider, pool);
-            }
+            let snapshot_for_pool = settings.clone();
             if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
                 return Some(super::direct::json_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     json!({ "error": "save_failed" }),
                 ));
+            }
+            if let Some(pool) = pool_for(state, provider) {
+                account_store::sync_into_pool(&snapshot_for_pool, provider, pool);
             }
             Some(ok_json(json!({
                 "ok": true,
@@ -136,7 +137,7 @@ pub async fn try_handle(
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             match account_store::export_accounts(&settings, provider) {
-                Ok(out) => Some(ok_json(out)),
+                Ok(out) => Some(account_store::no_store_json(StatusCode::OK, out)),
                 Err(e) => Some(bad_req(e)),
             }
         }
@@ -153,21 +154,15 @@ pub async fn try_handle(
             if let Err(e) = account_store::delete_account(&mut settings, provider, id) {
                 return Some(bad_req(e));
             }
-            if let Some(pool) = match provider {
-                "zai" => Some(&state.providers.zai.pool),
-                "qwenwork" => Some(&state.providers.qwenwork.pool),
-                "workbuddy" => Some(&state.providers.workbuddy.pool),
-                "deepai" => Some(&state.providers.deepai.pool),
-                "freebuff" => Some(&state.providers.freebuff.pool),
-                _ => None,
-            } {
-                account_store::sync_into_pool(&settings, provider, pool);
-            }
+            let snapshot_for_pool = settings.clone();
             if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
                 return Some(super::direct::json_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     json!({ "error": "save_failed" }),
                 ));
+            }
+            if let Some(pool) = pool_for(state, provider) {
+                account_store::sync_into_pool(&snapshot_for_pool, provider, pool);
             }
             Some(ok_json(json!({ "ok": true })))
         }
@@ -217,11 +212,22 @@ pub async fn try_handle(
             }
         }
         (&Method::POST, "/admin/notify/test") => {
-            let val = match read_json(body).await {
-                Ok(v) => v,
-                Err(r) => return Some(r),
-            };
-            let url = val.get("webhookUrl").and_then(Value::as_str).unwrap_or("");
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let body_url = val
+                .get("webhookUrl")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && *s != "••••••••");
+            let saved_url = settings
+                .get("notify")
+                .and_then(|n| n.get("webhookUrl"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let url = body_url.unwrap_or(saved_url);
+            if url.is_empty() {
+                return Some(bad_req("Save a webhook URL first"));
+            }
             match state
                 .notifier
                 .send_webhook(url, "test", "PolyGate test", "Native webhook OK", now_ms())

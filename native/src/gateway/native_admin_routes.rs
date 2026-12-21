@@ -213,10 +213,11 @@ pub async fn try_handle(
             };
             match admin_crud::upsert_route(&mut settings, obj) {
                 Ok(route) => {
+                    let id = route.get("id").cloned().unwrap_or(json!(""));
                     if let Some(err) = save_or_500(state, settings) {
                         return Some(err);
                     }
-                    Some(ok_json(json!({ "ok": true, "route": route })))
+                    Some(ok_json(json!({ "ok": true, "id": id, "route": route })))
                 }
                 Err(e) => Some(bad_req(e)),
             }
@@ -269,7 +270,14 @@ pub async fn try_handle(
                 return Some(bad_req("no_settings"));
             };
             if let Err(e) = admin_crud::delete_key(&mut settings, id) {
-                return Some(bad_req(e));
+                return Some(if e == "last_key" {
+                    super::direct::json_response(
+                        StatusCode::CONFLICT,
+                        json!({ "error": "Keep at least one API key" }),
+                    )
+                } else {
+                    bad_req(e)
+                });
             }
             if let Some(err) = save_or_500(state, settings) {
                 return Some(err);
@@ -351,11 +359,12 @@ pub async fn try_handle(
             if let Err(e) = account_store::upsert_account(&mut settings, provider, acct) {
                 return Some(bad_req(e));
             }
-            if let Some(pool) = pool_for(state, provider) {
-                account_store::sync_into_pool(&settings, provider, pool);
-            }
+            let snapshot_for_pool = settings.clone();
             if let Some(err) = save_or_500(state, settings) {
                 return Some(err);
+            }
+            if let Some(pool) = pool_for(state, provider) {
+                account_store::sync_into_pool(&snapshot_for_pool, provider, pool);
             }
             Some(ok_json(json!({ "ok": true })))
         }
@@ -437,9 +446,33 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let root = val.get("path").and_then(Value::as_str).unwrap_or("");
-            if let Ok(mut j) = state.agent.lock() {
-                j.trust_workspace(root);
+            let root = val
+                .get("folder")
+                .or_else(|| val.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if !root.is_empty() {
+                if let Ok(mut j) = state.agent.lock() {
+                    j.trust_workspace(root);
+                }
+                if let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) {
+                    if let Some(obj) = settings.as_object_mut() {
+                        let agent = obj.entry("agent").or_insert_with(|| json!({}));
+                        if let Some(ao) = agent.as_object_mut() {
+                            let folders = ao.entry("folders").or_insert_with(|| json!([]));
+                            if let Some(arr) = folders.as_array_mut()
+                                && !arr.iter().any(|f| {
+                                    f.as_str() == Some(root)
+                                        || f.get("path").and_then(Value::as_str) == Some(root)
+                                })
+                            {
+                                arr.push(json!(root));
+                            }
+                        }
+                    }
+                    let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+                }
             }
             Some(ok_json(json!({ "ok": true })))
         }
