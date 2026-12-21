@@ -204,38 +204,24 @@ pub async fn try_handle(
             Some(save_settings(state, settings))
         }
         (&Method::POST, "/admin/warp/connect")
-        | (&Method::POST, "/admin/warp/install")
         | (&Method::POST, "/admin/psiphon/connect")
         | (&Method::POST, "/admin/surfshark/connect") => {
-            let binary = if path.contains("/warp/") {
-                if cfg!(windows) { "usque.exe" } else { "usque" }
+            let service = if path.contains("/warp/") {
+                "warp"
             } else if path.contains("/psiphon/") {
-                if cfg!(windows) {
-                    "psiphon-tunnel-core.exe"
-                } else {
-                    "psiphon-tunnel-core"
-                }
-            } else if cfg!(windows) {
-                "wireproxy.exe"
+                "psiphon"
             } else {
-                "wireproxy"
+                "surfshark"
             };
-            let found = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-                .and_then(|dir| {
-                    [dir.join(binary), dir.join("resources").join(binary)]
-                        .into_iter()
-                        .find(|cand| cand.is_file())
-                })
-                .or_else(|| {
-                    std::env::var_os("PATH").and_then(|paths| {
-                        std::env::split_paths(&paths)
-                            .map(|d| d.join(binary))
-                            .find(|cand| cand.is_file())
-                    })
-                });
-            match found {
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(ok_json(super::native_vpn_live::connect_service(
+                state, service, &settings,
+            )))
+        }
+        (&Method::POST, "/admin/warp/install") => {
+            let binary = super::native_vpn_live::binary_name("warp");
+            match super::native_vpn_live::find_binary(binary) {
                 Some(p) => Some(ok_json(json!({
                     "ok": true,
                     "installed": true,
@@ -469,9 +455,21 @@ pub async fn try_handle(
                 }))),
             }
         }
-        (&Method::POST, "/admin/relays/deploy")
-        | (&Method::POST, "/admin/relays/update") => {
-            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+        (&Method::POST, "/admin/relays/deploy") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let (status, doc) = super::native_vpn_live::handle_relay_deploy(state, val).await;
+            Some(super::direct::json_response(status, doc))
+        }
+        (&Method::POST, "/admin/relays/update") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let (status, doc) = super::native_vpn_live::handle_relay_update(state, val).await;
+            Some(super::direct::json_response(status, doc))
         }
         // --- Misc admin: browser/install, https/renew, probes, request, routes/test, providers/detect ---
         (&Method::GET, "/admin/browser/install") => {
@@ -682,10 +680,6 @@ pub async fn try_handle(
                 json!({ "ok": false, "error": "missing_provider_or_url" }),
             ))
         }
-        (&Method::GET, "/admin/request") => Some(ok_json(json!({
-            "ok": true,
-            "detail": null,
-        }))),
         (&Method::POST, "/admin/browser/install") => {
             let val = match read_json(body).await {
                 Ok(v) => v,

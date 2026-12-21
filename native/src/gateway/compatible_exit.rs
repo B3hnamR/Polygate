@@ -4,7 +4,7 @@ use reqwest::{Client, Proxy, redirect};
 use serde::Deserialize;
 use url::Url;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum Exit {
     Direct {},

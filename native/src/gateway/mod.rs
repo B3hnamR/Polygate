@@ -80,10 +80,13 @@ mod native_protocols;
 mod native_provider_import;
 mod native_provider_ui_routes;
 mod native_relay;
+mod native_relay_deploy;
+mod native_relay_platforms;
 mod native_server;
 #[cfg(test)]
 mod native_server_tests;
 mod native_streaming;
+mod native_vpn_live;
 mod native_zai_routes;
 mod normalize;
 mod opencode_catalog;
