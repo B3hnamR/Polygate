@@ -407,4 +407,93 @@ async fn batch1_and_batch2_routes_enforce_auth_guards_and_persist_state() {
         .await
         .unwrap();
     assert_eq!(deliv.status(), 200);
+
+    // Regression checks from real-Rust headless UI crawl:
+    // GET /admin/browser, GET /admin/freebuff, POST /admin/freebuff/settings (merge + full snapshot),
+    // GET /admin/qwenwork/signup, POST /admin/{qwenwork,workbuddy}/accounts actions.
+    let browser: Value = client
+        .get(format!("{base}/admin/browser"))
+        .bearer_auth("mgr-tok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(browser["install"]["running"], false);
+
+    let fb: Value = client
+        .get(format!("{base}/admin/freebuff"))
+        .bearer_auth("mgr-tok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fb["settings"]["workspace"]["enabled"], false);
+    assert_eq!(fb["settings"]["deviceWorker"]["enabled"], false);
+
+    let fb_saved: Value = client
+        .post(format!("{base}/admin/freebuff/settings"))
+        .bearer_auth("mgr-tok")
+        .json(&json!({ "workspace": { "enabled": true, "workspaceId": "ws-1" } }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fb_saved["settings"]["workspace"]["enabled"], true);
+    assert_eq!(fb_saved["settings"]["workspace"]["workspaceId"], "ws-1");
+    assert_eq!(fb_saved["settings"]["deviceWorker"]["enabled"], false);
+
+    let qsig: Value = client
+        .get(format!("{base}/admin/qwenwork/signup"))
+        .bearer_auth("mgr-tok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(qsig["autogen"]["config"]["sources"].is_array());
+    assert!(qsig["exitSummary"]["routes"].is_array());
+
+    let qlist: Value = client
+        .post(format!("{base}/admin/qwenwork/accounts"))
+        .bearer_auth("mgr-tok")
+        .json(&json!({ "action": "list" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(qlist["accounts"].is_array());
+    assert_eq!(qlist["strategy"], "failover");
+
+    let qopts: Value = client
+        .post(format!("{base}/admin/qwenwork/accounts"))
+        .bearer_auth("mgr-tok")
+        .json(&json!({ "action": "settings" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(qopts["paceMs"], 500);
+
+    let wlist: Value = client
+        .post(format!("{base}/admin/workbuddy/accounts"))
+        .bearer_auth("mgr-tok")
+        .json(&json!({ "action": "schedule" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(wlist["strategy"], "weighted");
 }

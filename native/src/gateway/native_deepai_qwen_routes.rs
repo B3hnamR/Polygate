@@ -901,11 +901,12 @@ pub async fn try_handle(
                 "domains": domains,
             })))
         }
-        (&Method::GET, "/admin/qwenwork/signup") => Some(ok_json(json!({
-            "ok": true,
-            "running": false,
-            "workers": [],
-        }))),
+        (&Method::GET, "/admin/qwenwork/signup") => {
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(ok_json(
+                super::native_qw_wb_accounts::public_qwen_signup_snapshot(&s),
+            ))
+        }
         (&Method::POST, "/admin/qwenwork/mail/route") => {
             let val = match read_json(body).await {
                 Ok(v) => v,

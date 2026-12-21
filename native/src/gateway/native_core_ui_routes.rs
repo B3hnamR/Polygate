@@ -275,7 +275,9 @@ pub async fn try_handle(
         }
         (&Method::GET, "/admin/browser") => Some(ok_json(json!({
             "available": false,
+            "canInstall": false,
             "nativeManaged": true,
+            "install": { "running": false, "ok": false, "error": "" },
         }))),
         (&Method::GET, "/admin/https") => {
             let settings =

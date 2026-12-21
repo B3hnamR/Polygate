@@ -86,6 +86,7 @@ mod native_oauth;
 mod native_protocols;
 mod native_provider_import;
 mod native_provider_ui_routes;
+mod native_qw_wb_accounts;
 mod native_relay;
 mod native_relay_deploy;
 #[cfg(test)]

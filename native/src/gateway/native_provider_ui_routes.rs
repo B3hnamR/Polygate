@@ -66,6 +66,104 @@ fn provider_summary(state: &StandaloneState, provider: &str) -> Response {
     }))
 }
 
+fn freebuff_snapshot(state: &StandaloneState, settings: &Value) -> Value {
+    let accounts = account_store::list_public(settings, "freebuff").unwrap_or_default();
+    let cfg = super::native_qw_wb_accounts::public_freebuff_settings(settings);
+    let ready = state.providers.freebuff.pool.ready_count(now_ms());
+    let total = accounts.len();
+    let cached_models = state.providers.freebuff.cached_models();
+    let pending = settings
+        .get("freebuff")
+        .and_then(|f| f.get("pending"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let device_pub = settings
+        .get("freebuff")
+        .and_then(|f| f.get("deviceKey"))
+        .and_then(|d| d.get("publicKey"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let ws_enabled = cfg
+        .get("workspace")
+        .and_then(|w| w.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    json!({
+        "provider": "freebuff",
+        "accounts": accounts,
+        "pool": {
+            "total": total,
+            "enabled": total,
+            "ready": ready,
+            "cooling": total.saturating_sub(ready),
+            "cookieCount": 0,
+            "bearerCount": total,
+            "totalFreebucks": 0,
+            "workspaceEnabled": ws_enabled,
+            "deviceWorkerRunning": false,
+        },
+        "settings": cfg,
+        "models": cached_models,
+        "deviceKey": { "publicKey": device_pub, "configured": !device_pub.is_empty() },
+        "ads": {
+            "requests": 0,
+            "impressionsConfirmed": 0,
+            "lastError": null,
+        },
+        "pending": pending,
+        "deviceWorker": {
+            "running": false,
+            "state": "stopped",
+            "startedAt": 0,
+            "sessionIdMasked": "",
+            "operationsHandled": 0,
+            "lastEventAt": 0,
+            "lastError": "",
+            "cwd": "",
+        },
+        "ready": ready,
+        "total": total,
+    })
+}
+
+fn save_freebuff_settings(state: &StandaloneState, val: Value) -> Response {
+    let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+        return bad_req("no_settings");
+    };
+    let Some(root) = settings.as_object_mut() else {
+        return bad_req("corrupt_settings");
+    };
+    let section = root.entry("freebuff").or_insert_with(|| json!({}));
+    let Some(sec_obj) = section.as_object_mut() else {
+        return bad_req("corrupt_settings");
+    };
+    let target = sec_obj.entry("settings").or_insert_with(|| json!({}));
+    if let (Some(dst), Some(src)) = (target.as_object_mut(), val.as_object()) {
+        for (k, v) in src {
+            if matches!(k.as_str(), "workspace" | "deviceWorker")
+                && let Some(sub_src) = v.as_object()
+            {
+                let sub_dst = dst.entry(k.clone()).or_insert_with(|| json!({}));
+                if let Some(sub_map) = sub_dst.as_object_mut() {
+                    for (sk, sv) in sub_src {
+                        sub_map.insert(sk.clone(), sv.clone());
+                    }
+                }
+            } else {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    let snapshot = freebuff_snapshot(state, &settings);
+    if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+        return super::direct::json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": "save_failed" }),
+        );
+    }
+    ok_json(snapshot)
+}
+
 fn save_provider_settings(state: &StandaloneState, provider: &str, val: Value) -> Response {
     let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
         return bad_req("no_settings");
@@ -306,66 +404,26 @@ pub async fn try_handle(
         (&Method::GET, "/admin/freebuff") => {
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let accounts = account_store::list_public(&settings, "freebuff").unwrap_or_default();
-            let cfg = settings
-                .get("freebuff")
-                .and_then(|p| p.get("settings"))
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let ready = state.providers.freebuff.pool.ready_count(now_ms());
-            let total = accounts.len();
-            let cached_models = state.providers.freebuff.cached_models();
-            let pending = settings
-                .get("freebuff")
-                .and_then(|f| f.get("pending"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            let device_pub = settings
-                .get("freebuff")
-                .and_then(|f| f.get("deviceKey"))
-                .and_then(|d| d.get("publicKey"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            Some(ok_json(json!({
-                "provider": "freebuff",
-                "accounts": accounts,
-                "pool": {
-                    "total": total,
-                    "enabled": total,
-                    "ready": ready,
-                    "cooling": total.saturating_sub(ready),
-                    "cookieCount": 0,
-                    "bearerCount": total,
-                    "totalFreebucks": 0,
-                    "workspaceEnabled": false,
-                    "deviceWorkerRunning": false,
-                },
-                "settings": cfg,
-                "models": cached_models,
-                "deviceKey": { "publicKey": device_pub, "configured": !device_pub.is_empty() },
-                "ads": {
-                    "requests": 0,
-                    "impressionsConfirmed": 0,
-                    "lastError": null,
-                },
-                "pending": pending,
-                "deviceWorker": {
-                    "running": false,
-                    "state": "stopped",
-                    "startedAt": 0,
-                    "sessionIdMasked": "",
-                    "operationsHandled": 0,
-                    "lastEventAt": 0,
-                    "lastError": "",
-                    "cwd": "",
-                },
-                "ready": ready,
-                "total": total,
-            })))
+            Some(ok_json(freebuff_snapshot(state, &settings)))
         }
         (&Method::GET, "/admin/deepai") => Some(provider_summary(state, "deepai")),
         (&Method::GET, "/admin/qwenwork/accounts") => Some(provider_summary(state, "qwenwork")),
         (&Method::GET, "/admin/workbuddy/accounts") => Some(provider_summary(state, "workbuddy")),
+        (&Method::POST, "/admin/qwenwork/accounts")
+        | (&Method::POST, "/admin/workbuddy/accounts") => {
+            let provider = if path.contains("workbuddy") {
+                "workbuddy"
+            } else {
+                "qwenwork"
+            };
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            Some(super::native_qw_wb_accounts::handle_accounts_action(
+                state, provider, &val,
+            ))
+        }
         (&Method::POST, "/admin/zai/settings") => {
             let v = match read_json(body).await {
                 Ok(v) => v,
@@ -378,7 +436,7 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            Some(save_provider_settings(state, "freebuff", v))
+            Some(save_freebuff_settings(state, v))
         }
         (&Method::POST, "/admin/deepai/settings") => {
             let v = match read_json(body).await {
