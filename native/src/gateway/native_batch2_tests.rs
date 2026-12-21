@@ -399,14 +399,22 @@ async fn batch1_and_batch2_routes_enforce_auth_guards_and_persist_state() {
     assert!(qmail["domains"].is_array());
     assert_eq!(qmail["workerName"], "qwen-mail");
 
-    let deliv = client
-        .post(format!("{base}/admin/zai/mail/delivery"))
+    let deliv_get = client
+        .get(format!("{base}/admin/zai/mail/delivery"))
         .bearer_auth("mgr-tok")
-        .json(&json!({ "domain": "example.test" }))
         .send()
         .await
         .unwrap();
-    assert_eq!(deliv.status(), 200);
+    assert_eq!(deliv_get.status(), 200);
+
+    let deliv_bad = client
+        .post(format!("{base}/admin/zai/mail/delivery"))
+        .bearer_auth("mgr-tok")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deliv_bad.status(), 400);
 
     // Regression checks from real-Rust headless UI crawl:
     // GET /admin/browser, GET /admin/freebuff, POST /admin/freebuff/settings (merge + full snapshot),

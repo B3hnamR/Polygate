@@ -882,8 +882,16 @@ pub async fn try_handle(
                 }
             })
         }
-        (&Method::GET, "/admin/qwenwork/mail/delivery")
-        | (&Method::POST, "/admin/qwenwork/mail/delivery") => {
+        (&Method::POST, "/admin/qwenwork/mail/delivery") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let (st, doc) =
+                super::native_zai_batch::check_mail_delivery(state, "qwenwork", &val).await;
+            Some(super::direct::json_response(st, doc))
+        }
+        (&Method::GET, "/admin/qwenwork/mail/delivery") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let mail = s.get("qwenwork").and_then(|q| q.get("mail"));
             let domains = mail

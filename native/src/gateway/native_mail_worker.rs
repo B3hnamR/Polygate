@@ -38,7 +38,11 @@ fn rand_hex<const N: usize>() -> Result<String, (u16, String)> {
     Ok(out)
 }
 
-fn cf_headers(token: &str, email: Option<&str>, has_json: bool) -> BTreeMap<String, String> {
+pub(super) fn cf_headers(
+    token: &str,
+    email: Option<&str>,
+    has_json: bool,
+) -> BTreeMap<String, String> {
     let mut h = BTreeMap::new();
     if let Some(em) = email.filter(|s| !s.trim().is_empty()) {
         h.insert("x-auth-email".into(), em.trim().to_owned());
@@ -89,7 +93,7 @@ fn valid_account_id(raw: &str) -> Result<String, (u16, String)> {
     }
 }
 
-fn creds_from_body_or_settings(
+pub(super) fn creds_from_body_or_settings(
     val: &Value,
     settings: &Value,
     scope: &str,
@@ -136,7 +140,7 @@ fn creds_from_body_or_settings(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn cf_request(
+pub(super) async fn cf_request(
     client: &reqwest::Client,
     exit: Exit,
     url: &str,

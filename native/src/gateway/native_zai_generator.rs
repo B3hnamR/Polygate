@@ -229,9 +229,23 @@ fn usable_mail_domains(settings: &Value) -> (String, String, Vec<String>) {
         .unwrap_or_default();
     let mut domains = Vec::new();
     if let Some(arr) = mail.get("domains").and_then(Value::as_array) {
-        for d in arr.iter().filter_map(Value::as_str) {
-            let clean = d.trim().to_ascii_lowercase();
-            if !clean.is_empty() && !blocked.contains(&clean) && !domains.contains(&clean) {
+        for item in arr {
+            let (raw, enabled) = if let Some(s) = item.as_str() {
+                (s, true)
+            } else if let Some(obj) = item.as_object() {
+                (
+                    obj.get("domain").and_then(Value::as_str).unwrap_or(""),
+                    obj.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                )
+            } else {
+                continue;
+            };
+            let clean = raw.trim().to_ascii_lowercase();
+            if enabled
+                && !clean.is_empty()
+                && !blocked.contains(&clean)
+                && !domains.contains(&clean)
+            {
                 domains.push(clean);
             }
         }

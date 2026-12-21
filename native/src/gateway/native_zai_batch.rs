@@ -282,6 +282,242 @@ pub fn captcha_status(state: &StandaloneState) -> Response {
     )
 }
 
+/// Performs real Cloudflare delivery verification for `POST /admin/{zai,qwenwork}/mail/delivery`:
+/// active zone, catch-all rule targeting the configured Worker, and Cloudflare MX hosts.
+/// Persists the result onto `settings[scope].mail.domains[].delivery` so the UI badge updates.
+pub async fn check_mail_delivery(
+    state: &StandaloneState,
+    scope: &str,
+    val: &Value,
+) -> (StatusCode, Value) {
+    let mut settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let domain = val
+        .get("domain")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('@')
+        .to_ascii_lowercase();
+    if domain.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            json!({ "ok": false, "error": "Domain is required." }),
+        );
+    }
+    let (_, token, email, worker_name) =
+        super::native_mail_worker::creds_from_body_or_settings(val, &settings, scope);
+    if token.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            json!({ "ok": false, "error": "Save your Cloudflare credentials first." }),
+        );
+    }
+    let ep = super::native_mail_worker::MailEndpoints::default();
+    let mail_route = settings
+        .get(scope)
+        .and_then(|s| s.get("mailRouteId"))
+        .and_then(|v| {
+            v.as_str()
+                .or_else(|| v.get("routeId").and_then(Value::as_str))
+        });
+    let Ok((_, exit)) =
+        super::native_exit_resolver::resolve_exit(&settings, mail_route, &state.proxies, now_ms())
+    else {
+        return (
+            StatusCode::BAD_GATEWAY,
+            json!({ "ok": false, "error": "Configured mail route is unavailable." }),
+        );
+    };
+    let client = &state.backend.client;
+    let zones_res = super::native_mail_worker::cf_request(
+        client,
+        exit.clone(),
+        &format!(
+            "{}/zones?name={}&per_page=10",
+            ep.cf_api,
+            super::native_relay_deploy::pct_encode(&domain)
+        ),
+        "GET",
+        super::native_mail_worker::cf_headers(&token, email.as_deref(), false),
+        None,
+        None,
+        &token,
+    )
+    .await;
+    let zone = match zones_res {
+        Ok(doc) => doc
+            .get("result")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter().find(|z| {
+                    z.get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_ascii_lowercase)
+                        .as_deref()
+                        == Some(domain.as_str())
+                })
+            })
+            .cloned(),
+        Err((st, msg)) => {
+            return (
+                StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_GATEWAY),
+                json!({ "ok": false, "error": msg }),
+            );
+        }
+    };
+    let Some(zone) = zone else {
+        return (
+            StatusCode::NOT_FOUND,
+            json!({ "ok": false, "error": format!("No Cloudflare zone found for {domain}.") }),
+        );
+    };
+    let zone_id = zone.get("id").and_then(Value::as_str).unwrap_or("");
+    let zone_ok = zone.get("status").and_then(Value::as_str) == Some("active");
+    let catch_all_ok = super::native_mail_worker::cf_request(
+        client,
+        exit.clone(),
+        &format!(
+            "{}/zones/{zone_id}/email/routing/rules/catch_all",
+            ep.cf_api
+        ),
+        "GET",
+        super::native_mail_worker::cf_headers(&token, email.as_deref(), false),
+        None,
+        None,
+        &token,
+    )
+    .await
+    .ok()
+    .is_some_and(|doc| {
+        let r = doc.get("result").unwrap_or(&doc);
+        let enabled = r.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+        let routed = r
+            .get("actions")
+            .and_then(Value::as_array)
+            .is_some_and(|acts| {
+                acts.iter().any(|a| {
+                    a.get("type").and_then(Value::as_str) == Some("worker")
+                        && a.get("value")
+                            .and_then(Value::as_array)
+                            .is_some_and(|vals| {
+                                vals.iter()
+                                    .any(|v| v.as_str() == Some(worker_name.as_str()))
+                            })
+                })
+            });
+        enabled && routed
+    });
+
+    const CF_MX: &[&str] = &[
+        "route1.mx.cloudflare.net",
+        "route2.mx.cloudflare.net",
+        "route3.mx.cloudflare.net",
+    ];
+    let hosts: Vec<String> = super::native_mail_worker::cf_request(
+        client,
+        exit,
+        &format!(
+            "{}/zones/{zone_id}/dns_records?type=MX&name={}",
+            ep.cf_api,
+            super::native_relay_deploy::pct_encode(&domain)
+        ),
+        "GET",
+        super::native_mail_worker::cf_headers(&token, email.as_deref(), false),
+        None,
+        None,
+        &token,
+    )
+    .await
+    .ok()
+    .and_then(|d| d.get("result").and_then(Value::as_array).cloned())
+    .map(|arr| {
+        arr.iter()
+            .filter_map(|r| r.get("content").and_then(Value::as_str))
+            .map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase())
+            .collect()
+    })
+    .unwrap_or_default();
+    let missing: Vec<&str> = CF_MX
+        .iter()
+        .copied()
+        .filter(|h| !hosts.iter().any(|x| x == h))
+        .collect();
+    let foreign: Vec<String> = hosts
+        .iter()
+        .filter(|h| !CF_MX.contains(&h.as_str()))
+        .cloned()
+        .collect();
+    let mx_ok = missing.is_empty() && foreign.is_empty();
+    let ok = zone_ok && catch_all_ok && mx_ok;
+    let err_msg = if !zone_ok {
+        format!("Zone {domain} is not active yet.")
+    } else if !catch_all_ok {
+        format!("Catch-all rule is not enabled and routed to worker {worker_name}.")
+    } else if !missing.is_empty() {
+        format!("Missing Cloudflare MX host(s): {}.", missing.join(", "))
+    } else if !foreign.is_empty() {
+        format!("Foreign MX record(s) present: {}.", foreign.join(", "))
+    } else {
+        String::new()
+    };
+    let delivery = json!({
+        "ok": ok,
+        "checkedAt": now_ms(),
+        "zoneOk": zone_ok,
+        "catchAllOk": catch_all_ok,
+        "error": if err_msg.is_empty() { Value::Null } else { json!(err_msg) },
+        "mx": {
+            "ok": mx_ok,
+            "hosts": hosts,
+            "missing": missing,
+            "foreign": foreign,
+            "error": if mx_ok { Value::Null } else { json!(err_msg) },
+        },
+    });
+    if let Some(arr) = settings
+        .get_mut(scope)
+        .and_then(|s| s.get_mut("mail"))
+        .and_then(|m| m.get_mut("domains"))
+        .and_then(Value::as_array_mut)
+        && let Some(obj) = arr
+            .iter_mut()
+            .find(|d| {
+                d.get("domain")
+                    .and_then(Value::as_str)
+                    .map(str::to_ascii_lowercase)
+                    .as_deref()
+                    == Some(domain.as_str())
+            })
+            .and_then(Value::as_object_mut)
+    {
+        obj.insert("delivery".into(), delivery.clone());
+        obj.insert("lastCheckedAt".into(), json!(now_ms()));
+        if catch_all_ok {
+            obj.insert("routingStatus".into(), json!("routed"));
+        }
+        let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+    }
+    (StatusCode::OK, delivery)
+}
+
+pub fn mail_delivery_get(state: &StandaloneState, scope: &str) -> Response {
+    let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let mail = s.get(scope).and_then(|z| z.get("mail"));
+    let domains = mail
+        .and_then(|m| m.get("domains"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let configured = mail
+        .and_then(|m| m.get("workerUrl").or_else(|| m.get("url")))
+        .and_then(Value::as_str)
+        .is_some_and(|u| !u.trim().is_empty())
+        || domains.as_array().is_some_and(|a| !a.is_empty());
+    super::direct::json_response(
+        StatusCode::OK,
+        json!({ "ok": true, "configured": configured, "domains": domains }),
+    )
+}
+
 pub fn clear_workers_in_settings(state: &StandaloneState, kind: Option<&str>) {
     if let Some(mut s) = crate::storage::load_settings(&state.backend.state_dir) {
         if let Some(arr) = s
