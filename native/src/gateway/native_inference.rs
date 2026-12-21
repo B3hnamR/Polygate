@@ -87,8 +87,9 @@ pub async fn handle_chat_completions_for(
             .get("providers")
             .and_then(Value::as_array)
             .and_then(|arr| {
-                arr.iter()
-                    .find(|p| p.get("id").and_then(Value::as_str) == Some(cand.provider_id.as_str()))
+                arr.iter().find(|p| {
+                    p.get("id").and_then(Value::as_str) == Some(cand.provider_id.as_str())
+                })
             });
         let prov_kind = prov_cfg
             .and_then(|p| p.get("kind"))
@@ -98,9 +99,13 @@ pub async fn handle_chat_completions_for(
             .and_then(|p| p.get("baseUrl"))
             .and_then(Value::as_str)
             .unwrap_or("");
-        let prov_key = prov_cfg.and_then(|p| p.get("apiKey")).and_then(Value::as_str);
+        let prov_key = prov_cfg
+            .and_then(|p| p.get("apiKey"))
+            .and_then(Value::as_str);
 
-        let prov_route = prov_cfg.and_then(|p| p.get("routeId")).and_then(Value::as_str);
+        let prov_route = prov_cfg
+            .and_then(|p| p.get("routeId"))
+            .and_then(Value::as_str);
         let (resolved_route, exit) = match super::native_exit_resolver::resolve_exit(
             &settings,
             prov_route,
@@ -207,9 +212,9 @@ pub async fn handle_chat_completions_for(
                     Ok(resp) => {
                         let status = resp.status().as_u16();
                         let elapsed = started.elapsed().as_millis() as u64;
-                        state.models.record_outcome(
-                            &cand.id, status, false, cooldowns, 60_000, 0.0, now,
-                        );
+                        state
+                            .models
+                            .record_outcome(&cand.id, status, false, cooldowns, 60_000, 0.0, now);
                         state.metrics.record(super::native_metrics::RequestRecord {
                             id: uuid::Uuid::new_v4().simple().to_string(),
                             time: now,

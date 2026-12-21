@@ -275,7 +275,9 @@ pub async fn try_handle(
         }
         (&Method::GET, "/admin/agent/sessions") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            Some(ok_json(json!({ "sessions": load_sessions(&s), "failed": 0 })))
+            Some(ok_json(
+                json!({ "sessions": load_sessions(&s), "failed": 0 }),
+            ))
         }
         (&Method::POST, "/admin/agent/session/create") => {
             let val = match read_json(body).await {
@@ -420,7 +422,9 @@ pub async fn try_handle(
                         "file": f,
                         "patch": String::from_utf8_lossy(&o.stdout).into_owned(),
                     }))),
-                    Err(e) => Some(ok_json(json!({ "file": f, "patch": "", "error": e.to_string() }))),
+                    Err(e) => Some(ok_json(
+                        json!({ "file": f, "patch": "", "error": e.to_string() }),
+                    )),
                 };
             }
             let status_out = std::process::Command::new("git")

@@ -213,13 +213,19 @@ pub async fn try_handle(
                 match res {
                     Ok(st) if st < 500 => {
                         clean += 1;
-                        results.push(json!({ "url": proxy_url, "ok": true, "status": st, "latencyMs": ms }));
+                        results.push(
+                            json!({ "url": proxy_url, "ok": true, "status": st, "latencyMs": ms }),
+                        );
                     }
                     Ok(st) => {
-                        results.push(json!({ "url": proxy_url, "ok": false, "status": st, "latencyMs": ms }));
+                        results.push(
+                            json!({ "url": proxy_url, "ok": false, "status": st, "latencyMs": ms }),
+                        );
                     }
                     Err(e) => {
-                        results.push(json!({ "url": proxy_url, "ok": false, "error": e, "latencyMs": ms }));
+                        results.push(
+                            json!({ "url": proxy_url, "ok": false, "error": e, "latencyMs": ms }),
+                        );
                     }
                 }
             }

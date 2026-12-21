@@ -82,11 +82,18 @@ fn valid_account_id(raw: &str) -> Result<String, (u16, String)> {
     if acct.len() == 32 && acct.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(acct)
     } else {
-        Err((400, "Enter a valid 32-character Cloudflare Account ID.".into()))
+        Err((
+            400,
+            "Enter a valid 32-character Cloudflare Account ID.".into(),
+        ))
     }
 }
 
-fn creds_from_body_or_settings(val: &Value, settings: &Value, scope: &str) -> (String, String, Option<String>, String) {
+fn creds_from_body_or_settings(
+    val: &Value,
+    settings: &Value,
+    scope: &str,
+) -> (String, String, Option<String>, String) {
     let saved = settings
         .get(scope)
         .and_then(|s| s.get("mail"))
@@ -96,7 +103,12 @@ fn creds_from_body_or_settings(val: &Value, settings: &Value, scope: &str) -> (S
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.contains('•'))
-            .or_else(|| saved.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()))
+            .or_else(|| {
+                saved
+                    .get(k)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            })
             .unwrap_or("")
             .to_owned()
     };
@@ -149,13 +161,22 @@ async fn cf_request(
         serde_json::from_value(payload).map_err(|e| (400, format!("Invalid CF request: {e}")))?;
     let resp = zai_mail_http::send(client, exit, url.to_owned(), transport)
         .await
-        .map_err(|st| (st.as_u16(), format!("Cloudflare transport failed (HTTP {})", st.as_u16())))?;
+        .map_err(|st| {
+            (
+                st.as_u16(),
+                format!("Cloudflare transport failed (HTTP {})", st.as_u16()),
+            )
+        })?;
     let status = resp.status().as_u16();
     let text = resp.text().await.unwrap_or_default();
     let doc = serde_json::from_str::<Value>(&text).ok();
     if !(200..300).contains(&status) {
         return Err((
-            if matches!(status, 401 | 403) { 400 } else { 502 },
+            if matches!(status, 401 | 403) {
+                400
+            } else {
+                502
+            },
             format!(
                 "Cloudflare refused the request (HTTP {status}): {}",
                 extract_cf_error(doc.as_ref(), &text, secret)
@@ -175,7 +196,10 @@ pub async fn preflight(
 ) -> Result<Value, (u16, String)> {
     let acct = valid_account_id(account_id)?;
     if token.trim().is_empty() {
-        return Err((400, "Enter your Cloudflare API token or Global API key.".into()));
+        return Err((
+            400,
+            "Enter your Cloudflare API token or Global API key.".into(),
+        ));
     }
     let sub_doc = cf_request(
         client,
@@ -240,7 +264,10 @@ pub async fn deploy(
 ) -> Result<Value, (u16, String)> {
     let acct = valid_account_id(account_id)?;
     if token.trim().is_empty() {
-        return Err((400, "Enter your Cloudflare API token or Global API key.".into()));
+        return Err((
+            400,
+            "Enter your Cloudflare API token or Global API key.".into(),
+        ));
     }
     let secret = match existing_secret.filter(|s| !s.is_empty()) {
         Some(s) => s.to_owned(),
@@ -261,7 +288,12 @@ pub async fn deploy(
         .pointer("/result/subdomain")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| (400, "No workers.dev subdomain configured for this account.".to_owned()))?
+        .ok_or_else(|| {
+            (
+                400,
+                "No workers.dev subdomain configured for this account.".to_owned(),
+            )
+        })?
         .to_owned();
     let meta = json!({
         "main_module": "index.js",
@@ -285,7 +317,10 @@ pub async fn deploy(
     let _ = cf_request(
         client,
         exit,
-        &format!("{}/accounts/{acct}/workers/scripts/{worker_name}/subdomain", ep.cf_api),
+        &format!(
+            "{}/accounts/{acct}/workers/scripts/{worker_name}/subdomain",
+            ep.cf_api
+        ),
         "POST",
         cf_headers(token, email, true),
         Some(json!({ "enabled": true }).to_string()),
@@ -314,7 +349,10 @@ pub async fn test_inbox(
         return Err((400, "Inbox URL and secret are required.".into()));
     }
     let sep = if base.contains('?') { '&' } else { '?' };
-    let target = format!("{base}{sep}k={}", super::native_relay_deploy::pct_encode(inbox_secret.trim()));
+    let target = format!(
+        "{base}{sep}k={}",
+        super::native_relay_deploy::pct_encode(inbox_secret.trim())
+    );
     let transport: Transport = serde_json::from_value(json!({
         "operation": "inboxProbe",
         "method": "GET",
@@ -322,7 +360,12 @@ pub async fn test_inbox(
     .map_err(|e| (400, e.to_string()))?;
     let resp = zai_mail_http::send(client, exit, target, transport)
         .await
-        .map_err(|st| (st.as_u16(), format!("Inbox probe failed (HTTP {})", st.as_u16())))?;
+        .map_err(|st| {
+            (
+                st.as_u16(),
+                format!("Inbox probe failed (HTTP {})", st.as_u16()),
+            )
+        })?;
     let status = resp.status().as_u16();
     Ok(json!({
         "ok": (200..300).contains(&status),
@@ -338,13 +381,20 @@ pub async fn handle_route(
     action: &str,
     val: Value,
 ) -> (axum::http::StatusCode, Value) {
-    let mut settings =
-        crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let mut settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let (acct, token, email, worker_name) = creds_from_body_or_settings(&val, &settings, scope);
     let ep = MailEndpoints::default();
     let result = match action {
         "preflight" => {
-            preflight(&state.backend.client, Exit::Direct {}, &ep, &acct, &token, email.as_deref()).await
+            preflight(
+                &state.backend.client,
+                Exit::Direct {},
+                &ep,
+                &acct,
+                &token,
+                email.as_deref(),
+            )
+            .await
         }
         "deploy" => {
             let saved_secret = settings
@@ -389,13 +439,21 @@ pub async fn handle_route(
                 .get("inboxUrl")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-                .or_else(|| saved_mail.and_then(|m| m.get("inboxUrl")).and_then(Value::as_str))
+                .or_else(|| {
+                    saved_mail
+                        .and_then(|m| m.get("inboxUrl"))
+                        .and_then(Value::as_str)
+                })
                 .unwrap_or("");
             let secret = val
                 .get("inboxSecret")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-                .or_else(|| saved_mail.and_then(|m| m.get("inboxSecret")).and_then(Value::as_str))
+                .or_else(|| {
+                    saved_mail
+                        .and_then(|m| m.get("inboxSecret"))
+                        .and_then(Value::as_str)
+                })
                 .unwrap_or("");
             test_inbox(&state.backend.client, Exit::Direct {}, url, secret).await
         }
@@ -412,7 +470,10 @@ pub async fn handle_route(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Router, routing::{get, post, put}};
+    use axum::{
+        Router,
+        routing::{get, post, put},
+    };
     use tokio::net::TcpListener;
 
     #[tokio::test]
@@ -445,7 +506,9 @@ mod tests {
         });
 
         let client = reqwest::Client::new();
-        let ep = MailEndpoints { cf_api: format!("http://{addr}/client/v4") };
+        let ep = MailEndpoints {
+            cf_api: format!("http://{addr}/client/v4"),
+        };
         let pre = preflight(&client, Exit::Direct {}, &ep, acct, "cf-tok-1234", None)
             .await
             .unwrap();
@@ -453,16 +516,30 @@ mod tests {
         assert_eq!(pre["subdomain"], "mailteam");
         assert_eq!(pre["zones"][0]["name"], "example.com");
 
-        let dep = deploy(&client, Exit::Direct {}, &ep, acct, "cf-tok-1234", None, "zai-mail", None)
-            .await
-            .unwrap();
+        let dep = deploy(
+            &client,
+            Exit::Direct {},
+            &ep,
+            acct,
+            "cf-tok-1234",
+            None,
+            "zai-mail",
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(dep["ok"], true);
         assert_eq!(dep["inboxUrl"], "https://zai-mail.mailteam.workers.dev");
         assert_eq!(dep["inboxSecret"].as_str().unwrap().len(), 48);
 
-        let probe = test_inbox(&client, Exit::Direct {}, &format!("http://{addr}/inbox"), "sec-1")
-            .await
-            .unwrap();
+        let probe = test_inbox(
+            &client,
+            Exit::Direct {},
+            &format!("http://{addr}/inbox"),
+            "sec-1",
+        )
+        .await
+        .unwrap();
         assert_eq!(probe["ok"], true);
         assert_eq!(probe["status"], 200);
     }

@@ -31,7 +31,18 @@ pub(super) async fn deploy_vercel(
     ep: &Endpoints,
     i: &DeployInput,
     access: &str,
-) -> Result<(String, String, bool, String, Option<String>, Option<String>, Option<String>), (u16, String)> {
+) -> Result<
+    (
+        String,
+        String,
+        bool,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ),
+    (u16, String),
+> {
     let region = valid_region(i.region.as_deref());
     let name = named(i, &format!("polygate-relay-{region}"))?;
     let secrets = [i.token.as_str(), access];
@@ -98,7 +109,10 @@ pub(super) async fn deploy_vercel(
         client,
         exit.clone(),
         "Vercel",
-        &format!("{}/v13/deployments?skipAutoDetectionConfirmation=1{team_q}", ep.vercel),
+        &format!(
+            "{}/v13/deployments?skipAutoDetectionConfirmation=1{team_q}",
+            ep.vercel
+        ),
         "POST",
         &i.token,
         Some(body),
@@ -108,13 +122,17 @@ pub(super) async fn deploy_vercel(
     .await?;
     let deploy_id = d.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
     let deadline = Instant::now() + Duration::from_secs(120);
-    while d.get("readyState").and_then(Value::as_str) != Some("READY") && Instant::now() < deadline {
+    while d.get("readyState").and_then(Value::as_str) != Some("READY") && Instant::now() < deadline
+    {
         let st = d.get("readyState").and_then(Value::as_str).unwrap_or("");
         if matches!(st, "ERROR" | "CANCELED") {
             let msg = d.get("errorMessage").and_then(Value::as_str).unwrap_or("");
             return Err((
                 502,
-                format!("Vercel could not build the relay ({st}: {}).", redact(msg, &secrets)),
+                format!(
+                    "Vercel could not build the relay ({st}: {}).",
+                    redact(msg, &secrets)
+                ),
             ));
         }
         tokio::time::sleep(Duration::from_millis(ep.poll_ms)).await;
@@ -127,7 +145,11 @@ pub(super) async fn deploy_vercel(
             client,
             exit.clone(),
             "Vercel",
-            &format!("{}/v13/deployments/{}{poll_q}", ep.vercel, pct_encode(&deploy_id)),
+            &format!(
+                "{}/v13/deployments/{}{poll_q}",
+                ep.vercel,
+                pct_encode(&deploy_id)
+            ),
             "GET",
             &i.token,
             None,
@@ -137,7 +159,10 @@ pub(super) async fn deploy_vercel(
         .await?;
     }
     if d.get("readyState").and_then(Value::as_str) != Some("READY") {
-        return Err((502, "Vercel did not finish the deployment within two minutes.".into()));
+        return Err((
+            502,
+            "Vercel did not finish the deployment within two minutes.".into(),
+        ));
     }
     let aliases = d.get("alias").and_then(Value::as_array);
     let alias = aliases
@@ -151,15 +176,7 @@ pub(super) async fn deploy_vercel(
         .unwrap_or(&name);
     let url = format!("https://{alias}");
     let runtime = if node { "node-bun-ciphers" } else { "bun" }.to_owned();
-    Ok((
-        name,
-        url,
-        false,
-        runtime,
-        Some(region),
-        None,
-        None,
-    ))
+    Ok((name, url, false, runtime, Some(region), None, None))
 }
 
 pub(super) async fn deploy_netlify(
@@ -168,7 +185,18 @@ pub(super) async fn deploy_netlify(
     ep: &Endpoints,
     i: &DeployInput,
     access: &str,
-) -> Result<(String, String, bool, String, Option<String>, Option<String>, Option<String>), (u16, String)> {
+) -> Result<
+    (
+        String,
+        String,
+        bool,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ),
+    (u16, String),
+> {
     let secrets = [i.token.as_str(), access];
     let mut name = named(i, "polygate-relay")?;
     let site = if let Some(upd) = &i.update {
@@ -286,7 +314,11 @@ pub(super) async fn deploy_netlify(
         &secrets,
     )
     .await?;
-    let deploy_id = deploy.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+    let deploy_id = deploy
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
     let mut octet = BTreeMap::new();
     octet.insert("authorization".into(), format!("Bearer {}", i.token));
     octet.insert("content-type".into(), "application/octet-stream".into());
@@ -310,7 +342,10 @@ pub(super) async fn deploy_netlify(
     let (fn_st, fn_text, fn_data) = send_platform(
         client,
         exit.clone(),
-        &format!("{}/deploys/{deploy_id}/functions/relay?runtime=js", ep.netlify),
+        &format!(
+            "{}/deploys/{deploy_id}/functions/relay?runtime=js",
+            ep.netlify
+        ),
         "PUT",
         octet,
         None,
@@ -328,7 +363,8 @@ pub(super) async fn deploy_netlify(
         ));
     }
     let deadline = Instant::now() + Duration::from_secs(120);
-    while deploy.get("state").and_then(Value::as_str) != Some("ready") && Instant::now() < deadline {
+    while deploy.get("state").and_then(Value::as_str) != Some("ready") && Instant::now() < deadline
+    {
         if deploy.get("state").and_then(Value::as_str) == Some("error") {
             let msg = deploy
                 .get("error_message")
@@ -336,7 +372,10 @@ pub(super) async fn deploy_netlify(
                 .unwrap_or("deploy error");
             return Err((
                 502,
-                format!("Netlify could not publish the relay: {}", redact(msg, &secrets)),
+                format!(
+                    "Netlify could not publish the relay: {}",
+                    redact(msg, &secrets)
+                ),
             ));
         }
         tokio::time::sleep(Duration::from_millis(ep.poll_ms)).await;
@@ -380,10 +419,29 @@ pub(super) async fn deploy_cloudflare(
     ep: &Endpoints,
     i: &DeployInput,
     access: &str,
-) -> Result<(String, String, bool, String, Option<String>, Option<String>, Option<String>), (u16, String)> {
-    let account = i.account_id.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+) -> Result<
+    (
+        String,
+        String,
+        bool,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ),
+    (u16, String),
+> {
+    let account = i
+        .account_id
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     if account.len() != 32 || !account.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err((400, "Enter the Cloudflare Account ID (32 hex chars).".into()));
+        return Err((
+            400,
+            "Enter the Cloudflare Account ID (32 hex chars).".into(),
+        ));
     }
     let secrets = [i.token.as_str(), access];
     let base = format!("{}/accounts/{account}", ep.cloudflare);
@@ -404,7 +462,12 @@ pub(super) async fn deploy_cloudflare(
         .pointer("/result/subdomain")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| (400, "This Cloudflare account has no workers.dev address yet.".into()))?
+        .ok_or_else(|| {
+            (
+                400,
+                "This Cloudflare account has no workers.dev address yet.".into(),
+            )
+        })?
         .to_owned();
     let meta = json!({
         "main_module": "worker.js",
@@ -465,8 +528,24 @@ pub(super) async fn deploy_deno(
     ep: &Endpoints,
     i: &DeployInput,
     access: &str,
-) -> Result<(String, String, bool, String, Option<String>, Option<String>, Option<String>), (u16, String)> {
-    let raw_org = i.account_id.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+) -> Result<
+    (
+        String,
+        String,
+        bool,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ),
+    (u16, String),
+> {
+    let raw_org = i
+        .account_id
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     let org = raw_org
         .trim_start_matches("https://")
         .trim_start_matches("http://")
@@ -528,10 +607,7 @@ pub(super) async fn deploy_deno(
             .unwrap_or(&name)
             .to_owned();
     }
-    let baked = DENO_SRC.replace(
-        "\"__POLYGATE_RELAY_TOKEN__\"",
-        &json!(access).to_string(),
-    );
+    let baked = DENO_SRC.replace("\"__POLYGATE_RELAY_TOKEN__\"", &json!(access).to_string());
     let rev = api_json(
         client,
         exit.clone(),
@@ -550,7 +626,11 @@ pub(super) async fn deploy_deno(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| (502, "Deno Deploy did not return a revision ID.".to_owned()))?
         .to_owned();
-    let mut st = rev.get("status").and_then(Value::as_str).unwrap_or("queued").to_owned();
+    let mut st = rev
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("queued")
+        .to_owned();
     let deadline = Instant::now() + Duration::from_secs(90);
     while matches!(st.as_str(), "queued" | "building") && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(ep.poll_ms)).await;
@@ -566,10 +646,17 @@ pub(super) async fn deploy_deno(
             &secrets,
         )
         .await?;
-        st = next.get("status").and_then(Value::as_str).unwrap_or("").to_owned();
+        st = next
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
     }
     if st != "succeeded" {
-        return Err((502, format!("Deno Deploy revision finished with status \"{st}\".")));
+        return Err((
+            502,
+            format!("Deno Deploy revision finished with status \"{st}\"."),
+        ));
     }
     Ok((
         name.clone(),
@@ -581,4 +668,3 @@ pub(super) async fn deploy_deno(
         Some(org),
     ))
 }
-

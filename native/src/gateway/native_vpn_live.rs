@@ -128,7 +128,10 @@ pub fn connect_service(state: &StandaloneState, service: &str, settings: &Value)
             if let Err(e) = std::fs::write(&cfg_path, doc.to_string()) {
                 return json!({ "ok": false, "installed": true, "running": false, "error": e.to_string() });
             }
-            let args = vec!["-config".to_owned(), cfg_path.to_string_lossy().into_owned()];
+            let args = vec![
+                "-config".to_owned(),
+                cfg_path.to_string_lossy().into_owned(),
+            ];
             match state.providers.psiphon.start(&path, &args) {
                 Ok(pid) => json!({
                     "ok": true, "installed": true, "running": true,
@@ -147,7 +150,10 @@ pub fn connect_service(state: &StandaloneState, service: &str, settings: &Value)
             let address = cfg.get("address").and_then(Value::as_str).unwrap_or("");
             let pub_key = cfg.get("publicKey").and_then(Value::as_str).unwrap_or("");
             let endpoint = cfg.get("endpoint").and_then(Value::as_str).unwrap_or("");
-            if priv_key.is_empty() || address.is_empty() || pub_key.is_empty() || endpoint.is_empty()
+            if priv_key.is_empty()
+                || address.is_empty()
+                || pub_key.is_empty()
+                || endpoint.is_empty()
             {
                 return json!({
                     "ok": true,
@@ -196,7 +202,10 @@ pub async fn handle_relay_deploy(
         .unwrap_or("")
         .to_ascii_lowercase();
     let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-        return (axum::http::StatusCode::BAD_REQUEST, json!({ "error": "no_settings" }));
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            json!({ "error": "no_settings" }),
+        );
     };
     let use_saved = val.get("useSaved").and_then(Value::as_bool) == Some(true);
     let token = if use_saved {
@@ -292,7 +301,9 @@ pub async fn handle_relay_deploy(
             };
             let route_name: String = format!(
                 "{label} relay{} ({})",
-                r.region.as_deref().map_or(String::new(), |x| format!(" {x}")),
+                r.region
+                    .as_deref()
+                    .map_or(String::new(), |x| format!(" {x}")),
                 r.name
             )
             .chars()
@@ -366,15 +377,24 @@ pub async fn handle_relay_update(
 ) -> (axum::http::StatusCode, Value) {
     let id = val.get("id").and_then(Value::as_str).unwrap_or("");
     let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-        return (axum::http::StatusCode::BAD_REQUEST, json!({ "error": "no_settings" }));
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            json!({ "error": "no_settings" }),
+        );
     };
     let Some(route) = settings
         .get("routes")
         .and_then(Value::as_array)
-        .and_then(|arr| arr.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(id)))
+        .and_then(|arr| {
+            arr.iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(id))
+        })
         .cloned()
     else {
-        return (axum::http::StatusCode::BAD_REQUEST, json!({ "error": "not_found" }));
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            json!({ "error": "not_found" }),
+        );
     };
     let Some(deployed) = route.get("deployed") else {
         return (
@@ -417,18 +437,38 @@ pub async fn handle_relay_update(
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .map(str::to_owned)
-        .or_else(|| deployed.get("account").and_then(Value::as_str).map(str::to_owned));
+        .or_else(|| {
+            deployed
+                .get("account")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
     let input = DeployInput {
         platform,
         token,
-        name: deployed.get("name").and_then(Value::as_str).map(str::to_owned),
-        region: deployed.get("region").and_then(Value::as_str).map(str::to_owned),
-        team_id: deployed.get("team").and_then(Value::as_str).map(str::to_owned),
-        runtime: deployed.get("runtime").and_then(Value::as_str).map(str::to_owned),
+        name: deployed
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        region: deployed
+            .get("region")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        team_id: deployed
+            .get("team")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        runtime: deployed
+            .get("runtime")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         account_id,
         update: Some(DeployUpdate {
             access: access.to_owned(),
-            site_id: deployed.get("siteId").and_then(Value::as_str).map(str::to_owned),
+            site_id: deployed
+                .get("siteId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         }),
     };
     match native_relay_deploy::deploy_relay(
@@ -480,18 +520,30 @@ pub async fn handle_relay_remove(
 ) -> (axum::http::StatusCode, Value) {
     let id = val.get("id").and_then(Value::as_str).unwrap_or("");
     let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-        return (axum::http::StatusCode::BAD_REQUEST, json!({ "error": "no_settings" }));
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            json!({ "error": "no_settings" }),
+        );
     };
     let Some(route) = settings
         .get("routes")
         .and_then(Value::as_array)
-        .and_then(|arr| arr.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(id)))
+        .and_then(|arr| {
+            arr.iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(id))
+        })
         .cloned()
     else {
-        return (axum::http::StatusCode::BAD_REQUEST, json!({ "error": "not_found" }));
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            json!({ "error": "not_found" }),
+        );
     };
     if let Some(deployed) = route.get("deployed") {
-        let platform = deployed.get("platform").and_then(Value::as_str).unwrap_or("");
+        let platform = deployed
+            .get("platform")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let name = deployed.get("name").and_then(Value::as_str).unwrap_or("");
         let use_saved = val.get("useSaved").and_then(Value::as_bool) == Some(true);
         let token = if use_saved {

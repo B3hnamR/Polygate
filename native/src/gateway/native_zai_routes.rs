@@ -295,7 +295,8 @@ pub async fn try_handle(
                 Err(r) => return Some(r),
             };
             let action = path.rsplit('/').next().unwrap_or("test");
-            let (st, doc) = super::native_mail_worker::handle_route(state, "zai", action, val).await;
+            let (st, doc) =
+                super::native_mail_worker::handle_route(state, "zai", action, val).await;
             Some(super::direct::json_response(st, doc))
         }
         (&Method::GET, "/admin/zai/proxies") => {
@@ -430,8 +431,7 @@ pub async fn try_handle(
         (&Method::GET, "/admin/zai/zcode-status") => {
             Some(ok_json(json!({ "ok": true, "found": false })))
         }
-        (&Method::POST, "/admin/zai/doctor/repair")
-        | (&Method::POST, "/admin/zai/import-app") => {
+        (&Method::POST, "/admin/zai/doctor/repair") | (&Method::POST, "/admin/zai/import-app") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
         (&Method::POST, "/admin/zai/login/start")

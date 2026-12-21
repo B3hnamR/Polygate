@@ -188,7 +188,9 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
             .and_then(Value::as_array)
             .map(|arr| {
                 arr.iter()
-                    .filter(|r| id.is_empty() || r.get("session").and_then(Value::as_str) == Some(id))
+                    .filter(|r| {
+                        id.is_empty() || r.get("session").and_then(Value::as_str) == Some(id)
+                    })
                     .cloned()
                     .collect()
             })
@@ -211,7 +213,9 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
             .and_then(Value::as_array)
             .map(|arr| {
                 arr.iter()
-                    .filter(|r| id.is_empty() || r.get("session").and_then(Value::as_str) == Some(id))
+                    .filter(|r| {
+                        id.is_empty() || r.get("session").and_then(Value::as_str) == Some(id)
+                    })
                     .cloned()
                     .collect()
             })
@@ -232,10 +236,7 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
         let id = parts
             .uri
             .query()
-            .and_then(|q| {
-                q.split('&')
-                    .find_map(|kv| kv.strip_prefix("id="))
-            })
+            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("id=")))
             .unwrap_or("");
         if let Some(r) = state.metrics.find(id) {
             return super::direct::json_response(
@@ -399,8 +400,13 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
     if method == Method::POST && path == "/v1/responses" {
         let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
         let key_label = super::native_protocols::matched_key_label(&settings, &headers);
-        return super::native_protocols::handle_protocol_chat(&state, "responses", &key_label, body)
-            .await;
+        return super::native_protocols::handle_protocol_chat(
+            &state,
+            "responses",
+            &key_label,
+            body,
+        )
+        .await;
     }
     if method == Method::POST && path == "/v1/chat/completions" {
         let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));

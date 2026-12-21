@@ -332,10 +332,7 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let sources = val
-                .get("sources")
-                .cloned()
-                .unwrap_or_else(|| json!([]));
+            let sources = val.get("sources").cloned().unwrap_or_else(|| json!([]));
             Some(update_section(state, "proxySources", sources))
         }
         (&Method::POST, "/admin/proxies/sources/test") => {
@@ -594,7 +591,9 @@ pub async fn try_handle(
                     .and_then(|p| p.get("baseUrl"))
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let prov_key = prov_cfg.and_then(|p| p.get("apiKey")).and_then(Value::as_str);
+                let prov_key = prov_cfg
+                    .and_then(|p| p.get("apiKey"))
+                    .and_then(Value::as_str);
                 let probe_body = json!({
                     "model": model.upstream_id,
                     "messages": [{ "role": "user", "content": "ping" }],
@@ -680,9 +679,14 @@ pub async fn try_handle(
                         }))
                     }
                     Err(e) => {
-                        state
-                            .models
-                            .record_probe(model_id, 0, latency_ms, false, Some(e.clone()), now);
+                        state.models.record_probe(
+                            model_id,
+                            0,
+                            latency_ms,
+                            false,
+                            Some(e.clone()),
+                            now,
+                        );
                         ok_json(json!({
                             "ok": false,
                             "state": "unchecked",
@@ -821,10 +825,7 @@ pub async fn try_handle(
                             arr.iter()
                                 .filter_map(|e| {
                                     let id = e.get("id").and_then(Value::as_str)?;
-                                    let name = e
-                                        .get("name")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or(id);
+                                    let name = e.get("name").and_then(Value::as_str).unwrap_or(id);
                                     Some(json!({ "id": id, "name": name }))
                                 })
                                 .collect()
@@ -837,7 +838,9 @@ pub async fn try_handle(
                     "error": format!("HTTP {}", resp.status().as_u16()),
                     "models": [],
                 }))),
-                Err(e) => Some(ok_json(json!({ "ok": false, "error": e.to_string(), "models": [] }))),
+                Err(e) => Some(ok_json(
+                    json!({ "ok": false, "error": e.to_string(), "models": [] }),
+                )),
             }
         }
         (&Method::POST, "/admin/https/renew") => {

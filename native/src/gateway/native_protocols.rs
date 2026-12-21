@@ -81,7 +81,10 @@ pub fn matched_key_label(settings: &Value, headers: &HeaderMap) -> String {
         if !k.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
             continue;
         }
-        let Some(expected) = k.get("value").and_then(Value::as_str).filter(|v| !v.is_empty())
+        let Some(expected) = k
+            .get("value")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
         else {
             continue;
         };

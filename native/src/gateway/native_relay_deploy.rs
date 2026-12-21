@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-
 const PLATFORMS: &[&str] = &["vercel", "netlify", "cloudflare", "deno"];
 
 #[derive(Clone, Debug)]
@@ -329,11 +328,16 @@ pub(super) async fn send_platform(
     } else if let Some(v) = body {
         payload["body"] = json!(v.to_string());
     }
-    let transport: Transport =
-        serde_json::from_value(payload).map_err(|e| (400, format!("Invalid relay request: {e}")))?;
+    let transport: Transport = serde_json::from_value(payload)
+        .map_err(|e| (400, format!("Invalid relay request: {e}")))?;
     let resp = relay_deploy_http::send(client, exit, url.to_owned(), transport)
         .await
-        .map_err(|st| (st.as_u16(), format!("Relay transport failed (HTTP {})", st.as_u16())))?;
+        .map_err(|st| {
+            (
+                st.as_u16(),
+                format!("Relay transport failed (HTTP {})", st.as_u16()),
+            )
+        })?;
     let status = resp.status().as_u16();
     let text = resp.text().await.unwrap_or_default();
     let data = serde_json::from_str::<Value>(&text).ok();
@@ -365,7 +369,11 @@ pub(super) async fn api_json(
         } else {
             ""
         };
-        let http_out = if matches!(status, 401 | 403) { 400 } else { 502 };
+        let http_out = if matches!(status, 401 | 403) {
+            400
+        } else {
+            502
+        };
         return Err((
             http_out,
             format!(
@@ -388,7 +396,11 @@ async fn verify(
     let worker = matches!(platform, "cloudflare" | "deno");
     let mut status = 0u16;
     let mut streak = 0usize;
-    let attempts = if worker { ep.worker_streak.max(1) + 4 } else { ep.verify_attempts.max(1) };
+    let attempts = if worker {
+        ep.worker_streak.max(1) + 4
+    } else {
+        ep.verify_attempts.max(1)
+    };
     for i in 0..attempts {
         let headers = if worker {
             json!({ "x-relay-key": token, "x-relay-control": "ping" })
@@ -441,7 +453,10 @@ pub async fn deploy_relay(
     input: DeployInput,
 ) -> Result<DeployResult, (u16, String)> {
     if !PLATFORMS.contains(&input.platform.as_str()) {
-        return Err((400, "Choose Vercel, Netlify, Cloudflare or Deno Deploy".into()));
+        return Err((
+            400,
+            "Choose Vercel, Netlify, Cloudflare or Deno Deploy".into(),
+        ));
     }
     if input.token.trim().len() < 8 {
         return Err((400, "Enter the platform API token".into()));
@@ -451,10 +466,28 @@ pub async fn deploy_relay(
         _ => base64url(&rand_bytes::<24>().map_err(|e| (500, e))?),
     };
     let (name, url, buffered, runtime, region, site_id, account) = match input.platform.as_str() {
-        "vercel" => super::native_relay_platforms::deploy_vercel(client, exit.clone(), ep, &input, &access).await?,
-        "netlify" => super::native_relay_platforms::deploy_netlify(client, exit.clone(), ep, &input, &access).await?,
-        "cloudflare" => super::native_relay_platforms::deploy_cloudflare(client, exit.clone(), ep, &input, &access).await?,
-        _ => super::native_relay_platforms::deploy_deno(client, exit.clone(), ep, &input, &access).await?,
+        "vercel" => {
+            super::native_relay_platforms::deploy_vercel(client, exit.clone(), ep, &input, &access)
+                .await?
+        }
+        "netlify" => {
+            super::native_relay_platforms::deploy_netlify(client, exit.clone(), ep, &input, &access)
+                .await?
+        }
+        "cloudflare" => {
+            super::native_relay_platforms::deploy_cloudflare(
+                client,
+                exit.clone(),
+                ep,
+                &input,
+                &access,
+            )
+            .await?
+        }
+        _ => {
+            super::native_relay_platforms::deploy_deno(client, exit.clone(), ep, &input, &access)
+                .await?
+        }
     };
     let (reachable, status) = verify(client, exit, ep, &input.platform, &url, &access).await;
     let only = matches!(input.platform.as_str(), "cloudflare" | "deno").then(|| "kilo".to_owned());
@@ -556,11 +589,15 @@ pub async fn inspect_vercel(
         .get("projects")
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
-    let projects_more = list_doc.pointer("/pagination/next").is_some_and(|v| !v.is_null());
+    let projects_more = list_doc
+        .pointer("/pagination/next")
+        .is_some_and(|v| !v.is_null());
     let limits = match plan.as_str() {
         "hobby" => json!({ "regionsPerProject": 1, "deploymentsPerDay": 100, "projects": 200 }),
         "pro" => json!({ "regionsPerProject": 5, "deploymentsPerDay": 6000, "projects": null }),
-        "enterprise" => json!({ "regionsPerProject": 99, "deploymentsPerDay": 24000, "projects": null }),
+        "enterprise" => {
+            json!({ "regionsPerProject": 99, "deploymentsPerDay": 24000, "projects": null })
+        }
         _ => Value::Null,
     };
     let mut out = json!({
@@ -590,13 +627,19 @@ pub async fn remove_from_platform(
     team_id: Option<&str>,
 ) -> Result<(), (u16, String)> {
     if !PLATFORMS.contains(&platform) {
-        return Err((400, "Choose Vercel, Netlify, Cloudflare or Deno Deploy".into()));
+        return Err((
+            400,
+            "Choose Vercel, Netlify, Cloudflare or Deno Deploy".into(),
+        ));
     }
     if token.trim().len() < 8 {
         return Err((400, "Enter the platform API token".into()));
     }
     if !is_valid_name(name) {
-        return Err((400, "This relay has no usable platform name to remove".into()));
+        return Err((
+            400,
+            "This relay has no usable platform name to remove".into(),
+        ));
     }
     let secrets = [token];
     let url = match platform {
@@ -621,9 +664,16 @@ pub async fn remove_from_platform(
         _ => {
             let acct = account_id.unwrap_or("").trim().to_ascii_lowercase();
             if acct.len() != 32 || !acct.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err((400, "Enter the Cloudflare Account ID (32 hex chars).".into()));
+                return Err((
+                    400,
+                    "Enter the Cloudflare Account ID (32 hex chars).".into(),
+                ));
             }
-            format!("{}/accounts/{acct}/workers/scripts/{}", ep.cloudflare, pct_encode(name))
+            format!(
+                "{}/accounts/{acct}/workers/scripts/{}",
+                ep.cloudflare,
+                pct_encode(name)
+            )
         }
     };
     let label = match platform {
@@ -632,14 +682,29 @@ pub async fn remove_from_platform(
         "cloudflare" => "Cloudflare",
         _ => "Deno Deploy",
     };
-    let _ = api_json(client, exit, label, &url, "DELETE", token, None, &[404], &secrets).await?;
+    let _ = api_json(
+        client,
+        exit,
+        label,
+        &url,
+        "DELETE",
+        token,
+        None,
+        &[404],
+        &secrets,
+    )
+    .await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Router, http::StatusCode, routing::{delete, get, patch, post, put}};
+    use axum::{
+        Router,
+        http::StatusCode,
+        routing::{delete, get, patch, post, put},
+    };
     use tokio::net::TcpListener;
 
     #[test]
@@ -801,7 +866,19 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(dup.0, 409);
-        remove_from_platform(&client, Exit::Direct {}, &ep, "vercel", "vcp-secret-token", "my-relay", None, None, None).await.unwrap();
+        remove_from_platform(
+            &client,
+            Exit::Direct {},
+            &ep,
+            "vercel",
+            "vcp-secret-token",
+            "my-relay",
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
 
         // Netlify deploy + remove.
         let nl = deploy_relay(
@@ -823,7 +900,19 @@ mod tests {
         .unwrap();
         assert!(nl.buffered);
         assert_eq!(nl.site_id.as_deref(), Some("site-1"));
-        remove_from_platform(&client, Exit::Direct {}, &ep, "netlify", "nfp-secret-token", "nl-relay", Some("site-1"), None, None).await.unwrap();
+        remove_from_platform(
+            &client,
+            Exit::Direct {},
+            &ep,
+            "netlify",
+            "nfp-secret-token",
+            "nl-relay",
+            Some("site-1"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
 
         // Cloudflare deploy + remove.
         let cf = deploy_relay(
@@ -845,7 +934,19 @@ mod tests {
         .unwrap();
         assert_eq!(cf.url, "https://cf-relay.myteam.workers.dev");
         assert_eq!(cf.only.as_deref(), Some("kilo"));
-        remove_from_platform(&client, Exit::Direct {}, &ep, "cloudflare", "cf-secret-token", "cf-relay", None, Some(cf_acct), None).await.unwrap();
+        remove_from_platform(
+            &client,
+            Exit::Direct {},
+            &ep,
+            "cloudflare",
+            "cf-secret-token",
+            "cf-relay",
+            None,
+            Some(cf_acct),
+            None,
+        )
+        .await
+        .unwrap();
 
         // Deno Deploy + remove.
         let dn = deploy_relay(
@@ -867,7 +968,19 @@ mod tests {
         .unwrap();
         assert_eq!(dn.url, "https://dn-relay.my-org.deno.net");
         assert_eq!(dn.site_id.as_deref(), Some("app-1"));
-        remove_from_platform(&client, Exit::Direct {}, &ep, "deno", "ddp-secret-token", "dn-relay", Some("app-1"), Some("my-org"), None).await.unwrap();
+        remove_from_platform(
+            &client,
+            Exit::Direct {},
+            &ep,
+            "deno",
+            "ddp-secret-token",
+            "dn-relay",
+            Some("app-1"),
+            Some("my-org"),
+            None,
+        )
+        .await
+        .unwrap();
 
         // Vercel plan inspection.
         let plan = inspect_vercel(&client, Exit::Direct {}, &ep, "vcp-secret-token", None)

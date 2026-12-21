@@ -61,7 +61,13 @@ impl MetricsStore {
     pub fn recent_logs(&self, limit: usize) -> Vec<RequestRecord> {
         self.inner.lock().map_or_else(
             |_| Vec::new(),
-            |g| g.iter().rev().take(limit.clamp(1, MAX_ROWS)).cloned().collect(),
+            |g| {
+                g.iter()
+                    .rev()
+                    .take(limit.clamp(1, MAX_ROWS))
+                    .cloned()
+                    .collect()
+            },
         )
     }
 
@@ -119,13 +125,19 @@ impl MetricsStore {
         })
     }
 
-    pub fn metrics_json(&self, now_ms: u64, uptime_secs: u64, pool_counts: Value, events_count: usize) -> Value {
+    pub fn metrics_json(
+        &self,
+        now_ms: u64,
+        uptime_secs: u64,
+        pool_counts: Value,
+        events_count: usize,
+    ) -> Value {
         let window_ms = 24 * 3_600_000u64;
         let cutoff = now_ms.saturating_sub(window_ms);
-        let rows: Vec<RequestRecord> = self
-            .inner
-            .lock()
-            .map_or_else(|_| Vec::new(), |g| g.iter().filter(|r| r.time >= cutoff).cloned().collect());
+        let rows: Vec<RequestRecord> = self.inner.lock().map_or_else(
+            |_| Vec::new(),
+            |g| g.iter().filter(|r| r.time >= cutoff).cloned().collect(),
+        );
         let total = rows.len() as u64;
         let errors = rows.iter().filter(|r| r.status >= 400).count() as u64;
         let ok = total.saturating_sub(errors);
@@ -138,7 +150,11 @@ impl MetricsStore {
         let output_tokens: u64 = rows.iter().map(|r| r.output_tokens).sum();
         let mut latencies: Vec<u64> = rows.iter().map(|r| r.ms).collect();
         latencies.sort_unstable();
-        let avg_ms = latencies.iter().sum::<u64>().checked_div(total).unwrap_or(0);
+        let avg_ms = latencies
+            .iter()
+            .sum::<u64>()
+            .checked_div(total)
+            .unwrap_or(0);
         let total_secs = (latencies.iter().sum::<u64>() as f64 / 1000.0).max(0.001);
         let tps = if output_tokens > 0 {
             (output_tokens as f64 / total_secs).round() as u64
@@ -195,9 +211,11 @@ impl MetricsStore {
             }
 
             if r.status >= 400 {
-                let f = failure_map
-                    .entry((r.status, r.error.clone()))
-                    .or_insert((0, 0, r.model.clone()));
+                let f = failure_map.entry((r.status, r.error.clone())).or_insert((
+                    0,
+                    0,
+                    r.model.clone(),
+                ));
                 f.0 += 1;
                 if r.time >= f.1 {
                     f.1 = r.time;
@@ -290,10 +308,10 @@ impl MetricsStore {
 
     pub fn relay_report_json(&self, days: u64, now_ms: u64) -> Value {
         let cutoff = now_ms.saturating_sub(days.max(1) * 86_400_000);
-        let rows = self
-            .inner
-            .lock()
-            .map_or_else(|_| Vec::new(), |g| g.iter().filter(|r| r.time >= cutoff).cloned().collect());
+        let rows = self.inner.lock().map_or_else(
+            |_| Vec::new(),
+            |g| g.iter().filter(|r| r.time >= cutoff).cloned().collect(),
+        );
         type RouteAgg = (u64, u64, u64, BTreeMap<u64, (u64, u64)>);
         let mut by_route: BTreeMap<String, RouteAgg> = BTreeMap::new();
         for r in &rows {

@@ -499,9 +499,8 @@ pub async fn try_handle(
         (&Method::GET, "/admin/psiphon/status") => {
             let st = state.providers.psiphon.status();
             let running = st.state == super::vpn_supervisor::HelperState::Running;
-            let found = super::native_vpn_live::find_binary(
-                super::native_vpn_live::binary_name("psiphon"),
-            );
+            let found =
+                super::native_vpn_live::find_binary(super::native_vpn_live::binary_name("psiphon"));
             let installed = found.is_some();
             Some(ok_json(json!({
                 "installed": installed,
@@ -534,9 +533,9 @@ pub async fn try_handle(
         (&Method::GET, "/admin/surfshark/status") => {
             let st = state.providers.surfshark.status();
             let running = st.state == super::vpn_supervisor::HelperState::Running;
-            let found = super::native_vpn_live::find_binary(
-                super::native_vpn_live::binary_name("surfshark"),
-            );
+            let found = super::native_vpn_live::find_binary(super::native_vpn_live::binary_name(
+                "surfshark",
+            ));
             let installed = found.is_some();
             Some(ok_json(json!({
                 "installed": installed,

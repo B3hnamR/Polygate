@@ -185,7 +185,9 @@ fn is_gateway_base_url(raw_url: &str, settings: &Value) -> bool {
 }
 
 pub fn inspect_kilo_config(settings: &Value, explicit_path: Option<&Path>) -> Value {
-    let target = explicit_path.map(Path::to_path_buf).or_else(find_kilo_config);
+    let target = explicit_path
+        .map(Path::to_path_buf)
+        .or_else(find_kilo_config);
     let Some(path) = target.filter(|p| p.is_file()) else {
         return json!({
             "found": false,
@@ -248,7 +250,9 @@ pub fn inspect_kilo_config(settings: &Value, explicit_path: Option<&Path>) -> Va
                         continue;
                     }
                     total += 1;
-                    if mcfg.get("reasoning").is_some_and(|v| v != &Value::Bool(false))
+                    if mcfg
+                        .get("reasoning")
+                        .is_some_and(|v| v != &Value::Bool(false))
                         || mcfg.get("variants").is_some()
                     {
                         flagged += 1;
@@ -281,7 +285,12 @@ pub fn sync_kilo_reasoning(settings: &Value, explicit_path: Option<&Path>, dry_r
     }
     let mut missing: Vec<String> = status["modelsMissingFlag"]
         .as_array()
-        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
         .unwrap_or_default();
     missing.sort();
     if missing.is_empty() {
@@ -293,15 +302,24 @@ pub fn sync_kilo_reasoning(settings: &Value, explicit_path: Option<&Path>, dry_r
     let path = PathBuf::from(status["path"].as_str().unwrap_or(""));
     let raw = match std::fs::read_to_string(&path) {
         Ok(s) => s,
-        Err(e) => return json!({ "ok": false, "changed": 0, "models": [], "backup": "", "path": status["path"], "error": e.to_string() }),
+        Err(e) => {
+            return json!({ "ok": false, "changed": 0, "models": [], "backup": "", "path": status["path"], "error": e.to_string() });
+        }
     };
     let mut doc: Value = match serde_json::from_str(&strip_json_comments(&raw)) {
         Ok(v) => v,
-        Err(e) => return json!({ "ok": false, "changed": 0, "models": [], "backup": "", "path": status["path"], "error": e.to_string() }),
+        Err(e) => {
+            return json!({ "ok": false, "changed": 0, "models": [], "backup": "", "path": status["path"], "error": e.to_string() });
+        }
     };
     let providers: Vec<String> = status["gatewayProviders"]
         .as_array()
-        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
         .unwrap_or_default();
     let mut changed = 0usize;
     if let Some(prov_map) = doc.get_mut("provider").and_then(Value::as_object_mut) {
@@ -386,8 +404,17 @@ mod tests {
         assert_eq!(res["ok"], true);
         assert_eq!(res["changed"], 1);
         let updated: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
-        assert_eq!(updated["provider"]["polygate"]["models"]["glm-5.4"]["reasoning"], true);
-        assert!(updated["provider"]["polygate"]["models"]["glm-5.4"]["variants"]["high"].is_object());
-        assert!(updated["provider"]["polygate"]["models"]["text-embed-3"].get("reasoning").is_none());
+        assert_eq!(
+            updated["provider"]["polygate"]["models"]["glm-5.4"]["reasoning"],
+            true
+        );
+        assert!(
+            updated["provider"]["polygate"]["models"]["glm-5.4"]["variants"]["high"].is_object()
+        );
+        assert!(
+            updated["provider"]["polygate"]["models"]["text-embed-3"]
+                .get("reasoning")
+                .is_none()
+        );
     }
 }
