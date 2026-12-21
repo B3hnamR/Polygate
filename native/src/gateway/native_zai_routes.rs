@@ -137,19 +137,7 @@ pub async fn try_handle(
             }),
         )),
         (&Method::GET, "/admin/zai/captcha/status") => {
-            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let mode = s
-                .get("zai")
-                .and_then(|z| z.get("captcha"))
-                .and_then(|c| c.get("mode"))
-                .and_then(Value::as_str)
-                .unwrap_or("manual");
-            Some(ok_json(json!({
-                "ready": 0,
-                "pending": 0,
-                "minting": false,
-                "mode": mode,
-            })))
+            Some(super::native_zai_batch::captcha_status(state))
         }
         (&Method::GET, "/admin/zai/autogen") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));

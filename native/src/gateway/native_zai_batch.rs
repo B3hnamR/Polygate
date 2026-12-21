@@ -263,6 +263,25 @@ pub async fn handle_claims_action(state: &StandaloneState, action: &str) -> Resp
     )
 }
 
+pub fn captcha_status(state: &StandaloneState) -> Response {
+    let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let mode = s
+        .get("zai")
+        .and_then(|z| z.get("captcha"))
+        .and_then(|c| c.get("mode"))
+        .and_then(Value::as_str)
+        .unwrap_or("manual");
+    super::direct::json_response(
+        StatusCode::OK,
+        json!({
+            "ready": 0,
+            "pending": 0,
+            "minting": false,
+            "mode": mode,
+        }),
+    )
+}
+
 pub fn clear_workers_in_settings(state: &StandaloneState, kind: Option<&str>) {
     if let Some(mut s) = crate::storage::load_settings(&state.backend.state_dir) {
         if let Some(arr) = s
