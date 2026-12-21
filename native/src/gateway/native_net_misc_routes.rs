@@ -696,31 +696,37 @@ pub async fn try_handle(
                     "zai" => state
                         .providers
                         .zai
-                        .send_chat(None, &model.upstream_id, &probe_body, now)
+                        .send_chat_via_exit(&exit, None, &model.upstream_id, &probe_body, now)
                         .await
                         .map(|(st, _, _)| st),
                     "deepai" => state
                         .providers
                         .deepai
-                        .send_chat(None, &model.upstream_id, None, &probe_body, now)
+                        .send_chat_via_exit(&exit, None, &model.upstream_id, None, &probe_body, now)
                         .await
                         .map(|(st, _, _)| st),
                     "qwenwork" => state
                         .providers
                         .qwenwork
-                        .send_chat(None, &model.upstream_id, &probe_body, now)
+                        .send_chat_via_exit(&exit, None, &model.upstream_id, &probe_body, now)
                         .await
                         .map(|(st, _, _)| st),
                     "workbuddy" => state
                         .providers
                         .workbuddy
-                        .send_chat(None, &model.upstream_id, &probe_body, now)
+                        .send_chat_via_exit(&exit, None, &model.upstream_id, &probe_body, now)
                         .await
                         .map(|(st, _, _)| st),
                     "freebuff" => state
                         .providers
                         .freebuff
-                        .send_bearer_chat(None, &model.upstream_id, &probe_body, now)
+                        .send_bearer_chat_via_exit(
+                            &exit,
+                            None,
+                            &model.upstream_id,
+                            &probe_body,
+                            now,
+                        )
                         .await
                         .map(|(st, _, _)| st),
                     _ => Err("Unsupported native probe provider".to_owned()),

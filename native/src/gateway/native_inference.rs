@@ -320,31 +320,31 @@ pub async fn handle_chat_completions_for(
             "workbuddy" => state
                 .providers
                 .workbuddy
-                .send_chat(None, &cand.upstream_id, &upstream_body, now)
+                .send_chat_via_exit(&exit, None, &cand.upstream_id, &upstream_body, now)
                 .await
                 .map(|(st, text, _)| (st, text)),
             "qwenwork" => state
                 .providers
                 .qwenwork
-                .send_chat(None, &cand.upstream_id, &upstream_body, now)
+                .send_chat_via_exit(&exit, None, &cand.upstream_id, &upstream_body, now)
                 .await
                 .map(|(st, text, _)| (st, text)),
             "zai" => state
                 .providers
                 .zai
-                .send_chat(None, &cand.upstream_id, &upstream_body, now)
+                .send_chat_via_exit(&exit, None, &cand.upstream_id, &upstream_body, now)
                 .await
                 .map(|(st, text, _)| (st, text)),
             "deepai" => state
                 .providers
                 .deepai
-                .send_chat(None, &cand.upstream_id, None, &upstream_body, now)
+                .send_chat_via_exit(&exit, None, &cand.upstream_id, None, &upstream_body, now)
                 .await
                 .map(|(st, text, _)| (st, text)),
             "freebuff" => state
                 .providers
                 .freebuff
-                .send_bearer_chat(None, &cand.upstream_id, &upstream_body, now)
+                .send_bearer_chat_via_exit(&exit, None, &cand.upstream_id, &upstream_body, now)
                 .await
                 .map(|(st, text, _)| (st, text)),
             _ => Err("Unsupported native provider".to_owned()),

@@ -27,6 +27,26 @@ impl DeepAiService {
         body: &Value,
         now_ms: u64,
     ) -> Result<(u16, String, String), String> {
+        self.send_chat_via_exit(
+            &super::compatible_exit::Exit::Direct {},
+            affinity_key,
+            upstream_model,
+            proof_token,
+            body,
+            now_ms,
+        )
+        .await
+    }
+
+    pub(super) async fn send_chat_via_exit(
+        &self,
+        exit: &super::compatible_exit::Exit,
+        affinity_key: Option<&str>,
+        upstream_model: &str,
+        proof_token: Option<&str>,
+        body: &Value,
+        now_ms: u64,
+    ) -> Result<(u16, String, String), String> {
         let url = format!("{}/chat_response", self.base_url);
         let mut tried = Vec::new();
         for _ in 0..self.pool.config().max_attempts {
@@ -39,11 +59,14 @@ impl DeepAiService {
             if let Some(obj) = payload.as_object_mut() {
                 obj.insert("model".into(), Value::String(upstream_model.to_owned()));
             }
-            let mut req = self
-                .client
-                .post(&url)
-                .header("api-key", &token)
-                .json(&payload);
+            let mut req = super::native_exit_resolver::request_for_exit(
+                &self.client,
+                exit,
+                reqwest::Method::POST,
+                &url,
+            )?
+            .header("api-key", &token)
+            .json(&payload);
             if let Some(proof) = proof_token.filter(|p| !p.is_empty()) {
                 req = req.header("x-deepai-proof", proof);
             }

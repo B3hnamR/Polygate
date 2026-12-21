@@ -107,6 +107,18 @@ impl WorkBuddyService {
         body: &Value,
         now_ms: u64,
     ) -> Result<(u16, String, String), String> {
+        self.send_chat_via_exit(&Exit::Direct {}, affinity_key, upstream_model, body, now_ms)
+            .await
+    }
+
+    pub(super) async fn send_chat_via_exit(
+        &self,
+        exit: &Exit,
+        affinity_key: Option<&str>,
+        upstream_model: &str,
+        body: &Value,
+        now_ms: u64,
+    ) -> Result<(u16, String, String), String> {
         let url = format!("{}/v2/chat/completions", self.base_url);
         let mut tried = Vec::new();
         let max_attempts = self.pool.config().max_attempts;
@@ -134,13 +146,13 @@ impl WorkBuddyService {
             if let Some(obj) = payload.as_object_mut() {
                 obj.insert("model".into(), Value::String(upstream_model.to_owned()));
             }
-            let resp = self
-                .client
-                .post(&url)
-                .bearer_auth(&token)
-                .json(&payload)
-                .send()
-                .await;
+            let req = super::native_exit_resolver::request_for_exit(
+                &self.client,
+                exit,
+                reqwest::Method::POST,
+                &url,
+            )?;
+            let resp = req.bearer_auth(&token).json(&payload).send().await;
             match resp {
                 Ok(r) => {
                     let status = r.status().as_u16();
