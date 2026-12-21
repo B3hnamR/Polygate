@@ -128,18 +128,21 @@ pub fn public_freebuff_settings(settings: &Value) -> Value {
 pub fn public_qwen_signup_snapshot(settings: &Value) -> Value {
     let qw = settings.get("qwenwork");
     let mail = qw.and_then(|q| q.get("mail"));
-    let mail_provider = qw
-        .and_then(|q| q.get("mailProvider"))
+    let mail_provider = mail
+        .and_then(|m| m.get("mailProvider"))
+        .or_else(|| qw.and_then(|q| q.get("mailProvider")))
         .and_then(Value::as_str)
         .filter(|s| matches!(*s, "cloudflare" | "temptf" | "tempmail_lol"))
         .unwrap_or("cloudflare");
     let blocked: Vec<String> = mail
         .and_then(|m| m.get("blockedDomains"))
+        .or_else(|| qw.and_then(|q| q.get("blockedDomains")))
         .and_then(Value::as_array)
         .map(|a| {
             a.iter()
                 .filter_map(Value::as_str)
-                .map(|s| s.to_ascii_lowercase())
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
                 .collect()
         })
         .unwrap_or_default();

@@ -427,7 +427,7 @@ pub(super) async fn fetch_qwen_balance(
     base: &str,
     token: &str,
 ) -> Result<Value, String> {
-    let url = format!("{base}/api/v1/adapter/user/balance");
+    let url = format!("{base}/api/v1/adapter/user/account-context?include=user,plan,quota");
     let req = native_exit_resolver::request_for_exit(client, exit, reqwest::Method::GET, &url)?
         .header("accept", "application/json")
         .header("user-agent", "qoderwork/2.1.0")

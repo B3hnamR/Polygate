@@ -35,6 +35,14 @@ async fn qwenwork_and_workbuddy_oauth_balance_refresh_and_import_work_over_loopb
                 }),
             )
             .route(
+                "/api/v1/adapter/user/account-context",
+                get(|| async {
+                    axum::Json(json!({
+                        "data": { "credits": 420, "total": 500, "available": 420 }
+                    }))
+                }),
+            )
+            .route(
                 "/api/v1/adapter/user/balance",
                 get(|| async { axum::Json(json!({ "credits": 420, "total": 500 })) }),
             )

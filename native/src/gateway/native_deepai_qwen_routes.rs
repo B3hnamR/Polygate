@@ -606,14 +606,21 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            let Some(root) = settings.as_object_mut() else {
-                return Some(bad_req("corrupt_settings"));
-            };
-            let qw = root.entry("qwenwork").or_insert_with(|| json!({}));
-            if let Some(obj) = qw.as_object_mut() {
+            if let Some(obj) = settings
+                .as_object_mut()
+                .and_then(|r| r.entry("qwenwork").or_insert_with(|| json!({})).as_object_mut())
+            {
                 obj.insert("blockedDomains".into(), json!([]));
+                let mail = obj.entry("mail").or_insert_with(|| json!({}));
+                if let Some(m) = mail.as_object_mut() {
+                    m.insert("blockedDomains".into(), json!([]));
+                }
             }
-            Some(save_settings(state, settings))
+            let snap = super::native_provider_ui_routes::public_mail_snapshot("qwenwork", &settings);
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(bad_req("save_failed"));
+            }
+            Some(ok_json(snap))
         }
         (&Method::POST, "/admin/qwenwork/mail/block") => {
             let val = match read_json(body).await {
@@ -623,7 +630,7 @@ pub async fn try_handle(
             let domain = val
                 .get("domain")
                 .and_then(Value::as_str)
-                .map(|d| d.trim().to_ascii_lowercase())
+                .map(|d| d.trim().trim_start_matches('@').to_ascii_lowercase())
                 .unwrap_or_default();
             if domain.is_empty() {
                 return Some(bad_req("domain is required"));
@@ -641,21 +648,27 @@ pub async fn try_handle(
             let Some(qw_obj) = qw.as_object_mut() else {
                 return Some(bad_req("corrupt_settings"));
             };
-            let entry = qw_obj.entry("blockedDomains").or_insert_with(|| json!([]));
+            let mail = qw_obj.entry("mail").or_insert_with(|| json!({}));
+            if !mail.is_object() {
+                *mail = json!({});
+            }
+            let Some(mail_obj) = mail.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            let entry = mail_obj.entry("blockedDomains").or_insert_with(|| json!([]));
             if !entry.is_array() {
                 *entry = json!([]);
             }
-            let Some(arr) = entry.as_array_mut() else {
-                return Some(bad_req("corrupt_settings"));
-            };
-            if !arr.iter().any(|x| x.as_str() == Some(domain.as_str())) {
+            if let Some(arr) = entry.as_array_mut()
+                && !arr.iter().any(|x| x.as_str() == Some(domain.as_str()))
+            {
                 arr.push(json!(domain));
             }
-            let out = arr.clone();
+            let out = super::native_provider_ui_routes::public_mail_snapshot("qwenwork", &settings);
             if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
                 return Some(bad_req("save_failed"));
             }
-            Some(ok_json(json!({ "ok": true, "blockedDomains": out })))
+            Some(ok_json(out))
         }
         (&Method::POST, "/admin/qwenwork/mail/temptf/test") => {
             let val = match read_json(body).await {
