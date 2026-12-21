@@ -26,6 +26,8 @@ pub struct ProviderRegistry {
     pub zai_login: super::native_zai_login::ZaiLoginHub,
     pub deepai_login: super::native_deepai_login::DeepaiLoginHub,
     pub freebuff_login: super::native_freebuff_login::FreebuffLoginHub,
+    pub qwenwork_login: super::native_qw_wb_hubs::QwenLoginHub,
+    pub workbuddy_login: super::native_qw_wb_hubs::WorkBuddyLoginHub,
 }
 
 impl Default for ProviderRegistry {
@@ -62,6 +64,8 @@ impl ProviderRegistry {
             zai_login: super::native_zai_login::ZaiLoginHub::default(),
             deepai_login: super::native_deepai_login::DeepaiLoginHub::default(),
             freebuff_login: super::native_freebuff_login::FreebuffLoginHub::default(),
+            qwenwork_login: super::native_qw_wb_hubs::QwenLoginHub::default(),
+            workbuddy_login: super::native_qw_wb_hubs::WorkBuddyLoginHub::default(),
         }
     }
 

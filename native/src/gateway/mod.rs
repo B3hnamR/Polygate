@@ -87,6 +87,10 @@ mod native_protocols;
 mod native_provider_import;
 mod native_provider_ui_routes;
 mod native_qw_wb_accounts;
+mod native_qw_wb_hubs;
+mod native_qw_wb_live;
+#[cfg(test)]
+mod native_qw_wb_live_tests;
 mod native_relay;
 mod native_relay_deploy;
 #[cfg(test)]
@@ -217,6 +221,28 @@ impl Gateway {
         };
         if native_mode::native_only_enabled() {
             let state_dir = profile.join("state");
+            crate::storage::prepare(&state_dir).await?;
+            if crate::storage::load_settings(&state_dir).is_none()
+                && !state_dir.join("settings.vault").exists()
+            {
+                let initial = serde_json::json!({
+                    "enabled": true,
+                    "routeId": "direct",
+                    "strategy": "single",
+                    "providers": [
+                        { "id": "opencode", "name": "OpenCode Free", "kind": "free", "enabled": true, "baseUrl": "https://opencode.ai" },
+                        { "id": "kilo", "name": "Kilo Free", "kind": "kilo", "enabled": false, "baseUrl": "https://api.kilo.ai" },
+                        { "id": "zai", "name": "Z.ai", "kind": "zai", "enabled": false, "baseUrl": "https://chat.z.ai" },
+                        { "id": "deepai", "name": "DeepAI", "kind": "deepai", "enabled": false, "baseUrl": "https://api.deepai.org" },
+                        { "id": "freebuff", "name": "Freebuff", "kind": "freebuff", "enabled": false, "baseUrl": "https://codebuff.com" },
+                        { "id": "qwenwork", "name": "QwenWork", "kind": "qwenwork", "enabled": false, "baseUrl": "https://gateway.qwenwork.ai" },
+                        { "id": "workbuddy", "name": "WorkBuddy", "kind": "workbuddy", "enabled": false, "baseUrl": "https://www.codebuddy.ai" }
+                    ],
+                    "routes": [{ "id": "direct", "name": "Direct connection", "kind": "direct", "enabled": true }],
+                    "keys": []
+                });
+                crate::storage::save_settings(&state_dir, initial)?;
+            }
             let client = reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())

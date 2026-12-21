@@ -496,4 +496,63 @@ async fn batch1_and_batch2_routes_enforce_auth_guards_and_persist_state() {
         .await
         .unwrap();
     assert_eq!(wlist["strategy"], "weighted");
+
+    // QwenWork signup config persistence & honest 503 when Chromium absent.
+    let qsig_cfg: Value = client
+        .post(format!("{base}/admin/qwenwork/signup"))
+        .bearer_auth("mgr-tok")
+        .json(&json!({ "action": "autogen-config", "config": { "mode": "goal", "target": 7 } }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(qsig_cfg["autogen"]["config"]["target"], 7);
+
+    let qsig_start = client
+        .post(format!("{base}/admin/qwenwork/signup"))
+        .bearer_auth("mgr-tok")
+        .json(&json!({ "action": "start" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(qsig_start.status(), 503);
+
+    // Lone optional captcha/mint returns honest 501 (no nativePending flag anywhere).
+    let mint = client
+        .post(format!("{base}/admin/zai/captcha/mint"))
+        .bearer_auth("mgr-tok")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mint.status(), 501);
+    let mint_body: Value = mint.json().await.unwrap();
+    assert_eq!(mint_body["ok"], false);
+    assert!(mint_body.get("nativePending").is_none());
+
+    // Verify encrypted .pgbackup export + restore round-trip on real vault.
+    let exported: Value = client
+        .post(format!("{base}/admin/backup/export"))
+        .bearer_auth("mgr-tok")
+        .json(&json!({ "passphrase": "backup-passphrase-123" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(exported["content"].is_string());
+    let restored = client
+        .post(format!("{base}/admin/backup/restore"))
+        .bearer_auth("mgr-tok")
+        .json(&json!({
+            "passphrase": "backup-passphrase-123",
+            "content": exported["content"],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(restored.status(), 200);
 }

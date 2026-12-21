@@ -907,6 +907,15 @@ pub async fn try_handle(
                 super::native_qw_wb_accounts::public_qwen_signup_snapshot(&s),
             ))
         }
+        (&Method::POST, "/admin/qwenwork/signup") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            Some(super::native_qw_wb_accounts::handle_qwen_signup_post(
+                state, &val,
+            ))
+        }
         (&Method::POST, "/admin/qwenwork/mail/route") => {
             let val = match read_json(body).await {
                 Ok(v) => v,

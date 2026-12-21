@@ -420,6 +420,12 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
+            let action = val.get("action").and_then(Value::as_str).unwrap_or("list");
+            if let Some(resp) =
+                super::native_qw_wb_live::handle_async_action(state, provider, action, &val).await
+            {
+                return Some(resp);
+            }
             Some(super::native_qw_wb_accounts::handle_accounts_action(
                 state, provider, &val,
             ))

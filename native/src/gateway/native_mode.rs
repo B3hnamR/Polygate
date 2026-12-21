@@ -1,6 +1,6 @@
 //! Feature-flag bootstrap for switching the desktop gateway from hybrid Bun-worker
 //! proxying to the standalone Bun-free Rust server (`native_server::router`).
-//! Defaults to `false` until full live parity verification completes.
+//! Defaults to `true` (Bun-free native Rust); set `POLYGATE_NATIVE_ONLY=0` to opt out.
 #![allow(dead_code)]
 use super::account_store;
 use super::agent_journal::AgentJournal;
@@ -21,9 +21,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 pub fn native_only_enabled() -> bool {
-    matches!(
+    !matches!(
         std::env::var("POLYGATE_NATIVE_ONLY").as_deref(),
-        Ok("1") | Ok("true")
+        Ok("0") | Ok("false")
     )
 }
 
@@ -111,6 +111,6 @@ mod tests {
             client: reqwest::Client::new(),
         };
         let _router = build_native_router(backend, &dir.path().join("agent")).unwrap();
-        assert!(!native_only_enabled());
+        assert!(native_only_enabled());
     }
 }

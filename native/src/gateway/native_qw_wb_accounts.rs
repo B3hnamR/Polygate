@@ -622,3 +622,38 @@ pub fn handle_accounts_action(state: &StandaloneState, provider: &str, val: &Val
         _ => err_json(StatusCode::BAD_REQUEST, "Unsupported account action."),
     }
 }
+
+/// Handles `POST /admin/qwenwork/signup` actions cleanly without fabricating browser runs.
+pub fn handle_qwen_signup_post(state: &StandaloneState, val: &Value) -> Response {
+    let action = val.get("action").and_then(Value::as_str).unwrap_or("start");
+    match action {
+        "autogen-config" => {
+            let mut settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            if let Some(cfg) = val.get("config").filter(|v| v.is_object())
+                && let Some(root) = settings.as_object_mut()
+            {
+                let qw = root.entry("qwenwork").or_insert_with(|| json!({}));
+                if let Some(qw_obj) = qw.as_object_mut() {
+                    qw_obj.insert("autogen".into(), cfg.clone());
+                }
+                if crate::storage::save_settings(&state.backend.state_dir, settings.clone())
+                    .is_err()
+                {
+                    return err_json(StatusCode::INTERNAL_SERVER_ERROR, "save_failed");
+                }
+            }
+            ok_json(public_qwen_signup_snapshot(&settings))
+        }
+        "cancel" | "remove" | "clear" | "autogen-pause" | "autogen-resume" | "autogen-stop" => {
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            ok_json(public_qwen_signup_snapshot(&settings))
+        }
+        "start" | "autogen-start" => err_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Automated Chromium signup requires an installed Chromium browser.",
+        ),
+        _ => err_json(StatusCode::BAD_REQUEST, "Unsupported signup action."),
+    }
+}
