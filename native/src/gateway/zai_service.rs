@@ -28,6 +28,11 @@ impl ZaiService {
         self.edge_open_until_ms.load(Ordering::Relaxed) > now_ms
     }
 
+    pub fn reset_edge_breaker(&self) {
+        self.edge_failures.store(0, Ordering::Relaxed);
+        self.edge_open_until_ms.store(0, Ordering::Relaxed);
+    }
+
     fn record_edge_result(&self, status: u16, now_ms: u64) {
         if status <= 400 || status == 404 {
             self.edge_failures.store(0, Ordering::Relaxed);

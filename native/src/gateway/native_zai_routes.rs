@@ -85,10 +85,13 @@ pub async fn try_handle(
             account_store::sync_into_pool(&settings, "zai", &state.providers.zai.pool);
             Some(save_settings(state, settings))
         }
-        (&Method::POST, "/admin/zai/breaker/reset") => Some(ok_json(json!({
-            "ok": true,
-            "open": state.providers.zai.edge_is_open(now),
-        }))),
+        (&Method::POST, "/admin/zai/breaker/reset") => {
+            state.providers.zai.reset_edge_breaker();
+            Some(ok_json(json!({
+                "ok": true,
+                "open": state.providers.zai.edge_is_open(now),
+            })))
+        }
         (&Method::POST, "/admin/zai/refresh") | (&Method::POST, "/admin/zai/refresh-all") => {
             Some(ok_json(json!({
                 "ok": true,

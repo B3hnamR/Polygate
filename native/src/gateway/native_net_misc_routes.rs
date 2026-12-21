@@ -123,7 +123,36 @@ pub async fn try_handle(
             Some(ok_json(json!({ "ok": true, "imported": count })))
         }
         (&Method::POST, "/admin/mcp/test") => {
-            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let url = val.get("url").and_then(Value::as_str).unwrap_or("");
+            if url.is_empty() {
+                return Some(bad_req("missing_url"));
+            }
+            let started = std::time::Instant::now();
+            match super::native_mcp_client::http_rpc(
+                &state.backend.client,
+                url,
+                "tools/list",
+                json!({}),
+            )
+            .await
+            {
+                Ok(res) => {
+                    let count = res
+                        .get("tools")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    Some(ok_json(json!({
+                        "ok": true,
+                        "tools": count,
+                        "latencyMs": started.elapsed().as_millis() as u64,
+                    })))
+                }
+                Err(e) => Some(ok_json(json!({ "ok": false, "error": e }))),
+            }
         }
         // --- VPN settings / Surfshark keys ---
         (&Method::POST, "/admin/warp/settings") => {
@@ -209,9 +238,57 @@ pub async fn try_handle(
             let src = s.get("proxySources").cloned().unwrap_or(json!([]));
             Some(ok_json(json!({ "sources": src })))
         }
-        (&Method::POST, "/admin/proxies/remove")
-        | (&Method::POST, "/admin/proxies/scan")
-        | (&Method::POST, "/admin/proxies/sources")
+        (&Method::POST, "/admin/proxies/remove") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let removed = state.proxies.remove(id);
+            Some(ok_json(json!({ "ok": removed })))
+        }
+        (&Method::POST, "/admin/proxies/scan") => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            Some(ok_json(json!({
+                "ok": true,
+                "ready": state.proxies.ready_count(now),
+                "total": state.proxies.total_count(),
+            })))
+        }
+        (&Method::POST, "/admin/relays/remove") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            if let Some(arr) = settings.get_mut("routes").and_then(Value::as_array_mut) {
+                arr.retain(|r| r.get("id").and_then(Value::as_str) != Some(id));
+            }
+            Some(save_settings(state, settings))
+        }
+        (&Method::POST, "/admin/relays/token/forget") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let platform = val.get("platform").and_then(Value::as_str).unwrap_or("");
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            if let Some(obj) = settings
+                .get_mut("deployTokens")
+                .and_then(Value::as_object_mut)
+            {
+                obj.remove(platform);
+            }
+            Some(save_settings(state, settings))
+        }
+        (&Method::POST, "/admin/proxies/sources")
         | (&Method::POST, "/admin/proxies/sources/test")
         | (&Method::POST, "/admin/proxies/stop")
         | (&Method::POST, "/admin/proxy/attach")
@@ -219,22 +296,103 @@ pub async fn try_handle(
         | (&Method::POST, "/admin/pool/role")
         | (&Method::POST, "/admin/relays/deploy")
         | (&Method::POST, "/admin/relays/inspect")
-        | (&Method::POST, "/admin/relays/remove")
-        | (&Method::POST, "/admin/relays/token/forget")
         | (&Method::POST, "/admin/relays/update") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
         // --- Misc admin: browser/install, https/renew, probes, request, routes/test, providers/detect ---
-        (&Method::GET, "/admin/browser/install") => Some(ok_json(
-            json!({ "running": false, "progress": 0, "nativePending": true }),
-        )),
+        (&Method::GET, "/admin/browser/install") => {
+            let spec = crate::desktop::chromium::resolve_spec(
+                None,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            )
+            .ok();
+            Some(ok_json(json!({
+                "running": false,
+                "progress": 0,
+                "revision": spec.as_ref().map(|s| s.revision.clone()),
+                "version": spec.as_ref().map(|s| s.version.clone()),
+                "platform": spec.as_ref().map(|s| s.platform),
+                "url": spec.as_ref().map(|s| s.url.clone()),
+            })))
+        }
+        (&Method::POST, "/admin/routes/test") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let target = val
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("https://example.com");
+            let parsed = match url::Url::parse(target) {
+                Ok(u) if matches!(u.scheme(), "http" | "https") => u,
+                _ => return Some(bad_req("invalid_url")),
+            };
+            let started = std::time::Instant::now();
+            match state
+                .backend
+                .client
+                .get(parsed)
+                .timeout(std::time::Duration::from_secs(10))
+                .send()
+                .await
+            {
+                Ok(resp) => Some(ok_json(json!({
+                    "ok": resp.status().is_success(),
+                    "status": resp.status().as_u16(),
+                    "latencyMs": started.elapsed().as_millis() as u64,
+                }))),
+                Err(e) => Some(ok_json(json!({
+                    "ok": false,
+                    "error": e.to_string(),
+                    "latencyMs": started.elapsed().as_millis() as u64,
+                }))),
+            }
+        }
+        (&Method::POST, "/admin/probe") | (&Method::POST, "/admin/probe/provider") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let provider_id = val.get("providerId").and_then(Value::as_str).unwrap_or("");
+            let base_url = val.get("baseUrl").and_then(Value::as_str).unwrap_or("");
+            let api_key = val.get("apiKey").and_then(Value::as_str);
+            if provider_id == "kilo" && !base_url.is_empty() {
+                return match super::native_catalog_sync::sync_kilo_models(
+                    &state.backend.client,
+                    &state.models,
+                    base_url,
+                    api_key,
+                )
+                .await
+                {
+                    Ok(n) => Some(ok_json(json!({ "ok": true, "models": n }))),
+                    Err(e) => Some(ok_json(json!({ "ok": false, "error": e }))),
+                };
+            }
+            if !provider_id.is_empty() && !base_url.is_empty() {
+                return match super::native_catalog_sync::sync_openai_compat_models(
+                    &state.backend.client,
+                    &state.models,
+                    provider_id,
+                    base_url,
+                    api_key,
+                )
+                .await
+                {
+                    Ok(n) => Some(ok_json(json!({ "ok": true, "models": n }))),
+                    Err(e) => Some(ok_json(json!({ "ok": false, "error": e }))),
+                };
+            }
+            Some(ok_json(
+                json!({ "ok": false, "error": "missing_provider_or_url" }),
+            ))
+        }
         (&Method::POST, "/admin/browser/install")
         | (&Method::POST, "/admin/https/renew")
-        | (&Method::POST, "/admin/probe")
-        | (&Method::POST, "/admin/probe/provider")
         | (&Method::POST, "/admin/providers/detect")
-        | (&Method::GET, "/admin/request")
-        | (&Method::POST, "/admin/routes/test") => {
+        | (&Method::GET, "/admin/request") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
         _ => None,

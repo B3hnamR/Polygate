@@ -65,6 +65,8 @@ mod native_diagnostics;
 mod native_freebuff_routes;
 mod native_https;
 mod native_inference;
+#[cfg(test)]
+mod native_live_tests;
 mod native_mcp_client;
 mod native_mcp_http;
 mod native_mode;

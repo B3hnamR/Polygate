@@ -58,6 +58,19 @@ impl ProxyPool {
         })
     }
 
+    pub fn remove(&self, id: &str) -> bool {
+        let Ok(mut g) = self.inner.lock() else {
+            return false;
+        };
+        let before = g.len();
+        g.retain(|p| p.id != id);
+        g.len() != before
+    }
+
+    pub fn total_count(&self) -> usize {
+        self.inner.lock().map_or(0, |g| g.len())
+    }
+
     /// Selects the fastest healthy proxy. Returns `None` rather than falling back to Direct.
     pub fn select_fastest(&self, now_ms: u64) -> Option<ProxyEntry> {
         let g = self.inner.lock().ok()?;

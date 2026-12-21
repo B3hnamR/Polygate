@@ -114,6 +114,20 @@ pub async fn try_handle(
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
         (&Method::POST, "/admin/freebuff/catalog/refresh") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            if let Some(token) = val
+                .get("accessToken")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+            {
+                return match state.providers.freebuff.refresh_catalog(token).await {
+                    Ok(models) => Some(ok_json(json!({ "ok": true, "models": models }))),
+                    Err(e) => Some(ok_json(json!({ "ok": false, "error": e }))),
+                };
+            }
             let models = state.providers.freebuff.cached_models();
             Some(ok_json(json!({ "ok": true, "models": models })))
         }

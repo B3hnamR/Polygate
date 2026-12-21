@@ -1,0 +1,233 @@
+//! Live loopback integration tests verifying upgraded `native_net_misc_routes`,
+//! `native_zai_routes`, `native_freebuff_routes`, and `native_core_ui_routes` executors
+//! with zero Bun worker and zero mock stubs.
+use super::agent_journal::AgentJournal;
+use super::dashboard_auth::LoginGate;
+use super::http::Backend;
+use super::mcp_hub::McpHub;
+use super::model_registry::ModelRegistry;
+use super::native_diagnostics::EventLogbook;
+use super::native_notifications::Notifier;
+use super::native_relay::RelayPool;
+use super::native_server::{self, StandaloneState};
+use super::provider_registry::ProviderRegistry;
+use super::proxy_pool::ProxyPool;
+use super::route_selector::RouteSelector;
+use axum::{
+    Router,
+    routing::{get, post},
+};
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use tokio::net::TcpListener;
+
+#[tokio::test]
+async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec() {
+    // 1. Spawn real loopback upstream services (route target, MCP JSON-RPC, Kilo catalog, Freebuff catalog).
+    let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream_listener.local_addr().unwrap();
+    let upstream_app = Router::new()
+        .route("/ping", get(|| async { "pong" }))
+        .route(
+            "/mcp",
+            post(|axum::Json(req): axum::Json<Value>| async move {
+                axum::Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": req["id"],
+                    "result": { "tools": [{ "name": "echo", "description": "Echo" }] }
+                }))
+            }),
+        )
+        .route(
+            "/kilo/models",
+            get(|| async {
+                axum::Json(json!({
+                    "data": [{ "id": "free-live", "isFree": true }, { "id": "paid-live", "isFree": false }]
+                }))
+            }),
+        )
+        .route(
+            "/api/v1/freebuff/models",
+            get(|| async { axum::Json(json!({ "data": [{ "id": "fb-live-1" }] })) }),
+        );
+    tokio::spawn(async move {
+        let _ = axum::serve(upstream_listener, upstream_app).await;
+    });
+    let up = format!("http://{upstream_addr}");
+
+    // 2. Boot standalone Bun-free server pointed at a temp vault.
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::write(state_dir.join("vault.key"), [0x55u8; 32]).unwrap();
+    crate::storage::save_settings(
+        &state_dir,
+        json!({
+            "enabled": true,
+            "routeId": "direct",
+            "providers": [{ "id": "kilo", "kind": "kilo", "enabled": true }],
+            "routes": [{ "id": "direct", "kind": "direct", "enabled": true }],
+            "keys": []
+        }),
+    )
+    .unwrap();
+
+    let mut providers = ProviderRegistry::default();
+    if let Some(fb) = Arc::get_mut(&mut providers.freebuff) {
+        fb.base_url = up.clone();
+    }
+    let providers = Arc::new(providers);
+    let models = Arc::new(ModelRegistry::default());
+    let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let state = StandaloneState {
+        backend: Backend {
+            address: "127.0.0.1:0".into(),
+            input_secret: "s".into(),
+            projection: "p".into(),
+            admin_token: "live-tok".into(),
+            state_dir,
+            started: Instant::now(),
+            db,
+            url: "http://127.0.0.1:1".into(),
+            client: reqwest::Client::new(),
+        },
+        session_key: [0x33u8; 32],
+        login_gate: Arc::new(Mutex::new(LoginGate::default())),
+        models: models.clone(),
+        selector: Arc::new(RouteSelector::default()),
+        providers: providers.clone(),
+        mcp: Arc::new(McpHub::default()),
+        agent: Arc::new(Mutex::new(
+            AgentJournal::open(&dir.path().join("agent")).unwrap(),
+        )),
+        events: EventLogbook::default(),
+        notifier: Notifier::default(),
+        proxies: ProxyPool::default(),
+        relays: RelayPool::default(),
+    };
+    let srv_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let srv_addr = srv_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(srv_listener, native_server::router(state)).await;
+    });
+
+    let base = format!("http://{srv_addr}");
+    let client = reqwest::Client::new();
+    let auth = "Bearer live-tok";
+
+    // Route latency test.
+    let rt: Value = client
+        .post(format!("{base}/admin/routes/test"))
+        .header("authorization", auth)
+        .json(&json!({ "url": format!("{up}/ping") }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(rt["ok"], true);
+    assert_eq!(rt["status"], 200);
+
+    // Real MCP connectivity test.
+    let mt: Value = client
+        .post(format!("{base}/admin/mcp/test"))
+        .header("authorization", auth)
+        .json(&json!({ "url": format!("{up}/mcp") }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mt["ok"], true);
+    assert_eq!(mt["tools"], 1);
+
+    // Real Kilo provider probe populates ModelRegistry.
+    let kp: Value = client
+        .post(format!("{base}/admin/probe/provider"))
+        .header("authorization", auth)
+        .json(&json!({ "providerId": "kilo", "baseUrl": format!("{up}/kilo") }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(kp["ok"], true);
+    assert_eq!(kp["models"], 1);
+    assert!(models.get("kilo/free-live").is_some());
+
+    // Real Freebuff catalog refresh.
+    let fb: Value = client
+        .post(format!("{base}/admin/freebuff/catalog/refresh"))
+        .header("authorization", auth)
+        .json(&json!({ "accessToken": "tok-fb" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fb["ok"], true);
+    assert_eq!(fb["models"], json!(["fb-live-1"]));
+
+    // Real proxy import -> scan -> remove.
+    client
+        .post(format!("{base}/admin/proxies/import"))
+        .header("authorization", auth)
+        .json(&json!({ "proxies": ["socks5://127.0.0.1:1080"] }))
+        .send()
+        .await
+        .unwrap();
+    let scan: Value = client
+        .post(format!("{base}/admin/proxies/scan"))
+        .header("authorization", auth)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(scan["total"], 1);
+    let rem: Value = client
+        .post(format!("{base}/admin/proxies/remove"))
+        .header("authorization", auth)
+        .json(&json!({ "id": "px-0" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(rem["ok"], true);
+
+    // Real Z.ai breaker reset.
+    let br: Value = client
+        .post(format!("{base}/admin/zai/breaker/reset"))
+        .header("authorization", auth)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(br["ok"], true);
+    assert_eq!(br["open"], false);
+
+    // Real Chrome-for-Testing pinned spec in /admin/browser/install.
+    let b: Value = client
+        .get(format!("{base}/admin/browser/install"))
+        .header("authorization", auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(b["revision"], "1248");
+    assert_eq!(b["version"], "156.0.8078.4");
+}
