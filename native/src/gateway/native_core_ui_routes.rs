@@ -190,11 +190,18 @@ pub async fn try_handle(
             Some(ok_json(json!({ "ok": true })))
         }
         (&Method::POST, "/admin/identity/refresh") => {
-            let (rel, cat) = state
-                .providers
-                .opencode
-                .refresh(super::compatible_exit::Exit::Direct {})
-                .await;
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let exit = match super::native_exit_resolver::resolve_exit(
+                &settings,
+                None,
+                &state.proxies,
+                now,
+            ) {
+                Ok((_, e)) => e,
+                Err(msg) => return Some(bad_req(&msg)),
+            };
+            let (rel, cat) = state.providers.opencode.refresh(exit).await;
             Some(ok_json(
                 json!({ "ok": true, "release": rel, "catalogUpdated": cat }),
             ))
