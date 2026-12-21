@@ -87,6 +87,16 @@ impl WorkBuddyService {
         account_id: &str,
         access_token: &str,
     ) -> Result<Value, String> {
+        self.fetch_resource_summary_via_exit(&Exit::Direct {}, account_id, access_token)
+            .await
+    }
+
+    pub(super) async fn fetch_resource_summary_via_exit(
+        &self,
+        exit: &Exit,
+        account_id: &str,
+        access_token: &str,
+    ) -> Result<Value, String> {
         let mut headers: BTreeMap<String, String> = BTreeMap::new();
         headers.insert("content-type".into(), "application/json".into());
         headers.insert("x-domain".into(), self.domain.clone());
@@ -98,7 +108,7 @@ impl WorkBuddyService {
         }))
         .map_err(|e| e.to_string())?;
         let url = format!("{}/billing/meter/get-user-resource-summary", self.base_url);
-        let resp = workbuddy_http::send(&self.client, Exit::Direct {}, url, transport)
+        let resp = workbuddy_http::send(&self.client, exit.clone(), url, transport)
             .await
             .map_err(|s| format!("HTTP {s}"))?;
         if !resp.status().is_success() {

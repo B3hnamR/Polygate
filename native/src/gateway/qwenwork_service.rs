@@ -72,6 +72,16 @@ impl QwenWorkService {
         account_id: &str,
         access_token: &str,
     ) -> Result<Value, String> {
+        self.fetch_balance_via_exit(&Exit::Direct {}, account_id, access_token)
+            .await
+    }
+
+    pub(super) async fn fetch_balance_via_exit(
+        &self,
+        exit: &Exit,
+        account_id: &str,
+        access_token: &str,
+    ) -> Result<Value, String> {
         let mut headers: BTreeMap<String, String> = BTreeMap::new();
         headers.insert("accept".into(), "application/json".into());
         headers.insert("authorization".into(), format!("Bearer {access_token}"));
@@ -81,7 +91,7 @@ impl QwenWorkService {
         }))
         .map_err(|e| e.to_string())?;
         let url = format!("{}/api/v1/adapter/user/balance", self.base_url);
-        let resp = qwenwork_http::send(&self.client, Exit::Direct {}, url, transport)
+        let resp = qwenwork_http::send(&self.client, exit.clone(), url, transport)
             .await
             .map_err(|s| format!("HTTP {s}"))?;
         if !resp.status().is_success() {
