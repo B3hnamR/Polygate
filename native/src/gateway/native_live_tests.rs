@@ -106,6 +106,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
             AgentJournal::open(&dir.path().join("agent")).unwrap(),
         )),
         events: EventLogbook::default(),
+        metrics: super::native_metrics::MetricsStore::default(),
         notifier: Notifier::default(),
         proxies: ProxyPool::default(),
         relays: RelayPool::default(),

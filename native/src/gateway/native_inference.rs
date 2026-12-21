@@ -243,6 +243,49 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
                 state
                     .models
                     .record_outcome(&cand.id, status, false, cooldowns, 60_000, 0.0, now);
+                let usage = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|v| v.get("usage").cloned());
+                let in_tok = usage
+                    .as_ref()
+                    .and_then(|u| u.get("prompt_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let out_tok = usage
+                    .as_ref()
+                    .and_then(|u| u.get("completion_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                state.metrics.record(super::native_metrics::RequestRecord {
+                    id: uuid::Uuid::new_v4().simple().to_string(),
+                    time: now,
+                    model: cand.id.clone(),
+                    provider: cand.provider_id.clone(),
+                    protocol: "openai".to_owned(),
+                    route: settings
+                        .get("routeId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("direct")
+                        .to_owned(),
+                    status,
+                    ms: elapsed,
+                    input_tokens: in_tok,
+                    output_tokens: out_tok,
+                    error: if status < 400 {
+                        String::new()
+                    } else {
+                        format!("HTTP {status}")
+                    },
+                    has_detail: true,
+                });
+                state.events.push(super::native_diagnostics::LogEvent {
+                    ts_ms: now,
+                    level: if status < 400 { "info" } else { "error" }.into(),
+                    tag: "requests".into(),
+                    message: format!("{} -> HTTP {status} ({elapsed} ms)", cand.id),
+                    status: Some(status),
+                    provider: Some(cand.provider_id.clone()),
+                });
                 if status < 400 {
                     if wants_stream {
                         let content = super::native_streaming::extract_text_from_reply(&text);

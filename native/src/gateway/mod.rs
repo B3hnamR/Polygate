@@ -70,6 +70,7 @@ mod native_inference;
 mod native_live_tests;
 mod native_mcp_client;
 mod native_mcp_http;
+mod native_metrics;
 mod native_mode;
 mod native_net_misc_routes;
 mod native_notifications;

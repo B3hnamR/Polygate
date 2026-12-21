@@ -78,6 +78,7 @@ pub fn build_native_router(backend: Backend, agent_dir: &Path) -> std::io::Resul
         mcp: Arc::new(McpHub::default()),
         agent: Arc::new(Mutex::new(AgentJournal::open(agent_dir)?)),
         events: EventLogbook::default(),
+        metrics: super::native_metrics::MetricsStore::default(),
         notifier: Notifier::default(),
         proxies: ProxyPool::default(),
         relays: RelayPool::default(),

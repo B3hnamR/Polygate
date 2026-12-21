@@ -11,6 +11,7 @@ use super::http::Backend;
 use super::mcp_hub::McpHub;
 use super::model_registry::ModelRegistry;
 use super::native_diagnostics::EventLogbook;
+use super::native_metrics::MetricsStore;
 use super::native_notifications::Notifier;
 use super::native_relay::RelayPool;
 use super::provider_registry::ProviderRegistry;
@@ -39,6 +40,7 @@ pub struct StandaloneState {
     pub mcp: Arc<McpHub>,
     pub agent: Arc<Mutex<AgentJournal>>,
     pub events: EventLogbook,
+    pub metrics: MetricsStore,
     pub notifier: Notifier,
     pub proxies: ProxyPool,
     pub relays: RelayPool,
@@ -172,6 +174,38 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
             StatusCode::OK,
             json!({ "authenticated": true, "mode": "desktop", "passwordManagedByEnv": false }),
         );
+    }
+    if method == Method::GET && path == "/admin/request" {
+        let id = parts
+            .uri
+            .query()
+            .and_then(|q| {
+                q.split('&')
+                    .find_map(|kv| kv.strip_prefix("id="))
+            })
+            .unwrap_or("");
+        if let Some(r) = state.metrics.find(id) {
+            return super::direct::json_response(
+                StatusCode::OK,
+                json!({
+                    "id": r.id,
+                    "time": r.time,
+                    "model": r.model,
+                    "provider": r.provider,
+                    "protocol": r.protocol,
+                    "route": r.route,
+                    "status": r.status,
+                    "ms": r.ms,
+                    "error": r.error,
+                    "detail": {
+                        "cooldownsEnabled": true,
+                        "route": { "name": r.route, "kind": r.route },
+                        "attempts": [{ "response": { "status": r.status } }],
+                    },
+                }),
+            );
+        }
+        return super::direct::json_response(StatusCode::OK, json!({ "ok": true, "detail": null }));
     }
     if method == Method::GET
         && path == "/admin/settings/public"
@@ -389,6 +423,7 @@ mod tests {
             mcp: Arc::new(McpHub::default()),
             agent: Arc::new(Mutex::new(AgentJournal::open(&agent_dir).unwrap())),
             events: EventLogbook::default(),
+            metrics: MetricsStore::default(),
             notifier: Notifier::default(),
             proxies: ProxyPool::default(),
             relays: RelayPool::default(),

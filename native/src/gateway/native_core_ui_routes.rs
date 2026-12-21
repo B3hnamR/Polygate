@@ -53,56 +53,13 @@ pub async fn try_handle(
 ) -> Option<Response> {
     let now = now_ms();
     match (method, path) {
-        (&Method::GET, "/admin/metrics") => Some(ok_json(json!({
-            "rangeHours": 24,
-            "uptimeSeconds": state.backend.started.elapsed().as_secs(),
-            "uptime": state.backend.started.elapsed().as_secs(),
-            "requests": 0,
-            "successRate": null,
-            "errors": 0,
-            "inputTokens": 0,
-            "outputTokens": 0,
-            "avgMs": 0,
-            "p50": 0,
-            "p95": 0,
-            "p99": 0,
-            "rpm": 0,
-            "tpm": 0,
-            "tokensPerSecond": 0,
-            "hourly": [],
-            "byModel": [],
-            "byRoute": [],
-            "byStatus": [],
-            "byProvider": [],
-            "byLink": [],
-            "byKey": [],
-            "byAccount": [],
-            "previousRequests": 0,
-            "failures": [],
-            "keys": [],
-            "performance": [],
-            "providerHistory": [],
-            "poolCounts": state.providers.pool_counts(now),
-            "events": state.events.query(None, None, 50).len(),
-            "version": env!("CARGO_PKG_VERSION"),
-        }))),
-        (&Method::GET, "/admin/usage") => Some(ok_json(json!({
-            "days": 30,
-            "daily": [],
-            "models": [],
-            "routes": [],
-            "keys": [],
-            "accounts": [],
-            "totals": {
-                "requests": 0,
-                "errors": 0,
-                "input": 0,
-                "output": 0,
-                "activeDays": 0,
-                "busiestDay": 0,
-                "busiestRequests": 0,
-            },
-        }))),
+        (&Method::GET, "/admin/metrics") => Some(ok_json(state.metrics.metrics_json(
+            now,
+            state.backend.started.elapsed().as_secs(),
+            state.providers.pool_counts(now),
+            state.events.query(None, None, 50).len(),
+        ))),
+        (&Method::GET, "/admin/usage") => Some(ok_json(state.metrics.usage_json(30))),
         (&Method::POST, "/admin/session") => {
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -258,6 +215,7 @@ pub async fn try_handle(
         }
         (&Method::POST, "/admin/logs/clear") => {
             state.events.clear();
+            state.metrics.clear();
             Some(ok_json(json!({ "ok": true })))
         }
         (&Method::GET, "/admin/updates") | (&Method::POST, "/admin/updates/check") => {

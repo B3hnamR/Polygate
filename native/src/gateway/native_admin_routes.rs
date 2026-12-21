@@ -134,7 +134,8 @@ pub async fn try_handle(
             } else {
                 "ready"
             };
-            let logs = state.events.query(None, None, 100);
+            let logs = state.metrics.recent_logs(100);
+            let stats = state.metrics.stats_summary();
             let identity = state.providers.opencode.snapshot();
             let platform = if cfg!(windows) {
                 "win32"
@@ -150,19 +151,7 @@ pub async fn try_handle(
                 "poolCounts": state.providers.pool_counts(now),
                 "models": models_list,
                 "logs": logs,
-                "stats": {
-                    "total": 0,
-                    "success": 0,
-                    "ok": 0,
-                    "failed": 0,
-                    "errors": 0,
-                    "latency": 0,
-                    "avgLatencyMs": 0,
-                    "input": 0,
-                    "output": 0,
-                    "byProvider": {},
-                    "byModel": {},
-                },
+                "stats": stats,
                 "queue": { "active": 0, "waiting": 0 },
                 "identity": {
                     "version": identity.version,
