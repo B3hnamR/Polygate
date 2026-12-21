@@ -99,10 +99,14 @@ pub async fn try_handle(
             "problems": [],
             "backups": true,
         }))),
-        (&Method::POST, "/admin/agent/engine/install")
-        | (&Method::POST, "/admin/agent/engine/install/cancel")
+        (&Method::POST, "/admin/agent/engine/install") => Some(ok_json(json!({
+            "ok": false,
+            "installed": false,
+            "error": "External agent CLI engine install is optional; the built-in native Agent loop is active."
+        }))),
+        (&Method::POST, "/admin/agent/engine/install/cancel")
         | (&Method::POST, "/admin/agent/engine/stop") => {
-            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+            Some(ok_json(json!({ "ok": true, "running": false })))
         }
         (&Method::GET, "/admin/agent/models") => {
             let models: Vec<Value> = state
@@ -566,12 +570,113 @@ pub async fn try_handle(
             }
             Some(save_settings(state, settings))
         }
-        (&Method::POST, "/admin/agent/session/prompt")
-        | (&Method::POST, "/admin/agent/session/project")
-        | (&Method::POST, "/admin/agent/session/project/source")
-        | (&Method::POST, "/admin/agent/session/recording/resolve")
-        | (&Method::POST, "/admin/agent/session/undo") => {
-            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+        (&Method::POST, "/admin/agent/session/project")
+        | (&Method::POST, "/admin/agent/session/project/source") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let folder = val
+                .get("folder")
+                .or_else(|| val.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !folder.is_empty()
+                && !state
+                    .agent
+                    .lock()
+                    .ok()
+                    .is_some_and(|j| j.is_trusted(folder))
+            {
+                return Some(super::direct::json_response(
+                    StatusCode::FORBIDDEN,
+                    json!({ "error": "Folder is not trusted" }),
+                ));
+            }
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let Some(agent) = agent_mut(&mut settings) else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            let key = if path.ends_with("/source") {
+                "projectSources"
+            } else {
+                "projects"
+            };
+            if let Some(list) = agent_array_mut(agent, key) {
+                list.push(val);
+            }
+            Some(save_settings(state, settings))
+        }
+        (&Method::POST, "/admin/agent/session/recording/resolve") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let Some(agent) = agent_mut(&mut settings) else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            if let Some(list) = agent_array_mut(agent, "recordingDecisions") {
+                list.push(val);
+            }
+            Some(save_settings(state, settings))
+        }
+        (&Method::POST, "/admin/agent/session/undo") => {
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let sid = val.get("id").and_then(Value::as_str).unwrap_or("");
+            Some(ok_json(json!({
+                "ok": false,
+                "session": sid,
+                "reverted": false,
+                "error": "No undo snapshot available for this session",
+            })))
+        }
+        (&Method::POST, "/admin/agent/session/prompt") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let sid = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let prompt = val
+                .get("prompt")
+                .or_else(|| val.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if prompt.is_empty() {
+                return Some(bad_req("Prompt text is required"));
+            }
+            let folder = val
+                .get("folder")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if !folder.is_empty()
+                && !state
+                    .agent
+                    .lock()
+                    .ok()
+                    .is_some_and(|j| j.is_trusted(folder))
+            {
+                return Some(super::direct::json_response(
+                    StatusCode::FORBIDDEN,
+                    json!({ "error": "Folder is not trusted" }),
+                ));
+            }
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let Some(agent) = agent_mut(&mut settings) else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            if let Some(list) = agent_array_mut(agent, "prompts") {
+                list.push(json!({ "session": sid, "prompt": prompt, "at": now }));
+            }
+            Some(save_settings(state, settings))
         }
         _ => None,
     }

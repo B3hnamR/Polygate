@@ -225,7 +225,90 @@ pub async fn try_handle(
             }
         }
         (&Method::POST, "/admin/deepai/import-app") => {
-            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let explicit = val
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from);
+            let mut candidates = Vec::new();
+            if let Some(p) = explicit {
+                candidates.push(p);
+            } else if cfg!(windows) {
+                if let Some(app) = std::env::var_os("APPDATA") {
+                    candidates.push(
+                        std::path::PathBuf::from(app)
+                            .join("DeepAI Code")
+                            .join("deepai-account.bin"),
+                    );
+                }
+            } else if let Some(home) = std::env::var_os("HOME") {
+                candidates.push(
+                    std::path::PathBuf::from(home)
+                        .join(".config")
+                        .join("deepai-code")
+                        .join("deepai-account.bin"),
+                );
+            }
+            let Some(file) = candidates.into_iter().find(|p| p.is_file()) else {
+                return Some(super::direct::json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": "DeepAI desktop credentials were not found on this machine." }),
+                ));
+            };
+            let Ok(raw) = std::fs::read_to_string(&file) else {
+                return Some(bad_req("Could not read DeepAI credentials file"));
+            };
+            let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+                return Some(bad_req("Invalid JSON in DeepAI credentials file"));
+            };
+            let api_key = doc
+                .get("api_key")
+                .or_else(|| doc.get("apiKey"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if api_key.is_empty() {
+                return Some(bad_req("No DeepAI API key found in credentials file"));
+            }
+            let name = doc
+                .get("username")
+                .or_else(|| doc.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("DeepAI");
+            let is_pro = doc
+                .get("is_pro")
+                .or_else(|| doc.get("isPro"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let mut acct = serde_json::Map::new();
+            acct.insert(
+                "id".into(),
+                json!(uuid::Uuid::new_v4().simple().to_string()),
+            );
+            acct.insert("name".into(), json!(name));
+            acct.insert("apiKey".into(), json!(api_key));
+            acct.insert("isPro".into(), json!(is_pro));
+            acct.insert("enabled".into(), json!(true));
+            if let Err(e) = account_store::upsert_account(&mut settings, "deepai", &acct) {
+                return Some(bad_req(e));
+            }
+            account_store::sync_into_pool(&settings, "deepai", &state.providers.deepai.pool);
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "save_failed" }),
+                ));
+            }
+            Some(ok_json(json!({
+                "ok": true,
+                "imported": true,
+                "path": file.to_string_lossy(),
+            })))
         }
         (&Method::GET, "/admin/deepai/login/status") => {
             Some(ok_json(state.providers.deepai_login.status()))

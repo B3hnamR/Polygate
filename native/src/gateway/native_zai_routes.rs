@@ -862,7 +862,17 @@ pub async fn try_handle(
                 let logs = worker.get("logs").cloned().unwrap_or(json!([]));
                 ok_json(json!({ "id": id, "logs": logs }))
             } else {
-                ok_json(json!({ "ok": false, "nativePending": true }))
+                let log_path = worker.get("logFile").and_then(Value::as_str).unwrap_or("");
+                if !log_path.is_empty() && std::path::Path::new(log_path).is_file() && cfg!(windows)
+                {
+                    let _ = open::that(log_path);
+                    ok_json(json!({ "opened": true }))
+                } else {
+                    super::direct::json_response(
+                        StatusCode::NOT_FOUND,
+                        json!({ "error": "Worker log file is unavailable" }),
+                    )
+                }
             };
             resp.headers_mut().insert(
                 axum::http::header::CACHE_CONTROL,
@@ -910,8 +920,13 @@ pub async fn try_handle(
                 "detail": detail,
             })))
         }
-        (&Method::POST, "/admin/zai/doctor/repair") | (&Method::POST, "/admin/zai/import-app") => {
-            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+        (&Method::POST, "/admin/zai/doctor/repair") => {
+            let val = read_json(body).await.unwrap_or(json!({}));
+            Some(super::native_zai_import::doctor_repair(state, &val))
+        }
+        (&Method::POST, "/admin/zai/import-app") => {
+            let val = read_json(body).await.unwrap_or(json!({}));
+            Some(super::native_zai_import::import_app(state, &val))
         }
         (&Method::GET, "/admin/zai/login/status") => {
             Some(ok_json(state.providers.zai_login.status()))
