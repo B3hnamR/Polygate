@@ -99,11 +99,40 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
     resp
 }
 
+fn is_same_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let origin = origin.trim();
+    if origin.is_empty() {
+        return true;
+    }
+    if std::env::var("POLYGATE_DEV").as_deref() == Ok("1") && origin == "http://127.0.0.1:5173" {
+        return true;
+    }
+    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let host = host.trim();
+    let origin_host = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+        .map(|s| s.split('/').next().unwrap_or(""));
+    origin_host.is_some_and(|oh| oh.eq_ignore_ascii_case(host))
+}
+
 async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let method = parts.method;
     let path = parts.uri.path().to_owned();
     let headers = parts.headers;
+
+    if !path.starts_with("/v1/") && !is_same_origin(&headers) {
+        return super::direct::json_response(
+            StatusCode::FORBIDDEN,
+            json!({ "error": { "message": "Cross-origin request refused", "type": "invalid_request_error" } }),
+        );
+    }
 
     if let Some(resp) = super::direct::try_handle(&state.backend, &method, &path, &headers) {
         return resp;

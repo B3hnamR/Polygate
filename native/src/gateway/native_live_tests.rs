@@ -737,6 +737,24 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
     assert!(m_text.contains("polygate_requests_24h{result=\"success\"}"));
     assert!(m_text.contains("polygate_models_ready "));
     assert!(m_text.contains("polygate_uptime_seconds "));
+
+    // Cross-origin CSRF guard rejects foreign Origin on non-/v1/* routes.
+    let csrf = client
+        .get(format!("{base}/admin/state"))
+        .header("authorization", auth)
+        .header("origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(csrf.status(), 403);
+    let same_origin = client
+        .get(format!("{base}/admin/state"))
+        .header("authorization", auth)
+        .header("origin", &base)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(same_origin.status(), 200);
     let wb_insp: Value = client
         .post(format!("{base}/admin/workbuddy/inspect"))
         .header("authorization", auth)
