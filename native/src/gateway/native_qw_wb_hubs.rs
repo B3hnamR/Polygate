@@ -343,9 +343,11 @@ pub(super) fn save_and_sync(
     } else {
         &state.providers.workbuddy.pool
     };
-    account_store::sync_into_pool(&settings, provider, pool);
+    let snap = settings.clone();
     crate::storage::save_settings(&state.backend.state_dir, settings)
-        .map_err(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "save_failed"))
+        .map_err(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "save_failed"))?;
+    account_store::sync_into_pool(&snap, provider, pool);
+    Ok(())
 }
 
 pub(super) fn resolve_provider_exit(
@@ -372,7 +374,13 @@ pub(super) fn upsert_account(settings: &mut Value, provider: &str, uid: &str, ac
                 if let Some(existing) = list.iter_mut().find(|a| {
                     a.get("uid").or_else(|| a.get("id")).and_then(Value::as_str) == Some(uid)
                 }) {
-                    *existing = acct;
+                    if let (Some(dst), Some(src)) = (existing.as_object_mut(), acct.as_object()) {
+                        for (k, v) in src {
+                            dst.insert(k.clone(), v.clone());
+                        }
+                    } else {
+                        *existing = acct;
+                    }
                 } else {
                     list.push(acct);
                 }
@@ -469,17 +477,28 @@ pub(super) async fn fetch_wb_balance(
         .json()
         .await
         .map_err(|_| format!("WorkBuddy returned invalid JSON (HTTP {})", status.as_u16()))?;
-    if !status.is_success() {
-        return Err(format!("WorkBuddy balance HTTP {}", status.as_u16()));
+    if !status.is_success() || doc.get("code").and_then(Value::as_i64).is_some_and(|c| c != 0) {
+        let msg = doc
+            .get("msg")
+            .or_else(|| doc.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        return Err(if msg.is_empty() {
+            format!("WorkBuddy balance HTTP {}", status.as_u16())
+        } else {
+            msg.to_owned()
+        });
     }
     let data = doc.get("data").unwrap_or(&doc);
     let rem = data
-        .get("remaining")
+        .get("CycleRemainCapacity")
+        .or_else(|| data.get("remaining"))
         .or_else(|| data.get("credits"))
         .or_else(|| data.get("Remain"))
         .and_then(Value::as_f64);
     let total = data
-        .get("total")
+        .get("CycleTotalCapacity")
+        .or_else(|| data.get("total"))
         .or_else(|| data.get("Total"))
         .and_then(Value::as_f64);
     if let Some(r) = rem {
@@ -503,19 +522,25 @@ pub(super) async fn fetch_wb_balance(
         let mut t_sum = 0.0;
         let mut any = false;
         for p in pkgs {
-            if let Some(v) = p
-                .get("Remain")
+            let rv = p
+                .get("CycleCapacityRemain")
+                .or_else(|| p.get("CapacityRemain"))
+                .or_else(|| p.get("CycleRemainCapacity"))
+                .or_else(|| p.get("Remain"))
                 .or_else(|| p.get("remaining"))
-                .and_then(Value::as_f64)
-            {
+                .and_then(Value::as_f64);
+            if let Some(v) = rv {
                 r_sum += v;
                 any = true;
             }
-            if let Some(v) = p
-                .get("Total")
+            let tv = p
+                .get("CycleCapacitySize")
+                .or_else(|| p.get("CapacitySize"))
+                .or_else(|| p.get("CycleTotalCapacity"))
+                .or_else(|| p.get("Total"))
                 .or_else(|| p.get("total"))
-                .and_then(Value::as_f64)
-            {
+                .and_then(Value::as_f64);
+            if let Some(v) = tv {
                 t_sum += v;
             }
         }
@@ -527,10 +552,11 @@ pub(super) async fn fetch_wb_balance(
 }
 
 pub(super) fn numeric_fields(obj: &Value) -> Value {
+    const ALLOWED: &[&str] = &["balance", "available", "remaining", "credits", "total", "used"];
     let mut out = Map::new();
     if let Some(map) = obj.as_object() {
         for (k, v) in map {
-            if v.is_number() {
+            if ALLOWED.contains(&k.as_str()) && v.is_number() {
                 out.insert(k.clone(), v.clone());
             }
         }

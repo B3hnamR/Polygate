@@ -773,18 +773,31 @@ pub async fn try_handle(
             };
             for key in ["mailProvider", "temptf", "tempmailLol"] {
                 if let Some(v) = val.get(key) {
-                    mail.insert(key.to_owned(), v.clone());
+                    if key == "tempmailLol"
+                        && let Some(src) = v.as_object()
+                    {
+                        let slot = mail.entry("tempmailLol").or_insert_with(|| json!({}));
+                        if !slot.is_object() {
+                            *slot = json!({});
+                        }
+                        if let Some(dst) = slot.as_object_mut() {
+                            for (lk, lv) in src {
+                                if lk == "apiKey" && lv.as_str() == Some("••••••••") {
+                                    continue;
+                                }
+                                if lk == "clearApiKey" && lv.as_bool() == Some(true) {
+                                    dst.insert("apiKey".into(), json!(""));
+                                    continue;
+                                }
+                                dst.insert(lk.clone(), lv.clone());
+                            }
+                        }
+                    } else {
+                        mail.insert(key.to_owned(), v.clone());
+                    }
                 }
             }
-            let mut safe = Value::Object(mail.clone());
-            if let Some(lol) = safe.get_mut("tempmailLol").and_then(Value::as_object_mut)
-                && lol
-                    .get("apiKey")
-                    .and_then(Value::as_str)
-                    .is_some_and(|k| !k.is_empty())
-            {
-                lol.insert("apiKey".into(), json!("••••••••"));
-            }
+            let safe = super::native_provider_ui_routes::public_mail_snapshot("qwenwork", &settings);
             if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
                 return Some(bad_req("save_failed"));
             }

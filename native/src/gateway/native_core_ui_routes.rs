@@ -282,31 +282,81 @@ pub async fn try_handle(
         (&Method::GET, "/admin/https") => {
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            Some(ok_json(
-                settings
-                    .get("https")
-                    .cloned()
-                    .unwrap_or_else(|| json!({ "mode": "off" })),
-            ))
+            let raw = settings.get("https").cloned().unwrap_or_else(|| json!({}));
+            let mode = raw.get("mode").and_then(Value::as_str).unwrap_or("off");
+            let domain = raw.get("domain").and_then(Value::as_str).unwrap_or("");
+            let ip = raw.get("ip").and_then(Value::as_str).unwrap_or("");
+            let has_cert = raw
+                .get("certPem")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+            let has_key = raw
+                .get("keyPem")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+            let url = raw.get("url").and_then(Value::as_str).unwrap_or("");
+            Some(ok_json(json!({
+                "mode": mode,
+                "active": mode != "off" && has_cert,
+                "domain": domain,
+                "ip": ip,
+                "email": raw.get("email").and_then(Value::as_str).unwrap_or(""),
+                "port": raw.get("port").and_then(Value::as_u64).unwrap_or(443),
+                "httpPort": raw.get("httpPort").and_then(Value::as_u64).unwrap_or(80),
+                "hsts": raw.get("hsts").and_then(Value::as_bool).unwrap_or(false),
+                "certSet": has_cert,
+                "keySet": has_key,
+                "certPem": if has_cert { "••••••••" } else { "" },
+                "keyPem": if has_key { "••••••••" } else { "" },
+                "daysLeft": raw.get("daysLeft").and_then(Value::as_i64).unwrap_or(0),
+                "issuer": raw.get("issuer").and_then(Value::as_str).unwrap_or(""),
+                "lastError": raw.get("lastError").and_then(Value::as_str).unwrap_or(""),
+                "publicIp": raw.get("publicIp").and_then(Value::as_str).unwrap_or(""),
+                "url": url,
+                "job": {
+                    "running": false,
+                    "steps": [],
+                    "error": "",
+                    "url": url,
+                    "finishedAt": 0,
+                },
+            })))
         }
         (&Method::POST, "/admin/https/apply") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let Ok(cfg) = serde_json::from_value::<HttpsConfig>(val.clone()) else {
-                return Some(bad_req("invalid_https_config"));
-            };
-            if let Err(e) = native_https::validate_https_config(&cfg) {
-                return Some(bad_req(e));
-            }
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
             let Some(root) = settings.as_object_mut() else {
                 return Some(bad_req("corrupt_settings"));
             };
-            root.insert("https".into(), val);
+            let slot = root.entry("https").or_insert_with(|| json!({}));
+            if let (Some(dst), Some(src)) = (slot.as_object_mut(), val.as_object()) {
+                for (k, v) in src {
+                    if matches!(k.as_str(), "keyPem" | "certPem") && v.as_str() == Some("••••••••") {
+                        continue;
+                    }
+                    dst.insert(k.clone(), v.clone());
+                }
+            } else {
+                *slot = val;
+            }
+            // Validate strictly only when using native HttpsConfig modes (manual/acme/off).
+            let mode = slot.get("mode").and_then(Value::as_str).unwrap_or("off");
+            if matches!(mode, "manual" | "acme") {
+                let mut check = slot.clone();
+                if let Some(co) = check.as_object_mut() {
+                    co.entry("hsts").or_insert(json!(false));
+                }
+                if let Ok(cfg) = serde_json::from_value::<HttpsConfig>(check)
+                    && let Err(e) = native_https::validate_https_config(&cfg)
+                {
+                    return Some(bad_req(e));
+                }
+            }
             Some(save_settings(state, settings))
         }
         (&Method::POST, "/admin/https/disable") => {
@@ -316,7 +366,8 @@ pub async fn try_handle(
             let Some(root) = settings.as_object_mut() else {
                 return Some(bad_req("corrupt_settings"));
             };
-            root.insert("https".into(), json!({ "mode": "off" }));
+            let slot = root.entry("https").or_insert_with(|| json!({}));
+            super::native_zai_batch::merge_json(slot, json!({ "mode": "off", "active": false }));
             Some(save_settings(state, settings))
         }
         (&Method::GET, "/admin/notifications") => Some(ok_json(
@@ -360,7 +411,30 @@ pub async fn try_handle(
             let Some(root) = settings.as_object_mut() else {
                 return Some(bad_req("corrupt_settings"));
             };
-            root.insert("notify".into(), val);
+            let slot = root.entry("notify").or_insert_with(|| json!({}));
+            if let (Some(dst), Some(src)) = (slot.as_object_mut(), val.as_object()) {
+                for (k, v) in src {
+                    if k == "webhookUrl" {
+                        if v.as_str() == Some("••••••••") {
+                            continue;
+                        }
+                        if let Some(s) = v.as_str().filter(|s| !s.is_empty())
+                            && url::Url::parse(s)
+                                .ok()
+                                .is_none_or(|u| !matches!(u.scheme(), "http" | "https"))
+                        {
+                            return Some(bad_req("invalid_webhook_url"));
+                        }
+                    }
+                    if k == "minLevel"
+                        && let Some(lv) = v.as_str()
+                        && !matches!(lv, "info" | "warn" | "error")
+                    {
+                        return Some(bad_req("invalid_min_level"));
+                    }
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
             Some(save_settings(state, settings))
         }
         (&Method::GET, "/admin/pool") => {
@@ -471,7 +545,8 @@ pub async fn try_handle(
             let Some(root) = settings.as_object_mut() else {
                 return Some(bad_req("corrupt_settings"));
             };
-            root.insert("pool".into(), val);
+            let slot = root.entry("pool").or_insert_with(|| json!({}));
+            super::native_zai_batch::merge_json(slot, val);
             Some(save_settings(state, settings))
         }
         (&Method::GET, "/admin/warp/status") => {
@@ -511,24 +586,52 @@ pub async fn try_handle(
             let Some(root) = settings.as_object_mut() else {
                 return Some(bad_req("corrupt_settings"));
             };
-            root.insert("mcp".into(), val);
-            Some(save_settings(state, settings))
+            let slot = root.entry("mcp").or_insert_with(|| json!({}));
+            if let (Some(dst), Some(src)) = (slot.as_object_mut(), val.as_object()) {
+                for k in ["enabled", "builtin", "builtinKeys"] {
+                    if let Some(v) = src.get(k) {
+                        dst.insert(k.to_owned(), v.clone());
+                    }
+                }
+            }
+            let snap = state.mcp.snapshot();
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "save_failed" }),
+                ));
+            }
+            Some(ok_json(snap))
         }
         (&Method::POST, "/admin/mcp/call") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let exposed = val.get("name").and_then(Value::as_str).unwrap_or("");
+            let server_id = val.get("server").and_then(Value::as_str).unwrap_or("");
+            let tool_name = val
+                .get("tool")
+                .or_else(|| val.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let args = val.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let Some(spec) = state.mcp.resolve_tool(exposed) else {
+            let (resolved_server, resolved_tool) = if !server_id.is_empty() {
+                (server_id.to_owned(), tool_name.to_owned())
+            } else if let Some(spec) = state.mcp.resolve_tool(tool_name) {
+                (spec.server_id, spec.name)
+            } else {
                 return Some(bad_req("tool_not_found"));
             };
-            let Some(url) = state.mcp.server_url(&spec.server_id) else {
+            let Some(url) = state.mcp.server_url(&resolved_server) else {
                 return Some(bad_req("missing_server_url"));
             };
-            match native_mcp_client::call_http_tool(&state.backend.client, &url, &spec.name, args)
-                .await
+            match native_mcp_client::call_http_tool(
+                &state.backend.client,
+                &url,
+                &resolved_tool,
+                args,
+            )
+            .await
             {
                 Ok(res) => Some(ok_json(res)),
                 Err(e) => Some(bad_req(&e)),

@@ -115,16 +115,53 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let mut count = 0usize;
-            if let Some(arr) = val.get("servers").and_then(Value::as_array) {
+            let mut added: Vec<String> = Vec::new();
+            let mut skipped: Vec<Value> = Vec::new();
+            if let Some(cfg_str) = val.get("config").and_then(Value::as_str) {
+                match serde_json::from_str::<Value>(cfg_str) {
+                    Ok(doc) => {
+                        let map = doc
+                            .get("mcpServers")
+                            .or_else(|| doc.get("servers"))
+                            .and_then(Value::as_object)
+                            .or_else(|| doc.as_object());
+                        if let Some(entries) = map {
+                            for (name, spec) in entries {
+                                if let Some(url) = spec.get("url").and_then(Value::as_str) {
+                                    if let Ok(entry) = serde_json::from_value::<McpServerEntry>(json!({
+                                        "id": name,
+                                        "name": name,
+                                        "url": url,
+                                        "enabled": true,
+                                    })) {
+                                        state.mcp.upsert_server(entry);
+                                        added.push(name.clone());
+                                    } else {
+                                        skipped.push(json!({ "name": name, "reason": "invalid_entry" }));
+                                    }
+                                } else {
+                                    skipped.push(json!({ "name": name, "reason": "missing_url" }));
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => return Some(bad_req("Invalid JSON configuration")),
+                }
+            } else if let Some(arr) = val.get("servers").and_then(Value::as_array) {
                 for item in arr {
                     if let Ok(entry) = serde_json::from_value::<McpServerEntry>(item.clone()) {
+                        let name = entry.id.clone();
                         state.mcp.upsert_server(entry);
-                        count += 1;
+                        added.push(name);
                     }
                 }
             }
-            Some(ok_json(json!({ "ok": true, "imported": count })))
+            Some(ok_json(json!({
+                "ok": true,
+                "imported": added.len(),
+                "added": added,
+                "skipped": skipped,
+            })))
         }
         (&Method::POST, "/admin/mcp/test") => {
             let val = match read_json(body).await {
@@ -180,32 +217,10 @@ pub async fn try_handle(
             };
             Some(update_section(state, "surfshark", v))
         }
-        (&Method::GET, "/admin/surfshark/keys") => {
-            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let keys = s
-                .get("surfshark")
-                .and_then(|x| x.get("keys"))
-                .cloned()
-                .unwrap_or(json!([]));
-            Some(ok_json(json!({ "keys": keys })))
-        }
-        (&Method::POST, "/admin/surfshark/keys/remove") => {
-            let val = match read_json(body).await {
-                Ok(v) => v,
-                Err(r) => return Some(r),
-            };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            if let Some(arr) = settings
-                .get_mut("surfshark")
-                .and_then(|x| x.get_mut("keys"))
-                .and_then(Value::as_array_mut)
-            {
-                arr.retain(|k| k.get("id").and_then(Value::as_str) != Some(id));
-            }
-            Some(save_settings(state, settings))
+        (&Method::GET, "/admin/surfshark/keys")
+        | (&Method::POST, "/admin/surfshark/keys")
+        | (&Method::POST, "/admin/surfshark/keys/remove") => {
+            super::native_proxy_routes::try_handle(state, method, path, body).await
         }
         (&Method::POST, "/admin/warp/connect")
         | (&Method::POST, "/admin/psiphon/connect")
@@ -264,47 +279,12 @@ pub async fn try_handle(
             Some(ok_json(super::native_vpn_live::update_status(svc)))
         }
         // --- Proxies, pool, relays ---
-        (&Method::POST, "/admin/proxies/import") => {
-            let val = match read_json(body).await {
-                Ok(v) => v,
-                Err(r) => return Some(r),
-            };
-            let mut added = 0usize;
-            if let Some(arr) = val.get("proxies").and_then(Value::as_array) {
-                for (i, item) in arr.iter().enumerate() {
-                    if let Some(u) = item.as_str()
-                        && proxy_pool::validate_proxy_url(u).is_ok()
-                        && state.proxies.add(format!("px-{i}"), u).is_ok()
-                    {
-                        added += 1;
-                    }
-                }
-            }
-            if added > 0 {
-                let _ = state
-                    .proxies
-                    .save_to_file(&state.backend.state_dir.join("proxy-pool.json"));
-            }
-            Some(ok_json(json!({ "ok": true, "imported": added })))
-        }
-        (&Method::GET, "/admin/proxies/sources") => {
-            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let src = s.get("proxySources").cloned().unwrap_or(json!([]));
-            Some(ok_json(json!({ "sources": src })))
-        }
-        (&Method::POST, "/admin/proxies/remove") => {
-            let val = match read_json(body).await {
-                Ok(v) => v,
-                Err(r) => return Some(r),
-            };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let removed = state.proxies.remove(id);
-            if removed {
-                let _ = state
-                    .proxies
-                    .save_to_file(&state.backend.state_dir.join("proxy-pool.json"));
-            }
-            Some(ok_json(json!({ "ok": removed })))
+        (&Method::POST, "/admin/proxies/import")
+        | (&Method::GET, "/admin/proxies/sources")
+        | (&Method::POST, "/admin/proxies/remove")
+        | (&Method::POST, "/admin/proxies/sources")
+        | (&Method::POST, "/admin/proxies/sources/test") => {
+            super::native_proxy_routes::try_handle(state, method, path, body).await
         }
         (&Method::POST, "/admin/proxies/scan") => {
             let now = std::time::SystemTime::now()
@@ -331,67 +311,23 @@ pub async fn try_handle(
             Some(super::direct::json_response(status, doc))
         }
         (&Method::POST, "/admin/relays/token/forget") => {
-            let val = match read_json(body).await {
-                Ok(v) => v,
-                Err(r) => return Some(r),
-            };
+            let val = read_json(body).await.unwrap_or(json!({}));
             let platform = val.get("platform").and_then(Value::as_str).unwrap_or("");
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            if let Some(obj) = settings
-                .get_mut("deployTokens")
-                .and_then(Value::as_object_mut)
-            {
-                obj.remove(platform);
+            for field in ["deployTokens", "deployAccounts"] {
+                if let Some(obj) = settings.get_mut(field).and_then(Value::as_object_mut) {
+                    if platform.is_empty() {
+                        obj.clear();
+                    } else {
+                        obj.remove(platform);
+                    }
+                }
             }
             Some(save_settings(state, settings))
         }
-        (&Method::POST, "/admin/proxies/sources") => {
-            let val = match read_json(body).await {
-                Ok(v) => v,
-                Err(r) => return Some(r),
-            };
-            let sources = val.get("sources").cloned().unwrap_or_else(|| json!([]));
-            Some(update_section(state, "proxySources", sources))
-        }
-        (&Method::POST, "/admin/proxies/sources/test") => {
-            let val = match read_json(body).await {
-                Ok(v) => v,
-                Err(r) => return Some(r),
-            };
-            let target = val.get("url").and_then(Value::as_str).unwrap_or("");
-            let parsed = match url::Url::parse(target) {
-                Ok(u) if matches!(u.scheme(), "http" | "https") => u,
-                _ => return Some(bad_req("invalid_url")),
-            };
-            let started = std::time::Instant::now();
-            match state
-                .backend
-                .client
-                .get(parsed)
-                .timeout(std::time::Duration::from_secs(10))
-                .send()
-                .await
-            {
-                Ok(resp) => {
-                    let status = resp.status().as_u16();
-                    let text = resp.text().await.unwrap_or_default();
-                    let lines = text.lines().filter(|l| !l.trim().is_empty()).count();
-                    Some(ok_json(json!({
-                        "ok": (200..300).contains(&status),
-                        "status": status,
-                        "lines": lines,
-                        "latencyMs": started.elapsed().as_millis() as u64,
-                    })))
-                }
-                Err(e) => Some(ok_json(json!({
-                    "ok": false,
-                    "error": e.to_string(),
-                    "latencyMs": started.elapsed().as_millis() as u64,
-                }))),
-            }
-        }
+
         (&Method::POST, "/admin/proxies/stop") => {
             Some(ok_json(json!({ "ok": true, "running": false })))
         }

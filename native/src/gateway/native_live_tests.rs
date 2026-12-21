@@ -267,7 +267,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
     let rem: Value = client
         .post(format!("{base}/admin/proxies/remove"))
         .header("authorization", auth)
-        .json(&json!({ "id": "px-0" }))
+        .json(&json!({ "all": true }))
         .send()
         .await
         .unwrap()
@@ -314,7 +314,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .json()
         .await
         .unwrap();
-    assert_eq!(ps["ok"], true);
+    assert!(ps["sources"].is_array());
     let pst: Value = client
         .post(format!("{base}/admin/proxies/sources/test"))
         .header("authorization", auth)
@@ -325,8 +325,8 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .json()
         .await
         .unwrap();
-    assert_eq!(pst["ok"], true);
-    assert_eq!(pst["lines"], 2);
+    assert_eq!(pst["error"], "");
+    assert_eq!(pst["count"], 2);
     let att: Value = client
         .post(format!("{base}/admin/proxy/attach"))
         .header("authorization", auth)

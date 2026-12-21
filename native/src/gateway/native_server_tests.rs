@@ -557,7 +557,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         .json()
         .await
         .unwrap();
-    let sid = created["session"]["id"].as_str().unwrap().to_owned();
+    let sid = created["id"].as_str().unwrap().to_owned();
     let sess_list: Value = client
         .get(format!("{base}/admin/agent/sessions"))
         .header("cookie", &cookie_pair)

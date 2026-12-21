@@ -81,11 +81,27 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
+            let id = obj.get("id").and_then(Value::as_str).unwrap_or("");
+            let exists = settings
+                .get("freebuff")
+                .and_then(|f| f.get("accounts"))
+                .and_then(Value::as_array)
+                .is_some_and(|arr| arr.iter().any(|a| a.get("id").and_then(Value::as_str) == Some(id)));
+            if !exists {
+                return Some(super::direct::json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": "account_not_found" }),
+                ));
+            }
             if let Err(e) = account_store::upsert_account(&mut settings, "freebuff", obj) {
                 return Some(bad_req(e));
             }
-            account_store::sync_into_pool(&settings, "freebuff", &state.providers.freebuff.pool);
-            Some(save_settings(state, settings))
+            let snap = settings.clone();
+            let resp = save_settings(state, settings);
+            if resp.status() == StatusCode::OK {
+                account_store::sync_into_pool(&snap, "freebuff", &state.providers.freebuff.pool);
+            }
+            Some(resp)
         }
         (&Method::POST, "/admin/freebuff/account/logout") => {
             let val = match read_json(body).await {
@@ -96,11 +112,33 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            if let Err(e) = account_store::delete_account(&mut settings, "freebuff", id) {
-                return Some(bad_req(e));
+            let mut found = false;
+            if let Some(arr) = settings
+                .get_mut("freebuff")
+                .and_then(|f| f.get_mut("accounts"))
+                .and_then(Value::as_array_mut)
+                && let Some(acct) = arr
+                    .iter_mut()
+                    .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+                    .and_then(Value::as_object_mut)
+            {
+                found = true;
+                acct.insert("sessionStatus".into(), json!("ended"));
+                acct.remove("sessionId");
+                acct.remove("sessionExpiresAt");
             }
-            account_store::sync_into_pool(&settings, "freebuff", &state.providers.freebuff.pool);
-            Some(save_settings(state, settings))
+            if !found {
+                return Some(super::direct::json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": "account_not_found" }),
+                ));
+            }
+            let snap = settings.clone();
+            let resp = save_settings(state, settings);
+            if resp.status() == StatusCode::OK {
+                account_store::sync_into_pool(&snap, "freebuff", &state.providers.freebuff.pool);
+            }
+            Some(resp)
         }
         (&Method::GET, "/admin/freebuff/account/session") => Some(ok_json(json!({
             "ready": state.providers.freebuff.pool.ready_count(now),

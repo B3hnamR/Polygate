@@ -84,11 +84,6 @@ pub async fn try_handle(
     if !path.starts_with("/admin/agent/") {
         return None;
     }
-    if path.starts_with("/admin/agent/session/inbox/")
-        || path.starts_with("/admin/agent/session/terminal/")
-    {
-        return Some(ok_json(json!({ "ok": true, "items": [], "output": "" })));
-    }
     let now = now_ms();
     match (method, path) {
         (&Method::GET, "/admin/agent/engine") => Some(ok_json(json!({
@@ -222,12 +217,13 @@ pub async fn try_handle(
         (&Method::GET, "/admin/agent/mcp") => Some(ok_json(state.mcp.snapshot())),
         (&Method::GET, "/admin/agent/library") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let lib = s
-                .get("agent")
-                .and_then(|a| a.get("library"))
-                .cloned()
-                .unwrap_or_else(|| json!({ "items": [] }));
-            Some(ok_json(lib))
+            let lib = s.get("agent").and_then(|a| a.get("library"));
+            Some(ok_json(json!({
+                "instructions": lib.and_then(|l| l.get("instructions")).cloned().unwrap_or_else(|| json!([])),
+                "skills": lib.and_then(|l| l.get("skills")).cloned().unwrap_or_else(|| json!([])),
+                "revision": lib.and_then(|l| l.get("revision")).and_then(Value::as_u64).unwrap_or(0),
+                "builtin": lib.and_then(|l| l.get("builtin")).cloned().unwrap_or_else(|| json!([])),
+            })))
         }
         (&Method::GET, "/admin/agent/skills") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -278,7 +274,11 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let rule_id = val
+                .get("rule")
+                .or_else(|| val.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
@@ -286,7 +286,10 @@ pub async fn try_handle(
                 .and_then(|a| a.get_mut("rules"))
                 .and_then(Value::as_array_mut)
             {
-                rules.retain(|r| r.get("id").and_then(Value::as_str) != Some(id));
+                rules.retain(|r| {
+                    r.get("id").and_then(Value::as_str) != Some(rule_id)
+                        && r.as_str() != Some(rule_id)
+                });
             }
             Some(save_settings(state, settings))
         }
@@ -325,7 +328,7 @@ pub async fn try_handle(
                     json!({ "error": "save_failed" }),
                 ));
             }
-            Some(ok_json(json!({ "ok": true, "session": session })))
+            Some(ok_json(session))
         }
         (&Method::GET, "/admin/agent/session") => Some(ok_json(json!({
             "items": [],
@@ -357,9 +360,15 @@ pub async fn try_handle(
                     .iter_mut()
                     .find(|s| s.get("id").and_then(Value::as_str) == Some(id))
                 && let Some(obj) = item.as_object_mut()
-                && let Some(v) = val.get(field).cloned()
             {
-                obj.insert(field.into(), v);
+                if let Some(v) = val.get(field).cloned() {
+                    obj.insert(field.into(), v);
+                }
+                if field == "model"
+                    && let Some(eff) = val.get("effort").cloned()
+                {
+                    obj.insert("effort".into(), eff);
+                }
             }
             Some(save_settings(state, settings))
         }
@@ -380,7 +389,14 @@ pub async fn try_handle(
             }
             Some(save_settings(state, settings))
         }
-        (&Method::GET, "/admin/agent/events") => Some(ok_json(json!({ "events": [] }))),
+        (&Method::GET, "/admin/agent/events") => Some(
+            axum::response::Response::builder()
+                .status(StatusCode::OK)
+                .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
+                .header(axum::http::header::CACHE_CONTROL, "no-cache")
+                .body(Body::from(": connected\n\n"))
+                .unwrap_or_else(|_| ok_json(json!({ "events": [] }))),
+        ),
         (&Method::GET, "/admin/agent/session/changes") => Some(ok_json(json!({ "changes": [] }))),
         (&Method::GET, "/admin/agent/session/children") => Some(ok_json(json!({ "children": [] }))),
         (&Method::GET, "/admin/agent/session/forms") => Some(ok_json(json!({ "forms": [] }))),

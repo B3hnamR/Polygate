@@ -80,6 +80,8 @@ pub fn warp_status(state: &StandaloneState, settings: &Value) -> Value {
     );
     json!({
         "engine": "embedded",
+        "connected": running,
+        "host": "127.0.0.1",
         "state": if running { "connected" } else { "disconnected" },
         "busy": false,
         "port": u64_or(cfg, "port", 40000),
