@@ -44,7 +44,10 @@ fn update_section(state: &StandaloneState, key: &str, val: Value) -> Response {
     let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
         return bad_req("no_settings");
     };
-    settings.as_object_mut().unwrap().insert(key.into(), val);
+    let Some(root) = settings.as_object_mut() else {
+        return bad_req("corrupt_settings");
+    };
+    root.insert(key.into(), val);
     save_settings(state, settings)
 }
 
@@ -413,11 +416,9 @@ pub async fn try_handle(
             }
             if val.get("select").and_then(Value::as_bool) == Some(true)
                 && let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir)
+                && let Some(root) = settings.as_object_mut()
             {
-                settings
-                    .as_object_mut()
-                    .unwrap()
-                    .insert("routeId".into(), json!("proxy-pool"));
+                root.insert("routeId".into(), json!("proxy-pool"));
                 let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
             }
             if added > 0 {

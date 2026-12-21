@@ -49,7 +49,9 @@ fn update_freebuff_section(state: &StandaloneState, key: &str, val: Value) -> Re
     let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
         return bad_req("no_settings");
     };
-    let root = settings.as_object_mut().unwrap();
+    let Some(root) = settings.as_object_mut() else {
+        return bad_req("corrupt_settings");
+    };
     let fb = root.entry("freebuff").or_insert_with(|| json!({}));
     if let Some(obj) = fb.as_object_mut() {
         obj.insert(key.to_owned(), val);
@@ -193,7 +195,9 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            let root = settings.as_object_mut().unwrap();
+            let Some(root) = settings.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
             let fb = root.entry("freebuff").or_insert_with(|| json!({}));
             if let Some(obj) = fb.as_object_mut() {
                 obj.insert(

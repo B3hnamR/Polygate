@@ -70,7 +70,9 @@ fn save_provider_settings(state: &StandaloneState, provider: &str, val: Value) -
     let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
         return bad_req("no_settings");
     };
-    let root = settings.as_object_mut().unwrap();
+    let Some(root) = settings.as_object_mut() else {
+        return bad_req("corrupt_settings");
+    };
     let section = root.entry(provider).or_insert_with(|| json!({}));
     if let Some(obj) = section.as_object_mut() {
         obj.insert("settings".into(), val);

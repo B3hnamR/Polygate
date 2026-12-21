@@ -270,7 +270,9 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            let root = settings.as_object_mut().unwrap();
+            let Some(root) = settings.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
             let deepai = root.entry("deepai").or_insert_with(|| json!({}));
             if let Some(obj) = deepai.as_object_mut() {
                 obj.insert("routing".into(), json!([]));
@@ -406,7 +408,9 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            let root = settings.as_object_mut().unwrap();
+            let Some(root) = settings.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
             let qw = root.entry("qwenwork").or_insert_with(|| json!({}));
             if let Some(obj) = qw.as_object_mut() {
                 obj.insert("blockedDomains".into(), json!([]));
@@ -429,18 +433,23 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            let qw = settings
-                .as_object_mut()
-                .unwrap()
-                .entry("qwenwork")
-                .or_insert_with(|| json!({}));
-            let arr = qw
-                .as_object_mut()
-                .unwrap()
-                .entry("blockedDomains")
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .unwrap();
+            let Some(root) = settings.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            let qw = root.entry("qwenwork").or_insert_with(|| json!({}));
+            if !qw.is_object() {
+                *qw = json!({});
+            }
+            let Some(qw_obj) = qw.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            let entry = qw_obj.entry("blockedDomains").or_insert_with(|| json!([]));
+            if !entry.is_array() {
+                *entry = json!([]);
+            }
+            let Some(arr) = entry.as_array_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
             if !arr.iter().any(|x| x.as_str() == Some(domain.as_str())) {
                 arr.push(json!(domain));
             }
@@ -571,18 +580,23 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            let qw = settings
-                .as_object_mut()
-                .unwrap()
-                .entry("qwenwork")
-                .or_insert_with(|| json!({}));
-            let mail = qw
-                .as_object_mut()
-                .unwrap()
-                .entry("mail")
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-                .unwrap();
+            let Some(root) = settings.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            let qw = root.entry("qwenwork").or_insert_with(|| json!({}));
+            if !qw.is_object() {
+                *qw = json!({});
+            }
+            let Some(qw_obj) = qw.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            let entry = qw_obj.entry("mail").or_insert_with(|| json!({}));
+            if !entry.is_object() {
+                *entry = json!({});
+            }
+            let Some(mail) = entry.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
             for key in ["mailProvider", "temptf", "tempmailLol"] {
                 if let Some(v) = val.get(key) {
                     mail.insert(key.to_owned(), v.clone());
@@ -725,7 +739,9 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            let root = settings.as_object_mut().unwrap();
+            let Some(root) = settings.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
             let qw = root.entry("qwenwork").or_insert_with(|| json!({}));
             if let Some(obj) = qw.as_object_mut() {
                 obj.insert("mailRouteId".into(), val);

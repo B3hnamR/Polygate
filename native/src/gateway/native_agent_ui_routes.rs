@@ -46,12 +46,24 @@ fn save_settings(state: &StandaloneState, settings: Value) -> Response {
     ok_json(json!({ "ok": true }))
 }
 
-fn agent_mut(settings: &mut Value) -> &mut serde_json::Map<String, Value> {
-    let root = settings.as_object_mut().expect("settings object");
-    root.entry("agent")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .expect("agent object")
+fn agent_mut(settings: &mut Value) -> Option<&mut serde_json::Map<String, Value>> {
+    let root = settings.as_object_mut()?;
+    let entry = root.entry("agent").or_insert_with(|| json!({}));
+    if !entry.is_object() {
+        *entry = json!({});
+    }
+    entry.as_object_mut()
+}
+
+fn agent_array_mut<'a>(
+    agent: &'a mut serde_json::Map<String, Value>,
+    key: &str,
+) -> Option<&'a mut Vec<Value>> {
+    let entry = agent.entry(key).or_insert_with(|| json!([]));
+    if !entry.is_array() {
+        *entry = json!([]);
+    }
+    entry.as_array_mut()
 }
 
 fn load_sessions(settings: &Value) -> Vec<Value> {
@@ -154,12 +166,12 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            let agent = agent_mut(&mut settings);
-            let list = agent
-                .entry("folders")
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .expect("folders array");
+            let Some(agent) = agent_mut(&mut settings) else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            let Some(list) = agent_array_mut(agent, "folders") else {
+                return Some(bad_req("corrupt_settings"));
+            };
             if let Some(existing) = list
                 .iter_mut()
                 .find(|f| f.get("folder").and_then(Value::as_str) == Some(folder))
@@ -190,7 +202,7 @@ pub async fn try_handle(
                 return Some(bad_req("no_settings"));
             };
             if let Some(list) = agent_mut(&mut settings)
-                .get_mut("folders")
+                .and_then(|a| a.get_mut("folders"))
                 .and_then(Value::as_array_mut)
             {
                 for f in list.iter_mut() {
@@ -239,11 +251,12 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            let rules = agent_mut(&mut settings)
-                .entry("rules")
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .expect("rules array");
+            let Some(agent) = agent_mut(&mut settings) else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            let Some(rules) = agent_array_mut(agent, "rules") else {
+                return Some(bad_req("corrupt_settings"));
+            };
             let id = val
                 .get("id")
                 .and_then(Value::as_str)
@@ -266,7 +279,7 @@ pub async fn try_handle(
                 return Some(bad_req("no_settings"));
             };
             if let Some(rules) = agent_mut(&mut settings)
-                .get_mut("rules")
+                .and_then(|a| a.get_mut("rules"))
                 .and_then(Value::as_array_mut)
             {
                 rules.retain(|r| r.get("id").and_then(Value::as_str) != Some(id));
@@ -296,12 +309,12 @@ pub async fn try_handle(
                 "folder": val.get("folder").and_then(Value::as_str).unwrap_or(""),
                 "created": now,
             });
-            agent_mut(&mut settings)
-                .entry("sessions")
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .expect("sessions array")
-                .insert(0, session.clone());
+            let Some(agent) = agent_mut(&mut settings) else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            if let Some(list) = agent_array_mut(agent, "sessions") {
+                list.insert(0, session.clone());
+            }
             if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
                 return Some(super::direct::json_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -334,7 +347,7 @@ pub async fn try_handle(
                 "model"
             };
             if let Some(list) = agent_mut(&mut settings)
-                .get_mut("sessions")
+                .and_then(|a| a.get_mut("sessions"))
                 .and_then(Value::as_array_mut)
                 && let Some(item) = list
                     .iter_mut()
@@ -356,7 +369,7 @@ pub async fn try_handle(
                 return Some(bad_req("no_settings"));
             };
             if let Some(list) = agent_mut(&mut settings)
-                .get_mut("sessions")
+                .and_then(|a| a.get_mut("sessions"))
                 .and_then(Value::as_array_mut)
             {
                 list.retain(|s| s.get("id").and_then(Value::as_str) != Some(id));
@@ -474,12 +487,12 @@ pub async fn try_handle(
                 "decision": decision,
                 "at": now,
             });
-            agent_mut(&mut settings)
-                .entry("approvals")
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .expect("approvals array")
-                .push(rec);
+            let Some(agent) = agent_mut(&mut settings) else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            if let Some(list) = agent_array_mut(agent, "approvals") {
+                list.push(rec);
+            }
             Some(save_settings(state, settings))
         }
         (&Method::POST, "/admin/agent/session/form") => {
@@ -497,12 +510,12 @@ pub async fn try_handle(
                 "answer": val.get("answer").cloned().unwrap_or(Value::Null),
                 "at": now,
             });
-            agent_mut(&mut settings)
-                .entry("forms")
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .expect("forms array")
-                .push(rec);
+            let Some(agent) = agent_mut(&mut settings) else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            if let Some(list) = agent_array_mut(agent, "forms") {
+                list.push(rec);
+            }
             Some(save_settings(state, settings))
         }
         (&Method::POST, "/admin/agent/session/inbox/cancel")
@@ -545,12 +558,12 @@ pub async fn try_handle(
                 "action": if is_steer { "steer" } else { "cancel" },
                 "at": now,
             });
-            agent_mut(&mut settings)
-                .entry("inboxActions")
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .expect("inboxActions array")
-                .push(rec);
+            let Some(agent) = agent_mut(&mut settings) else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            if let Some(list) = agent_array_mut(agent, "inboxActions") {
+                list.push(rec);
+            }
             Some(save_settings(state, settings))
         }
         (&Method::POST, "/admin/agent/session/prompt")

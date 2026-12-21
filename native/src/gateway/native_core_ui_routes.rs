@@ -104,11 +104,10 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            let chains = settings
-                .as_object_mut()
-                .unwrap()
-                .entry("chains")
-                .or_insert_with(|| json!([]));
+            let Some(root) = settings.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            let chains = root.entry("chains").or_insert_with(|| json!([]));
             if let Some(arr) = chains.as_array_mut() {
                 if let Some(pos) = arr
                     .iter()
@@ -302,20 +301,20 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            settings
-                .as_object_mut()
-                .unwrap()
-                .insert("https".into(), val);
+            let Some(root) = settings.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            root.insert("https".into(), val);
             Some(save_settings(state, settings))
         }
         (&Method::POST, "/admin/https/disable") => {
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            settings
-                .as_object_mut()
-                .unwrap()
-                .insert("https".into(), json!({ "mode": "off" }));
+            let Some(root) = settings.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            root.insert("https".into(), json!({ "mode": "off" }));
             Some(save_settings(state, settings))
         }
         (&Method::GET, "/admin/notifications") => {
@@ -332,10 +331,10 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            settings
-                .as_object_mut()
-                .unwrap()
-                .insert("notify".into(), val);
+            let Some(root) = settings.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            root.insert("notify".into(), val);
             Some(save_settings(state, settings))
         }
         (&Method::GET, "/admin/pool") => {
@@ -455,7 +454,10 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            settings.as_object_mut().unwrap().insert("pool".into(), val);
+            let Some(root) = settings.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            root.insert("pool".into(), val);
             Some(save_settings(state, settings))
         }
         (&Method::GET, "/admin/warp/status") => {
@@ -586,7 +588,10 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            settings.as_object_mut().unwrap().insert("mcp".into(), val);
+            let Some(root) = settings.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            root.insert("mcp".into(), val);
             Some(save_settings(state, settings))
         }
         (&Method::POST, "/admin/mcp/call") => {

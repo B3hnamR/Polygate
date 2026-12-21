@@ -338,32 +338,31 @@ pub async fn handle_relay_deploy(
             if let Some(only) = &r.only {
                 route["only"] = json!(only);
             }
-            settings
-                .as_object_mut()
-                .unwrap()
-                .entry("routes")
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .unwrap()
-                .push(route);
-            if val.get("remember").and_then(Value::as_bool) == Some(true) && !use_saved {
-                settings
-                    .as_object_mut()
-                    .unwrap()
-                    .entry("deployTokens")
-                    .or_insert_with(|| json!({}))
-                    .as_object_mut()
-                    .unwrap()
-                    .insert(platform.clone(), json!(token));
-                if let Some(acct) = &r.account {
-                    settings
-                        .as_object_mut()
-                        .unwrap()
-                        .entry("deployAccounts")
-                        .or_insert_with(|| json!({}))
-                        .as_object_mut()
-                        .unwrap()
-                        .insert(platform, json!(acct));
+            if let Some(root) = settings.as_object_mut() {
+                let routes = root.entry("routes").or_insert_with(|| json!([]));
+                if !routes.is_array() {
+                    *routes = json!([]);
+                }
+                if let Some(arr) = routes.as_array_mut() {
+                    arr.push(route);
+                }
+                if val.get("remember").and_then(Value::as_bool) == Some(true) && !use_saved {
+                    let tokens = root.entry("deployTokens").or_insert_with(|| json!({}));
+                    if !tokens.is_object() {
+                        *tokens = json!({});
+                    }
+                    if let Some(map) = tokens.as_object_mut() {
+                        map.insert(platform.clone(), json!(token));
+                    }
+                    if let Some(acct) = &r.account {
+                        let accts = root.entry("deployAccounts").or_insert_with(|| json!({}));
+                        if !accts.is_object() {
+                            *accts = json!({});
+                        }
+                        if let Some(map) = accts.as_object_mut() {
+                            map.insert(platform, json!(acct));
+                        }
+                    }
                 }
             }
             let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
