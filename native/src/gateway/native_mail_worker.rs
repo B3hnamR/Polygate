@@ -186,25 +186,18 @@ async fn cf_request(
     Ok(doc.unwrap_or_else(|| json!({})))
 }
 
-pub async fn preflight(
+async fn resolve_account_id(
     client: &reqwest::Client,
     exit: Exit,
     ep: &MailEndpoints,
     account_id: &str,
     token: &str,
     email: Option<&str>,
-) -> Result<Value, (u16, String)> {
-    if token.trim().is_empty() {
-        return Err((
-            400,
-            "Enter your Cloudflare API token or Global API key.".into(),
-        ));
-    }
+) -> Result<(String, Vec<Value>), (u16, String)> {
     let mut accounts: Vec<Value> = Vec::new();
-    let mut checks: Vec<Value> = Vec::new();
     if let Ok(accts_doc) = cf_request(
         client,
-        exit.clone(),
+        exit,
         &format!("{}/accounts?per_page=50", ep.cf_api),
         "GET",
         cf_headers(token, email, false),
@@ -236,6 +229,153 @@ pub async fn preflight(
             .to_ascii_lowercase();
     }
     if acct.is_empty() {
+        return Ok((String::new(), accounts));
+    }
+    let acct = valid_account_id(&acct)?;
+    if accounts.is_empty() {
+        accounts.push(json!({ "id": acct, "name": acct }));
+    }
+    Ok((acct, accounts))
+}
+
+fn persist_account_id(settings: &mut Value, scope: &str, account_id: &str) {
+    if account_id.is_empty() {
+        return;
+    }
+    if let Some(root) = settings.as_object_mut() {
+        let sc = root.entry(scope).or_insert_with(|| json!({}));
+        if let Some(sc_obj) = sc.as_object_mut() {
+            let mail = sc_obj.entry("mail").or_insert_with(|| json!({}));
+            if let Some(m) = mail.as_object_mut() {
+                m.insert("cfAccountId".into(), json!(account_id));
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn configure_routing(
+    client: &reqwest::Client,
+    exit: Exit,
+    ep: &MailEndpoints,
+    domain: &str,
+    account_id: &str,
+    token: &str,
+    email: Option<&str>,
+    worker_name: &str,
+) -> Result<Value, (u16, String)> {
+    let dom = domain.trim().trim_start_matches('@').to_ascii_lowercase();
+    if dom.is_empty() || !dom.contains('.') {
+        return Err((400, "Enter a valid domain name.".into()));
+    }
+    if token.trim().is_empty() {
+        return Err((
+            400,
+            "Enter your Cloudflare API token or Global API key.".into(),
+        ));
+    }
+    let (acct, _) = resolve_account_id(client, exit.clone(), ep, account_id, token, email).await?;
+    let zones_doc = cf_request(
+        client,
+        exit.clone(),
+        &format!(
+            "{}/zones?name={}&per_page=10",
+            ep.cf_api,
+            super::native_relay_deploy::pct_encode(&dom)
+        ),
+        "GET",
+        cf_headers(token, email, false),
+        None,
+        None,
+        token,
+    )
+    .await?;
+    let zone = zones_doc
+        .get("result")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter().find(|z| {
+                z.get("name")
+                    .and_then(Value::as_str)
+                    .map(str::to_ascii_lowercase)
+                    .as_deref()
+                    == Some(dom.as_str())
+            })
+        })
+        .ok_or_else(|| (404, format!("No Cloudflare zone found for {dom}.")))?;
+    let zone_id = zone
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let status = zone.get("status").and_then(Value::as_str).unwrap_or("");
+    if status != "active" {
+        return Err((
+            400,
+            format!(
+                "Cloudflare zone for {dom} is \"{status}\". Complete nameserver delegation first."
+            ),
+        ));
+    }
+    let _ = cf_request(
+        client,
+        exit.clone(),
+        &format!("{}/zones/{zone_id}/email/routing/enable", ep.cf_api),
+        "POST",
+        cf_headers(token, email, true),
+        Some("{}".into()),
+        None,
+        token,
+    )
+    .await;
+    let desired = json!({
+        "enabled": true,
+        "matchers": [{ "type": "all" }],
+        "actions": [{ "type": "worker", "value": [worker_name] }],
+    });
+    let _ = cf_request(
+        client,
+        exit,
+        &format!(
+            "{}/zones/{zone_id}/email/routing/rules/catch_all",
+            ep.cf_api
+        ),
+        "PUT",
+        cf_headers(token, email, true),
+        Some(desired.to_string()),
+        None,
+        token,
+    )
+    .await?;
+    Ok(json!({
+        "ok": true,
+        "domain": dom,
+        "zone": dom,
+        "zoneId": zone_id,
+        "accountId": acct,
+        "worker": worker_name,
+        "routingStatus": "routed",
+    }))
+}
+
+pub async fn preflight(
+    client: &reqwest::Client,
+    exit: Exit,
+    ep: &MailEndpoints,
+    account_id: &str,
+    token: &str,
+    email: Option<&str>,
+) -> Result<Value, (u16, String)> {
+    if token.trim().is_empty() {
+        return Err((
+            400,
+            "Enter your Cloudflare API token or Global API key.".into(),
+        ));
+    }
+    let mut checks: Vec<Value> = Vec::new();
+    let (acct, accounts) =
+        resolve_account_id(client, exit.clone(), ep, account_id, token, email).await?;
+    if acct.is_empty() {
         if accounts.len() > 1 {
             checks.push(json!({
                 "name": "account",
@@ -258,10 +398,6 @@ pub async fn preflight(
             400,
             "Enter a valid 32-character Cloudflare Account ID.".into(),
         ));
-    }
-    let acct = valid_account_id(&acct)?;
-    if accounts.is_empty() {
-        accounts.push(json!({ "id": acct, "name": acct }));
     }
     checks.push(json!({
         "name": "auth",
@@ -522,7 +658,7 @@ pub async fn handle_route(
         };
     let result = match action {
         "preflight" => {
-            preflight(
+            match preflight(
                 &state.backend.client,
                 exit,
                 &ep,
@@ -531,6 +667,63 @@ pub async fn handle_route(
                 email.as_deref(),
             )
             .await
+            {
+                Ok(doc) => {
+                    if let Some(resolved) = doc.get("accountId").and_then(Value::as_str)
+                        && !resolved.is_empty()
+                    {
+                        persist_account_id(&mut settings, scope, resolved);
+                        let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+                    }
+                    Ok(doc)
+                }
+                Err(e) => Err(e),
+            }
+        }
+        "route" => {
+            let domain = val.get("domain").and_then(Value::as_str).unwrap_or("");
+            match configure_routing(
+                &state.backend.client,
+                exit,
+                &ep,
+                domain,
+                &acct,
+                &token,
+                email.as_deref(),
+                &worker_name,
+            )
+            .await
+            {
+                Ok(doc) => {
+                    if let Some(resolved) = doc.get("accountId").and_then(Value::as_str) {
+                        persist_account_id(&mut settings, scope, resolved);
+                    }
+                    let dom = doc.get("domain").and_then(Value::as_str).unwrap_or("");
+                    let zid = doc.get("zoneId").and_then(Value::as_str).unwrap_or("");
+                    if let Some(arr) = settings
+                        .get_mut(scope)
+                        .and_then(|s| s.get_mut("mail"))
+                        .and_then(|m| m.get_mut("domains"))
+                        .and_then(Value::as_array_mut)
+                        && let Some(item) = arr.iter_mut().find(|d| {
+                            d.get("domain")
+                                .and_then(Value::as_str)
+                                .map(str::to_ascii_lowercase)
+                                .as_deref()
+                                == Some(dom)
+                        })
+                        && let Some(obj) = item.as_object_mut()
+                    {
+                        obj.insert("routingStatus".into(), json!("routed"));
+                        if !zid.is_empty() {
+                            obj.insert("zoneId".into(), json!(zid));
+                        }
+                    }
+                    let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+                    Ok(doc)
+                }
+                Err(e) => Err(e),
+            }
         }
         "deploy" => {
             let saved_secret = settings
@@ -539,11 +732,34 @@ pub async fn handle_route(
                 .and_then(|m| m.get("inboxSecret"))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
+            let resolved_acct = if acct.is_empty() {
+                match resolve_account_id(
+                    &state.backend.client,
+                    exit.clone(),
+                    &ep,
+                    &acct,
+                    &token,
+                    email.as_deref(),
+                )
+                .await
+                {
+                    Ok((id, _)) => id,
+                    Err(e) => {
+                        return (
+                            axum::http::StatusCode::from_u16(e.0)
+                                .unwrap_or(axum::http::StatusCode::BAD_GATEWAY),
+                            json!({ "ok": false, "error": e.1 }),
+                        );
+                    }
+                }
+            } else {
+                acct.clone()
+            };
             match deploy(
                 &state.backend.client,
                 exit,
                 &ep,
-                &acct,
+                &resolved_acct,
                 &token,
                 email.as_deref(),
                 &worker_name,
@@ -552,6 +768,7 @@ pub async fn handle_route(
             .await
             {
                 Ok(mut doc) => {
+                    persist_account_id(&mut settings, scope, &resolved_acct);
                     if let Some(root) = settings.as_object_mut() {
                         let sc = root.entry(scope).or_insert_with(|| json!({}));
                         if let Some(sc_obj) = sc.as_object_mut() {

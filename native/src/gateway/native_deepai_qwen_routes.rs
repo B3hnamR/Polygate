@@ -921,17 +921,9 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            let Some(root) = settings.as_object_mut() else {
-                return Some(bad_req("corrupt_settings"));
-            };
-            let qw = root.entry("qwenwork").or_insert_with(|| json!({}));
-            if let Some(obj) = qw.as_object_mut() {
-                obj.insert("mailRouteId".into(), val);
-            }
-            Some(save_settings(state, settings))
+            let (st, doc) =
+                super::native_mail_worker::handle_route(state, "qwenwork", "route", val).await;
+            Some(super::direct::json_response(st, doc))
         }
         (&Method::POST, "/admin/qwenwork/mail/preflight")
         | (&Method::POST, "/admin/qwenwork/mail/deploy")

@@ -434,7 +434,9 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            Some(update_zai_section(state, "mailRouteId", val))
+            let (st, doc) =
+                super::native_mail_worker::handle_route(state, "zai", "route", val).await;
+            Some(super::direct::json_response(st, doc))
         }
         (&Method::POST, "/admin/zai/mail/preflight")
         | (&Method::POST, "/admin/zai/mail/deploy")

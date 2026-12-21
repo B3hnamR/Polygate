@@ -34,22 +34,111 @@ pub fn binary_name(service: &str) -> &'static str {
     }
 }
 
+fn service_subdir_and_aliases(binary: &str) -> (&'static str, &'static [&'static str]) {
+    let lower = binary.to_ascii_lowercase();
+    if lower.starts_with("usque") {
+        (
+            "warp",
+            if cfg!(windows) {
+                &["usque-windows-amd64.exe", "usque.exe"]
+            } else if cfg!(target_arch = "aarch64") {
+                &["usque-linux-arm64", "usque"]
+            } else {
+                &["usque-linux-amd64", "usque"]
+            },
+        )
+    } else if lower.starts_with("psiphon") {
+        (
+            "psiphon",
+            if cfg!(windows) {
+                &[
+                    "psiphon-tunnel-core-windows-i686.exe",
+                    "psiphon-tunnel-core-windows-amd64.exe",
+                    "psiphon-tunnel-core.exe",
+                ]
+            } else {
+                &["psiphon-tunnel-core-linux-amd64", "psiphon-tunnel-core"]
+            },
+        )
+    } else if lower.starts_with("wireproxy") {
+        (
+            "surfshark",
+            if cfg!(windows) {
+                &["wireproxy-windows-amd64.exe", "wireproxy.exe"]
+            } else if cfg!(target_arch = "aarch64") {
+                &["wireproxy-linux-arm64", "wireproxy"]
+            } else {
+                &["wireproxy-linux-amd64", "wireproxy"]
+            },
+        )
+    } else {
+        ("", &[])
+    }
+}
+
 pub fn find_binary(binary: &str) -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-        .and_then(|dir| {
-            [dir.join(binary), dir.join("resources").join(binary)]
-                .into_iter()
-                .find(|cand| cand.is_file())
-        })
-        .or_else(|| {
-            std::env::var_os("PATH").and_then(|paths| {
-                std::env::split_paths(&paths)
-                    .map(|d| d.join(binary))
-                    .find(|cand| cand.is_file())
-            })
-        })
+    let (subdir, aliases) = service_subdir_and_aliases(binary);
+    let mut names: Vec<&str> = Vec::with_capacity(aliases.len() + 1);
+    for a in aliases {
+        if !names.contains(a) {
+            names.push(a);
+        }
+    }
+    if !names.contains(&binary) {
+        names.push(binary);
+    }
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        roots.push(dir.to_path_buf());
+        // Walk up to repo root when running `native/target/{debug,release}/polygate-v2.exe`
+        // or deeper Cargo test artifacts under `native/target/debug/build/.../out/`.
+        for anc in dir.ancestors().skip(1).take(8) {
+            if anc.join("resources").is_dir() {
+                roots.push(anc.to_path_buf());
+                break;
+            }
+        }
+    }
+    if cfg!(debug_assertions)
+        && let Some(repo) = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent()
+        && repo.join("resources").is_dir()
+    {
+        roots.push(repo.to_path_buf());
+    }
+    if let Ok(cwd) = std::env::current_dir()
+        && cwd.join("resources").is_dir()
+    {
+        roots.push(cwd);
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        roots.push(PathBuf::from(local).join("PolyGate-v2"));
+    }
+
+    for root in &roots {
+        for name in &names {
+            let direct = root.join(name);
+            if direct.is_file() {
+                return Some(direct);
+            }
+            let in_res = root.join("resources").join(name);
+            if in_res.is_file() {
+                return Some(in_res);
+            }
+            if !subdir.is_empty() {
+                let in_sub = root.join("resources").join(subdir).join(name);
+                if in_sub.is_file() {
+                    return Some(in_sub);
+                }
+            }
+        }
+    }
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .find_map(|d| names.iter().map(|n| d.join(n)).find(|cand| cand.is_file()))
+    })
 }
 
 /// Discovers the helper binary and, if configured, launches it under `VpnSupervisor`
@@ -671,5 +760,15 @@ mod tests {
         assert!(binary_name("psiphon").starts_with("psiphon-tunnel-core"));
         assert!(binary_name("surfshark").starts_with("wireproxy"));
         assert!(find_binary("definitely-missing-vpn-binary-xyz").is_none());
+        if cfg!(windows) {
+            assert!(
+                find_binary(binary_name("warp")).is_some(),
+                "expected bundled resources/warp/usque-windows-amd64.exe"
+            );
+            assert!(
+                find_binary(binary_name("psiphon")).is_some(),
+                "expected bundled resources/psiphon/psiphon-tunnel-core-windows-i686.exe"
+            );
+        }
     }
 }
