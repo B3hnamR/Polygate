@@ -59,6 +59,8 @@ mod native_agent_loop;
 mod native_agent_routes;
 mod native_agent_tools;
 mod native_agent_ui_routes;
+#[cfg(test)]
+mod native_batch2_tests;
 mod native_captcha_cards;
 mod native_catalog_sync;
 mod native_client_sync;
