@@ -355,6 +355,66 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
     if method == Method::GET && path == "/admin/events" {
         return super::native_admin_ext::events_json(&state, parts.uri.query().unwrap_or(""));
     }
+    if method == Method::GET && path == "/admin/agent/events" {
+        let sid = super::native_agent_events::parse_query_param(
+            parts.uri.query().unwrap_or(""),
+            "id",
+        )
+        .unwrap_or_default();
+        return super::native_agent_events::sse_response(state.backend.state_dir.clone(), sid);
+    }
+    if method == Method::GET && path == "/admin/agent/trust" {
+        let folder = super::native_agent_events::parse_query_param(
+            parts.uri.query().unwrap_or(""),
+            "folder",
+        )
+        .unwrap_or_default();
+        let trusted = !folder.is_empty()
+            && state
+                .agent
+                .lock()
+                .ok()
+                .is_some_and(|j| j.is_trusted(&folder));
+        let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        let list = s
+            .pointer("/agent/trustedFolders")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        return super::direct::json_response(
+            StatusCode::OK,
+            json!({
+                "folder": folder,
+                "trusted": trusted,
+                "folders": list,
+                "allowed": trusted,
+            }),
+        );
+    }
+    if method == Method::GET && path == "/admin/agent/session" {
+        let sid = super::native_agent_events::parse_query_param(
+            parts.uri.query().unwrap_or(""),
+            "id",
+        )
+        .unwrap_or_default();
+        let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        let info = s
+            .pointer("/agent/sessions")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.iter().find(|x| x.get("id").and_then(Value::as_str) == Some(sid.as_str())))
+            .cloned()
+            .unwrap_or_else(|| json!({ "id": sid }));
+        let messages = super::native_agent_events::get_messages(&state.backend.state_dir, &sid);
+        return super::direct::json_response(
+            StatusCode::OK,
+            json!({
+                "id": sid,
+                "session": info,
+                "messages": messages,
+                "pending": [],
+                "busy": false,
+            }),
+        );
+    }
     if method == Method::GET && path == "/admin/zai/captcha-cards" {
         let kind = parts
             .uri

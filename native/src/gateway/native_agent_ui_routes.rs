@@ -230,6 +230,24 @@ pub async fn try_handle(
             Some(save_settings(state, settings))
         }
         (&Method::GET, "/admin/agent/mcp") => Some(ok_json(state.mcp.snapshot())),
+        (&Method::POST, "/admin/agent/mcp") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let tools = val.get("tools").cloned().unwrap_or_else(|| json!([]));
+            if let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir)
+                && let Some(agent) = agent_mut(&mut settings)
+            {
+                agent.insert("mcpTools".into(), tools.clone());
+                let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+            }
+            let mut snap = state.mcp.snapshot();
+            if let Some(obj) = snap.as_object_mut() {
+                obj.insert("selected".into(), tools);
+            }
+            Some(ok_json(snap))
+        }
         (&Method::GET, "/admin/agent/library") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let lib = s.get("agent").and_then(|a| a.get("library"));
@@ -239,6 +257,37 @@ pub async fn try_handle(
                 "revision": lib.and_then(|l| l.get("revision")).and_then(Value::as_u64).unwrap_or(0),
                 "builtin": lib.and_then(|l| l.get("builtin")).cloned().unwrap_or_else(|| json!([])),
             })))
+        }
+        (&Method::POST, "/admin/agent/library") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let Some(agent) = agent_mut(&mut settings) else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            let cur_rev = agent
+                .get("library")
+                .and_then(|l| l.get("revision"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let next_lib = json!({
+                "instructions": val.get("instructions").cloned().unwrap_or_else(|| json!([])),
+                "skills": val.get("skills").cloned().unwrap_or_else(|| json!([])),
+                "builtin": val.get("builtin").cloned().unwrap_or_else(|| json!([])),
+                "revision": cur_rev + 1,
+            });
+            agent.insert("library".into(), next_lib.clone());
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "save_failed" }),
+                ));
+            }
+            Some(ok_json(next_lib))
         }
         (&Method::GET, "/admin/agent/skills") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -404,15 +453,16 @@ pub async fn try_handle(
             }
             Some(save_settings(state, settings))
         }
-        (&Method::GET, "/admin/agent/events") => Some(
-            axum::response::Response::builder()
-                .status(StatusCode::OK)
-                .header(axum::http::header::CONTENT_TYPE, "text/event-stream")
-                .header(axum::http::header::CACHE_CONTROL, "no-cache")
-                .body(Body::from(": connected\n\n"))
-                .unwrap_or_else(|_| ok_json(json!({ "events": [] }))),
-        ),
-        (&Method::GET, "/admin/agent/session/changes") => Some(ok_json(json!({ "changes": [] }))),
+        (&Method::GET, "/admin/agent/events") => Some(super::native_agent_events::sse_response(
+            state.backend.state_dir.clone(),
+            String::new(),
+        )),
+        (&Method::GET, "/admin/agent/session/changes") => {
+            Some(ok_json(json!({ "changes": [], "turns": [] })))
+        }
+        (&Method::GET, "/admin/agent/session/project") => {
+            Some(ok_json(json!({ "instructions": [], "skills": [], "sources": [] })))
+        }
         (&Method::GET, "/admin/agent/session/children") => Some(ok_json(json!({ "children": [] }))),
         (&Method::GET, "/admin/agent/session/forms") => Some(ok_json(json!({ "forms": [] }))),
         (&Method::GET, "/admin/agent/session/git") => {
@@ -499,6 +549,16 @@ pub async fn try_handle(
             Some(ok_json(json!({ "sessions": [], "output": "" })))
         }
         (&Method::POST, "/admin/agent/session/cancel") => {
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let sid = val.get("id").and_then(Value::as_str).unwrap_or("");
+            if !sid.is_empty() {
+                super::native_agent_events::publish(
+                    &state.backend.state_dir,
+                    sid,
+                    "session.status",
+                    json!({ "sessionID": sid, "busy": false, "status": "idle" }),
+                );
+            }
             Some(ok_json(json!({ "ok": true, "canceled": true })))
         }
         (&Method::POST, "/admin/agent/session/approve") => {
@@ -707,7 +767,36 @@ pub async fn try_handle(
             if let Some(list) = agent_array_mut(agent, "prompts") {
                 list.push(json!({ "session": sid, "prompt": prompt, "at": now }));
             }
-            Some(save_settings(state, settings))
+            let msg_id = Uuid::new_v4().simple().to_string();
+            let user_msg = json!({
+                "id": msg_id,
+                "role": "user",
+                "text": prompt,
+                "createdAt": now,
+            });
+            super::native_agent_events::append_message(&state.backend.state_dir, sid, user_msg.clone());
+            super::native_agent_events::publish(
+                &state.backend.state_dir,
+                sid,
+                "session.message",
+                json!({ "sessionID": sid, "message": user_msg }),
+            );
+            super::native_agent_events::publish(
+                &state.backend.state_dir,
+                sid,
+                "session.status",
+                json!({ "sessionID": sid, "busy": false, "status": "idle" }),
+            );
+            let resp = save_settings(state, settings);
+            if resp.status() == StatusCode::OK {
+                return Some(ok_json(json!({
+                    "ok": true,
+                    "id": msg_id,
+                    "session": sid,
+                    "limited": false,
+                })));
+            }
+            Some(resp)
         }
         _ => None,
     }
