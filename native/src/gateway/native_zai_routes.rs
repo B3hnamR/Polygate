@@ -913,10 +913,59 @@ pub async fn try_handle(
         (&Method::POST, "/admin/zai/doctor/repair") | (&Method::POST, "/admin/zai/import-app") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
-        (&Method::POST, "/admin/zai/login/start")
-        | (&Method::POST, "/admin/zai/login/cancel")
-        | (&Method::GET, "/admin/zai/login/status") => {
-            Some(ok_json(json!({ "status": "idle", "nativePending": true })))
+        (&Method::GET, "/admin/zai/login/status") => {
+            Some(ok_json(state.providers.zai_login.status()))
+        }
+        (&Method::POST, "/admin/zai/login/cancel") => {
+            Some(ok_json(state.providers.zai_login.cancel()))
+        }
+        (&Method::POST, "/admin/zai/login/start") => {
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let prov_route = settings
+                .get("providers")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|p| p.get("id").and_then(Value::as_str) == Some("zai"))
+                })
+                .and_then(|p| p.get("routeId"))
+                .and_then(Value::as_str);
+            let exit = match super::native_exit_resolver::resolve_exit(
+                &settings,
+                prov_route,
+                &state.proxies,
+                now,
+            ) {
+                Ok((_, e)) => e,
+                Err(e) => {
+                    return Some(ok_json(
+                        json!({ "state": "error", "status": "error", "error": e }),
+                    ));
+                }
+            };
+            let base = settings
+                .get("providers")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|p| p.get("id").and_then(Value::as_str) == Some("zai"))
+                })
+                .and_then(|p| p.get("baseUrl"))
+                .and_then(Value::as_str);
+            Some(ok_json(
+                state
+                    .providers
+                    .zai_login
+                    .start(
+                        &state.backend.client,
+                        exit,
+                        base,
+                        state.backend.state_dir.clone(),
+                        state.providers.zai.pool.clone(),
+                    )
+                    .await,
+            ))
         }
         _ => None,
     }

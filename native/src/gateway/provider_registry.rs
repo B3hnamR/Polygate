@@ -23,6 +23,9 @@ pub struct ProviderRegistry {
     pub warp: Arc<VpnSupervisor>,
     pub psiphon: Arc<VpnSupervisor>,
     pub surfshark: Arc<VpnSupervisor>,
+    pub zai_login: super::native_zai_login::ZaiLoginHub,
+    pub deepai_login: super::native_deepai_login::DeepaiLoginHub,
+    pub freebuff_login: super::native_freebuff_login::FreebuffLoginHub,
 }
 
 impl Default for ProviderRegistry {
@@ -56,6 +59,9 @@ impl ProviderRegistry {
             warp: Arc::new(VpnSupervisor::new(HelperKind::Usque)),
             psiphon: Arc::new(VpnSupervisor::new(HelperKind::Psiphon)),
             surfshark: Arc::new(VpnSupervisor::new(HelperKind::Wireproxy)),
+            zai_login: super::native_zai_login::ZaiLoginHub::default(),
+            deepai_login: super::native_deepai_login::DeepaiLoginHub::default(),
+            freebuff_login: super::native_freebuff_login::FreebuffLoginHub::default(),
         }
     }
 

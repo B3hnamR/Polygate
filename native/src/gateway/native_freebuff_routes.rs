@@ -227,10 +227,49 @@ pub async fn try_handle(
         | (&Method::POST, "/admin/freebuff/device-worker/start") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
-        (&Method::POST, "/admin/freebuff/login/start")
-        | (&Method::POST, "/admin/freebuff/login/cancel")
-        | (&Method::GET, "/admin/freebuff/login/status") => {
-            Some(ok_json(json!({ "status": "idle", "nativePending": true })))
+        (&Method::GET, "/admin/freebuff/login/status") => {
+            Some(ok_json(state.providers.freebuff_login.status()))
+        }
+        (&Method::POST, "/admin/freebuff/login/cancel") => {
+            Some(ok_json(state.providers.freebuff_login.cancel()))
+        }
+        (&Method::POST, "/admin/freebuff/login/start") => {
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let prov_route = settings
+                .get("freebuff")
+                .and_then(|f| f.get("routeId"))
+                .and_then(Value::as_str);
+            let exit = match super::native_exit_resolver::resolve_exit(
+                &settings,
+                prov_route,
+                &state.proxies,
+                now,
+            ) {
+                Ok((_, e)) => e,
+                Err(e) => {
+                    return Some(ok_json(
+                        json!({ "state": "error", "status": "error", "error": e, "loopbackActive": false }),
+                    ));
+                }
+            };
+            let base = settings
+                .get("freebuff")
+                .and_then(|f| f.get("baseUrl"))
+                .and_then(Value::as_str);
+            Some(ok_json(
+                state
+                    .providers
+                    .freebuff_login
+                    .start(
+                        &state.backend.client,
+                        exit,
+                        base,
+                        state.backend.state_dir.clone(),
+                        state.providers.freebuff.pool.clone(),
+                    )
+                    .await,
+            ))
         }
         (&Method::POST, "/admin/freebuff/probe") | (&Method::POST, "/admin/freebuff/probe-all") => {
             Some(ok_json(json!({

@@ -227,11 +227,102 @@ pub async fn try_handle(
         (&Method::POST, "/admin/deepai/import-app") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
-        (&Method::POST, "/admin/deepai/login/callback")
-        | (&Method::POST, "/admin/deepai/login/cancel")
-        | (&Method::POST, "/admin/deepai/login/start")
-        | (&Method::GET, "/admin/deepai/login/status") => {
-            Some(ok_json(json!({ "status": "idle", "nativePending": true })))
+        (&Method::GET, "/admin/deepai/login/status") => {
+            Some(ok_json(state.providers.deepai_login.status()))
+        }
+        (&Method::POST, "/admin/deepai/login/cancel") => {
+            Some(ok_json(state.providers.deepai_login.cancel()))
+        }
+        (&Method::POST, "/admin/deepai/login/start") => {
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let prov_route = settings
+                .get("deepai")
+                .and_then(|d| d.get("routeId"))
+                .and_then(Value::as_str);
+            let exit = match super::native_exit_resolver::resolve_exit(
+                &settings,
+                prov_route,
+                &state.proxies,
+                now,
+            ) {
+                Ok((_, e)) => e,
+                Err(e) => {
+                    return Some(ok_json(
+                        json!({ "id": "", "running": false, "status": "failed", "error": e }),
+                    ));
+                }
+            };
+            let origin = settings
+                .get("deepai")
+                .and_then(|d| d.get("origin"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            Some(ok_json(
+                state
+                    .providers
+                    .deepai_login
+                    .start(
+                        state.backend.client.clone(),
+                        exit,
+                        origin,
+                        state.backend.state_dir.clone(),
+                        state.providers.deepai.pool.clone(),
+                    )
+                    .await,
+            ))
+        }
+        (&Method::POST, "/admin/deepai/login/callback") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let code = val.get("code").and_then(Value::as_str).unwrap_or("");
+            let cb_state = val.get("state").and_then(Value::as_str).unwrap_or("");
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let prov_route = settings
+                .get("deepai")
+                .and_then(|d| d.get("routeId"))
+                .and_then(Value::as_str);
+            let exit = match super::native_exit_resolver::resolve_exit(
+                &settings,
+                prov_route,
+                &state.proxies,
+                now,
+            ) {
+                Ok((_, e)) => e,
+                Err(e) => {
+                    return Some(super::direct::json_response(
+                        StatusCode::BAD_GATEWAY,
+                        json!({ "error": e }),
+                    ));
+                }
+            };
+            let origin = settings
+                .get("deepai")
+                .and_then(|d| d.get("origin"))
+                .and_then(Value::as_str);
+            match state
+                .providers
+                .deepai_login
+                .redeem_manual(
+                    code,
+                    cb_state,
+                    &state.backend.client,
+                    &exit,
+                    origin,
+                    &state.backend.state_dir,
+                    &state.providers.deepai.pool,
+                )
+                .await
+            {
+                Ok(st) => Some(ok_json(st)),
+                Err((status, msg)) => Some(super::direct::json_response(
+                    StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
+                    json!({ "error": msg }),
+                )),
+            }
         }
         (&Method::POST, "/admin/deepai/probe") | (&Method::POST, "/admin/deepai/probe-all") => {
             Some(ok_json(json!({
