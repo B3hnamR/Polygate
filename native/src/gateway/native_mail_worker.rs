@@ -500,6 +500,78 @@ pub async fn preflight(
     }))
 }
 
+fn normalize_inbox_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(mut u) = url::Url::parse(trimmed) {
+        if u.path().is_empty() || u.path() == "/" {
+            u.set_path("/inbox");
+        }
+        return u.to_string().trim_end_matches('/').to_owned();
+    }
+    trimmed.to_owned()
+}
+
+async fn ensure_kv_namespace(
+    client: &reqwest::Client,
+    exit: Exit,
+    ep: &MailEndpoints,
+    acct: &str,
+    token: &str,
+    email: Option<&str>,
+    title: &str,
+) -> Result<String, (u16, String)> {
+    let list_doc = cf_request(
+        client,
+        exit.clone(),
+        &format!(
+            "{}/accounts/{acct}/storage/kv/namespaces?per_page=100",
+            ep.cf_api
+        ),
+        "GET",
+        cf_headers(token, email, false),
+        None,
+        None,
+        token,
+    )
+    .await?;
+    if let Some(id) = list_doc
+        .get("result")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|ns| ns.get("title").and_then(Value::as_str) == Some(title))
+                .and_then(|ns| ns.get("id").and_then(Value::as_str))
+        })
+    {
+        return Ok(id.to_owned());
+    }
+    let created = cf_request(
+        client,
+        exit,
+        &format!("{}/accounts/{acct}/storage/kv/namespaces", ep.cf_api),
+        "POST",
+        cf_headers(token, email, true),
+        Some(json!({ "title": title }).to_string()),
+        None,
+        token,
+    )
+    .await?;
+    created
+        .pointer("/result/id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            (
+                502,
+                "Cloudflare did not return a KV namespace ID.".to_owned(),
+            )
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn deploy(
     client: &reqwest::Client,
@@ -544,10 +616,20 @@ pub async fn deploy(
             )
         })?
         .to_owned();
+    let kv_title = if worker_name.contains("qwen") {
+        "QWEN_MAIL"
+    } else {
+        "MAIL"
+    };
+    let kv_id =
+        ensure_kv_namespace(client, exit.clone(), ep, &acct, token, email, kv_title).await?;
     let meta = json!({
         "main_module": "index.js",
         "compatibility_date": "2025-01-01",
-        "bindings": [{ "type": "secret_text", "name": "INBOX_SECRET", "text": secret }],
+        "bindings": [
+            { "type": "secret_text", "name": "INBOX_SECRET", "text": secret },
+            { "type": "kv_namespace", "name": "MAIL", "namespace_id": kv_id },
+        ],
     });
     let _ = cf_request(
         client,
@@ -577,14 +659,16 @@ pub async fn deploy(
         token,
     )
     .await?;
-    let inbox_url = format!("https://{worker_name}.{subdomain}.workers.dev");
+    let worker_url = format!("https://{worker_name}.{subdomain}.workers.dev");
+    let inbox_url = format!("{worker_url}/inbox");
     Ok(json!({
         "ok": true,
         "workerName": worker_name,
-        "workerUrl": inbox_url,
+        "workerUrl": worker_url,
         "inboxUrl": inbox_url,
         "inboxSecret": secret,
         "subdomain": subdomain,
+        "kvNamespaceId": kv_id,
         "probe": null,
     }))
 }
@@ -595,7 +679,7 @@ pub async fn test_inbox(
     inbox_url: &str,
     inbox_secret: &str,
 ) -> Result<Value, (u16, String)> {
-    let base = inbox_url.trim().trim_end_matches('/');
+    let base = normalize_inbox_url(inbox_url);
     if base.is_empty() || inbox_secret.trim().is_empty() {
         return Err((400, "Inbox URL and secret are required.".into()));
     }
@@ -618,9 +702,43 @@ pub async fn test_inbox(
             )
         })?;
     let status = resp.status().as_u16();
+    let body_text = resp.text().await.unwrap_or_default();
+    let body_json: Value = serde_json::from_str(&body_text).unwrap_or(json!({}));
+    let ok = (200..300).contains(&status);
+    let count = body_json
+        .as_array()
+        .map(Vec::len)
+        .or_else(|| {
+            body_json
+                .get("messages")
+                .or_else(|| body_json.get("items"))
+                .and_then(Value::as_array)
+                .map(Vec::len)
+        })
+        .unwrap_or(0);
+    if !ok {
+        let hint = body_json
+            .get("error")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(body_text.trim());
+        let short: String = hint.chars().take(160).collect();
+        return Ok(json!({
+            "ok": false,
+            "status": status,
+            "count": 0,
+            "inboxUrl": base,
+            "error": if short.is_empty() {
+                format!("Inbox answered HTTP {status} (expected 200 JSON from /inbox).")
+            } else {
+                format!("Inbox answered HTTP {status}: {short}")
+            },
+        }));
+    }
     Ok(json!({
-        "ok": (200..300).contains(&status),
+        "ok": true,
         "status": status,
+        "count": count,
         "inboxUrl": base,
     }))
 }
@@ -814,7 +932,24 @@ pub async fn handle_route(
                         .and_then(Value::as_str)
                 })
                 .unwrap_or("");
-            test_inbox(&state.backend.client, exit, url, secret).await
+            let res = test_inbox(&state.backend.client, exit, url, secret).await;
+            if let Ok(ref doc) = res {
+                let ok = doc.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                if let Some(root) = settings.as_object_mut() {
+                    let sc = root.entry(scope).or_insert_with(|| json!({}));
+                    if let Some(sc_obj) = sc.as_object_mut() {
+                        let mail = sc_obj.entry("mail").or_insert_with(|| json!({}));
+                        if let Some(m) = mail.as_object_mut() {
+                            m.insert("inboxOk".into(), json!(ok));
+                            if let Some(u) = doc.get("inboxUrl").and_then(Value::as_str) {
+                                m.insert("inboxUrl".into(), json!(u));
+                            }
+                        }
+                    }
+                }
+                let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+            }
+            res
         }
     };
     match result {
@@ -823,102 +958,5 @@ pub async fn handle_route(
             axum::http::StatusCode::from_u16(st).unwrap_or(axum::http::StatusCode::BAD_GATEWAY),
             json!({ "ok": false, "error": msg }),
         ),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::{
-        Router,
-        routing::{get, post, put},
-    };
-    use tokio::net::TcpListener;
-
-    #[tokio::test]
-    async fn preflights_deploys_and_probes_mail_worker_over_loopback() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let acct = "abcdef0123456789abcdef0123456789";
-        let app = Router::new()
-            .route(
-                "/client/v4/accounts",
-                get(|| async {
-                    axum::Json(json!({ "result": [{ "id": "abcdef0123456789abcdef0123456789", "name": "Test Acct" }] }))
-                }),
-            )
-            .route(
-                &format!("/client/v4/accounts/{acct}/workers/subdomain"),
-                get(|| async { axum::Json(json!({ "result": { "subdomain": "mailteam" } })) }),
-            )
-            .route(
-                "/client/v4/zones",
-                get(|| async {
-                    axum::Json(json!({ "result": [{ "id": "z1", "name": "example.com", "status": "active" }] }))
-                }),
-            )
-            .route(
-                &format!("/client/v4/accounts/{acct}/workers/scripts/zai-mail"),
-                put(|| async { axum::Json(json!({ "success": true })) }),
-            )
-            .route(
-                &format!("/client/v4/accounts/{acct}/workers/scripts/zai-mail/subdomain"),
-                post(|| async { axum::Json(json!({ "success": true })) }),
-            )
-            .route("/inbox", get(|| async { axum::Json(json!({ "ok": true })) }));
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let client = reqwest::Client::new();
-        let ep = MailEndpoints {
-            cf_api: format!("http://{addr}/client/v4"),
-        };
-        let pre = preflight(
-            &client,
-            Exit::Direct {},
-            &ep,
-            "",
-            "cf-tok-1234",
-            Some("u@example.test"),
-        )
-        .await
-        .unwrap();
-        assert_eq!(pre["ok"], true);
-        assert_eq!(pre["accountId"], acct);
-        assert_eq!(pre["subdomain"], "mailteam");
-        assert_eq!(pre["zones"][0]["name"], "example.com");
-        assert_eq!(pre["accounts"][0]["id"], acct);
-        assert_eq!(pre["accounts"][0]["name"], "Test Acct");
-        assert!(pre["checks"].as_array().unwrap().len() >= 3);
-        assert!(pre["caveat"].is_string());
-
-        let dep = deploy(
-            &client,
-            Exit::Direct {},
-            &ep,
-            acct,
-            "cf-tok-1234",
-            None,
-            "zai-mail",
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(dep["ok"], true);
-        assert_eq!(dep["workerUrl"], "https://zai-mail.mailteam.workers.dev");
-        assert_eq!(dep["inboxUrl"], "https://zai-mail.mailteam.workers.dev");
-        assert_eq!(dep["inboxSecret"].as_str().unwrap().len(), 48);
-
-        let probe = test_inbox(
-            &client,
-            Exit::Direct {},
-            &format!("http://{addr}/inbox"),
-            "sec-1",
-        )
-        .await
-        .unwrap();
-        assert_eq!(probe["ok"], true);
-        assert_eq!(probe["status"], 200);
     }
 }

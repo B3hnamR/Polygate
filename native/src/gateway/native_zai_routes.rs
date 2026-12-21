@@ -54,7 +54,8 @@ fn update_zai_section(state: &StandaloneState, key: &str, val: Value) -> Respons
     };
     let zai = root.entry("zai").or_insert_with(|| json!({}));
     if let Some(obj) = zai.as_object_mut() {
-        obj.insert(key.to_owned(), val);
+        let slot = obj.entry(key).or_insert_with(|| json!({}));
+        super::native_zai_batch::merge_json(slot, val);
     }
     save_settings(state, settings)
 }
@@ -103,7 +104,10 @@ pub async fn try_handle(
         }
         (&Method::GET, "/admin/zai/claims/status") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            Some(ok_json(super::native_zai_import::public_claims_status(&s)))
+            let base = super::native_zai_import::public_claims_status(&s);
+            Some(ok_json(super::native_zai_batch::claims_status_overlay(
+                state, base,
+            )))
         }
         (&Method::POST, "/admin/zai/claims/schedule") => {
             let v = match read_json(body).await {
@@ -112,8 +116,11 @@ pub async fn try_handle(
             };
             Some(update_zai_section(state, "claimsSchedule", v))
         }
-        (&Method::POST, "/admin/zai/claims/start") | (&Method::POST, "/admin/zai/claims/stop") => {
-            Some(ok_json(json!({ "ok": true, "running": false })))
+        (&Method::POST, "/admin/zai/claims/start") => {
+            Some(super::native_zai_batch::handle_claims_action(state, "start").await)
+        }
+        (&Method::POST, "/admin/zai/claims/stop") => {
+            Some(super::native_zai_batch::handle_claims_action(state, "stop").await)
         }
         (&Method::POST, "/admin/zai/captcha/config") => {
             let v = match read_json(body).await {
@@ -173,9 +180,10 @@ pub async fn try_handle(
         | (&Method::POST, "/admin/zai/autogen/start")
         | (&Method::POST, "/admin/zai/autogen/stop") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            Some(ok_json(super::native_zai_import::public_autogen_snapshot(
-                &s,
-            )))
+            let action = path.rsplit('/').next().unwrap_or("stop");
+            Some(super::native_zai_batch::handle_autogen_action(
+                state, action, &s,
+            ))
         }
         (&Method::GET, "/admin/zai/generator") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -217,7 +225,7 @@ pub async fn try_handle(
             if let Some(obj) = out.as_object_mut() {
                 obj.insert("workers".into(), json!(state.zai_generator.list_workers()));
             }
-            let _ = update_zai_section(state, "workers", json!([]));
+            super::native_zai_batch::clear_workers_in_settings(state, kind);
             Some(ok_json(out))
         }
         (&Method::POST, "/admin/zai/generator/workers/remove") => {

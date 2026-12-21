@@ -47,7 +47,8 @@ fn update_section(state: &StandaloneState, key: &str, val: Value) -> Response {
     let Some(root) = settings.as_object_mut() else {
         return bad_req("corrupt_settings");
     };
-    root.insert(key.into(), val);
+    let slot = root.entry(key).or_insert_with(|| json!({}));
+    super::native_zai_batch::merge_json(slot, val);
     save_settings(state, settings)
 }
 

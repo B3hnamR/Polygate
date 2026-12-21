@@ -173,7 +173,8 @@ fn save_provider_settings(state: &StandaloneState, provider: &str, val: Value) -
     };
     let section = root.entry(provider).or_insert_with(|| json!({}));
     if let Some(obj) = section.as_object_mut() {
-        obj.insert("settings".into(), val);
+        let slot = obj.entry("settings").or_insert_with(|| json!({}));
+        super::native_zai_batch::merge_json(slot, val);
     }
     if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
         return super::direct::json_response(

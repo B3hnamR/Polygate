@@ -76,6 +76,8 @@ mod native_inference;
 #[cfg(test)]
 mod native_live_tests;
 mod native_mail_worker;
+#[cfg(test)]
+mod native_mail_worker_tests;
 mod native_mcp_client;
 mod native_mcp_http;
 mod native_metrics;
@@ -103,6 +105,8 @@ mod native_server_tests;
 mod native_streaming;
 mod native_temp_mail;
 mod native_vpn_live;
+mod native_vpn_status;
+mod native_zai_batch;
 mod native_zai_generator;
 mod native_zai_import;
 mod native_zai_login;
