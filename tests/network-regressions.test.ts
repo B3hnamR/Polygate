@@ -186,6 +186,8 @@ function warpHarness(register?: (signal: AbortSignal) => Promise<any>) {
     chmodSync() {}, rmSync() {}, readdirSync: () => [], readFileSync: () => register ? '{}' : JSON.stringify({ private_key: 'x', access_token: 'x', endpoint_pub_key: 'x' }),
     promisify: () => (_: any, __: any, opts: any) => register ? register(opts.signal) : Promise.resolve({}), execFile() {},
     spawn() { spawned++; return proc; }, socksBridge: async () => 'http://fake-bridge', socksConnect() {},
+    auxHttpSender: () => undefined,
+    proxyFetch: async () => probeOk ? new Response('ip=8.8.8.8\nwarp=on\n') : new Response('', { status: 502 }),
     fetch: async () => probeOk ? new Response('ip=8.8.8.8\nwarp=on\n') : new Response('', { status: 502 }),
     delay: async (_: number, __: any, opts: any) => { opts.signal.throwIfAborted(); }, Bun: { which: () => '', sleep: async () => {} },
   }, ['__tunnels', '__tunnelExited', 'refreshStatus', 'warpSuccess', 'warpConnect', 'warpRotate', 'setWarpSettings', 'stopWarp', 'warpStatus', 'restartTunnel', 'status']);
