@@ -126,8 +126,10 @@ pub async fn try_handle(
             Some(update_zai_section(state, "captcha", v))
         }
         (&Method::GET, "/admin/zai/captcha-cards") => Some(ok_json(json!({ "cards": [] }))),
+        (&Method::POST, "/admin/zai/captcha-cards/abandon") => {
+            Some(ok_json(json!({ "ok": true, "abandoned": true })))
+        }
         (&Method::POST, "/admin/zai/captcha/mint")
-        | (&Method::POST, "/admin/zai/captcha-cards/abandon")
         | (&Method::POST, "/admin/zai/captcha-cards/refresh")
         | (&Method::POST, "/admin/zai/captcha-cards/solve") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
@@ -175,20 +177,51 @@ pub async fn try_handle(
             };
             Some(update_zai_section(state, "generator", v))
         }
+        (&Method::POST, "/admin/zai/generator/stop") => {
+            Some(ok_json(json!({ "ok": true, "running": false })))
+        }
+        (&Method::POST, "/admin/zai/generator/workers/clear") => {
+            Some(update_zai_section(state, "workers", json!([])))
+        }
+        (&Method::POST, "/admin/zai/generator/workers/remove") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            if let Some(arr) = settings
+                .get_mut("zai")
+                .and_then(|z| z.get_mut("workers"))
+                .and_then(Value::as_array_mut)
+            {
+                arr.retain(|w| w.get("id").and_then(Value::as_str) != Some(id));
+            }
+            Some(save_settings(state, settings))
+        }
         (&Method::POST, "/admin/zai/generator/start")
-        | (&Method::POST, "/admin/zai/generator/stop")
-        | (&Method::POST, "/admin/zai/generator/import-results")
-        | (&Method::POST, "/admin/zai/generator/workers/clear")
-        | (&Method::POST, "/admin/zai/generator/workers/remove") => {
+        | (&Method::POST, "/admin/zai/generator/import-results") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
         (&Method::POST, "/admin/zai/mail/blocked/clear") => {
             Some(update_zai_section(state, "blockedDomains", json!([])))
         }
-        (&Method::GET, "/admin/zai/mail/delivery")
-        | (&Method::POST, "/admin/zai/mail/preflight")
+        (&Method::GET, "/admin/zai/mail/delivery") => Some(ok_json(json!({
+            "ok": true,
+            "configured": false,
+            "domains": [],
+        }))),
+        (&Method::POST, "/admin/zai/mail/route") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            Some(update_zai_section(state, "mailRouteId", val))
+        }
+        (&Method::POST, "/admin/zai/mail/preflight")
         | (&Method::POST, "/admin/zai/mail/deploy")
-        | (&Method::POST, "/admin/zai/mail/route")
         | (&Method::POST, "/admin/zai/mail/test") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
@@ -265,10 +298,12 @@ pub async fn try_handle(
             "needsSync": false,
             "error": "",
         }))),
+        (&Method::GET, "/admin/zai/zcode-status") => {
+            Some(ok_json(json!({ "ok": true, "found": false })))
+        }
         (&Method::POST, "/admin/zai/doctor/repair")
         | (&Method::POST, "/admin/zai/client-sync")
-        | (&Method::POST, "/admin/zai/import-app")
-        | (&Method::GET, "/admin/zai/zcode-status") => {
+        | (&Method::POST, "/admin/zai/import-app") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
         (&Method::POST, "/admin/zai/login/start")

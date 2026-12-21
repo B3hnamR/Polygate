@@ -131,10 +131,12 @@ pub async fn try_handle(
             let models = state.providers.freebuff.cached_models();
             Some(ok_json(json!({ "ok": true, "models": models })))
         }
+        (&Method::POST, "/admin/freebuff/device-worker/stop") => {
+            Some(ok_json(json!({ "ok": true, "running": false })))
+        }
         (&Method::POST, "/admin/freebuff/device-key/rotate")
         | (&Method::POST, "/admin/freebuff/device-worker/derive")
-        | (&Method::POST, "/admin/freebuff/device-worker/start")
-        | (&Method::POST, "/admin/freebuff/device-worker/stop") => {
+        | (&Method::POST, "/admin/freebuff/device-worker/start") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
         (&Method::POST, "/admin/freebuff/login/start")

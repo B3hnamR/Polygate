@@ -643,9 +643,77 @@ pub async fn try_handle(
             "ok": true,
             "detail": null,
         }))),
-        (&Method::POST, "/admin/browser/install")
-        | (&Method::POST, "/admin/https/renew")
-        | (&Method::POST, "/admin/providers/detect") => {
+        (&Method::POST, "/admin/browser/install") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let spec = match crate::desktop::chromium::resolve_spec(
+                None,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            ) {
+                Ok(s) => s,
+                Err(e) => return Some(bad_req(&e)),
+            };
+            if val.get("download").and_then(Value::as_bool) != Some(true) {
+                return Some(ok_json(json!({
+                    "ok": true,
+                    "running": false,
+                    "revision": spec.revision,
+                    "version": spec.version,
+                    "platform": spec.platform,
+                    "url": spec.url,
+                })));
+            }
+            let install_dir = state
+                .backend
+                .state_dir
+                .parent()
+                .unwrap_or(&state.backend.state_dir)
+                .join("browser");
+            match crate::desktop::chromium::install_chromium(
+                &state.backend.client,
+                &install_dir,
+                &spec,
+                val.get("force").and_then(Value::as_bool).unwrap_or(false),
+            )
+            .await
+            {
+                Ok(path) => Some(ok_json(json!({
+                    "ok": true,
+                    "installed": true,
+                    "path": path.to_string_lossy(),
+                    "revision": spec.revision,
+                    "version": spec.version,
+                }))),
+                Err(e) => Some(ok_json(json!({ "ok": false, "error": e }))),
+            }
+        }
+        (&Method::POST, "/admin/providers/detect") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let base_url = val.get("baseUrl").and_then(Value::as_str).unwrap_or("");
+            let api_key = val.get("apiKey").and_then(Value::as_str);
+            if base_url.is_empty() {
+                return Some(bad_req("missing_url"));
+            }
+            match super::native_catalog_sync::sync_openai_compat_models(
+                &state.backend.client,
+                &state.models,
+                "detect",
+                base_url,
+                api_key,
+            )
+            .await
+            {
+                Ok(count) => Some(ok_json(json!({ "ok": true, "models": count }))),
+                Err(e) => Some(ok_json(json!({ "ok": false, "error": e }))),
+            }
+        }
+        (&Method::POST, "/admin/https/renew") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
         _ => None,

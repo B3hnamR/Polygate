@@ -70,10 +70,18 @@ pub async fn try_handle(
             account_store::sync_into_pool(&settings, "deepai", &state.providers.deepai.pool);
             Some(save_settings(state, settings))
         }
-        (&Method::GET, "/admin/deepai/app-status")
-        | (&Method::POST, "/admin/deepai/detect-lane")
-        | (&Method::POST, "/admin/deepai/import-app")
-        | (&Method::GET, "/admin/deepai/usage") => {
+        (&Method::GET, "/admin/deepai/app-status") => Some(ok_json(json!({
+            "ok": true,
+            "found": false,
+            "accounts": state.providers.deepai.pool.total_count(),
+        }))),
+        (&Method::GET, "/admin/deepai/usage") => Some(ok_json(json!({
+            "ok": true,
+            "total": 0,
+            "accounts": [],
+        }))),
+        (&Method::POST, "/admin/deepai/detect-lane")
+        | (&Method::POST, "/admin/deepai/import-app") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
         (&Method::POST, "/admin/deepai/login/callback")
@@ -126,10 +134,32 @@ pub async fn try_handle(
             }
             Some(save_settings(state, settings))
         }
+        (&Method::POST, "/admin/deepai/routing/remove") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let target = val.get("url").and_then(Value::as_str).unwrap_or("");
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            if let Some(arr) = settings
+                .get_mut("deepai")
+                .and_then(|d| d.get_mut("routing"))
+                .and_then(Value::as_array_mut)
+            {
+                arr.retain(|item| {
+                    item.get("url").and_then(Value::as_str) != Some(target)
+                        && item.as_str() != Some(target)
+                });
+            }
+            Some(save_settings(state, settings))
+        }
+        (&Method::POST, "/admin/deepai/routing/stop") => {
+            Some(ok_json(json!({ "ok": true, "running": false })))
+        }
         (&Method::POST, "/admin/deepai/routing/fix")
-        | (&Method::POST, "/admin/deepai/routing/remove")
         | (&Method::POST, "/admin/deepai/routing/retest")
-        | (&Method::POST, "/admin/deepai/routing/stop")
         | (&Method::POST, "/admin/deepai/routing/test") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
@@ -144,12 +174,20 @@ pub async fn try_handle(
             }
             Some(save_settings(state, settings))
         }
-        (&Method::GET, "/admin/qwenwork/mail/delivery")
-        | (&Method::POST, "/admin/qwenwork/mail/deploy")
+        (&Method::GET, "/admin/qwenwork/mail/delivery") => Some(ok_json(json!({
+            "ok": true,
+            "configured": false,
+            "domains": [],
+        }))),
+        (&Method::GET, "/admin/qwenwork/signup") => Some(ok_json(json!({
+            "ok": true,
+            "running": false,
+            "workers": [],
+        }))),
+        (&Method::POST, "/admin/qwenwork/mail/deploy")
         | (&Method::POST, "/admin/qwenwork/mail/preflight")
         | (&Method::POST, "/admin/qwenwork/mail/route")
-        | (&Method::POST, "/admin/qwenwork/mail/test")
-        | (&Method::GET, "/admin/qwenwork/signup") => {
+        | (&Method::POST, "/admin/qwenwork/mail/test") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
         _ => None,
