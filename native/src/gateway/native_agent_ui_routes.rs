@@ -368,13 +368,140 @@ pub async fn try_handle(
         (&Method::GET, "/admin/agent/session/git") => {
             Some(ok_json(json!({ "repo": false, "files": [] })))
         }
+        (&Method::POST, "/admin/agent/session/git") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            if val.get("confirm").and_then(Value::as_bool) != Some(true) {
+                return Some(bad_req(
+                    "Confirm Git inspection first before running read-only git commands.",
+                ));
+            }
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let Some(folder) = load_sessions(&s)
+                .into_iter()
+                .find(|x| x.get("id").and_then(Value::as_str) == Some(id))
+                .and_then(|x| x.get("folder").and_then(Value::as_str).map(str::to_owned))
+                .filter(|f| !f.is_empty())
+            else {
+                return Some(ok_json(json!({ "repo": false, "files": [] })));
+            };
+            let trusted = state
+                .agent
+                .lock()
+                .map(|j| j.is_trusted(&folder))
+                .unwrap_or(false);
+            if !trusted {
+                return Some(super::direct::json_response(
+                    StatusCode::FORBIDDEN,
+                    json!({ "error": "Working folder is not trusted." }),
+                ));
+            }
+            let file = val.get("file").and_then(Value::as_str);
+            if let Some(f) = file {
+                if f.is_empty()
+                    || f.starts_with('-')
+                    || f.contains('\0')
+                    || std::path::Path::new(f).is_absolute()
+                    || std::path::Path::new(f)
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    return Some(bad_req("invalid_file_path"));
+                }
+                let out = std::process::Command::new("git")
+                    .current_dir(&folder)
+                    .args(["diff", "--", f])
+                    .output();
+                return match out {
+                    Ok(o) => Some(ok_json(json!({
+                        "file": f,
+                        "patch": String::from_utf8_lossy(&o.stdout).into_owned(),
+                    }))),
+                    Err(e) => Some(ok_json(json!({ "file": f, "patch": "", "error": e.to_string() }))),
+                };
+            }
+            let status_out = std::process::Command::new("git")
+                .current_dir(&folder)
+                .args(["status", "--porcelain"])
+                .output();
+            match status_out {
+                Ok(o) if o.status.success() => {
+                    let files: Vec<Value> = String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .filter(|l| l.len() >= 4)
+                        .map(|l| {
+                            let code = l[..2].trim().to_owned();
+                            let path = l[3..].trim().to_owned();
+                            json!({ "status": code, "path": path })
+                        })
+                        .collect();
+                    Some(ok_json(json!({ "repo": true, "files": files })))
+                }
+                _ => Some(ok_json(json!({ "repo": false, "files": [] }))),
+            }
+        }
         (&Method::GET, "/admin/agent/session/terminal") => {
             Some(ok_json(json!({ "sessions": [], "output": "" })))
         }
+        (&Method::POST, "/admin/agent/session/cancel") => {
+            Some(ok_json(json!({ "ok": true, "canceled": true })))
+        }
+        (&Method::POST, "/admin/agent/session/approve") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let decision = val
+                .get("decision")
+                .and_then(Value::as_str)
+                .unwrap_or("deny");
+            if !matches!(decision, "once" | "always" | "deny") {
+                return Some(bad_req("invalid_decision"));
+            }
+            let rec = json!({
+                "session": val.get("id").and_then(Value::as_str).unwrap_or(""),
+                "request": val.get("request").and_then(Value::as_str).unwrap_or(""),
+                "decision": decision,
+                "at": now,
+            });
+            agent_mut(&mut settings)
+                .entry("approvals")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .expect("approvals array")
+                .push(rec);
+            Some(save_settings(state, settings))
+        }
+        (&Method::POST, "/admin/agent/session/form") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let rec = json!({
+                "session": val.get("id").and_then(Value::as_str).unwrap_or(""),
+                "form": val.get("form").and_then(Value::as_str).unwrap_or(""),
+                "cancel": val.get("cancel").and_then(Value::as_bool).unwrap_or(false),
+                "answer": val.get("answer").cloned().unwrap_or(Value::Null),
+                "at": now,
+            });
+            agent_mut(&mut settings)
+                .entry("forms")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .expect("forms array")
+                .push(rec);
+            Some(save_settings(state, settings))
+        }
         (&Method::POST, "/admin/agent/session/prompt")
-        | (&Method::POST, "/admin/agent/session/approve")
-        | (&Method::POST, "/admin/agent/session/cancel")
-        | (&Method::POST, "/admin/agent/session/form")
         | (&Method::POST, "/admin/agent/session/project")
         | (&Method::POST, "/admin/agent/session/project/source")
         | (&Method::POST, "/admin/agent/session/recording/resolve")
