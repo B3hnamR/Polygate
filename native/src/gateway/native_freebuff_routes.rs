@@ -239,7 +239,15 @@ pub async fn try_handle(
                 "total": state.providers.freebuff.pool.total_count(),
             })))
         }
-        (&Method::GET, "/admin/freebuff/proposals") => Some(ok_json(json!({ "proposals": [] }))),
+        (&Method::GET, "/admin/freebuff/proposals") => {
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let proposals = s
+                .get("freebuff")
+                .and_then(|f| f.get("proposals"))
+                .cloned()
+                .unwrap_or(json!([]));
+            Some(ok_json(json!({ "proposals": proposals })))
+        }
         (&Method::GET, "/admin/freebuff/threads") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let threads = s

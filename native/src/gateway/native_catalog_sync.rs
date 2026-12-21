@@ -38,15 +38,6 @@ pub async fn sync_opencode_models(
     ids.len()
 }
 
-pub async fn sync_kilo_models(
-    client: &reqwest::Client,
-    models: &ModelRegistry,
-    base_url: &str,
-    api_key: Option<&str>,
-) -> Result<usize, String> {
-    sync_kilo_models_via_exit(client, &Exit::Direct {}, models, base_url, api_key).await
-}
-
 pub(super) async fn sync_kilo_models_via_exit(
     client: &reqwest::Client,
     exit: &Exit,
@@ -70,24 +61,6 @@ pub(super) async fn sync_kilo_models_via_exit(
         });
     }
     Ok(found.len())
-}
-
-pub async fn sync_openai_compat_models(
-    client: &reqwest::Client,
-    models: &ModelRegistry,
-    provider_id: &str,
-    base_url: &str,
-    api_key: Option<&str>,
-) -> Result<usize, String> {
-    sync_openai_compat_models_via_exit(
-        client,
-        &Exit::Direct {},
-        models,
-        provider_id,
-        base_url,
-        api_key,
-    )
-    .await
 }
 
 pub(super) async fn sync_openai_compat_models_via_exit(
@@ -285,18 +258,25 @@ mod tests {
         let client = reqwest::Client::new();
         let reg = ModelRegistry::default();
         assert_eq!(
-            sync_kilo_models(&client, &reg, &format!("http://{addr}/kilo"), None)
-                .await
-                .unwrap(),
+            sync_kilo_models_via_exit(
+                &client,
+                &Exit::Direct {},
+                &reg,
+                &format!("http://{addr}/kilo"),
+                None,
+            )
+            .await
+            .unwrap(),
             1
         );
         assert_eq!(
-            sync_openai_compat_models(
+            sync_openai_compat_models_via_exit(
                 &client,
+                &Exit::Direct {},
                 &reg,
                 "custom",
                 &format!("http://{addr}/openai"),
-                None
+                None,
             )
             .await
             .unwrap(),

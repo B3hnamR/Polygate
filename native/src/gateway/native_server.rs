@@ -53,22 +53,27 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-fn is_authed(state: &StandaloneState, headers: &HeaderMap) -> bool {
+fn is_bearer_manager(state: &StandaloneState, headers: &HeaderMap) -> bool {
     let expected = &state.backend.admin_token;
-    if !expected.is_empty()
-        && let Some(raw) = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-    {
-        let supplied = raw
-            .strip_prefix("Bearer ")
-            .or_else(|| raw.strip_prefix("bearer "))
-            .unwrap_or(raw);
-        if supplied.len() == expected.len()
-            && bool::from(supplied.as_bytes().ct_eq(expected.as_bytes()))
-        {
-            return true;
-        }
+    if expected.is_empty() {
+        return false;
+    }
+    let Some(raw) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let supplied = raw
+        .strip_prefix("Bearer ")
+        .or_else(|| raw.strip_prefix("bearer "))
+        .unwrap_or(raw);
+    supplied.len() == expected.len() && bool::from(supplied.as_bytes().ct_eq(expected.as_bytes()))
+}
+
+fn is_authed(state: &StandaloneState, headers: &HeaderMap) -> bool {
+    if is_bearer_manager(state, headers) {
+        return true;
     }
     if let Some(cookie) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok())
         && let Some(tok) = dashboard_auth::read_session_cookie(cookie)
@@ -262,6 +267,85 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         return super::direct::json_response(
             StatusCode::OK,
             json!({ "authenticated": true, "mode": "desktop", "passwordManagedByEnv": false }),
+        );
+    }
+    if method == Method::POST && path == "/admin/reset-password" {
+        if !is_bearer_manager(&state, &headers) {
+            return super::direct::json_response(
+                StatusCode::FORBIDDEN,
+                json!({ "error": "Only the local manager can reset the password" }),
+            );
+        }
+        let Ok(bytes) = axum::body::to_bytes(body, 4096).await else {
+            return super::direct::json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "bad_body" }),
+            );
+        };
+        let next = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|v| v.get("password").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_default();
+        if next.chars().count() < 8 {
+            return super::direct::json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "Password must be at least 8 characters" }),
+            );
+        }
+        let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+            return super::direct::json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "no_settings" }),
+            );
+        };
+        let Ok((salt, hash)) = dashboard_auth::hash_password(&next, None) else {
+            return super::direct::json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": "hash_failed" }),
+            );
+        };
+        let _ = dashboard_auth::bump_epoch(&mut settings);
+        if let Some(root) = settings.as_object_mut() {
+            let admin = root.entry("admin").or_insert_with(|| json!({}));
+            if let Some(aobj) = admin.as_object_mut() {
+                aobj.insert("password".into(), json!({ "salt": salt, "hash": hash }));
+            }
+        }
+        if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+            return super::direct::json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": "save_failed" }),
+            );
+        }
+        return super::direct::json_response(StatusCode::OK, json!({ "ok": true }));
+    }
+    if method == Method::POST && path == "/admin/shutdown" {
+        if !is_bearer_manager(&state, &headers) {
+            return super::direct::json_response(
+                StatusCode::FORBIDDEN,
+                json!({ "error": "Only the local manager can shut down the gateway" }),
+            );
+        }
+        if std::env::var("POLYGATE_TEST_NO_EXIT").as_deref() != Ok("1") {
+            tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                std::process::exit(0);
+            });
+        }
+        return super::direct::json_response(StatusCode::OK, json!({ "ok": true }));
+    }
+    if method == Method::POST
+        && matches!(
+            path.as_str(),
+            "/admin/zai/generator/workers/password" | "/admin/zai/generator/workers/open-log"
+        )
+        && (headers.contains_key("x-forwarded-for")
+            || headers.contains_key("forwarded")
+            || headers.contains_key("x-real-ip"))
+    {
+        return super::direct::json_response(
+            StatusCode::FORBIDDEN,
+            json!({ "error": "This action is available on the gateway computer only" }),
         );
     }
     if method == Method::GET && path == "/admin/zai/captcha-cards" {

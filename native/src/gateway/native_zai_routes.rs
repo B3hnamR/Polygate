@@ -685,8 +685,140 @@ pub async fn try_handle(
                 dry_run,
             )))
         }
+        (&Method::POST, "/admin/zai/claim") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let found = settings
+                .get("zai")
+                .and_then(|z| z.get("accounts"))
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .any(|a| a.get("id").and_then(Value::as_str) == Some(id))
+                });
+            if !found {
+                return Some(super::direct::json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": "That Z.ai account is not in the list" }),
+                ));
+            }
+            Some(ok_json(
+                json!({ "ok": false, "nativePending": true, "id": id }),
+            ))
+        }
+        (&Method::POST, "/admin/zai/generator/workers/password")
+        | (&Method::POST, "/admin/zai/generator/workers/log")
+        | (&Method::POST, "/admin/zai/generator/workers/open-log") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let started_at = val.get("startedAt").and_then(Value::as_u64);
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let worker = settings
+                .get("zai")
+                .and_then(|z| z.get("workers"))
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter().find(|w| {
+                        w.get("id").and_then(Value::as_str) == Some(id)
+                            && started_at.is_none_or(|ts| {
+                                w.get("startedAt").and_then(Value::as_u64) == Some(ts)
+                            })
+                    })
+                });
+            let Some(worker) = worker else {
+                let mut resp = super::direct::json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": "Worker is no longer available" }),
+                );
+                resp.headers_mut().insert(
+                    axum::http::header::CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+                return Some(resp);
+            };
+            let status = worker.get("status").and_then(Value::as_str).unwrap_or("");
+            if status == "running" || status == "stopped" {
+                let mut resp = super::direct::json_response(
+                    StatusCode::CONFLICT,
+                    json!({ "error": "Wait for the worker to finish" }),
+                );
+                resp.headers_mut().insert(
+                    axum::http::header::CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+                return Some(resp);
+            }
+            let action = path.rsplit('/').next().unwrap_or("");
+            let mut resp = if action == "password" {
+                let pw = worker.get("password").and_then(Value::as_str).unwrap_or("");
+                if pw.is_empty() {
+                    super::direct::json_response(
+                        StatusCode::NOT_FOUND,
+                        json!({ "error": "No signup password was saved for this worker" }),
+                    )
+                } else {
+                    ok_json(json!({ "password": pw }))
+                }
+            } else if action == "log" {
+                let logs = worker.get("logs").cloned().unwrap_or(json!([]));
+                ok_json(json!({ "id": id, "logs": logs }))
+            } else {
+                ok_json(json!({ "ok": false, "nativePending": true }))
+            };
+            resp.headers_mut().insert(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-store"),
+            );
+            Some(resp)
+        }
         (&Method::GET, "/admin/zai/zcode-status") => {
-            Some(ok_json(json!({ "ok": true, "found": false })))
+            let home = std::env::var_os("ZCODE_DATA_DIR")
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    if cfg!(windows) {
+                        std::env::var_os("APPDATA")
+                            .map(|p| std::path::PathBuf::from(p).join("ZCode"))
+                    } else {
+                        std::env::var_os("HOME")
+                            .map(|p| std::path::PathBuf::from(p).join(".config").join("ZCode"))
+                    }
+                })
+                .unwrap_or_default();
+            let cred_path = home.join("v2").join("credentials.json");
+            let global_path = home.join("data").join("globalState.json");
+            let has_creds = cred_path.is_file();
+            let installed = has_creds || global_path.is_file() || home.is_dir();
+            let chip_kind = if installed { "installed" } else { "off" };
+            let detail = if installed {
+                "ZCode installed"
+            } else {
+                "ZCode not found"
+            };
+            Some(ok_json(json!({
+                "ok": true,
+                "found": installed,
+                "installed": installed,
+                "running": false,
+                "loggedIn": false,
+                "detected": false,
+                "path": cred_path.to_string_lossy(),
+                "count": 0,
+                "email": "",
+                "accountId": "",
+                "expiresAt": 0,
+                "error": "",
+                "chipKind": chip_kind,
+                "detail": detail,
+            })))
         }
         (&Method::POST, "/admin/zai/doctor/repair") | (&Method::POST, "/admin/zai/import-app") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))

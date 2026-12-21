@@ -1,11 +1,73 @@
 //! Native Rust webhook notification dispatcher with event filtering and cooldown throttling.
 //! Replaces `backend/notifications.ts` policy + delivery without Bun.
 #![allow(dead_code)]
-use serde_json::json;
-use std::collections::HashMap;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use url::Url;
+
+const MAX_NOTICES: usize = 100;
+
+fn notices_path(state_dir: &Path) -> std::path::PathBuf {
+    state_dir.join("notifications.json")
+}
+
+fn load_items(state_dir: &Path) -> Vec<Value> {
+    std::fs::read(notices_path(state_dir))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_items(state_dir: &Path, items: &[Value]) {
+    let _ = std::fs::create_dir_all(state_dir);
+    let path = notices_path(state_dir);
+    if let Ok(data) = serde_json::to_vec(items)
+        && let Ok(mut tmp) = tempfile::NamedTempFile::new_in(state_dir)
+    {
+        use std::io::Write as _;
+        if tmp.write_all(&data).is_ok() {
+            let _ = tmp.persist(path);
+        }
+    }
+}
+
+pub fn list_notices(state_dir: &Path) -> Value {
+    let mut items = load_items(state_dir);
+    items.truncate(MAX_NOTICES);
+    let unread = items
+        .iter()
+        .filter(|n| !n.get("read").and_then(Value::as_bool).unwrap_or(false))
+        .count();
+    json!({ "items": items, "unread": unread })
+}
+
+pub fn mark_all_read(state_dir: &Path) {
+    let mut items = load_items(state_dir);
+    for n in &mut items {
+        if let Some(obj) = n.as_object_mut() {
+            obj.insert("read".to_owned(), Value::Bool(true));
+        }
+    }
+    save_items(state_dir, &items);
+}
+
+pub fn dismiss_notices(state_dir: &Path, ids: &[String]) {
+    let dismissed: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let mut items = load_items(state_dir);
+    items.retain(|n| {
+        n.get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| !dismissed.contains(id))
+    });
+    save_items(state_dir, &items);
+}
+
+pub fn clear_notices(state_dir: &Path) {
+    save_items(state_dir, &[]);
+}
 
 #[derive(Clone)]
 pub struct Notifier {
@@ -120,6 +182,28 @@ mod tests {
                 .send_webhook("ftp://bad", "k", "t", "m", 40_000)
                 .await
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn persists_lists_reads_dismisses_and_clears_notices() {
+        let dir = tempfile::tempdir().unwrap();
+        let initial = vec![
+            json!({ "id": "n1", "read": false, "title": "A" }),
+            json!({ "id": "n2", "read": false, "title": "B" }),
+        ];
+        save_items(dir.path(), &initial);
+        assert_eq!(list_notices(dir.path())["unread"], 2);
+        dismiss_notices(dir.path(), &["n1".to_owned()]);
+        let after_dismiss = list_notices(dir.path());
+        assert_eq!(after_dismiss["items"].as_array().unwrap().len(), 1);
+        assert_eq!(after_dismiss["items"][0]["id"], "n2");
+        mark_all_read(dir.path());
+        assert_eq!(list_notices(dir.path())["unread"], 0);
+        clear_notices(dir.path());
+        assert_eq!(
+            list_notices(dir.path())["items"].as_array().unwrap().len(),
+            0
         );
     }
 }

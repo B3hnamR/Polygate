@@ -317,12 +317,36 @@ pub async fn try_handle(
             root.insert("https".into(), json!({ "mode": "off" }));
             Some(save_settings(state, settings))
         }
-        (&Method::GET, "/admin/notifications") => {
-            Some(ok_json(json!({ "items": [], "unread": 0 })))
+        (&Method::GET, "/admin/notifications") => Some(ok_json(
+            super::native_notifications::list_notices(&state.backend.state_dir),
+        )),
+        (&Method::POST, "/admin/notifications/read") => {
+            super::native_notifications::mark_all_read(&state.backend.state_dir);
+            Some(ok_json(json!({ "ok": true })))
         }
-        (&Method::POST, "/admin/notifications/clear")
-        | (&Method::POST, "/admin/notifications/read")
-        | (&Method::POST, "/admin/notifications/dismiss") => Some(ok_json(json!({ "ok": true }))),
+        (&Method::POST, "/admin/notifications/dismiss") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let Some(arr) = val.get("ids").and_then(Value::as_array) else {
+                return Some(bad_req("Choose notifications to dismiss"));
+            };
+            if arr.len() > 100 || !arr.iter().all(Value::is_string) {
+                return Some(bad_req("Choose notifications to dismiss"));
+            }
+            let ids: Vec<String> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            super::native_notifications::dismiss_notices(&state.backend.state_dir, &ids);
+            Some(ok_json(json!({ "ok": true })))
+        }
+        (&Method::POST, "/admin/notifications/clear") => {
+            super::native_notifications::clear_notices(&state.backend.state_dir);
+            Some(ok_json(json!({ "ok": true })))
+        }
         (&Method::POST, "/admin/notify/settings") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
