@@ -68,7 +68,7 @@ impl DeepAiService {
             .header("api-key", &token)
             .json(&payload);
             if let Some(proof) = proof_token.filter(|p| !p.is_empty()) {
-                req = req.header("x-deepai-proof", proof);
+                req = req.header("x-deepai-code-proof", proof);
             }
             match req.send().await {
                 Ok(r) => {
@@ -93,6 +93,78 @@ impl DeepAiService {
         }
         Err("No eligible DeepAI accounts available".to_owned())
     }
+    pub(super) async fn detect_lane_via_exit(
+        &self,
+        exit: &super::compatible_exit::Exit,
+        api_key: &str,
+        current_lane: &str,
+    ) -> Result<String, String> {
+        let url = format!("{}/models", self.base_url);
+        let mut last_err = "All candidate lanes were rejected (426)".to_owned();
+        for candidate in lane_candidates(current_lane) {
+            let req = super::native_exit_resolver::request_for_exit(
+                &self.client,
+                exit,
+                reqwest::Method::GET,
+                &url,
+            )?
+            .header("api-key", api_key)
+            .header("x-deepai-code-theos", &candidate)
+            .timeout(std::time::Duration::from_secs(10));
+            match req.send().await {
+                Ok(r) if r.status().is_success() => return Ok(candidate),
+                Ok(r) => {
+                    last_err = format!("Lane {candidate} rejected (HTTP {})", r.status().as_u16())
+                }
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        Err(last_err)
+    }
+
+    pub(super) async fn fetch_usage_via_exit(
+        &self,
+        exit: &super::compatible_exit::Exit,
+        api_key: &str,
+        lane: &str,
+    ) -> Result<Value, String> {
+        let url = format!("{}/get_usage_summary", self.base_url);
+        let req = super::native_exit_resolver::request_for_exit(
+            &self.client,
+            exit,
+            reqwest::Method::GET,
+            &url,
+        )?
+        .header("api-key", api_key)
+        .header(
+            "x-deepai-code-theos",
+            if lane.is_empty() { "9" } else { lane },
+        )
+        .timeout(std::time::Duration::from_secs(20));
+        let resp = req.send().await.map_err(|e| e.to_string())?;
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        if status >= 400 {
+            return Err(format!("DeepAI usage query failed (HTTP {status})"));
+        }
+        serde_json::from_str::<Value>(&text)
+            .map_err(|_| "DeepAI usage summary response was not valid JSON".to_owned())
+    }
+}
+
+pub fn lane_candidates(current_lane: &str) -> Vec<String> {
+    let base: i32 = current_lane.trim().parse().unwrap_or(9);
+    if base <= 0 {
+        return vec!["9".to_owned()];
+    }
+    let mut out = Vec::new();
+    for lane in base..=base + 6 {
+        out.push(lane.to_string());
+    }
+    for lane in (2..base).rev() {
+        out.push(lane.to_string());
+    }
+    out
 }
 
 #[cfg(test)]
@@ -102,7 +174,7 @@ mod tests {
     use axum::{
         Router,
         http::{HeaderMap, StatusCode},
-        routing::post,
+        routing::{get, post},
     };
     use serde_json::json;
     use tokio::net::TcpListener;
@@ -114,7 +186,7 @@ mod tests {
         let app = Router::new().route(
             "/chat_response",
             post(|headers: HeaderMap| async move {
-                assert_eq!(headers["x-deepai-proof"], "proof-xyz");
+                assert_eq!(headers["x-deepai-code-proof"], "proof-xyz");
                 if headers["api-key"] == "k1" {
                     (StatusCode::TOO_MANY_REQUESTS, "slow down")
                 } else {
@@ -156,5 +228,49 @@ mod tests {
         assert_eq!(st, 200);
         assert_eq!(text, "deepai-ok");
         assert_eq!(acct, "d2");
+    }
+
+    #[tokio::test]
+    async fn detects_lane_and_fetches_usage_via_exit() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route(
+                "/models",
+                get(|headers: HeaderMap| async move {
+                    if headers
+                        .get("x-deepai-code-theos")
+                        .and_then(|v| v.to_str().ok())
+                        == Some("11")
+                    {
+                        (StatusCode::OK, "{}")
+                    } else {
+                        (StatusCode::UPGRADE_REQUIRED, "upgrade")
+                    }
+                }),
+            )
+            .route(
+                "/get_usage_summary",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(headers["api-key"], "k-usage");
+                    (StatusCode::OK, r#"{"used":42}"#)
+                }),
+            );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let svc = DeepAiService::new(format!("http://{addr}"), PoolConfig::default());
+        let exit = crate::gateway::compatible_exit::Exit::Direct {};
+        let lane = svc
+            .detect_lane_via_exit(&exit, "k-usage", "9")
+            .await
+            .unwrap();
+        assert_eq!(lane, "11");
+        let usage = svc
+            .fetch_usage_via_exit(&exit, "k-usage", &lane)
+            .await
+            .unwrap();
+        assert_eq!(usage["used"], 42);
     }
 }

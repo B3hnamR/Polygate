@@ -207,6 +207,7 @@ mod tests {
             notifier: crate::gateway::native_notifications::Notifier::default(),
             proxies: crate::gateway::proxy_pool::ProxyPool::default(),
             relays: crate::gateway::native_relay::RelayPool::default(),
+            captcha_cards: crate::gateway::native_captcha_cards::CaptchaCardHub::default(),
         };
 
         let init = handle_mcp_post(

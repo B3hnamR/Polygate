@@ -232,20 +232,43 @@ pub async fn try_handle(
                 .filter(|s| !s.is_empty());
             let base_url = val.get("baseUrl").and_then(Value::as_str).unwrap_or("");
             let api_key = val.get("apiKey").and_then(Value::as_str);
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             if let Some(pid) = provider_id
                 && !base_url.is_empty()
             {
+                let route_id = val.get("routeId").and_then(Value::as_str).or_else(|| {
+                    settings
+                        .get("providers")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| {
+                            arr.iter()
+                                .find(|p| p.get("id").and_then(Value::as_str) == Some(pid))
+                                .and_then(|p| p.get("routeId").and_then(Value::as_str))
+                        })
+                });
+                let exit = match super::native_exit_resolver::resolve_exit(
+                    &settings,
+                    route_id,
+                    &state.proxies,
+                    now_ms(),
+                ) {
+                    Ok((_, e)) => e,
+                    Err(e) => return Some(bad_req(&e)),
+                };
                 let res = if pid == "kilo" {
-                    super::native_catalog_sync::sync_kilo_models(
+                    super::native_catalog_sync::sync_kilo_models_via_exit(
                         &state.backend.client,
+                        &exit,
                         &state.models,
                         base_url,
                         api_key,
                     )
                     .await
                 } else {
-                    super::native_catalog_sync::sync_openai_compat_models(
+                    super::native_catalog_sync::sync_openai_compat_models_via_exit(
                         &state.backend.client,
+                        &exit,
                         &state.models,
                         pid,
                         base_url,
@@ -258,8 +281,6 @@ pub async fn try_handle(
                     Err(e) => bad_req(&e),
                 });
             }
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let (count, errors) = super::native_catalog_sync::sync_from_settings(
                 &state.backend.client,
                 &state.providers,

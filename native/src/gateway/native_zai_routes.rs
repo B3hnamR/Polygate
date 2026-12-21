@@ -125,13 +125,7 @@ pub async fn try_handle(
             };
             Some(update_zai_section(state, "captcha", v))
         }
-        (&Method::GET, "/admin/zai/captcha-cards") => Some(ok_json(json!({ "cards": [] }))),
-        (&Method::POST, "/admin/zai/captcha-cards/abandon") => {
-            Some(ok_json(json!({ "ok": true, "abandoned": true })))
-        }
-        (&Method::POST, "/admin/zai/captcha/mint")
-        | (&Method::POST, "/admin/zai/captcha-cards/refresh")
-        | (&Method::POST, "/admin/zai/captcha-cards/solve") => {
+        (&Method::POST, "/admin/zai/captcha/mint") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
         (&Method::GET, "/admin/zai/autogen") => {

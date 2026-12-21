@@ -44,6 +44,7 @@ pub struct StandaloneState {
     pub notifier: Notifier,
     pub proxies: ProxyPool,
     pub relays: RelayPool,
+    pub captcha_cards: super::native_captcha_cards::CaptchaCardHub,
 }
 
 fn now_ms() -> u64 {
@@ -174,6 +175,105 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
             StatusCode::OK,
             json!({ "authenticated": true, "mode": "desktop", "passwordManagedByEnv": false }),
         );
+    }
+    if method == Method::GET && path == "/admin/zai/captcha-cards" {
+        let kind = parts
+            .uri
+            .query()
+            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("kind=")))
+            .filter(|k| matches!(*k, "manual" | "autogen"));
+        return super::direct::json_response(StatusCode::OK, state.captcha_cards.list(kind));
+    }
+    if method == Method::GET && path == "/admin/zai/captcha-cards/wait" {
+        let query = parts.uri.query().unwrap_or("");
+        let id = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("id="))
+            .map(str::trim)
+            .unwrap_or("");
+        if id.is_empty() {
+            return super::direct::json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "id is required" }),
+            );
+        }
+        let timeout_ms = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("timeoutMs="))
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(25_000);
+        return super::direct::json_response(
+            StatusCode::OK,
+            state.captcha_cards.wait(id, timeout_ms).await,
+        );
+    }
+    if method == Method::GET
+        && let Some((id, which)) =
+            super::native_captcha_cards::CaptchaCardHub::parse_image_path(&path)
+    {
+        return match state.captcha_cards.image(id, which) {
+            Ok((bytes, mime)) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime)
+                .header(header::CONTENT_LENGTH, bytes.len().to_string())
+                .header(header::CACHE_CONTROL, "private, max-age=300")
+                .body(axum::body::Body::from(bytes))
+                .unwrap_or_else(|_| {
+                    super::direct::json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        json!({ "error": "image_build_failed" }),
+                    )
+                }),
+            Err((st, msg)) => super::direct::json_response(
+                StatusCode::from_u16(st).unwrap_or(StatusCode::NOT_FOUND),
+                json!({ "error": msg }),
+            ),
+        };
+    }
+    if method == Method::POST
+        && matches!(
+            path.as_str(),
+            "/admin/zai/captcha-cards/publish"
+                | "/admin/zai/captcha-cards/solve"
+                | "/admin/zai/captcha-cards/refresh"
+                | "/admin/zai/captcha-cards/abandon"
+                | "/admin/zai/captcha-cards/resolve"
+        )
+    {
+        let limit = if path.ends_with("/publish") {
+            4 * 1024 * 1024
+        } else {
+            256 * 1024
+        };
+        let Ok(bytes) = axum::body::to_bytes(body, limit).await else {
+            return super::direct::json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({ "error": "too_large" }),
+            );
+        };
+        let val: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+        let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+        let res = match path.as_str() {
+            "/admin/zai/captcha-cards/publish" => state
+                .captcha_cards
+                .publish(&val)
+                .map(|cid| json!({ "id": cid })),
+            "/admin/zai/captcha-cards/solve" => state
+                .captcha_cards
+                .solve(id, val.get("distance").and_then(Value::as_f64)),
+            "/admin/zai/captcha-cards/refresh" => state.captcha_cards.refresh(id),
+            "/admin/zai/captcha-cards/abandon" => state.captcha_cards.abandon(id),
+            _ => Ok(state
+                .captcha_cards
+                .resolve(id, val.get("outcome").and_then(Value::as_str).unwrap_or(""))),
+        };
+        return match res {
+            Ok(doc) => super::direct::json_response(StatusCode::OK, doc),
+            Err((st, msg)) => super::direct::json_response(
+                StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_REQUEST),
+                json!({ "error": msg }),
+            ),
+        };
     }
     if method == Method::GET && path == "/admin/agent/session" {
         let id = parts

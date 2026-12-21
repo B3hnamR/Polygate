@@ -48,6 +48,27 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
             }),
         )
         .route(
+            "/models",
+            get(|headers: axum::http::HeaderMap| async move {
+                if headers
+                    .get("x-deepai-code-theos")
+                    .and_then(|v| v.to_str().ok())
+                    == Some("10")
+                {
+                    (axum::http::StatusCode::OK, "{}")
+                } else {
+                    (axum::http::StatusCode::UPGRADE_REQUIRED, "upgrade")
+                }
+            }),
+        )
+        .route(
+            "/get_usage_summary",
+            get(|headers: axum::http::HeaderMap| async move {
+                assert_eq!(headers["api-key"], "da-live-key");
+                (axum::http::StatusCode::OK, r#"{"used":17}"#)
+            }),
+        )
+        .route(
             "/api/v1/freebuff/models",
             get(|| async { axum::Json(json!({ "data": [{ "id": "fb-live-1" }] })) }),
         )
@@ -99,6 +120,9 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
     if let Some(fb) = Arc::get_mut(&mut providers.freebuff) {
         fb.base_url = up.clone();
     }
+    if let Some(da) = Arc::get_mut(&mut providers.deepai) {
+        da.base_url = up.clone();
+    }
     let providers = Arc::new(providers);
     let models = Arc::new(ModelRegistry::default());
     let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
@@ -128,6 +152,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         notifier: Notifier::default(),
         proxies: ProxyPool::default(),
         relays: RelayPool::default(),
+        captcha_cards: crate::gateway::native_captcha_cards::CaptchaCardHub::default(),
     };
     let srv_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let srv_addr = srv_listener.local_addr().unwrap();
@@ -484,6 +509,117 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
     assert_eq!(rot["ok"], true);
     assert_eq!(rot["publicKey"].as_str().unwrap().len(), 64);
     assert!(rot.get("privatePkcs8Hex").is_none());
+
+    // Z.ai captcha cards full loopback lifecycle (publish -> list -> img -> solve -> wait -> resolve).
+    let pub_card: Value = client
+        .post(format!("{base}/admin/zai/captcha-cards/publish"))
+        .header("authorization", auth)
+        .json(&json!({
+            "workerId": "w-live",
+            "bgDataUrl": "data:image/png;base64,iVBORw0KGgo=",
+            "pieceDataUrl": "data:image/png;base64,iVBORw0KGgo=",
+            "bgCssWidth": 300.0,
+            "bgCssHeight": 150.0,
+            "puzzleCssWidth": 40.0,
+            "puzzleCssHeight": 40.0,
+            "puzzleLeftCss": 10.0,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let card_id = pub_card["id"].as_str().unwrap();
+    let img_resp = client
+        .get(format!("{base}/admin/zai/captcha-cards/{card_id}/img/bg"))
+        .header("authorization", auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(img_resp.status(), 200);
+    assert_eq!(img_resp.headers()["content-type"], "image/png");
+    let solve_res: Value = client
+        .post(format!("{base}/admin/zai/captcha-cards/solve"))
+        .header("authorization", auth)
+        .json(&json!({ "id": card_id, "distance": 123.0 }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(solve_res["ok"], true);
+    let waited: Value = client
+        .get(format!(
+            "{base}/admin/zai/captcha-cards/wait?id={card_id}&timeoutMs=1000"
+        ))
+        .header("authorization", auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(waited["action"], "solve");
+    assert_eq!(waited["distance"], 123.0);
+    let resolved: Value = client
+        .post(format!("{base}/admin/zai/captcha-cards/resolve"))
+        .header("authorization", auth)
+        .json(&json!({ "id": card_id, "outcome": "solved" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(resolved["ok"], true);
+
+    // DeepAI detect-lane & usage summary over loopback.
+    client
+        .post(format!("{base}/admin/deepai/account"))
+        .header("authorization", auth)
+        .json(&json!({ "id": "da-1", "name": "live", "apiKey": "da-live-key", "enabled": true }))
+        .send()
+        .await
+        .unwrap();
+    let lane_res: Value = client
+        .post(format!("{base}/admin/deepai/detect-lane"))
+        .header("authorization", auth)
+        .json(&json!({ "id": "da-1" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(lane_res["ok"], true);
+    assert_eq!(lane_res["lane"], "10");
+    let usage_res: Value = client
+        .post(format!("{base}/admin/deepai/usage"))
+        .header("authorization", auth)
+        .json(&json!({ "id": "da-1" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(usage_res["usage"]["used"], 17);
+
+    // Explicit /admin/discover with missing routeId MUST fail closed (never fall back to Direct).
+    let disc_fail = client
+        .post(format!("{base}/admin/discover"))
+        .header("authorization", auth)
+        .json(&json!({
+            "providerId": "kilo",
+            "baseUrl": format!("{up}/kilo"),
+            "routeId": "missing-route",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disc_fail.status(), 400);
 
     // Switch to empty proxy-pool: MUST fail closed (never fall back to Direct).
     client

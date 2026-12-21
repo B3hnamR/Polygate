@@ -782,32 +782,55 @@ pub async fn try_handle(
             let provider_id = val.get("providerId").and_then(Value::as_str).unwrap_or("");
             let base_url = val.get("baseUrl").and_then(Value::as_str).unwrap_or("");
             let api_key = val.get("apiKey").and_then(Value::as_str);
-            if provider_id == "kilo" && !base_url.is_empty() {
-                return match super::native_catalog_sync::sync_kilo_models(
-                    &state.backend.client,
-                    &state.models,
-                    base_url,
-                    api_key,
-                )
-                .await
-                {
-                    Ok(n) => Some(ok_json(json!({ "ok": true, "models": n }))),
-                    Err(e) => Some(ok_json(json!({ "ok": false, "error": e }))),
-                };
-            }
             if !provider_id.is_empty() && !base_url.is_empty() {
-                return match super::native_catalog_sync::sync_openai_compat_models(
-                    &state.backend.client,
-                    &state.models,
-                    provider_id,
-                    base_url,
-                    api_key,
-                )
-                .await
-                {
-                    Ok(n) => Some(ok_json(json!({ "ok": true, "models": n }))),
-                    Err(e) => Some(ok_json(json!({ "ok": false, "error": e }))),
+                let settings =
+                    crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+                let route_id = val.get("routeId").and_then(Value::as_str).or_else(|| {
+                    settings
+                        .get("providers")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| {
+                            arr.iter()
+                                .find(|p| p.get("id").and_then(Value::as_str) == Some(provider_id))
+                                .and_then(|p| p.get("routeId").and_then(Value::as_str))
+                        })
+                });
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64);
+                let exit = match super::native_exit_resolver::resolve_exit(
+                    &settings,
+                    route_id,
+                    &state.proxies,
+                    now,
+                ) {
+                    Ok((_, e)) => e,
+                    Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
                 };
+                let res = if provider_id == "kilo" {
+                    super::native_catalog_sync::sync_kilo_models_via_exit(
+                        &state.backend.client,
+                        &exit,
+                        &state.models,
+                        base_url,
+                        api_key,
+                    )
+                    .await
+                } else {
+                    super::native_catalog_sync::sync_openai_compat_models_via_exit(
+                        &state.backend.client,
+                        &exit,
+                        &state.models,
+                        provider_id,
+                        base_url,
+                        api_key,
+                    )
+                    .await
+                };
+                return Some(match res {
+                    Ok(n) => ok_json(json!({ "ok": true, "models": n })),
+                    Err(e) => ok_json(json!({ "ok": false, "error": e })),
+                });
             }
             Some(ok_json(
                 json!({ "ok": false, "error": "missing_provider_or_url" }),

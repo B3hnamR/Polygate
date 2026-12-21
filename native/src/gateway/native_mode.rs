@@ -84,6 +84,7 @@ pub fn build_native_router(backend: Backend, agent_dir: &Path) -> std::io::Resul
         notifier: Notifier::default(),
         proxies,
         relays: RelayPool::default(),
+        captcha_cards: super::native_captcha_cards::CaptchaCardHub::default(),
     };
     Ok(native_server::router(state))
 }

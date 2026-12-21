@@ -75,6 +75,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         notifier: Notifier::default(),
         proxies: ProxyPool::default(),
         relays: RelayPool::default(),
+        captcha_cards: crate::gateway::native_captcha_cards::CaptchaCardHub::default(),
     };
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

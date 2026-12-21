@@ -80,8 +80,151 @@ pub async fn try_handle(
             "total": 0,
             "accounts": [],
         }))),
-        (&Method::POST, "/admin/deepai/detect-lane")
-        | (&Method::POST, "/admin/deepai/import-app") => {
+        (&Method::POST, "/admin/deepai/usage") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let acct = settings
+                .get("deepai")
+                .and_then(|d| d.get("accounts"))
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+                });
+            let Some(acct) = acct else {
+                return Some(super::direct::json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": "That DeepAI account is not in the list" }),
+                ));
+            };
+            let api_key = acct
+                .get("apiKey")
+                .or_else(|| acct.get("accessToken"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if api_key.is_empty() {
+                return Some(bad_req("DeepAI account has no API key"));
+            }
+            let route_id = settings
+                .get("deepai")
+                .and_then(|d| d.get("routeId"))
+                .and_then(Value::as_str);
+            let lane = settings
+                .get("deepai")
+                .and_then(|d| d.get("lane").or_else(|| d.get("detectedLane")))
+                .and_then(Value::as_str)
+                .unwrap_or("9");
+            let exit = match super::native_exit_resolver::resolve_exit(
+                &settings,
+                route_id,
+                &state.proxies,
+                now,
+            ) {
+                Ok((_, e)) => e,
+                Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
+            };
+            Some(
+                match state
+                    .providers
+                    .deepai
+                    .fetch_usage_via_exit(&exit, api_key, lane)
+                    .await
+                {
+                    Ok(usage) => ok_json(json!({
+                        "account": id,
+                        "username": acct.get("name").and_then(Value::as_str).unwrap_or(id),
+                        "usage": usage,
+                    })),
+                    Err(e) => {
+                        super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "error": e }))
+                    }
+                },
+            )
+        }
+        (&Method::POST, "/admin/deepai/detect-lane") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let req_id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let api_key = settings
+                .get("deepai")
+                .and_then(|d| d.get("accounts"))
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    if !req_id.is_empty() {
+                        arr.iter()
+                            .find(|a| a.get("id").and_then(Value::as_str) == Some(req_id))
+                    } else {
+                        arr.iter()
+                            .find(|a| a.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+                    }
+                })
+                .and_then(|a| {
+                    a.get("apiKey")
+                        .or_else(|| a.get("accessToken"))
+                        .and_then(Value::as_str)
+                })
+                .map(str::to_owned);
+            let Some(api_key) = api_key.filter(|k| !k.is_empty()) else {
+                return Some(bad_req(
+                    "Add or enable a DeepAI account first to probe the lane version",
+                ));
+            };
+            let route_id = settings
+                .get("deepai")
+                .and_then(|d| d.get("routeId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let current_lane = settings
+                .get("deepai")
+                .and_then(|d| d.get("lane").or_else(|| d.get("detectedLane")))
+                .and_then(Value::as_str)
+                .unwrap_or("9")
+                .to_owned();
+            let exit = match super::native_exit_resolver::resolve_exit(
+                &settings,
+                route_id.as_deref(),
+                &state.proxies,
+                now,
+            ) {
+                Ok((_, e)) => e,
+                Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
+            };
+            match state
+                .providers
+                .deepai
+                .detect_lane_via_exit(&exit, &api_key, &current_lane)
+                .await
+            {
+                Ok(lane) => {
+                    if lane != current_lane
+                        && let Some(obj) = settings.as_object_mut().and_then(|r| {
+                            r.entry("deepai")
+                                .or_insert_with(|| json!({}))
+                                .as_object_mut()
+                        })
+                    {
+                        obj.insert("detectedLane".into(), json!(lane));
+                    }
+                    let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+                    Some(ok_json(json!({ "ok": true, "lane": lane })))
+                }
+                Err(e) => Some(super::direct::json_response(
+                    StatusCode::BAD_GATEWAY,
+                    json!({ "error": e }),
+                )),
+            }
+        }
+        (&Method::POST, "/admin/deepai/import-app") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
         (&Method::POST, "/admin/deepai/login/callback")
