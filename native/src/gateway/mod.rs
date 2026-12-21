@@ -60,6 +60,7 @@ mod native_agent_routes;
 mod native_agent_tools;
 mod native_agent_ui_routes;
 mod native_catalog_sync;
+mod native_client_sync;
 mod native_core_ui_routes;
 mod native_deepai_qwen_routes;
 mod native_diagnostics;

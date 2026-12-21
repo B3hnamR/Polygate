@@ -147,8 +147,58 @@ pub async fn try_handle(
         (&Method::POST, "/admin/freebuff/device-worker/stop") => {
             Some(ok_json(json!({ "ok": true, "running": false })))
         }
-        (&Method::POST, "/admin/freebuff/device-key/rotate")
-        | (&Method::POST, "/admin/freebuff/device-worker/derive")
+        (&Method::POST, "/admin/freebuff/device-key/rotate") => {
+            use ring::signature::{Ed25519KeyPair, KeyPair};
+            let rng = ring::rand::SystemRandom::new();
+            let Ok(pkcs8) = Ed25519KeyPair::generate_pkcs8(&rng) else {
+                return Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "ok": false, "error": "keygen_failed" }),
+                ));
+            };
+            let Ok(pair) = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()) else {
+                return Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "ok": false, "error": "keyparse_failed" }),
+                ));
+            };
+            let pub_hex: String = pair
+                .public_key()
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let priv_hex: String = pkcs8.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let root = settings.as_object_mut().unwrap();
+            let fb = root.entry("freebuff").or_insert_with(|| json!({}));
+            if let Some(obj) = fb.as_object_mut() {
+                obj.insert(
+                    "deviceKey".into(),
+                    json!({
+                        "algorithm": "ed25519",
+                        "publicKey": pub_hex,
+                        "privatePkcs8Hex": priv_hex,
+                        "rotatedAt": now,
+                    }),
+                );
+            }
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "ok": false, "error": "save_failed" }),
+                ));
+            }
+            Some(ok_json(json!({
+                "ok": true,
+                "rotated": true,
+                "publicKey": pub_hex,
+                "rotatedAt": now,
+            })))
+        }
+        (&Method::POST, "/admin/freebuff/device-worker/derive")
         | (&Method::POST, "/admin/freebuff/device-worker/start") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }

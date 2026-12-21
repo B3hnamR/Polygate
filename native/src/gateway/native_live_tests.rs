@@ -470,6 +470,21 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .unwrap();
     assert_eq!(fix["ok"], true);
 
+    // Freebuff Ed25519 device-key rotation never returns privatePkcs8Hex.
+    let rot: Value = client
+        .post(format!("{base}/admin/freebuff/device-key/rotate"))
+        .header("authorization", auth)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(rot["ok"], true);
+    assert_eq!(rot["publicKey"].as_str().unwrap().len(), 64);
+    assert!(rot.get("privatePkcs8Hex").is_none());
+
     // Switch to empty proxy-pool: MUST fail closed (never fall back to Direct).
     client
         .post(format!("{base}/admin/proxies/remove"))

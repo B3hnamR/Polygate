@@ -201,9 +201,76 @@ pub async fn try_handle(
             }
             Some(save_settings(state, settings))
         }
-        (&Method::POST, "/admin/zai/generator/start")
-        | (&Method::POST, "/admin/zai/generator/import-results") => {
+        (&Method::POST, "/admin/zai/generator/start") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
+        }
+        (&Method::POST, "/admin/zai/generator/import-results") => {
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let gen_dir = state.backend.state_dir.join("zai").join("generator");
+            let mut imported = 0usize;
+            let mut emails = Vec::new();
+            for base in [gen_dir.join("results"), gen_dir] {
+                let Ok(entries) = std::fs::read_dir(&base) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let name = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let ok_name = name.ends_with(".txt")
+                        && (name.starts_with("startplan")
+                            || name.starts_with("starter")
+                            || name.starts_with("accounts500m"));
+                    if !ok_name || !path.is_file() {
+                        continue;
+                    }
+                    let Ok(text) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    for line in text.lines() {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() || trimmed.starts_with('#') {
+                            continue;
+                        }
+                        let mut parts = trimmed.splitn(3, [':', '|', '\t']);
+                        let email = parts.next().unwrap_or("").trim();
+                        let password = parts.next().unwrap_or("").trim();
+                        let token = parts.next().unwrap_or("").trim();
+                        if !email.contains('@') {
+                            continue;
+                        }
+                        let mut obj = serde_json::Map::new();
+                        obj.insert("email".into(), json!(email));
+                        if !password.is_empty() {
+                            obj.insert("password".into(), json!(password));
+                        }
+                        if !token.is_empty() {
+                            obj.insert("token".into(), json!(token));
+                        }
+                        if account_store::upsert_account(&mut settings, "zai", &obj).is_ok() {
+                            imported += 1;
+                            emails.push(email.to_owned());
+                        }
+                    }
+                }
+            }
+            if imported > 0 {
+                account_store::sync_into_pool(&settings, "zai", &state.providers.zai.pool);
+                let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+            }
+            Some(ok_json(json!({
+                "ok": true,
+                "imported": imported,
+                "updated": 0,
+                "emails": emails,
+                "ready": state.providers.zai.pool.ready_count(now),
+                "total": state.providers.zai.pool.total_count(),
+            })))
         }
         (&Method::POST, "/admin/zai/mail/blocked/clear") => {
             Some(update_zai_section(state, "blockedDomains", json!([])))
@@ -333,21 +400,37 @@ pub async fn try_handle(
             "startedAt": 0,
             "finishedAt": 0,
         }))),
-        (&Method::GET, "/admin/zai/client-sync") => Some(ok_json(json!({
-            "found": false,
-            "path": "",
-            "gatewayProviders": [],
-            "modelsTotal": 0,
-            "modelsFlagged": 0,
-            "modelsMissingFlag": [],
-            "needsSync": false,
-            "error": "",
-        }))),
+        (&Method::GET, "/admin/zai/client-sync") => {
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(ok_json(super::native_client_sync::inspect_kilo_config(
+                &settings, None,
+            )))
+        }
+        (&Method::POST, "/admin/zai/client-sync") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let custom_path = val
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from);
+            let dry_run = val.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+            Some(ok_json(super::native_client_sync::sync_kilo_reasoning(
+                &settings,
+                custom_path.as_deref(),
+                dry_run,
+            )))
+        }
         (&Method::GET, "/admin/zai/zcode-status") => {
             Some(ok_json(json!({ "ok": true, "found": false })))
         }
         (&Method::POST, "/admin/zai/doctor/repair")
-        | (&Method::POST, "/admin/zai/client-sync")
         | (&Method::POST, "/admin/zai/import-app") => {
             Some(ok_json(json!({ "ok": false, "nativePending": true })))
         }
