@@ -716,6 +716,27 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .await
         .unwrap();
     assert_ne!(qmail["tempmailLol"]["apiKey"], "super-secret-mail-key");
+
+    // Prometheus GET /metrics requires auth and sets security headers.
+    let m_unauth = client.get(format!("{base}/metrics")).send().await.unwrap();
+    assert_eq!(m_unauth.status(), 401);
+    assert_eq!(m_unauth.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(m_unauth.headers()["referrer-policy"], "no-referrer");
+    let m_resp = client
+        .get(format!("{base}/metrics"))
+        .header("authorization", auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(m_resp.status(), 200);
+    assert_eq!(
+        m_resp.headers()["content-type"],
+        "text/plain; version=0.0.4; charset=utf-8"
+    );
+    let m_text = m_resp.text().await.unwrap();
+    assert!(m_text.contains("polygate_requests_24h{result=\"success\"}"));
+    assert!(m_text.contains("polygate_models_ready "));
+    assert!(m_text.contains("polygate_uptime_seconds "));
     let wb_insp: Value = client
         .post(format!("{base}/admin/workbuddy/inspect"))
         .header("authorization", auth)

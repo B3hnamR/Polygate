@@ -58,6 +58,85 @@ impl MetricsStore {
         }
     }
 
+    pub fn prometheus_text(
+        &self,
+        now_ms: u64,
+        uptime_secs: u64,
+        ready: bool,
+        models_ready: usize,
+        routes_up: usize,
+    ) -> String {
+        let cutoff_24h = now_ms.saturating_sub(24 * 3_600_000);
+        let cutoff_1m = now_ms.saturating_sub(60_000);
+        let rows: Vec<RequestRecord> = self.inner.lock().map_or_else(
+            |_| Vec::new(),
+            |g| g.iter().filter(|r| r.time >= cutoff_24h).cloned().collect(),
+        );
+        let total = rows.len() as u64;
+        let errors = rows.iter().filter(|r| r.status >= 400).count() as u64;
+        let ok = total.saturating_sub(errors);
+        let input_tokens: u64 = rows.iter().map(|r| r.input_tokens).sum();
+        let output_tokens: u64 = rows.iter().map(|r| r.output_tokens).sum();
+        let rpm = rows.iter().filter(|r| r.time >= cutoff_1m).count() as u64;
+        let mut ok_lat: Vec<u64> = rows
+            .iter()
+            .filter(|r| r.status < 400)
+            .map(|r| r.ms)
+            .collect();
+        ok_lat.sort_unstable();
+        let p50 = percentile(&ok_lat, 50);
+        let p95 = percentile(&ok_lat, 95);
+        let p99 = percentile(&ok_lat, 99);
+        format!(
+            concat!(
+                "# HELP polygate_requests_24h Requests in the last 24 hours.\n",
+                "# TYPE polygate_requests_24h gauge\n",
+                "polygate_requests_24h{{result=\"success\"}} {ok}\n",
+                "polygate_requests_24h{{result=\"error\"}} {errors}\n",
+                "# HELP polygate_tokens_24h Tokens in the last 24 hours.\n",
+                "# TYPE polygate_tokens_24h gauge\n",
+                "polygate_tokens_24h{{type=\"input\"}} {input_tokens}\n",
+                "polygate_tokens_24h{{type=\"output\"}} {output_tokens}\n",
+                "# HELP polygate_latency_ms Successful request latency over 24 hours.\n",
+                "# TYPE polygate_latency_ms gauge\n",
+                "polygate_latency_ms{{quantile=\"0.5\"}} {p50}\n",
+                "polygate_latency_ms{{quantile=\"0.95\"}} {p95}\n",
+                "polygate_latency_ms{{quantile=\"0.99\"}} {p99}\n",
+                "# HELP polygate_requests_per_minute Requests in the last minute.\n",
+                "# TYPE polygate_requests_per_minute gauge\n",
+                "polygate_requests_per_minute {rpm}\n",
+                "# HELP polygate_queue Admission queue state.\n",
+                "# TYPE polygate_queue gauge\n",
+                "polygate_queue{{state=\"active\"}} 0\n",
+                "polygate_queue{{state=\"waiting\"}} 0\n",
+                "# HELP polygate_ready 1 when the gateway can serve requests.\n",
+                "# TYPE polygate_ready gauge\n",
+                "polygate_ready {ready_num}\n",
+                "# HELP polygate_models_ready Models that are not unavailable.\n",
+                "# TYPE polygate_models_ready gauge\n",
+                "polygate_models_ready {models_ready}\n",
+                "# HELP polygate_routes_up Enabled routes that are not cooling down.\n",
+                "# TYPE polygate_routes_up gauge\n",
+                "polygate_routes_up {routes_up}\n",
+                "# HELP polygate_uptime_seconds Process uptime.\n",
+                "# TYPE polygate_uptime_seconds counter\n",
+                "polygate_uptime_seconds {uptime_secs}\n",
+            ),
+            ok = ok,
+            errors = errors,
+            input_tokens = input_tokens,
+            output_tokens = output_tokens,
+            p50 = p50,
+            p95 = p95,
+            p99 = p99,
+            rpm = rpm,
+            models_ready = models_ready,
+            routes_up = routes_up,
+            uptime_secs = uptime_secs,
+            ready_num = u8::from(ready),
+        )
+    }
+
     pub fn recent_logs(&self, limit: usize) -> Vec<RequestRecord> {
         self.inner.lock().map_or_else(
             |_| Vec::new(),

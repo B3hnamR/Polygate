@@ -89,6 +89,17 @@ fn json_with_cookie(status: StatusCode, body: Value, cookie: String) -> Response
 }
 
 pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Response {
+    let mut resp = dispatch_inner(state, req).await;
+    resp.headers_mut()
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("nosniff"));
+    resp.headers_mut()
+        .entry(header::REFERRER_POLICY)
+        .or_insert_with(|| HeaderValue::from_static("no-referrer"));
+    resp
+}
+
+async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let method = parts.method;
     let path = parts.uri.path().to_owned();
@@ -99,6 +110,54 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
     }
     if method == Method::GET && path == "/readyz" {
         return admin_write::handle_readyz(&state.backend);
+    }
+    if method == Method::GET && path == "/metrics" {
+        if !is_authed(&state, &headers) {
+            return super::direct::json_response(
+                StatusCode::UNAUTHORIZED,
+                json!({ "error": { "message": "Sign in required", "type": "authentication_error" } }),
+            );
+        }
+        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        let enabled = settings
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let models_ready = state
+            .models
+            .all()
+            .iter()
+            .filter(|m| m.state != super::model_registry::ModelState::Unavailable)
+            .count();
+        let routes_up = settings
+            .get("routes")
+            .and_then(Value::as_array)
+            .map_or(0, |arr| {
+                arr.iter()
+                    .filter(|r| r.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+                    .count()
+            });
+        let text = state.metrics.prometheus_text(
+            now_ms(),
+            state.backend.started.elapsed().as_secs(),
+            enabled,
+            models_ready,
+            routes_up,
+        );
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(
+                header::CONTENT_TYPE,
+                "text/plain; version=0.0.4; charset=utf-8",
+            )
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(axum::body::Body::from(text))
+            .unwrap_or_else(|_| {
+                super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "metrics_build_failed" }),
+                )
+            });
     }
     if method == Method::POST && path == "/admin/login" {
         let ip = headers
