@@ -241,10 +241,26 @@ pub async fn try_handle(
         }
         (&Method::POST, "/admin/warp/rotate")
         | (&Method::POST, "/admin/psiphon/renew")
-        | (&Method::POST, "/admin/psiphon/update")
-        | (&Method::POST, "/admin/surfshark/renew")
-        | (&Method::POST, "/admin/surfshark/update") => {
-            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+        | (&Method::POST, "/admin/surfshark/renew") => {
+            let svc = if path.contains("warp") {
+                "warp"
+            } else if path.contains("psiphon") {
+                "psiphon"
+            } else {
+                "surfshark"
+            };
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(ok_json(super::native_vpn_live::rotate_service(
+                state, svc, &s,
+            )))
+        }
+        (&Method::POST, "/admin/psiphon/update") | (&Method::POST, "/admin/surfshark/update") => {
+            let svc = if path.contains("psiphon") {
+                "psiphon"
+            } else {
+                "surfshark"
+            };
+            Some(ok_json(super::native_vpn_live::update_status(svc)))
         }
         // --- Proxies, pool, relays ---
         (&Method::POST, "/admin/proxies/import") => {
@@ -963,7 +979,17 @@ pub async fn try_handle(
             }
         }
         (&Method::POST, "/admin/https/renew") => {
-            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let https = settings.get("https").cloned().unwrap_or(json!({}));
+            let mode = https.get("mode").and_then(Value::as_str).unwrap_or("off");
+            let domain = https.get("domain").and_then(Value::as_str).unwrap_or("");
+            if mode == "off" || domain.is_empty() {
+                return Some(bad_req("HTTPS is not enabled with a domain to renew"));
+            }
+            Some(ok_json(
+                json!({ "ok": false, "mode": mode, "domain": domain, "error": "ACME renewal requires an active external ACME challenge listener" }),
+            ))
         }
         _ => None,
     }

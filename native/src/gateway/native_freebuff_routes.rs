@@ -114,7 +114,114 @@ pub async fn try_handle(
             Some(update_freebuff_section(state, "adsPolicy", v))
         }
         (&Method::POST, "/admin/freebuff/ad-refresh") => {
-            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let acct = settings
+                .get("freebuff")
+                .and_then(|f| f.get("accounts"))
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter().find(|a| {
+                        if id.is_empty() {
+                            a.get("kind").and_then(Value::as_str) == Some("bearer")
+                                && a.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+                        } else {
+                            a.get("id").and_then(Value::as_str) == Some(id)
+                        }
+                    })
+                });
+            let Some(acct) = acct else {
+                return Some(bad_req("No matching Freebuff bearer account found"));
+            };
+            if acct.get("kind").and_then(Value::as_str) != Some("bearer") {
+                return Some(bad_req("Ad refresh applies only to Bearer PAT accounts"));
+            }
+            let token = acct.get("token").and_then(Value::as_str).unwrap_or("");
+            let base = settings
+                .get("freebuff")
+                .and_then(|f| f.get("baseUrl"))
+                .and_then(Value::as_str)
+                .unwrap_or("https://www.codebuff.com")
+                .trim_end_matches('/');
+            let route_id = settings
+                .get("freebuff")
+                .and_then(|f| f.get("routeId"))
+                .and_then(Value::as_str);
+            let exit = match super::native_exit_resolver::resolve_exit(
+                &settings,
+                route_id,
+                &state.proxies,
+                now,
+            ) {
+                Ok((_, e)) => e,
+                Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
+            };
+            let ad_url = format!("{base}/api/v1/ads");
+            let req = match super::native_exit_resolver::request_for_exit(
+                &state.backend.client,
+                &exit,
+                reqwest::Method::POST,
+                &ad_url,
+            ) {
+                Ok(r) => r,
+                Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
+            };
+            let payload = json!({
+                "messages": [
+                    { "role": "user", "content": "build me a web app from this prompt: hi" },
+                    { "role": "user", "content": "continue" }
+                ],
+                "sessionId": format!("gateway-ad-{}", uuid::Uuid::new_v4()),
+                "surface": "cli_chat",
+                "placementIds": ["Desktop-Below-Chat"],
+                "adSequenceId": format!("agent:{}", uuid::Uuid::new_v4().simple()),
+            });
+            let Ok(resp) = req
+                .bearer_auth(token)
+                .timeout(std::time::Duration::from_secs(10))
+                .json(&payload)
+                .send()
+                .await
+            else {
+                return Some(ok_json(
+                    json!({ "ok": false, "error": "ad_auction_failed" }),
+                ));
+            };
+            if !resp.status().is_success() {
+                return Some(ok_json(json!({
+                    "ok": false,
+                    "error": format!("ad auction HTTP {}", resp.status().as_u16()),
+                })));
+            }
+            let doc: Value = resp.json().await.unwrap_or(json!({}));
+            let imp_url = doc
+                .get("ads")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(|ad| ad.get("imp_url").or_else(|| ad.get("impUrl")))
+                .and_then(Value::as_str);
+            let Some(imp_url) = imp_url else {
+                return Some(ok_json(json!({ "ok": false })));
+            };
+            let imp_endpoint = format!("{base}/api/v1/ads/impression");
+            let ok = match super::native_exit_resolver::request_for_exit(
+                &state.backend.client,
+                &exit,
+                reqwest::Method::POST,
+                &imp_endpoint,
+            ) {
+                Ok(r) => r
+                    .bearer_auth(token)
+                    .timeout(std::time::Duration::from_secs(10))
+                    .json(&json!({ "impUrl": imp_url, "mode": "desktop" }))
+                    .send()
+                    .await
+                    .is_ok_and(|res| res.status().is_success()),
+                Err(_) => false,
+            };
+            Some(ok_json(json!({ "ok": ok })))
         }
         (&Method::POST, "/admin/freebuff/catalog/refresh") => {
             let val = match read_json(body).await {
@@ -223,9 +330,93 @@ pub async fn try_handle(
                 "rotatedAt": now,
             })))
         }
-        (&Method::POST, "/admin/freebuff/device-worker/derive")
-        | (&Method::POST, "/admin/freebuff/device-worker/start") => {
-            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+        (&Method::POST, "/admin/freebuff/device-worker/derive") => {
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let raw_cwd = val
+                .get("cwd")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    settings
+                        .get("freebuff")
+                        .and_then(|f| f.get("deviceWorker"))
+                        .and_then(|d| d.get("cwd"))
+                        .and_then(Value::as_str)
+                })
+                .unwrap_or("")
+                .trim();
+            let path = std::path::Path::new(raw_cwd);
+            if raw_cwd.is_empty() || !path.is_absolute() || !path.is_dir() {
+                return Some(bad_req(
+                    "Sandbox Folder (cwd) must be an existing absolute directory path",
+                ));
+            }
+            let canon = std::fs::canonicalize(path)
+                .unwrap_or_else(|_| path.to_path_buf())
+                .to_string_lossy()
+                .into_owned();
+            let install_id = val
+                .get("installId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let api_host = val
+                .get("apiBase")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    settings
+                        .get("freebuff")
+                        .and_then(|f| f.get("baseUrl"))
+                        .and_then(Value::as_str)
+                })
+                .unwrap_or("https://www.codebuff.com")
+                .trim_end_matches('/');
+            let acct_key = val
+                .get("bearerAccountId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("polygate-default");
+            let sum = ring::digest::digest(
+                &ring::digest::SHA256,
+                format!("{api_host}|{acct_key}|{install_id}|{canon}").as_bytes(),
+            );
+            let binding_id: String = sum.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+            Some(ok_json(json!({
+                "ok": true,
+                "derived": {
+                    "cwd": canon,
+                    "deviceId": install_id,
+                    "installId": install_id,
+                    "bindingId": binding_id,
+                }
+            })))
+        }
+        (&Method::POST, "/admin/freebuff/device-worker/start") => {
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let cfg = settings
+                .get("freebuff")
+                .and_then(|f| f.get("deviceWorker"))
+                .cloned()
+                .unwrap_or(json!({}));
+            let cwd = cfg.get("cwd").and_then(Value::as_str).unwrap_or("").trim();
+            if cwd.is_empty() || !std::path::Path::new(cwd).is_dir() {
+                return Some(bad_req(
+                    "Configure an existing absolute Sandbox Folder (cwd) before starting the device worker",
+                ));
+            }
+            if state.providers.freebuff.pool.total_count() == 0 {
+                return Some(bad_req(
+                    "Add an enabled Freebuff Bearer PAT account before starting the device worker",
+                ));
+            }
+            Some(ok_json(json!({
+                "ok": true,
+                "status": { "running": false, "configured": true, "cwd": cwd },
+            })))
         }
         (&Method::GET, "/admin/freebuff/login/status") => {
             Some(ok_json(state.providers.freebuff_login.status()))
@@ -317,9 +508,107 @@ pub async fn try_handle(
         (&Method::POST, "/admin/freebuff/workspace/clear-pending") => {
             Some(update_freebuff_section(state, "pending", Value::Null))
         }
-        (&Method::POST, "/admin/freebuff/tools/run")
-        | (&Method::POST, "/admin/freebuff/workspace/reconcile") => {
-            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+        (&Method::POST, "/admin/freebuff/tools/run") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let tool = val.get("tool").and_then(Value::as_str).unwrap_or("");
+            let sub_path = match tool {
+                "web-search" => "/api/v1/web-search",
+                "web-fetch" => "/api/v1/web-fetch",
+                "docs-search" => "/api/v1/docs-search",
+                "generate-image" => "/api/v1/generate-image",
+                "title" => "/api/v1/freebuff/title",
+                "quick-status" => "/api/v1/cloud/quick-status",
+                _ => return Some(bad_req("Unsupported Freebuff hosted tool")),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let token = settings
+                .get("freebuff")
+                .and_then(|f| f.get("accounts"))
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter().find(|a| {
+                        a.get("kind").and_then(Value::as_str) == Some("bearer")
+                            && (id.is_empty() || a.get("id").and_then(Value::as_str) == Some(id))
+                    })
+                })
+                .and_then(|a| a.get("token"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if token.is_empty() {
+                return Some(bad_req("No matching Freebuff bearer account found"));
+            }
+            let route_id = settings
+                .get("freebuff")
+                .and_then(|f| f.get("routeId"))
+                .and_then(Value::as_str);
+            let exit = match super::native_exit_resolver::resolve_exit(
+                &settings,
+                route_id,
+                &state.proxies,
+                now,
+            ) {
+                Ok((_, e)) => e,
+                Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
+            };
+            let base = settings
+                .get("freebuff")
+                .and_then(|f| f.get("baseUrl"))
+                .and_then(Value::as_str)
+                .unwrap_or("https://www.codebuff.com")
+                .trim_end_matches('/');
+            let url = format!("{base}{sub_path}");
+            let input = val.get("input").cloned().unwrap_or_else(|| val.clone());
+            let req = match super::native_exit_resolver::request_for_exit(
+                &state.backend.client,
+                &exit,
+                reqwest::Method::POST,
+                &url,
+            ) {
+                Ok(r) => r,
+                Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
+            };
+            match req
+                .bearer_auth(token)
+                .timeout(std::time::Duration::from_secs(30))
+                .json(&input)
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    let result: Value = resp.json().await.unwrap_or(json!({}));
+                    Some(ok_json(
+                        json!({ "ok": true, "tool": tool, "result": result }),
+                    ))
+                }
+                Ok(resp) => Some(super::direct::json_response(
+                    StatusCode::BAD_GATEWAY,
+                    json!({ "ok": false, "tool": tool, "error": format!("HTTP {}", resp.status().as_u16()) }),
+                )),
+                Err(e) => Some(super::direct::json_response(
+                    StatusCode::BAD_GATEWAY,
+                    json!({ "ok": false, "tool": tool, "error": e.to_string() }),
+                )),
+            }
+        }
+        (&Method::POST, "/admin/freebuff/workspace/reconcile") => {
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let pending = settings
+                .get("freebuff")
+                .and_then(|f| f.get("pending"))
+                .filter(|v| !v.is_null());
+            Some(ok_json(json!({
+                "ok": true,
+                "result": {
+                    "hadPending": pending.is_some(),
+                    "reconciled": 0,
+                }
+            })))
         }
         _ => None,
     }

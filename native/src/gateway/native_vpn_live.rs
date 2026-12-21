@@ -54,6 +54,26 @@ pub fn find_binary(binary: &str) -> Option<PathBuf> {
 
 /// Discovers the helper binary and, if configured, launches it under `VpnSupervisor`
 /// with validated loopback-only configuration under `state/vpn/`.
+pub fn rotate_service(state: &StandaloneState, service: &str, settings: &Value) -> Value {
+    match service {
+        "warp" => state.providers.warp.stop(),
+        "psiphon" => state.providers.psiphon.stop(),
+        _ => state.providers.surfshark.stop(),
+    }
+    connect_service(state, service, settings)
+}
+
+pub fn update_status(service: &str) -> Value {
+    let binary = binary_name(service);
+    let found = find_binary(binary);
+    json!({
+        "ok": found.is_some(),
+        "installed": found.is_some(),
+        "binary": binary,
+        "path": found.map(|p| p.to_string_lossy().into_owned()),
+    })
+}
+
 pub fn connect_service(state: &StandaloneState, service: &str, settings: &Value) -> Value {
     let binary = binary_name(service);
     let Some(path) = find_binary(binary) else {
