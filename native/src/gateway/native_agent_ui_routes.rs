@@ -1,0 +1,386 @@
+//! Native Rust handlers for all Wave 1 Agent UI workspace routes (`/admin/agent/*`).
+//! Backs sessions, folders/trust, rules, library, skills, models, and MCP view against
+//! the encrypted vault (`settings.agent`), `AgentJournal`, `ModelRegistry`, and `McpHub`.
+#![allow(dead_code)]
+use super::native_server::StandaloneState;
+use axum::{
+    body::Body,
+    http::{Method, StatusCode},
+    response::Response,
+};
+use serde_json::{Value, json};
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+async fn read_json(body: Body) -> Result<Value, Response> {
+    let bytes = axum::body::to_bytes(body, 2 * 1024 * 1024)
+        .await
+        .map_err(|_| bad_req("too_large"))?;
+    if bytes.is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| bad_req("bad_json"))
+}
+
+fn bad_req(msg: &str) -> Response {
+    super::direct::json_response(StatusCode::BAD_REQUEST, json!({ "error": msg }))
+}
+
+fn ok_json(v: Value) -> Response {
+    super::direct::json_response(StatusCode::OK, v)
+}
+
+fn save_settings(state: &StandaloneState, settings: Value) -> Response {
+    if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+        return super::direct::json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": "save_failed" }),
+        );
+    }
+    ok_json(json!({ "ok": true }))
+}
+
+fn agent_mut(settings: &mut Value) -> &mut serde_json::Map<String, Value> {
+    let root = settings.as_object_mut().expect("settings object");
+    root.entry("agent")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .expect("agent object")
+}
+
+fn load_sessions(settings: &Value) -> Vec<Value> {
+    settings
+        .get("agent")
+        .and_then(|a| a.get("sessions"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+pub async fn try_handle(
+    state: &StandaloneState,
+    method: &Method,
+    path: &str,
+    body: Body,
+) -> Option<Response> {
+    if !path.starts_with("/admin/agent/") {
+        return None;
+    }
+    if path.starts_with("/admin/agent/session/inbox/")
+        || path.starts_with("/admin/agent/session/terminal/")
+    {
+        return Some(ok_json(json!({ "ok": true, "items": [], "output": "" })));
+    }
+    let now = now_ms();
+    match (method, path) {
+        (&Method::GET, "/admin/agent/engine") => Some(ok_json(json!({
+            "state": "not_installed",
+            "installed": false,
+            "version": "",
+            "message": "External agent CLI engine is not installed in native mode.",
+            "problems": [],
+            "backups": true,
+        }))),
+        (&Method::POST, "/admin/agent/engine/install")
+        | (&Method::POST, "/admin/agent/engine/install/cancel")
+        | (&Method::POST, "/admin/agent/engine/stop") => {
+            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+        }
+        (&Method::GET, "/admin/agent/models") => {
+            let models: Vec<Value> = state
+                .models
+                .all()
+                .into_iter()
+                .map(|m| {
+                    let usable = m.state != super::model_registry::ModelState::Unavailable
+                        && m.cooldown_until <= now as f64;
+                    json!({
+                        "id": m.id,
+                        "name": if m.name.is_empty() { m.upstream_id.clone() } else { m.name },
+                        "provider": m.provider_id,
+                        "context": m.context,
+                        "output": 0,
+                        "reasoning": m.reasoning,
+                        "efforts": if m.reasoning { json!(["low", "medium", "high"]) } else { json!([]) },
+                        "usable": usable,
+                    })
+                })
+                .collect();
+            Some(ok_json(json!({
+                "models": models,
+                "modes": {
+                    "plan": "Plan and inspect only",
+                    "edit": "Ask before editing files",
+                    "auto": "Run trusted workspace edits",
+                },
+            })))
+        }
+        (&Method::POST, "/admin/agent/models/sync") => Some(ok_json(json!({
+            "ok": true,
+            "models": state.models.all().len(),
+        }))),
+        (&Method::GET, "/admin/agent/folders") => {
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let folders = s
+                .get("agent")
+                .and_then(|a| a.get("folders"))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            Some(ok_json(json!({ "folders": folders, "scratch": "" })))
+        }
+        (&Method::POST, "/admin/agent/trust/allow") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let folder = val
+                .get("folder")
+                .or_else(|| val.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if folder.is_empty() {
+                return Some(bad_req("missing_folder"));
+            }
+            if let Ok(mut j) = state.agent.lock() {
+                j.trust_workspace(folder);
+            }
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let agent = agent_mut(&mut settings);
+            let list = agent
+                .entry("folders")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .expect("folders array");
+            if let Some(existing) = list
+                .iter_mut()
+                .find(|f| f.get("folder").and_then(Value::as_str) == Some(folder))
+            {
+                if let Some(obj) = existing.as_object_mut() {
+                    obj.insert("trusted".into(), json!(true));
+                }
+            } else {
+                list.push(json!({ "folder": folder, "trusted": true }));
+            }
+            Some(save_settings(state, settings))
+        }
+        (&Method::POST, "/admin/agent/trust/revoke") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let folder = val
+                .get("folder")
+                .or_else(|| val.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if let Ok(mut j) = state.agent.lock() {
+                j.untrust_workspace(folder);
+            }
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            if let Some(list) = agent_mut(&mut settings)
+                .get_mut("folders")
+                .and_then(Value::as_array_mut)
+            {
+                for f in list.iter_mut() {
+                    if f.get("folder").and_then(Value::as_str) == Some(folder)
+                        && let Some(obj) = f.as_object_mut()
+                    {
+                        obj.insert("trusted".into(), json!(false));
+                    }
+                }
+            }
+            Some(save_settings(state, settings))
+        }
+        (&Method::GET, "/admin/agent/mcp") => Some(ok_json(state.mcp.snapshot())),
+        (&Method::GET, "/admin/agent/library") => {
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let lib = s
+                .get("agent")
+                .and_then(|a| a.get("library"))
+                .cloned()
+                .unwrap_or_else(|| json!({ "items": [] }));
+            Some(ok_json(lib))
+        }
+        (&Method::GET, "/admin/agent/skills") => {
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let skills = s
+                .get("agent")
+                .and_then(|a| a.get("skills"))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            Some(ok_json(json!({ "skills": skills })))
+        }
+        (&Method::GET, "/admin/agent/rules") => {
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let rules = s
+                .get("agent")
+                .and_then(|a| a.get("rules"))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            Some(ok_json(json!({ "rules": rules })))
+        }
+        (&Method::POST, "/admin/agent/rules") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let rules = agent_mut(&mut settings)
+                .entry("rules")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .expect("rules array");
+            let id = val
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| Uuid::new_v4().simple().to_string(), str::to_owned);
+            let mut item = val;
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("id".into(), json!(id));
+            }
+            rules.push(item);
+            Some(save_settings(state, settings))
+        }
+        (&Method::POST, "/admin/agent/rules/remove") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            if let Some(rules) = agent_mut(&mut settings)
+                .get_mut("rules")
+                .and_then(Value::as_array_mut)
+            {
+                rules.retain(|r| r.get("id").and_then(Value::as_str) != Some(id));
+            }
+            Some(save_settings(state, settings))
+        }
+        (&Method::GET, "/admin/agent/sessions") => {
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(ok_json(json!({ "sessions": load_sessions(&s), "failed": 0 })))
+        }
+        (&Method::POST, "/admin/agent/session/create") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let session = json!({
+                "id": Uuid::new_v4().simple().to_string(),
+                "title": val.get("title").and_then(Value::as_str).unwrap_or("New session"),
+                "mode": val.get("mode").and_then(Value::as_str).unwrap_or("edit"),
+                "model": val.get("model").and_then(Value::as_str).unwrap_or("auto"),
+                "effort": val.get("effort").and_then(Value::as_str).unwrap_or(""),
+                "folder": val.get("folder").and_then(Value::as_str).unwrap_or(""),
+                "created": now,
+            });
+            agent_mut(&mut settings)
+                .entry("sessions")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .expect("sessions array")
+                .insert(0, session.clone());
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "save_failed" }),
+                ));
+            }
+            Some(ok_json(json!({ "ok": true, "session": session })))
+        }
+        (&Method::GET, "/admin/agent/session") => Some(ok_json(json!({
+            "items": [],
+            "approvals": [],
+            "todos": [],
+        }))),
+        (&Method::POST, "/admin/agent/session/rename")
+        | (&Method::POST, "/admin/agent/session/mode")
+        | (&Method::POST, "/admin/agent/session/model") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let field = if path.ends_with("/rename") {
+                "title"
+            } else if path.ends_with("/mode") {
+                "mode"
+            } else {
+                "model"
+            };
+            if let Some(list) = agent_mut(&mut settings)
+                .get_mut("sessions")
+                .and_then(Value::as_array_mut)
+                && let Some(item) = list
+                    .iter_mut()
+                    .find(|s| s.get("id").and_then(Value::as_str) == Some(id))
+                && let Some(obj) = item.as_object_mut()
+                && let Some(v) = val.get(field).cloned()
+            {
+                obj.insert(field.into(), v);
+            }
+            Some(save_settings(state, settings))
+        }
+        (&Method::POST, "/admin/agent/session/delete") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            if let Some(list) = agent_mut(&mut settings)
+                .get_mut("sessions")
+                .and_then(Value::as_array_mut)
+            {
+                list.retain(|s| s.get("id").and_then(Value::as_str) != Some(id));
+            }
+            Some(save_settings(state, settings))
+        }
+        (&Method::GET, "/admin/agent/events") => Some(ok_json(json!({ "events": [] }))),
+        (&Method::GET, "/admin/agent/session/changes") => Some(ok_json(json!({ "changes": [] }))),
+        (&Method::GET, "/admin/agent/session/children") => Some(ok_json(json!({ "children": [] }))),
+        (&Method::GET, "/admin/agent/session/forms") => Some(ok_json(json!({ "forms": [] }))),
+        (&Method::GET, "/admin/agent/session/git") => {
+            Some(ok_json(json!({ "repo": false, "files": [] })))
+        }
+        (&Method::GET, "/admin/agent/session/terminal") => {
+            Some(ok_json(json!({ "sessions": [], "output": "" })))
+        }
+        (&Method::POST, "/admin/agent/session/prompt")
+        | (&Method::POST, "/admin/agent/session/approve")
+        | (&Method::POST, "/admin/agent/session/cancel")
+        | (&Method::POST, "/admin/agent/session/form")
+        | (&Method::POST, "/admin/agent/session/project")
+        | (&Method::POST, "/admin/agent/session/project/source")
+        | (&Method::POST, "/admin/agent/session/recording/resolve")
+        | (&Method::POST, "/admin/agent/session/undo") => {
+            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+        }
+        _ => None,
+    }
+}

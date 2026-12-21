@@ -888,5 +888,70 @@ mod tests {
                 .status(),
             200
         );
+        // Wave 1 Agent UI routes (sessions, trust, rules, models, engine).
+        let eng: Value = client
+            .get(format!("{base}/admin/agent/engine"))
+            .header("cookie", &cookie_pair)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(eng["state"], "not_installed");
+        let created: Value = client
+            .post(format!("{base}/admin/agent/session/create"))
+            .header("cookie", &cookie_pair)
+            .json(&json!({ "title": "Night test", "folder": "C:\\demo" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let sid = created["session"]["id"].as_str().unwrap().to_owned();
+        let sess_list: Value = client
+            .get(format!("{base}/admin/agent/sessions"))
+            .header("cookie", &cookie_pair)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sess_list["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            client
+                .post(format!("{base}/admin/agent/session/delete"))
+                .header("cookie", &cookie_pair)
+                .json(&json!({ "id": sid }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/admin/agent/trust/allow"))
+                .header("cookie", &cookie_pair)
+                .json(&json!({ "folder": "C:\\demo" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/admin/agent/trust/revoke"))
+                .header("cookie", &cookie_pair)
+                .json(&json!({ "folder": "C:\\demo" }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
     }
 }

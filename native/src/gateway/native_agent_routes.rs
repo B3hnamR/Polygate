@@ -200,6 +200,9 @@ pub async fn try_handle(
             }
         }
         _ => {
+            if path.starts_with("/admin/agent/") {
+                return super::native_agent_ui_routes::try_handle(state, method, path, body).await;
+            }
             let bytes = match axum::body::to_bytes(body, 2 * 1024 * 1024).await {
                 Ok(b) => b,
                 Err(_) => return None,

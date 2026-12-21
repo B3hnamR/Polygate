@@ -57,6 +57,11 @@ impl AgentJournal {
         }
     }
 
+    pub fn untrust_workspace(&mut self, root: &str) {
+        let norm = normalize_root(root);
+        self.trusted_roots.remove(&norm);
+    }
+
     pub fn is_trusted(&self, root: &str) -> bool {
         self.trusted_roots.contains(&normalize_root(root))
     }
