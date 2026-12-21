@@ -299,10 +299,15 @@ pub async fn handle_chat_completions_for(
                 {
                     Ok((resp, _, _)) => {
                         let status = resp.status().as_u16();
-                        let text = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+                        let raw = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
                             .await
                             .map(|b| String::from_utf8_lossy(&b).into_owned())
                             .unwrap_or_default();
+                        let text = if status < 400 {
+                            super::native_streaming::collect_sse_to_chat_completion(&cand.id, &raw)
+                        } else {
+                            raw
+                        };
                         Ok((status, text))
                     }
                     Err(s) => Err(format!("HTTP {s}")),

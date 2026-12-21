@@ -69,8 +69,8 @@ impl OpenCodeService {
             .as_deref()
             .and_then(|p| IdentityState::load(p).ok())
             .unwrap_or_else(|| IdentityState {
-                version: "2.6.3".to_owned(),
-                user_agent: "opencode/latest/2.6.3/cli".to_owned(),
+                version: "2.6.6".to_owned(),
+                user_agent: "opencode/latest/2.6.6/cli".to_owned(),
                 chat_url: Some(DEFAULT_CHAT_URL.to_owned()),
                 responses_url: Some(DEFAULT_RESPONSES_URL.to_owned()),
                 models_url: Some(DEFAULT_MODELS_URL.to_owned()),
@@ -78,6 +78,7 @@ impl OpenCodeService {
             });
         let mut fingerprint_defs = BTreeMap::new();
         fingerprint_defs.insert("read".to_owned(), opencode_tools::default_read_tool_def());
+        fingerprint_defs.insert("shell".to_owned(), opencode_tools::default_shell_tool_def());
         Self {
             config,
             identity: RwLock::new(initial),
@@ -172,6 +173,16 @@ impl OpenCodeService {
             flat,
         );
         if let Some(obj) = body.as_object_mut() {
+            // Match `vendor/bridge/server.js` 2.6.x CLI shape: `max_completion_tokens`,
+            // `stream: true`, and `stream_options: { include_usage: true }`.
+            if !flat {
+                if let Some(mt) = obj.remove("max_tokens") {
+                    obj.entry("max_completion_tokens").or_insert(mt);
+                }
+                obj.insert("stream".into(), json!(true));
+                obj.entry("stream_options")
+                    .or_insert_with(|| json!({ "include_usage": true }));
+            }
             obj.insert("tools".into(), Value::Array(prep.tools.clone()));
             if !prep.placeholder_note.is_empty() {
                 if flat {
@@ -212,6 +223,11 @@ impl OpenCodeService {
         body: Value,
         now_ms: u64,
     ) -> Result<(Response, PreparedTools, bool), StatusCode> {
+        let resolved_project = if project_id.is_empty() || project_id == "polygate" {
+            super::opencode_framing::project_id_for_cwd()
+        } else {
+            project_id.to_owned()
+        };
         let (prepared_body, prep) = self.prepare_body(body, false);
         let snap = self.snapshot();
         let url = snap
@@ -225,7 +241,7 @@ impl OpenCodeService {
                 url,
                 exit: clone_exit(&exit),
                 client_kind: client_kind.to_owned(),
-                project_id: project_id.to_owned(),
+                project_id: resolved_project.clone(),
                 user_agent: snap.user_agent.clone(),
                 incoming_headers: incoming_headers.clone(),
                 body: prepared_body.clone(),
@@ -271,7 +287,7 @@ impl OpenCodeService {
                 url,
                 exit,
                 client_kind: client_kind.to_owned(),
-                project_id: project_id.to_owned(),
+                project_id: resolved_project,
                 user_agent: fresh.user_agent.clone(),
                 incoming_headers,
                 body: prepared_body,
@@ -347,7 +363,7 @@ mod tests {
                             .unwrap();
                         assert!(plain.contains("\"name\":\"read\""));
                         if n == 0 {
-                            assert!(ua.contains("2.6.3"));
+                            assert!(ua.contains("2.6.6"));
                             (
                                 StatusCode::UPGRADE_REQUIRED,
                                 r#"{"error":{"type":"UpgradeRequired"}}"#,
@@ -388,7 +404,7 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert!(retried);
-        assert_eq!(prep.appended, vec!["read"]);
+        assert_eq!(prep.appended, vec!["read", "shell"]);
         assert_eq!(svc.snapshot().version, "2.9.0");
         assert_eq!(svc.active_free_models(), vec!["glm-5.3-flash"]);
         assert!(cache.is_file());

@@ -15,6 +15,9 @@ const GATE_ANCHORS: &[&str] = &[
     "x-opencode-client",
     "x-opencode-project",
     "x-opencode-session",
+    "x-opencode-session-id",
+    "x-session-affinity",
+    "x-session-id",
 ];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

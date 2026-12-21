@@ -108,6 +108,73 @@ pub fn single_chunk_sse(model_id: &str, text: &str) -> Response {
     resp
 }
 
+/// Collects OpenAI Chat Completions SSE (`data: {...}`) back into a single JSON
+/// `chat.completion` payload so non-streaming callers can still send `stream: true` upstream.
+pub fn collect_sse_to_chat_completion(model_id: &str, raw: &str) -> String {
+    if !raw.contains("\ndata:") && !raw.starts_with("data:") {
+        return raw.to_owned();
+    }
+    let mut id = "chatcmpl-native".to_owned();
+    let mut content = String::new();
+    let mut reasoning = String::new();
+    let mut finish_reason = Value::String("stop".to_owned());
+    let mut usage: Option<Value> = None;
+    for line in raw.lines() {
+        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+            continue;
+        };
+        if data.is_empty() || data == "[DONE]" {
+            continue;
+        }
+        let Ok(ev) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        if let Some(eid) = ev.get("id").and_then(Value::as_str)
+            && !eid.is_empty()
+        {
+            id = eid.to_owned();
+        }
+        if let Some(u) = ev.get("usage").filter(|u| u.is_object()) {
+            usage = Some(u.clone());
+        }
+        if let Some(choice) = ev.get("choices").and_then(|c| c.get(0)) {
+            if let Some(fr) = choice.get("finish_reason").filter(|v| !v.is_null()) {
+                finish_reason = fr.clone();
+            }
+            if let Some(delta) = choice.get("delta") {
+                if let Some(c) = delta.get("content").and_then(Value::as_str) {
+                    content.push_str(c);
+                }
+                if let Some(r) = delta
+                    .get("reasoning_content")
+                    .or_else(|| delta.get("reasoning"))
+                    .and_then(Value::as_str)
+                {
+                    reasoning.push_str(r);
+                }
+            }
+        }
+    }
+    let mut message = serde_json::Map::new();
+    message.insert("role".into(), json!("assistant"));
+    message.insert("content".into(), json!(content));
+    if !reasoning.is_empty() {
+        message.insert("reasoning_content".into(), json!(reasoning));
+    }
+    let mut doc = serde_json::Map::new();
+    doc.insert("id".into(), json!(id));
+    doc.insert("object".into(), json!("chat.completion"));
+    doc.insert("model".into(), json!(model_id));
+    doc.insert(
+        "choices".into(),
+        json!([{ "index": 0, "message": Value::Object(message), "finish_reason": finish_reason }]),
+    );
+    if let Some(u) = usage {
+        doc.insert("usage".into(), u);
+    }
+    Value::Object(doc).to_string()
+}
+
 pub fn extract_text_from_reply(raw: &str) -> String {
     serde_json::from_str::<Value>(raw)
         .ok()

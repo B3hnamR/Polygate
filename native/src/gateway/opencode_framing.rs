@@ -34,11 +34,47 @@ pub fn build_trace_headers() -> (String, String) {
     )
 }
 
-/// Generates a v2-gate-compliant session ID (`ses_` + 26 hex chars = 30 chars total).
+/// Generates a v2-gate-compliant session ID matching `vendor/bridge/identity.js`:
+/// `ses_<12 hex descending timestamp><14 base62>` (30 chars total).
 pub fn generate_session_id() -> String {
-    let mut raw = [0u8; 13];
-    let _ = SystemRandom::new().fill(&mut raw);
-    format!("ses_{}", hex_lower(&raw))
+    const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0u64, |d| d.as_millis() as u64);
+    let time = !((now_ms.wrapping_mul(0x1000)).wrapping_add(1));
+    let mut ts_bytes = [0u8; 6];
+    for (i, slot) in ts_bytes.iter_mut().enumerate() {
+        *slot = ((time >> (40 - 8 * i)) & 0xff) as u8;
+    }
+    let mut rand = [0u8; 14];
+    let _ = SystemRandom::new().fill(&mut rand);
+    let mut tail = String::with_capacity(14);
+    for b in rand {
+        tail.push(BASE62[(b % 62) as usize] as char);
+    }
+    format!("ses_{}{tail}", hex_lower(&ts_bytes))
+}
+
+/// Derives a CLI-compatible 40-char SHA-1 `x-opencode-project` ID (cached per process),
+/// checking an `opencode` marker file in cwd before hashing `directory:<cwd>`.
+pub fn project_id_for_cwd() -> String {
+    use std::sync::OnceLock;
+    static CACHED: OnceLock<String> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let marker = cwd.join("opencode");
+            if let Ok(raw) = std::fs::read_to_string(&marker) {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_owned();
+                }
+            }
+            let key = format!("directory:{}", cwd.to_string_lossy());
+            let sum = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, key.as_bytes());
+            hex_lower(sum.as_ref())
+        })
+        .clone()
 }
 
 /// Compresses a UTF-8 JSON POST body with gzip matching `zlib.gzipSync`.
@@ -137,6 +173,12 @@ mod tests {
         let sid = generate_session_id();
         assert!(sid.starts_with("ses_"));
         assert_eq!(sid.len(), 30);
+        assert!(sid[4..16].bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(sid[16..].bytes().all(|b| b.is_ascii_alphanumeric()));
+
+        let proj = project_id_for_cwd();
+        assert_eq!(proj.len(), 40);
+        assert!(proj.bytes().all(|b| b.is_ascii_hexdigit()));
     }
 
     #[test]
