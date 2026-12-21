@@ -755,6 +755,19 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .await
         .unwrap();
     assert_eq!(same_origin.status(), 200);
+
+    // Legacy POST /v1/completions translates prompt -> messages -> text_completion.
+    let cmpl: Value = client
+        .post(format!("{base}/v1/completions"))
+        .json(&json!({ "model": "oa/m-live", "prompt": "say hi" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cmpl["object"], "text_completion");
+    assert_eq!(cmpl["choices"][0]["text"], "ok");
     let wb_insp: Value = client
         .post(format!("{base}/admin/workbuddy/inspect"))
         .header("authorization", auth)

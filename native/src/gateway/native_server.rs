@@ -599,6 +599,17 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
     if method == Method::POST && path == "/v1/messages/count_tokens" {
         return super::native_protocols::handle_count_tokens(body).await;
     }
+    if method == Method::POST && path == "/v1/completions" {
+        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        let key_label = super::native_protocols::matched_key_label(&settings, &headers);
+        return super::native_protocols::handle_protocol_chat(
+            &state,
+            "completions",
+            &key_label,
+            body,
+        )
+        .await;
+    }
     if method == Method::POST && path == "/v1/messages" {
         let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
         let key_label = super::native_protocols::matched_key_label(&settings, &headers);

@@ -122,6 +122,26 @@ pub async fn handle_protocol_chat(
             json!({ "error": { "message": "Invalid JSON body", "type": "invalid_request_error" } }),
         );
     };
+    if kind == "completions"
+        && payload.get("messages").is_none()
+        && let Some(prompt) = payload.get("prompt").cloned()
+    {
+        let text = match prompt {
+            Value::String(s) => s,
+            Value::Array(arr) => arr
+                .into_iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        };
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert(
+                "messages".into(),
+                json!([{ "role": "user", "content": text }]),
+            );
+        }
+    }
     if kind == "responses"
         && payload.get("messages").is_none()
         && let Some(input) = payload.get("input").cloned()
@@ -134,6 +154,10 @@ pub async fn handle_protocol_chat(
         if let Some(obj) = payload.as_object_mut() {
             obj.insert("messages".into(), messages);
         }
+    }
+    if let Some(obj) = payload.as_object_mut() {
+        // Projection below parses a collected JSON chat completion.
+        obj.insert("stream".into(), json!(false));
     }
     let normalized = serde_json::to_vec(&payload).unwrap_or_else(|_| b"{}".to_vec());
     let resp = super::native_inference::handle_chat_completions_for(
@@ -169,6 +193,23 @@ pub async fn handle_protocol_chat(
             "model": model,
             "content": [{ "type": "text", "text": text }],
             "stop_reason": "end_turn",
+        })
+    } else if kind == "completions" {
+        json!({
+            "id": parsed.get("id").cloned().unwrap_or_else(|| json!("cmpl_native")),
+            "object": "text_completion",
+            "model": model,
+            "choices": [{
+                "text": text,
+                "index": 0,
+                "finish_reason": parsed
+                    .get("choices")
+                    .and_then(|c| c.get(0))
+                    .and_then(|c| c.get("finish_reason"))
+                    .cloned()
+                    .unwrap_or_else(|| json!("stop")),
+            }],
+            "usage": parsed.get("usage").cloned().unwrap_or_else(|| json!({})),
         })
     } else {
         json!({
