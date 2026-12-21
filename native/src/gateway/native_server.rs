@@ -45,6 +45,7 @@ pub struct StandaloneState {
     pub proxies: ProxyPool,
     pub relays: RelayPool,
     pub captcha_cards: super::native_captcha_cards::CaptchaCardHub,
+    pub zai_generator: super::native_zai_generator::ZaiGeneratorHub,
 }
 
 fn now_ms() -> u64 {
@@ -453,18 +454,22 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             .query()
             .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("id=")))
             .unwrap_or("");
-        let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-        let logs = s
-            .get("zai")
-            .and_then(|z| z.get("workers"))
-            .and_then(Value::as_array)
-            .and_then(|arr| {
-                arr.iter()
-                    .find(|w| w.get("id").and_then(Value::as_str) == Some(id))
-            })
-            .and_then(|w| w.get("logs"))
-            .cloned()
-            .unwrap_or_else(|| json!([]));
+        let live_logs = state.zai_generator.logs_for(id);
+        let logs = if !live_logs.is_empty() {
+            json!(live_logs)
+        } else {
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            s.get("zai")
+                .and_then(|z| z.get("workers"))
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|w| w.get("id").and_then(Value::as_str) == Some(id))
+                })
+                .and_then(|w| w.get("logs"))
+                .cloned()
+                .unwrap_or_else(|| json!([]))
+        };
         return super::direct::json_response(StatusCode::OK, json!({ "id": id, "logs": logs }));
     }
     if method == Method::GET && path == "/admin/agent/session" {

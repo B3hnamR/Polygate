@@ -1,0 +1,585 @@
+//! Native Bun-free supervisor for the Python Z.ai signup generator (`resources/generator/main.py`).
+//! Replaces worker spawning, env wiring, log confinement, and lifecycle controls from
+//! `backend/providers/zai/generator.ts` without Bun or shell invocation.
+#![allow(dead_code)]
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::oneshot;
+
+const MAX_LOGS: usize = 500;
+const MAX_WORKERS: usize = 25;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+#[derive(Clone, Debug)]
+struct WorkerRecord {
+    id: String,
+    kind: String,
+    status: String,
+    started_at: u64,
+    finished_at: u64,
+    exit_code: Option<i32>,
+    ip_source: String,
+    proxy_used: String,
+    imported: usize,
+    log_file: PathBuf,
+    password: Option<String>,
+    logs: VecDeque<String>,
+    stop_tx: Option<Arc<Mutex<Option<oneshot::Sender<()>>>>>,
+}
+
+impl WorkerRecord {
+    fn to_public(&self) -> Value {
+        let recent: Vec<String> = self
+            .logs
+            .iter()
+            .rev()
+            .take(80)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let has_log =
+            self.status != "running" && self.status != "stopped" && self.log_file.is_file();
+        json!({
+            "id": self.id,
+            "kind": self.kind,
+            "status": self.status,
+            "startedAt": self.started_at,
+            "finishedAt": self.finished_at,
+            "exitCode": self.exit_code,
+            "ipSource": self.ip_source,
+            "proxyUsed": self.proxy_used,
+            "imported": self.imported,
+            "logs": recent,
+            "hasPassword": self.status == "finished" && self.password.as_deref().is_some_and(|s| !s.is_empty()),
+            "hasLog": has_log,
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct ZaiGeneratorHub {
+    workers: Arc<Mutex<BTreeMap<String, WorkerRecord>>>,
+    seq: Arc<AtomicU64>,
+}
+
+pub fn generator_output_dir(state_dir: &Path) -> PathBuf {
+    let dir = state_dir.join("zai").join("generator");
+    let _ = std::fs::create_dir_all(dir.join("results"));
+    let _ = std::fs::create_dir_all(dir.join("logs").join("workers"));
+    dir
+}
+
+/// Locates `resources/generator/main.py` using optional configured override, cwd, or exe dir.
+pub fn find_generator_dir(settings: &Value) -> Option<PathBuf> {
+    if let Some(custom) = settings
+        .get("zai")
+        .and_then(|z| z.get("generator"))
+        .and_then(|g| g.get("zcodeautoDir"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let p = PathBuf::from(custom);
+        if p.join("main.py").is_file() {
+            return Some(p);
+        }
+    }
+    let mut roots = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.join("resources").join("generator"));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        roots.push(dir.join("resources").join("generator"));
+        if let Some(parent) = dir.parent() {
+            roots.push(parent.join("resources").join("generator"));
+        }
+    }
+    roots.into_iter().find(|p| p.join("main.py").is_file())
+}
+
+/// Resolves a usable Python interpreter (configured override, zai genenv, bundled python, or PATH).
+pub fn resolve_python_exe(state_dir: &Path, settings: &Value) -> Option<PathBuf> {
+    if let Some(custom) = settings
+        .get("zai")
+        .and_then(|z| z.get("generator"))
+        .and_then(|g| g.get("pythonExe"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let p = PathBuf::from(custom);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let rel = if cfg!(windows) {
+        PathBuf::from("Scripts").join("python.exe")
+    } else {
+        PathBuf::from("bin").join("python3")
+    };
+    let genenv = state_dir.join("genenv").join(&rel);
+    if genenv.is_file() {
+        return Some(genenv);
+    }
+    let alt_genenv = state_dir
+        .join("providers")
+        .join("zai")
+        .join("genenv")
+        .join(&rel);
+    if alt_genenv.is_file() {
+        return Some(alt_genenv);
+    }
+    let path_var = std::env::var_os("PATH")?;
+    let names: &[&str] = if cfg!(windows) {
+        &["python.exe", "python3.exe"]
+    } else {
+        &["python3", "python"]
+    };
+    for dir in std::env::split_paths(&path_var) {
+        for name in names {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn usable_mail_domains(settings: &Value) -> (String, String, Vec<String>) {
+    let mail = settings
+        .get("zai")
+        .and_then(|z| z.get("mail"))
+        .cloned()
+        .unwrap_or(json!({}));
+    let inbox_url = mail
+        .get("inboxUrl")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let inbox_secret = mail
+        .get("inboxSecret")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let blocked: Vec<String> = mail
+        .get("blockedDomains")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut domains = Vec::new();
+    if let Some(arr) = mail.get("domains").and_then(Value::as_array) {
+        for d in arr.iter().filter_map(Value::as_str) {
+            let clean = d.trim().to_ascii_lowercase();
+            if !clean.is_empty() && !blocked.contains(&clean) && !domains.contains(&clean) {
+                domains.push(clean);
+            }
+        }
+    } else if let Some(d) = mail
+        .get("domain")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && !blocked.contains(s))
+    {
+        domains.push(d);
+    }
+    (inbox_url, inbox_secret, domains)
+}
+
+impl ZaiGeneratorHub {
+    pub fn list_workers(&self) -> Vec<Value> {
+        let Ok(guard) = self.workers.lock() else {
+            return Vec::new();
+        };
+        let mut out: Vec<(u64, Value)> = guard
+            .values()
+            .map(|w| (w.started_at, w.to_public()))
+            .collect();
+        out.sort_by_key(|a| std::cmp::Reverse(a.0));
+        out.into_iter().map(|(_, v)| v).collect()
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.workers
+            .lock()
+            .is_ok_and(|g| g.values().any(|w| w.status == "running"))
+    }
+
+    pub fn logs_for(&self, id: &str) -> Vec<String> {
+        self.workers
+            .lock()
+            .ok()
+            .and_then(|g| g.get(id).map(|w| w.logs.iter().cloned().collect()))
+            .unwrap_or_default()
+    }
+
+    pub fn stop(&self, id: Option<&str>) -> Value {
+        let mut stopped = 0usize;
+        if let Ok(mut guard) = self.workers.lock() {
+            for (wid, w) in guard.iter_mut() {
+                if id.is_some_and(|t| t != wid) || w.status != "running" {
+                    continue;
+                }
+                w.status = "stopped".to_owned();
+                w.finished_at = now_ms();
+                if let Some(slot) = w.stop_tx.take()
+                    && let Ok(mut s) = slot.lock()
+                    && let Some(tx) = s.take()
+                {
+                    let _ = tx.send(());
+                }
+                stopped += 1;
+            }
+        }
+        json!({ "ok": true, "stopped": stopped, "running": self.is_running() })
+    }
+
+    pub fn remove(&self, id: &str) -> Value {
+        let mut removed = false;
+        if let Ok(mut guard) = self.workers.lock()
+            && guard.get(id).is_some_and(|w| w.status != "running")
+        {
+            removed = guard.remove(id).is_some();
+        }
+        json!({ "ok": removed })
+    }
+
+    pub fn clear_finished(&self, kind: Option<&str>) -> Value {
+        let mut cleared = 0usize;
+        if let Ok(mut guard) = self.workers.lock() {
+            let before = guard.len();
+            guard.retain(|_, w| w.status == "running" || kind.is_some_and(|k| w.kind != k));
+            cleared = before.saturating_sub(guard.len());
+        }
+        json!({ "ok": true, "cleared": cleared })
+    }
+
+    /// Reads strictly confined worker details (password, log text, or open-log).
+    pub fn worker_details(
+        &self,
+        state_dir: &Path,
+        id: &str,
+        started_at: Option<u64>,
+        action: &str,
+    ) -> Result<Value, (u16, &'static str)> {
+        let (status, password, log_file) = {
+            let guard = self.workers.lock().map_err(|_| (500, "lock_failed"))?;
+            let Some(w) = guard.get(id) else {
+                return Err((404, "Worker is no longer available"));
+            };
+            if started_at.is_some_and(|ts| ts != w.started_at) {
+                return Err((404, "Worker is no longer available"));
+            }
+            (w.status.clone(), w.password.clone(), w.log_file.clone())
+        };
+        if status == "running" || status == "stopped" {
+            return Err((409, "Wait for the worker to finish"));
+        }
+        if action == "password" {
+            let Some(pw) = password.filter(|s| !s.is_empty()) else {
+                return Err((404, "No signup password was saved for this worker"));
+            };
+            return Ok(json!({ "password": pw }));
+        }
+        let log_dir = generator_output_dir(state_dir).join("logs").join("workers");
+        let canon_dir =
+            std::fs::canonicalize(&log_dir).map_err(|_| (404, "Worker log file is unavailable"))?;
+        let canon_file = std::fs::canonicalize(&log_file)
+            .map_err(|_| (404, "Worker log file is unavailable"))?;
+        if canon_file.parent() != Some(canon_dir.as_path())
+            || canon_file
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_none_or(|e| !e.eq_ignore_ascii_case("log"))
+            || !canon_file.is_file()
+        {
+            return Err((404, "Worker log file is unavailable"));
+        }
+        if action == "open-log" {
+            if !cfg!(windows) {
+                return Err((
+                    400,
+                    "Opening the file directly requires Windows. Use Copy log instead.",
+                ));
+            }
+            open::that(&canon_file).map_err(|_| (409, "Could not access the worker log file"))?;
+            return Ok(json!({ "opened": true }));
+        }
+        let text = std::fs::read_to_string(&canon_file)
+            .map_err(|_| (409, "Could not access the worker log file"))?;
+        Ok(json!({ "log": text }))
+    }
+
+    pub fn start_manual(
+        &self,
+        state_dir: &Path,
+        settings: &Value,
+        opts: &Value,
+        hub_url: &str,
+        hub_token: &str,
+    ) -> Result<Vec<String>, String> {
+        let (inbox_url, inbox_secret, domains) = usable_mail_domains(settings);
+        if inbox_url.is_empty() {
+            return Err("Finish Email setup (deploy Mail Worker, configure domain routing, and check domain delivery) before generating accounts.".to_owned());
+        }
+        if domains.is_empty() {
+            return Err("No usable email domains remain (all configured domains were blocked by Z.ai). Add another domain or clear blocked domains.".to_owned());
+        }
+        let gen_dir = find_generator_dir(settings).ok_or_else(|| {
+            "Z.ai generator scripts (resources/generator/main.py) were not found.".to_owned()
+        })?;
+        let python = resolve_python_exe(state_dir, settings).ok_or_else(|| {
+            "Python runtime not found. Open Doctor -> Prepare Python environment first.".to_owned()
+        })?;
+
+        let count = opts
+            .get("count")
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            .clamp(1, 8) as usize;
+        let out_dir = generator_output_dir(state_dir);
+        let log_dir = out_dir.join("logs").join("workers");
+        let captcha =
+            opts.get("captcha")
+                .and_then(Value::as_str)
+                .unwrap_or(if cfg!(target_os = "linux") {
+                    "ai"
+                } else {
+                    "manual"
+                });
+        let pinned = opts
+            .get("pinnedProxy")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let ip_source = opts
+            .get("ipSources")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(Value::as_str)
+            .unwrap_or("direct");
+
+        let mut started = Vec::new();
+        for _ in 0..count {
+            let n = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+            let now = now_ms();
+            let id = format!("w-{n}-{now}");
+            let log_file = log_dir.join(format!("{id}.log"));
+            let (stop_tx, stop_rx) = oneshot::channel::<()>();
+            let stop_slot = Arc::new(Mutex::new(Some(stop_tx)));
+
+            let mut cmd = Command::new(&python);
+            cmd.arg(gen_dir.join("main.py"))
+                .current_dir(&gen_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            for (k, _) in std::env::vars_os() {
+                let name = k.to_string_lossy();
+                if name.starts_with("ZAI_")
+                    || name.eq_ignore_ascii_case("http_proxy")
+                    || name.eq_ignore_ascii_case("https_proxy")
+                    || name.eq_ignore_ascii_case("all_proxy")
+                    || name.eq_ignore_ascii_case("no_proxy")
+                {
+                    cmd.env_remove(k);
+                }
+            }
+            cmd.env("PYTHONUNBUFFERED", "1")
+                .env("ZAI_OUTPUT_DIR", &out_dir)
+                .env("ZAI_WORKER_ID", &id)
+                .env("ZAI_OUT_SUFFIX", &id)
+                .env("ZAI_LOG_FILE", &log_file)
+                .env("ZAI_INBOX_URL", &inbox_url)
+                .env("ZAI_INBOX_SECRET", &inbox_secret)
+                .env("ZAI_MAIL_DOMAINS", domains.join(","))
+                .env("ZAI_MAIL_DOMAIN", &domains[0])
+                .env("ZAI_MANUAL", if captcha == "manual" { "1" } else { "0" })
+                .env("ZAI_INVITE_CODE", "")
+                .env("ZAI_CLAIM500", "0")
+                .env("ZAI_USE_POOL", if ip_source == "pool" { "1" } else { "0" })
+                .env("ZAI_PROXY", if pinned.is_empty() { "0" } else { pinned })
+                .env(
+                    "ZAI_REQUIRE_PROXY",
+                    if pinned.is_empty() { "0" } else { "1" },
+                );
+            if captcha == "cards" {
+                cmd.env("ZAI_CAPTCHA_STRATEGY", "cards")
+                    .env("ZAI_CAPTCHA_HUB_URL", hub_url)
+                    .env("ZAI_CAPTCHA_HUB_TOKEN", hub_token);
+            } else if captcha != "manual" {
+                cmd.env(
+                    "ZAI_CAPTCHA_STRATEGY",
+                    if captcha == "mint" { "auto" } else { captcha },
+                );
+            }
+            if let Some(claim_start) = opts.get("claimStart").and_then(Value::as_bool) {
+                cmd.env("ZAI_CLAIM_START", if claim_start { "1" } else { "0" });
+            }
+
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("Failed to spawn Python worker: {e}"))?;
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
+            if let Ok(mut guard) = self.workers.lock() {
+                if guard.len() >= MAX_WORKERS
+                    && let Some(oldest) = guard
+                        .iter()
+                        .find(|(_, w)| w.status != "running")
+                        .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&oldest);
+                }
+                guard.insert(
+                    id.clone(),
+                    WorkerRecord {
+                        id: id.clone(),
+                        kind: "manual".to_owned(),
+                        status: "running".to_owned(),
+                        started_at: now,
+                        finished_at: 0,
+                        exit_code: None,
+                        ip_source: ip_source.to_owned(),
+                        proxy_used: pinned.to_owned(),
+                        imported: 0,
+                        log_file,
+                        password: None,
+                        logs: VecDeque::new(),
+                        stop_tx: Some(stop_slot),
+                    },
+                );
+            }
+
+            let workers_arc = self.workers.clone();
+            let wid = id.clone();
+            tokio::spawn(async move {
+                let push =
+                    |arc: &Arc<Mutex<BTreeMap<String, WorkerRecord>>>, wid: &str, line: String| {
+                        if let Ok(mut g) = arc.lock()
+                            && let Some(w) = g.get_mut(wid)
+                        {
+                            if w.logs.len() >= MAX_LOGS {
+                                w.logs.pop_front();
+                            }
+                            w.logs.push_back(line);
+                        }
+                    };
+                if let Some(out) = stdout {
+                    let arc = workers_arc.clone();
+                    let w = wid.clone();
+                    tokio::spawn(async move {
+                        let mut lines = BufReader::new(out).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            push(&arc, &w, line);
+                        }
+                    });
+                }
+                if let Some(err) = stderr {
+                    let arc = workers_arc.clone();
+                    let w = wid.clone();
+                    tokio::spawn(async move {
+                        let mut lines = BufReader::new(err).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            push(&arc, &w, line);
+                        }
+                    });
+                }
+                let exit_code = tokio::select! {
+                    res = child.wait() => res.ok().and_then(|s| s.code()),
+                    _ = stop_rx => {
+                        let _ = child.kill().await;
+                        None
+                    }
+                };
+                if let Ok(mut g) = workers_arc.lock()
+                    && let Some(w) = g.get_mut(&wid)
+                    && w.status == "running"
+                {
+                    w.exit_code = exit_code;
+                    w.finished_at = now_ms();
+                    w.status = if exit_code == Some(0) {
+                        "finished".to_owned()
+                    } else {
+                        "failed".to_owned()
+                    };
+                }
+            });
+            started.push(id);
+        }
+        Ok(started)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_mail_prerequisites_and_worker_history_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = ZaiGeneratorHub::default();
+        let err = hub
+            .start_manual(
+                dir.path(),
+                &json!({}),
+                &json!({}),
+                "http://127.0.0.1:0",
+                "tok",
+            )
+            .unwrap_err();
+        assert!(err.contains("Email setup"));
+
+        let blocked = json!({
+            "zai": {
+                "mail": {
+                    "inboxUrl": "https://inbox.example",
+                    "domains": ["a.test"],
+                    "blockedDomains": ["a.test"]
+                }
+            }
+        });
+        let err2 = hub
+            .start_manual(
+                dir.path(),
+                &blocked,
+                &json!({}),
+                "http://127.0.0.1:0",
+                "tok",
+            )
+            .unwrap_err();
+        assert!(err2.contains("No usable email domains"));
+
+        assert_eq!(
+            hub.worker_details(dir.path(), "missing", None, "log")
+                .unwrap_err()
+                .0,
+            404
+        );
+        assert!(hub.list_workers().is_empty());
+        assert!(!hub.is_running());
+    }
+}

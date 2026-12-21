@@ -153,6 +153,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         proxies: ProxyPool::default(),
         relays: RelayPool::default(),
         captcha_cards: crate::gateway::native_captcha_cards::CaptchaCardHub::default(),
+        zai_generator: crate::gateway::native_zai_generator::ZaiGeneratorHub::default(),
     };
     let srv_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let srv_addr = srv_listener.local_addr().unwrap();

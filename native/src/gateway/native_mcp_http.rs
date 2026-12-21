@@ -208,6 +208,7 @@ mod tests {
             proxies: crate::gateway::proxy_pool::ProxyPool::default(),
             relays: crate::gateway::native_relay::RelayPool::default(),
             captcha_cards: crate::gateway::native_captcha_cards::CaptchaCardHub::default(),
+            zai_generator: crate::gateway::native_zai_generator::ZaiGeneratorHub::default(),
         };
 
         let init = handle_mcp_post(

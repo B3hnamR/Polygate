@@ -177,9 +177,11 @@ pub async fn try_handle(
                 .and_then(|z| z.get("generator"))
                 .cloned()
                 .unwrap_or(json!({}));
-            Some(ok_json(
-                json!({ "running": false, "workers": [], "settings": cfg }),
-            ))
+            Some(ok_json(json!({
+                "running": state.zai_generator.is_running(),
+                "workers": state.zai_generator.list_workers(),
+                "settings": cfg,
+            })))
         }
         (&Method::POST, "/admin/zai/generator/settings") => {
             let v = match read_json(body).await {
@@ -189,10 +191,26 @@ pub async fn try_handle(
             Some(update_zai_section(state, "generator", v))
         }
         (&Method::POST, "/admin/zai/generator/stop") => {
-            Some(ok_json(json!({ "ok": true, "running": false })))
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let id = val.get("id").and_then(Value::as_str);
+            let mut out = state.zai_generator.stop(id);
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("workers".into(), json!(state.zai_generator.list_workers()));
+            }
+            Some(ok_json(out))
         }
         (&Method::POST, "/admin/zai/generator/workers/clear") => {
-            Some(update_zai_section(state, "workers", json!([])))
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let kind = val
+                .get("kind")
+                .and_then(Value::as_str)
+                .filter(|k| matches!(*k, "manual" | "autogen"));
+            let mut out = state.zai_generator.clear_finished(kind);
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("workers".into(), json!(state.zai_generator.list_workers()));
+            }
+            let _ = update_zai_section(state, "workers", json!([]));
+            Some(ok_json(out))
         }
         (&Method::POST, "/admin/zai/generator/workers/remove") => {
             let val = match read_json(body).await {
@@ -200,20 +218,55 @@ pub async fn try_handle(
                 Err(r) => return Some(r),
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            if let Some(arr) = settings
-                .get_mut("zai")
-                .and_then(|z| z.get_mut("workers"))
-                .and_then(Value::as_array_mut)
-            {
-                arr.retain(|w| w.get("id").and_then(Value::as_str) != Some(id));
+            let mut out = state.zai_generator.remove(id);
+            if let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) {
+                if let Some(arr) = settings
+                    .get_mut("zai")
+                    .and_then(|z| z.get_mut("workers"))
+                    .and_then(Value::as_array_mut)
+                {
+                    arr.retain(|w| w.get("id").and_then(Value::as_str) != Some(id));
+                }
+                let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
             }
-            Some(save_settings(state, settings))
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("workers".into(), json!(state.zai_generator.list_workers()));
+            }
+            Some(ok_json(out))
         }
         (&Method::POST, "/admin/zai/generator/start") => {
-            Some(ok_json(json!({ "ok": false, "nativePending": true })))
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let hub_url = if state.backend.url.is_empty() {
+                format!("http://{}", state.backend.address)
+            } else {
+                state.backend.url.clone()
+            };
+            match state.zai_generator.start_manual(
+                &state.backend.state_dir,
+                &settings,
+                &val,
+                &hub_url,
+                &state.backend.admin_token,
+            ) {
+                Ok(started) => Some(ok_json(json!({
+                    "ok": true,
+                    "started": started,
+                    "workers": state.zai_generator.list_workers(),
+                }))),
+                Err(e) => Some(super::direct::json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({
+                        "ok": false,
+                        "error": e,
+                        "workers": state.zai_generator.list_workers(),
+                    }),
+                )),
+            }
         }
         (&Method::POST, "/admin/zai/generator/import-results") => {
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
@@ -720,6 +773,43 @@ pub async fn try_handle(
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
             let started_at = val.get("startedAt").and_then(Value::as_u64);
+            let action = path.rsplit('/').next().unwrap_or("");
+            match state.zai_generator.worker_details(
+                &state.backend.state_dir,
+                id,
+                started_at,
+                action,
+            ) {
+                Ok(data) => {
+                    let mut resp = ok_json(data);
+                    resp.headers_mut().insert(
+                        axum::http::header::CACHE_CONTROL,
+                        axum::http::HeaderValue::from_static("no-store"),
+                    );
+                    return Some(resp);
+                }
+                Err((409, msg)) => {
+                    let mut resp =
+                        super::direct::json_response(StatusCode::CONFLICT, json!({ "error": msg }));
+                    resp.headers_mut().insert(
+                        axum::http::header::CACHE_CONTROL,
+                        axum::http::HeaderValue::from_static("no-store"),
+                    );
+                    return Some(resp);
+                }
+                Err((400, msg)) => {
+                    let mut resp = super::direct::json_response(
+                        StatusCode::BAD_REQUEST,
+                        json!({ "error": msg }),
+                    );
+                    resp.headers_mut().insert(
+                        axum::http::header::CACHE_CONTROL,
+                        axum::http::HeaderValue::from_static("no-store"),
+                    );
+                    return Some(resp);
+                }
+                Err(_) => {}
+            }
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let worker = settings

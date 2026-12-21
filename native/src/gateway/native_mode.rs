@@ -85,6 +85,7 @@ pub fn build_native_router(backend: Backend, agent_dir: &Path) -> std::io::Resul
         proxies,
         relays: RelayPool::default(),
         captcha_cards: super::native_captcha_cards::CaptchaCardHub::default(),
+        zai_generator: super::native_zai_generator::ZaiGeneratorHub::default(),
     };
     Ok(native_server::router(state))
 }
