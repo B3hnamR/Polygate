@@ -161,7 +161,21 @@ pub async fn try_handle(
             };
             if let Some(obj) = val.as_object() {
                 for (k, v) in obj {
-                    if k != "resetUsage" && k != "regenerate" {
+                    if matches!(
+                        k.as_str(),
+                        "name"
+                            | "enabled"
+                            | "models"
+                            | "limit"
+                            | "budget"
+                            | "dailyLimit"
+                            | "rpm"
+                            | "concurrency"
+                            | "expiresAt"
+                            | "note"
+                            | "providers"
+                            | "routes"
+                    ) {
                         entry.insert(k.clone(), v.clone());
                     }
                 }
@@ -207,9 +221,23 @@ pub async fn try_handle(
             };
             if path.ends_with("/toggle") {
                 let enabled = val.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                if !enabled {
+                    let is_ephemeral = route
+                        .get("ephemeral")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if is_ephemeral {
+                        return Some(bad_req("ephemeral_route"));
+                    }
+                    if id == "direct" {
+                        return Some(bad_req("protected_route"));
+                    }
+                }
                 route.insert("enabled".into(), Value::Bool(enabled));
             } else {
                 route.remove("cooldownUntil");
+                route.insert("failures".into(), json!(0));
+                route.insert("opened".into(), json!(false));
             }
             Some(save_settings(state, settings))
         }

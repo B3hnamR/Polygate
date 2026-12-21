@@ -64,17 +64,46 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
+            let id = obj.get("id").and_then(Value::as_str).unwrap_or("");
+            let exists = settings
+                .get("deepai")
+                .and_then(|d| d.get("accounts"))
+                .and_then(Value::as_array)
+                .is_some_and(|arr| arr.iter().any(|a| a.get("id").and_then(Value::as_str) == Some(id)));
+            if !exists {
+                return Some(super::direct::json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": "account_not_found" }),
+                ));
+            }
             if let Err(e) = account_store::upsert_account(&mut settings, "deepai", obj) {
                 return Some(bad_req(e));
             }
-            account_store::sync_into_pool(&settings, "deepai", &state.providers.deepai.pool);
-            Some(save_settings(state, settings))
+            if obj.get("clearErrors").and_then(Value::as_bool) == Some(true)
+                && let Some(arr) = settings
+                    .get_mut("deepai")
+                    .and_then(|d| d.get_mut("accounts"))
+                    .and_then(Value::as_array_mut)
+                && let Some(acct) = arr
+                    .iter_mut()
+                    .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+                    .and_then(Value::as_object_mut)
+            {
+                acct.remove("lastError");
+                acct.remove("error");
+                acct.insert("strikes".into(), json!(0));
+                acct.insert("cooldownUntil".into(), json!(0));
+            }
+            let snap = settings.clone();
+            let resp = save_settings(state, settings);
+            if resp.status() == StatusCode::OK {
+                account_store::sync_into_pool(&snap, "deepai", &state.providers.deepai.pool);
+            }
+            Some(resp)
         }
-        (&Method::GET, "/admin/deepai/app-status") => Some(ok_json(json!({
-            "ok": true,
-            "found": false,
-            "accounts": state.providers.deepai.pool.total_count(),
-        }))),
+        (&Method::GET, "/admin/deepai/app-status") => {
+            Some(super::native_deepai_app::app_status(state))
+        }
         (&Method::GET, "/admin/deepai/usage") => Some(ok_json(json!({
             "ok": true,
             "total": 0,
@@ -226,97 +255,7 @@ pub async fn try_handle(
         }
         (&Method::POST, "/admin/deepai/import-app") => {
             let val = read_json(body).await.unwrap_or(json!({}));
-            let explicit = val
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(std::path::PathBuf::from);
-            let mut candidates = Vec::new();
-            if let Some(p) = explicit {
-                candidates.push(p);
-            } else {
-                for var in ["T3CODE_HOME", "DEEPAI_CODE_HOME"] {
-                    if let Some(base) = std::env::var_os(var).filter(|v| !v.is_empty()) {
-                        let b = std::path::PathBuf::from(base);
-                        for sub in [".", "userdata/secrets", "secrets", "dev"] {
-                            candidates.push(b.join(sub).join("deepai-account.bin"));
-                        }
-                    }
-                }
-                if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-                    let b = std::path::PathBuf::from(home).join(".deepai-code");
-                    for sub in [".", "userdata/secrets", "secrets", "dev"] {
-                        candidates.push(b.join(sub).join("deepai-account.bin"));
-                    }
-                }
-                if let Some(app) = std::env::var_os("APPDATA") {
-                    candidates.push(
-                        std::path::PathBuf::from(app)
-                            .join("DeepAI Code")
-                            .join("deepai-account.bin"),
-                    );
-                }
-            }
-            let Some(file) = candidates.into_iter().find(|p| p.is_file()) else {
-                return Some(super::direct::json_response(
-                    StatusCode::NOT_FOUND,
-                    json!({ "error": "DeepAI desktop credentials were not found on this machine." }),
-                ));
-            };
-            let Ok(raw) = std::fs::read_to_string(&file) else {
-                return Some(bad_req("Could not read DeepAI credentials file"));
-            };
-            let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
-                return Some(bad_req("Invalid JSON in DeepAI credentials file"));
-            };
-            let api_key = doc
-                .get("api_key")
-                .or_else(|| doc.get("apiKey"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if api_key.is_empty() {
-                return Some(bad_req("No DeepAI API key found in credentials file"));
-            }
-            let name = doc
-                .get("username")
-                .or_else(|| doc.get("name"))
-                .and_then(Value::as_str)
-                .unwrap_or("DeepAI");
-            let is_pro = doc
-                .get("is_pro")
-                .or_else(|| doc.get("isPro"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            let mut acct = serde_json::Map::new();
-            acct.insert(
-                "id".into(),
-                json!(uuid::Uuid::new_v4().simple().to_string()),
-            );
-            acct.insert("name".into(), json!(name));
-            acct.insert("apiKey".into(), json!(api_key));
-            acct.insert("isPro".into(), json!(is_pro));
-            acct.insert("enabled".into(), json!(true));
-            if let Err(e) = account_store::upsert_account(&mut settings, "deepai", &acct) {
-                return Some(bad_req(e));
-            }
-            let snap = settings.clone();
-            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-                return Some(super::direct::json_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "error": "save_failed" }),
-                ));
-            }
-            account_store::sync_into_pool(&snap, "deepai", &state.providers.deepai.pool);
-            Some(ok_json(json!({
-                "ok": true,
-                "imported": true,
-                "path": file.to_string_lossy(),
-            })))
+            Some(super::native_deepai_app::import_app(state, &val))
         }
         (&Method::GET, "/admin/deepai/login/status") => {
             Some(ok_json(state.providers.deepai_login.status()))

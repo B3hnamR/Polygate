@@ -404,8 +404,21 @@ pub async fn try_handle(
             let Ok(entry) = serde_json::from_value::<McpServerEntry>(val) else {
                 return Some(bad_req("invalid_server"));
             };
+            let server_id = entry.id.clone();
             state.mcp.upsert_server(entry);
-            Some(ok_json(json!({ "ok": true })))
+            super::native_net_misc_routes::persist_mcp_servers(state);
+            let view = state
+                .mcp
+                .snapshot()
+                .get("servers")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|s| s.get("id").and_then(Value::as_str) == Some(server_id.as_str()))
+                        .cloned()
+                })
+                .unwrap_or_else(|| json!({ "id": server_id }));
+            Some(ok_json(view))
         }
         (&Method::POST, "/admin/mcp/servers/delete") => {
             let val = match read_json(body).await {
@@ -416,6 +429,7 @@ pub async fn try_handle(
             if !state.mcp.remove_server(id) {
                 return Some(bad_req("not_found"));
             }
+            super::native_net_misc_routes::persist_mcp_servers(state);
             Some(ok_json(json!({ "ok": true })))
         }
         (&Method::GET, "/admin/vpn") => Some(ok_json(state.providers.vpn_status())),

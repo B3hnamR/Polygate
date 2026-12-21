@@ -65,6 +65,7 @@ mod native_captcha_cards;
 mod native_catalog_sync;
 mod native_client_sync;
 mod native_core_ui_routes;
+mod native_deepai_app;
 mod native_deepai_login;
 mod native_deepai_qwen_routes;
 mod native_diagnostics;

@@ -70,6 +70,16 @@ pub fn build_native_router(backend: Backend, agent_dir: &Path) -> std::io::Resul
     }
     let proxies = ProxyPool::default();
     proxies.load_from_file(&backend.state_dir.join("proxy-pool.json"));
+    let mcp = McpHub::default();
+    if let Some(servers) = crate::storage::load_settings(&backend.state_dir)
+        .and_then(|s| s.get("mcp").and_then(|m| m.get("servers")).and_then(serde_json::Value::as_array).cloned())
+    {
+        for item in servers {
+            if let Ok(entry) = serde_json::from_value::<super::mcp_hub::McpServerEntry>(item) {
+                mcp.upsert_server(entry);
+            }
+        }
+    }
     let state = StandaloneState {
         backend,
         session_key,
@@ -77,7 +87,7 @@ pub fn build_native_router(backend: Backend, agent_dir: &Path) -> std::io::Resul
         models,
         selector: Arc::new(RouteSelector::default()),
         providers,
-        mcp: Arc::new(McpHub::default()),
+        mcp: Arc::new(mcp),
         agent: Arc::new(Mutex::new(AgentJournal::open(agent_dir)?)),
         events: EventLogbook::default(),
         metrics: super::native_metrics::MetricsStore::default(),

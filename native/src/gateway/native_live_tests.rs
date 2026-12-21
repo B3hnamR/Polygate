@@ -362,19 +362,20 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .unwrap();
     assert_eq!(role["ok"], true);
 
-    // Relay inspect over real loopback + /admin/request + freebuff clear-pending.
-    let ri: Value = client
+    // Relay inspect rejects non-Vercel platforms (matching backend/admin.ts:1098).
+    let ri_resp = client
         .post(format!("{base}/admin/relays/inspect"))
         .header("authorization", auth)
         .json(&json!({ "url": format!("{up}/ping") }))
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    assert_eq!(ri["ok"], true);
-    assert_eq!(ri["status"], 200);
+    assert_eq!(ri_resp.status(), 400);
+    let ri: Value = ri_resp.json().await.unwrap();
+    assert!(ri["error"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Only Vercel accounts can be inspected"));
     let req_d: Value = client
         .get(format!("{base}/admin/request?id=missing"))
         .header("authorization", auth)
@@ -599,17 +600,21 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
     assert_eq!(resolved["ok"], true);
 
     // DeepAI detect-lane & usage summary over loopback.
-    client
-        .post(format!("{base}/admin/deepai/account"))
+    let add_da: Value = client
+        .post(format!("{base}/admin/deepai/add"))
         .header("authorization", auth)
         .json(&json!({ "id": "da-1", "name": "live", "apiKey": "da-live-key", "enabled": true }))
         .send()
         .await
+        .unwrap()
+        .json()
+        .await
         .unwrap();
+    let da_id = add_da["id"].as_str().unwrap_or("da-1");
     let lane_res: Value = client
         .post(format!("{base}/admin/deepai/detect-lane"))
         .header("authorization", auth)
-        .json(&json!({ "id": "da-1" }))
+        .json(&json!({ "id": da_id }))
         .send()
         .await
         .unwrap()
@@ -621,7 +626,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
     let usage_res: Value = client
         .post(format!("{base}/admin/deepai/usage"))
         .header("authorization", auth)
-        .json(&json!({ "id": "da-1" }))
+        .json(&json!({ "id": da_id }))
         .send()
         .await
         .unwrap()

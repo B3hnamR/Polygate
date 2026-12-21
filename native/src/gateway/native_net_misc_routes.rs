@@ -52,6 +52,38 @@ fn update_section(state: &StandaloneState, key: &str, val: Value) -> Response {
     save_settings(state, settings)
 }
 
+pub(super) fn persist_mcp_servers(state: &StandaloneState) {
+    if let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) {
+        let servers = state
+            .mcp
+            .snapshot()
+            .get("servers")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        if let Some(root) = settings.as_object_mut() {
+            let mcp = root.entry("mcp").or_insert_with(|| json!({}));
+            if let Some(mo) = mcp.as_object_mut() {
+                mo.insert("servers".into(), servers);
+            }
+        }
+        let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+    }
+}
+
+fn find_server_view(state: &StandaloneState, id: &str) -> Value {
+    state
+        .mcp
+        .snapshot()
+        .get("servers")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|s| s.get("id").and_then(Value::as_str) == Some(id))
+                .cloned()
+        })
+        .unwrap_or_else(|| json!({ "id": id }))
+}
+
 pub async fn try_handle(
     state: &StandaloneState,
     method: &Method,
@@ -76,8 +108,9 @@ pub async fn try_handle(
             {
                 entry.enabled = enabled;
                 state.mcp.upsert_server(entry);
+                persist_mcp_servers(state);
                 let _ = snap.take();
-                return Some(ok_json(json!({ "ok": true })));
+                return Some(ok_json(find_server_view(state, id)));
             }
             Some(bad_req("not_found"))
         }
@@ -106,7 +139,8 @@ pub async fn try_handle(
             {
                 entry.disabled_tools = disabled;
                 state.mcp.upsert_server(entry);
-                return Some(ok_json(json!({ "ok": true })));
+                persist_mcp_servers(state);
+                return Some(ok_json(find_server_view(state, id)));
             }
             Some(bad_req("not_found"))
         }
@@ -155,6 +189,9 @@ pub async fn try_handle(
                         added.push(name);
                     }
                 }
+            }
+            if !added.is_empty() {
+                persist_mcp_servers(state);
             }
             Some(ok_json(json!({
                 "ok": true,
@@ -443,31 +480,7 @@ pub async fn try_handle(
                     )),
                 };
             }
-            let target = val.get("url").and_then(Value::as_str).unwrap_or("");
-            let parsed = match url::Url::parse(target) {
-                Ok(u) if matches!(u.scheme(), "http" | "https") => u,
-                _ => return Some(bad_req("invalid_url")),
-            };
-            let started = std::time::Instant::now();
-            match state
-                .backend
-                .client
-                .get(parsed)
-                .timeout(std::time::Duration::from_secs(10))
-                .send()
-                .await
-            {
-                Ok(resp) => Some(ok_json(json!({
-                    "ok": resp.status().is_success(),
-                    "status": resp.status().as_u16(),
-                    "latencyMs": started.elapsed().as_millis() as u64,
-                }))),
-                Err(e) => Some(ok_json(json!({
-                    "ok": false,
-                    "error": e.to_string(),
-                    "latencyMs": started.elapsed().as_millis() as u64,
-                }))),
-            }
+            Some(bad_req("Only Vercel accounts can be inspected"))
         }
         (&Method::POST, "/admin/relays/deploy") => {
             let val = match read_json(body).await {
