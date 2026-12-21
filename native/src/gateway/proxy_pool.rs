@@ -75,6 +75,35 @@ impl ProxyPool {
         self.inner.lock().map_or_else(|_| Vec::new(), |g| g.clone())
     }
 
+    pub fn save_to_file(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let entries = self.list();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let bytes = serde_json::to_vec_pretty(&entries).map_err(std::io::Error::other)?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, path)
+    }
+
+    pub fn load_from_file(&self, path: &std::path::Path) -> usize {
+        let Ok(bytes) = std::fs::read(path) else {
+            return 0;
+        };
+        let Ok(entries) = serde_json::from_slice::<Vec<ProxyEntry>>(&bytes) else {
+            return 0;
+        };
+        let valid: Vec<ProxyEntry> = entries
+            .into_iter()
+            .filter(|e| validate_proxy_url(&e.url).is_ok())
+            .collect();
+        let count = valid.len();
+        if let Ok(mut g) = self.inner.lock() {
+            *g = valid;
+        }
+        count
+    }
+
     /// Selects the fastest healthy proxy. Returns `None` rather than falling back to Direct.
     pub fn select_fastest(&self, now_ms: u64) -> Option<ProxyEntry> {
         let g = self.inner.lock().ok()?;
@@ -126,5 +155,13 @@ mod tests {
         // Both cooling down -> None (never implicit Direct!).
         assert!(pool.select_fastest(3000).is_none());
         assert_eq!(pool.ready_count(20_000), 2);
+
+        // Atomic save + reload keeps only valid proxy URLs.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("proxy-pool.json");
+        pool.save_to_file(&file).unwrap();
+        let restored = ProxyPool::default();
+        assert_eq!(restored.load_from_file(&file), 2);
+        assert_eq!(restored.total_count(), 2);
     }
 }

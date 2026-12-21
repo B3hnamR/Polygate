@@ -175,6 +175,49 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
             json!({ "authenticated": true, "mode": "desktop", "passwordManagedByEnv": false }),
         );
     }
+    if method == Method::GET && path == "/admin/agent/session" {
+        let id = parts
+            .uri
+            .query()
+            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("id=")))
+            .unwrap_or("");
+        let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        let approvals: Vec<Value> = s
+            .get("agent")
+            .and_then(|a| a.get("approvals"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter(|r| id.is_empty() || r.get("session").and_then(Value::as_str) == Some(id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        return super::direct::json_response(
+            StatusCode::OK,
+            json!({ "items": [], "approvals": approvals, "todos": [] }),
+        );
+    }
+    if method == Method::GET && path == "/admin/agent/session/forms" {
+        let id = parts
+            .uri
+            .query()
+            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("id=")))
+            .unwrap_or("");
+        let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        let forms: Vec<Value> = s
+            .get("agent")
+            .and_then(|a| a.get("forms"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter(|r| id.is_empty() || r.get("session").and_then(Value::as_str) == Some(id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        return super::direct::json_response(StatusCode::OK, json!({ "forms": forms }));
+    }
     if method == Method::GET && path == "/admin/usage" {
         let days = parts
             .uri

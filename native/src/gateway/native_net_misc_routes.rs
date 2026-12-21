@@ -260,6 +260,11 @@ pub async fn try_handle(
                     }
                 }
             }
+            if added > 0 {
+                let _ = state
+                    .proxies
+                    .save_to_file(&state.backend.state_dir.join("proxy-pool.json"));
+            }
             Some(ok_json(json!({ "ok": true, "imported": added })))
         }
         (&Method::GET, "/admin/proxies/sources") => {
@@ -274,6 +279,11 @@ pub async fn try_handle(
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
             let removed = state.proxies.remove(id);
+            if removed {
+                let _ = state
+                    .proxies
+                    .save_to_file(&state.backend.state_dir.join("proxy-pool.json"));
+            }
             Some(ok_json(json!({ "ok": removed })))
         }
         (&Method::POST, "/admin/proxies/scan") => {
@@ -412,6 +422,11 @@ pub async fn try_handle(
                     .unwrap()
                     .insert("routeId".into(), json!("proxy-pool"));
                 let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+            }
+            if added > 0 {
+                let _ = state
+                    .proxies
+                    .save_to_file(&state.backend.state_dir.join("proxy-pool.json"));
             }
             Some(ok_json(json!({
                 "ok": true,
@@ -769,7 +784,29 @@ pub async fn try_handle(
                 return Some(bad_req("missing_url"));
             }
             let url = format!("{}/models", base_url.trim_end_matches('/'));
-            let mut req = state.backend.client.get(&url);
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let route_id = val.get("routeId").and_then(Value::as_str);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let (_, exit) = match super::native_exit_resolver::resolve_exit(
+                &settings,
+                route_id,
+                &state.proxies,
+                now,
+            ) {
+                Ok(pair) => pair,
+                Err(e) => return Some(ok_json(json!({ "ok": false, "error": e, "models": [] }))),
+            };
+            let exit_client = match super::native_exit_resolver::reqwest_client_for_exit(
+                &state.backend.client,
+                &exit,
+            ) {
+                Ok(c) => c,
+                Err(e) => return Some(ok_json(json!({ "ok": false, "error": e, "models": [] }))),
+            };
+            let mut req = exit_client.get(&url);
             if let Some(k) = api_key.filter(|s| !s.is_empty()) {
                 req = req.bearer_auth(k);
             }

@@ -68,6 +68,8 @@ pub fn build_native_router(backend: Backend, agent_dir: &Path) -> std::io::Resul
             ..Default::default()
         });
     }
+    let proxies = ProxyPool::default();
+    proxies.load_from_file(&backend.state_dir.join("proxy-pool.json"));
     let state = StandaloneState {
         backend,
         session_key,
@@ -80,7 +82,7 @@ pub fn build_native_router(backend: Backend, agent_dir: &Path) -> std::io::Resul
         events: EventLogbook::default(),
         metrics: super::native_metrics::MetricsStore::default(),
         notifier: Notifier::default(),
-        proxies: ProxyPool::default(),
+        proxies,
         relays: RelayPool::default(),
     };
     Ok(native_server::router(state))
