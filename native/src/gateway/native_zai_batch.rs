@@ -76,30 +76,15 @@ fn push_event(rt: &mut AutogenRuntime, level: &str, message: String) {
 }
 
 pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &Value) -> Response {
-    let key = state.backend.state_dir.clone();
-    let mut snap = super::native_zai_import::public_autogen_snapshot(settings);
-    let mut guard = match registry().lock() {
-        Ok(g) => g,
-        Err(_) => {
-            return super::direct::json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "batch_state_poisoned" }),
-            );
-        }
-    };
-    let rt = guard.autogen.entry(key).or_insert_with(|| AutogenRuntime {
-        status: "idle".into(),
-        ..Default::default()
-    });
-    match action {
-        "start" => {
-            let gen_dir = super::native_zai_generator::find_generator_dir(settings);
-            if gen_dir.is_none() {
-                rt.status = "failed".into();
-                rt.reason = "resources/generator/main.py not found.".into();
-                rt.finished_at = now_ms();
-                push_event(rt, "error", rt.reason.clone());
-            } else {
+    let key = &state.backend.state_dir;
+    let cfg = super::native_zai_import::public_autogen_config(settings);
+    let snap = super::native_zai_autogen::with_controller(key, &cfg, |ctrl| {
+        match action {
+            "start" => {
+                if super::native_zai_generator::find_generator_dir(settings).is_none() {
+                    ctrl.fail("resources/generator/main.py not found.".into());
+                    return ctrl.snapshot(&cfg);
+                }
                 let hub_url = if !state.backend.address.is_empty()
                     && !state.backend.address.ends_with(":0")
                 {
@@ -107,7 +92,6 @@ pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &V
                 } else {
                     state.backend.url.clone()
                 };
-                let cfg = super::native_zai_import::public_autogen_config(settings);
                 let opts = json!({
                     "count": cfg.get("concurrency").and_then(Value::as_u64).unwrap_or(1).clamp(1, 8),
                     "captcha": cfg.get("captcha").and_then(Value::as_str).unwrap_or("ai"),
@@ -115,6 +99,10 @@ pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &V
                     "browserDisplay": if cfg.get("browserDisplay").and_then(Value::as_str) == Some("background") { "headless" } else { "auto" },
                     "claimStart": true,
                 });
+                if let Err(e) = ctrl.start(cfg.clone()) {
+                    ctrl.push_event("warn", e.1, None);
+                    return ctrl.snapshot(&cfg);
+                }
                 match state.zai_generator.start_worker_inner(
                     &state.backend.state_dir,
                     settings,
@@ -126,74 +114,44 @@ pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &V
                     "autogen",
                 ) {
                     Ok(ids) => {
-                        rt.status = "running".into();
-                        rt.reason.clear();
-                        rt.started_at = now_ms();
-                        rt.finished_at = 0;
-                        push_event(
-                            rt,
+                        ctrl.push_event(
                             "info",
-                            format!("Auto Generate started ({} worker(s)).", ids.len()),
+                            format!("Spawned {} autogen worker(s).", ids.len()),
+                            ids.first().map(String::as_str),
                         );
+                        let _ = ctrl.save_journal();
                     }
                     Err(e) => {
-                        rt.status = "failed".into();
-                        rt.reason = e.clone();
-                        rt.finished_at = now_ms();
-                        push_event(rt, "error", e);
+                        ctrl.fail(e);
                     }
                 }
             }
-        }
-        "pause" => {
-            if rt.status == "running" {
-                rt.status = "paused".into();
-                push_event(rt, "info", "Auto Generate paused.".into());
+            "pause" => {
+                let _ = ctrl.pause("user_paused");
             }
-        }
-        "resume" => {
-            if rt.status == "paused" {
-                rt.status = "running".into();
-                push_event(rt, "info", "Auto Generate resumed.".into());
+            "resume" => {
+                let _ = ctrl.resume();
             }
+            "stop" => {
+                let _ = state.zai_generator.stop(None);
+                ctrl.stop();
+            }
+            "reset" => {
+                let _ = state.zai_generator.stop(None);
+                let _ = ctrl.reset();
+            }
+            _ => {}
         }
-        "stop" => {
-            let _ = state.zai_generator.stop(None);
-            rt.status = "stopped".into();
-            rt.finished_at = now_ms();
-            push_event(rt, "info", "Auto Generate stopped.".into());
-        }
-        "reset" => {
-            let _ = state.zai_generator.stop(None);
-            *rt = AutogenRuntime {
-                status: "idle".into(),
-                ..Default::default()
-            };
-        }
-        _ => {}
-    }
-    if let Some(obj) = snap.as_object_mut() {
-        obj.insert("status".into(), json!(rt.status));
-        obj.insert("reason".into(), json!(rt.reason));
-        obj.insert("startedAt".into(), json!(rt.started_at));
-        obj.insert("finishedAt".into(), json!(rt.finished_at));
-        obj.insert("events".into(), json!(rt.events));
-    }
+        ctrl.snapshot(&cfg)
+    });
     super::direct::json_response(StatusCode::OK, snap)
 }
 
-pub fn autogen_status_overlay(state: &StandaloneState, mut snap: Value) -> Value {
-    if let Ok(guard) = registry().lock()
-        && let Some(rt) = guard.autogen.get(&state.backend.state_dir)
-        && let Some(obj) = snap.as_object_mut()
-    {
-        obj.insert("status".into(), json!(rt.status));
-        obj.insert("reason".into(), json!(rt.reason));
-        obj.insert("startedAt".into(), json!(rt.started_at));
-        obj.insert("finishedAt".into(), json!(rt.finished_at));
-        obj.insert("events".into(), json!(rt.events));
-    }
-    snap
+pub fn autogen_status_overlay(state: &StandaloneState, base: Value) -> Value {
+    let cfg = base.get("config").cloned().unwrap_or_else(|| json!({}));
+    super::native_zai_autogen::with_controller(&state.backend.state_dir, &cfg, |ctrl| {
+        ctrl.snapshot(&cfg)
+    })
 }
 
 pub fn claims_status_overlay(state: &StandaloneState, mut base: Value) -> Value {
