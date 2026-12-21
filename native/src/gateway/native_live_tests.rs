@@ -645,6 +645,29 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .await
         .unwrap();
     assert_eq!(zmark["ok"], true);
+    let zverify: Value = client
+        .post(format!("{base}/admin/zai/proxies/verify"))
+        .header("authorization", auth)
+        .json(&json!({ "preset": "fast", "urls": ["ftp://invalid-scheme"] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(zverify["ok"], true);
+    assert_eq!(zverify["bad"], 1);
+    let zproxies: Value = client
+        .get(format!("{base}/admin/zai/proxies"))
+        .header("authorization", auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(zproxies["badCount"], 2);
+    assert_eq!(zproxies["config"]["preset"], "fast");
     let zcap: Value = client
         .get(format!("{base}/admin/zai/captcha/status"))
         .header("authorization", auth)

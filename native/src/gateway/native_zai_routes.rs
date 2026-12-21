@@ -365,16 +365,38 @@ pub async fn try_handle(
                 .and_then(|z| z.get("proxies"))
                 .cloned()
                 .unwrap_or(json!([]));
+            let outcomes = s
+                .get("zai")
+                .and_then(|z| z.get("proxyOutcomes"))
+                .and_then(Value::as_object);
+            let mut used = 0usize;
+            let mut bad = 0usize;
+            let mut dead = 0usize;
+            if let Some(map) = outcomes {
+                for v in map.values() {
+                    match v.as_str() {
+                        Some("used") => used += 1,
+                        Some("bad") => bad += 1,
+                        Some("dead") => dead += 1,
+                        _ => {}
+                    }
+                }
+            }
             let count = list.as_array().map_or(0, Vec::len);
+            let preset = s
+                .get("zai")
+                .and_then(|z| z.get("proxyPreset"))
+                .and_then(Value::as_str)
+                .unwrap_or("balanced");
             Some(ok_json(json!({
                 "proxies": list,
                 "verifiedCount": count,
-                "usedCount": 0,
-                "badCount": 0,
-                "deadCount": 0,
+                "usedCount": used,
+                "badCount": bad,
+                "deadCount": dead,
                 "countryCount": 0,
                 "verifyJob": { "running": false, "done": 0, "total": 0 },
-                "config": { "preset": "balanced" },
+                "config": { "preset": preset },
             })))
         }
         (&Method::POST, "/admin/zai/proxies/clear") => {
@@ -418,9 +440,134 @@ pub async fn try_handle(
                 json!({ "ok": true, "url": url, "outcome": outcome, "count": count }),
             ))
         }
-        (&Method::POST, "/admin/zai/proxies/stop")
-        | (&Method::POST, "/admin/zai/proxies/verify") => {
+        (&Method::POST, "/admin/zai/proxies/stop") => {
             Some(ok_json(json!({ "ok": true, "running": false })))
+        }
+        (&Method::POST, "/admin/zai/proxies/verify") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            if let Some(preset) = val
+                .get("preset")
+                .and_then(Value::as_str)
+                .filter(|p| matches!(*p, "balanced" | "thorough" | "fast"))
+                && let Some(obj) = settings
+                    .as_object_mut()
+                    .and_then(|r| r.entry("zai").or_insert_with(|| json!({})).as_object_mut())
+            {
+                obj.insert("proxyPreset".into(), json!(preset));
+            }
+            let target = val
+                .get("target")
+                .and_then(Value::as_str)
+                .unwrap_or("https://cloudflare.com/cdn-cgi/trace");
+            let urls: Vec<String> = if let Some(arr) = val.get("urls").and_then(Value::as_array) {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .take(200)
+                    .collect()
+            } else {
+                settings
+                    .get("zai")
+                    .and_then(|z| z.get("proxies"))
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| {
+                                item.get("url")
+                                    .and_then(Value::as_str)
+                                    .or_else(|| item.as_str())
+                                    .map(str::to_owned)
+                            })
+                            .take(200)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let timeout_ms = val
+                .get("timeoutMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(6_000)
+                .clamp(1_000, 30_000);
+            let mut verified = 0usize;
+            let mut bad = 0usize;
+            let mut dead = 0usize;
+            let mut results = Vec::new();
+            let mut outcomes = serde_json::Map::new();
+            for proxy_url in &urls {
+                if super::proxy_pool::validate_proxy_url(proxy_url).is_err() {
+                    bad += 1;
+                    outcomes.insert(proxy_url.clone(), json!("bad"));
+                    results.push(json!({ "url": proxy_url, "ok": false, "outcome": "bad", "error": "invalid_proxy_url" }));
+                    continue;
+                }
+                let exit = super::compatible_exit::Exit::Proxy {
+                    url: proxy_url.clone(),
+                };
+                let started = std::time::Instant::now();
+                let res = match super::native_exit_resolver::reqwest_client_for_exit(
+                    &state.backend.client,
+                    &exit,
+                ) {
+                    Ok(c) => c
+                        .head(target)
+                        .timeout(std::time::Duration::from_millis(timeout_ms))
+                        .send()
+                        .await
+                        .map(|r| r.status().as_u16())
+                        .map_err(|e| e.to_string()),
+                    Err(e) => Err(e),
+                };
+                let ms = started.elapsed().as_millis() as u64;
+                match res {
+                    Ok(st) if st < 500 => {
+                        verified += 1;
+                        results.push(
+                            json!({ "url": proxy_url, "ok": true, "status": st, "latencyMs": ms }),
+                        );
+                    }
+                    Ok(st) => {
+                        bad += 1;
+                        outcomes.insert(proxy_url.clone(), json!("bad"));
+                        results.push(json!({ "url": proxy_url, "ok": false, "outcome": "bad", "status": st, "latencyMs": ms }));
+                    }
+                    Err(e) => {
+                        dead += 1;
+                        outcomes.insert(proxy_url.clone(), json!("dead"));
+                        results.push(json!({ "url": proxy_url, "ok": false, "outcome": "dead", "error": e, "latencyMs": ms }));
+                    }
+                }
+            }
+            if !outcomes.is_empty()
+                && let Some(zai) = settings
+                    .as_object_mut()
+                    .and_then(|r| r.entry("zai").or_insert_with(|| json!({})).as_object_mut())
+            {
+                let map = zai
+                    .entry("proxyOutcomes")
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                    .unwrap();
+                for (k, v) in outcomes {
+                    map.insert(k, v);
+                }
+            }
+            let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+            Some(ok_json(json!({
+                "ok": true,
+                "running": false,
+                "tested": urls.len(),
+                "verified": verified,
+                "bad": bad,
+                "dead": dead,
+                "results": results,
+            })))
         }
         (&Method::GET, "/admin/zai/doctor") => {
             let exe_dir = std::env::current_exe()
