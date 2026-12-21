@@ -129,13 +129,16 @@ pub fn import_accounts(
     Ok(added)
 }
 
-/// Hydrates a provider's isolated `PoolCoordinator` from the encrypted vault JSON.
+/// Hydrates a provider's isolated `PoolCoordinator` from the encrypted vault JSON,
+/// pruning any in-memory accounts and affinity entries removed from settings.
 pub fn sync_into_pool(settings: &Value, provider: &str, pool: &PoolCoordinator) {
+    let mut keep = std::collections::HashSet::new();
     let Some(arr) = settings
         .get(provider)
         .and_then(|p| p.get("accounts"))
         .and_then(Value::as_array)
     else {
+        pool.retain_ids(&keep);
         return;
     };
     for item in arr {
@@ -152,6 +155,7 @@ pub fn sync_into_pool(settings: &Value, provider: &str, pool: &PoolCoordinator) 
         if access_token.is_empty() {
             continue;
         }
+        keep.insert(id.to_owned());
         pool.upsert(PoolAccount {
             id: id.to_owned(),
             access_token,
@@ -179,6 +183,7 @@ pub fn sync_into_pool(settings: &Value, provider: &str, pool: &PoolCoordinator) 
             fail_count: 0,
         });
     }
+    pool.retain_ids(&keep);
 }
 
 pub fn export_accounts(settings: &Value, provider: &str) -> Result<Value, &'static str> {
@@ -228,5 +233,8 @@ mod tests {
         );
         delete_account(&mut settings, "zai", "z1").unwrap();
         assert!(list_public(&settings, "zai").unwrap().is_empty());
+        sync_into_pool(&settings, "zai", &pool);
+        assert_eq!(pool.total_count(), 0);
+        assert_eq!(pool.ready_count(1000), 0);
     }
 }

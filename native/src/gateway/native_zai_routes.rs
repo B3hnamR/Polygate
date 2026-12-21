@@ -269,11 +269,24 @@ pub async fn try_handle(
         (&Method::POST, "/admin/zai/mail/blocked/clear") => {
             Some(update_zai_section(state, "blockedDomains", json!([])))
         }
-        (&Method::GET, "/admin/zai/mail/delivery") => Some(ok_json(json!({
-            "ok": true,
-            "configured": false,
-            "domains": [],
-        }))),
+        (&Method::GET, "/admin/zai/mail/delivery") => {
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let mail = s.get("zai").and_then(|z| z.get("mail"));
+            let domains = mail
+                .and_then(|m| m.get("domains"))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            let configured = mail
+                .and_then(|m| m.get("workerUrl").or_else(|| m.get("url")))
+                .and_then(Value::as_str)
+                .is_some_and(|u| !u.trim().is_empty())
+                || domains.as_array().is_some_and(|a| !a.is_empty());
+            Some(ok_json(json!({
+                "ok": true,
+                "configured": configured,
+                "domains": domains,
+            })))
+        }
         (&Method::POST, "/admin/zai/mail/route") => {
             let val = match read_json(body).await {
                 Ok(v) => v,

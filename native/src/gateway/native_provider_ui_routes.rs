@@ -255,6 +255,9 @@ pub async fn try_handle(
             if let Err(e) = account_store::delete_account(&mut settings, provider, id) {
                 return Some(bad_req(e));
             }
+            if let Some(pool) = pool_for(state, provider) {
+                account_store::sync_into_pool(&settings, provider, pool);
+            }
             if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
                 return Some(bad_req("save_failed"));
             }
@@ -317,6 +320,7 @@ pub async fn try_handle(
                 arr.retain(|a| !a.get("exceeded").and_then(Value::as_bool).unwrap_or(false));
                 removed = before - arr.len();
             }
+            account_store::sync_into_pool(&settings, "zai", &state.providers.zai.pool);
             if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
                 return Some(bad_req("save_failed"));
             }

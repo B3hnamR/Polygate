@@ -153,6 +153,16 @@ pub async fn try_handle(
             if let Err(e) = account_store::delete_account(&mut settings, provider, id) {
                 return Some(bad_req(e));
             }
+            if let Some(pool) = match provider {
+                "zai" => Some(&state.providers.zai.pool),
+                "qwenwork" => Some(&state.providers.qwenwork.pool),
+                "workbuddy" => Some(&state.providers.workbuddy.pool),
+                "deepai" => Some(&state.providers.deepai.pool),
+                "freebuff" => Some(&state.providers.freebuff.pool),
+                _ => None,
+            } {
+                account_store::sync_into_pool(&settings, provider, pool);
+            }
             if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
                 return Some(super::direct::json_response(
                     StatusCode::INTERNAL_SERVER_ERROR,

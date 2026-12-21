@@ -122,6 +122,15 @@ impl PoolCoordinator {
         }
     }
 
+    pub fn retain_ids(&self, keep: &std::collections::HashSet<String>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.accounts.retain(|id, _| keep.contains(id));
+            guard
+                .affinity
+                .retain(|_, (acct_id, _)| keep.contains(acct_id));
+        }
+    }
+
     pub fn ready_count(&self, now_ms: u64) -> usize {
         self.inner.lock().map_or(0, |guard| {
             guard

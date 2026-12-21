@@ -97,6 +97,7 @@ pub async fn try_handle(
             if let Err(e) = account_store::delete_account(&mut settings, "freebuff", id) {
                 return Some(bad_req(e));
             }
+            account_store::sync_into_pool(&settings, "freebuff", &state.providers.freebuff.pool);
             Some(save_settings(state, settings))
         }
         (&Method::GET, "/admin/freebuff/account/session") => Some(ok_json(json!({
