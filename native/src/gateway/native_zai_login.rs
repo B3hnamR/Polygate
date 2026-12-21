@@ -112,7 +112,9 @@ impl ZaiLoginHub {
             .unwrap_or(DEFAULT_ZAI_BASE)
             .to_owned();
         let id = uuid::Uuid::new_v4().to_string();
-        let device_mid = uuid::Uuid::new_v4().to_string();
+        let device_mid = super::native_zai_client::read_zcode_device_mid()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let ver = super::native_zai_client::ZAI_APP_VERSION;
         let mut poll_token = uuid::Uuid::new_v4().simple().to_string();
         {
             if let Ok(mut g) = self.active.lock() {
@@ -139,7 +141,12 @@ impl ZaiLoginHub {
         };
         let resp = match req
             .timeout(Duration::from_secs(20))
-            .header("x-device-mid", &device_mid)
+            .headers(super::native_zai_client::zai_client_headers(
+                &poll_token,
+                &device_mid,
+                false,
+                ver,
+            ))
             .json(&json!({ "provider": "zai" }))
             .send()
             .await

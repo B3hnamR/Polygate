@@ -96,11 +96,13 @@ pub async fn try_handle(
             })))
         }
         (&Method::POST, "/admin/zai/refresh") | (&Method::POST, "/admin/zai/refresh-all") => {
-            Some(ok_json(json!({
-                "ok": true,
-                "ready": state.providers.zai.pool.ready_count(now),
-                "total": state.providers.zai.pool.total_count(),
-            })))
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let target_id = if path.ends_with("/refresh") {
+                val.get("id").and_then(Value::as_str).filter(|s| !s.is_empty())
+            } else {
+                None
+            };
+            Some(super::native_zai_import::refresh_accounts(state, target_id, now).await)
         }
         (&Method::GET, "/admin/zai/claims/status") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -671,18 +673,18 @@ pub async fn try_handle(
             };
             let gen_dir = res_path("resources/generator");
             let mail_worker = res_path("resources/mail-worker/src/index.js");
-            let mint_script = res_path("vendor/captcha-mint/captcha-happy.ts");
-            let python_exe = super::native_vpn_live::find_binary(if cfg!(windows) {
-                "python.exe"
-            } else {
-                "python3"
-            })
+            let mint_script = res_path("vendor/captcha-mint/mint.ts");
+            let python_exe = super::native_zai_generator::resolve_python_exe(
+                &state.backend.state_dir,
+                &crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({})),
+            )
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
+            let doctor_ok = !gen_dir.is_empty() && !python_exe.is_empty();
             Some(ok_json(json!({
-                "ok": true,
+                "ok": doctor_ok,
                 "platform": std::env::consts::OS,
-                "canRunLocal": true,
+                "canRunLocal": doctor_ok,
                 "pythonExe": python_exe,
                 "genenvDir": "",
                 "generatorDir": gen_dir,

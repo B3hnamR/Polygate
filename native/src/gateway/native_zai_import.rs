@@ -372,6 +372,90 @@ pub fn import_app(state: &StandaloneState, val: &Value) -> Response {
     )
 }
 
+pub async fn refresh_accounts(
+    state: &StandaloneState,
+    target_id: Option<&str>,
+    now: u64,
+) -> Response {
+    let mut settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let base = super::native_zai_client::zai_base_url(&settings);
+    let ver = super::native_zai_client::zai_client_version(&settings);
+    let exit = super::native_exit_resolver::resolve_exit(&settings, None, &state.proxies, now)
+        .map(|(_, e)| e)
+        .unwrap_or(super::compatible_exit::Exit::Direct {});
+    let mut refreshed = 0usize;
+    let mut failed = 0usize;
+    if let Some(arr) = settings
+        .get_mut("zai")
+        .and_then(|z| z.get_mut("accounts"))
+        .and_then(Value::as_array_mut)
+    {
+        for acct in arr.iter_mut() {
+            let id = acct.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+            let enabled = acct.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            if !enabled || target_id.is_some_and(|t| t != id) {
+                continue;
+            }
+            let tok = acct.get("token").and_then(Value::as_str).unwrap_or("").to_owned();
+            let mid = acct
+                .get("deviceMid")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("polygate")
+                .to_owned();
+            if tok.is_empty() {
+                continue;
+            }
+            match super::native_zai_client::fetch_balance(
+                &state.backend.client,
+                &exit,
+                &base,
+                &ver,
+                &tok,
+                &mid,
+            )
+            .await
+            {
+                Ok(bal) => {
+                    if let Some(obj) = acct.as_object_mut() {
+                        if let Some(plans) = bal.get("plans") {
+                            obj.insert("plans".into(), plans.clone());
+                        }
+                        if let Some(balances) = bal.get("balances") {
+                            obj.insert("balances".into(), balances.clone());
+                        }
+                        obj.insert("checkedAt".into(), json!(now));
+                        obj.remove("quotaCheckError");
+                    }
+                    refreshed += 1;
+                }
+                Err(e) => {
+                    if let Some(obj) = acct.as_object_mut() {
+                        obj.insert("quotaCheckError".into(), json!(e));
+                    }
+                    failed += 1;
+                }
+            }
+        }
+    }
+    if refreshed > 0 || failed > 0 {
+        let snap = settings.clone();
+        if crate::storage::save_settings(&state.backend.state_dir, settings).is_ok() {
+            account_store::sync_into_pool(&snap, "zai", &state.providers.zai.pool);
+        }
+    }
+    super::direct::json_response(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "refreshed": refreshed,
+            "failed": failed,
+            "ready": state.providers.zai.pool.ready_count(now),
+            "total": state.providers.zai.pool.total_count(),
+        }),
+    )
+}
+
 /// Runs Z.ai Start Plan billing preview or claim strictly through the configured `Exit`.
 pub async fn claim_account(state: &StandaloneState, val: &Value) -> Response {
     let id = val.get("id").and_then(Value::as_str).unwrap_or("");

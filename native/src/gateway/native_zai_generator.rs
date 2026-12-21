@@ -328,13 +328,14 @@ impl ZaiGeneratorHub {
     }
 
     pub fn remove(&self, id: &str) -> Value {
-        let mut removed = false;
+        let mut removed = 0usize;
         if let Ok(mut guard) = self.workers.lock()
             && guard.get(id).is_some_and(|w| w.status != "running")
+            && guard.remove(id).is_some()
         {
-            removed = guard.remove(id).is_some();
+            removed = 1;
         }
-        json!({ "ok": removed })
+        json!({ "ok": removed > 0, "removed": removed })
     }
 
     pub fn clear_finished(&self, kind: Option<&str>) -> Value {
@@ -344,7 +345,7 @@ impl ZaiGeneratorHub {
             guard.retain(|_, w| w.status == "running" || kind.is_some_and(|k| w.kind != k));
             cleared = before.saturating_sub(guard.len());
         }
-        json!({ "ok": true, "cleared": cleared })
+        json!({ "ok": true, "cleared": cleared, "removed": cleared })
     }
 
     /// Reads strictly confined worker details (password, log text, or open-log).
@@ -400,7 +401,8 @@ impl ZaiGeneratorHub {
         }
         let text = std::fs::read_to_string(&canon_file)
             .map_err(|_| (409, "Could not access the worker log file"))?;
-        Ok(json!({ "log": text }))
+        let redacted = super::native_zai_client::redact_jwt_lines(&text, true);
+        Ok(json!({ "log": redacted }))
     }
 
     pub fn start_manual(

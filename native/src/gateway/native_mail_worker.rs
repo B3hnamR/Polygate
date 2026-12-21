@@ -200,7 +200,7 @@ pub(super) async fn cf_request(
     Ok(parsed)
 }
 
-async fn resolve_account_id(
+pub(super) async fn resolve_account_id(
     client: &reqwest::Client,
     exit: Exit,
     ep: &MailEndpoints,
@@ -278,145 +278,19 @@ pub async fn configure_routing(
     email: Option<&str>,
     worker_name: &str,
 ) -> Result<Value, (u16, String)> {
-    let dom = domain.trim().trim_start_matches('@').to_ascii_lowercase();
-    if dom.is_empty() || !dom.contains('.') {
-        return Err((400, "Enter a valid domain name.".into()));
-    }
-    if token.trim().is_empty() {
-        return Err((
-            400,
-            "Enter your Cloudflare API token or Global API key.".into(),
-        ));
-    }
-    let (acct, _) = resolve_account_id(client, exit.clone(), ep, account_id, token, email).await?;
-    let zones_doc = cf_request(
-        client,
-        exit.clone(),
-        &format!(
-            "{}/zones?name={}&per_page=10",
-            ep.cf_api,
-            super::native_relay_deploy::pct_encode(&dom)
-        ),
-        "GET",
-        cf_headers(token, email, false),
-        None,
-        None,
-        token,
-    )
-    .await?;
-    let zone = zones_doc
-        .get("result")
-        .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter().find(|z| {
-                z.get("name")
-                    .and_then(Value::as_str)
-                    .map(str::to_ascii_lowercase)
-                    .as_deref()
-                    == Some(dom.as_str())
-            })
-        })
-        .ok_or_else(|| (404, format!("No Cloudflare zone found for {dom}.")))?;
-    let zone_id = zone
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let status = zone.get("status").and_then(Value::as_str).unwrap_or("");
-    if status != "active" {
-        return Err((
-            400,
-            format!(
-                "Cloudflare zone for {dom} is \"{status}\". Complete nameserver delegation first."
-            ),
-        ));
-    }
-    let _ = cf_request(
-        client,
-        exit.clone(),
-        &format!("{}/zones/{zone_id}/email/routing/dns", ep.cf_api),
-        "POST",
-        cf_headers(token, email, true),
-        Some("{}".into()),
-        None,
-        token,
-    )
-    .await;
-    let _ = cf_request(
-        client,
-        exit.clone(),
-        &format!("{}/zones/{zone_id}/email/routing/enable", ep.cf_api),
-        "POST",
-        cf_headers(token, email, true),
-        Some("{}".into()),
-        None,
-        token,
-    )
-    .await;
-    let desired = json!({
-        "name": format!("{worker_name} catch-all"),
-        "enabled": true,
-        "matchers": [{ "type": "all" }],
-        "actions": [{ "type": "worker", "value": [worker_name] }],
-    });
-    let _ = cf_request(
-        client,
-        exit.clone(),
-        &format!(
-            "{}/zones/{zone_id}/email/routing/rules/catch_all",
-            ep.cf_api
-        ),
-        "PUT",
-        cf_headers(token, email, true),
-        Some(desired.to_string()),
-        None,
-        token,
-    )
-    .await?;
-    // Read back catch-all rule to verify Cloudflare actually persisted the worker route.
-    let readback = cf_request(
+    super::native_mail_probe::configure_routing_with_confirm(
         client,
         exit,
-        &format!(
-            "{}/zones/{zone_id}/email/routing/rules/catch_all",
-            ep.cf_api
-        ),
-        "GET",
-        cf_headers(token, email, false),
-        None,
-        None,
+        ep,
+        domain,
+        account_id,
         token,
+        email,
+        worker_name,
+        false,
+        None,
     )
-    .await?;
-    let rb = readback.get("result").unwrap_or(&readback);
-    let rb_ok = rb.get("enabled").and_then(Value::as_bool) == Some(true)
-        && rb
-            .get("actions")
-            .and_then(Value::as_array)
-            .is_some_and(|acts| {
-                acts.len() == 1
-                    && acts[0].get("type").and_then(Value::as_str) == Some("worker")
-                    && acts[0]
-                        .get("value")
-                        .and_then(Value::as_array)
-                        .is_some_and(|vals| vals.len() == 1 && vals[0].as_str() == Some(worker_name))
-            });
-    if !rb_ok {
-        return Err((
-            502,
-            format!("Cloudflare catch-all rule did not verify routing to worker {worker_name}."),
-        ));
-    }
-    Ok(json!({
-        "ok": true,
-        "domain": dom,
-        "zone": dom,
-        "zoneId": zone_id,
-        "accountId": acct,
-        "worker": worker_name,
-        "routingStatus": "routed",
-        "catchAllTag": rb.get("tag").and_then(Value::as_str).unwrap_or(""),
-    }))
+    .await
 }
 
 pub async fn preflight(
@@ -793,7 +667,12 @@ pub async fn handle_route(
         }
         "route" => {
             let domain = val.get("domain").and_then(Value::as_str).unwrap_or("");
-            match configure_routing(
+            let replace_existing = val
+                .get("replaceExisting")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let confirm_fp = val.get("confirmationFingerprint").and_then(Value::as_str);
+            match super::native_mail_probe::configure_routing_with_confirm(
                 &state.backend.client,
                 exit,
                 &ep,
@@ -802,35 +681,60 @@ pub async fn handle_route(
                 &token,
                 email.as_deref(),
                 &worker_name,
+                replace_existing,
+                confirm_fp,
             )
             .await
             {
-                Ok(doc) => {
+                Ok(mut doc) => {
+                    if doc.get("needsConfirmation").and_then(Value::as_bool) == Some(true) {
+                        return (axum::http::StatusCode::OK, doc);
+                    }
                     if let Some(resolved) = doc.get("accountId").and_then(Value::as_str) {
                         persist_account_id(&mut settings, scope, resolved);
                     }
                     let dom = doc.get("domain").and_then(Value::as_str).unwrap_or("");
                     let zid = doc.get("zoneId").and_then(Value::as_str).unwrap_or("");
-                    if let Some(arr) = settings
+                    let tag = doc.get("catchAllTag").and_then(Value::as_str).unwrap_or("");
+                    if let Some(m) = settings
                         .get_mut(scope)
                         .and_then(|s| s.get_mut("mail"))
-                        .and_then(|m| m.get_mut("domains"))
-                        .and_then(Value::as_array_mut)
-                        && let Some(item) = arr.iter_mut().find(|d| {
-                            d.get("domain")
-                                .and_then(Value::as_str)
-                                .map(str::to_ascii_lowercase)
-                                .as_deref()
-                                == Some(dom)
-                        })
-                        && let Some(obj) = item.as_object_mut()
+                        .and_then(Value::as_object_mut)
                     {
-                        obj.insert("routingStatus".into(), json!("routed"));
-                        if !zid.is_empty() {
-                            obj.insert("zoneId".into(), json!(zid));
+                        if m.get("activeDomain")
+                            .and_then(Value::as_str)
+                            .is_none_or(str::is_empty)
+                        {
+                            m.insert("activeDomain".into(), json!(dom));
+                        }
+                        if let Some(arr) = m.get_mut("domains").and_then(Value::as_array_mut)
+                            && let Some(item) = arr.iter_mut().find(|d| {
+                                d.get("domain")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_ascii_lowercase)
+                                    .as_deref()
+                                    == Some(dom)
+                            })
+                            && let Some(obj) = item.as_object_mut()
+                        {
+                            obj.insert("routingStatus".into(), json!("routed"));
+                            obj.insert("lastCheckedAt".into(), json!(now));
+                            if !zid.is_empty() {
+                                obj.insert("zoneId".into(), json!(zid));
+                            }
+                            if !tag.is_empty() {
+                                obj.insert("catchAllTag".into(), json!(tag));
+                            }
+                            obj.remove("delivery");
+                            obj.remove("deliveryFingerprint");
                         }
                     }
+                    let mail_pub =
+                        super::native_provider_ui_routes::public_mail_snapshot(scope, &settings);
                     let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+                    if let Some(obj) = doc.as_object_mut() {
+                        obj.insert("mail".into(), mail_pub);
+                    }
                     Ok(doc)
                 }
                 Err(e) => Err(e),
@@ -868,7 +772,7 @@ pub async fn handle_route(
             };
             match deploy(
                 &state.backend.client,
-                exit,
+                exit.clone(),
                 &ep,
                 &resolved_acct,
                 &token,
@@ -880,22 +784,59 @@ pub async fn handle_route(
             {
                 Ok(mut doc) => {
                     persist_account_id(&mut settings, scope, &resolved_acct);
+                    let mut final_inbox = doc["inboxUrl"].as_str().unwrap_or("").to_owned();
+                    let final_secret = doc["inboxSecret"].as_str().unwrap_or("").to_owned();
                     if let Some(root) = settings.as_object_mut() {
                         let sc = root.entry(scope).or_insert_with(|| json!({}));
                         if let Some(sc_obj) = sc.as_object_mut() {
                             let mail = sc_obj.entry("mail").or_insert_with(|| json!({}));
                             if let Some(m) = mail.as_object_mut() {
+                                let existing_url = m
+                                    .get("inboxUrl")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_owned();
+                                let is_custom = !existing_url.is_empty()
+                                    && url::Url::parse(&existing_url).ok().is_some_and(|u| {
+                                        u.host_str().is_some_and(|h| {
+                                            !h.to_ascii_lowercase().ends_with(".workers.dev")
+                                        })
+                                    });
                                 m.insert("workerName".into(), doc["workerName"].clone());
-                                m.insert("inboxUrl".into(), doc["inboxUrl"].clone());
+                                m.insert("workerUrl".into(), doc["workerUrl"].clone());
+                                if is_custom {
+                                    final_inbox = normalize_inbox_url(&existing_url);
+                                    m.insert("inboxUrl".into(), json!(final_inbox));
+                                    doc["inboxUrl"] = json!(final_inbox);
+                                } else {
+                                    m.insert("inboxUrl".into(), doc["inboxUrl"].clone());
+                                }
                                 m.insert("inboxSecret".into(), doc["inboxSecret"].clone());
+                                m.insert("inboxOk".into(), json!(false));
                             }
                         }
+                    }
+                    let probe = test_inbox(&state.backend.client, exit, &final_inbox, &final_secret)
+                        .await
+                        .ok();
+                    let probe_ok = probe
+                        .as_ref()
+                        .and_then(|p| p.get("ok").and_then(Value::as_bool))
+                        .unwrap_or(false);
+                    if let Some(m) = settings
+                        .get_mut(scope)
+                        .and_then(|s| s.get_mut("mail"))
+                        .and_then(Value::as_object_mut)
+                    {
+                        m.insert("inboxOk".into(), json!(probe_ok));
                     }
                     let mail_pub =
                         super::native_provider_ui_routes::public_mail_snapshot(scope, &settings);
                     let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
                     if let Some(obj) = doc.as_object_mut() {
                         obj.remove("inboxSecret");
+                        obj.insert("probe".into(), probe.unwrap_or(Value::Null));
                         obj.insert("mail".into(), mail_pub);
                     }
                     Ok(doc)
