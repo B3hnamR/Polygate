@@ -882,7 +882,8 @@ pub async fn try_handle(
                 }
             })
         }
-        (&Method::GET, "/admin/qwenwork/mail/delivery") => {
+        (&Method::GET, "/admin/qwenwork/mail/delivery")
+        | (&Method::POST, "/admin/qwenwork/mail/delivery") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let mail = s.get("qwenwork").and_then(|q| q.get("mail"));
             let domains = mail

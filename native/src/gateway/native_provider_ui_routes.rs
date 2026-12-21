@@ -90,6 +90,8 @@ fn mask_mail_secrets(val: &mut Value) {
     const SECRET_KEYS: &[&str] = &[
         "apiKey",
         "inboxSecret",
+        "cfApiToken",
+        "cfGlobalKey",
         "cfToken",
         "cloudflareToken",
         "apiToken",
@@ -116,6 +118,181 @@ fn mask_mail_secrets(val: &mut Value) {
         }
         _ => {}
     }
+}
+
+fn public_mail_snapshot(provider: &str, settings: &Value) -> Value {
+    let raw = settings
+        .get(provider)
+        .and_then(|p| p.get("mail"))
+        .and_then(Value::as_object);
+    let fallback_worker = if provider == "qwenwork" {
+        "qwen-mail"
+    } else {
+        "zai-mail"
+    };
+    let non_empty = |k: &str| {
+        raw.and_then(|m| m.get(k))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    let blocked: Vec<String> = raw
+        .and_then(|m| m.get("blockedDomains"))
+        .or_else(|| settings.get(provider).and_then(|p| p.get("blockedDomains")))
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut domains: Vec<Value> = Vec::new();
+    let mut usable: Vec<String> = Vec::new();
+    if let Some(arr) = raw.and_then(|m| m.get("domains")).and_then(Value::as_array) {
+        for item in arr {
+            let (dom, enabled, obj) = if let Some(s) = item.as_str() {
+                let d = s.trim().to_ascii_lowercase();
+                (d.clone(), true, json!({ "domain": d, "enabled": true }))
+            } else if let Some(m) = item.as_object() {
+                let d = m
+                    .get("domain")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let en = m.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                let mut cloned = Value::Object(m.clone());
+                if let Some(cm) = cloned.as_object_mut() {
+                    cm.insert("domain".into(), json!(d));
+                    cm.insert("enabled".into(), json!(en));
+                }
+                (d, en, cloned)
+            } else {
+                continue;
+            };
+            if dom.is_empty() {
+                continue;
+            }
+            domains.push(obj);
+            if enabled && !blocked.contains(&dom) && !usable.contains(&dom) {
+                usable.push(dom);
+            }
+        }
+    }
+    let inbox_url = raw
+        .and_then(|m| m.get("inboxUrl"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let inbox_ok = raw
+        .and_then(|m| m.get("inboxOk"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let ready = !inbox_url.trim().is_empty() && !usable.is_empty();
+    let cf_token_set = non_empty("cfApiToken");
+    let cf_global_set = non_empty("cfGlobalKey");
+    let inbox_secret_set = non_empty("inboxSecret");
+    let temptf = raw.and_then(|m| m.get("temptf")).cloned().unwrap_or_else(
+        || json!({ "providers": ["outlook", "hotmail", "gmail"], "dot": true, "plus": true }),
+    );
+    let lol_raw = raw
+        .and_then(|m| m.get("tempmailLol"))
+        .and_then(Value::as_object);
+    let lol_key_set = lol_raw
+        .and_then(|l| l.get("apiKey"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let mut out = json!({
+        "cfAuthMode": raw.and_then(|m| m.get("cfAuthMode")).and_then(Value::as_str).unwrap_or("token"),
+        "cfApiToken": if cf_token_set { "••••••••" } else { "" },
+        "cfApiTokenSet": cf_token_set,
+        "cfEmail": raw.and_then(|m| m.get("cfEmail")).and_then(Value::as_str).unwrap_or(""),
+        "cfGlobalKey": if cf_global_set { "••••••••" } else { "" },
+        "cfGlobalKeySet": cf_global_set,
+        "cfAccountId": raw.and_then(|m| m.get("cfAccountId")).and_then(Value::as_str).unwrap_or(""),
+        "workerName": raw.and_then(|m| m.get("workerName")).and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(fallback_worker),
+        "workerUrl": raw.and_then(|m| m.get("workerUrl")).and_then(Value::as_str).unwrap_or(""),
+        "inboxUrl": inbox_url,
+        "inboxSecret": if inbox_secret_set { "••••••••" } else { "" },
+        "inboxSecretSet": inbox_secret_set,
+        "inboxOk": inbox_ok,
+        "domains": domains,
+        "rotateDomains": raw.and_then(|m| m.get("rotateDomains")).and_then(Value::as_bool).unwrap_or(true),
+        "activeDomain": raw.and_then(|m| m.get("activeDomain")).and_then(Value::as_str).unwrap_or(""),
+        "blockedDomains": blocked,
+        "usableDomains": usable,
+        "ready": ready,
+        "mailProvider": raw.and_then(|m| m.get("mailProvider")).and_then(Value::as_str).unwrap_or("cloudflare"),
+        "temptf": temptf,
+        "tempmailLol": {
+            "apiKey": if lol_key_set { "••••••••" } else { "" },
+            "apiKeySet": lol_key_set,
+            "domain": lol_raw.and_then(|l| l.get("domain")).and_then(Value::as_str).unwrap_or(""),
+            "community": lol_raw.and_then(|l| l.get("community")).and_then(Value::as_bool).unwrap_or(false),
+        },
+    });
+    mask_mail_secrets(&mut out);
+    out
+}
+
+fn save_mail_patch(state: &StandaloneState, provider: &str, patch: Value) -> Response {
+    const SECRET_KEYS: &[&str] = &["cfApiToken", "cfGlobalKey", "inboxSecret", "apiKey"];
+    let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+        return bad_req("no_settings");
+    };
+    let Some(patch_obj) = patch.as_object() else {
+        return bad_req("bad_json");
+    };
+    let Some(root) = settings.as_object_mut() else {
+        return bad_req("corrupt_settings");
+    };
+    let prov = root.entry(provider).or_insert_with(|| json!({}));
+    if !prov.is_object() {
+        *prov = json!({});
+    }
+    if let Some(prov_obj) = prov.as_object_mut() {
+        let mail = prov_obj.entry("mail").or_insert_with(|| json!({}));
+        if !mail.is_object() {
+            *mail = json!({});
+        }
+        if let Some(mail_obj) = mail.as_object_mut() {
+            for (k, v) in patch_obj {
+                if SECRET_KEYS.contains(&k.as_str())
+                    && v.as_str().is_some_and(|s| s == "••••••••" || s.is_empty())
+                {
+                    continue;
+                }
+                if k == "tempmailLol"
+                    && let Some(new_lol) = v.as_object()
+                {
+                    let lol = mail_obj.entry("tempmailLol").or_insert_with(|| json!({}));
+                    if !lol.is_object() {
+                        *lol = json!({});
+                    }
+                    if let Some(lol_obj) = lol.as_object_mut() {
+                        for (lk, lv) in new_lol {
+                            if lk == "apiKey"
+                                && lv.as_str().is_some_and(|s| s == "••••••••" || s.is_empty())
+                            {
+                                continue;
+                            }
+                            lol_obj.insert(lk.clone(), lv.clone());
+                        }
+                    }
+                    continue;
+                }
+                mail_obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    let out = public_mail_snapshot(provider, &settings);
+    if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+        return super::direct::json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": "save_failed" }),
+        );
+    }
+    ok_json(out)
 }
 
 pub async fn try_handle(
@@ -368,13 +545,19 @@ pub async fn try_handle(
             };
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let mut mail = settings
-                .get(provider)
-                .and_then(|p| p.get("mail"))
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            mask_mail_secrets(&mut mail);
-            Some(ok_json(mail))
+            Some(ok_json(public_mail_snapshot(provider, &settings)))
+        }
+        (&Method::POST, "/admin/zai/mail") | (&Method::POST, "/admin/qwenwork/mail") => {
+            let provider = if path.contains("qwenwork") {
+                "qwenwork"
+            } else {
+                "zai"
+            };
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            Some(save_mail_patch(state, provider, val))
         }
         _ => {
             if path.starts_with("/admin/zai/") {

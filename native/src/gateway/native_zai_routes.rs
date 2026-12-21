@@ -341,7 +341,19 @@ pub async fn try_handle(
             })))
         }
         (&Method::POST, "/admin/zai/mail/blocked/clear") => {
-            Some(update_zai_section(state, "blockedDomains", json!([])))
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            if let Some(z) = settings
+                .as_object_mut()
+                .and_then(|r| r.entry("zai").or_insert_with(|| json!({})).as_object_mut())
+            {
+                z.insert("blockedDomains".into(), json!([]));
+                if let Some(m) = z.entry("mail").or_insert_with(|| json!({})).as_object_mut() {
+                    m.insert("blockedDomains".into(), json!([]));
+                }
+            }
+            Some(save_settings(state, settings))
         }
         (&Method::POST, "/admin/zai/mail/block") => {
             let val = match read_json(body).await {
@@ -369,7 +381,16 @@ pub async fn try_handle(
             let Some(zai_obj) = zai.as_object_mut() else {
                 return Some(bad_req("corrupt_settings"));
             };
-            let entry = zai_obj.entry("blockedDomains").or_insert_with(|| json!([]));
+            let mail = zai_obj.entry("mail").or_insert_with(|| json!({}));
+            if !mail.is_object() {
+                *mail = json!({});
+            }
+            let Some(mail_obj) = mail.as_object_mut() else {
+                return Some(bad_req("corrupt_settings"));
+            };
+            let entry = mail_obj
+                .entry("blockedDomains")
+                .or_insert_with(|| json!([]));
             if !entry.is_array() {
                 *entry = json!([]);
             }
@@ -385,7 +406,8 @@ pub async fn try_handle(
             }
             Some(ok_json(json!({ "ok": true, "blockedDomains": out })))
         }
-        (&Method::GET, "/admin/zai/mail/delivery") => {
+        (&Method::GET, "/admin/zai/mail/delivery")
+        | (&Method::POST, "/admin/zai/mail/delivery") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let mail = s.get("zai").and_then(|z| z.get("mail"));
             let domains = mail

@@ -338,4 +338,73 @@ async fn batch1_and_batch2_routes_enforce_auth_guards_and_persist_state() {
     assert!(cl_st["schedule"]["dailyTime"].is_string());
     assert!(cl_st["weekend"].is_object());
     assert!(cl_st["captcha"].is_object());
+
+    // Z.ai & QwenWork mail GET/POST defaults, domains/blockedDomains arrays, and secret masking/preservation.
+    let mail0: Value = client
+        .get(format!("{base}/admin/zai/mail"))
+        .bearer_auth("mgr-tok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(mail0["domains"].is_array());
+    assert!(mail0["blockedDomains"].is_array());
+    assert!(mail0["usableDomains"].is_array());
+    assert_eq!(mail0["workerName"], "zai-mail");
+
+    let mail_saved: Value = client
+        .post(format!("{base}/admin/zai/mail"))
+        .bearer_auth("mgr-tok")
+        .json(&json!({
+            "cfApiToken": "cf-secret-123",
+            "inboxUrl": "https://mail.example.test",
+            "domains": [{ "domain": "example.test", "enabled": true }]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mail_saved["cfApiToken"], "••••••••");
+    assert_eq!(mail_saved["cfApiTokenSet"], true);
+    assert_eq!(mail_saved["ready"], true);
+    assert_eq!(mail_saved["usableDomains"][0], "example.test");
+
+    // Masked re-save preserves secret without clearing it.
+    let mail_keep: Value = client
+        .post(format!("{base}/admin/zai/mail"))
+        .bearer_auth("mgr-tok")
+        .json(&json!({ "cfApiToken": "••••••••", "workerName": "custom-mail" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mail_keep["cfApiTokenSet"], true);
+    assert_eq!(mail_keep["workerName"], "custom-mail");
+
+    let qmail: Value = client
+        .get(format!("{base}/admin/qwenwork/mail"))
+        .bearer_auth("mgr-tok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(qmail["domains"].is_array());
+    assert_eq!(qmail["workerName"], "qwen-mail");
+
+    let deliv = client
+        .post(format!("{base}/admin/zai/mail/delivery"))
+        .bearer_auth("mgr-tok")
+        .json(&json!({ "domain": "example.test" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deliv.status(), 200);
 }
