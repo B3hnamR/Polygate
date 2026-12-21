@@ -505,6 +505,54 @@ pub async fn try_handle(
                 .push(rec);
             Some(save_settings(state, settings))
         }
+        (&Method::POST, "/admin/agent/session/inbox/cancel")
+        | (&Method::POST, "/admin/agent/session/inbox/steer") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let inbox = val.get("inbox").and_then(Value::as_str).unwrap_or("");
+            let valid_inbox = !inbox.is_empty()
+                && inbox.len() <= 128
+                && inbox
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+            if !valid_inbox {
+                return Some(bad_req("Name the queued message."));
+            }
+            let is_steer = path.ends_with("/steer");
+            if is_steer {
+                let folder = val.get("folder").and_then(Value::as_str).unwrap_or("");
+                if !folder.is_empty()
+                    && !state
+                        .agent
+                        .lock()
+                        .map(|j| j.is_trusted(folder))
+                        .unwrap_or(false)
+                {
+                    return Some(super::direct::json_response(
+                        StatusCode::FORBIDDEN,
+                        json!({ "error": "Folder is not trusted" }),
+                    ));
+                }
+            }
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let rec = json!({
+                "session": val.get("id").and_then(Value::as_str).unwrap_or(""),
+                "inbox": inbox,
+                "action": if is_steer { "steer" } else { "cancel" },
+                "at": now,
+            });
+            agent_mut(&mut settings)
+                .entry("inboxActions")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .expect("inboxActions array")
+                .push(rec);
+            Some(save_settings(state, settings))
+        }
         (&Method::POST, "/admin/agent/session/prompt")
         | (&Method::POST, "/admin/agent/session/project")
         | (&Method::POST, "/admin/agent/session/project/source")

@@ -91,6 +91,7 @@ mod native_server;
 #[cfg(test)]
 mod native_server_tests;
 mod native_streaming;
+mod native_temp_mail;
 mod native_vpn_live;
 mod native_zai_routes;
 mod normalize;

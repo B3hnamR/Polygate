@@ -450,6 +450,119 @@ pub async fn try_handle(
             }
             Some(ok_json(json!({ "ok": true, "blockedDomains": out })))
         }
+        (&Method::POST, "/admin/qwenwork/mail/temptf/test") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let cfg = val
+                .get("temptf")
+                .or_else(|| {
+                    settings
+                        .get("qwenwork")
+                        .and_then(|q| q.get("mail"))
+                        .and_then(|m| m.get("temptf"))
+                })
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let preview = val
+                .get("previewEmail")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let route_id = settings
+                .get("qwenwork")
+                .and_then(|q| q.get("mailRouteId"))
+                .and_then(Value::as_str);
+            let exit = match super::native_exit_resolver::resolve_exit(
+                &settings,
+                route_id,
+                &state.proxies,
+                now,
+            ) {
+                Ok((_, e)) => e,
+                Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
+            };
+            Some(
+                match super::native_temp_mail::temptf_test(
+                    &state.backend.client,
+                    &exit,
+                    None,
+                    &cfg,
+                    preview,
+                )
+                .await
+                {
+                    Ok(doc) => ok_json(doc),
+                    Err(e) => super::direct::json_response(
+                        StatusCode::BAD_GATEWAY,
+                        json!({ "ok": false, "error": e }),
+                    ),
+                },
+            )
+        }
+        (&Method::POST, "/admin/qwenwork/mail/tempmail-lol/test") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let mut cfg = settings
+                .get("qwenwork")
+                .and_then(|q| q.get("mail"))
+                .and_then(|m| m.get("tempmailLol"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            if let Some(incoming) = val.get("tempmailLol").and_then(Value::as_object)
+                && let Some(target) = cfg.as_object_mut()
+            {
+                for (k, v) in incoming {
+                    if k == "apiKey"
+                        && v.as_str()
+                            .is_some_and(|s| s.trim().is_empty() || s == "••••••••")
+                    {
+                        continue;
+                    }
+                    target.insert(k.clone(), v.clone());
+                }
+            }
+            let preview = val
+                .get("previewEmail")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let route_id = settings
+                .get("qwenwork")
+                .and_then(|q| q.get("mailRouteId"))
+                .and_then(Value::as_str);
+            let exit = match super::native_exit_resolver::resolve_exit(
+                &settings,
+                route_id,
+                &state.proxies,
+                now,
+            ) {
+                Ok((_, e)) => e,
+                Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
+            };
+            Some(
+                match super::native_temp_mail::tempmail_lol_test(
+                    &state.backend.client,
+                    &exit,
+                    None,
+                    &cfg,
+                    preview,
+                )
+                .await
+                {
+                    Ok(doc) => ok_json(doc),
+                    Err(e) => super::direct::json_response(
+                        StatusCode::BAD_GATEWAY,
+                        json!({ "ok": false, "error": e }),
+                    ),
+                },
+            )
+        }
         (&Method::POST, "/admin/qwenwork/mail/provider") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
