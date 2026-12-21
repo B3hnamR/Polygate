@@ -461,12 +461,19 @@ pub async fn try_handle(
         (&Method::GET, "/admin/warp/status") => {
             let st = state.providers.warp.status();
             let running = st.state == super::vpn_supervisor::HelperState::Running;
+            let bin = super::native_vpn_live::binary_name("warp");
+            let found = super::native_vpn_live::find_binary(bin);
+            let installed = found.is_some();
+            let helper_path = found
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
             Some(ok_json(json!({
                 "engine": "embedded",
                 "state": if running { "connected" } else { "disconnected" },
                 "busy": false,
                 "port": 40000,
-                "helper": { "path": "", "installed": false, "kind": "usque" },
+                "helper": { "path": helper_path, "installed": installed, "kind": "usque" },
                 "egress": null,
                 "tunnels": [],
                 "progress": { "percent": 0, "stage": "", "message": "" },
@@ -477,25 +484,37 @@ pub async fn try_handle(
                 "platform": std::env::consts::OS,
                 "canRotate": false,
                 "canSetHelper": false,
-                "config": { "helperPath": "", "endpoint": "", "split": "auto" },
+                "config": { "helperPath": helper_path, "endpoint": "", "split": "auto" },
                 "install": {
                     "kind": "usque",
                     "automatic": false,
-                    "note": "Native WARP tunnel helper (usque) is not configured.",
+                    "note": if installed {
+                        "usque helper detected."
+                    } else {
+                        "Native WARP tunnel helper (usque) is not installed."
+                    },
                 },
             })))
         }
         (&Method::GET, "/admin/psiphon/status") => {
             let st = state.providers.psiphon.status();
             let running = st.state == super::vpn_supervisor::HelperState::Running;
+            let found = super::native_vpn_live::find_binary(
+                super::native_vpn_live::binary_name("psiphon"),
+            );
+            let installed = found.is_some();
             Some(ok_json(json!({
-                "installed": false,
-                "problem": "Native Psiphon tunnel helper (psiphon-tunnel-core) is not configured.",
+                "installed": installed,
+                "problem": if installed {
+                    ""
+                } else {
+                    "Native Psiphon tunnel helper (psiphon-tunnel-core) is not installed."
+                },
                 "platform": std::env::consts::OS,
                 "busy": "",
                 "lastError": st.last_error.unwrap_or_default(),
                 "running": running,
-                "live": 0,
+                "live": usize::from(running),
                 "config": {
                     "enabled": false,
                     "autoStart": false,
@@ -515,14 +534,22 @@ pub async fn try_handle(
         (&Method::GET, "/admin/surfshark/status") => {
             let st = state.providers.surfshark.status();
             let running = st.state == super::vpn_supervisor::HelperState::Running;
+            let found = super::native_vpn_live::find_binary(
+                super::native_vpn_live::binary_name("surfshark"),
+            );
+            let installed = found.is_some();
             Some(ok_json(json!({
-                "installed": false,
-                "problem": "Native Surfshark WireGuard helper (wireproxy) is not configured.",
+                "installed": installed,
+                "problem": if installed {
+                    ""
+                } else {
+                    "Native Surfshark WireGuard helper (wireproxy) is not installed."
+                },
                 "platform": std::env::consts::OS,
                 "busy": "",
                 "lastError": st.last_error.unwrap_or_default(),
                 "running": running,
-                "live": 0,
+                "live": usize::from(running),
                 "keys": { "saved": false, "publicKey": "" },
                 "config": {
                     "enabled": false,

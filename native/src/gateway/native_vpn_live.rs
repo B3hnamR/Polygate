@@ -472,6 +472,81 @@ pub async fn handle_relay_update(
     }
 }
 
+/// Shared handler for `POST /admin/relays/remove`.
+/// Removes from the cloud platform before deleting the local route when `deployed` metadata exists.
+pub async fn handle_relay_remove(
+    state: &StandaloneState,
+    val: Value,
+) -> (axum::http::StatusCode, Value) {
+    let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+    let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+        return (axum::http::StatusCode::BAD_REQUEST, json!({ "error": "no_settings" }));
+    };
+    let Some(route) = settings
+        .get("routes")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(id)))
+        .cloned()
+    else {
+        return (axum::http::StatusCode::BAD_REQUEST, json!({ "error": "not_found" }));
+    };
+    if let Some(deployed) = route.get("deployed") {
+        let platform = deployed.get("platform").and_then(Value::as_str).unwrap_or("");
+        let name = deployed.get("name").and_then(Value::as_str).unwrap_or("");
+        let use_saved = val.get("useSaved").and_then(Value::as_bool) == Some(true);
+        let token = if use_saved {
+            settings
+                .get("deployTokens")
+                .and_then(|m| m.get(platform))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned()
+        } else {
+            val.get("token")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned()
+        };
+        if !token.is_empty() {
+            let acct = val
+                .get("accountId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| deployed.get("account").and_then(Value::as_str));
+            if let Err((st, msg)) = native_relay_deploy::remove_from_platform(
+                &state.backend.client,
+                super::compatible_exit::Exit::Direct {},
+                &Endpoints::default(),
+                platform,
+                &token,
+                name,
+                deployed.get("siteId").and_then(Value::as_str),
+                acct,
+                deployed.get("team").and_then(Value::as_str),
+            )
+            .await
+            {
+                return (
+                    axum::http::StatusCode::from_u16(st)
+                        .unwrap_or(axum::http::StatusCode::BAD_GATEWAY),
+                    json!({ "ok": false, "error": msg }),
+                );
+            }
+        }
+    }
+    if let Some(arr) = settings.get_mut("routes").and_then(Value::as_array_mut) {
+        arr.retain(|r| r.get("id").and_then(Value::as_str) != Some(id));
+    }
+    if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": "save_failed" }),
+        );
+    }
+    (axum::http::StatusCode::OK, json!({ "ok": true }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

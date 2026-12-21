@@ -295,14 +295,8 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            if let Some(arr) = settings.get_mut("routes").and_then(Value::as_array_mut) {
-                arr.retain(|r| r.get("id").and_then(Value::as_str) != Some(id));
-            }
-            Some(save_settings(state, settings))
+            let (status, doc) = super::native_vpn_live::handle_relay_remove(state, val).await;
+            Some(super::direct::json_response(status, doc))
         }
         (&Method::POST, "/admin/relays/token/forget") => {
             let val = match read_json(body).await {
