@@ -96,7 +96,24 @@ pub async fn try_handle(
                 .and_then(|d| d.get("routing"))
                 .cloned()
                 .unwrap_or(json!([]));
-            Some(ok_json(json!({ "routes": list })))
+            let count = list.as_array().map_or(0, Vec::len);
+            Some(ok_json(json!({
+                "running": false,
+                "phase": "",
+                "sourcesTotal": 0,
+                "sourcesDone": 0,
+                "candidatesTotal": 0,
+                "tested": 0,
+                "clean": count,
+                "chatVerified": 0,
+                "nonProxyErrors": 0,
+                "dirty": 0,
+                "message": "",
+                "routeAttached": false,
+                "cleanCount": count,
+                "proxies": list,
+                "routes": list,
+            })))
         }
         (&Method::POST, "/admin/deepai/routing/clear") => {
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {

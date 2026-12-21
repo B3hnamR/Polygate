@@ -13,16 +13,21 @@ pub async fn sync_opencode_models(
     exit: Exit,
 ) -> usize {
     let (_rel, _) = providers.opencode.refresh(exit).await;
+    let snap = providers.opencode.snapshot();
     let ids = providers.opencode.active_free_models();
     for id in &ids {
+        let facts = snap.models.get(id);
         models.upsert(ModelRecord {
             id: format!("opencode/{id}"),
             provider_id: "opencode".to_owned(),
             upstream_id: id.clone(),
+            name: id.clone(),
             state: ModelState::Available,
-            fail_count: 0,
-            cooldown_until: 0.0,
-            error: None,
+            tools: true,
+            reasoning: facts.is_some_and(|f| f.reasoning),
+            context: facts.and_then(|f| f.context_limit).unwrap_or(0),
+            priority: 100,
+            ..ModelRecord::default()
         });
     }
     ids.len()
@@ -40,10 +45,13 @@ pub async fn sync_kilo_models(
             id: format!("kilo/{}", m.id),
             provider_id: "kilo".to_owned(),
             upstream_id: m.id.clone(),
+            name: m.name.clone(),
             state: ModelState::Available,
-            fail_count: 0,
-            cooldown_until: 0.0,
-            error: None,
+            tools: m.tool_call,
+            reasoning: m.reasoning,
+            context: m.context_length,
+            priority: 100,
+            ..ModelRecord::default()
         });
     }
     Ok(found.len())
@@ -76,19 +84,83 @@ pub async fn sync_openai_compat_models(
         if let Some(id) = entry.get("id").and_then(Value::as_str)
             && !id.trim().is_empty()
         {
+            let name = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id)
+                .to_owned();
             models.upsert(ModelRecord {
                 id: format!("{provider_id}/{id}"),
                 provider_id: provider_id.to_owned(),
                 upstream_id: id.to_owned(),
+                name,
                 state: ModelState::Available,
-                fail_count: 0,
-                cooldown_until: 0.0,
-                error: None,
+                priority: 100,
+                ..ModelRecord::default()
             });
             count += 1;
         }
     }
     Ok(count)
+}
+
+/// Discovers models for all enabled providers (or a single `provider_filter`) from `settings`.
+pub async fn sync_from_settings(
+    client: &reqwest::Client,
+    providers: &ProviderRegistry,
+    models: &ModelRegistry,
+    settings: &Value,
+    provider_filter: Option<&str>,
+) -> (usize, Vec<String>) {
+    let entries = settings
+        .get("providers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let targets: Vec<Value> = entries
+        .into_iter()
+        .filter(|p| {
+            let id = p.get("id").and_then(Value::as_str).unwrap_or("");
+            let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+            match provider_filter {
+                Some(filter) => id == filter,
+                None => enabled,
+            }
+        })
+        .collect();
+    let mut total = 0usize;
+    let mut errors = Vec::new();
+    for p in targets {
+        let id = p.get("id").and_then(Value::as_str).unwrap_or("");
+        let kind = p.get("kind").and_then(Value::as_str).unwrap_or("");
+        let base_url = p.get("baseUrl").and_then(Value::as_str).unwrap_or("");
+        let api_key = p.get("apiKey").and_then(Value::as_str);
+        match (kind, id) {
+            ("free", _) | (_, "opencode") => {
+                total += sync_opencode_models(providers, models, Exit::Direct {}).await;
+            }
+            ("kilo", _) | (_, "kilo") => {
+                let url = if base_url.is_empty() {
+                    kilo_service::KILO_BASE
+                } else {
+                    base_url
+                };
+                match sync_kilo_models(client, models, url, api_key).await {
+                    Ok(n) => total += n,
+                    Err(e) => errors.push(format!("{id}: {e}")),
+                }
+            }
+            ("openai", _) | ("opencode", _) if !base_url.is_empty() => {
+                match sync_openai_compat_models(client, models, id, base_url, api_key).await {
+                    Ok(n) => total += n,
+                    Err(e) => errors.push(format!("{id}: {e}")),
+                }
+            }
+            _ => {}
+        }
+    }
+    (total, errors)
 }
 
 #[cfg(test)]

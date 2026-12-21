@@ -5,25 +5,48 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::RwLock;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ModelState {
     Available,
+    #[default]
     Unchecked,
     Unavailable,
     Cooldown,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelRecord {
     pub id: String,
     pub provider_id: String,
     pub upstream_id: String,
+    #[serde(default)]
+    pub name: String,
     pub state: ModelState,
     pub fail_count: u64,
     pub cooldown_until: f64,
     pub error: Option<String>,
+    #[serde(default)]
+    pub tools: bool,
+    #[serde(default)]
+    pub reasoning: bool,
+    #[serde(default)]
+    pub context: u64,
+    #[serde(default)]
+    pub latency: u64,
+    #[serde(default = "default_priority")]
+    pub priority: i64,
+    #[serde(default)]
+    pub checked_at: u64,
+    #[serde(default)]
+    pub ok_at: u64,
+    #[serde(default)]
+    pub last_status: u16,
+}
+
+fn default_priority() -> i64 {
+    100
 }
 
 #[derive(Default)]
@@ -146,6 +169,51 @@ impl ModelRegistry {
         }
         count
     }
+
+    pub fn set_priority(&self, id: &str, priority: i64) -> bool {
+        let Ok(mut guard) = self.models.write() else {
+            return false;
+        };
+        let Some(m) = guard.get_mut(id) else {
+            return false;
+        };
+        m.priority = priority.clamp(0, 1000);
+        true
+    }
+
+    pub fn record_probe(
+        &self,
+        id: &str,
+        status: u16,
+        latency_ms: u64,
+        ok: bool,
+        err: Option<String>,
+        now_ms: u64,
+    ) {
+        let Ok(mut guard) = self.models.write() else {
+            return;
+        };
+        let Some(m) = guard.get_mut(id) else {
+            return;
+        };
+        m.checked_at = now_ms;
+        m.last_status = status;
+        if ok {
+            m.state = ModelState::Available;
+            m.ok_at = now_ms;
+            m.latency = latency_ms;
+            m.fail_count = 0;
+            m.cooldown_until = 0.0;
+            m.error = None;
+        } else {
+            m.error = err.map(|s| s.chars().take(300).collect());
+            if matches!(status, 404 | 410) {
+                m.state = ModelState::Unavailable;
+            } else {
+                m.state = ModelState::Unchecked;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -160,10 +228,9 @@ mod tests {
                 id: id.into(),
                 provider_id: prov.into(),
                 upstream_id: id.into(),
+                name: id.into(),
                 state: ModelState::Available,
-                fail_count: 0,
-                cooldown_until: 0.0,
-                error: None,
+                ..ModelRecord::default()
             });
         }
         assert_eq!(reg.usable_for_providers(&["kilo"], 100.0).len(), 2);

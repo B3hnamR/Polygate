@@ -362,10 +362,9 @@ mod tests {
             id: "kilo/free-1".into(),
             provider_id: "kilo".into(),
             upstream_id: "free-1".into(),
+            name: "Free 1".into(),
             state: ModelState::Available,
-            fail_count: 0,
-            cooldown_until: 0.0,
-            error: None,
+            ..ModelRecord::default()
         });
 
         let agent_dir = dir.path().join("agent");
@@ -712,6 +711,9 @@ mod tests {
             ("/admin/mcp", "mcp"),
             ("/admin/events", "events"),
             ("/admin/freebuff", "freebuff"),
+            ("/admin/zai/doctor", "doctor"),
+            ("/admin/zai/doctor/repair", "repair"),
+            ("/admin/zai/client-sync", "client-sync"),
         ] {
             let body: Value = client
                 .get(format!("{base}{ep}"))
@@ -764,6 +766,9 @@ mod tests {
                     assert!(body["pool"]["cooling"].is_number());
                     assert!(body["ads"]["requests"].is_number());
                 }
+                "doctor" => assert!(body["checks"].is_array()),
+                "repair" => assert!(body["running"].is_boolean()),
+                "client-sync" => assert!(body["modelsMissingFlag"].is_array()),
                 _ => unreachable!(),
             }
         }

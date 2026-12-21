@@ -86,6 +86,23 @@ pub async fn try_handle(
             "events": state.events.query(None, None, 50).len(),
             "version": env!("CARGO_PKG_VERSION"),
         }))),
+        (&Method::GET, "/admin/usage") => Some(ok_json(json!({
+            "days": 30,
+            "daily": [],
+            "models": [],
+            "routes": [],
+            "keys": [],
+            "accounts": [],
+            "totals": {
+                "requests": 0,
+                "errors": 0,
+                "input": 0,
+                "output": 0,
+                "activeDays": 0,
+                "busiestDay": 0,
+                "busiestRequests": 0,
+            },
+        }))),
         (&Method::POST, "/admin/session") => {
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -206,6 +223,12 @@ pub async fn try_handle(
             };
             if val.get("resetCooldown").and_then(Value::as_bool) == Some(true) {
                 state.models.reset_cooldowns();
+            }
+            if let (Some(id), Some(priority)) = (
+                val.get("id").and_then(Value::as_str),
+                val.get("priority").and_then(Value::as_i64),
+            ) {
+                state.models.set_priority(id, priority);
             }
             Some(ok_json(json!({ "ok": true })))
         }

@@ -199,7 +199,17 @@ pub async fn try_handle(
                 .and_then(|z| z.get("proxies"))
                 .cloned()
                 .unwrap_or(json!([]));
-            Some(ok_json(json!({ "proxies": list })))
+            let count = list.as_array().map_or(0, Vec::len);
+            Some(ok_json(json!({
+                "proxies": list,
+                "verifiedCount": count,
+                "usedCount": 0,
+                "badCount": 0,
+                "deadCount": 0,
+                "countryCount": 0,
+                "verifyJob": { "running": false, "done": 0, "total": 0 },
+                "config": { "preset": "balanced" },
+            })))
         }
         (&Method::POST, "/admin/zai/proxies/clear") => {
             Some(update_zai_section(state, "proxies", json!([])))
@@ -210,9 +220,50 @@ pub async fn try_handle(
         }
         (&Method::GET, "/admin/zai/doctor") => Some(ok_json(json!({
             "ok": true,
+            "platform": std::env::consts::OS,
+            "canRunLocal": true,
+            "pythonExe": "",
+            "genenvDir": "",
+            "generatorDir": "",
+            "mailWorkerPath": "",
+            "mintScriptPath": "",
+            "displayMode": "desktop",
+            "checks": [
+                {
+                    "id": "zai-pool",
+                    "label": "Z.ai native pool",
+                    "ok": true,
+                    "detail": format!(
+                        "{} ready / {} total accounts (edge breaker: {})",
+                        state.providers.zai.pool.ready_count(now),
+                        state.providers.zai.pool.total_count(),
+                        if state.providers.zai.edge_is_open(now) { "open" } else { "closed" },
+                    ),
+                }
+            ],
+            "checkedAt": now,
             "ready": state.providers.zai.pool.ready_count(now),
             "total": state.providers.zai.pool.total_count(),
             "breakerOpen": state.providers.zai.edge_is_open(now),
+        }))),
+        (&Method::GET, "/admin/zai/doctor/repair") => Some(ok_json(json!({
+            "running": false,
+            "action": "",
+            "ok": false,
+            "output": "",
+            "error": "",
+            "startedAt": 0,
+            "finishedAt": 0,
+        }))),
+        (&Method::GET, "/admin/zai/client-sync") => Some(ok_json(json!({
+            "found": false,
+            "path": "",
+            "gatewayProviders": [],
+            "modelsTotal": 0,
+            "modelsFlagged": 0,
+            "modelsMissingFlag": [],
+            "needsSync": false,
+            "error": "",
         }))),
         (&Method::POST, "/admin/zai/doctor/repair")
         | (&Method::POST, "/admin/zai/client-sync")

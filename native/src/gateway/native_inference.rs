@@ -70,8 +70,30 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
     let mut last_err = "All candidates failed".to_owned();
 
     for cand in candidates {
+        let started = std::time::Instant::now();
+        let mut upstream_body = payload.clone();
+        if let Some(obj) = upstream_body.as_object_mut() {
+            obj.insert("model".into(), Value::String(cand.upstream_id.clone()));
+        }
+        let prov_cfg = settings
+            .get("providers")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|p| p.get("id").and_then(Value::as_str) == Some(cand.provider_id.as_str()))
+            });
+        let prov_kind = prov_cfg
+            .and_then(|p| p.get("kind"))
+            .and_then(Value::as_str)
+            .unwrap_or(cand.provider_id.as_str());
+        let prov_base = prov_cfg
+            .and_then(|p| p.get("baseUrl"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let prov_key = prov_cfg.and_then(|p| p.get("apiKey")).and_then(Value::as_str);
+
         // Zero-buffering BoringSSL streaming path for OpenCode Free.
-        if wants_stream && cand.provider_id == "opencode" {
+        if wants_stream && (prov_kind == "free" || cand.provider_id == "opencode") {
             match state
                 .providers
                 .opencode
@@ -80,7 +102,7 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
                     "cli",
                     "polygate",
                     BTreeMap::new(),
-                    payload.clone(),
+                    upstream_body.clone(),
                     now,
                 )
                 .await
@@ -113,8 +135,8 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
             }
         }
 
-        let outcome = match cand.provider_id.as_str() {
-            "opencode" => {
+        let outcome = match prov_kind {
+            "free" | "opencode" => {
                 match state
                     .providers
                     .opencode
@@ -123,7 +145,7 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
                         "cli",
                         "polygate",
                         BTreeMap::new(),
-                        payload.clone(),
+                        upstream_body.clone(),
                         now,
                     )
                     .await
@@ -139,34 +161,65 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
                     Err(s) => Err(format!("HTTP {s}")),
                 }
             }
+            "kilo" => {
+                let base = if prov_base.is_empty() {
+                    super::kilo_service::KILO_BASE
+                } else {
+                    prov_base
+                };
+                super::kilo_service::send_chat(
+                    &state.backend.client,
+                    base,
+                    prov_key,
+                    &cand.upstream_id,
+                    &upstream_body,
+                )
+                .await
+                .map(|(st, text, _)| (st, text))
+            }
+            "openai" if !prov_base.is_empty() => {
+                let url = format!("{}/chat/completions", prov_base.trim_end_matches('/'));
+                let mut req = state.backend.client.post(&url).json(&upstream_body);
+                if let Some(k) = prov_key.filter(|s| !s.is_empty()) {
+                    req = req.bearer_auth(k);
+                }
+                match req.send().await {
+                    Ok(resp) => {
+                        let status = resp.status().as_u16();
+                        let text = resp.text().await.unwrap_or_default();
+                        Ok((status, text))
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            }
             "workbuddy" => state
                 .providers
                 .workbuddy
-                .send_chat(None, &cand.upstream_id, &payload, now)
+                .send_chat(None, &cand.upstream_id, &upstream_body, now)
                 .await
                 .map(|(st, text, _)| (st, text)),
             "qwenwork" => state
                 .providers
                 .qwenwork
-                .send_chat(None, &cand.upstream_id, &payload, now)
+                .send_chat(None, &cand.upstream_id, &upstream_body, now)
                 .await
                 .map(|(st, text, _)| (st, text)),
             "zai" => state
                 .providers
                 .zai
-                .send_chat(None, &cand.upstream_id, &payload, now)
+                .send_chat(None, &cand.upstream_id, &upstream_body, now)
                 .await
                 .map(|(st, text, _)| (st, text)),
             "deepai" => state
                 .providers
                 .deepai
-                .send_chat(None, &cand.upstream_id, None, &payload, now)
+                .send_chat(None, &cand.upstream_id, None, &upstream_body, now)
                 .await
                 .map(|(st, text, _)| (st, text)),
             "freebuff" => state
                 .providers
                 .freebuff
-                .send_bearer_chat(None, &cand.upstream_id, &payload, now)
+                .send_bearer_chat(None, &cand.upstream_id, &upstream_body, now)
                 .await
                 .map(|(st, text, _)| (st, text)),
             _ => Err("Unsupported native provider".to_owned()),
@@ -174,6 +227,19 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
 
         match outcome {
             Ok((status, text)) => {
+                let elapsed = started.elapsed().as_millis() as u64;
+                state.models.record_probe(
+                    &cand.id,
+                    status,
+                    elapsed,
+                    status < 400,
+                    if status < 400 {
+                        None
+                    } else {
+                        Some(format!("HTTP {status}"))
+                    },
+                    now,
+                );
                 state
                     .models
                     .record_outcome(&cand.id, status, false, cooldowns, 60_000, 0.0, now);

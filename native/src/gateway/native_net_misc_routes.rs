@@ -359,6 +359,125 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
+            if let Some(model_id) = val.get("id").and_then(Value::as_str)
+                && let Some(model) = state.models.get(model_id)
+            {
+                let settings =
+                    crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+                let prov_cfg = settings
+                    .get("providers")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter().find(|p| {
+                            p.get("id").and_then(Value::as_str) == Some(model.provider_id.as_str())
+                        })
+                    });
+                let prov_kind = prov_cfg
+                    .and_then(|p| p.get("kind"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(model.provider_id.as_str());
+                let prov_base = prov_cfg
+                    .and_then(|p| p.get("baseUrl"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let prov_key = prov_cfg.and_then(|p| p.get("apiKey")).and_then(Value::as_str);
+                let probe_body = json!({
+                    "model": model.upstream_id,
+                    "messages": [{ "role": "user", "content": "ping" }],
+                    "max_tokens": 8,
+                    "stream": false,
+                });
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64);
+                let started = std::time::Instant::now();
+                let res = match prov_kind {
+                    "free" | "opencode" => state
+                        .providers
+                        .opencode
+                        .send_chat(
+                            super::compatible_exit::Exit::Direct {},
+                            "cli",
+                            "polygate",
+                            std::collections::BTreeMap::new(),
+                            probe_body,
+                            now,
+                        )
+                        .await
+                        .map(|(resp, _, _)| resp.status().as_u16())
+                        .map_err(|s| format!("HTTP {s}")),
+                    "kilo" => {
+                        let base = if prov_base.is_empty() {
+                            super::kilo_service::KILO_BASE
+                        } else {
+                            prov_base
+                        };
+                        super::kilo_service::send_chat(
+                            &state.backend.client,
+                            base,
+                            prov_key,
+                            &model.upstream_id,
+                            &probe_body,
+                        )
+                        .await
+                        .map(|(st, _, _)| st)
+                    }
+                    "openai" if !prov_base.is_empty() => {
+                        let url = format!("{}/chat/completions", prov_base.trim_end_matches('/'));
+                        let mut req = state.backend.client.post(&url).json(&probe_body);
+                        if let Some(k) = prov_key.filter(|s| !s.is_empty()) {
+                            req = req.bearer_auth(k);
+                        }
+                        req.send()
+                            .await
+                            .map(|r| r.status().as_u16())
+                            .map_err(|e| e.to_string())
+                    }
+                    _ => Err("Unsupported native probe provider".to_owned()),
+                };
+                let latency_ms = started.elapsed().as_millis() as u64;
+                return Some(match res {
+                    Ok(status) if status < 400 => {
+                        state
+                            .models
+                            .record_probe(model_id, status, latency_ms, true, None, now);
+                        ok_json(json!({
+                            "ok": true,
+                            "state": "available",
+                            "latencyMs": latency_ms,
+                            "summary": format!("{model_id} answered in {latency_ms} ms"),
+                        }))
+                    }
+                    Ok(status) => {
+                        let err = format!("HTTP {status}");
+                        state.models.record_probe(
+                            model_id,
+                            status,
+                            latency_ms,
+                            false,
+                            Some(err.clone()),
+                            now,
+                        );
+                        ok_json(json!({
+                            "ok": false,
+                            "state": if matches!(status, 404 | 410) { "unavailable" } else { "unchecked" },
+                            "latencyMs": latency_ms,
+                            "summary": format!("{model_id} returned {err}"),
+                        }))
+                    }
+                    Err(e) => {
+                        state
+                            .models
+                            .record_probe(model_id, 0, latency_ms, false, Some(e.clone()), now);
+                        ok_json(json!({
+                            "ok": false,
+                            "state": "unchecked",
+                            "latencyMs": latency_ms,
+                            "summary": e,
+                        }))
+                    }
+                });
+            }
             let provider_id = val.get("providerId").and_then(Value::as_str).unwrap_or("");
             let base_url = val.get("baseUrl").and_then(Value::as_str).unwrap_or("");
             let api_key = val.get("apiKey").and_then(Value::as_str);

@@ -226,17 +226,16 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let provider_id = val.get("providerId").and_then(Value::as_str).unwrap_or("");
+            let provider_id = val
+                .get("providerId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
             let base_url = val.get("baseUrl").and_then(Value::as_str).unwrap_or("");
             let api_key = val.get("apiKey").and_then(Value::as_str);
-            let res = match provider_id {
-                "opencode" => Ok(super::native_catalog_sync::sync_opencode_models(
-                    &state.providers,
-                    &state.models,
-                    super::compatible_exit::Exit::Direct {},
-                )
-                .await),
-                "kilo" if !base_url.is_empty() => {
+            if let Some(pid) = provider_id
+                && !base_url.is_empty()
+            {
+                let res = if pid == "kilo" {
                     super::native_catalog_sync::sync_kilo_models(
                         &state.backend.client,
                         &state.models,
@@ -244,23 +243,50 @@ pub async fn try_handle(
                         api_key,
                     )
                     .await
-                }
-                _ if !provider_id.is_empty() && !base_url.is_empty() => {
+                } else {
                     super::native_catalog_sync::sync_openai_compat_models(
                         &state.backend.client,
                         &state.models,
-                        provider_id,
+                        pid,
                         base_url,
                         api_key,
                     )
                     .await
-                }
-                _ => Err("missing_provider_or_url".to_owned()),
-            };
-            match res {
-                Ok(count) => Some(ok_json(json!({ "ok": true, "models": count }))),
-                Err(e) => Some(bad_req(&e)),
+                };
+                return Some(match res {
+                    Ok(count) => ok_json(json!({ "ok": true, "models": count })),
+                    Err(e) => bad_req(&e),
+                });
             }
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let (count, errors) = super::native_catalog_sync::sync_from_settings(
+                &state.backend.client,
+                &state.providers,
+                &state.models,
+                &settings,
+                provider_id,
+            )
+            .await;
+            let summary = if errors.is_empty() {
+                format!("Discovered {count} models")
+            } else {
+                format!("Discovered {count} models ({})", errors.join("; "))
+            };
+            state.events.push(super::native_diagnostics::LogEvent {
+                ts_ms: now_ms(),
+                level: if errors.is_empty() { "info" } else { "warn" }.into(),
+                tag: "catalog".into(),
+                message: summary.clone(),
+                status: None,
+                provider: provider_id.map(str::to_owned),
+            });
+            Some(ok_json(json!({
+                "ok": true,
+                "models": count,
+                "errors": errors,
+                "summary": summary,
+            })))
         }
         _ => super::native_agent_routes::try_handle(state, method, path, body).await,
     }

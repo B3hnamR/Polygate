@@ -145,10 +145,10 @@ mod tests {
             id: id.into(),
             provider_id: "p1".into(),
             upstream_id: id.into(),
+            name: id.into(),
             state,
-            fail_count: 0,
             cooldown_until: until,
-            error: None,
+            ..ModelRecord::default()
         }
     }
 
