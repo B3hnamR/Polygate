@@ -63,6 +63,7 @@ mod native_catalog_sync;
 mod native_core_ui_routes;
 mod native_deepai_qwen_routes;
 mod native_diagnostics;
+mod native_exit_resolver;
 mod native_freebuff_routes;
 mod native_https;
 mod native_inference;

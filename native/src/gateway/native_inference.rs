@@ -2,7 +2,6 @@
 //! Selects eligible models via `RouteSelector`, updates `ModelRegistry` cooldowns,
 //! and keeps every provider strictly isolated.
 #![allow(dead_code)]
-use super::compatible_exit::Exit;
 use super::native_server::StandaloneState;
 use super::route_selector::Strategy;
 use axum::{body::Body, http::StatusCode, response::Response};
@@ -92,13 +91,27 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
             .unwrap_or("");
         let prov_key = prov_cfg.and_then(|p| p.get("apiKey")).and_then(Value::as_str);
 
+        let prov_route = prov_cfg.and_then(|p| p.get("routeId")).and_then(Value::as_str);
+        let (resolved_route, exit) = match super::native_exit_resolver::resolve_exit(
+            &settings,
+            prov_route,
+            &state.proxies,
+            now,
+        ) {
+            Ok(pair) => pair,
+            Err(err) => {
+                last_err = err;
+                continue;
+            }
+        };
+
         // Zero-buffering BoringSSL streaming path for OpenCode Free.
         if wants_stream && (prov_kind == "free" || cand.provider_id == "opencode") {
             match state
                 .providers
                 .opencode
                 .send_chat(
-                    Exit::Direct {},
+                    exit,
                     "cli",
                     "polygate",
                     BTreeMap::new(),
@@ -135,13 +148,70 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
             }
         }
 
+        // Zero-buffering SSE streaming path for Kilo and OpenAI-compatible providers.
+        if wants_stream && matches!(prov_kind, "kilo" | "openai") {
+            let base = if prov_kind == "kilo" && prov_base.is_empty() {
+                super::kilo_service::KILO_BASE
+            } else {
+                prov_base
+            };
+            if !base.is_empty() {
+                let url = format!("{}/chat/completions", base.trim_end_matches('/'));
+                let mut req = state
+                    .backend
+                    .client
+                    .post(&url)
+                    .header("accept", "text/event-stream")
+                    .json(&upstream_body);
+                if let Some(k) = prov_key.filter(|s| !s.is_empty()) {
+                    req = req.bearer_auth(k);
+                }
+                match req.send().await {
+                    Ok(resp) => {
+                        let status = resp.status().as_u16();
+                        let elapsed = started.elapsed().as_millis() as u64;
+                        state.models.record_outcome(
+                            &cand.id, status, false, cooldowns, 60_000, 0.0, now,
+                        );
+                        state.metrics.record(super::native_metrics::RequestRecord {
+                            id: uuid::Uuid::new_v4().simple().to_string(),
+                            time: now,
+                            model: cand.id.clone(),
+                            provider: cand.provider_id.clone(),
+                            protocol: "openai".to_owned(),
+                            route: resolved_route.clone(),
+                            status,
+                            ms: elapsed,
+                            input_tokens: 0,
+                            output_tokens: 0,
+                            error: if status < 400 {
+                                String::new()
+                            } else {
+                                format!("HTTP {status}")
+                            },
+                            has_detail: true,
+                        });
+                        if status < 400 {
+                            return super::native_streaming::passthrough_sse(resp, &cand.id);
+                        }
+                        last_err = format!("{} HTTP {status}", cand.id);
+                        continue;
+                    }
+                    Err(e) => {
+                        last_err = e.to_string();
+                        continue;
+                    }
+                }
+            }
+        }
+
         let outcome = match prov_kind {
             "free" | "opencode" => {
                 match state
                     .providers
                     .opencode
                     .send_chat(
-                        Exit::Direct {},
+                        exit,
                         "cli",
                         "polygate",
                         BTreeMap::new(),
@@ -262,11 +332,7 @@ pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Res
                     model: cand.id.clone(),
                     provider: cand.provider_id.clone(),
                     protocol: "openai".to_owned(),
-                    route: settings
-                        .get("routeId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("direct")
-                        .to_owned(),
+                    route: resolved_route,
                     status,
                     ms: elapsed,
                     input_tokens: in_tok,

@@ -1,0 +1,112 @@
+//! Resolves the user's configured network exit (`direct`, `proxy`, `relay`, `proxy-pool`)
+//! with strict isolation: a disabled, missing, or unhealthy route NEVER falls back to Direct.
+#![allow(dead_code)]
+use super::compatible_exit::Exit;
+use super::proxy_pool::ProxyPool;
+use serde_json::Value;
+
+pub fn resolve_exit(
+    settings: &Value,
+    provider_route_id: Option<&str>,
+    proxies: &ProxyPool,
+    now_ms: u64,
+) -> Result<(String, Exit), String> {
+    let route_id = provider_route_id
+        .filter(|s| !s.is_empty())
+        .or_else(|| settings.get("routeId").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .unwrap_or("direct");
+
+    if route_id == "proxy-pool" {
+        let entry = proxies
+            .select_fastest(now_ms)
+            .ok_or_else(|| "No healthy proxy available in proxy-pool".to_owned())?;
+        return Ok((route_id.to_owned(), Exit::Proxy { url: entry.url }));
+    }
+
+    let routes = settings.get("routes").and_then(Value::as_array);
+    let found = routes.and_then(|arr| {
+        arr.iter()
+            .find(|r| r.get("id").and_then(Value::as_str) == Some(route_id))
+    });
+
+    match found {
+        None if route_id == "direct" => Ok(("direct".to_owned(), Exit::Direct {})),
+        None => Err(format!("Selected route '{route_id}' was not found")),
+        Some(r) => {
+            let enabled = r.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            if !enabled {
+                return Err(format!("Selected route '{route_id}' is disabled"));
+            }
+            let kind = r.get("kind").and_then(Value::as_str).unwrap_or("direct");
+            let url = r.get("url").and_then(Value::as_str).unwrap_or("");
+            match kind {
+                "direct" => Ok((route_id.to_owned(), Exit::Direct {})),
+                "proxy" | "warp" | "psiphon" | "surfshark" => {
+                    if url.is_empty() {
+                        return Err(format!("Route '{route_id}' has no proxy URL"));
+                    }
+                    Ok((
+                        route_id.to_owned(),
+                        Exit::Proxy {
+                            url: url.to_owned(),
+                        },
+                    ))
+                }
+                "relay" => {
+                    if url.is_empty() {
+                        return Err(format!("Relay route '{route_id}' has no URL"));
+                    }
+                    let key = r
+                        .get("token")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    Ok((
+                        route_id.to_owned(),
+                        Exit::Relay {
+                            url: url.to_owned(),
+                            key,
+                            avoid: None,
+                        },
+                    ))
+                }
+                other => Err(format!("Unsupported route kind '{other}'")),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn enforces_explicit_exit_and_never_falls_back_to_direct() {
+        let pool = ProxyPool::default();
+        let settings = json!({
+            "routeId": "direct",
+            "routes": [
+                { "id": "direct", "kind": "direct", "enabled": false },
+                { "id": "px1", "kind": "proxy", "enabled": true, "url": "http://127.0.0.1:8080" },
+                { "id": "rel1", "kind": "relay", "enabled": true, "url": "https://relay.example/", "token": "rk" },
+            ]
+        });
+        assert!(resolve_exit(&settings, None, &pool, 1000).is_err());
+        assert!(resolve_exit(&settings, Some("missing"), &pool, 1000).is_err());
+        assert!(resolve_exit(&settings, Some("proxy-pool"), &pool, 1000).is_err());
+
+        let (id, exit) = resolve_exit(&settings, Some("px1"), &pool, 1000).unwrap();
+        assert_eq!(id, "px1");
+        assert!(matches!(exit, Exit::Proxy { url } if url == "http://127.0.0.1:8080"));
+
+        let (rid, rexit) = resolve_exit(&settings, Some("rel1"), &pool, 1000).unwrap();
+        assert_eq!(rid, "rel1");
+        assert!(matches!(rexit, Exit::Relay { key: Some(k), .. } if k == "rk"));
+
+        pool.add("p1", "socks5://127.0.0.1:1080").unwrap();
+        let (pid, _) = resolve_exit(&settings, Some("proxy-pool"), &pool, 1000).unwrap();
+        assert_eq!(pid, "proxy-pool");
+    }
+}
