@@ -79,19 +79,12 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .route(
             "/openai/chat/completions",
             post(|axum::Json(req): axum::Json<Value>| async move {
-                if req["stream"] == true {
-                    (
-                        axum::http::StatusCode::OK,
-                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
-                        "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n",
-                    )
-                } else {
-                    (
-                        axum::http::StatusCode::OK,
-                        [(axum::http::header::CONTENT_TYPE, "application/json")],
-                        "{\"id\":\"c1\",\"model\":\"m-live\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}",
-                    )
-                }
+                // Every client request is streamed upstream, as in backend/protocols.ts.
+                assert_eq!(req["stream"], true);
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n",
+                )
             }),
         );
     tokio::spawn(async move {
@@ -469,8 +462,9 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .await
         .unwrap();
     assert_eq!(live_metrics["requests"], 2);
-    assert_eq!(live_metrics["inputTokens"], 10);
-    assert_eq!(live_metrics["outputTokens"], 5);
+    // The streamed answer is metered too.
+    assert_eq!(live_metrics["inputTokens"], 20);
+    assert_eq!(live_metrics["outputTokens"], 10);
     assert_eq!(live_metrics["byStatus"].as_array().unwrap().len(), 1);
 
     // Agent git inspection requires explicit consent; cancel returns ok.

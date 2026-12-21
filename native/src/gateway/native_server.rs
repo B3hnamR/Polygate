@@ -723,9 +723,11 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
     if path.starts_with("/v1/") {
         let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
         if !super::native_protocols::client_key_allowed(&settings, &headers) {
-            return super::direct::json_response(
+            return super::native_inference::error_response(
+                super::native_inference::Protocol::route(&path),
                 StatusCode::UNAUTHORIZED,
-                json!({ "error": { "message": "Invalid API key", "type": "authentication_error" } }),
+                "authentication_error",
+                "Invalid API key",
             );
         }
     }
@@ -754,41 +756,12 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
     if method == Method::POST && path == "/v1/messages/count_tokens" {
         return super::native_protocols::handle_count_tokens(body).await;
     }
-    if method == Method::POST && path == "/v1/completions" {
+    if method == Method::POST
+        && let Some(protocol) = super::native_inference::Protocol::route(&path)
+    {
         let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
         let key_label = super::native_protocols::matched_key_label(&settings, &headers);
-        return super::native_protocols::handle_protocol_chat(
-            &state,
-            "completions",
-            &key_label,
-            body,
-        )
-        .await;
-    }
-    if method == Method::POST && path == "/v1/messages" {
-        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-        let key_label = super::native_protocols::matched_key_label(&settings, &headers);
-        return super::native_protocols::handle_protocol_chat(&state, "messages", &key_label, body)
-            .await;
-    }
-    if method == Method::POST && path == "/v1/responses" {
-        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-        let key_label = super::native_protocols::matched_key_label(&settings, &headers);
-        return super::native_protocols::handle_protocol_chat(
-            &state,
-            "responses",
-            &key_label,
-            body,
-        )
-        .await;
-    }
-    if method == Method::POST && path == "/v1/chat/completions" {
-        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-        let key_label = super::native_protocols::matched_key_label(&settings, &headers);
-        return super::native_inference::handle_chat_completions_for(
-            &state, "openai", &key_label, body,
-        )
-        .await;
+        return super::native_inference::handle(&state, protocol, &key_label, body).await;
     }
     if let Some(resp) = super::native_admin_routes::try_handle(&state, &method, &path, body).await {
         return resp;

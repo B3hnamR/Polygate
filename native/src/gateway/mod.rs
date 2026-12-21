@@ -88,6 +88,8 @@ mod native_mode;
 mod native_net_misc_routes;
 mod native_notifications;
 mod native_oauth;
+#[cfg(test)]
+mod native_protocol_tests;
 mod native_protocols;
 mod native_provider_import;
 mod native_provider_ui_routes;
@@ -102,12 +104,14 @@ mod native_relay_deploy;
 #[cfg(test)]
 mod native_relay_deploy_tests;
 mod native_relay_platforms;
+mod native_reply;
 mod native_route_test;
 mod native_server;
 #[cfg(test)]
 mod native_server_tests;
-mod native_streaming;
 mod native_temp_mail;
+mod native_tool_guard;
+mod native_upstream;
 mod native_vpn_live;
 mod native_vpn_status;
 mod native_zai_batch;

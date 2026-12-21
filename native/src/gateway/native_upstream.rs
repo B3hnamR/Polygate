@@ -1,0 +1,216 @@
+//! Sends one normalized chat request to one provider. Every success comes back
+//! as an OpenAI chat SSE body, so callers never handle provider-specific shapes.
+use super::compatible_exit::Exit;
+use super::model_registry::ModelRecord;
+use super::native_reply::json_as_stream;
+use super::native_server::StandaloneState;
+use super::native_tool_guard::ToolGuard;
+use super::{kilo_service, native_exit_resolver};
+use axum::{
+    body::{Body, to_bytes},
+    http::header,
+};
+use reqwest::Method;
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, time::Duration};
+
+const MAX_ERROR: usize = 64 * 1024;
+const MAX_JSON: usize = 32 * 1024 * 1024;
+
+pub(super) enum Sent {
+    Stream(Body, Option<ToolGuard>),
+    Refused(u16, String),
+}
+
+pub(super) struct Target<'a> {
+    pub model: &'a ModelRecord,
+    /// The provider's saved settings entry, or null.
+    pub config: &'a Value,
+    pub exit: Exit,
+    pub timeout: Duration,
+    pub now: u64,
+}
+
+fn looks_like_sse(text: &str) -> bool {
+    let start = text.trim_start();
+    ["data:", "event:", ":"]
+        .iter()
+        .any(|p| start.starts_with(p))
+}
+
+fn from_text(status: u16, text: String) -> Result<Sent, String> {
+    if status >= 400 {
+        return Ok(Sent::Refused(status, text));
+    }
+    let sse = if looks_like_sse(&text) {
+        text
+    } else {
+        json_as_stream(&text)?
+    };
+    Ok(Sent::Stream(Body::from(sse), None))
+}
+
+async fn compatible(
+    state: &StandaloneState,
+    target: &Target<'_>,
+    base: &str,
+    body: &Value,
+) -> Result<Sent, String> {
+    let url = format!("{}/chat/completions", base.trim_end_matches('/'));
+    let mut request = native_exit_resolver::request_for_exit(
+        &state.backend.client,
+        &target.exit,
+        Method::POST,
+        &url,
+    )?
+    .header(header::ACCEPT, "text/event-stream")
+    .json(body);
+    let key = target.config["apiKey"].as_str().filter(|k| !k.is_empty());
+    if let Some(key) = key {
+        request = request.bearer_auth(key);
+    }
+    // The limit covers the wait for headers only; the relay times the stream.
+    let response = tokio::time::timeout(target.timeout, request.send())
+        .await
+        .map_err(|_| "Upstream stopped responding".to_owned())?
+        .map_err(|e| e.without_url().to_string())?;
+    let status = response.status().as_u16();
+    let sse = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
+    if status < 400 && sse {
+        return Ok(Sent::Stream(
+            Body::from_stream(response.bytes_stream()),
+            None,
+        ));
+    }
+    let text = tokio::time::timeout(target.timeout, response.text())
+        .await
+        .map_err(|_| "Upstream stopped responding".to_owned())?
+        .map_err(|e| e.without_url().to_string())?;
+    from_text(status, text)
+}
+
+async fn kilo(
+    state: &StandaloneState,
+    target: &Target<'_>,
+    base: &str,
+    mut body: Value,
+) -> Result<Sent, String> {
+    let base = if base.is_empty() {
+        kilo_service::KILO_BASE
+    } else {
+        base
+    };
+    let mut sent = compatible(state, target, base, &body).await?;
+    let keys = kilo_service::clamp_keys(&body);
+    if matches!(sent, Sent::Refused(400, _)) && !keys.is_empty() {
+        for key in keys {
+            body[key] = json!(kilo_service::KILO_CLAMPED_TOKENS);
+        }
+        // Keep the original refusal unless the smaller allowance is accepted.
+        if let Ok(retry @ Sent::Stream(..)) = compatible(state, target, base, &body).await {
+            sent = retry;
+        }
+    }
+    Ok(match sent {
+        Sent::Refused(status, text) => {
+            Sent::Refused(kilo_service::normalize_status(status, &text), text)
+        }
+        stream => stream,
+    })
+}
+
+async fn opencode(
+    state: &StandaloneState,
+    target: &Target<'_>,
+    body: Value,
+) -> Result<Sent, String> {
+    let (response, tools, _) = state
+        .providers
+        .opencode
+        .send_chat(
+            target.exit.clone(),
+            "cli",
+            "polygate",
+            BTreeMap::new(),
+            body,
+            target.now,
+        )
+        .await
+        .map_err(|status| format!("HTTP {status}"))?;
+    let status = response.status().as_u16();
+    let json = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("json"));
+    if status < 400 && !json {
+        let guard = ToolGuard::new(tools.allowed_tools);
+        return Ok(Sent::Stream(response.into_body(), Some(guard)));
+    }
+    let limit = if status < 400 { MAX_JSON } else { MAX_ERROR };
+    let bytes = to_bytes(response.into_body(), limit)
+        .await
+        .unwrap_or_default();
+    Ok(
+        match from_text(status, String::from_utf8_lossy(&bytes).into_owned())? {
+            Sent::Stream(body, _) => Sent::Stream(body, Some(ToolGuard::new(tools.allowed_tools))),
+            refused => refused,
+        },
+    )
+}
+
+pub(super) async fn send(
+    state: &StandaloneState,
+    target: Target<'_>,
+    mut body: Value,
+) -> Result<Sent, String> {
+    let upstream = target.model.upstream_id.as_str();
+    body["model"] = json!(upstream);
+    let kind = target.config["kind"]
+        .as_str()
+        .unwrap_or(&target.model.provider_id);
+    let base = target.config["baseUrl"].as_str().unwrap_or_default();
+    let (exit, now, pools) = (&target.exit, target.now, &state.providers);
+    let reply = match kind {
+        "free" | "opencode" => return opencode(state, &target, body).await,
+        "kilo" => return kilo(state, &target, base, body).await,
+        "openai" if !base.is_empty() => return compatible(state, &target, base, &body).await,
+        "workbuddy" => {
+            pools
+                .workbuddy
+                .send_chat_via_exit(exit, None, upstream, &body, now)
+                .await
+        }
+        "qwenwork" => {
+            pools
+                .qwenwork
+                .send_chat_via_exit(exit, None, upstream, &body, now)
+                .await
+        }
+        "zai" => {
+            pools
+                .zai
+                .send_chat_via_exit(exit, None, upstream, &body, now)
+                .await
+        }
+        "deepai" => {
+            pools
+                .deepai
+                .send_chat_via_exit(exit, None, upstream, None, &body, now)
+                .await
+        }
+        "freebuff" => {
+            pools
+                .freebuff
+                .send_bearer_chat_via_exit(exit, None, upstream, &body, now)
+                .await
+        }
+        _ => return Err("Unsupported native provider".to_owned()),
+    };
+    let (status, text, _) = reply?;
+    from_text(status, text)
+}

@@ -1,13 +1,65 @@
-//! Native Bun-free `POST /v1/chat/completions` dispatcher across all 7 provider services.
-//! Selects eligible models via `RouteSelector`, updates `ModelRegistry` cooldowns,
-//! and keeps every provider strictly isolated.
-#![allow(dead_code)]
+//! Native Bun-free inference for `/v1/chat/completions`, `/v1/messages`,
+//! `/v1/responses` and `/v1/completions`. The request is normalized to chat,
+//! tried against eligible models, and answered in the client's protocol.
+use super::native_diagnostics::LogEvent;
+use super::native_metrics::RequestRecord;
+use super::native_reply::{self, Ending, Observer, Usage};
 use super::native_server::StandaloneState;
+use super::native_upstream::{self, Sent, Target};
 use super::route_selector::Strategy;
-use axum::{body::Body, http::StatusCode, response::Response};
+use crate::protocol::{
+    Format,
+    input::{self, Issue},
+};
+use axum::{
+    body::Body,
+    http::{HeaderValue, StatusCode, header},
+    response::Response,
+};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const MAX_BODY: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub(super) struct Protocol {
+    /// Name shown in request metrics.
+    label: &'static str,
+    input: &'static str,
+    /// `None` answers in the chat format.
+    format: Option<Format>,
+}
+
+impl Protocol {
+    pub fn route(path: &str) -> Option<Self> {
+        let (label, input) = match path {
+            "/v1/chat/completions" => ("openai", "chat"),
+            "/v1/messages" => ("messages", "anthropic"),
+            "/v1/responses" => ("responses", "responses"),
+            "/v1/completions" => ("completions", "completions"),
+            _ => return None,
+        };
+        Some(Self {
+            label,
+            input,
+            format: Format::route(path),
+        })
+    }
+}
+
+/// Anthropic clients only recognize errors wrapped in `{"type":"error"}`.
+pub(super) fn error_response(
+    protocol: Option<Protocol>,
+    status: StatusCode,
+    kind: &str,
+    message: &str,
+) -> Response {
+    let mut body = json!({"error":{"type":kind,"message":message}});
+    if protocol.is_some_and(|p| matches!(p.format, Some(Format::Anthropic))) {
+        body["type"] = json!("error");
+    }
+    super::direct::json_response(status, body)
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -15,471 +67,254 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-fn format_upstream_error(model_id: &str, status: u16, raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Ok(doc) = serde_json::from_str::<Value>(trimmed)
-        && let Some(msg) = doc
-            .get("error")
-            .and_then(|e| e.get("message").or(Some(e)))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-    {
-        let snippet: String = msg.trim().chars().take(240).collect();
-        return format!("{model_id} HTTP {status}: {snippet}");
+fn upstream_error(model: &str, status: u16, raw: &str) -> String {
+    let raw = raw.trim();
+    let parsed = serde_json::from_str::<Value>(raw).unwrap_or_default();
+    let error = &parsed["error"];
+    let text = error["message"]
+        .as_str()
+        .or_else(|| error.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw);
+    if text.is_empty() {
+        return format!("{model} HTTP {status}");
     }
-    if !trimmed.is_empty() {
-        let snippet: String = trimmed.chars().take(200).collect();
-        return format!("{model_id} HTTP {status}: {snippet}");
-    }
-    format!("{model_id} HTTP {status}")
+    let snippet: String = text.chars().take(240).collect();
+    format!("{model} HTTP {status}: {snippet}")
 }
 
-pub async fn handle_chat_completions(state: &StandaloneState, body: Body) -> Response {
-    handle_chat_completions_for(state, "openai", "", body).await
+/// One attempt's bookkeeping, applied once when its answer has ended.
+struct Attempt {
+    state: StandaloneState,
+    id: String,
+    model: String,
+    provider: String,
+    protocol: &'static str,
+    key: String,
+    route: String,
+    cooldowns: bool,
+    began: u64,
+    clock: Instant,
 }
 
-pub async fn handle_chat_completions_for(
+impl Attempt {
+    fn refused(self, status: u16, message: &str) {
+        self.record(status, message, Usage::default());
+    }
+
+    fn ended(self, ending: Ending, usage: Usage) {
+        match ending {
+            Ending::Complete => self.record(200, "", usage),
+            Ending::Failed(message) => self.record(502, &message, usage),
+            Ending::Cancelled => self.record(499, "Request cancelled", usage),
+        }
+    }
+
+    fn record(self, status: u16, error: &str, usage: Usage) {
+        let ms = self.clock.elapsed().as_millis() as u64;
+        let ok = status < 400;
+        // A client that stopped reading says nothing about the model.
+        if status != 499 {
+            let (models, id) = (&self.state.models, &self.model);
+            let note = (!ok).then(|| error.to_owned());
+            models.record_probe(id, status, ms, ok, note, self.began);
+            models.record_outcome(id, status, false, self.cooldowns, 60_000, 0.0, self.began);
+        }
+        self.state.events.push(LogEvent {
+            ts_ms: self.began,
+            level: if ok || status == 499 { "info" } else { "error" }.into(),
+            tag: "requests".into(),
+            message: format!("{} -> HTTP {status} ({ms} ms)", self.model),
+            status: Some(status),
+            provider: Some(self.provider.clone()),
+        });
+        self.state.metrics.record(RequestRecord {
+            id: self.id,
+            time: self.began,
+            model: self.model,
+            provider: self.provider,
+            protocol: self.protocol.to_owned(),
+            key: self.key,
+            route: self.route,
+            status,
+            ms,
+            input_tokens: usage.input,
+            output_tokens: usage.output,
+            error: error.to_owned(),
+            has_detail: true,
+        });
+    }
+}
+
+fn answer(body: Body, streaming: bool, model: &str, route: &str) -> Response {
+    let mut response = Response::new(body);
+    let headers = response.headers_mut();
+    let (kind, cache) = if streaming {
+        ("text/event-stream; charset=utf-8", "no-cache, no-store")
+    } else {
+        ("application/json; charset=utf-8", "no-store")
+    };
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    if streaming {
+        headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
+    }
+    for (name, value) in [("x-polygate-model", model), ("x-polygate-route", route)] {
+        if let Ok(value) = HeaderValue::from_str(value) {
+            headers.insert(name, value);
+        }
+    }
+    response
+}
+
+pub(super) async fn handle(
     state: &StandaloneState,
-    protocol: &str,
+    protocol: Protocol,
     key_label: &str,
     body: Body,
 ) -> Response {
-    let Ok(bytes) = axum::body::to_bytes(body, 4 * 1024 * 1024).await else {
-        return super::direct::json_response(
+    let refuse =
+        |status, kind: &str, message: &str| error_response(Some(protocol), status, kind, message);
+    let invalid = |message: &str| refuse(StatusCode::BAD_REQUEST, "invalid_request_error", message);
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_BODY).await else {
+        return refuse(
             StatusCode::PAYLOAD_TOO_LARGE,
-            json!({ "error": { "message": "Request body too large", "type": "invalid_request_error" } }),
+            "invalid_request_error",
+            "Request exceeds 8 MiB",
         );
     };
-    let Ok(payload) = serde_json::from_slice::<Value>(&bytes) else {
-        return super::direct::json_response(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": { "message": "Invalid JSON body", "type": "invalid_request_error" } }),
-        );
+    let Ok(request) = serde_json::from_slice::<Value>(&bytes) else {
+        return invalid("Invalid JSON body");
     };
-    let requested = payload.get("model").and_then(Value::as_str);
+    drop(bytes);
+    let streaming = request["stream"] == true;
+    let chat = match input::normalize(protocol.input, request) {
+        Ok(chat) => chat,
+        Err(Issue::Invalid(message)) => return invalid(&message),
+        Err(Issue::Unsupported) => {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                "unsupported_parameter",
+                "Send the conversation in input; previous_response_id continuation is not supported by this gateway.",
+            );
+        }
+        Err(Issue::Compatibility) => {
+            return invalid("The request contains a field in an unsupported format");
+        }
+    };
+    let asked = chat["n"].as_u64().unwrap_or(1).clamp(1, 128) as usize;
+
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-    let strategy = settings
-        .get("strategy")
-        .and_then(Value::as_str)
-        .map(Strategy::parse)
-        .unwrap_or(Strategy::Single);
-    let enabled: Vec<String> = settings
-        .get("providers")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter(|p| p.get("enabled").and_then(Value::as_bool).unwrap_or(false))
-                .filter_map(|p| p.get("id").and_then(Value::as_str).map(str::to_owned))
-                .collect()
-        })
+    let strategy = settings["strategy"]
+        .as_str()
+        .map_or(Strategy::Single, Strategy::parse);
+    let providers = settings["providers"]
+        .as_array()
+        .map(Vec::as_slice)
         .unwrap_or_default();
-    let refs: Vec<&str> = enabled.iter().map(String::as_str).collect();
+    let enabled: Vec<&str> = providers
+        .iter()
+        .filter(|p| p["enabled"] == true)
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    let cooldowns = settings["cooldowns"].as_bool().unwrap_or(true);
+    let timeout = settings["timeoutMs"].as_u64().unwrap_or(120_000);
+    let timeout = Duration::from_millis(timeout.clamp(1_000, 600_000));
+
     let now = now_ms();
-    let usable = state.models.usable_for_providers(&refs, now as f64);
-    let (candidates, _) = state
-        .selector
-        .select_candidates(&usable, strategy, requested, now as f64);
+    let usable = state.models.usable_for_providers(&enabled, now as f64);
+    let (candidates, _) =
+        state
+            .selector
+            .select_candidates(&usable, strategy, chat["model"].as_str(), now as f64);
     if candidates.is_empty() {
-        return super::direct::json_response(
+        return refuse(
             StatusCode::SERVICE_UNAVAILABLE,
-            json!({ "error": { "message": "No eligible models available", "type": "server_error" } }),
+            "models_unavailable",
+            "No eligible models available",
         );
     }
 
-    let wants_stream = payload
-        .get("stream")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let cooldowns = settings
-        .get("cooldowns")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let mut last_err = "All candidates failed".to_owned();
-
-    for cand in candidates {
-        let started = std::time::Instant::now();
-        let mut upstream_body = payload.clone();
-        if let Some(obj) = upstream_body.as_object_mut() {
-            obj.insert("model".into(), Value::String(cand.upstream_id.clone()));
-        }
-        let prov_cfg = settings
-            .get("providers")
-            .and_then(Value::as_array)
-            .and_then(|arr| {
-                arr.iter().find(|p| {
-                    p.get("id").and_then(Value::as_str) == Some(cand.provider_id.as_str())
-                })
-            });
-        let prov_kind = prov_cfg
-            .and_then(|p| p.get("kind"))
-            .and_then(Value::as_str)
-            .unwrap_or(cand.provider_id.as_str());
-        let prov_base = prov_cfg
-            .and_then(|p| p.get("baseUrl"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let prov_key = prov_cfg
-            .and_then(|p| p.get("apiKey"))
-            .and_then(Value::as_str);
-
-        let prov_route = prov_cfg
-            .and_then(|p| p.get("routeId"))
-            .and_then(Value::as_str);
-        let (resolved_route, exit) = match super::native_exit_resolver::resolve_exit(
+    let mut last = (502, "All candidates failed".to_owned());
+    for model in &candidates {
+        let config = providers
+            .iter()
+            .find(|p| p["id"].as_str() == Some(&model.provider_id))
+            .unwrap_or(&Value::Null);
+        let resolved = super::native_exit_resolver::resolve_exit(
             &settings,
-            prov_route,
+            config["routeId"].as_str(),
             &state.proxies,
             now,
-        ) {
+        );
+        let (route, exit) = match resolved {
             Ok(pair) => pair,
-            Err(err) => {
-                last_err = err;
+            Err(message) => {
+                last = (502, message);
                 continue;
             }
         };
-
-        // Zero-buffering BoringSSL streaming path for OpenCode Free.
-        if wants_stream && (prov_kind == "free" || cand.provider_id == "opencode") {
-            match state
-                .providers
-                .opencode
-                .send_chat(
-                    exit,
-                    "cli",
-                    "polygate",
-                    BTreeMap::new(),
-                    upstream_body.clone(),
-                    now,
-                )
-                .await
-            {
-                Ok((resp, _, _)) => {
-                    let status = resp.status();
-                    let elapsed = started.elapsed().as_millis() as u64;
-                    state.models.record_outcome(
-                        &cand.id,
-                        status.as_u16(),
-                        false,
-                        cooldowns,
-                        60_000,
-                        0.0,
-                        now,
-                    );
-                    state.metrics.record(super::native_metrics::RequestRecord {
-                        id: uuid::Uuid::new_v4().simple().to_string(),
-                        time: now,
-                        model: cand.id.clone(),
-                        provider: cand.provider_id.clone(),
-                        protocol: protocol.to_owned(),
-                        key: key_label.to_owned(),
-                        route: resolved_route.clone(),
-                        status: status.as_u16(),
-                        ms: elapsed,
-                        input_tokens: 0,
-                        output_tokens: 0,
-                        error: if status.is_success() {
-                            String::new()
-                        } else {
-                            format!("HTTP {}", status.as_u16())
-                        },
-                        has_detail: true,
-                    });
-                    if status.is_success() {
-                        let mut streamed = super::native_streaming::passthrough_body(
-                            status,
-                            resp.into_body(),
-                            &cand.id,
-                        );
-                        if let Ok(rv) = axum::http::HeaderValue::from_str(&resolved_route) {
-                            streamed.headers_mut().insert("x-polygate-route", rv);
-                        }
-                        return streamed;
-                    }
-                    let err_raw = axum::body::to_bytes(resp.into_body(), 8 * 1024)
-                        .await
-                        .map(|b| String::from_utf8_lossy(&b).into_owned())
-                        .unwrap_or_default();
-                    last_err = format_upstream_error(&cand.id, status.as_u16(), &err_raw);
-                    continue;
-                }
-                Err(s) => {
-                    last_err = format!("HTTP {s}");
-                    continue;
-                }
-            }
-        }
-
-        // Zero-buffering SSE streaming path for Kilo and OpenAI-compatible providers.
-        if wants_stream && matches!(prov_kind, "kilo" | "openai") {
-            let base = if prov_kind == "kilo" && prov_base.is_empty() {
-                super::kilo_service::KILO_BASE
-            } else {
-                prov_base
-            };
-            if !base.is_empty() {
-                let url = format!("{}/chat/completions", base.trim_end_matches('/'));
-                let req_builder = match super::native_exit_resolver::request_for_exit(
-                    &state.backend.client,
-                    &exit,
-                    reqwest::Method::POST,
-                    &url,
-                ) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        last_err = e;
-                        continue;
-                    }
-                };
-                let mut req = req_builder
-                    .header("accept", "text/event-stream")
-                    .json(&upstream_body);
-                if let Some(k) = prov_key.filter(|s| !s.is_empty()) {
-                    req = req.bearer_auth(k);
-                }
-                match req.send().await {
-                    Ok(resp) => {
-                        let status = resp.status().as_u16();
-                        let elapsed = started.elapsed().as_millis() as u64;
-                        state
-                            .models
-                            .record_outcome(&cand.id, status, false, cooldowns, 60_000, 0.0, now);
-                        state.metrics.record(super::native_metrics::RequestRecord {
-                            id: uuid::Uuid::new_v4().simple().to_string(),
-                            time: now,
-                            model: cand.id.clone(),
-                            provider: cand.provider_id.clone(),
-                            protocol: protocol.to_owned(),
-                            key: key_label.to_owned(),
-                            route: resolved_route.clone(),
-                            status,
-                            ms: elapsed,
-                            input_tokens: 0,
-                            output_tokens: 0,
-                            error: if status < 400 {
-                                String::new()
-                            } else {
-                                format!("HTTP {status}")
-                            },
-                            has_detail: true,
-                        });
-                        if status < 400 {
-                            let mut streamed =
-                                super::native_streaming::passthrough_sse(resp, &cand.id);
-                            if let Ok(rv) = axum::http::HeaderValue::from_str(&resolved_route) {
-                                streamed.headers_mut().insert("x-polygate-route", rv);
-                            }
-                            return streamed;
-                        }
-                        let err_raw = resp.text().await.unwrap_or_default();
-                        last_err = format_upstream_error(&cand.id, status, &err_raw);
-                        continue;
-                    }
-                    Err(e) => {
-                        last_err = e.to_string();
-                        continue;
-                    }
-                }
-            }
-        }
-
-        let outcome = match prov_kind {
-            "free" | "opencode" => {
-                match state
-                    .providers
-                    .opencode
-                    .send_chat(
-                        exit,
-                        "cli",
-                        "polygate",
-                        BTreeMap::new(),
-                        upstream_body.clone(),
-                        now,
-                    )
-                    .await
-                {
-                    Ok((resp, _, _)) => {
-                        let status = resp.status().as_u16();
-                        let raw = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
-                            .await
-                            .map(|b| String::from_utf8_lossy(&b).into_owned())
-                            .unwrap_or_default();
-                        let text = if status < 400 {
-                            super::native_streaming::collect_sse_to_chat_completion(&cand.id, &raw)
-                        } else {
-                            raw
-                        };
-                        Ok((status, text))
-                    }
-                    Err(s) => Err(format!("HTTP {s}")),
-                }
-            }
-            "kilo" => {
-                let base = if prov_base.is_empty() {
-                    super::kilo_service::KILO_BASE
-                } else {
-                    prov_base
-                };
-                super::kilo_service::send_chat_via_exit(
-                    &state.backend.client,
-                    &exit,
-                    base,
-                    prov_key,
-                    &cand.upstream_id,
-                    &upstream_body,
-                )
-                .await
-                .map(|(st, text, _)| (st, text))
-            }
-            "openai" if !prov_base.is_empty() => {
-                let url = format!("{}/chat/completions", prov_base.trim_end_matches('/'));
-                match super::native_exit_resolver::request_for_exit(
-                    &state.backend.client,
-                    &exit,
-                    reqwest::Method::POST,
-                    &url,
-                ) {
-                    Ok(req_builder) => {
-                        let mut req = req_builder.json(&upstream_body);
-                        if let Some(k) = prov_key.filter(|s| !s.is_empty()) {
-                            req = req.bearer_auth(k);
-                        }
-                        match req.send().await {
-                            Ok(resp) => {
-                                let status = resp.status().as_u16();
-                                let text = resp.text().await.unwrap_or_default();
-                                Ok((status, text))
-                            }
-                            Err(e) => Err(e.to_string()),
-                        }
-                    }
-                    Err(e) => Err(e),
-                }
-            }
-            "workbuddy" => state
-                .providers
-                .workbuddy
-                .send_chat_via_exit(&exit, None, &cand.upstream_id, &upstream_body, now)
-                .await
-                .map(|(st, text, _)| (st, text)),
-            "qwenwork" => state
-                .providers
-                .qwenwork
-                .send_chat_via_exit(&exit, None, &cand.upstream_id, &upstream_body, now)
-                .await
-                .map(|(st, text, _)| (st, text)),
-            "zai" => state
-                .providers
-                .zai
-                .send_chat_via_exit(&exit, None, &cand.upstream_id, &upstream_body, now)
-                .await
-                .map(|(st, text, _)| (st, text)),
-            "deepai" => state
-                .providers
-                .deepai
-                .send_chat_via_exit(&exit, None, &cand.upstream_id, None, &upstream_body, now)
-                .await
-                .map(|(st, text, _)| (st, text)),
-            "freebuff" => state
-                .providers
-                .freebuff
-                .send_bearer_chat_via_exit(&exit, None, &cand.upstream_id, &upstream_body, now)
-                .await
-                .map(|(st, text, _)| (st, text)),
-            _ => Err("Unsupported native provider".to_owned()),
+        let attempt = Attempt {
+            state: state.clone(),
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            model: model.id.clone(),
+            provider: model.provider_id.clone(),
+            protocol: protocol.label,
+            key: key_label.to_owned(),
+            route: route.clone(),
+            cooldowns,
+            began: now_ms(),
+            clock: Instant::now(),
         };
-
-        match outcome {
-            Ok((status, text)) => {
-                let elapsed = started.elapsed().as_millis() as u64;
-                state.models.record_probe(
-                    &cand.id,
-                    status,
-                    elapsed,
-                    status < 400,
-                    if status < 400 {
-                        None
-                    } else {
-                        Some(format!("HTTP {status}"))
-                    },
-                    now,
-                );
-                state
-                    .models
-                    .record_outcome(&cand.id, status, false, cooldowns, 60_000, 0.0, now);
-                let usage = serde_json::from_str::<Value>(&text)
-                    .ok()
-                    .and_then(|v| v.get("usage").cloned());
-                let in_tok = usage
-                    .as_ref()
-                    .and_then(|u| u.get("prompt_tokens"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let out_tok = usage
-                    .as_ref()
-                    .and_then(|u| u.get("completion_tokens"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                state.metrics.record(super::native_metrics::RequestRecord {
-                    id: uuid::Uuid::new_v4().simple().to_string(),
-                    time: now,
-                    model: cand.id.clone(),
-                    provider: cand.provider_id.clone(),
-                    protocol: protocol.to_owned(),
-                    key: key_label.to_owned(),
-                    route: resolved_route.clone(),
-                    status,
-                    ms: elapsed,
-                    input_tokens: in_tok,
-                    output_tokens: out_tok,
-                    error: if status < 400 {
-                        String::new()
-                    } else {
-                        format!("HTTP {status}")
-                    },
-                    has_detail: true,
-                });
-                state.events.push(super::native_diagnostics::LogEvent {
-                    ts_ms: now,
-                    level: if status < 400 { "info" } else { "error" }.into(),
-                    tag: "requests".into(),
-                    message: format!("{} -> HTTP {status} ({elapsed} ms)", cand.id),
-                    status: Some(status),
-                    provider: Some(cand.provider_id.clone()),
-                });
-                if status < 400 {
-                    if wants_stream {
-                        let content = super::native_streaming::extract_text_from_reply(&text);
-                        let mut streamed =
-                            super::native_streaming::single_chunk_sse(&cand.id, &content);
-                        if let Ok(rv) = axum::http::HeaderValue::from_str(&resolved_route) {
-                            streamed.headers_mut().insert("x-polygate-route", rv);
-                        }
-                        return streamed;
-                    }
-                    let mut resp = Response::new(Body::from(text));
-                    *resp.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
-                    resp.headers_mut().insert(
-                        axum::http::header::CONTENT_TYPE,
-                        axum::http::HeaderValue::from_static("application/json"),
-                    );
-                    if let Ok(mv) = axum::http::HeaderValue::from_str(&cand.id) {
-                        resp.headers_mut().insert("x-polygate-model", mv);
-                    }
-                    if let Ok(rv) = axum::http::HeaderValue::from_str(&resolved_route) {
-                        resp.headers_mut().insert("x-polygate-route", rv);
-                    }
-                    return resp;
-                }
-                last_err = format_upstream_error(&cand.id, status, &text);
+        let target = Target {
+            model,
+            config,
+            exit,
+            timeout,
+            now,
+        };
+        let (upstream, guard) = match native_upstream::send(state, target, chat.clone()).await {
+            Ok(Sent::Stream(body, guard)) => (body, guard),
+            Ok(Sent::Refused(status, text)) => {
+                last = (status, upstream_error(&model.id, status, &text));
+                attempt.refused(status, &last.1);
+                continue;
             }
-            Err(e) => {
-                last_err = e;
+            Err(message) => {
+                last = (502, message);
+                continue;
+            }
+        };
+        let observer = Observer::new(asked, guard);
+        if streaming {
+            let on_end = Box::new(move |ending, usage| attempt.ended(ending, usage));
+            let body = native_reply::relay(
+                upstream,
+                observer,
+                protocol.format,
+                &model.id,
+                timeout,
+                on_end,
+            );
+            return answer(body, true, &model.id, &route);
+        }
+        match native_reply::collect(upstream, observer, timeout).await {
+            (Ok(mut data), usage) => {
+                attempt.ended(Ending::Complete, usage);
+                data["model"] = json!(model.id);
+                let data = match protocol.format {
+                    Some(format) => format.convert(&data, &model.id).unwrap_or(data),
+                    None => data,
+                };
+                return answer(Body::from(data.to_string()), false, &model.id, &route);
+            }
+            (Err(message), usage) => {
+                last = (502, format!("{}: {message}", model.id));
+                attempt.ended(Ending::Failed(message), usage);
             }
         }
     }
-
-    super::direct::json_response(
-        StatusCode::BAD_GATEWAY,
-        json!({ "error": { "message": last_err, "type": "server_error" } }),
-    )
+    let status = StatusCode::from_u16(last.0).unwrap_or(StatusCode::BAD_GATEWAY);
+    refuse(status, "upstream_error", &last.1)
 }

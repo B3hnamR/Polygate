@@ -223,6 +223,44 @@ pub fn prepare_tools_with_fingerprint(
     }
 }
 
+/// Points `tool_choice` and earlier assistant calls at the renamed tools, and
+/// narrows `allowed_tools` to what the client permits. "none" keeps the
+/// gate-compatible wire shape and is enforced on the reply instead.
+pub fn apply_client_choice(body: &mut Value, prep: &mut PreparedTools) {
+    let choice = body.get("tool_choice").cloned().unwrap_or_default();
+    if choice == "none" || choice["type"] == "none" {
+        prep.allowed_tools.clear();
+        if let Some(obj) = body.as_object_mut() {
+            obj.remove("tool_choice");
+        }
+    }
+    let forced = choice["function"]["name"]
+        .as_str()
+        .or_else(|| choice["name"].as_str());
+    if let Some(forced) = forced {
+        prep.allowed_tools.retain(|_, client| client == forced);
+        if let Some(alias) = prep.original_to_alias.get(forced) {
+            let slot = if choice["function"].is_object() {
+                &mut body["tool_choice"]["function"]["name"]
+            } else {
+                &mut body["tool_choice"]["name"]
+            };
+            *slot = json!(alias);
+        }
+    }
+    let messages = body.get_mut("messages").and_then(Value::as_array_mut);
+    for message in messages.into_iter().flatten() {
+        let calls = message.get_mut("tool_calls").and_then(Value::as_array_mut);
+        for call in calls.into_iter().flatten() {
+            if let Some(name) = call.pointer_mut("/function/name")
+                && let Some(alias) = name.as_str().and_then(|n| prep.original_to_alias.get(n))
+            {
+                *name = json!(alias);
+            }
+        }
+    }
+}
+
 pub fn restore_tool_name(name: &str, alias_to_original: &BTreeMap<String, String>) -> String {
     alias_to_original
         .get(name)

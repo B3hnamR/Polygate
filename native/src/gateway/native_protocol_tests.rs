@@ -1,0 +1,354 @@
+//! Runs the real native router against a loopback provider, once per client
+//! protocol and per provider path, with synthetic accounts and models only.
+use super::agent_journal::AgentJournal;
+use super::http::Backend;
+use super::model_registry::{ModelRecord, ModelRegistry, ModelState};
+use super::native_server::{self, StandaloneState};
+use super::opencode_service::ServiceConfig;
+use super::provider_registry::ProviderRegistry;
+use axum::{
+    Router,
+    body::Bytes,
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use serde_json::{Value, json};
+use std::io::Read as _;
+use std::sync::{Arc, Mutex};
+use tokio::net::TcpListener;
+
+type Requests = Arc<Mutex<Vec<Value>>>;
+
+fn sse(chunks: &[Value]) -> Response {
+    let mut out: String = chunks.iter().map(|c| format!("data: {c}\n\n")).collect();
+    out.push_str("data: [DONE]\n\n");
+    ([(header::CONTENT_TYPE, "text/event-stream")], out).into_response()
+}
+
+/// Calls the first offered tool, or answers in text when there is none.
+fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
+    let mut plain = Vec::new();
+    if headers.contains_key(header::CONTENT_ENCODING) {
+        flate2::read::GzDecoder::new(bytes.as_ref())
+            .read_to_end(&mut plain)
+            .unwrap();
+    } else {
+        plain.extend_from_slice(bytes);
+    }
+    let body: Value = serde_json::from_slice(&plain).unwrap();
+    seen.lock().unwrap().push(body.clone());
+    assert_eq!(body["stream"], true);
+    let usage = json!({"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":6}});
+    match body["model"].as_str().unwrap() {
+        "busy" => (
+            StatusCode::TOO_MANY_REQUESTS,
+            r#"{"error":{"message":"slow down"}}"#,
+        )
+            .into_response(),
+        "text" => sse(&[
+            json!({"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"hello"}}]}),
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+            usage,
+        ]),
+        _ => {
+            let name = body["tools"][0]["function"]["name"].clone();
+            sse(&[
+                json!({"id":"chatcmpl-2","choices":[{"index":0,"delta":{"tool_calls":[
+                    {"index":0,"id":"call_9","type":"function","function":{"name":name,"arguments":""}}]}}]}),
+                json!({"choices":[{"index":0,"delta":{"tool_calls":[
+                    {"index":0,"function":{"arguments":"{\"path\":\"a.txt\"}"}}]}}]}),
+                json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+                usage,
+            ])
+        }
+    }
+}
+
+struct Fixture {
+    base: String,
+    seen: Requests,
+    client: reqwest::Client,
+    _dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    async fn send(&self, path: &str, body: Value) -> (u16, String) {
+        let url = format!("{}{path}", self.base);
+        let reply = self.client.post(url).json(&body).send().await.unwrap();
+        let status = reply.status().as_u16();
+        (status, reply.text().await.unwrap())
+    }
+    async fn json(&self, path: &str, body: Value) -> Value {
+        let (status, text) = self.send(path, body).await;
+        assert_eq!(status, 200, "{text}");
+        serde_json::from_str(&text).unwrap()
+    }
+    fn last(&self) -> Value {
+        self.seen.lock().unwrap().last().unwrap().clone()
+    }
+}
+
+async fn serve(app: Router) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    format!("http://{address}")
+}
+
+async fn fixture() -> Fixture {
+    let seen = Requests::default();
+    let log = seen.clone();
+    let handler =
+        post(
+            move |headers: HeaderMap, bytes: Bytes| async move { provider(&headers, &bytes, &log) },
+        );
+    let up = serve(Router::new().route("/v1/chat/completions", handler)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::write(state_dir.join("vault.key"), [0x55u8; 32]).unwrap();
+    let settings = json!({
+        "enabled": true, "routeId": "direct", "strategy": "single", "keys": [],
+        "routes": [{ "id": "direct", "kind": "direct", "enabled": true }],
+        "providers": [
+            { "id": "oa", "kind": "openai", "enabled": true, "baseUrl": format!("{up}/v1") },
+            { "id": "qwenwork", "kind": "qwenwork", "enabled": true },
+            { "id": "opencode", "kind": "free", "enabled": true }
+        ],
+        "qwenwork": { "accounts": [{ "id": "synthetic", "token": "synthetic-token" }] }
+    });
+    crate::storage::save_settings(&state_dir, settings.clone()).unwrap();
+
+    let cache = state_dir.join("opencode-identity.json");
+    let identity = json!({ "version": "2.6.6", "userAgent": "opencode/latest/2.6.6/cli",
+        "chatUrl": format!("{up}/v1/chat/completions"), "responsesUrl": null, "modelsUrl": null });
+    std::fs::write(&cache, identity.to_string()).unwrap();
+    let mut providers = ProviderRegistry::new(ServiceConfig {
+        cache_file: Some(cache),
+        ..Default::default()
+    });
+    Arc::get_mut(&mut providers.qwenwork).unwrap().base_url = up;
+    super::account_store::sync_into_pool(&settings, "qwenwork", &providers.qwenwork.pool);
+
+    let models = ModelRegistry::default();
+    let ids = [
+        "oa/text",
+        "oa/tool",
+        "oa/busy",
+        "qwenwork/tool",
+        "opencode/tool",
+    ];
+    for id in ids {
+        let (provider, upstream) = id.split_once('/').unwrap();
+        models.upsert(ModelRecord {
+            id: id.into(),
+            provider_id: provider.into(),
+            upstream_id: upstream.into(),
+            state: ModelState::Available,
+            tools: true,
+            ..Default::default()
+        });
+    }
+    let state = StandaloneState {
+        backend: Backend {
+            address: "127.0.0.1:0".into(),
+            input_secret: "s".into(),
+            projection: "p".into(),
+            admin_token: "synthetic".into(),
+            state_dir,
+            started: std::time::Instant::now(),
+            db: sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap(),
+            url: "http://127.0.0.1:1".into(),
+            client: reqwest::Client::new(),
+        },
+        session_key: [0x33u8; 32],
+        login_gate: Default::default(),
+        models: Arc::new(models),
+        selector: Default::default(),
+        providers: Arc::new(providers),
+        mcp: Default::default(),
+        agent: Arc::new(Mutex::new(
+            AgentJournal::open(&dir.path().join("agent")).unwrap(),
+        )),
+        events: Default::default(),
+        metrics: Default::default(),
+        notifier: Default::default(),
+        proxies: Default::default(),
+        relays: Default::default(),
+        captcha_cards: Default::default(),
+        zai_generator: Default::default(),
+    };
+    Fixture {
+        base: serve(native_server::router(state)).await,
+        seen,
+        client: reqwest::Client::new(),
+        _dir: dir,
+    }
+}
+
+/// The shape of a coding client's second turn: system prompt, an earlier tool
+/// call with its result, and a tool named like one OpenCode reserves.
+fn anthropic(model: &str, stream: bool) -> Value {
+    json!({ "model": model, "max_tokens": 64, "stream": stream,
+        "system": [{ "type": "text", "text": "Be brief." }],
+        "tools": [{ "name": "read", "description": "Mine", "input_schema": { "type": "object" } }],
+        "messages": [
+            { "role": "user", "content": "open it" },
+            { "role": "assistant", "content": [{ "type": "tool_use", "id": "toolu_1", "name": "read", "input": { "path": "b" } }] },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "toolu_1", "content": "missing" }] }
+        ]
+    })
+}
+
+#[tokio::test]
+async fn anthropic_requests_keep_system_tools_and_results() {
+    let f = fixture().await;
+    let data = f.json("/v1/messages", anthropic("oa/tool", false)).await;
+    assert_eq!(data["type"], "message");
+    assert_eq!(data["stop_reason"], "tool_use");
+    assert_eq!(data["content"][0]["type"], "tool_use");
+    assert_eq!(data["content"][0]["input"], json!({ "path": "a.txt" }));
+    assert_eq!(
+        data["usage"],
+        json!({ "input_tokens": 11, "output_tokens": 6 })
+    );
+
+    let sent = f.last();
+    assert_eq!(
+        sent["messages"][0],
+        json!({ "role": "system", "content": "Be brief." })
+    );
+    assert_eq!(
+        sent["messages"][2]["tool_calls"][0]["function"]["name"],
+        "read"
+    );
+    assert_eq!(sent["messages"][3]["role"], "tool");
+    assert_eq!(sent["tools"][0]["function"]["parameters"]["type"], "object");
+}
+
+#[tokio::test]
+async fn every_provider_path_streams_anthropic_tool_use() {
+    let f = fixture().await;
+    for model in ["oa/tool", "qwenwork/tool", "opencode/tool"] {
+        let (status, out) = f.send("/v1/messages", anthropic(model, true)).await;
+        assert_eq!(status, 200, "{model}: {out}");
+        assert!(out.contains("event: message_start"), "{model}: {out}");
+        assert!(out.contains(r#""name":"read""#), "{model}: {out}");
+        assert!(
+            out.contains("input_json_delta") && out.contains("a.txt"),
+            "{model}"
+        );
+        assert!(out.contains("event: message_stop"), "{model}");
+        assert!(!out.contains("read_client"), "{model}: {out}");
+    }
+    // OpenCode reserves `read`, so history must use the same renamed tool.
+    let sent = f.last();
+    let past = sent["messages"].as_array().unwrap().iter();
+    let call = past
+        .filter_map(|m| m["tool_calls"][0]["function"]["name"].as_str())
+        .next();
+    assert_eq!(call, Some("read_client"));
+}
+
+#[tokio::test]
+async fn responses_clients_get_function_calls_and_lifecycle_events() {
+    let f = fixture().await;
+    let body = |stream| {
+        json!({ "model": "oa/tool", "stream": stream, "instructions": "Be brief.",
+            "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "go" }] }],
+            "tools": [{ "type": "function", "name": "shell", "parameters": { "type": "object" } }] })
+    };
+    let data = f.json("/v1/responses", body(false)).await;
+    assert_eq!(data["output"][0]["type"], "function_call");
+    assert_eq!(data["output"][0]["call_id"], "call_9");
+    assert_eq!(data["output"][0]["name"], "shell");
+
+    let (_, out) = f.send("/v1/responses", body(true)).await;
+    for event in [
+        "response.created",
+        "response.function_call_arguments.delta",
+        "response.completed",
+    ] {
+        assert!(out.contains(&format!("event: {event}\n")), "{event}: {out}");
+    }
+    let (status, out) = f
+        .send(
+            "/v1/responses",
+            json!({ "model": "oa/text", "input": "x", "previous_response_id": "r" }),
+        )
+        .await;
+    assert!(status == 400 && out.contains("unsupported_parameter"));
+}
+
+#[tokio::test]
+async fn chat_and_completions_clients_stream_or_collect() {
+    let f = fixture().await;
+    let ask = json!([{ "role": "user", "content": "hi" }]);
+    let data = f
+        .json(
+            "/v1/chat/completions",
+            json!({ "model": "oa/text", "messages": ask }),
+        )
+        .await;
+    assert_eq!(data["choices"][0]["message"]["content"], "hello");
+    assert_eq!(data["model"], "oa/text");
+
+    let tools = json!([{ "type": "function", "function": { "name": "read", "parameters": { "type": "object" } } }]);
+    for model in ["qwenwork/tool", "opencode/tool"] {
+        let body = json!({ "model": model, "messages": ask, "tools": tools });
+        let data = f.json("/v1/chat/completions", body).await;
+        let choice = &data["choices"][0];
+        assert_eq!(choice["finish_reason"], "tool_calls", "{model}");
+        assert_eq!(
+            choice["message"]["tool_calls"][0]["function"]["name"], "read",
+            "{model}"
+        );
+    }
+    let (_, out) = f
+        .send(
+            "/v1/completions",
+            json!({ "model": "oa/text", "prompt": "hi", "stream": true }),
+        )
+        .await;
+    assert!(out.contains(r#""object":"text_completion""#) && out.contains(r#""text":"hello""#));
+    assert!(out.ends_with("data: [DONE]\n\n"));
+}
+
+#[tokio::test]
+async fn failures_keep_their_status_and_use_the_clients_error_shape() {
+    let f = fixture().await;
+    let (status, out) = f.send("/v1/messages", anthropic("oa/busy", true)).await;
+    let error: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((status, &error["type"]), (429, &json!("error")));
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("slow down")
+    );
+
+    let (status, out) = f
+        .send(
+            "/v1/messages",
+            json!({ "model": "oa/text", "messages": [] }),
+        )
+        .await;
+    assert!(status == 400 && out.contains("non-empty"));
+}
+
+#[tokio::test]
+async fn streamed_answers_are_metered() {
+    let f = fixture().await;
+    f.send("/v1/messages", anthropic("oa/tool", true)).await;
+    let reply = f
+        .client
+        .get(format!("{}/admin/metrics", f.base))
+        .bearer_auth("synthetic");
+    let data: Value = reply.send().await.unwrap().json().await.unwrap();
+    assert_eq!(data["requests"], 1);
+    assert_eq!(
+        (&data["inputTokens"], &data["outputTokens"]),
+        (&json!(11), &json!(6))
+    );
+}

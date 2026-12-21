@@ -165,11 +165,12 @@ impl OpenCodeService {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let prep = opencode_tools::prepare_tools_with_fingerprint(
+        let mut prep = opencode_tools::prepare_tools_with_fingerprint(
             &client_tools,
             &self.fingerprint_defs,
             flat,
         );
+        opencode_tools::apply_client_choice(&mut body, &mut prep);
         if let Some(obj) = body.as_object_mut() {
             // Match `vendor/bridge/server.js` 2.6.x CLI shape: `max_completion_tokens`,
             // `stream: true`, and `stream_options: { include_usage: true }`.
