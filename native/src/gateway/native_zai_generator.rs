@@ -35,8 +35,41 @@ struct WorkerRecord {
     imported: usize,
     log_file: PathBuf,
     password: Option<String>,
+    email: Option<String>,
+    starter: Option<bool>,
+    start_plan: bool,
+    global_build: bool,
+    giveaway500: bool,
     logs: VecDeque<String>,
     stop_tx: Option<Arc<Mutex<Option<oneshot::Sender<()>>>>>,
+}
+
+/// Parses known `resources/generator/main.py` outcome markers into `WorkerRecord` fields.
+fn apply_worker_line(w: &mut WorkerRecord, line: &str) {
+    let lower = line.to_ascii_lowercase();
+    if w.email.is_none()
+        && (lower.contains("email:") || lower.contains("registering "))
+        && let Some(tok) = line
+            .split_whitespace()
+            .find(|t| t.contains('@') && t.contains('.'))
+    {
+        w.email = Some(
+            tok.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '"' | '\'' | '(' | ')'))
+                .to_owned(),
+        );
+    }
+    if lower.contains("start plan") && (lower.contains("claimed") || lower.contains("active")) {
+        w.start_plan = true;
+    }
+    if lower.contains("starter") && lower.contains("claimed") {
+        w.starter = Some(true);
+    }
+    if lower.contains("global build") && lower.contains("claimed") {
+        w.global_build = true;
+    }
+    if lower.contains("500m") && lower.contains("claimed") {
+        w.giveaway500 = true;
+    }
 }
 
 impl WorkerRecord {
@@ -63,6 +96,11 @@ impl WorkerRecord {
             "ipSource": self.ip_source,
             "proxyUsed": self.proxy_used,
             "imported": self.imported,
+            "email": self.email,
+            "starter": self.starter,
+            "startPlan": self.start_plan,
+            "globalBuild": self.global_build,
+            "giveaway500": self.giveaway500,
             "logs": recent,
             "hasPassword": self.status == "finished" && self.password.as_deref().is_some_and(|s| !s.is_empty()),
             "hasLog": has_log,
@@ -468,6 +506,11 @@ impl ZaiGeneratorHub {
                         imported: 0,
                         log_file,
                         password: None,
+                        email: None,
+                        starter: None,
+                        start_plan: false,
+                        global_build: false,
+                        giveaway500: false,
                         logs: VecDeque::new(),
                         stop_tx: Some(stop_slot),
                     },
@@ -482,6 +525,7 @@ impl ZaiGeneratorHub {
                         if let Ok(mut g) = arc.lock()
                             && let Some(w) = g.get_mut(wid)
                         {
+                            apply_worker_line(w, &line);
                             if w.logs.len() >= MAX_LOGS {
                                 w.logs.pop_front();
                             }
@@ -581,5 +625,32 @@ mod tests {
         );
         assert!(hub.list_workers().is_empty());
         assert!(!hub.is_running());
+
+        let mut rec = WorkerRecord {
+            id: "w-test".to_owned(),
+            kind: "manual".to_owned(),
+            status: "finished".to_owned(),
+            started_at: 1,
+            finished_at: 2,
+            exit_code: Some(0),
+            ip_source: "direct".to_owned(),
+            proxy_used: String::new(),
+            imported: 0,
+            log_file: dir.path().join("missing.log"),
+            password: None,
+            email: None,
+            starter: None,
+            start_plan: false,
+            global_build: false,
+            giveaway500: false,
+            logs: VecDeque::new(),
+            stop_tx: None,
+        };
+        apply_worker_line(&mut rec, "Registering demo@example.test now");
+        apply_worker_line(&mut rec, "Start Plan claimed successfully");
+        apply_worker_line(&mut rec, "Starter claimed");
+        assert_eq!(rec.email.as_deref(), Some("demo@example.test"));
+        assert!(rec.start_plan);
+        assert_eq!(rec.starter, Some(true));
     }
 }
