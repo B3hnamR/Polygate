@@ -706,6 +706,16 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         qprov["mail"]["tempmailLol"]["apiKey"],
         "super-secret-mail-key"
     );
+    let qmail: Value = client
+        .get(format!("{base}/admin/qwenwork/mail"))
+        .header("authorization", auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(qmail["tempmailLol"]["apiKey"], "super-secret-mail-key");
     let wb_insp: Value = client
         .post(format!("{base}/admin/workbuddy/inspect"))
         .header("authorization", auth)

@@ -84,6 +84,38 @@ fn save_provider_settings(state: &StandaloneState, provider: &str, val: Value) -
     ok_json(json!({ "ok": true }))
 }
 
+fn mask_mail_secrets(val: &mut Value) {
+    const SECRET_KEYS: &[&str] = &[
+        "apiKey",
+        "inboxSecret",
+        "cfToken",
+        "cloudflareToken",
+        "apiToken",
+        "workerSecret",
+        "secret",
+        "token",
+    ];
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if SECRET_KEYS.contains(&k.as_str()) {
+                    if v.as_str().is_some_and(|s| !s.is_empty()) {
+                        *v = json!("••••••••");
+                    }
+                } else {
+                    mask_mail_secrets(v);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                mask_mail_secrets(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub async fn try_handle(
     state: &StandaloneState,
     method: &Method,
@@ -334,11 +366,12 @@ pub async fn try_handle(
             };
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let mail = settings
+            let mut mail = settings
                 .get(provider)
                 .and_then(|p| p.get("mail"))
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            mask_mail_secrets(&mut mail);
             Some(ok_json(mail))
         }
         _ => {
