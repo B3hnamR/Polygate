@@ -21,3 +21,8 @@ pub(super) fn generation(model: &str, input: &Value) -> Value {
         Err(message) => serde_json::json!({"invalid":message}),
     }
 }
+
+#[allow(dead_code)]
+pub(crate) fn build_request(model: &str, input: &Value) -> Result<Value, String> {
+    request::build(model, input)
+}

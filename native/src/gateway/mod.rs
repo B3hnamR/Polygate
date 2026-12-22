@@ -128,6 +128,7 @@ mod native_zai_maint;
 mod native_zai_generator;
 mod native_zai_import;
 mod native_zai_login;
+mod native_zai_stream;
 mod native_zai_routes;
 mod normalize;
 mod opencode_catalog;

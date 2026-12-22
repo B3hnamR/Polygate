@@ -192,10 +192,20 @@ pub(super) async fn send(
                 .await
         }
         "zai" => {
-            pools
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+            return pools
                 .zai
-                .send_chat_via_exit(exit, None, upstream, &body, now)
-                .await
+                .send_messages_stream_via_exit(
+                    exit,
+                    None,
+                    upstream,
+                    &body,
+                    &settings,
+                    target.timeout,
+                    now,
+                )
+                .await;
         }
         "deepai" => {
             pools

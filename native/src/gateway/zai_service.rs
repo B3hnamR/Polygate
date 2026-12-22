@@ -63,6 +63,141 @@ impl ZaiService {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn send_messages_stream_via_exit(
+        &self,
+        exit: &super::compatible_exit::Exit,
+        affinity_key: Option<&str>,
+        upstream_model: &str,
+        chat_body: &Value,
+        settings: &Value,
+        timeout: std::time::Duration,
+        now_ms: u64,
+    ) -> Result<super::native_upstream::Sent, String> {
+        if self.edge_is_open(now_ms) {
+            return Err("Z.ai edge circuit breaker is open".to_owned());
+        }
+        let ver = super::native_zai_client::zai_client_version(settings);
+        let url = format!("{}{}", self.base_url, super::native_zai_stream::MESSAGES_PATH);
+        let mut tried = Vec::new();
+        let mut last_refusal: Option<(u16, String)> = None;
+        for _ in 0..self.pool.config().max_attempts {
+            let Some(lease) = self.pool.acquire(affinity_key, &tried, now_ms) else {
+                break;
+            };
+            let acct_id = lease.account.id.clone();
+            let token = lease.account.access_token.clone();
+            let device_mid = settings
+                .pointer("/zai/accounts")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|a| a.get("id").and_then(Value::as_str) == Some(acct_id.as_str()))
+                })
+                .and_then(|a| a.get("deviceMid"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let session_id = affinity_key
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            let payload = super::native_zai_stream::build_zai_body(
+                chat_body,
+                upstream_model,
+                settings,
+                &device_mid,
+                &session_id,
+            )?;
+            let headers =
+                super::native_zai_stream::build_zai_headers(&token, &device_mid, &ver, &session_id);
+            let req = super::native_exit_resolver::request_for_exit(
+                &self.client,
+                exit,
+                reqwest::Method::POST,
+                &url,
+            )?
+            .headers(headers)
+            .json(&payload);
+            let response = match tokio::time::timeout(timeout, req.send()).await {
+                Ok(Ok(r)) => r,
+                Ok(Err(_)) | Err(_) => {
+                    lease.finish_fail(502, false, 0, now_ms);
+                    tried.push(acct_id);
+                    continue;
+                }
+            };
+            let status = response.status().as_u16();
+            let retry_ms = super::native_zai_stream::retry_after_ms(response.headers());
+            let is_sse = response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
+            self.record_edge_result(status, now_ms);
+            if status < 400 && is_sse {
+                match super::native_zai_stream::inspect_and_stream(
+                    response,
+                    upstream_model.to_owned(),
+                    lease,
+                    now_ms,
+                )
+                .await
+                {
+                    Ok(stream_body) => {
+                        return Ok(super::native_upstream::Sent::Stream(stream_body, None));
+                    }
+                    Err(reject) => {
+                        let (mapped, err_text, failed_lease) = *reject;
+                        let (code, msg) = super::native_zai_stream::parse_error(mapped, &err_text);
+                        let exhausted =
+                            super::native_zai_stream::is_quota(mapped, &code, &err_text);
+                        let blocked = super::native_zai_stream::is_block(mapped, &code, &msg);
+                        failed_lease.finish_fail(mapped, exhausted, retry_ms, now_ms);
+                        tried.push(acct_id);
+                        last_refusal = Some((mapped, err_text));
+                        if !blocked
+                            && !exhausted
+                            && !matches!(mapped, 401 | 403 | 429 | 500..=599)
+                        {
+                            return Ok(super::native_upstream::Sent::Refused(
+                                mapped,
+                                last_refusal.unwrap().1,
+                            ));
+                        }
+                        continue;
+                    }
+                }
+            }
+            let text = tokio::time::timeout(timeout, response.text())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            if status < 400 {
+                lease.finish_ok(now_ms);
+                return Ok(super::native_upstream::Sent::Stream(
+                    axum::body::Body::from(super::native_reply::json_as_stream(&text)?),
+                    None,
+                ));
+            }
+            let (code, msg) = super::native_zai_stream::parse_error(status, &text);
+            let exhausted = super::native_zai_stream::is_quota(status, &code, &text);
+            let blocked = super::native_zai_stream::is_block(status, &code, &msg);
+            lease.finish_fail(status, exhausted, retry_ms, now_ms);
+            tried.push(acct_id);
+            last_refusal = Some((status, msg.clone()));
+            if !blocked && !exhausted && !matches!(status, 401 | 403 | 429 | 500..=599) {
+                return Ok(super::native_upstream::Sent::Refused(status, text));
+            }
+        }
+        if let Some((st, msg)) = last_refusal {
+            return Ok(super::native_upstream::Sent::Refused(st, msg));
+        }
+        Err("No eligible Z.ai accounts available".to_owned())
+    }
+
     pub(super) async fn send_chat_via_exit(
         &self,
         exit: &super::compatible_exit::Exit,
@@ -179,5 +314,83 @@ mod tests {
         }
         assert!(svc.edge_is_open(2000));
         assert!(!svc.edge_is_open(70_000));
+    }
+
+    #[tokio::test]
+    async fn streams_anthropic_messages_sse_and_rotates_on_inline_quota_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/zcode-plan/anthropic/v1/messages",
+            post(|headers: HeaderMap, body: axum::Json<Value>| async move {
+                assert_eq!(headers["anthropic-version"], "2023-06-01");
+                assert_eq!(headers["x-zcode-agent"], "glm");
+                assert!(headers.contains_key("x-device-mid"));
+                assert!(headers["user-agent"].to_str().unwrap_or("").starts_with("ZCode/"));
+                assert_eq!(body.0["model"], "glm-5.4");
+                assert_eq!(body.0["stream"], true);
+                assert!(body.0["metadata"]["user_id"].is_string());
+                let sse = match headers["authorization"].to_str().unwrap_or("") {
+                    "Bearer dry" => concat!(
+                        "event: ping\ndata: {\"type\":\"ping\"}\n\n",
+                        "event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"11113\",\"message\":\"quota reached\"}}\n\n"
+                    ),
+                    _ => concat!(
+                        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":10}}}\n\n",
+                        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello zai\"}}\n\n",
+                        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n",
+                        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                    ),
+                };
+                (
+                    StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    sse,
+                )
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let svc = ZaiService::new(format!("http://{addr}"), PoolConfig::default());
+        for (id, tok) in [("z1", "dry"), ("z2", "ok")] {
+            svc.pool.upsert(PoolAccount {
+                id: id.into(),
+                access_token: tok.into(),
+                refresh_token: None,
+                expires_at_ms: None,
+                credits: None,
+                paused: false,
+                disabled: false,
+                exceeded: false,
+                cooldown_until_ms: 0,
+                last_used_ms: 0,
+                in_flight: 0,
+                fail_count: 0,
+            });
+        }
+        let sent = svc
+            .send_messages_stream_via_exit(
+                &crate::gateway::compatible_exit::Exit::Direct {},
+                Some("sess-1"),
+                "GLM-5.4",
+                &json!({ "messages": [{ "role": "user", "content": "hi" }] }),
+                &json!({ "zai": { "accounts": [{ "id": "z2", "deviceMid": "mid-test" }] } }),
+                std::time::Duration::from_secs(5),
+                10_000,
+            )
+            .await
+            .unwrap();
+        let crate::gateway::native_upstream::Sent::Stream(body, _) = sent else {
+            panic!("expected live SSE stream");
+        };
+        let bytes = axum::body::to_bytes(body, 64 * 1024).await.unwrap();
+        let out = String::from_utf8_lossy(&bytes);
+        assert!(out.contains("\"hello zai\""), "got: {out}");
+        assert!(out.contains("\"finish_reason\":\"stop\""), "got: {out}");
+        assert!(out.contains("data: [DONE]"), "got: {out}");
+        // Exhausted account z1 was marked out while z2 succeeded.
+        assert_eq!(svc.pool.ready_count(10_000), 1);
     }
 }

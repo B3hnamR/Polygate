@@ -105,6 +105,58 @@ impl Frame {
     }
 }
 
+/// Stateful safe Rust wrapper over `Frame::convert` for in-process streaming.
+#[allow(dead_code)]
+pub(crate) struct MessagesStream {
+    state: State,
+    model: String,
+    created: u64,
+    include_usage: bool,
+}
+
+#[allow(dead_code)]
+impl MessagesStream {
+    pub fn new(model: impl Into<String>, created: u64, include_usage: bool) -> Self {
+        Self {
+            state: State {
+                id: "chatcmpl-0".to_owned(),
+                tools: content::Tools::default(),
+                usage: usage::Usage::default(),
+            },
+            model: model.into(),
+            created,
+            include_usage,
+        }
+    }
+
+    /// Feeds one decoded Anthropic Messages SSE JSON event.
+    /// Returns `Ok(Some(openai_chunk))`, `Ok(None)`, or `Err(error_object)`.
+    pub fn feed(&mut self, event: Value) -> Result<Option<Value>, Value> {
+        let frame = Frame {
+            state: State {
+                id: std::mem::take(&mut self.state.id),
+                tools: std::mem::take(&mut self.state.tools),
+                usage: std::mem::take(&mut self.state.usage),
+            },
+            model: self.model.clone(),
+            created: self.created,
+            include_usage: self.include_usage,
+            event,
+        };
+        let out = frame.convert();
+        if out.get("error").is_some() {
+            return Err(out);
+        }
+        if let Ok(next_state) = serde_json::from_value::<State>(out["state"].clone()) {
+            self.state = next_state;
+        }
+        Ok(out
+            .get("chunk")
+            .filter(|v| !v.is_null())
+            .cloned())
+    }
+}
+
 fn normalize(input: &[u8]) -> Option<Vec<u8>> {
     let request = serde_json::from_slice::<Frame>(input).ok()?;
     serde_json::to_vec(&request.convert()).ok()
