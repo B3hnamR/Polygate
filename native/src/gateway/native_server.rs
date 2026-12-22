@@ -46,6 +46,7 @@ pub struct StandaloneState {
     pub relays: RelayPool,
     pub captcha_cards: super::native_captcha_cards::CaptchaCardHub,
     pub zai_generator: super::native_zai_generator::ZaiGeneratorHub,
+    pub keys: super::native_keys::KeyGate,
 }
 
 fn now_ms() -> u64 {
@@ -639,7 +640,24 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
                 | "/admin/backup/restore"
         )
     {
-        return super::direct::handle_post(&state.backend, &path, body).await;
+        // Usage totals must not be written over a backup that is being restored.
+        let response = if path == "/admin/backup/restore" {
+            let Ok(bytes) = axum::body::to_bytes(body, 16 * 1024 * 1024).await else {
+                return super::direct::json_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    json!({ "error": { "message": "Request body too large", "type": "invalid_request_error" } }),
+                );
+            };
+            state
+                .keys
+                .replacing(|| admin_write::handle_backup_restore(&state.backend, &bytes))
+        } else {
+            super::direct::handle_post(&state.backend, &path, body).await
+        };
+        if let Some(saved) = crate::storage::load_settings(&state.backend.state_dir) {
+            state.keys.resize(&saved);
+        }
+        return response;
     }
     if method == Method::POST && path == "/admin/providers" {
         let Ok(bytes) = axum::body::to_bytes(body, 1024 * 1024).await else {
@@ -711,27 +729,32 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         );
     }
     if method == Method::POST && path == "/mcp" {
-        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-        if !super::native_protocols::client_key_allowed(&settings, &headers) {
-            return super::direct::json_response(
-                StatusCode::UNAUTHORIZED,
-                json!({ "error": { "message": "Invalid API key", "type": "authentication_error" } }),
-            );
-        }
-        return super::native_mcp_http::handle_mcp_post(&state, &headers, body).await;
+        let key = match state
+            .keys
+            .authorize(&state.backend.state_dir, &headers, false)
+        {
+            Ok(key) => key,
+            Err(refusal) => return super::native_inference::refusal_response(None, &refusal),
+        };
+        return super::native_mcp_http::handle_mcp_post(&state, &key, &headers, body).await;
     }
+    let mut client = None;
     if path.starts_with("/v1/") {
-        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-        if !super::native_protocols::client_key_allowed(&settings, &headers) {
-            return super::native_inference::error_response(
-                super::native_inference::Protocol::route(&path),
-                StatusCode::UNAUTHORIZED,
-                "authentication_error",
-                "Invalid API key",
-            );
+        let protocol = super::native_inference::Protocol::route(&path);
+        // Only requests that reach a model use up the key's requests per minute.
+        let count = method == Method::POST && protocol.is_some();
+        match state
+            .keys
+            .authorize(&state.backend.state_dir, &headers, count)
+        {
+            Ok(key) => client = Some(key),
+            Err(refusal) => return super::native_inference::refusal_response(protocol, &refusal),
         }
     }
-    if method == Method::GET && path == "/v1/models" {
+    if let Some(key) = &client
+        && method == Method::GET
+        && path == "/v1/models"
+    {
         let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
         let enabled: Vec<String> = settings
             .get("providers")
@@ -746,6 +769,9 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         let refs: Vec<&str> = enabled.iter().map(String::as_str).collect();
         let mut rows = vec![json!({ "id": "auto", "object": "model", "owned_by": "polygate" })];
         for m in state.models.usable_for_providers(&refs, now_ms() as f64) {
+            if !key.may_use(&m.id, &m.upstream_id) {
+                continue;
+            }
             rows.push(json!({ "id": m.id, "object": "model", "owned_by": m.provider_id }));
         }
         return super::direct::json_response(
@@ -756,13 +782,16 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
     if method == Method::POST && path == "/v1/messages/count_tokens" {
         return super::native_protocols::handle_count_tokens(body).await;
     }
-    if method == Method::POST
+    if let Some(key) = client
+        && method == Method::POST
         && let Some(protocol) = super::native_inference::Protocol::route(&path)
     {
-        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-        let key_label = super::native_protocols::matched_key_label(&settings, &headers);
-        return super::native_inference::handle(&state, protocol, &key_label, body).await;
+        return super::native_inference::handle(&state, protocol, key, body).await;
     }
+    let body = match super::native_key_routes::try_handle(&state, &method, &path, body).await {
+        Ok(response) => return response,
+        Err(body) => body,
+    };
     if let Some(resp) = super::native_admin_routes::try_handle(&state, &method, &path, body).await {
         return resp;
     }

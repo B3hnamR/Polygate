@@ -83,7 +83,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
                 assert_eq!(req["stream"], true);
                 (
                     [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
-                    "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n",
                 )
             }),
         );
@@ -104,7 +104,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
             "routeId": "direct",
             "providers": [{ "id": "kilo", "kind": "kilo", "enabled": true }],
             "routes": [{ "id": "direct", "kind": "direct", "enabled": true }],
-            "keys": []
+            "keys": [{ "id": "k", "value": "pg-live" }]
         }),
     )
     .unwrap();
@@ -147,6 +147,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         relays: RelayPool::default(),
         captcha_cards: crate::gateway::native_captcha_cards::CaptchaCardHub::default(),
         zai_generator: crate::gateway::native_zai_generator::ZaiGeneratorHub::default(),
+        keys: Default::default(),
     };
     let srv_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let srv_addr = srv_listener.local_addr().unwrap();
@@ -438,6 +439,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
     });
     let chat_resp = client
         .post(format!("{base}/v1/chat/completions"))
+        .header("x-api-key", "pg-live")
         .json(&json!({ "model": "oa/m-live", "messages": [{ "role": "user", "content": "hi" }], "stream": false }))
         .send()
         .await
@@ -445,6 +447,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
     assert_eq!(chat_resp.status(), 200);
     let sse_resp = client
         .post(format!("{base}/v1/chat/completions"))
+        .header("x-api-key", "pg-live")
         .json(&json!({ "model": "oa/m-live", "messages": [{ "role": "user", "content": "hi" }], "stream": true }))
         .send()
         .await
@@ -781,6 +784,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
     // Legacy POST /v1/completions translates prompt -> messages -> text_completion.
     let cmpl: Value = client
         .post(format!("{base}/v1/completions"))
+        .header("x-api-key", "pg-live")
         .json(&json!({ "model": "oa/m-live", "prompt": "say hi" }))
         .send()
         .await
@@ -830,6 +834,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .unwrap();
     let refused = client
         .post(format!("{base}/v1/chat/completions"))
+        .header("x-api-key", "pg-live")
         .json(&json!({ "model": "oa/m-live", "messages": [{ "role": "user", "content": "hi" }], "stream": false }))
         .send()
         .await

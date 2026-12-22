@@ -2,6 +2,7 @@
 //! Handles `initialize`, `ping`, `tools/list`, and `tools/call` with `Mcp-Session-Id`
 //! tracking, disabled-tool enforcement, and bounded call logging.
 #![allow(dead_code)]
+use super::native_keys::ClientKey;
 use super::native_server::StandaloneState;
 use axum::{
     body::Body,
@@ -38,7 +39,31 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Response {
     )
 }
 
-pub async fn handle_mcp_post(state: &StandaloneState, headers: &HeaderMap, body: Body) -> Response {
+/// Servers this key may use. An empty key list on a server means every key.
+/// The agent's own key needs per-tool consent, which native mode does not check
+/// yet, so it sees none.
+fn permitted_servers(settings: &Value, key: &ClientKey) -> impl Fn(&str) -> bool {
+    let closed: Vec<String> = settings["mcp"]["servers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| {
+            s["keys"]
+                .as_array()
+                .is_some_and(|keys| !keys.is_empty() && !keys.iter().any(|id| *id == key.id))
+        })
+        .filter_map(|s| s["id"].as_str().map(str::to_owned))
+        .collect();
+    let agent = key.agent;
+    move |id| !agent && !closed.iter().any(|c| c == id)
+}
+
+pub(super) async fn handle_mcp_post(
+    state: &StandaloneState,
+    key: &ClientKey,
+    headers: &HeaderMap,
+    body: Body,
+) -> Response {
     let Ok(bytes) = axum::body::to_bytes(body, 1024 * 1024).await else {
         return rpc_error(Value::Null, -32700, "Payload too large");
     };
@@ -47,6 +72,8 @@ pub async fn handle_mcp_post(state: &StandaloneState, headers: &HeaderMap, body:
     };
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let permitted = permitted_servers(&settings, key);
     let now = now_ms();
     let incoming_sid = headers
         .get("mcp-session-id")
@@ -84,6 +111,7 @@ pub async fn handle_mcp_post(state: &StandaloneState, headers: &HeaderMap, body:
                 .mcp
                 .visible_tools()
                 .into_iter()
+                .filter(|t| permitted(&t.server_id))
                 .map(|t| {
                     json!({
                         "name": t.exposed_name,
@@ -101,7 +129,11 @@ pub async fn handle_mcp_post(state: &StandaloneState, headers: &HeaderMap, body:
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let Some(spec) = state.mcp.resolve_tool(tool_name) else {
+            let Some(spec) = state
+                .mcp
+                .resolve_tool(tool_name)
+                .filter(|t| permitted(&t.server_id))
+            else {
                 return rpc_error(id, -32602, "Tool not found or disabled");
             };
             let result = if let Some(url) = state.mcp.server_url(&spec.server_id) {
@@ -209,10 +241,13 @@ mod tests {
             relays: crate::gateway::native_relay::RelayPool::default(),
             captcha_cards: crate::gateway::native_captcha_cards::CaptchaCardHub::default(),
             zai_generator: crate::gateway::native_zai_generator::ZaiGeneratorHub::default(),
+            keys: Default::default(),
         };
+        let key = ClientKey::read(&json!({ "id": "k1" }));
 
         let init = handle_mcp_post(
             &state,
+            &key,
             &HeaderMap::new(),
             Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
         )
@@ -228,6 +263,7 @@ mod tests {
         hdrs.insert("mcp-session-id", HeaderValue::from_str(&sid).unwrap());
         let list = handle_mcp_post(
             &state,
+            &key,
             &hdrs,
             Body::from(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#),
         )
@@ -243,6 +279,7 @@ mod tests {
 
         let blocked = handle_mcp_post(
             &state,
+            &key,
             &hdrs,
             Body::from(
                 r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fs__rm"}}"#,
@@ -256,5 +293,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(blk_json["error"]["code"], -32602);
+
+        let settings = json!({ "mcp": { "servers": [
+            { "id": "fs", "keys": ["other"] }, { "id": "web", "keys": [] }
+        ] } });
+        let permitted = permitted_servers(&settings, &key);
+        assert!(!permitted("fs") && permitted("web") && permitted("new"));
+        let agent = ClientKey::read(&json!({ "id": "other", "agent": true }));
+        assert!(!permitted_servers(&settings, &agent)("fs"));
     }
 }

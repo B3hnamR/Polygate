@@ -1,9 +1,11 @@
 //! Native Bun-free inference for `/v1/chat/completions`, `/v1/messages`,
 //! `/v1/responses` and `/v1/completions`. The request is normalized to chat,
 //! tried against eligible models, and answered in the client's protocol.
+use super::native_allowance;
 use super::native_diagnostics::LogEvent;
+use super::native_keys::{ClientKey, Hold, Refusal, forbidden};
 use super::native_metrics::RequestRecord;
-use super::native_reply::{self, Ending, Observer, Usage};
+use super::native_reply::{self, EXCEEDED, Ending, Observer, Usage};
 use super::native_server::StandaloneState;
 use super::native_upstream::{self, Sent, Target};
 use super::route_selector::Strategy;
@@ -61,6 +63,45 @@ pub(super) fn error_response(
     super::direct::json_response(status, body)
 }
 
+/// A refusal in the client's protocol, with the wait it asks for.
+pub(super) fn refusal_response(protocol: Option<Protocol>, refusal: &Refusal) -> Response {
+    let mut response = error_response(protocol, refusal.status, refusal.kind, &refusal.message);
+    if refusal.retry_after > 0 {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, refusal.retry_after.into());
+    }
+    response
+}
+
+fn paused() -> Refusal {
+    Refusal::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "gateway_paused",
+        "Gateway is paused. Resume it in Polygate.",
+    )
+}
+
+fn upstream_refusal(status: u16, message: String) -> Refusal {
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    Refusal::new(status, "upstream_error", message)
+}
+
+/// Tokens a refused attempt still used: what the provider says, or else the
+/// estimated input.
+fn refused_usage(raw: &str, estimate: u64) -> Usage {
+    let parsed = serde_json::from_str::<Value>(raw).unwrap_or_default();
+    let count = |names: [&str; 2]| {
+        names
+            .into_iter()
+            .find_map(|name| parsed["usage"][name].as_u64())
+    };
+    Usage {
+        input: count(["prompt_tokens", "input_tokens"]).unwrap_or(estimate),
+        output: count(["completion_tokens", "output_tokens"]).unwrap_or(0),
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -96,26 +137,31 @@ struct Attempt {
     cooldowns: bool,
     began: u64,
     clock: Instant,
+    hold: Hold,
 }
 
 impl Attempt {
-    fn refused(self, status: u16, message: &str) {
-        self.record(status, message, Usage::default());
+    fn refused(self, status: u16, message: &str, raw: &str) {
+        let usage = refused_usage(raw, self.hold.estimate);
+        self.record(status, message, usage);
     }
 
     fn ended(self, ending: Ending, usage: Usage) {
         match ending {
             Ending::Complete => self.record(200, "", usage),
             Ending::Failed(message) => self.record(502, &message, usage),
+            Ending::Exceeded => self.record(429, EXCEEDED, usage),
             Ending::Cancelled => self.record(499, "Request cancelled", usage),
         }
     }
 
     fn record(self, status: u16, error: &str, usage: Usage) {
+        self.hold.settle(usage.input.saturating_add(usage.output));
+        // A client that left, or a key's own limit, says nothing about the model.
+        let neutral = status == 499 || error == EXCEEDED;
         let ms = self.clock.elapsed().as_millis() as u64;
         let ok = status < 400;
-        // A client that stopped reading says nothing about the model.
-        if status != 499 {
+        if !neutral {
             let (models, id) = (&self.state.models, &self.model);
             let note = (!ok).then(|| error.to_owned());
             models.record_probe(id, status, ms, ok, note, self.began);
@@ -123,7 +169,7 @@ impl Attempt {
         }
         self.state.events.push(LogEvent {
             ts_ms: self.began,
-            level: if ok || status == 499 { "info" } else { "error" }.into(),
+            level: if ok || neutral { "info" } else { "error" }.into(),
             tag: "requests".into(),
             message: format!("{} -> HTTP {status} ({ms} ms)", self.model),
             status: Some(status),
@@ -168,10 +214,16 @@ fn answer(body: Body, streaming: bool, model: &str, route: &str) -> Response {
     response
 }
 
+/// How long a request may wait in line, and an upstream may stay silent.
+fn patience(settings: &Value) -> Duration {
+    let timeout = settings["timeoutMs"].as_u64().unwrap_or(120_000);
+    Duration::from_millis(timeout.clamp(1_000, 600_000))
+}
+
 pub(super) async fn handle(
     state: &StandaloneState,
     protocol: Protocol,
-    key_label: &str,
+    key: ClientKey,
     body: Body,
 ) -> Response {
     let refuse =
@@ -205,7 +257,25 @@ pub(super) async fn handle(
     };
     let asked = chat["n"].as_u64().unwrap_or(1).clamp(1, 128) as usize;
 
-    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let root = &state.backend.state_dir;
+    let limits = crate::storage::load_settings(root).unwrap_or(json!({}));
+    if limits["enabled"] == false {
+        return refusal_response(Some(protocol), &paused());
+    }
+    let permit = match state.keys.admit(&key, &limits, patience(&limits)).await {
+        Ok(permit) => permit,
+        Err(refusal) => return refusal_response(Some(protocol), &refusal),
+    };
+    // Settings and the key itself may have changed while the request waited.
+    let renewed = state.keys.renew(root, &key);
+    let key = match renewed.and_then(|key| state.keys.check_rate(&key).map(|()| key)) {
+        Ok(key) => key,
+        Err(refusal) => return refusal_response(Some(protocol), &refusal),
+    };
+    let settings = crate::storage::load_settings(root).unwrap_or(json!({}));
+    if settings["enabled"] == false {
+        return refusal_response(Some(protocol), &paused());
+    }
     let strategy = settings["strategy"]
         .as_str()
         .map_or(Strategy::Single, Strategy::parse);
@@ -219,11 +289,16 @@ pub(super) async fn handle(
         .filter_map(|p| p["id"].as_str())
         .collect();
     let cooldowns = settings["cooldowns"].as_bool().unwrap_or(true);
-    let timeout = settings["timeoutMs"].as_u64().unwrap_or(120_000);
-    let timeout = Duration::from_millis(timeout.clamp(1_000, 600_000));
+    let timeout = patience(&settings);
 
     let now = now_ms();
-    let usable = state.models.usable_for_providers(&enabled, now as f64);
+    let mut usable = state.models.usable_for_providers(&enabled, now as f64);
+    let asked_for = chat["model"].as_str().unwrap_or_default();
+    let known = usable.iter().any(|m| m.id == asked_for);
+    usable.retain(|m| key.may_use(&m.id, &m.upstream_id));
+    if known && !usable.iter().any(|m| m.id == asked_for) {
+        return refusal_response(Some(protocol), &forbidden());
+    }
     let (candidates, _) =
         state
             .selector
@@ -236,12 +311,31 @@ pub(super) async fn handle(
         );
     }
 
-    let mut last = (502, "All candidates failed".to_owned());
+    let estimate = super::catalog::estimate(&chat)["input_tokens"]
+        .as_u64()
+        .unwrap_or_default();
+    // Kept with the answer, so the slot frees up only when the answer has ended.
+    let mut permit = Some(permit);
+    let mut last = upstream_refusal(502, "All candidates failed".to_owned());
     for model in &candidates {
         let config = providers
             .iter()
             .find(|p| p["id"].as_str() == Some(&model.provider_id))
             .unwrap_or(&Value::Null);
+        let kind = config["kind"].as_str().unwrap_or(&model.provider_id);
+        let bound = if key.metered() {
+            let names = (model.id.as_str(), model.upstream_id.as_str());
+            match native_allowance::bound(kind, names, model.output, &chat, estimate) {
+                Ok(bound) => Some(bound),
+                // A later model may still have a countable answer.
+                Err(message) => {
+                    last = Refusal::new(StatusCode::BAD_REQUEST, "invalid_request_error", message);
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
         let resolved = super::native_exit_resolver::resolve_exit(
             &settings,
             config["routeId"].as_str(),
@@ -251,21 +345,36 @@ pub(super) async fn handle(
         let (route, exit) = match resolved {
             Ok(pair) => pair,
             Err(message) => {
-                last = (502, message);
+                last = upstream_refusal(502, message);
                 continue;
             }
         };
+        // A key changed or removed during an earlier attempt stops here.
+        let reserved = state.keys.renew(root, &key).and_then(|key| {
+            let names = (model.id.as_str(), model.upstream_id.as_str());
+            state.keys.reserve(root, &key, names, estimate, bound)
+        });
+        let hold = match reserved {
+            Ok(hold) => hold,
+            Err(refusal) => return refusal_response(Some(protocol), &refusal),
+        };
+        let allowance = hold.allowance;
         let attempt = Attempt {
             state: state.clone(),
             id: uuid::Uuid::new_v4().simple().to_string(),
             model: model.id.clone(),
             provider: model.provider_id.clone(),
             protocol: protocol.label,
-            key: key_label.to_owned(),
+            key: if key.name.is_empty() {
+                key.id.clone()
+            } else {
+                key.name.clone()
+            },
             route: route.clone(),
             cooldowns,
             began: now_ms(),
             clock: Instant::now(),
+            hold,
         };
         let target = Target {
             model,
@@ -277,18 +386,26 @@ pub(super) async fn handle(
         let (upstream, guard) = match native_upstream::send(state, target, chat.clone()).await {
             Ok(Sent::Stream(body, guard)) => (body, guard),
             Ok(Sent::Refused(status, text)) => {
-                last = (status, upstream_error(&model.id, status, &text));
-                attempt.refused(status, &last.1);
+                last = upstream_refusal(status, upstream_error(&model.id, status, &text));
+                attempt.refused(status, &last.message, &text);
                 continue;
             }
             Err(message) => {
-                last = (502, message);
+                // Without an account to send it with, nothing was used.
+                if message.starts_with("No eligible") {
+                    attempt.hold.settle(0);
+                }
+                last = upstream_refusal(502, message);
                 continue;
             }
         };
-        let observer = Observer::new(asked, guard);
+        let observer = Observer::new(asked, guard).metered(estimate, allowance);
         if streaming {
-            let on_end = Box::new(move |ending, usage| attempt.ended(ending, usage));
+            let permit = permit.take();
+            let on_end = Box::new(move |ending, usage| {
+                attempt.ended(ending, usage);
+                drop(permit);
+            });
             let body = native_reply::relay(
                 upstream,
                 observer,
@@ -299,9 +416,9 @@ pub(super) async fn handle(
             );
             return answer(body, true, &model.id, &route);
         }
-        match native_reply::collect(upstream, observer, timeout).await {
-            (Ok(mut data), usage) => {
-                attempt.ended(Ending::Complete, usage);
+        let observer = observer.on_end(Box::new(move |ending, usage| attempt.ended(ending, usage)));
+        match native_reply::collect(upstream, observer, timeout).await.0 {
+            Ok(mut data) => {
                 data["model"] = json!(model.id);
                 let data = match protocol.format {
                     Some(format) => format.convert(&data, &model.id).unwrap_or(data),
@@ -309,12 +426,15 @@ pub(super) async fn handle(
                 };
                 return answer(Body::from(data.to_string()), false, &model.id, &route);
             }
-            (Err(message), usage) => {
-                last = (502, format!("{}: {message}", model.id));
-                attempt.ended(Ending::Failed(message), usage);
+            Err(message) if message == EXCEEDED => {
+                let refusal =
+                    Refusal::new(StatusCode::TOO_MANY_REQUESTS, "insufficient_quota", message);
+                return refusal_response(Some(protocol), &refusal);
+            }
+            Err(message) => {
+                last = upstream_refusal(502, format!("{}: {message}", model.id));
             }
         }
     }
-    let status = StatusCode::from_u16(last.0).unwrap_or(StatusCode::BAD_GATEWAY);
-    refuse(status, "upstream_error", &last.1)
+    refusal_response(Some(protocol), &last)
 }

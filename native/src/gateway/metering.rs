@@ -1,38 +1,46 @@
 use serde::Deserialize;
 
 #[derive(Deserialize)]
-struct Pair {
-    input: u64,
-    output: u64,
+pub(super) struct Pair {
+    pub input: u64,
+    pub output: u64,
 }
 
 #[derive(Default, Deserialize)]
-struct Refusal {
-    input: Option<u64>,
-    output: Option<u64>,
+pub(super) struct Refusal {
+    pub input: Option<u64>,
+    pub output: Option<u64>,
 }
 
 /// Sanitized counts only. No prompts, text fragments or provider payloads.
 #[derive(Deserialize)]
 pub(super) struct Evidence {
-    estimated: u64,
-    characters: u64,
-    reported: Pair,
-    terminal: Option<Pair>,
-    refused: Option<Refusal>,
+    pub estimated: u64,
+    pub characters: u64,
+    pub reported: Pair,
+    pub terminal: Option<Pair>,
+    pub refused: Option<Refusal>,
 }
 
 impl Evidence {
     pub(super) fn charge(self) -> u64 {
+        let used = self.usage();
+        used.input
+            .saturating_add(used.output)
+            .min(super::tokens::MAX_TOKENS)
+    }
+
+    pub(super) fn usage(self) -> Pair {
         // Only a cleanly completed response can replace observed maxima.
         let usage = self.terminal.unwrap_or_else(|| Pair {
             input: self.estimated.max(self.reported.input),
             output: self.characters.div_ceil(4).max(self.reported.output),
         });
         let refused = self.refused.unwrap_or_default();
-        let input = refused.input.unwrap_or(usage.input);
-        let output = refused.output.unwrap_or(usage.output);
-        input.saturating_add(output).min(super::tokens::MAX_TOKENS)
+        Pair {
+            input: refused.input.unwrap_or(usage.input),
+            output: refused.output.unwrap_or(usage.output),
+        }
     }
 }
 

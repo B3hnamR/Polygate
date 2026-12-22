@@ -3,15 +3,15 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 pub(super) struct Bound {
-    kind: String,
-    input: u64,
-    ceiling: u64,
-    fixed: bool,
-    max: Option<u64>,
-    completion: Option<u64>,
-    output: Option<u64>,
-    n: u64,
-    best: u64,
+    pub kind: String,
+    pub input: u64,
+    pub ceiling: u64,
+    pub fixed: bool,
+    pub max: Option<u64>,
+    pub completion: Option<u64>,
+    pub output: Option<u64>,
+    pub n: u64,
+    pub best: u64,
 }
 
 impl Bound {

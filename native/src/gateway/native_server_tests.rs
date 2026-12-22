@@ -34,7 +34,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
             "admin": { "epoch": 1, "password": { "salt": salt, "hash": hash } },
             "providers": [{ "id": "kilo", "enabled": true, "kind": "kilo" }],
             "routes": [{ "id": "direct", "enabled": true, "kind": "direct" }],
-            "keys": []
+            "keys": [{ "id": "k0", "value": "pg-test-0" }]
         }),
     )
     .unwrap();
@@ -77,6 +77,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         relays: RelayPool::default(),
         captcha_cards: crate::gateway::native_captcha_cards::CaptchaCardHub::default(),
         zai_generator: crate::gateway::native_zai_generator::ZaiGeneratorHub::default(),
+        keys: Default::default(),
     };
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -171,6 +172,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
 
     let models_resp: Value = client
         .get(format!("{base}/v1/models"))
+        .header("x-api-key", "pg-test-0")
         .send()
         .await
         .unwrap()
@@ -205,7 +207,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         client
             .post(format!("{base}/admin/keys"))
             .header("cookie", &cookie_pair)
-            .json(&json!({ "id": "k1", "name": "Dev", "value": "pg-test-1" }))
+            .json(&json!({ "name": "Dev" }))
             .send()
             .await
             .unwrap()
@@ -304,7 +306,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
     assert_eq!(
         client
             .post(format!("{base}/mcp"))
-            .header("authorization", "Bearer pg-test-1")
+            .header("authorization", "Bearer pg-test-0")
             .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }))
             .send()
             .await
@@ -315,7 +317,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
     assert_eq!(
         client
             .post(format!("{base}/v1/messages/count_tokens"))
-            .header("x-api-key", "pg-test-1")
+            .header("x-api-key", "pg-test-0")
             .json(&json!({ "messages": [{ "role": "user", "content": "hi" }] }))
             .send()
             .await

@@ -202,39 +202,6 @@ pub fn delete_route(settings: &mut Value, id: &str) -> Result<(), &'static str> 
     Ok(())
 }
 
-pub fn create_key(
-    settings: &mut Value,
-    id: &str,
-    name: &str,
-    value: &str,
-) -> Result<Value, &'static str> {
-    let real_id = if id.is_empty() {
-        uuid::Uuid::new_v4().to_string()
-    } else {
-        id.to_owned()
-    };
-    let real_val = if value.is_empty() {
-        format!("pg-{}", uuid::Uuid::new_v4().simple())
-    } else {
-        value.to_owned()
-    };
-    let list = ensure_array(settings, "keys")?;
-    if list
-        .iter()
-        .any(|k| k.get("id").and_then(Value::as_str) == Some(real_id.as_str()))
-    {
-        return Err("duplicate_id");
-    }
-    let record = json!({
-        "id": real_id,
-        "name": name,
-        "value": real_val,
-        "enabled": true,
-    });
-    list.push(record.clone());
-    Ok(record)
-}
-
 pub fn delete_key(settings: &mut Value, id: &str) -> Result<(), &'static str> {
     let list = ensure_array(settings, "keys")?;
     if list.len() <= 1 && list.iter().any(|k| k.get("id").and_then(Value::as_str) == Some(id)) {
@@ -332,13 +299,9 @@ mod tests {
             "ephemeral_route"
         );
 
-        create_key(&mut settings, "k1", "CLI", "pg-secret").unwrap();
-        assert_eq!(
-            create_key(&mut settings, "k1", "Dup", "pg-2").unwrap_err(),
-            "duplicate_id"
-        );
+        settings["keys"] = json!([{ "id": "k1" }]);
         assert_eq!(delete_key(&mut settings, "k1").unwrap_err(), "last_key");
-        create_key(&mut settings, "k2", "Second", "pg-2").unwrap();
+        settings["keys"] = json!([{ "id": "k1" }, { "id": "k2" }]);
         delete_key(&mut settings, "k1").unwrap();
     }
 }

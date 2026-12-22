@@ -31,6 +31,7 @@ pub async fn sync_opencode_models(
             tools: facts.is_none_or(|f| f.tools),
             reasoning: facts.is_some_and(|f| f.reasoning),
             context: facts.and_then(|f| f.context_limit).unwrap_or(0),
+            output: facts.and_then(|f| f.output_limit).unwrap_or(0),
             priority: 100,
             ..ModelRecord::default()
         });
@@ -56,6 +57,7 @@ pub(super) async fn sync_kilo_models_via_exit(
             tools: m.tool_call,
             reasoning: m.reasoning,
             context: m.context_length,
+            output: m.max_output,
             priority: 100,
             ..ModelRecord::default()
         });

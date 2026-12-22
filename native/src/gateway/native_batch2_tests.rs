@@ -81,6 +81,7 @@ async fn spawn_state(base_url: &str) -> (String, std::path::PathBuf, tempfile::T
         relays: RelayPool::default(),
         captcha_cards: CaptchaCardHub::default(),
         zai_generator: ZaiGeneratorHub::default(),
+        keys: Default::default(),
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

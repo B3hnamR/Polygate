@@ -7,22 +7,22 @@ use subtle::ConstantTimeEq;
 #[derive(Deserialize)]
 pub(super) struct Request {
     pub id: u64,
-    now: u64,
-    count: bool,
-    presented: String,
-    keys: Vec<Key>,
+    pub now: u64,
+    pub count: bool,
+    pub presented: String,
+    pub keys: Vec<Key>,
 }
 
 #[derive(Deserialize)]
-struct Key {
-    id: String,
-    tag: String,
-    enabled: bool,
-    expires: u64,
-    budget: u64,
-    used: u64,
-    rpm: u64,
-    tpm: u64,
+pub(super) struct Key {
+    pub id: String,
+    pub tag: String,
+    pub enabled: bool,
+    pub expires: u64,
+    pub budget: u64,
+    pub used: u64,
+    pub rpm: u64,
+    pub tpm: u64,
 }
 
 #[derive(Default)]

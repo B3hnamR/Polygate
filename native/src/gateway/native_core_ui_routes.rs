@@ -351,65 +351,6 @@ pub async fn try_handle(
             }
             Some(save_settings(state, settings))
         }
-        (&Method::POST, "/admin/keys/update") => {
-            let val = match read_json(body).await {
-                Ok(v) => v,
-                Err(r) => return Some(r),
-            };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            let Some(arr) = settings.get_mut("keys").and_then(Value::as_array_mut) else {
-                return Some(bad_req("not_found"));
-            };
-            let Some(entry) = arr
-                .iter_mut()
-                .find(|k| k.get("id").and_then(Value::as_str) == Some(id))
-                .and_then(Value::as_object_mut)
-            else {
-                return Some(bad_req("not_found"));
-            };
-            if let Some(obj) = val.as_object() {
-                for (k, v) in obj {
-                    if matches!(
-                        k.as_str(),
-                        "name"
-                            | "enabled"
-                            | "models"
-                            | "limit"
-                            | "budget"
-                            | "dailyLimit"
-                            | "rpm"
-                            | "concurrency"
-                            | "expiresAt"
-                            | "note"
-                            | "providers"
-                            | "routes"
-                    ) {
-                        entry.insert(k.clone(), v.clone());
-                    }
-                }
-            }
-            if val.get("resetUsage").and_then(Value::as_bool) == Some(true) {
-                entry.insert("used".into(), json!(0));
-                entry.insert("requests".into(), json!(0));
-            }
-            if val.get("regenerate").and_then(Value::as_bool) == Some(true) {
-                entry.insert(
-                    "value".into(),
-                    json!(format!("pg-{}", uuid::Uuid::new_v4().simple())),
-                );
-            }
-            let saved = Value::Object(entry.clone());
-            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-                return Some(super::direct::json_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "error": "save_failed" }),
-                ));
-            }
-            Some(ok_json(json!({ "ok": true, "key": saved })))
-        }
         (&Method::POST, "/admin/routes/toggle") | (&Method::POST, "/admin/routes/resume") => {
             let val = match read_json(body).await {
                 Ok(v) => v,

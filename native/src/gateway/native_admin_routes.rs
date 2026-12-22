@@ -76,7 +76,9 @@ pub async fn try_handle(
     let now = now_ms();
     match (method, path) {
         (&Method::GET, "/admin/state") => {
-            let raw = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let mut raw =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            state.keys.overlay(&mut raw);
             let mut public = admin_read::public_settings(&raw);
             if let Some(obj) = public.as_object_mut() {
                 obj.entry("enabled").or_insert(json!(true));
@@ -92,9 +94,9 @@ pub async fn try_handle(
                 obj.entry("autoProbe").or_insert(json!(true));
                 obj.entry("failover").or_insert(json!(true));
                 obj.entry("allowDirect").or_insert(json!(true));
-                obj.entry("maxConcurrent").or_insert(json!(4));
+                obj.entry("maxConcurrent").or_insert(json!(0));
                 obj.entry("maxQueue").or_insert(json!(32));
-                obj.entry("queueWaitMs").or_insert(json!(15000));
+                obj.entry("queueWaitMs").or_insert(json!(0));
                 obj.entry("timeoutMs").or_insert(json!(120000));
                 obj.entry("retries").or_insert(json!(1));
                 obj.entry("refreshMinutes").or_insert(json!(30));
@@ -238,27 +240,6 @@ pub async fn try_handle(
                 return Some(err);
             }
             Some(ok_json(json!({ "ok": true })))
-        }
-        (&Method::POST, "/admin/keys") => {
-            let val = match read_json(body).await {
-                Ok(v) => v,
-                Err(r) => return Some(r),
-            };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let name = val.get("name").and_then(Value::as_str).unwrap_or("");
-            let value = val.get("value").and_then(Value::as_str).unwrap_or("");
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            match admin_crud::create_key(&mut settings, id, name, value) {
-                Ok(key) => {
-                    if let Some(err) = save_or_500(state, settings) {
-                        return Some(err);
-                    }
-                    Some(ok_json(json!({ "ok": true, "key": key })))
-                }
-                Err(e) => Some(bad_req(e)),
-            }
         }
         (&Method::POST, "/admin/keys/delete") => {
             let val = match read_json(body).await {

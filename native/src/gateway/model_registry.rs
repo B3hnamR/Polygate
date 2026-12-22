@@ -33,6 +33,9 @@ pub struct ModelRecord {
     pub reasoning: bool,
     #[serde(default)]
     pub context: u64,
+    /// Known output limit in tokens, or 0.
+    #[serde(default)]
+    pub output: u64,
     #[serde(default)]
     pub latency: u64,
     #[serde(default = "default_priority")]

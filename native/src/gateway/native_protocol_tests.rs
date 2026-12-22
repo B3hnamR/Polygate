@@ -65,21 +65,25 @@ fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
     }
 }
 
-struct Fixture {
-    base: String,
+pub(super) const SECRET: &str = "pg_synthetic";
+
+pub(super) struct Fixture {
+    pub base: String,
+    pub state_dir: std::path::PathBuf,
+    pub keys: super::native_keys::KeyGate,
     seen: Requests,
-    client: reqwest::Client,
+    pub client: reqwest::Client,
     _dir: tempfile::TempDir,
 }
 
 impl Fixture {
-    async fn send(&self, path: &str, body: Value) -> (u16, String) {
+    pub async fn send(&self, path: &str, body: Value) -> (u16, String) {
         let url = format!("{}{path}", self.base);
         let reply = self.client.post(url).json(&body).send().await.unwrap();
         let status = reply.status().as_u16();
         (status, reply.text().await.unwrap())
     }
-    async fn json(&self, path: &str, body: Value) -> Value {
+    pub async fn json(&self, path: &str, body: Value) -> Value {
         let (status, text) = self.send(path, body).await;
         assert_eq!(status, 200, "{text}");
         serde_json::from_str(&text).unwrap()
@@ -96,7 +100,7 @@ async fn serve(app: Router) -> String {
     format!("http://{address}")
 }
 
-async fn fixture() -> Fixture {
+pub(super) async fn fixture() -> Fixture {
     let seen = Requests::default();
     let log = seen.clone();
     let handler =
@@ -109,7 +113,8 @@ async fn fixture() -> Fixture {
     std::fs::create_dir_all(&state_dir).unwrap();
     std::fs::write(state_dir.join("vault.key"), [0x55u8; 32]).unwrap();
     let settings = json!({
-        "enabled": true, "routeId": "direct", "strategy": "single", "keys": [],
+        "enabled": true, "routeId": "direct", "strategy": "single",
+        "keys": [{ "id": "k", "name": "Test client", "value": SECRET, "enabled": true }],
         "routes": [{ "id": "direct", "kind": "direct", "enabled": true }],
         "providers": [
             { "id": "oa", "kind": "openai", "enabled": true, "baseUrl": format!("{up}/v1") },
@@ -150,13 +155,14 @@ async fn fixture() -> Fixture {
             ..Default::default()
         });
     }
+    let keys = super::native_keys::KeyGate::default();
     let state = StandaloneState {
         backend: Backend {
             address: "127.0.0.1:0".into(),
             input_secret: "s".into(),
             projection: "p".into(),
             admin_token: "synthetic".into(),
-            state_dir,
+            state_dir: state_dir.clone(),
             started: std::time::Instant::now(),
             db: sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap(),
             url: "http://127.0.0.1:1".into(),
@@ -178,11 +184,21 @@ async fn fixture() -> Fixture {
         relays: Default::default(),
         captcha_cards: Default::default(),
         zai_generator: Default::default(),
+        keys: keys.clone(),
     };
+    let headers = HeaderMap::from_iter([(
+        header::AUTHORIZATION,
+        format!("Bearer {SECRET}").parse().unwrap(),
+    )]);
     Fixture {
         base: serve(native_server::router(state)).await,
         seen,
-        client: reqwest::Client::new(),
+        client: reqwest::Client::builder()
+            .default_headers(headers)
+            .build()
+            .unwrap(),
+        state_dir,
+        keys,
         _dir: dir,
     }
 }

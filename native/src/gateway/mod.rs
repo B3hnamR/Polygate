@@ -77,6 +77,11 @@ mod native_https;
 mod native_inference;
 #[cfg(test)]
 mod native_live_tests;
+mod native_allowance;
+mod native_key_routes;
+mod native_keys;
+#[cfg(test)]
+mod native_key_tests;
 mod native_mail_probe;
 mod native_mail_worker;
 #[cfg(test)]
@@ -193,11 +198,13 @@ pub struct Gateway {
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     pipe: Option<tokio::task::JoinHandle<()>>,
     server: tokio::task::JoinHandle<()>,
+    usage: Option<(native_keys::KeyGate, std::path::PathBuf)>,
     pub token: String,
 }
 impl Drop for Gateway {
     fn drop(&mut self) {
         self.server.abort();
+        self.save_usage();
         if let Some(ref pipe) = self.pipe {
             pipe.abort();
         }
@@ -207,6 +214,12 @@ impl Drop for Gateway {
     }
 }
 impl Gateway {
+    /// Key usage is saved a few seconds late, so the last of it goes out here.
+    fn save_usage(&self) {
+        if let Some((keys, state_dir)) = &self.usage {
+            keys.save(state_dir);
+        }
+    }
     pub async fn stop(&mut self) {
         self.server.abort();
         // Keep the pipe serving outstanding SQLite and ledger replies until exit.
@@ -260,6 +273,9 @@ impl Gateway {
                 });
                 crate::storage::save_settings(&state_dir, initial)?;
             }
+            native_keys::prepare(&state_dir)?;
+            let keys = native_keys::KeyGate::default();
+            let usage = Some((keys.clone(), state_dir.clone()));
             let client = reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -275,7 +291,7 @@ impl Gateway {
                 url: format!("http://{address}"),
                 client,
             };
-            let router = native_mode::build_native_router(backend, &profile.join("agent"))?;
+            let router = native_mode::build_native_router(backend, &profile.join("agent"), keys)?;
             let server = tokio::spawn(async move {
                 if let Err(e) = axum::serve(listener, router).await {
                     eprintln!("Native gateway stopped: {e}");
@@ -286,6 +302,7 @@ impl Gateway {
                 shutdown: None,
                 pipe: None,
                 server,
+                usage,
                 token,
             });
         }
@@ -391,6 +408,7 @@ impl Gateway {
             shutdown: Some(shutdown),
             pipe: Some(pipe),
             server,
+            usage: None,
             token,
         })
     }

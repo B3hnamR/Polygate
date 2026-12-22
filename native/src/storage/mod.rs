@@ -14,7 +14,14 @@ mod vault_write;
 #[cfg(test)]
 mod vault_write_tests;
 
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::Path,
+    sync::{PoisonError, RwLock},
+};
+
+// A save retires old provider files, so readers and other writers must wait for it.
+static VAULT: RwLock<()> = RwLock::new(());
 
 mod files;
 use files::{directory, regular};
@@ -27,22 +34,39 @@ pub fn verify(root: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn load_enabled(root: &Path) -> bool {
-    vault::load(root)
-        .ok()
-        .flatten()
+    load_settings(root)
         .and_then(|v| v.get("enabled").and_then(|e| e.as_bool()))
         .unwrap_or(true)
 }
 
 pub(crate) fn load_settings(root: &Path) -> Option<serde_json::Value> {
+    let _guard = VAULT.read().unwrap_or_else(PoisonError::into_inner);
     vault::load(root).ok().flatten()
 }
 
 pub(crate) fn save_settings(root: &Path, settings: serde_json::Value) -> io::Result<()> {
+    let _guard = VAULT.write().unwrap_or_else(PoisonError::into_inner);
     vault_write::save(root, settings)
 }
 
+/// Loads, edits and saves without letting another save in between.
+/// Nothing is written when `edit` refuses.
+pub(crate) fn update_settings<T, E>(
+    root: &Path,
+    edit: impl FnOnce(&mut serde_json::Value) -> Result<T, E>,
+) -> io::Result<Result<T, E>> {
+    let _guard = VAULT.write().unwrap_or_else(PoisonError::into_inner);
+    let mut settings = vault::load(root)?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No saved settings"))?;
+    let edited = edit(&mut settings);
+    if edited.is_ok() {
+        vault_write::save(root, settings)?;
+    }
+    Ok(edited)
+}
+
 pub(crate) fn snapshot_settings(root: &Path, stamp: u64) -> io::Result<()> {
+    let _guard = VAULT.read().unwrap_or_else(PoisonError::into_inner);
     vault_write::snapshot(root, stamp)
 }
 

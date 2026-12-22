@@ -1,6 +1,7 @@
 //! Every native provider answer becomes one OpenAI chat SSE stream here. The
 //! stream is checked for completeness, metered, and then relayed or collected
 //! in the protocol the client asked for.
+use super::metering::{Evidence, Pair};
 use super::native_tool_guard::ToolGuard;
 use crate::protocol::{Format, sse::Decoder};
 use axum::body::{Body, BodyDataStream};
@@ -8,6 +9,7 @@ use futures_util::{StreamExt, stream::unfold};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
 
+pub(super) const EXCEEDED: &str = "Upstream exceeded the reserved token allowance; the request was stopped. Increase the explicit output allowance or the key limit.";
 const CUT_SHORT: &str = "Upstream stream ended before a terminal event";
 const MAX_LINE: usize = 32 * 1024 * 1024;
 const MAX_COLLECTED: usize = 64 * 1024 * 1024;
@@ -23,6 +25,8 @@ pub(super) struct Usage {
 pub(super) enum Ending {
     Complete,
     Failed(String),
+    /// Stopped by the gateway: the answer outgrew what the key set aside.
+    Exceeded,
     Cancelled,
 }
 
@@ -37,7 +41,14 @@ pub(super) struct Observer {
     finished: Vec<u64>,
     done: bool,
     error: Option<String>,
-    usage: Usage,
+    exceeded: bool,
+    /// Estimated input, used when the provider does not report a final count.
+    estimated: u64,
+    characters: u64,
+    reported: Usage,
+    terminal: Option<Usage>,
+    allowance: Option<u64>,
+    on_end: Option<OnEnd>,
 }
 
 impl Observer {
@@ -49,8 +60,103 @@ impl Observer {
             finished: Vec::new(),
             done: false,
             error: None,
-            usage: Usage::default(),
+            exceeded: false,
+            estimated: 0,
+            characters: 0,
+            reported: Usage::default(),
+            terminal: None,
+            allowance: None,
+            on_end: None,
         }
+    }
+
+    /// Counts against an estimate, and stops at `allowance` when there is one.
+    pub fn metered(mut self, estimated: u64, allowance: Option<u64>) -> Self {
+        self.estimated = estimated;
+        self.allowance = allowance;
+        self
+    }
+
+    /// Reports the result once: when it is known, or when the answer is dropped.
+    pub fn on_end(mut self, on_end: OnEnd) -> Self {
+        self.on_end = Some(on_end);
+        self
+    }
+
+    fn usage(&self) -> Usage {
+        let pair = |u: Usage| Pair {
+            input: u.input,
+            output: u.output,
+        };
+        let used = Evidence {
+            estimated: self.estimated,
+            characters: self.characters,
+            reported: pair(self.reported),
+            terminal: self.terminal.filter(|_| self.complete()).map(pair),
+            refused: None,
+        }
+        .usage();
+        Usage {
+            input: used.input,
+            output: used.output,
+        }
+    }
+
+    fn settle(&mut self) {
+        let Some(on_end) = self.on_end.take() else {
+            return;
+        };
+        let ending = match &self.error {
+            Some(_) if self.exceeded => Ending::Exceeded,
+            Some(message) => Ending::Failed(message.clone()),
+            None if self.complete() => Ending::Complete,
+            None => Ending::Cancelled,
+        };
+        on_end(ending, self.usage());
+    }
+
+    fn meter(&mut self, chunk: &Value) {
+        let mut add = |text: &Value| {
+            if text.is_string() {
+                let quoted = text.to_string();
+                self.characters += quoted.encode_utf16().count() as u64 - 2;
+            }
+        };
+        for choice in chunk["choices"].as_array().into_iter().flatten() {
+            let delta = &choice["delta"];
+            for field in ["content", "reasoning_content", "reasoning"] {
+                add(&delta[field]);
+            }
+            add(&delta["function_call"]["arguments"]);
+            for call in delta["tool_calls"].as_array().into_iter().flatten() {
+                add(&call["function"]["arguments"]);
+            }
+        }
+        let ended = self.complete();
+        if !ended {
+            self.terminal = None;
+        }
+        if chunk["usage"].is_object() {
+            let count = |field: &str| {
+                let n = chunk["usage"][field].as_f64()?;
+                (n >= 0.0).then(|| n.ceil() as u64)
+            };
+            let (input, output) = (count("prompt_tokens"), count("completion_tokens"));
+            self.reported.input = self.reported.input.max(input.unwrap_or(0));
+            self.reported.output = self.reported.output.max(output.unwrap_or(0));
+            self.terminal = match (input, output) {
+                (Some(input), Some(output)) if ended => Some(Usage { input, output }),
+                _ => None,
+            };
+        }
+    }
+
+    fn over_allowance(&self) -> bool {
+        self.allowance.is_some_and(|most| {
+            let input = self.estimated.max(self.reported.input);
+            let output = self.characters.div_ceil(4).max(self.reported.output);
+            input.saturating_add(output) > most
+        })
     }
 
     fn stopped(&self) -> bool {
@@ -138,17 +244,16 @@ impl Observer {
             out.extend_from_slice(format!("data: {chunk}\n\n").as_bytes());
             return;
         }
-        if let Some(input) = chunk["usage"]["prompt_tokens"].as_u64() {
-            self.usage.input = input;
-        }
-        if let Some(output) = chunk["usage"]["completion_tokens"].as_u64() {
-            self.usage.output = output;
-        }
         for choice in chunk["choices"].as_array().into_iter().flatten() {
             let index = choice["index"].as_u64().unwrap_or(0);
             if choice["finish_reason"].is_string() && !self.finished.contains(&index) {
                 self.finished.push(index);
             }
+        }
+        self.meter(&chunk);
+        if self.over_allowance() {
+            self.exceeded = true;
+            return self.fail(EXCEEDED, out);
         }
         match self.guard.as_mut().map(|g| g.feed(&mut chunk)) {
             None => out.extend_from_slice(&line),
@@ -166,22 +271,9 @@ struct Relay {
     model: String,
     idle: Duration,
     ended: bool,
-    on_end: Option<OnEnd>,
 }
 
 impl Relay {
-    fn settle(&mut self) {
-        let Some(on_end) = self.on_end.take() else {
-            return;
-        };
-        let ending = match &self.observer.error {
-            Some(message) => Ending::Failed(message.clone()),
-            None if self.observer.complete() => Ending::Complete,
-            None => Ending::Cancelled,
-        };
-        on_end(ending, self.observer.usage);
-    }
-
     async fn next(&mut self) -> Option<Vec<u8>> {
         if let Some(encoder) = &mut self.encoder {
             // Opens the client's envelope before the first upstream byte.
@@ -218,7 +310,7 @@ impl Relay {
                 None => chat,
             };
             if self.ended {
-                self.settle();
+                self.observer.settle();
             }
             if !out.is_empty() {
                 return Some(out);
@@ -228,7 +320,7 @@ impl Relay {
     }
 }
 
-impl Drop for Relay {
+impl Drop for Observer {
     fn drop(&mut self) {
         self.settle();
     }
@@ -246,12 +338,11 @@ pub(super) fn relay(
 ) -> Body {
     let relay = Relay {
         source: chat.into_data_stream(),
-        observer,
+        observer: observer.on_end(on_end),
         encoder: format.map(Decoder::new),
         model: model.to_owned(),
         idle,
         ended: false,
-        on_end: Some(on_end),
     };
     Body::from_stream(unfold(relay, |mut relay| async move {
         let out = relay.next().await?;
@@ -281,10 +372,12 @@ pub(super) async fn collect(
         }
     }
     sse.extend(observer.end());
-    match observer.error {
-        Some(message) => (Err(message), observer.usage),
-        None => (Ok(assemble(&sse, observer.done)), observer.usage),
-    }
+    observer.settle();
+    let reply = match &observer.error {
+        Some(message) => Err(message.clone()),
+        None => Ok(assemble(&sse, observer.done)),
+    };
+    (reply, observer.usage())
 }
 
 #[derive(Default)]

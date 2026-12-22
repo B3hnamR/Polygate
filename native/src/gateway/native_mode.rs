@@ -9,6 +9,7 @@ use super::http::Backend;
 use super::mcp_hub::McpHub;
 use super::model_registry::ModelRegistry;
 use super::native_diagnostics::EventLogbook;
+use super::native_keys::KeyGate;
 use super::native_notifications::Notifier;
 use super::native_relay::RelayPool;
 use super::native_server::{self, StandaloneState};
@@ -28,7 +29,11 @@ pub fn native_only_enabled() -> bool {
 }
 
 /// Constructs the standalone Bun-free Axum router with isolated per-provider state.
-pub fn build_native_router(backend: Backend, agent_dir: &Path) -> std::io::Result<Router> {
+pub fn build_native_router(
+    backend: Backend,
+    agent_dir: &Path,
+    keys: KeyGate,
+) -> std::io::Result<Router> {
     let mut session_key = [0u8; 32];
     SystemRandom::new()
         .fill(&mut session_key)
@@ -96,6 +101,7 @@ pub fn build_native_router(backend: Backend, agent_dir: &Path) -> std::io::Resul
         relays: RelayPool::default(),
         captcha_cards: super::native_captcha_cards::CaptchaCardHub::default(),
         zai_generator: super::native_zai_generator::ZaiGeneratorHub::default(),
+        keys,
     };
     let spawn_bg = state.backend.address != "127.0.0.1:0" && !state.backend.address.ends_with(":0");
     let bg_state = state.clone();
@@ -125,7 +131,8 @@ mod tests {
             url: "http://127.0.0.1:1".into(),
             client: reqwest::Client::new(),
         };
-        let _router = build_native_router(backend, &dir.path().join("agent")).unwrap();
+        let _router = build_native_router(backend, &dir.path().join("agent"), KeyGate::default())
+            .unwrap();
         assert!(native_only_enabled());
     }
 }

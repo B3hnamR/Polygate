@@ -116,6 +116,7 @@ async fn qwenwork_and_workbuddy_oauth_balance_refresh_and_import_work_over_loopb
         relays: RelayPool::default(),
         captcha_cards: CaptchaCardHub::default(),
         zai_generator: ZaiGeneratorHub::default(),
+        keys: Default::default(),
     };
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
