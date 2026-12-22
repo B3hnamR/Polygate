@@ -212,6 +212,11 @@ pub fn delete_key(settings: &mut Value, id: &str) -> Result<(), &'static str> {
     if list.len() == before {
         return Err("not_found");
     }
+    if settings.get("defaultKeyId").and_then(Value::as_str) == Some(id)
+        && let Some(root) = settings.as_object_mut()
+    {
+        root.remove("defaultKeyId");
+    }
     if let Some(mcp) = settings.get_mut("mcp").and_then(Value::as_object_mut) {
         if let Some(bks) = mcp.get_mut("builtinKeys").and_then(Value::as_array_mut) {
             bks.retain(|v| v.as_str() != Some(id));

@@ -247,23 +247,24 @@ pub async fn try_handle(
                 Err(r) => return Some(r),
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            if let Err(e) = admin_crud::delete_key(&mut settings, id) {
-                return Some(if e == "last_key" {
-                    super::direct::json_response(
-                        StatusCode::CONFLICT,
-                        json!({ "error": "Keep at least one API key" }),
-                    )
-                } else {
-                    bad_req(e)
-                });
+            let saved = crate::storage::update_settings(&state.backend.state_dir, |settings| {
+                admin_crud::delete_key(settings, id)
+            });
+            match saved {
+                Ok(Ok(())) => {
+                    state.keys.forget(id);
+                    Some(ok_json(json!({ "ok": true })))
+                }
+                Ok(Err("last_key")) => Some(super::direct::json_response(
+                    StatusCode::CONFLICT,
+                    json!({ "error": "Keep at least one API key" }),
+                )),
+                Ok(Err(e)) => Some(bad_req(e)),
+                Err(_) => Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "save_failed" }),
+                )),
             }
-            if let Some(err) = save_or_500(state, settings) {
-                return Some(err);
-            }
-            Some(ok_json(json!({ "ok": true })))
         }
         (&Method::POST, "/admin/password") => {
             let val = match read_json(body).await {

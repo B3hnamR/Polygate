@@ -202,9 +202,9 @@ fn respond(refusal: &Refusal) -> Response {
     super::native_inference::refusal_response(None, refusal)
 }
 
-fn finish(gate: &KeyGate, body: &Value, key: Value) -> Response {
+fn finish(gate: &KeyGate, root: &std::path::Path, body: &Value, key: Value) -> Response {
     if body["resetUsage"] == true {
-        gate.reset(key["id"].as_str().unwrap_or_default());
+        gate.reset(root, key["id"].as_str().unwrap_or_default());
     }
     let mut shown = json!({ "keys": [key] });
     gate.overlay(&mut shown);
@@ -240,7 +240,7 @@ pub(super) async fn try_handle(
         edit(settings, &body, &state.models)
     });
     Ok(match saved {
-        Ok(Ok(key)) => finish(&state.keys, &body, key),
+        Ok(Ok(key)) => finish(&state.keys, &state.backend.state_dir, &body, key),
         Ok(Err(refusal)) => respond(&refusal),
         Err(_) => respond(&refuse(
             StatusCode::INTERNAL_SERVER_ERROR,

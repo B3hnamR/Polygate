@@ -580,12 +580,19 @@ impl KeyGate {
         }
     }
 
-    pub fn reset(&self, id: &str) {
+    pub fn reset(&self, root: &Path, id: &str) {
+        let _saving = lock(&self.0.saving);
         let zero = Counter {
             unsaved: true,
             ..Counter::default()
         };
         lock(&self.0.books).counters.insert(id.to_owned(), zero);
+        self.save_soon(root);
+    }
+
+    pub fn forget(&self, id: &str) {
+        let _saving = lock(&self.0.saving);
+        lock(&self.0.books).counters.remove(id);
     }
 
     /// Runs a restore. The totals in the restored settings replace the live ones.
