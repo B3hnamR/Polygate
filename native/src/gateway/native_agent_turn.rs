@@ -11,9 +11,49 @@ use super::native_server::StandaloneState;
 use super::native_upstream::{self, Sent, Target};
 use super::route_selector::Strategy;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+const TURN_CANCELED: &str = "__PG_AGENT_TURN_CANCELED__";
+
+fn active_cancels() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
+    static MAP: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct ActiveTurnGuard {
+    session_id: String,
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for ActiveTurnGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = active_cancels().lock()
+            && map
+                .get(&self.session_id)
+                .is_some_and(|cur| Arc::ptr_eq(cur, &self.flag))
+        {
+            map.remove(&self.session_id);
+        }
+    }
+}
+
+/// Signals any running turn for `session_id` to stop at its next checkpoint.
+pub fn cancel_session(session_id: &str) -> bool {
+    if let Ok(map) = active_cancels().lock()
+        && let Some(flag) = map.get(session_id)
+    {
+        flag.store(true, Ordering::SeqCst);
+        return true;
+    }
+    false
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -29,8 +69,26 @@ pub fn spawn_turn(
 ) -> String {
     let turn_id = Uuid::new_v4().simple().to_string();
     let tid = turn_id.clone();
+    let flag = Arc::new(AtomicBool::new(false));
+    if let Ok(mut map) = active_cancels().lock()
+        && let Some(prev) = map.insert(session_id.clone(), flag.clone())
+    {
+        prev.store(true, Ordering::SeqCst);
+    }
     tokio::spawn(async move {
-        execute_turn(state, session_id, tid, requested_model, workspace_folder).await;
+        let _guard = ActiveTurnGuard {
+            session_id: session_id.clone(),
+            flag: flag.clone(),
+        };
+        execute_turn(
+            state,
+            session_id,
+            tid,
+            requested_model,
+            workspace_folder,
+            flag,
+        )
+        .await;
     });
     turn_id
 }
@@ -96,6 +154,7 @@ async fn execute_turn(
     turn_id: String,
     requested_model: Option<String>,
     workspace_folder: Option<String>,
+    canceled: Arc<AtomicBool>,
 ) {
     let started = now_ms();
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -144,9 +203,30 @@ async fn execute_turn(
         &model_hint,
         trusted_folder.as_deref(),
         started,
+        &canceled,
     )
     .await;
     let finished = now_ms();
+    if matches!(&result, Err(e) if e == TURN_CANCELED) {
+        if let Ok(j) = state.agent.lock() {
+            let _ = j.append_turn(&TurnEntry {
+                id: turn_id,
+                session_id: session_id.clone(),
+                status: TurnStatus::Canceled,
+                model: model_hint,
+                started_ms: started,
+                finished_ms: Some(finished),
+                summary: "canceled".to_owned(),
+            });
+        }
+        native_agent_events::publish(
+            &state.backend.state_dir,
+            &session_id,
+            "session.status",
+            json!({ "sessionID": session_id, "busy": false, "status": "idle", "canceled": true }),
+        );
+        return;
+    }
     let (status, summary, assistant_text, used_model) = match result {
         Ok((text, m)) => {
             let short: String = text.chars().take(120).collect();
@@ -196,6 +276,7 @@ async fn execute_turn(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_turn_loop(
     state: &StandaloneState,
     settings: &Value,
@@ -204,6 +285,7 @@ async fn run_turn_loop(
     model_hint: &str,
     workspace_folder: Option<&str>,
     now: u64,
+    canceled: &AtomicBool,
 ) -> Result<(String, String), String> {
     if settings.get("enabled").and_then(Value::as_bool) == Some(false) {
         return Err("Gateway is paused. Resume it in Polygate.".to_owned());
@@ -250,6 +332,9 @@ async fn run_turn_loop(
         .map_or(Strategy::Single, Strategy::parse);
 
     for _step in 0..policy.max_steps {
+        if canceled.load(Ordering::SeqCst) {
+            return Err(TURN_CANCELED.to_owned());
+        }
         let mut chat = json!({ "model": model_hint, "messages": messages, "stream": true });
         if !tools.is_empty() {
             chat["tools"] = Value::Array(tools.clone());
@@ -324,6 +409,9 @@ async fn run_turn_loop(
         let Some((data, used_model)) = step_reply else {
             return Err(last_err);
         };
+        if canceled.load(Ordering::SeqCst) {
+            return Err(TURN_CANCELED.to_owned());
+        }
         let msg = data
             .pointer("/choices/0/message")
             .cloned()
@@ -344,6 +432,9 @@ async fn run_turn_loop(
 
         messages.push(msg);
         for call in calls {
+            if canceled.load(Ordering::SeqCst) {
+                return Err(TURN_CANCELED.to_owned());
+            }
             let call_id = call
                 .get("id")
                 .and_then(Value::as_str)
@@ -511,6 +602,7 @@ mod tests {
             "t-tool".into(),
             Some("oa/demo".into()),
             Some(ws.to_str().unwrap().to_owned()),
+            Arc::new(AtomicBool::new(false)),
         )
         .await;
         let msgs = native_agent_events::get_messages(&state_dir, "s-tool");
@@ -521,5 +613,21 @@ mod tests {
         let settings = crate::storage::load_settings(&state_dir).unwrap();
         assert!(agent_tool_allowed(&settings, "s1", "allowed"));
         assert!(!agent_tool_allowed(&settings, "s1", "denied"));
+    }
+
+    #[test]
+    fn cancel_session_signals_registered_active_turn_only() {
+        let sid = format!("sess-cancel-{}", Uuid::new_v4().simple());
+        assert!(!cancel_session(&sid));
+        let flag = Arc::new(AtomicBool::new(false));
+        active_cancels().lock().unwrap().insert(sid.clone(), flag.clone());
+        assert!(cancel_session(&sid));
+        assert!(flag.load(Ordering::SeqCst));
+        let guard = ActiveTurnGuard {
+            session_id: sid.clone(),
+            flag,
+        };
+        drop(guard);
+        assert!(!cancel_session(&sid));
     }
 }

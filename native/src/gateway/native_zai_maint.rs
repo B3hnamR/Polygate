@@ -92,7 +92,7 @@ pub async fn refresh_account_token(
     force: bool,
     now: u64,
 ) -> bool {
-    let mut settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     if settings
         .pointer("/zai/allowTokenRefresh")
         .and_then(Value::as_bool)
@@ -193,22 +193,26 @@ pub async fn refresh_account_token(
     };
     let status = resp.status().as_u16();
     if matches!(status, 400 | 401 | 403) {
-        // Spent or revoked grant: drop refreshToken so we stop retrying endlessly.
-        if let Some(obj) = settings
-            .get_mut("zai")
-            .and_then(|z| z.get_mut("accounts"))
-            .and_then(Value::as_array_mut)
-            .and_then(|arr| {
-                arr.iter_mut()
-                    .find(|a| a.get("id").and_then(Value::as_str) == Some(account_id))
-            })
-            .and_then(Value::as_object_mut)
-        {
-            obj.remove("refreshToken");
-            let snap = settings.clone();
-            if crate::storage::save_settings(&state.backend.state_dir, settings).is_ok() {
-                account_store::sync_into_pool(&snap, "zai", &state.providers.zai.pool);
+        // Spent or revoked grant: drop refreshToken under lock so concurrent writes are preserved.
+        let mut updated_snap = None;
+        let saved = crate::storage::update_settings(&state.backend.state_dir, |s| {
+            if let Some(obj) = s
+                .get_mut("zai")
+                .and_then(|z| z.get_mut("accounts"))
+                .and_then(Value::as_array_mut)
+                .and_then(|arr| {
+                    arr.iter_mut()
+                        .find(|a| a.get("id").and_then(Value::as_str) == Some(account_id))
+                })
+                .and_then(Value::as_object_mut)
+            {
+                obj.remove("refreshToken");
+                updated_snap = Some(s.clone());
             }
+            Ok::<_, ()>(())
+        });
+        if let (Ok(Ok(())), Some(snap)) = (saved, updated_snap) {
+            account_store::sync_into_pool(&snap, "zai", &state.providers.zai.pool);
         }
         return false;
     }
@@ -251,28 +255,32 @@ pub async fn refresh_account_token(
         .and_then(Value::as_f64)
         .map(|v| (v * 1000.0) as u64)
         .unwrap_or(0);
-    if let Some(obj) = settings
-        .get_mut("zai")
-        .and_then(|z| z.get_mut("accounts"))
-        .and_then(Value::as_array_mut)
-        .and_then(|arr| {
-            arr.iter_mut()
-                .find(|a| a.get("id").and_then(Value::as_str) == Some(account_id))
-        })
-        .and_then(Value::as_object_mut)
-    {
-        obj.insert("token".into(), json!(stored_tok));
-        obj.insert("refreshToken".into(), json!(next_refresh));
-        obj.insert("expiresAt".into(), json!(new_exp));
-        obj.insert("clientId".into(), json!(client_id));
-        obj.remove("problem");
-        obj.insert("authStrikes".into(), json!(0));
-        obj.insert("quotaStrikes".into(), json!(0));
-        obj.insert("cooldownUntil".into(), json!(0));
-        let snap = settings.clone();
-        if crate::storage::save_settings(&state.backend.state_dir, settings).is_ok() {
-            account_store::sync_into_pool(&snap, "zai", &state.providers.zai.pool);
+    let mut updated_snap = None;
+    let saved = crate::storage::update_settings(&state.backend.state_dir, |s| {
+        if let Some(obj) = s
+            .get_mut("zai")
+            .and_then(|z| z.get_mut("accounts"))
+            .and_then(Value::as_array_mut)
+            .and_then(|arr| {
+                arr.iter_mut()
+                    .find(|a| a.get("id").and_then(Value::as_str) == Some(account_id))
+            })
+            .and_then(Value::as_object_mut)
+        {
+            obj.insert("token".into(), json!(stored_tok));
+            obj.insert("refreshToken".into(), json!(next_refresh));
+            obj.insert("expiresAt".into(), json!(new_exp));
+            obj.insert("clientId".into(), json!(client_id));
+            obj.remove("problem");
+            obj.insert("authStrikes".into(), json!(0));
+            obj.insert("quotaStrikes".into(), json!(0));
+            obj.insert("cooldownUntil".into(), json!(0));
+            updated_snap = Some(s.clone());
         }
+        Ok::<_, ()>(())
+    });
+    if let (Ok(Ok(())), Some(snap)) = (saved, updated_snap) {
+        account_store::sync_into_pool(&snap, "zai", &state.providers.zai.pool);
         return true;
     }
     false
@@ -281,7 +289,7 @@ pub async fn refresh_account_token(
 /// Evaluates whether the daily Z.ai claim schedule should trigger right now.
 pub async fn tick_claim_scheduler(state: &StandaloneState, now: u64, force: bool) -> bool {
     static LAST_ATTEMPT_MS: AtomicU64 = AtomicU64::new(0);
-    let mut settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let sched = settings
         .pointer("/zai/claimSchedule")
         .or_else(|| settings.pointer("/zai/claimsSchedule"))
@@ -316,19 +324,21 @@ pub async fn tick_claim_scheduler(state: &StandaloneState, now: u64, force: bool
     if !resp.status().is_success() {
         return false;
     }
-    if let Some(root) = settings.as_object_mut() {
-        let zai = root.entry("zai").or_insert_with(|| json!({}));
-        if let Some(z_obj) = zai.as_object_mut() {
-            let cs = z_obj.entry("claimSchedule").or_insert_with(|| json!({}));
-            if let Some(cs_obj) = cs.as_object_mut() {
-                cs_obj.insert("dailyTime".into(), json!(formatted));
-                cs_obj.insert("lastRunDate".into(), json!(date));
-                cs_obj.insert("lastRunAt".into(), json!(now));
-                cs_obj.insert("lastError".into(), json!(""));
+    let _ = crate::storage::update_settings(&state.backend.state_dir, |s| {
+        if let Some(root) = s.as_object_mut() {
+            let zai = root.entry("zai").or_insert_with(|| json!({}));
+            if let Some(z_obj) = zai.as_object_mut() {
+                let cs = z_obj.entry("claimSchedule").or_insert_with(|| json!({}));
+                if let Some(cs_obj) = cs.as_object_mut() {
+                    cs_obj.insert("dailyTime".into(), json!(formatted));
+                    cs_obj.insert("lastRunDate".into(), json!(date));
+                    cs_obj.insert("lastRunAt".into(), json!(now));
+                    cs_obj.insert("lastError".into(), json!(""));
+                }
             }
         }
-        let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
-    }
+        Ok::<_, ()>(())
+    });
     true
 }
 

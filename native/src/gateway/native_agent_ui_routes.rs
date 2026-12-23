@@ -558,15 +558,16 @@ pub async fn try_handle(
         (&Method::POST, "/admin/agent/session/cancel") => {
             let val = read_json(body).await.unwrap_or(json!({}));
             let sid = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let canceled = !sid.is_empty() && super::native_agent_turn::cancel_session(sid);
             if !sid.is_empty() {
                 super::native_agent_events::publish(
                     &state.backend.state_dir,
                     sid,
                     "session.status",
-                    json!({ "sessionID": sid, "busy": false, "status": "idle" }),
+                    json!({ "sessionID": sid, "busy": false, "status": "idle", "canceled": true }),
                 );
             }
-            Some(ok_json(json!({ "ok": true, "canceled": true })))
+            Some(ok_json(json!({ "ok": true, "canceled": true, "stoppedActiveTurn": canceled })))
         }
         (&Method::POST, "/admin/agent/session/approve") => {
             let val = match read_json(body).await {

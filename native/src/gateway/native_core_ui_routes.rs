@@ -507,48 +507,71 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            let Some(root) = settings.as_object_mut() else {
-                return Some(bad_req("corrupt_settings"));
-            };
-            let slot = root.entry("https").or_insert_with(|| json!({}));
-            if let (Some(dst), Some(src)) = (slot.as_object_mut(), val.as_object()) {
-                for (k, v) in src {
-                    if matches!(k.as_str(), "keyPem" | "certPem") && v.as_str() == Some("••••••••") {
-                        continue;
+            let state_dir = state.backend.state_dir.clone();
+            let mut pem_to_write: Option<(String, String)> = None;
+            let res = crate::storage::update_settings(&state_dir, |settings| {
+                let root = settings.as_object_mut().ok_or("corrupt_settings")?;
+                let slot = root.entry("https").or_insert_with(|| json!({}));
+                if let (Some(dst), Some(src)) = (slot.as_object_mut(), val.as_object()) {
+                    for (k, v) in src {
+                        if matches!(k.as_str(), "keyPem" | "certPem")
+                            && v.as_str() == Some("••••••••")
+                        {
+                            continue;
+                        }
+                        dst.insert(k.clone(), v.clone());
                     }
-                    dst.insert(k.clone(), v.clone());
+                } else {
+                    *slot = val;
                 }
-            } else {
-                *slot = val;
-            }
-            // Validate strictly only when using native HttpsConfig modes (manual/acme/off).
-            let mode = slot.get("mode").and_then(Value::as_str).unwrap_or("off");
-            if matches!(mode, "manual" | "acme") {
-                let mut check = slot.clone();
-                if let Some(co) = check.as_object_mut() {
-                    co.entry("hsts").or_insert(json!(false));
+                let mode = slot.get("mode").and_then(Value::as_str).unwrap_or("off");
+                if matches!(mode, "manual" | "acme") {
+                    let mut check = slot.clone();
+                    if let Some(co) = check.as_object_mut() {
+                        co.entry("hsts").or_insert(json!(false));
+                    }
+                    if let Ok(cfg) = serde_json::from_value::<HttpsConfig>(check) {
+                        native_https::validate_https_config(&cfg)?;
+                    }
                 }
-                if let Ok(cfg) = serde_json::from_value::<HttpsConfig>(check)
-                    && let Err(e) = native_https::validate_https_config(&cfg)
+                if mode == "manual"
+                    && let (Some(cert), Some(key)) = (
+                        slot.get("certPem").and_then(Value::as_str),
+                        slot.get("keyPem").and_then(Value::as_str),
+                    )
+                    && !cert.is_empty()
+                    && !key.is_empty()
                 {
-                    return Some(bad_req(e));
+                    pem_to_write = Some((cert.to_owned(), key.to_owned()));
                 }
+                Ok::<_, &'static str>(())
+            });
+            match res {
+                Ok(Ok(())) => {
+                    if let Some((cert, key)) = pem_to_write
+                        && let Err(e) =
+                            super::native_acme::write_pem_pair(&state_dir, "manual", &cert, &key)
+                    {
+                        return Some(bad_req(e));
+                    }
+                    Some(ok_json(json!({ "ok": true })))
+                }
+                Ok(Err(e)) => Some(bad_req(e)),
+                Err(_) => Some(bad_req("save_failed")),
             }
-            Some(save_settings(state, settings))
         }
         (&Method::POST, "/admin/https/disable") => {
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            let Some(root) = settings.as_object_mut() else {
-                return Some(bad_req("corrupt_settings"));
-            };
-            let slot = root.entry("https").or_insert_with(|| json!({}));
-            super::native_zai_batch::merge_json(slot, json!({ "mode": "off", "active": false }));
-            Some(save_settings(state, settings))
+            let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
+                let root = settings.as_object_mut().ok_or("corrupt_settings")?;
+                let slot = root.entry("https").or_insert_with(|| json!({}));
+                super::native_zai_batch::merge_json(slot, json!({ "mode": "off", "active": false }));
+                Ok::<_, &'static str>(())
+            });
+            match res {
+                Ok(Ok(())) => Some(ok_json(json!({ "ok": true }))),
+                Ok(Err(e)) => Some(bad_req(e)),
+                Err(_) => Some(bad_req("save_failed")),
+            }
         }
         (&Method::GET, "/admin/notifications") => Some(ok_json(
             super::native_notifications::list_notices(&state.backend.state_dir),
