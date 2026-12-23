@@ -175,21 +175,31 @@ pub(super) async fn send(
         .unwrap_or(&target.model.provider_id);
     let base = target.config["baseUrl"].as_str().unwrap_or_default();
     let (exit, now, pools) = (&target.exit, target.now, &state.providers);
-    let reply = match kind {
-        "free" | "opencode" => return opencode(state, &target, body).await,
-        "kilo" => return kilo(state, &target, base, body).await,
-        "openai" if !base.is_empty() => return compatible(state, &target, base, &body).await,
+    match kind {
+        "free" | "opencode" => opencode(state, &target, body).await,
+        "kilo" => kilo(state, &target, base, body).await,
+        "openai" if !base.is_empty() => compatible(state, &target, base, &body).await,
         "workbuddy" => {
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
             pools
                 .workbuddy
-                .send_chat_via_exit(exit, None, upstream, &body, now)
+                .send_stream_via_exit(
+                    exit,
+                    None,
+                    upstream,
+                    &body,
+                    &settings,
+                    target.timeout,
+                    now,
+                )
                 .await
         }
         "qwenwork" => {
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
             let is_messages = target.model.api == "anthropic/messages";
-            return pools
+            pools
                 .qwenwork
                 .send_stream_via_exit(
                     exit,
@@ -201,12 +211,12 @@ pub(super) async fn send(
                     target.timeout,
                     now,
                 )
-                .await;
+                .await
         }
         "zai" => {
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
-            return pools
+            pools
                 .zai
                 .send_messages_stream_via_exit(
                     exit,
@@ -217,13 +227,13 @@ pub(super) async fn send(
                     target.timeout,
                     now,
                 )
-                .await;
+                .await
         }
         "deepai" => {
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
             let is_responses = target.model.api == "openai-responses";
-            return pools
+            pools
                 .deepai
                 .send_stream_via_exit(
                     exit,
@@ -236,12 +246,12 @@ pub(super) async fn send(
                     target.timeout,
                     now,
                 )
-                .await;
+                .await
         }
         "freebuff" => {
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
-            return pools
+            pools
                 .freebuff
                 .send_stream_via_exit(
                     exit,
@@ -252,10 +262,8 @@ pub(super) async fn send(
                     target.timeout,
                     now,
                 )
-                .await;
+                .await
         }
-        _ => return Err("Unsupported native provider".to_owned()),
-    };
-    let (status, text, _) = reply?;
-    from_text(status, text)
+        _ => Err("Unsupported native provider".to_owned()),
+    }
 }

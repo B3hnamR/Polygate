@@ -122,6 +122,7 @@ mod native_tool_guard;
 mod native_upstream;
 mod native_vpn_live;
 mod native_vpn_status;
+mod native_workbuddy_stream;
 mod native_zai_batch;
 mod native_zai_client;
 mod native_zai_autogen;

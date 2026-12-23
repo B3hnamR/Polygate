@@ -3,10 +3,16 @@
 //! billing summary reads, and multi-account failover without Bun.
 #![allow(dead_code)]
 use super::compatible_exit::Exit;
+use super::native_upstream::Sent;
+use super::native_workbuddy_stream::{
+    account_region, build_workbuddy_headers, inspect_and_stream, is_exhausted_error, site_origin,
+    split_region_model,
+};
 use super::pool_coordinator::{PoolConfig, PoolCoordinator};
 use super::workbuddy_http;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 pub struct WorkBuddyService {
     pub pool: PoolCoordinator,
@@ -135,6 +141,140 @@ impl WorkBuddyService {
     ) -> Result<(u16, String, String), String> {
         self.send_chat_via_exit(&Exit::Direct {}, affinity_key, upstream_model, body, now_ms)
             .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn send_stream_via_exit(
+        &self,
+        exit: &Exit,
+        affinity_key: Option<&str>,
+        upstream_model: &str,
+        body: &Value,
+        settings: &Value,
+        timeout: Duration,
+        now_ms: u64,
+    ) -> Result<Sent, String> {
+        let (required_region, wire_model) = split_region_model(upstream_model);
+        let accts_json = settings
+            .pointer("/workbuddy/accounts")
+            .and_then(Value::as_array);
+        let mut tried = Vec::new();
+        let mut last_refusal: Option<(u16, String)> = None;
+        let max_attempts = self.pool.config().max_attempts.max(1);
+
+        for _ in 0..max_attempts {
+            let Some(lease) = self.pool.acquire(affinity_key, &tried, now_ms) else {
+                break;
+            };
+            let acct_id = lease.account.id.clone();
+            let acct_meta = accts_json.and_then(|arr| {
+                arr.iter().find(|a| {
+                    a.get("id").or_else(|| a.get("uid")).and_then(Value::as_str)
+                        == Some(acct_id.as_str())
+                })
+            });
+            let site = acct_meta
+                .and_then(|a| a.get("site"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if let Some(req_reg) = required_region
+                && !site.is_empty()
+                && account_region(site) != req_reg
+            {
+                drop(lease);
+                tried.push(acct_id);
+                continue;
+            }
+            let (origin, domain) = site_origin(site)
+                .map(|(o, d)| (o.to_owned(), d.to_owned()))
+                .unwrap_or_else(|| (self.base_url.clone(), self.domain.clone()));
+            let url = format!("{}/v2/chat/completions", origin.trim_end_matches('/'));
+
+            let mut token = lease.account.access_token.clone();
+            if lease
+                .account
+                .needs_refresh(now_ms, self.pool.config().refresh_lead_ms)
+                && let Some(ref rt) = lease.account.refresh_token
+                && let Ok(refreshed) = self
+                    .refresh_account_token_via_exit(exit, &acct_id, rt, &token)
+                    .await
+                && let Some(fresh) = refreshed
+                    .get("accessToken")
+                    .or_else(|| refreshed.get("data").and_then(|d| d.get("accessToken")))
+                    .and_then(Value::as_str)
+            {
+                token = fresh.to_owned();
+            }
+
+            let mut payload = body.clone();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("model".into(), Value::String(wire_model.to_owned()));
+                obj.insert("stream".into(), Value::Bool(true));
+            }
+
+            let mut retried_auth = false;
+            loop {
+                let headers = build_workbuddy_headers(&token, &domain);
+                let req = super::native_exit_resolver::request_for_exit(
+                    &self.client,
+                    exit,
+                    reqwest::Method::POST,
+                    &url,
+                )?
+                .headers(headers)
+                .json(&payload);
+                let resp = match tokio::time::timeout(timeout, req.send()).await {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(_)) | Err(_) => {
+                        lease.finish_fail(502, false, 0, now_ms);
+                        tried.push(acct_id);
+                        break;
+                    }
+                };
+                let status = resp.status().as_u16();
+                if status == 401
+                    && !retried_auth
+                    && let Some(ref rt) = lease.account.refresh_token
+                    && let Ok(refreshed) = self
+                        .refresh_account_token_via_exit(exit, &acct_id, rt, &token)
+                        .await
+                    && let Some(fresh) = refreshed
+                        .get("accessToken")
+                        .or_else(|| refreshed.get("data").and_then(|d| d.get("accessToken")))
+                        .and_then(Value::as_str)
+                {
+                    token = fresh.to_owned();
+                    retried_auth = true;
+                    continue;
+                }
+                if status < 400 {
+                    match inspect_and_stream(resp, lease, now_ms).await {
+                        Ok(stream_body) => return Ok(Sent::Stream(stream_body, None)),
+                        Err(reject) => {
+                            let (st, text, lease) = *reject;
+                            let exhausted = is_exhausted_error(st, &text);
+                            lease.finish_fail(st, exhausted, 0, now_ms);
+                            last_refusal = Some((st, text));
+                            tried.push(acct_id);
+                            break;
+                        }
+                    }
+                }
+                let text = resp.text().await.unwrap_or_default();
+                let exhausted = is_exhausted_error(status, &text);
+                lease.finish_fail(status, exhausted, 0, now_ms);
+                last_refusal = Some((status, text));
+                tried.push(acct_id);
+                if !matches!(status, 401 | 402 | 403 | 429 | 500..=599) && !exhausted {
+                    return Ok(Sent::Refused(status, last_refusal.unwrap().1));
+                }
+                break;
+            }
+        }
+        if let Some((status, text)) = last_refusal {
+            return Ok(Sent::Refused(status, text));
+        }
+        Err("No eligible WorkBuddy accounts available".to_owned())
     }
 
     pub(super) async fn send_chat_via_exit(
@@ -293,5 +433,75 @@ mod tests {
         assert_eq!(st, 200);
         assert_eq!(text, "ok-from-2");
         assert_eq!(acct, "wb2");
+    }
+
+    #[tokio::test]
+    async fn sends_x_domain_strips_region_and_streams_sse_with_failover() {
+        use axum::http::header;
+        use axum::response::IntoResponse;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/v2/chat/completions",
+            post(|headers: HeaderMap, body: axum::Json<Value>| async move {
+                assert_eq!(headers["x-domain"], "www.codebuddy.cn");
+                assert_eq!(headers["accept"], "text/event-stream");
+                assert_eq!(body["model"], "glm-5");
+                let sse = if headers["authorization"] == "Bearer empty" {
+                    "data: {\"type\":\"error\",\"error\":{\"message\":\"insufficient_credit\"}}\n\n"
+                } else {
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"wb-live\"}}]}\n\ndata: [DONE]\n\n"
+                };
+                ([(header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let svc = WorkBuddyService::new(
+            format!("http://{addr}"),
+            "www.codebuddy.cn",
+            PoolConfig::default(),
+        );
+        for (id, tok) in [("wb1", "empty"), ("wb2", "good")] {
+            svc.pool.upsert(PoolAccount {
+                id: id.into(),
+                access_token: tok.into(),
+                refresh_token: None,
+                expires_at_ms: None,
+                credits: Some(10.0),
+                paused: false,
+                disabled: false,
+                exceeded: false,
+                cooldown_until_ms: 0,
+                last_used_ms: 0,
+                in_flight: 0,
+                fail_count: 0,
+            });
+        }
+        let exit = Exit::Direct {};
+        let sent = svc
+            .send_stream_via_exit(
+                &exit,
+                None,
+                "cn:glm-5",
+                &json!({ "model": "workbuddy/cn:glm-5", "messages": [{ "role": "user", "content": "hi" }] }),
+                &json!({}),
+                Duration::from_secs(5),
+                1000,
+            )
+            .await
+            .unwrap();
+        let Sent::Stream(body, _) = sent else {
+            panic!("expected live stream");
+        };
+        let text = String::from_utf8(
+            axum::body::to_bytes(body, 64 * 1024).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(text.contains("wb-live"));
+        assert!(text.contains("[DONE]"));
     }
 }
