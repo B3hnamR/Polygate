@@ -10,9 +10,40 @@ use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MESSAGES_PATH: &str = "/zcode-plan/anthropic/v1/messages";
+pub const OVERLOAD_ATTEMPTS: usize = 11;
+pub const OVERLOAD_BASE_MS: u64 = 2_000;
+pub const OVERLOAD_MAX_MS: u64 = 60_000;
 const DEFAULT_MAX_OUTPUT: u64 = 128_000;
 const GLM54_MAX_OUTPUT: u64 = 131_072;
 const MAX_FIRST_EVENT_BYTES: usize = 1024 * 1024;
+
+pub fn overload_backoff_ms(attempt: usize, retry_after_ms: u64) -> u64 {
+    if retry_after_ms > 0 {
+        return retry_after_ms.min(OVERLOAD_MAX_MS);
+    }
+    let exp = 1u64.checked_shl(attempt.min(8) as u32).unwrap_or(256);
+    OVERLOAD_BASE_MS.saturating_mul(exp).min(OVERLOAD_MAX_MS)
+}
+
+fn client_language() -> String {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(raw) = std::env::var(var) {
+            let trimmed = raw.trim().split('.').next().unwrap_or("").replace('_', "-");
+            if !trimmed.is_empty() && trimmed != "C" && trimmed != "POSIX" {
+                return trimmed;
+            }
+        }
+    }
+    "en-US".to_owned()
+}
+
+fn client_timezone() -> String {
+    std::env::var("TZ")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "UTC".to_owned())
+}
 
 pub fn wire_model_id(model: &str) -> &str {
     if model == "GLM-5.4" { "glm-5.4" } else { model }
@@ -53,9 +84,10 @@ pub fn build_zai_headers(token: &str, device_mid: &str, ver: &str, session_id: &
         ("authorization", format!("Bearer {clean}")),
         ("x-api-key", clean.to_owned()),
         ("user-agent", ua),
-        ("x-client-language", "en-US".to_owned()),
-        ("x-client-timezone", "UTC".to_owned()),
+        ("x-client-language", client_language()),
+        ("x-client-timezone", client_timezone()),
         ("x-os-category", os_cat.to_owned()),
+        ("x-os-version", std::env::consts::OS.to_owned()),
         ("x-platform", platform),
         ("x-release-channel", "production".to_owned()),
         ("x-title", "Z Code@electron".to_owned()),

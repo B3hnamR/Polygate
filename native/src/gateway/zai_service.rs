@@ -2,7 +2,9 @@
 //! edge circuit-breaker tracking, and multi-account failover without Bun.
 #![allow(dead_code)]
 use super::pool_coordinator::{PoolConfig, PoolCoordinator};
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub struct ZaiService {
@@ -11,6 +13,7 @@ pub struct ZaiService {
     client: reqwest::Client,
     edge_failures: AtomicU32,
     edge_open_until_ms: AtomicU64,
+    next_send_ms: Mutex<HashMap<String, u64>>,
 }
 
 impl ZaiService {
@@ -21,7 +24,101 @@ impl ZaiService {
             client: reqwest::Client::new(),
             edge_failures: AtomicU32::new(0),
             edge_open_until_ms: AtomicU64::new(0),
+            next_send_ms: Mutex::new(HashMap::new()),
         }
+    }
+
+    async fn pace_account(&self, acct_id: &str, gap_ms: u64) {
+        if gap_ms == 0 {
+            return;
+        }
+        let wait_ms = {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let Ok(mut map) = self.next_send_ms.lock() else {
+                return;
+            };
+            let prev = map.get(acct_id).copied().unwrap_or(0);
+            let scheduled = prev.max(now);
+            map.insert(acct_id.to_owned(), scheduled.saturating_add(gap_ms));
+            scheduled.saturating_sub(now)
+        };
+        if wait_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(wait_ms.min(30_000))).await;
+        }
+    }
+
+    async fn refresh_workos_token(
+        &self,
+        exit: &super::compatible_exit::Exit,
+        acct_id: &str,
+        acct_meta: Option<&Value>,
+        current_token: &str,
+        refresh_token: &str,
+    ) -> Option<String> {
+        let refresh = refresh_token
+            .trim()
+            .strip_prefix("workos:")
+            .unwrap_or(refresh_token.trim());
+        let claims = super::native_zai_client::decode_jwt_claims(current_token);
+        let client_id = acct_meta
+            .and_then(|a| a.get("clientId"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| claims.get("client_id").and_then(Value::as_str))
+            .unwrap_or("")
+            .trim();
+        if refresh.is_empty() || client_id.is_empty() {
+            return None;
+        }
+        let issuer = acct_meta
+            .and_then(|a| a.get("issuer"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| claims.get("iss").and_then(Value::as_str))
+            .unwrap_or("https://auth.zcode-ai.com")
+            .trim()
+            .trim_end_matches('/');
+        let root = issuer
+            .rfind("/client_")
+            .map_or(issuer, |idx| &issuer[..idx]);
+        let url = format!("{root}/authenticate");
+        let req = super::native_exit_resolver::request_for_exit(
+            &self.client,
+            exit,
+            reqwest::Method::POST,
+            &url,
+        )
+        .ok()?;
+        let resp = req
+            .header("content-type", "application/json")
+            .json(&json!({
+                "client_id": client_id,
+                "grant_type": "refresh_token",
+                "refresh_token": refresh,
+            }))
+            .timeout(std::time::Duration::from_secs(20))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let doc: Value = resp.json().await.ok()?;
+        let fresh = doc
+            .get("access_token")
+            .or_else(|| doc.get("accessToken"))
+            .and_then(Value::as_str)?
+            .to_owned();
+        let next_refresh = doc
+            .get("refresh_token")
+            .or_else(|| doc.get("refreshToken"))
+            .and_then(Value::as_str)
+            .map(|r| format!("workos:{r}"));
+        self.pool
+            .update_tokens(acct_id, fresh.clone(), next_refresh, None);
+        Some(fresh)
     }
 
     pub fn edge_is_open(&self, now_ms: u64) -> bool {
@@ -86,14 +183,15 @@ impl ZaiService {
                 break;
             };
             let acct_id = lease.account.id.clone();
-            let token = lease.account.access_token.clone();
-            let device_mid = settings
+            let mut token = lease.account.access_token.clone();
+            let acct_meta = settings
                 .pointer("/zai/accounts")
                 .and_then(Value::as_array)
                 .and_then(|arr| {
                     arr.iter()
                         .find(|a| a.get("id").and_then(Value::as_str) == Some(acct_id.as_str()))
-                })
+                });
+            let device_mid = acct_meta
                 .and_then(|a| a.get("deviceMid"))
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
@@ -110,86 +208,127 @@ impl ZaiService {
                 &device_mid,
                 &session_id,
             )?;
-            let headers =
-                super::native_zai_stream::build_zai_headers(&token, &device_mid, &ver, &session_id);
-            let req = super::native_exit_resolver::request_for_exit(
-                &self.client,
-                exit,
-                reqwest::Method::POST,
-                &url,
-            )?
-            .headers(headers)
-            .json(&payload);
-            let response = match tokio::time::timeout(timeout, req.send()).await {
-                Ok(Ok(r)) => r,
-                Ok(Err(_)) | Err(_) => {
-                    lease.finish_fail(502, false, 0, now_ms);
-                    tried.push(acct_id);
+            let pace_ms = settings
+                .pointer("/zai/minRequestGapMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let allow_refresh = settings
+                .pointer("/zai/allowTokenRefresh")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let mut retried_auth = false;
+            let mut overload_tries = 0usize;
+
+            loop {
+                self.pace_account(&acct_id, pace_ms).await;
+                let headers = super::native_zai_stream::build_zai_headers(
+                    &token,
+                    &device_mid,
+                    &ver,
+                    &session_id,
+                );
+                let req = super::native_exit_resolver::request_for_exit(
+                    &self.client,
+                    exit,
+                    reqwest::Method::POST,
+                    &url,
+                )?
+                .headers(headers)
+                .json(&payload);
+                let response = match tokio::time::timeout(timeout, req.send()).await {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(_)) | Err(_) => {
+                        lease.finish_fail(502, false, 0, now_ms);
+                        tried.push(acct_id);
+                        break;
+                    }
+                };
+                let status = response.status().as_u16();
+                let retry_ms = super::native_zai_stream::retry_after_ms(response.headers());
+                let is_sse = response
+                    .headers()
+                    .get(axum::http::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
+                self.record_edge_result(status, now_ms);
+                if status == 401
+                    && !retried_auth
+                    && allow_refresh
+                    && let Some(ref rt) = lease.account.refresh_token
+                    && let Some(fresh) = self
+                        .refresh_workos_token(exit, &acct_id, acct_meta, &token, rt)
+                        .await
+                {
+                    token = fresh;
+                    retried_auth = true;
                     continue;
                 }
-            };
-            let status = response.status().as_u16();
-            let retry_ms = super::native_zai_stream::retry_after_ms(response.headers());
-            let is_sse = response
-                .headers()
-                .get(axum::http::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
-            self.record_edge_result(status, now_ms);
-            if status < 400 && is_sse {
-                match super::native_zai_stream::inspect_and_stream(
-                    response,
-                    upstream_model.to_owned(),
-                    lease,
-                    now_ms,
-                )
-                .await
-                {
-                    Ok(stream_body) => {
-                        return Ok(super::native_upstream::Sent::Stream(stream_body, None));
-                    }
-                    Err(reject) => {
-                        let (mapped, err_text, failed_lease) = *reject;
-                        let (code, msg) = super::native_zai_stream::parse_error(mapped, &err_text);
-                        let exhausted =
-                            super::native_zai_stream::is_quota(mapped, &code, &err_text);
-                        let blocked = super::native_zai_stream::is_block(mapped, &code, &msg);
-                        failed_lease.finish_fail(mapped, exhausted, retry_ms, now_ms);
-                        tried.push(acct_id);
-                        last_refusal = Some((mapped, err_text));
-                        if !blocked
-                            && !exhausted
-                            && !matches!(mapped, 401 | 403 | 429 | 500..=599)
-                        {
-                            return Ok(super::native_upstream::Sent::Refused(
-                                mapped,
-                                last_refusal.unwrap().1,
-                            ));
+                if status < 400 && is_sse {
+                    match super::native_zai_stream::inspect_and_stream(
+                        response,
+                        upstream_model.to_owned(),
+                        lease,
+                        now_ms,
+                    )
+                    .await
+                    {
+                        Ok(stream_body) => {
+                            return Ok(super::native_upstream::Sent::Stream(stream_body, None));
                         }
-                        continue;
+                        Err(reject) => {
+                            let (mapped, err_text, failed_lease) = *reject;
+                            let (code, msg) =
+                                super::native_zai_stream::parse_error(mapped, &err_text);
+                            let exhausted =
+                                super::native_zai_stream::is_quota(mapped, &code, &err_text);
+                            let blocked = super::native_zai_stream::is_block(mapped, &code, &msg);
+                            failed_lease.finish_fail(mapped, exhausted, retry_ms, now_ms);
+                            tried.push(acct_id);
+                            last_refusal = Some((mapped, err_text));
+                            if !blocked
+                                && !exhausted
+                                && !matches!(mapped, 401 | 403 | 429 | 500..=599)
+                            {
+                                return Ok(super::native_upstream::Sent::Refused(
+                                    mapped,
+                                    last_refusal.unwrap().1,
+                                ));
+                            }
+                            break;
+                        }
                     }
                 }
-            }
-            let text = tokio::time::timeout(timeout, response.text())
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default();
-            if status < 400 {
-                lease.finish_ok(now_ms);
-                return Ok(super::native_upstream::Sent::Stream(
-                    axum::body::Body::from(super::native_reply::json_as_stream(&text)?),
-                    None,
-                ));
-            }
-            let (code, msg) = super::native_zai_stream::parse_error(status, &text);
-            let exhausted = super::native_zai_stream::is_quota(status, &code, &text);
-            let blocked = super::native_zai_stream::is_block(status, &code, &msg);
-            lease.finish_fail(status, exhausted, retry_ms, now_ms);
-            tried.push(acct_id);
-            last_refusal = Some((status, msg.clone()));
-            if !blocked && !exhausted && !matches!(status, 401 | 403 | 429 | 500..=599) {
-                return Ok(super::native_upstream::Sent::Refused(status, text));
+                let text = tokio::time::timeout(timeout, response.text())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
+                if status < 400 {
+                    lease.finish_ok(now_ms);
+                    return Ok(super::native_upstream::Sent::Stream(
+                        axum::body::Body::from(super::native_reply::json_as_stream(&text)?),
+                        None,
+                    ));
+                }
+                let (code, msg) = super::native_zai_stream::parse_error(status, &text);
+                if (status == 529 || super::native_zai_stream::is_overload(&code))
+                    && overload_tries + 1 < super::native_zai_stream::OVERLOAD_ATTEMPTS
+                {
+                    let wait =
+                        super::native_zai_stream::overload_backoff_ms(overload_tries, retry_ms);
+                    overload_tries += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                    continue;
+                }
+                let exhausted = super::native_zai_stream::is_quota(status, &code, &text);
+                let blocked = super::native_zai_stream::is_block(status, &code, &msg);
+                lease.finish_fail(status, exhausted, retry_ms, now_ms);
+                tried.push(acct_id);
+                last_refusal = Some((status, msg.clone()));
+                if !blocked && !exhausted && !matches!(status, 401 | 403 | 429 | 500..=599) {
+                    return Ok(super::native_upstream::Sent::Refused(status, text));
+                }
+                break;
             }
         }
         if let Some((st, msg)) = last_refusal {
@@ -392,5 +531,80 @@ mod tests {
         assert!(out.contains("data: [DONE]"), "got: {out}");
         // Exhausted account z1 was marked out while z2 succeeded.
         assert_eq!(svc.pool.ready_count(10_000), 1);
+    }
+
+    #[tokio::test]
+    async fn retries_once_after_reactive_401_workos_refresh() {
+        use axum::http::header;
+        use axum::response::IntoResponse;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let issuer = format!("http://{addr}");
+        let app = Router::new()
+            .route(
+                "/authenticate",
+                post(|| async {
+                    axum::Json(json!({
+                        "access_token": "fresh-tok",
+                        "refresh_token": "rt-2"
+                    }))
+                }),
+            )
+            .route(
+                "/zcode-plan/anthropic/v1/messages",
+                post(|headers: HeaderMap| async move {
+                    if headers["x-api-key"] == "stale-tok" {
+                        return (StatusCode::UNAUTHORIZED, r#"{"error":{"type":"authentication_error","message":"expired"}}"#).into_response();
+                    }
+                    let sse = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_r1\",\"role\":\"assistant\",\"content\":[]}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"refreshed-ok\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+                    ([(header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
+                }),
+            );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let svc = ZaiService::new(format!("http://{addr}"), PoolConfig::default());
+        svc.pool.upsert(PoolAccount {
+            id: "z1".into(),
+            access_token: "stale-tok".into(),
+            refresh_token: Some("workos:rt-1".into()),
+            expires_at_ms: None,
+            credits: None,
+            paused: false,
+            disabled: false,
+            exceeded: false,
+            cooldown_until_ms: 0,
+            last_used_ms: 0,
+            in_flight: 0,
+            fail_count: 0,
+        });
+        let settings = json!({
+            "zai": {
+                "accounts": [{ "id": "z1", "clientId": "client_test", "issuer": issuer }]
+            }
+        });
+        let sent = svc
+            .send_messages_stream_via_exit(
+                &crate::gateway::compatible_exit::Exit::Direct {},
+                None,
+                "glm-5",
+                &json!({ "model": "zai/glm-5", "messages": [{ "role": "user", "content": "hi" }] }),
+                &settings,
+                std::time::Duration::from_secs(5),
+                1000,
+            )
+            .await
+            .unwrap();
+        let crate::gateway::native_upstream::Sent::Stream(body, _) = sent else {
+            panic!("expected stream after refresh");
+        };
+        let text = String::from_utf8(
+            axum::body::to_bytes(body, 64 * 1024).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(text.contains("refreshed-ok"));
+        assert!(text.contains("[DONE]"));
     }
 }

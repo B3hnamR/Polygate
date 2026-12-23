@@ -375,6 +375,7 @@ pub(super) async fn handle(
 
         let mut model_chat = chat.clone();
         let mut trimmed_once = false;
+        let mut images_dropped = false;
         let mut route_idx = 0usize;
         while route_idx < route_ids.len() {
             let candidate_route = &route_ids[route_idx];
@@ -434,6 +435,17 @@ pub(super) async fn handle(
                             super::native_routing::is_exhausted_refusal(status, &text);
                         last = upstream_refusal(status, upstream_error(&model.id, status, &text));
                         attempt.refused(status, &last.message, &text);
+                        // If the model rejects images, retry once with image parts replaced by a note.
+                        if needs.images
+                            && !images_dropped
+                            && super::native_routing::refuses_images(status, &text)
+                            && let Some(no_img) = super::native_routing::without_images(&model_chat)
+                        {
+                            images_dropped = true;
+                            model_chat = no_img;
+                            route_idx -= 1;
+                            continue;
+                        }
                         // On FreeUsageLimit with non-core tools, retry once trimmed.
                         if exhausted
                             && trim_enabled
@@ -471,6 +483,10 @@ pub(super) async fn handle(
                     attempt.ended(ending, usage);
                     drop(permit);
                 });
+                let upstream = super::native_routing::wrap_stream_arg_repair(
+                    upstream,
+                    model_chat.get("tools"),
+                );
                 let body = native_reply::relay(
                     upstream,
                     observer,

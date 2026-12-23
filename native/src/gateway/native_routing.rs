@@ -33,7 +33,6 @@ pub const CORE_TOOLS: &[&str] = &[
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Needs {
     pub tools: bool,
-    #[allow(dead_code)]
     pub images: bool,
     pub tokens: u64,
 }
@@ -383,6 +382,320 @@ fn repair_single_args(
     serde_json::to_string(&Value::Object(out)).ok()
 }
 
+/// Returns true when an upstream HTTP refusal says the model rejects images.
+pub fn refuses_images(status: u16, raw: &str) -> bool {
+    if !matches!(status, 400 | 415 | 422) {
+        return false;
+    }
+    let lower = raw.to_ascii_lowercase();
+    (lower.contains("image") || lower.contains("vision") || lower.contains("multimodal"))
+        && (lower.contains("not support")
+            || lower.contains("unsupported")
+            || lower.contains("does not accept")
+            || lower.contains("cannot process")
+            || lower.contains("not allowed"))
+}
+
+/// Replaces image parts in `chat.messages` with a short text note.
+/// Returns `None` if no image parts were found.
+pub fn without_images(chat: &Value) -> Option<Value> {
+    let mut next = chat.clone();
+    let msgs = next.get_mut("messages")?.as_array_mut()?;
+    let mut replaced = 0usize;
+    for msg in msgs {
+        let Some(parts) = msg.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for part in parts {
+            let is_img = matches!(
+                part.get("type").and_then(Value::as_str),
+                Some("image_url" | "input_image" | "image")
+            );
+            if is_img {
+                *part = serde_json::json!({
+                    "type": "text",
+                    "text": "[Image omitted: this model does not accept images.]"
+                });
+                replaced += 1;
+            }
+        }
+    }
+    (replaced > 0).then_some(next)
+}
+
+/// Streaming SSE wrapper that buffers only tool-call argument fragments per
+/// `(choice_index, tool_index)` and repairs unambiguous misnamed required
+/// arguments right before `finish_reason` (matching `backend/toolargs.ts`).
+pub fn wrap_stream_arg_repair(body: axum::body::Body, tools: Option<&Value>) -> axum::body::Body {
+    let Some(tool_list) = tools.and_then(Value::as_array) else {
+        return body;
+    };
+    let mut schemas: HashMap<String, (Map<String, Value>, Vec<String>)> = HashMap::new();
+    for t in tool_list {
+        let f = t.get("function").unwrap_or(t);
+        let Some(name) = f.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(props) = f.pointer("/parameters/properties").and_then(Value::as_object) else {
+            continue;
+        };
+        let required: Vec<String> = f
+            .pointer("/parameters/required")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default();
+        if !required.is_empty() {
+            schemas.insert(name.to_owned(), (props.clone(), required));
+        }
+    }
+    if schemas.is_empty() {
+        return body;
+    }
+
+    use axum::body::Bytes;
+    use futures_util::StreamExt;
+    use std::collections::BTreeMap;
+
+    struct RepairState {
+        source: axum::body::BodyDataStream,
+        schemas: HashMap<String, (Map<String, Value>, Vec<String>)>,
+        calls: BTreeMap<u64, BTreeMap<u64, (String, String)>>,
+        meta: Map<String, Value>,
+        scan: String,
+        pending: Vec<u8>,
+        done: bool,
+    }
+    fn flush_choice(st: &mut RepairState, choice: u64) {
+        let Some(held) = st.calls.remove(&choice) else {
+            return;
+        };
+        let mut tcs = Vec::new();
+        for (idx, (name, raw)) in held {
+            if raw.is_empty() {
+                continue;
+            }
+            let final_args = st
+                .schemas
+                .get(&name)
+                .and_then(|(props, req)| {
+                    let req_refs: Vec<&str> = req.iter().map(String::as_str).collect();
+                    repair_single_args(props, &req_refs, &raw)
+                })
+                .unwrap_or(raw);
+            tcs.push(serde_json::json!({
+                "index": idx,
+                "function": { "arguments": final_args }
+            }));
+        }
+        if !tcs.is_empty() {
+            let mut chunk = st.meta.clone();
+            chunk.insert(
+                "choices".into(),
+                serde_json::json!([{ "index": choice, "delta": { "tool_calls": tcs }, "finish_reason": null }]),
+            );
+            st.pending
+                .extend_from_slice(format!("data: {}\n\n", Value::Object(chunk)).as_bytes());
+        }
+    }
+    fn process_block(st: &mut RepairState, block: &str) {
+        let data_lines: Vec<&str> = block
+            .lines()
+            .filter_map(|l| l.strip_prefix("data:"))
+            .map(str::trim)
+            .collect();
+        if data_lines.len() != 1 {
+            st.pending
+                .extend_from_slice(format!("{block}\n\n").as_bytes());
+            return;
+        }
+        let raw = data_lines[0];
+        if raw == "[DONE]" {
+            let keys: Vec<u64> = st.calls.keys().copied().collect();
+            for k in keys {
+                flush_choice(st, k);
+            }
+            st.pending.extend_from_slice(b"data: [DONE]\n\n");
+            return;
+        }
+        let Ok(mut d) = serde_json::from_str::<Value>(raw) else {
+            st.pending
+                .extend_from_slice(format!("{block}\n\n").as_bytes());
+            return;
+        };
+        if !d.get("choices").is_some_and(Value::is_array) {
+            st.pending
+                .extend_from_slice(format!("{block}\n\n").as_bytes());
+            return;
+        }
+        for k in ["id", "object", "created", "model"] {
+            if let Some(v) = d.get(k).cloned() {
+                st.meta.insert(k.to_owned(), v);
+            }
+        }
+        let Some(choices) = d.get_mut("choices").and_then(Value::as_array_mut) else {
+            return;
+        };
+        let mut changed = false;
+        let mut finishing = Vec::new();
+        for ch in choices.iter_mut() {
+            let ci = ch.get("index").and_then(Value::as_u64).unwrap_or(0);
+            if let Some(tcs) = ch.pointer_mut("/delta/tool_calls").and_then(Value::as_array_mut) {
+                let held = st.calls.entry(ci).or_default();
+                let mut kept = Vec::new();
+                for tc in tcs.drain(..) {
+                    let ti = tc
+                        .get("index")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(held.len() as u64);
+                    let entry = held.entry(ti).or_default();
+                    if let Some(n) = tc.pointer("/function/name").and_then(Value::as_str) {
+                        entry.0.push_str(n);
+                    }
+                    let mut had_args = false;
+                    if let Some(a) = tc.pointer("/function/arguments") {
+                        match a {
+                            Value::String(s) => {
+                                entry.1.push_str(s);
+                                had_args = true;
+                            }
+                            v if v.is_object() => {
+                                entry.1.push_str(&v.to_string());
+                                had_args = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if had_args {
+                        changed = true;
+                        let mut stripped = tc.clone();
+                        if let Some(f) = stripped.get_mut("function").and_then(Value::as_object_mut)
+                        {
+                            f.remove("arguments");
+                        }
+                        let keep_start = stripped.get("id").is_some()
+                            || stripped.get("type").is_some()
+                            || stripped.pointer("/function/name").is_some();
+                        if keep_start {
+                            kept.push(stripped);
+                        }
+                    } else {
+                        kept.push(tc);
+                    }
+                }
+                if kept.is_empty() {
+                    if let Some(delta) = ch.get_mut("delta").and_then(Value::as_object_mut) {
+                        delta.remove("tool_calls");
+                    }
+                } else {
+                    *tcs = kept;
+                }
+            }
+            if ch.get("finish_reason").is_some_and(Value::is_string) {
+                finishing.push(ci);
+            }
+        }
+        let ending: Vec<u64> = finishing
+            .into_iter()
+            .filter(|ci| st.calls.contains_key(ci))
+            .collect();
+        if !ending.is_empty() {
+            let mut reasons = Vec::new();
+            if let Some(choices) = d.get_mut("choices").and_then(Value::as_array_mut) {
+                for ch in choices {
+                    let ci = ch.get("index").and_then(Value::as_u64).unwrap_or(0);
+                    if ending.contains(&ci) {
+                        reasons.push((ci, ch["finish_reason"].clone()));
+                        ch["finish_reason"] = Value::Null;
+                    }
+                }
+            }
+            let usage = d.as_object_mut().and_then(|o| o.remove("usage"));
+            st.pending
+                .extend_from_slice(format!("data: {d}\n\n").as_bytes());
+            for ci in &ending {
+                flush_choice(st, *ci);
+            }
+            let mut tail = st.meta.clone();
+            tail.insert(
+                "choices".into(),
+                Value::Array(
+                    reasons
+                        .into_iter()
+                        .map(|(ci, r)| {
+                            serde_json::json!({ "index": ci, "delta": {}, "finish_reason": r })
+                        })
+                        .collect(),
+                ),
+            );
+            if let Some(u) = usage {
+                tail.insert("usage".into(), u);
+            }
+            st.pending
+                .extend_from_slice(format!("data: {}\n\n", Value::Object(tail)).as_bytes());
+            return;
+        }
+        if changed {
+            st.pending
+                .extend_from_slice(format!("data: {d}\n\n").as_bytes());
+        } else {
+            st.pending
+                .extend_from_slice(format!("{block}\n\n").as_bytes());
+        }
+    }
+
+    let state = RepairState {
+        source: body.into_data_stream(),
+        schemas,
+        calls: BTreeMap::new(),
+        meta: Map::new(),
+        scan: String::new(),
+        pending: Vec::new(),
+        done: false,
+    };
+    let stream = futures_util::stream::unfold(state, |mut st| async move {
+        loop {
+            if !st.pending.is_empty() {
+                return Some((
+                    Ok::<_, std::io::Error>(Bytes::from(std::mem::take(&mut st.pending))),
+                    st,
+                ));
+            }
+            if st.done {
+                return None;
+            }
+            match st.source.next().await {
+                Some(Ok(chunk)) => {
+                    st.scan.push_str(&String::from_utf8_lossy(&chunk));
+                    st.scan = st.scan.replace("\r\n", "\n");
+                    while let Some(pos) = st.scan.find("\n\n") {
+                        let block = st.scan[..pos].to_owned();
+                        st.scan = st.scan[pos + 2..].to_owned();
+                        if !block.is_empty() {
+                            process_block(&mut st, &block);
+                        }
+                    }
+                }
+                Some(Err(e)) => {
+                    st.done = true;
+                    return Some((Err(std::io::Error::other(e)), st));
+                }
+                None => {
+                    st.done = true;
+                    let rem = std::mem::take(&mut st.scan);
+                    if !rem.trim().is_empty() {
+                        process_block(&mut st, rem.trim_end_matches('\n'));
+                    }
+                    let keys: Vec<u64> = st.calls.keys().copied().collect();
+                    for k in keys {
+                        flush_choice(&mut st, k);
+                    }
+                }
+            }
+        }
+    });
+    axum::body::Body::from_stream(stream)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,5 +786,48 @@ mod tests {
             comp["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"],
             "{\"filePath\":\"src/lib.rs\"}"
         );
+
+        assert!(refuses_images(400, "Model does not support image input"));
+        let img_chat = json!({
+            "messages": [{
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "describe" },
+                    { "type": "image_url", "image_url": { "url": "data:image/png;base64,AA==" } }
+                ]
+            }]
+        });
+        let stripped = without_images(&img_chat).unwrap();
+        assert_eq!(stripped["messages"][0]["content"][1]["type"], "text");
+    }
+
+    #[tokio::test]
+    async fn repairs_streaming_sse_tool_call_arguments_before_finish() {
+        let sse = concat!(
+            "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\"}}]},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"a.rs\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let tools_schema = json!([{
+            "type": "function",
+            "function": {
+                "name": "read",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "filePath": { "type": "string" } },
+                    "required": ["filePath"]
+                }
+            }
+        }]);
+        let body = wrap_stream_arg_repair(axum::body::Body::from(sse), Some(&tools_schema));
+        let out = String::from_utf8(
+            axum::body::to_bytes(body, 64 * 1024).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(out.contains("filePath"));
+        assert!(!out.contains("\\\"path\\\""));
+        assert!(out.contains("\"finish_reason\":\"tool_calls\""));
+        assert!(out.contains("[DONE]"));
     }
 }
