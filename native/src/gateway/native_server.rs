@@ -134,6 +134,20 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
     let path = parts.uri.path().to_owned();
     let headers = parts.headers;
 
+    if method == Method::GET
+        && let Some(token) = path.strip_prefix("/.well-known/acme-challenge/")
+        && super::native_https::validate_acme_token(token).is_ok()
+    {
+        return match super::native_acme::lookup_http01_challenge(token) {
+            Some(key_auth) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "text/plain")
+                .body(axum::body::Body::from(key_auth))
+                .unwrap_or_else(|_| axum::response::IntoResponse::into_response(StatusCode::INTERNAL_SERVER_ERROR)),
+            None => axum::response::IntoResponse::into_response(StatusCode::NOT_FOUND),
+        };
+    }
+
     if !path.starts_with("/v1/") && !is_same_origin(&headers) {
         return super::direct::json_response(
             StatusCode::FORBIDDEN,
