@@ -530,19 +530,6 @@ async fn batch1_and_batch2_routes_enforce_auth_guards_and_persist_state() {
     let qsig_body: Value = qsig_start.json().await.unwrap();
     assert!(qsig_body.get("nativePending").is_none());
 
-    // Lone optional captcha/mint returns honest 501 (no nativePending flag anywhere).
-    let mint = client
-        .post(format!("{base}/admin/zai/captcha/mint"))
-        .bearer_auth("mgr-tok")
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(mint.status(), 501);
-    let mint_body: Value = mint.json().await.unwrap();
-    assert_eq!(mint_body["ok"], false);
-    assert!(mint_body.get("nativePending").is_none());
-
     // Verify encrypted .pgbackup export + restore round-trip on real vault.
     let exported: Value = client
         .post(format!("{base}/admin/backup/export"))

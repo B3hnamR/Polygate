@@ -131,13 +131,6 @@ pub async fn try_handle(
             };
             Some(update_zai_section(state, "captcha", v))
         }
-        (&Method::POST, "/admin/zai/captcha/mint") => Some(super::direct::json_response(
-            StatusCode::NOT_IMPLEMENTED,
-            json!({
-                "ok": false,
-                "error": "Optional happy-dom captcha mint helper is not bundled in native mode; use manual, classic, AI, or in-app captcha cards."
-            }),
-        )),
         (&Method::GET, "/admin/zai/captcha/status") => {
             Some(super::native_zai_batch::captcha_status(state))
         }

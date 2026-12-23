@@ -617,8 +617,7 @@ impl ZaiGeneratorHub {
                     .env("ZAI_CAPTCHA_HUB_URL", hub_url)
                     .env("ZAI_CAPTCHA_HUB_TOKEN", hub_token);
             } else if captcha == "mint" {
-                cmd.env("ZAI_CAPTCHA_STRATEGY", "auto")
-                    .env("ZAI_CAPTCHA_MINT", "1");
+                cmd.env("ZAI_CAPTCHA_STRATEGY", "auto");
             } else if captcha != "manual" {
                 cmd.env("ZAI_CAPTCHA_STRATEGY", captcha);
             }

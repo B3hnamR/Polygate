@@ -688,7 +688,7 @@ pub async fn claim_account(state: &StandaloneState, val: &Value) -> Response {
             let error = if claimed {
                 Value::Null
             } else if needs_captcha {
-                json!("The claim endpoint asked for an Aliyun captcha ticket (3007) — ensure captcha-mint or Chromium fallback is available.")
+                json!("The claim endpoint asked for an Aliyun captcha ticket (3007).")
             } else if unavailable {
                 json!("Server answered 1005 (quota/limit reached) for the requested plan.")
             } else {

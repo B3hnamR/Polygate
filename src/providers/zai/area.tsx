@@ -22,7 +22,7 @@ export type ZaiTab =
 export const ZAI_TABS: { name: ZaiTab; group: 'Pool' | 'Generation' | 'Setup'; icon: any; blurb: string }[] = [
   { name: 'Accounts', group: 'Pool', icon: Users, blurb: 'Your pooled Z.ai accounts, their plans, quotas, and routing.' },
   { name: 'Inference', group: 'Pool', icon: SlidersHorizontal, blurb: 'GLM-5.4 reasoning policy, optional guidance, and upstream read timing.' },
-  { name: 'Manual signup', group: 'Generation', icon: Wrench, blurb: 'Run a supervised signup with proxies, in-app captcha cards, captcha mint, or AI Judge.' },
+  { name: 'Manual signup', group: 'Generation', icon: Wrench, blurb: 'Run a supervised signup with proxies, in-app captcha cards, or AI Judge.' },
   { name: 'Auto Generate', group: 'Generation', icon: Bot, blurb: 'Goal-driven generation with concurrency, failure limits, and in-app captcha cards.' },
   { name: 'Email setup', group: 'Setup', icon: Mail, blurb: 'Connect a Cloudflare domain to the verification inbox.' },
   { name: 'Proxy filter', group: 'Setup', icon: Globe, blurb: 'Fetch, verify, and reserve signup proxies with the AutoZCoder pool.' },

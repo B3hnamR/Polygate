@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Calendar, CheckCircle2, Gift, Loader2, Play, ShieldCheck, Square, Ticket } from 'lucide-react';
+import { AlertCircle, Calendar, CheckCircle2, Gift, Loader2, Play, Square } from 'lucide-react';
 import { api } from '../../api';
 import { Badge, Button, Field, Progress, Select, Toggle, usePoll, when } from '../../ui';
 import type { Notice } from '../../panels';
@@ -46,14 +46,6 @@ type ClaimsSnapshot = {
     nextStartsAt: number;
     utcOffsetHours: number;
   };
-  captcha: {
-    enabled: boolean;
-    size: number;
-    ttlSeconds: number;
-    ready: number;
-    minted: number;
-    failed: number;
-  };
 };
 
 export function ZaiClaimsPage({ notice }: { notice: Notice }) {
@@ -65,10 +57,7 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
   const [planId, setPlanId] = useState('');
   const [sched, setSched] = useState({ enabled: false, dailyTime: '19:02', utcOffsetHours: 8 });
   const [schedDirty, setSchedDirty] = useState(false);
-  const [poolCfg, setPoolCfg] = useState({ size: 0, ttlSeconds: 75 });
-  const [poolDirty, setPoolDirty] = useState(false);
   const scheduleRevision = useRef(0);
-  const poolRevision = useRef(0);
 
   useEffect(() => {
     if (data && !schedDirty) {
@@ -78,13 +67,7 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
         utcOffsetHours: data.schedule.utcOffsetHours ?? 8,
       });
     }
-    if (data && !poolDirty) {
-      setPoolCfg({
-        size: data.captcha.size ?? 0,
-        ttlSeconds: data.captcha.ttlSeconds ?? 75,
-      });
-    }
-  }, [data, schedDirty, poolDirty]);
+  }, [data, schedDirty]);
 
   async function run<T = any>(name: string, path: string, body: unknown, okMsg = ''): Promise<T | null> {
     setBusy(name);
@@ -118,7 +101,7 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
     );
   }
 
-  const { batch, weekend, captcha, schedule } = data;
+  const { batch, weekend, schedule } = data;
   const pct = batch.total > 0 ? Math.round((batch.done / batch.total) * 100) : 0;
 
   return (
@@ -127,7 +110,7 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
         <div className="section-top">
           <div className="section-title">
             <Gift size={19} />
-            <h2>Batch Billing Claims (Pure HTTP + Captcha Mint)</h2>
+            <h2>Batch Billing Claims (Pure HTTP)</h2>
           </div>
           <Badge state={weekend.active ? 'healthy' : 'neutral'}>
             {weekend.active ? 'Weekend Drop Active' : `Next drop ${when(weekend.nextStartsAt)}`}
@@ -221,13 +204,12 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
         )}
       </section>
 
-      <div className="overview-pair">
-        <section className="section-block form-section">
-          <div className="section-top">
-            <div className="section-title">
-              <Calendar size={18} />
-              <h2>Daily Claim Schedule</h2>
-            </div>
+      <section className="section-block form-section">
+        <div className="section-top">
+          <div className="section-title">
+            <Calendar size={18} />
+            <h2>Daily Claim Schedule</h2>
+          </div>
             <Badge state={schedule.enabled ? 'healthy' : 'neutral'}>{schedule.enabled ? 'Active' : 'Disabled'}</Badge>
           </div>
           <p className="subtle">Runs a daily claim pass after the configured time (UTC+8 tracks Beijing drops automatically).</p>
@@ -289,68 +271,7 @@ export function ZaiClaimsPage({ notice }: { notice: Notice }) {
               Run Now
             </Button>
           </div>
-        </section>
-
-        <section className="section-block form-section">
-          <div className="section-top">
-            <div className="section-title">
-              <Ticket size={18} />
-              <h2>Captcha-Mint Prefetch Pool</h2>
-            </div>
-            <Badge state={captcha.enabled ? 'healthy' : 'neutral'}>{captcha.enabled ? `${captcha.ready}/${captcha.size} ready` : 'On-demand'}</Badge>
-          </div>
-          <p className="subtle">
-            Pre-mints single-use Aliyun traceless captcha tickets using Bun + happy-dom so claims don&apos;t wait 10-20s per ticket.
-          </p>
-          <div className="warp-stats" style={{ marginBottom: 10 }}>
-            <div><span>Ready</span><strong>{captcha.ready}</strong></div>
-            <div><span>Minted</span><strong>{captcha.minted}</strong></div>
-            <div><span>Failed</span><strong>{captcha.failed}</strong></div>
-          </div>
-          <div className="form-grid">
-            <Field label="Prefetch Pool Size" hint="0 disables background pre-minting">
-              <input
-                type="number"
-                min={0}
-                max={10}
-                value={poolCfg.size}
-                onChange={e => {
-                  poolRevision.current++;
-                  setPoolDirty(true);
-                  setPoolCfg(c => ({ ...c, size: Number(e.target.value) }));
-                }}
-              />
-            </Field>
-            <Field label="Ticket TTL (sec)" hint="Max 90s (Aliyun cutoff)">
-              <input
-                type="number"
-                min={15}
-                max={90}
-                value={poolCfg.ttlSeconds}
-                onChange={e => {
-                  poolRevision.current++;
-                  setPoolDirty(true);
-                  setPoolCfg(c => ({ ...c, ttlSeconds: Number(e.target.value) }));
-                }}
-              />
-            </Field>
-          </div>
-          <div className="form-actions">
-            <Button variant="primary" disabled={!!busy} onClick={async () => {
-              const revision = poolRevision.current;
-              if (await run('cap-cfg', '/admin/zai/captcha/config', poolCfg, 'Captcha pool updated') && poolRevision.current === revision) setPoolDirty(false);
-            }}>
-              Save Pool Config
-            </Button>
-            <Button disabled={!!busy} onClick={async () => {
-              const r = await run<any>('cap-test', '/admin/zai/captcha/mint', {});
-              if (r?.ok) notice(`Minted test captcha ticket cleanly (${r.length} chars, region ${r.region})`);
-            }}>
-              <ShieldCheck size={14} /> Test Sidecar Mint
-            </Button>
-          </div>
-        </section>
-      </div>
+      </section>
     </div>
   );
 }

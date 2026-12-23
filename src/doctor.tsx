@@ -13,7 +13,6 @@ type DoctorReport = {
   genenvDir: string;
   generatorDir: string;
   mailWorkerPath: string;
-  mintScriptPath: string;
   displayMode: 'desktop' | 'xvfb' | 'headless';
   checks: DoctorCheck[];
   checkedAt: number;
@@ -103,7 +102,7 @@ export function DoctorPage({ notice }: { notice: Notice }) {
           )}
         </div>
         <p className="subtle">
-          Checks Python <code>genenv</code>, generator dependencies, Playwright Chromium, bundled <code>captcha-mint</code>, Cloudflare Mail Worker sources, and Linux/Windows browser display capabilities.
+          Checks Python <code>genenv</code>, generator dependencies, Playwright Chromium, Cloudflare Mail Worker sources, and Linux/Windows browser display capabilities.
         </p>
 
         <Button variant="primary" disabled={!!busy} onClick={()=>void diagnose()}>

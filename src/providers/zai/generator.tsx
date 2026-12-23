@@ -43,7 +43,7 @@ type AutoGenSnap = {
     ipSources: ('pool' | 'direct' | 'pin' | 'psiphon' | 'surfshark')[];
     ipMode: 'spread' | 'single';
     ipPick: string;
-    captcha: 'auto' | 'ai' | 'classic' | 'mint' | 'cards';
+    captcha: 'auto' | 'ai' | 'classic' | 'cards';
     timeoutSeconds: number;
     failureLimit: number;
     browserDisplay: 'background' | 'desktop';
@@ -594,7 +594,6 @@ export function ZaiGeneratorPage({
               >
                 <option value="auto">Auto (computer vision + AI judge)</option>
                 <option value="cards">In-app Captcha Cards (manual)</option>
-                <option value="mint">Traceless Captcha Mint</option>
                 <option value="ai">AI Slider Judge</option>
                 <option value="classic">Classic Computer Vision</option>
               </Select>
@@ -744,7 +743,6 @@ export function ZaiGeneratorPage({
             >
               <option value="auto">Auto</option>
               <option value="cards">In-app Captcha Cards (manual)</option>
-              <option value="mint">Traceless Captcha Mint</option>
               <option value="ai">AI Judge</option>
               <option value="classic">Classic Vision</option>
               <option value="manual">Manual Slider (browser window)</option>

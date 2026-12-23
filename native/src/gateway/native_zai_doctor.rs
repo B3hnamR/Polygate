@@ -96,14 +96,6 @@ pub fn find_mail_worker_path() -> PathBuf {
     find_resource_path("resources/mail-worker/src/index.js")
 }
 
-pub fn find_mint_script_path() -> PathBuf {
-    let ts = find_resource_path("vendor/captcha-mint/mint.ts");
-    if !ts.as_os_str().is_empty() {
-        return ts;
-    }
-    find_resource_path("resources/captcha-mint/mint.js")
-}
-
 fn run_quiet_with_timeout(
     cmd: &str,
     args: &[&str],
@@ -197,7 +189,6 @@ pub fn run_doctor(state_dir: &Path, settings: &Value, can_run_local: bool) -> Va
         String::new()
     };
     let mail_worker_path = find_mail_worker_path().to_string_lossy().into_owned();
-    let mint_path = find_mint_script_path().to_string_lossy().into_owned();
     let venv_dir = genenv_dir(state_dir);
     let python_exe = super::native_zai_generator::resolve_python_exe(state_dir, settings)
         .map(|p| p.to_string_lossy().into_owned())
@@ -223,31 +214,6 @@ pub fn run_doctor(state_dir: &Path, settings: &Value, can_run_local: bool) -> Va
             format!("Found at {mail_worker_path}")
         } else {
             "Embedded natively in polygate-v2 (resources/mail-worker/src/index.js not on disk)".to_owned()
-        },
-    }));
-
-    let mint_deps_ok = !mint_path.is_empty()
-        && (mint_path.ends_with(".js")
-            || Path::new(&mint_path)
-                .parent()
-                .is_some_and(|d| d.join("node_modules").join("happy-dom").exists()));
-    let mint_detail = if mint_path.is_empty() {
-        "vendor/captcha-mint/mint.ts missing (optional; native mode uses manual/AI captcha)".to_owned()
-    } else if !mint_deps_ok {
-        "vendor/captcha-mint/node_modules missing (optional happy-dom sidecar)".to_owned()
-    } else {
-        format!("Found at {mint_path} (optional sidecar)")
-    };
-    checks.push(json!({
-        "id": "captcha_mint",
-        "label": "Aliyun captcha-mint sidecar",
-        "ok": mint_deps_ok,
-        "optional": true,
-        "detail": mint_detail,
-        "fixHint": if !mint_deps_ok && !mint_path.is_empty() {
-            "Optional sidecar — run manual or AI captcha mode without it"
-        } else {
-            ""
         },
     }));
 
@@ -417,7 +383,6 @@ pub fn run_doctor(state_dir: &Path, settings: &Value, can_run_local: bool) -> Va
         "generatorDir": generator_dir,
         "requirementsPath": req_path,
         "mailWorkerPath": mail_worker_path,
-        "mintScriptPath": mint_path,
         "displayMode": display_mode,
         "checks": checks,
         "checkedAt": now_ms(),
