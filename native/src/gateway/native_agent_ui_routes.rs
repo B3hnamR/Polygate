@@ -236,12 +236,19 @@ pub async fn try_handle(
                 Err(r) => return Some(r),
             };
             let tools = val.get("tools").cloned().unwrap_or_else(|| json!([]));
-            if let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir)
-                && let Some(agent) = agent_mut(&mut settings)
-            {
-                agent.insert("mcpTools".into(), tools.clone());
-                let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
-            }
+            let _ = crate::storage::update_settings(&state.backend.state_dir, |settings| {
+                if let Some(root) = settings.as_object_mut() {
+                    let agent = root.entry("agent").or_insert_with(|| json!({}));
+                    if let Some(a) = agent.as_object_mut() {
+                        a.insert("mcpTools".into(), tools.clone());
+                    }
+                    let mcp = root.entry("mcp").or_insert_with(|| json!({}));
+                    if let Some(m) = mcp.as_object_mut() {
+                        m.insert("agentTools".into(), tools.clone());
+                    }
+                }
+                Ok::<_, ()>(())
+            });
             let mut snap = state.mcp.snapshot();
             if let Some(obj) = snap.as_object_mut() {
                 obj.insert("selected".into(), tools);
@@ -791,6 +798,7 @@ pub async fn try_handle(
                     state.clone(),
                     sid.to_owned(),
                     model_hint,
+                    (!folder.is_empty()).then(|| folder.to_owned()),
                 );
                 return Some(ok_json(json!({
                     "ok": true,

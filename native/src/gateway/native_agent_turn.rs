@@ -1,13 +1,17 @@
-//! Live background LLM turn executor for the native Agent UI (`POST /admin/agent/session/prompt`).
-//! Reuses the gateway's `ModelRegistry`, `native_routing`, `native_exit_resolver`,
-//! `native_upstream`, and `native_reply::collect` to answer prompts and emit SSE events.
+//! Live multi-step background LLM turn executor for the native Agent UI (`POST /admin/agent/session/prompt`).
+//! Reuses `ModelRegistry`, `native_routing`, `native_exit_resolver`, `native_upstream`,
+//! `native_reply::collect`, sandboxed `native_agent_exec`, and consented MCP tools.
 use super::agent_journal::{TurnEntry, TurnStatus};
 use super::native_agent_events;
+use super::native_agent_exec;
+use super::native_agent_loop::AgentPolicy;
+use super::native_mcp_http::agent_tool_allowed;
 use super::native_reply::{self, Observer};
 use super::native_server::StandaloneState;
 use super::native_upstream::{self, Sent, Target};
 use super::route_selector::Strategy;
 use serde_json::{Value, json};
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -21,13 +25,69 @@ pub fn spawn_turn(
     state: StandaloneState,
     session_id: String,
     requested_model: Option<String>,
+    workspace_folder: Option<String>,
 ) -> String {
     let turn_id = Uuid::new_v4().simple().to_string();
     let tid = turn_id.clone();
     tokio::spawn(async move {
-        execute_turn(state, session_id, tid, requested_model).await;
+        execute_turn(state, session_id, tid, requested_model, workspace_folder).await;
     });
     turn_id
+}
+
+fn available_tools(state: &StandaloneState, settings: &Value, has_workspace: bool) -> Vec<Value> {
+    let mut tools = Vec::new();
+    if has_workspace {
+        for schema in native_agent_exec::built_in_tool_schemas() {
+            tools.push(json!({ "type": "function", "function": schema }));
+        }
+    }
+    for spec in state.mcp.visible_tools() {
+        if agent_tool_allowed(settings, &spec.server_id, &spec.name) {
+            tools.push(json!({
+                "type": "function",
+                "function": {
+                    "name": format!("mcp__{}", spec.exposed_name),
+                    "description": spec.description,
+                    "parameters": spec.input_schema,
+                }
+            }));
+        }
+    }
+    tools
+}
+
+async fn dispatch_tool(
+    state: &StandaloneState,
+    settings: &Value,
+    workspace_folder: Option<&str>,
+    policy: &AgentPolicy,
+    name: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    if let Some(exposed) = name.strip_prefix("mcp__") {
+        let Some(spec) = state.mcp.resolve_tool(exposed) else {
+            return Err(format!("Unknown MCP tool: {exposed}"));
+        };
+        if !agent_tool_allowed(settings, &spec.server_id, &spec.name) {
+            return Err(format!("MCP tool not consented for agent: {exposed}"));
+        }
+        return if let Some(url) = state.mcp.server_url(&spec.server_id) {
+            super::native_mcp_client::call_http_tool(
+                &state.backend.client,
+                &url,
+                &spec.name,
+                args.clone(),
+            )
+            .await
+        } else {
+            Err(format!("MCP server has no HTTP URL: {}", spec.server_id))
+        };
+    }
+    let Some(folder) = workspace_folder else {
+        return Err("No trusted workspace folder configured for built-in tools".to_owned());
+    };
+    native_agent_exec::execute_tool(Path::new(folder), policy, name, args).await
 }
 
 async fn execute_turn(
@@ -35,6 +95,7 @@ async fn execute_turn(
     session_id: String,
     turn_id: String,
     requested_model: Option<String>,
+    workspace_folder: Option<String>,
 ) {
     let started = now_ms();
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -67,7 +128,24 @@ async fn execute_turn(
         json!({ "sessionID": session_id, "busy": true, "status": "running", "turnId": turn_id }),
     );
 
-    let result = run_model_call(&state, &settings, &session_id, &model_hint, started).await;
+    let trusted_folder = workspace_folder.filter(|f| {
+        !f.is_empty()
+            && state
+                .agent
+                .lock()
+                .ok()
+                .is_some_and(|j| j.is_trusted(f))
+    });
+    let result = run_turn_loop(
+        &state,
+        &settings,
+        &session_id,
+        &turn_id,
+        &model_hint,
+        trusted_folder.as_deref(),
+        started,
+    )
+    .await;
     let finished = now_ms();
     let (status, summary, assistant_text, used_model) = match result {
         Ok((text, m)) => {
@@ -118,11 +196,13 @@ async fn execute_turn(
     );
 }
 
-async fn run_model_call(
+async fn run_turn_loop(
     state: &StandaloneState,
     settings: &Value,
     session_id: &str,
+    turn_id: &str,
     model_hint: &str,
+    workspace_folder: Option<&str>,
     now: u64,
 ) -> Result<(String, String), String> {
     if settings.get("enabled").and_then(Value::as_bool) == Some(false) {
@@ -142,7 +222,8 @@ async fn run_model_call(
     if usable.is_empty() {
         return Err("No eligible models available".to_owned());
     }
-    let messages: Vec<Value> = native_agent_events::get_messages(&state.backend.state_dir, session_id)
+
+    let mut messages: Vec<Value> = native_agent_events::get_messages(&state.backend.state_dir, session_id)
         .into_iter()
         .filter_map(|m| {
             let role = m.get("role").and_then(Value::as_str)?;
@@ -153,24 +234,9 @@ async fn run_model_call(
             Some(json!({ "role": role, "content": text }))
         })
         .collect();
-    let chat = json!({ "model": model_hint, "messages": messages, "stream": true });
-    let needs = super::native_routing::needs_of(&chat);
-    let strategy = settings
-        .get("strategy")
-        .and_then(Value::as_str)
-        .map_or(Strategy::Single, Strategy::parse);
-    let (candidates, _) = super::native_routing::expand_candidates(
-        settings,
-        &usable,
-        Some(model_hint),
-        needs,
-        strategy,
-        &state.selector,
-        now as f64,
-    );
-    if candidates.is_empty() {
-        return Err("No eligible models available for the requested model".to_owned());
-    }
+
+    let tools = available_tools(state, settings, workspace_folder.is_some());
+    let policy = AgentPolicy::default();
     let timeout = Duration::from_millis(
         settings
             .get("timeoutMs")
@@ -178,58 +244,154 @@ async fn run_model_call(
             .unwrap_or(120_000)
             .clamp(1_000, 600_000),
     );
-    let mut last_err = "All candidates failed".to_owned();
-    for model in &candidates {
-        let config = providers
-            .iter()
-            .find(|p| p.get("id").and_then(Value::as_str) == Some(&model.provider_id))
-            .unwrap_or(&Value::Null);
-        let (_, exit) = match super::native_exit_resolver::resolve_exit(
+    let strategy = settings
+        .get("strategy")
+        .and_then(Value::as_str)
+        .map_or(Strategy::Single, Strategy::parse);
+
+    for _step in 0..policy.max_steps {
+        let mut chat = json!({ "model": model_hint, "messages": messages, "stream": true });
+        if !tools.is_empty() {
+            chat["tools"] = Value::Array(tools.clone());
+        }
+        let needs = super::native_routing::needs_of(&chat);
+        let (candidates, _) = super::native_routing::expand_candidates(
             settings,
-            config.get("routeId").and_then(Value::as_str),
-            &state.proxies,
-            now,
-        ) {
-            Ok(pair) => pair,
-            Err(e) => {
-                last_err = e;
-                continue;
-            }
-        };
-        let target = Target {
-            model,
-            config,
-            exit,
-            timeout,
-            now,
-        };
-        let (stream, guard) = match native_upstream::send(state, target, chat.clone()).await {
-            Ok(Sent::Stream(body, guard)) => (body, guard),
-            Ok(Sent::Refused(st, text)) => {
-                last_err = format!("{} HTTP {st}: {}", model.id, text.chars().take(200).collect::<String>());
-                continue;
-            }
-            Err(e) => {
-                last_err = e;
-                continue;
-            }
-        };
-        let observer = Observer::new(1, guard).metered(needs.tokens, None);
-        match native_reply::collect(stream, observer, timeout).await.0 {
-            Ok(data) => {
-                let text = data
-                    .pointer("/choices/0/message/content")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                return Ok((text, model.id.clone()));
-            }
-            Err(e) => {
-                last_err = e;
+            &usable,
+            Some(model_hint),
+            needs,
+            strategy,
+            &state.selector,
+            now as f64,
+        );
+        if candidates.is_empty() {
+            return Err("No eligible models available for the requested model".to_owned());
+        }
+
+        let mut last_err = "All candidates failed".to_owned();
+        let mut step_reply: Option<(Value, String)> = None;
+        for model in &candidates {
+            let config = providers
+                .iter()
+                .find(|p| p.get("id").and_then(Value::as_str) == Some(&model.provider_id))
+                .unwrap_or(&Value::Null);
+            let (_, exit) = match super::native_exit_resolver::resolve_exit(
+                settings,
+                config.get("routeId").and_then(Value::as_str),
+                &state.proxies,
+                now,
+            ) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    last_err = e;
+                    continue;
+                }
+            };
+            let target = Target {
+                model,
+                config,
+                exit,
+                timeout,
+                now,
+            };
+            let (stream, guard) = match native_upstream::send(state, target, chat.clone()).await {
+                Ok(Sent::Stream(body, guard)) => (body, guard),
+                Ok(Sent::Refused(st, text)) => {
+                    last_err = format!(
+                        "{} HTTP {st}: {}",
+                        model.id,
+                        text.chars().take(200).collect::<String>()
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    last_err = e;
+                    continue;
+                }
+            };
+            let observer = Observer::new(1, guard).metered(needs.tokens, None);
+            match native_reply::collect(stream, observer, timeout).await.0 {
+                Ok(mut data) => {
+                    super::native_routing::repair_completion_tool_args(&mut data, chat.get("tools"));
+                    step_reply = Some((data, model.id.clone()));
+                    break;
+                }
+                Err(e) => {
+                    last_err = e;
+                }
             }
         }
+        let Some((data, used_model)) = step_reply else {
+            return Err(last_err);
+        };
+        let msg = data
+            .pointer("/choices/0/message")
+            .cloned()
+            .unwrap_or_else(|| json!({ "role": "assistant", "content": "" }));
+        let calls = msg
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if calls.is_empty() {
+            let text = msg
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            return Ok((text, used_model));
+        }
+
+        messages.push(msg);
+        for call in calls {
+            let call_id = call
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("call_0")
+                .to_owned();
+            let tool_name = call
+                .pointer("/function/name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let args: Value = match call.pointer("/function/arguments") {
+                Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(json!({})),
+                Some(v) => v.clone(),
+                None => json!({}),
+            };
+            native_agent_events::publish(
+                &state.backend.state_dir,
+                session_id,
+                "session.tool",
+                json!({ "sessionID": session_id, "turnId": turn_id, "callId": call_id, "tool": tool_name, "status": "running" }),
+            );
+            let outcome = dispatch_tool(
+                state,
+                settings,
+                workspace_folder,
+                &policy,
+                &tool_name,
+                &args,
+            )
+            .await;
+            let (ok, payload) = match outcome {
+                Ok(v) => (true, v.to_string()),
+                Err(e) => (false, json!({ "error": e }).to_string()),
+            };
+            native_agent_events::publish(
+                &state.backend.state_dir,
+                session_id,
+                "session.tool",
+                json!({ "sessionID": session_id, "turnId": turn_id, "callId": call_id, "tool": tool_name, "status": if ok { "done" } else { "error" } }),
+            );
+            messages.push(json!({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": payload,
+            }));
+        }
     }
-    Err(last_err)
+    Err("Agent reached maximum tool steps without a final answer".to_owned())
 }
 
 #[cfg(test)]
@@ -243,25 +405,48 @@ mod tests {
     use crate::gateway::proxy_pool::ProxyPool;
     use crate::gateway::route_selector::RouteSelector;
     use axum::{Router, http::header, response::IntoResponse, routing::post};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use tokio::net::TcpListener;
 
     #[tokio::test]
-    async fn executes_live_agent_turn_and_records_completion() {
+    async fn executes_multi_step_agent_tool_call_and_enforces_mcp_consent() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("workspace");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("note.txt"), "secret-42").unwrap();
+
+        let step = Arc::new(AtomicUsize::new(0));
+        let step_srv = step.clone();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let app = Router::new().route(
             "/v1/chat/completions",
-            post(|| async move {
-                let sse = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"agent-ok\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-                ([(header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
+            post(move |body: axum::Json<Value>| {
+                let s = step_srv.clone();
+                async move {
+                    let n = s.fetch_add(1, Ordering::SeqCst);
+                    let sse = if n == 0 {
+                        "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"call_r1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"note.txt\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n".to_owned()
+                    } else {
+                        let tool_out = body["messages"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|m| m["role"] == "tool")
+                            .and_then(|m| m["content"].as_str())
+                            .unwrap_or("");
+                        assert!(tool_out.contains("secret-42"), "tool_out={tool_out}");
+                        "data: {\"id\":\"c2\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"found secret-42\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_owned()
+                    };
+                    ([(header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
+                }
             }),
         );
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
 
-        let dir = tempfile::tempdir().unwrap();
         let state_dir = dir.path().join("state");
         crate::storage::prepare(&state_dir).await.unwrap();
         crate::storage::save_settings(
@@ -271,6 +456,7 @@ mod tests {
                 "routeId": "direct",
                 "providers": [{ "id": "oa", "kind": "openai", "enabled": true, "baseUrl": format!("http://{addr}/v1") }],
                 "routes": [{ "id": "direct", "kind": "direct", "enabled": true }],
+                "mcp": { "agentTools": [{ "server": "s1", "tool": "allowed" }] },
             }),
         )
         .unwrap();
@@ -284,6 +470,11 @@ mod tests {
             tools: true,
             ..ModelRecord::default()
         });
+        let agent = Arc::new(Mutex::new(
+            crate::gateway::agent_journal::AgentJournal::open(dir.path()).unwrap(),
+        ));
+        agent.lock().unwrap().trust_workspace(ws.to_str().unwrap());
+
         let backend = crate::gateway::http::Backend {
             address: "127.0.0.1:0".into(),
             projection: "p".into(),
@@ -303,9 +494,7 @@ mod tests {
             models,
             selector: Arc::new(RouteSelector::default()),
             mcp: Arc::new(crate::gateway::mcp_hub::McpHub::default()),
-            agent: Arc::new(Mutex::new(
-                crate::gateway::agent_journal::AgentJournal::open(dir.path()).unwrap(),
-            )),
+            agent,
             proxies: ProxyPool::default(),
             relays: crate::gateway::native_relay::RelayPool::default(),
             events: EventLogbook::default(),
@@ -315,14 +504,22 @@ mod tests {
             zai_generator: crate::gateway::native_zai_generator::ZaiGeneratorHub::default(),
             keys: KeyGate::default(),
         };
-        native_agent_events::append_message(&state_dir, "s-live", json!({ "role": "user", "text": "ping" }));
-        execute_turn(state.clone(), "s-live".into(), "t-live".into(), Some("oa/demo".into())).await;
-        let msgs = native_agent_events::get_messages(&state_dir, "s-live");
-        assert_eq!(msgs.len(), 2);
-        assert_eq!(msgs[1]["role"], "assistant");
-        assert_eq!(msgs[1]["text"], "agent-ok");
-        let turns = state.agent.lock().unwrap().latest_by_turn("s-live").unwrap();
-        assert_eq!(turns.len(), 1);
+        native_agent_events::append_message(&state_dir, "s-tool", json!({ "role": "user", "text": "read note" }));
+        execute_turn(
+            state.clone(),
+            "s-tool".into(),
+            "t-tool".into(),
+            Some("oa/demo".into()),
+            Some(ws.to_str().unwrap().to_owned()),
+        )
+        .await;
+        let msgs = native_agent_events::get_messages(&state_dir, "s-tool");
+        assert_eq!(msgs[1]["text"], "found secret-42");
+        let turns = state.agent.lock().unwrap().latest_by_turn("s-tool").unwrap();
         assert_eq!(turns[0].status, TurnStatus::Completed);
+
+        let settings = crate::storage::load_settings(&state_dir).unwrap();
+        assert!(agent_tool_allowed(&settings, "s1", "allowed"));
+        assert!(!agent_tool_allowed(&settings, "s1", "denied"));
     }
 }

@@ -39,9 +39,9 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Response {
     )
 }
 
-/// Servers this key may use. An empty key list on a server means every key.
-/// The agent's own key needs per-tool consent, which native mode does not check
-/// yet, so it sees none.
+/// Servers and exact tools this key may use. An empty `keys` list on a server
+/// means every non-agent key. The agent's own key requires explicit per-tool
+/// consent in `settings.mcp.agentTools` (or `settings.agent.mcpTools`).
 fn permitted_servers(settings: &Value, key: &ClientKey) -> impl Fn(&str) -> bool {
     let closed: Vec<String> = settings["mcp"]["servers"]
         .as_array()
@@ -54,8 +54,42 @@ fn permitted_servers(settings: &Value, key: &ClientKey) -> impl Fn(&str) -> bool
         })
         .filter_map(|s| s["id"].as_str().map(str::to_owned))
         .collect();
-    let agent = key.agent;
-    move |id| !agent && !closed.iter().any(|c| c == id)
+    move |id| !closed.iter().any(|c| c == id)
+}
+
+pub(super) fn agent_tool_allowed(settings: &Value, server_id: &str, tool_name: &str) -> bool {
+    let lists = [
+        settings.pointer("/mcp/agentTools"),
+        settings.pointer("/agent/mcpTools"),
+    ];
+    let exposed = format!("{server_id}__{tool_name}");
+    for list in lists.into_iter().flatten() {
+        if let Some(arr) = list.as_array() {
+            for entry in arr {
+                if let Some(s) = entry.as_str()
+                    && (s == exposed || s == tool_name)
+                {
+                    return true;
+                }
+                if entry.get("server").and_then(Value::as_str) == Some(server_id)
+                    && entry.get("tool").and_then(Value::as_str) == Some(tool_name)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn tool_visible_to_key(
+    settings: &Value,
+    key: &ClientKey,
+    server_id: &str,
+    tool_name: &str,
+    server_ok: &dyn Fn(&str) -> bool,
+) -> bool {
+    server_ok(server_id) && (!key.agent || agent_tool_allowed(settings, server_id, tool_name))
 }
 
 pub(super) async fn handle_mcp_post(
@@ -111,7 +145,7 @@ pub(super) async fn handle_mcp_post(
                 .mcp
                 .visible_tools()
                 .into_iter()
-                .filter(|t| permitted(&t.server_id))
+                .filter(|t| tool_visible_to_key(&settings, key, &t.server_id, &t.name, &permitted))
                 .map(|t| {
                     json!({
                         "name": t.exposed_name,
@@ -132,7 +166,7 @@ pub(super) async fn handle_mcp_post(
             let Some(spec) = state
                 .mcp
                 .resolve_tool(tool_name)
-                .filter(|t| permitted(&t.server_id))
+                .filter(|t| tool_visible_to_key(&settings, key, &t.server_id, &t.name, &permitted))
             else {
                 return rpc_error(id, -32602, "Tool not found or disabled");
             };
@@ -300,6 +334,14 @@ mod tests {
         let permitted = permitted_servers(&settings, &key);
         assert!(!permitted("fs") && permitted("web") && permitted("new"));
         let agent = ClientKey::read(&json!({ "id": "other", "agent": true }));
-        assert!(!permitted_servers(&settings, &agent)("fs"));
+        let agent_ok = permitted_servers(&settings, &agent);
+        assert!(!tool_visible_to_key(&settings, &agent, "fs", "read", &agent_ok));
+        let consented = json!({ "mcp": {
+            "servers": [{ "id": "fs", "keys": ["other"] }, { "id": "web", "keys": [] }],
+            "agentTools": [{ "server": "fs", "tool": "read" }]
+        } });
+        let consented_ok = permitted_servers(&consented, &agent);
+        assert!(tool_visible_to_key(&consented, &agent, "fs", "read", &consented_ok));
+        assert!(!tool_visible_to_key(&consented, &agent, "fs", "rm", &consented_ok));
     }
 }
