@@ -165,122 +165,124 @@ fn freebuff_snapshot(state: &StandaloneState, settings: &Value) -> Value {
 
 fn save_freebuff_settings(state: &StandaloneState, val: Value) -> Response {
     const MASK: &str = "••••••••";
-    let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-        return bad_req("no_settings");
-    };
-    let Some(root) = settings.as_object_mut() else {
-        return bad_req("corrupt_settings");
-    };
-    let section = root.entry("freebuff").or_insert_with(|| json!({}));
-    let Some(sec_obj) = section.as_object_mut() else {
-        return bad_req("corrupt_settings");
-    };
-    if let Some(src) = val.as_object() {
-        // Mirror top-level route/baseUrl/deviceWorker onto settings.freebuff AND settings.freebuff.settings.
-        let mut clean = serde_json::Map::new();
-        for (k, v) in src {
-            if matches!(k.as_str(), "workspace" | "deviceWorker")
-                && let Some(sub_src) = v.as_object()
-            {
-                let mut sub_clean = serde_json::Map::new();
-                for (sk, sv) in sub_src {
-                    if matches!(sk.as_str(), "cookie" | "bearerToken")
-                        && sv.as_str() == Some(MASK)
-                    {
-                        continue;
+    let mut snapshot = Value::Null;
+    let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
+        let root = settings.as_object_mut().ok_or("corrupt_settings")?;
+        let section = root.entry("freebuff").or_insert_with(|| json!({}));
+        let sec_obj = section.as_object_mut().ok_or("corrupt_settings")?;
+        if let Some(src) = val.as_object() {
+            // Mirror top-level route/baseUrl/deviceWorker onto settings.freebuff AND settings.freebuff.settings.
+            let mut clean = serde_json::Map::new();
+            for (k, v) in src {
+                if matches!(k.as_str(), "workspace" | "deviceWorker")
+                    && let Some(sub_src) = v.as_object()
+                {
+                    let mut sub_clean = serde_json::Map::new();
+                    for (sk, sv) in sub_src {
+                        if matches!(sk.as_str(), "cookie" | "bearerToken")
+                            && sv.as_str() == Some(MASK)
+                        {
+                            continue;
+                        }
+                        if sk == "clearCookie" && sv.as_bool() == Some(true) {
+                            sub_clean.insert("cookie".into(), json!(""));
+                            continue;
+                        }
+                        if sk == "clearBearerToken" && sv.as_bool() == Some(true) {
+                            sub_clean.insert("bearerToken".into(), json!(""));
+                            continue;
+                        }
+                        sub_clean.insert(sk.clone(), sv.clone());
                     }
-                    if sk == "clearCookie" && sv.as_bool() == Some(true) {
-                        sub_clean.insert("cookie".into(), json!(""));
-                        continue;
+                    if k == "deviceWorker" {
+                        let top_dw = sec_obj.entry("deviceWorker").or_insert_with(|| json!({}));
+                        super::native_zai_batch::merge_json(top_dw, Value::Object(sub_clean.clone()));
                     }
-                    if sk == "clearBearerToken" && sv.as_bool() == Some(true) {
-                        sub_clean.insert("bearerToken".into(), json!(""));
-                        continue;
-                    }
-                    sub_clean.insert(sk.clone(), sv.clone());
-                }
-                if k == "deviceWorker" {
-                    let top_dw = sec_obj.entry("deviceWorker").or_insert_with(|| json!({}));
-                    super::native_zai_batch::merge_json(top_dw, Value::Object(sub_clean.clone()));
-                }
-                clean.insert(k.clone(), Value::Object(sub_clean));
-            } else {
-                if matches!(k.as_str(), "baseUrl" | "routeId") {
-                    sec_obj.insert(k.clone(), v.clone());
-                }
-                clean.insert(k.clone(), v.clone());
-            }
-        }
-        let target = sec_obj.entry("settings").or_insert_with(|| json!({}));
-        if let Some(dst) = target.as_object_mut() {
-            for (k, v) in clean {
-                if matches!(k.as_str(), "workspace" | "deviceWorker") {
-                    let sub_dst = dst.entry(k).or_insert_with(|| json!({}));
-                    super::native_zai_batch::merge_json(sub_dst, v);
+                    clean.insert(k.clone(), Value::Object(sub_clean));
                 } else {
-                    dst.insert(k, v);
+                    if matches!(k.as_str(), "baseUrl" | "routeId") {
+                        sec_obj.insert(k.clone(), v.clone());
+                    }
+                    clean.insert(k.clone(), v.clone());
+                }
+            }
+            let target = sec_obj.entry("settings").or_insert_with(|| json!({}));
+            if let Some(dst) = target.as_object_mut() {
+                for (k, v) in clean {
+                    if matches!(k.as_str(), "workspace" | "deviceWorker") {
+                        let sub_dst = dst.entry(k).or_insert_with(|| json!({}));
+                        super::native_zai_batch::merge_json(sub_dst, v);
+                    } else {
+                        dst.insert(k, v);
+                    }
                 }
             }
         }
-    }
-    let mut snapshot = freebuff_snapshot(state, &settings);
-    if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-        return super::direct::json_response(
+        snapshot = freebuff_snapshot(state, settings);
+        Ok::<_, &'static str>(())
+    });
+    match res {
+        Ok(Ok(())) => {
+            if let Some(obj) = snapshot.as_object_mut() {
+                obj.insert("ok".into(), json!(true));
+            }
+            ok_json(snapshot)
+        }
+        Ok(Err(e)) => bad_req(e),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bad_req("no_settings"),
+        Err(_) => super::direct::json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "error": "save_failed" }),
-        );
+        ),
     }
-    if let Some(obj) = snapshot.as_object_mut() {
-        obj.insert("ok".into(), json!(true));
-    }
-    ok_json(snapshot)
 }
 
 fn save_provider_settings(state: &StandaloneState, provider: &str, val: Value) -> Response {
-    let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-        return bad_req("no_settings");
-    };
-    let Some(root) = settings.as_object_mut() else {
-        return bad_req("corrupt_settings");
-    };
-    let section = root.entry(provider).or_insert_with(|| json!({}));
-    if let Some(obj) = section.as_object_mut() {
-        if provider == "deepai"
-            && let Some(src) = val.as_object()
-        {
-            for k in ["lane", "origin", "routeId", "bodyCapMode", "proofMode"] {
-                if let Some(v) = src.get(k) {
-                    obj.insert(k.to_owned(), v.clone());
+    let mut snap = Value::Null;
+    let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
+        let root = settings.as_object_mut().ok_or("corrupt_settings")?;
+        let section = root.entry(provider).or_insert_with(|| json!({}));
+        if let Some(obj) = section.as_object_mut() {
+            if provider == "deepai"
+                && let Some(src) = val.as_object()
+            {
+                for k in ["lane", "origin", "routeId", "bodyCapMode", "proofMode"] {
+                    if let Some(v) = src.get(k) {
+                        obj.insert(k.to_owned(), v.clone());
+                    }
                 }
             }
+            let slot = obj.entry("settings").or_insert_with(|| json!({}));
+            super::native_zai_batch::merge_json(slot, val);
         }
-        let slot = obj.entry("settings").or_insert_with(|| json!({}));
-        super::native_zai_batch::merge_json(slot, val);
-    }
-    let snap = if provider == "deepai" {
-        let accounts = account_store::list_public(&settings, "deepai").unwrap_or_default();
-        let ready = state.providers.deepai.pool.ready_count(now_ms());
-        let cfg = settings
-            .get("deepai")
-            .and_then(|p| p.get("settings"))
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        json!({
-            "ok": true,
-            "accounts": accounts,
-            "pool": { "total": accounts.len(), "ready": ready, "cooling": accounts.len().saturating_sub(ready) },
-            "settings": cfg,
-        })
-    } else {
-        json!({ "ok": true })
-    };
-    if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-        return super::direct::json_response(
+        snap = if provider == "deepai" {
+            let accounts = account_store::list_public(settings, "deepai").unwrap_or_default();
+            let ready = state.providers.deepai.pool.ready_count(now_ms());
+            let cfg = settings
+                .get("deepai")
+                .and_then(|p| p.get("settings"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            json!({
+                "ok": true,
+                "accounts": accounts,
+                "pool": { "total": accounts.len(), "ready": ready, "cooling": accounts.len().saturating_sub(ready) },
+                "settings": cfg,
+            })
+        } else {
+            json!({ "ok": true })
+        };
+        Ok::<_, &'static str>(())
+    });
+    match res {
+        Ok(Ok(())) => ok_json(snap),
+        Ok(Err(e)) => bad_req(e),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bad_req("no_settings"),
+        Err(_) => super::direct::json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "error": "save_failed" }),
-        );
+        ),
     }
-    ok_json(snap)
 }
 
 fn mask_mail_secrets(val: &mut Value) {
@@ -462,62 +464,63 @@ pub(super) fn public_mail_snapshot(provider: &str, settings: &Value) -> Value {
 
 fn save_mail_patch(state: &StandaloneState, provider: &str, patch: Value) -> Response {
     const SECRET_KEYS: &[&str] = &["cfApiToken", "cfGlobalKey", "inboxSecret", "apiKey"];
-    let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-        return bad_req("no_settings");
-    };
     let Some(patch_obj) = patch.as_object() else {
         return bad_req("bad_json");
     };
-    let Some(root) = settings.as_object_mut() else {
-        return bad_req("corrupt_settings");
-    };
-    let prov = root.entry(provider).or_insert_with(|| json!({}));
-    if !prov.is_object() {
-        *prov = json!({});
-    }
-    if let Some(prov_obj) = prov.as_object_mut() {
-        let mail = prov_obj.entry("mail").or_insert_with(|| json!({}));
-        if !mail.is_object() {
-            *mail = json!({});
+    let mut out = Value::Null;
+    let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
+        let root = settings.as_object_mut().ok_or("corrupt_settings")?;
+        let prov = root.entry(provider).or_insert_with(|| json!({}));
+        if !prov.is_object() {
+            *prov = json!({});
         }
-        if let Some(mail_obj) = mail.as_object_mut() {
-            for (k, v) in patch_obj {
-                if SECRET_KEYS.contains(&k.as_str()) && v.as_str() == Some("••••••••") {
-                    continue;
-                }
-                if k == "tempmailLol"
-                    && let Some(new_lol) = v.as_object()
-                {
-                    let lol = mail_obj.entry("tempmailLol").or_insert_with(|| json!({}));
-                    if !lol.is_object() {
-                        *lol = json!({});
+        if let Some(prov_obj) = prov.as_object_mut() {
+            let mail = prov_obj.entry("mail").or_insert_with(|| json!({}));
+            if !mail.is_object() {
+                *mail = json!({});
+            }
+            if let Some(mail_obj) = mail.as_object_mut() {
+                for (k, v) in patch_obj {
+                    if SECRET_KEYS.contains(&k.as_str()) && v.as_str() == Some("••••••••") {
+                        continue;
                     }
-                    if let Some(lol_obj) = lol.as_object_mut() {
-                        for (lk, lv) in new_lol {
-                            if lk == "apiKey" && lv.as_str() == Some("••••••••") {
-                                continue;
-                            }
-                            if lk == "clearApiKey" && lv.as_bool() == Some(true) {
-                                lol_obj.insert("apiKey".into(), json!(""));
-                                continue;
-                            }
-                            lol_obj.insert(lk.clone(), lv.clone());
+                    if k == "tempmailLol"
+                        && let Some(new_lol) = v.as_object()
+                    {
+                        let lol = mail_obj.entry("tempmailLol").or_insert_with(|| json!({}));
+                        if !lol.is_object() {
+                            *lol = json!({});
                         }
+                        if let Some(lol_obj) = lol.as_object_mut() {
+                            for (lk, lv) in new_lol {
+                                if lk == "apiKey" && lv.as_str() == Some("••••••••") {
+                                    continue;
+                                }
+                                if lk == "clearApiKey" && lv.as_bool() == Some(true) {
+                                    lol_obj.insert("apiKey".into(), json!(""));
+                                    continue;
+                                }
+                                lol_obj.insert(lk.clone(), lv.clone());
+                            }
+                        }
+                        continue;
                     }
-                    continue;
+                    mail_obj.insert(k.clone(), v.clone());
                 }
-                mail_obj.insert(k.clone(), v.clone());
             }
         }
-    }
-    let out = public_mail_snapshot(provider, &settings);
-    if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-        return super::direct::json_response(
+        out = public_mail_snapshot(provider, settings);
+        Ok::<_, &'static str>(())
+    });
+    match res {
+        Ok(Ok(())) => ok_json(out),
+        Ok(Err(e)) => bad_req(e),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bad_req("no_settings"),
+        Err(_) => super::direct::json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "error": "save_failed" }),
-        );
+        ),
     }
-    ok_json(out)
 }
 
 pub async fn try_handle(
@@ -621,75 +624,80 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
             let mut count = 0usize;
             let mut skipped = 0usize;
             let mut duplicates = 0usize;
-            if let Some(arr) = val
-                .get("accounts")
-                .or_else(|| val.get("tokens"))
-                .and_then(Value::as_array)
-            {
-                for item in arr {
-                    if let Some(obj) = item.as_object() {
-                        if account_store::upsert_account_auto_id(&mut settings, provider, obj)
-                            .is_ok()
-                        {
-                            count += 1;
-                        } else {
-                            skipped += 1;
-                        }
-                    } else if let Some(s) = item.as_str() {
-                        let parsed = native_provider_import::parse_bulk_accounts(s, provider);
-                        skipped += parsed.skipped;
-                        duplicates += parsed.duplicates;
-                        for acct in &parsed.accounts {
-                            if account_store::upsert_account_auto_id(&mut settings, provider, acct)
+            let mut snap_for_pool = Value::Null;
+            let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
+                if let Some(arr) = val
+                    .get("accounts")
+                    .or_else(|| val.get("tokens"))
+                    .and_then(Value::as_array)
+                {
+                    for item in arr {
+                        if let Some(obj) = item.as_object() {
+                            if account_store::upsert_account_auto_id(settings, provider, obj)
                                 .is_ok()
                             {
                                 count += 1;
+                            } else {
+                                skipped += 1;
+                            }
+                        } else if let Some(s) = item.as_str() {
+                            let parsed = native_provider_import::parse_bulk_accounts(s, provider);
+                            skipped += parsed.skipped;
+                            duplicates += parsed.duplicates;
+                            for acct in &parsed.accounts {
+                                if account_store::upsert_account_auto_id(settings, provider, acct)
+                                    .is_ok()
+                                {
+                                    count += 1;
+                                }
                             }
                         }
                     }
-                }
-            } else {
-                let raw = val
-                    .get("raw")
-                    .or_else(|| val.get("text"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                let parsed = native_provider_import::parse_bulk_accounts(raw, provider);
-                skipped = parsed.skipped;
-                duplicates = parsed.duplicates;
-                for acct in &parsed.accounts {
-                    if account_store::upsert_account_auto_id(&mut settings, provider, acct).is_ok()
-                    {
-                        count += 1;
+                } else {
+                    let raw = val
+                        .get("raw")
+                        .or_else(|| val.get("text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let parsed = native_provider_import::parse_bulk_accounts(raw, provider);
+                    skipped = parsed.skipped;
+                    duplicates = parsed.duplicates;
+                    for acct in &parsed.accounts {
+                        if account_store::upsert_account_auto_id(settings, provider, acct).is_ok() {
+                            count += 1;
+                        }
                     }
                 }
+                snap_for_pool = settings.clone();
+                Ok::<_, &'static str>(())
+            });
+            match res {
+                Ok(Ok(())) => {
+                    if let Some(pool) = pool_for(state, provider) {
+                        account_store::sync_into_pool(&snap_for_pool, provider, pool);
+                    }
+                    let accounts =
+                        account_store::list_public(&snap_for_pool, provider).unwrap_or_default();
+                    let ready = pool_for(state, provider).map_or(0, |p| p.ready_count(now_ms()));
+                    Some(ok_json(json!({
+                        "ok": true,
+                        "imported": count,
+                        "added": count,
+                        "updated": 0,
+                        "skipped": skipped,
+                        "duplicates": duplicates,
+                        "failed": skipped,
+                        "accounts": accounts,
+                        "pool": { "total": accounts.len(), "ready": ready },
+                    })))
+                }
+                Ok(Err(e)) => Some(bad_req(e)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(bad_req("no_settings")),
+                Err(_) => Some(bad_req("save_failed")),
             }
-            let snap_for_pool = settings.clone();
-            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-                return Some(bad_req("save_failed"));
-            }
-            if let Some(pool) = pool_for(state, provider) {
-                account_store::sync_into_pool(&snap_for_pool, provider, pool);
-            }
-            let accounts = account_store::list_public(&snap_for_pool, provider).unwrap_or_default();
-            let ready = pool_for(state, provider).map_or(0, |p| p.ready_count(now_ms()));
-            Some(ok_json(json!({
-                "ok": true,
-                "imported": count,
-                "added": count,
-                "updated": 0,
-                "skipped": skipped,
-                "duplicates": duplicates,
-                "failed": skipped,
-                "accounts": accounts,
-                "pool": { "total": accounts.len(), "ready": ready },
-            })))
         }
         (&Method::POST, "/admin/zai/remove")
         | (&Method::POST, "/admin/freebuff/remove")
@@ -705,21 +713,24 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            if let Err(e) = account_store::delete_account(&mut settings, provider, id) {
-                return Some(bad_req(e));
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+            let mut snap_for_pool = Value::Null;
+            let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
+                account_store::delete_account(settings, provider, &id)?;
+                snap_for_pool = settings.clone();
+                Ok::<_, &'static str>(())
+            });
+            match res {
+                Ok(Ok(())) => {
+                    if let Some(pool) = pool_for(state, provider) {
+                        account_store::sync_into_pool(&snap_for_pool, provider, pool);
+                    }
+                    Some(ok_json(json!({ "ok": true })))
+                }
+                Ok(Err(e)) => Some(bad_req(e)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(bad_req("no_settings")),
+                Err(_) => Some(bad_req("save_failed")),
             }
-            let snap_for_pool = settings.clone();
-            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-                return Some(bad_req("save_failed"));
-            }
-            if let Some(pool) = pool_for(state, provider) {
-                account_store::sync_into_pool(&snap_for_pool, provider, pool);
-            }
-            Some(ok_json(json!({ "ok": true })))
         }
         (&Method::POST, "/admin/freebuff/add") | (&Method::POST, "/admin/deepai/add") => {
             let provider = if path.contains("freebuff") {
@@ -734,26 +745,30 @@ pub async fn try_handle(
             let Some(obj) = val.as_object() else {
                 return Some(bad_req("bad_json"));
             };
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            let saved = match account_store::upsert_account_auto_id(&mut settings, provider, obj) {
-                Ok(v) => v,
-                Err(e) => return Some(bad_req(e)),
-            };
-            let snap_for_pool = settings.clone();
-            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-                return Some(bad_req("save_failed"));
+            let mut saved = Value::Null;
+            let mut snap_for_pool = Value::Null;
+            let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
+                saved = account_store::upsert_account_auto_id(settings, provider, obj)?;
+                snap_for_pool = settings.clone();
+                Ok::<_, &'static str>(())
+            });
+            match res {
+                Ok(Ok(())) => {
+                    if let Some(pool) = pool_for(state, provider) {
+                        account_store::sync_into_pool(&snap_for_pool, provider, pool);
+                    }
+                    let accounts =
+                        account_store::list_public(&snap_for_pool, provider).unwrap_or_default();
+                    Some(ok_json(json!({
+                        "ok": true,
+                        "id": saved.get("id").cloned().unwrap_or(json!("")),
+                        "accounts": accounts,
+                    })))
+                }
+                Ok(Err(e)) => Some(bad_req(e)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(bad_req("no_settings")),
+                Err(_) => Some(bad_req("save_failed")),
             }
-            if let Some(pool) = pool_for(state, provider) {
-                account_store::sync_into_pool(&snap_for_pool, provider, pool);
-            }
-            let accounts = account_store::list_public(&snap_for_pool, provider).unwrap_or_default();
-            Some(ok_json(json!({
-                "ok": true,
-                "id": saved.get("id").cloned().unwrap_or(json!("")),
-                "accounts": accounts,
-            })))
         }
         (&Method::GET, "/admin/zai/availability")
         | (&Method::GET, "/admin/freebuff/availability")
@@ -772,24 +787,30 @@ pub async fn try_handle(
             ))
         }
         (&Method::POST, "/admin/zai/purge-drained") => {
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
             let mut removed = 0usize;
-            if let Some(arr) = settings
-                .get_mut("zai")
-                .and_then(|z| z.get_mut("accounts"))
-                .and_then(Value::as_array_mut)
-            {
-                let before = arr.len();
-                arr.retain(|a| !a.get("exceeded").and_then(Value::as_bool).unwrap_or(false));
-                removed = before - arr.len();
+            let mut snap_for_pool = Value::Null;
+            let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
+                if let Some(arr) = settings
+                    .get_mut("zai")
+                    .and_then(|z| z.get_mut("accounts"))
+                    .and_then(Value::as_array_mut)
+                {
+                    let before = arr.len();
+                    arr.retain(|a| !a.get("exceeded").and_then(Value::as_bool).unwrap_or(false));
+                    removed = before - arr.len();
+                }
+                snap_for_pool = settings.clone();
+                Ok::<_, &'static str>(())
+            });
+            match res {
+                Ok(Ok(())) => {
+                    account_store::sync_into_pool(&snap_for_pool, "zai", &state.providers.zai.pool);
+                    Some(ok_json(json!({ "ok": true, "removed": removed })))
+                }
+                Ok(Err(e)) => Some(bad_req(e)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(bad_req("no_settings")),
+                Err(_) => Some(bad_req("save_failed")),
             }
-            account_store::sync_into_pool(&settings, "zai", &state.providers.zai.pool);
-            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-                return Some(bad_req("save_failed"));
-            }
-            Some(ok_json(json!({ "ok": true, "removed": removed })))
         }
         (&Method::GET, "/admin/zai/mail") | (&Method::GET, "/admin/qwenwork/mail") => {
             let provider = if path.contains("qwenwork") {

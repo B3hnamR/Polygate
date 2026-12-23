@@ -102,8 +102,7 @@ pub fn import_disk_results(
     let files = collect_result_files(&gen_dir, worker_id);
     let mut last_cred: Option<(String, String)> = None;
     let mut emails: Vec<String> = Vec::new();
-    let mut imported = 0usize;
-    let mut settings = crate::storage::load_settings(state_dir);
+    let mut parsed: Vec<(String, String, Option<String>, String)> = Vec::new();
     for path in files {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
@@ -113,7 +112,14 @@ pub fn import_disk_results(
                 continue;
             };
             last_cred = Some((email.clone(), password.clone()));
-            if let Some(ref mut s) = settings {
+            parsed.push((email, password, refresh_cookie, token));
+        }
+    }
+    let mut imported = 0usize;
+    if !parsed.is_empty() {
+        let mut updated_snap = None;
+        let saved = crate::storage::update_settings(state_dir, |s| {
+            for (email, password, refresh_cookie, token) in &parsed {
                 let mut obj = serde_json::Map::new();
                 obj.insert("id".into(), json!(email));
                 obj.insert("email".into(), json!(email));
@@ -128,20 +134,17 @@ pub fn import_disk_results(
                 }
                 if super::account_store::upsert_account(s, "zai", &obj).is_ok() {
                     imported += 1;
-                    if !emails.contains(&email) {
-                        emails.push(email);
+                    if !emails.contains(email) {
+                        emails.push(email.clone());
                     }
                 }
             }
-        }
-    }
-    if imported > 0
-        && let Some(s) = settings
-    {
-        let snap = s.clone();
-        if crate::storage::save_settings(state_dir, s).is_ok()
-            && let Some(p) = pool
-        {
+            if imported > 0 {
+                updated_snap = Some(s.clone());
+            }
+            Ok::<_, ()>(())
+        });
+        if let (Ok(Ok(())), Some(snap), Some(p)) = (saved, updated_snap, pool) {
             super::account_store::sync_into_pool(&snap, "zai", p);
         }
     }
@@ -302,32 +305,35 @@ pub fn mark_domain_blocked(state_dir: &Path, domain: &str) {
     if clean.is_empty() {
         return;
     }
-    if let Some(mut s) = crate::storage::load_settings(state_dir)
-        && let Some(m) = s
+    let _ = crate::storage::update_settings(state_dir, |s| {
+        if let Some(m) = s
             .as_object_mut()
             .and_then(|r| r.entry("zai").or_insert_with(|| json!({})).as_object_mut())
             .and_then(|z| z.entry("mail").or_insert_with(|| json!({})).as_object_mut())
-    {
-        let arr = m.entry("blockedDomains").or_insert_with(|| json!([]));
-        if let Some(list) = arr.as_array_mut()
-            && !list
-                .iter()
-                .any(|x| x.as_str().is_some_and(|v| v.eq_ignore_ascii_case(&clean)))
         {
-            list.push(json!(clean));
-            let _ = crate::storage::save_settings(state_dir, s);
+            let arr = m.entry("blockedDomains").or_insert_with(|| json!([]));
+            if let Some(list) = arr.as_array_mut()
+                && !list
+                    .iter()
+                    .any(|x| x.as_str().is_some_and(|v| v.eq_ignore_ascii_case(&clean)))
+            {
+                list.push(json!(clean));
+                return Ok(());
+            }
         }
-    }
+        Err(())
+    });
 }
 
 pub fn invalidate_inbox(state_dir: &Path) {
-    if let Some(mut s) = crate::storage::load_settings(state_dir)
-        && let Some(m) = s
+    let _ = crate::storage::update_settings(state_dir, |s| {
+        if let Some(m) = s
             .as_object_mut()
             .and_then(|r| r.entry("zai").or_insert_with(|| json!({})).as_object_mut())
             .and_then(|z| z.entry("mail").or_insert_with(|| json!({})).as_object_mut())
-    {
-        m.insert("inboxOk".into(), json!(false));
-        let _ = crate::storage::save_settings(state_dir, s);
-    }
+        {
+            m.insert("inboxOk".into(), json!(false));
+        }
+        Ok::<_, ()>(())
+    });
 }

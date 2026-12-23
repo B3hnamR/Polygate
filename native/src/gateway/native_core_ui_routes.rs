@@ -222,14 +222,19 @@ fn ok_json(v: Value) -> Response {
     super::direct::json_response(StatusCode::OK, v)
 }
 
-fn save_settings(state: &StandaloneState, settings: Value) -> Response {
-    if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-        return super::direct::json_response(
+fn update_ok(
+    state: &StandaloneState,
+    edit: impl FnOnce(&mut Value) -> Result<(), &'static str>,
+) -> Response {
+    match crate::storage::update_settings(&state.backend.state_dir, edit) {
+        Ok(Ok(())) => ok_json(json!({ "ok": true })),
+        Ok(Err(e)) => bad_req(e),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bad_req("no_settings"),
+        Err(_) => super::direct::json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "error": "save_failed" }),
-        );
+        ),
     }
-    ok_json(json!({ "ok": true }))
 }
 
 pub async fn try_handle(
@@ -283,24 +288,20 @@ pub async fn try_handle(
             if name.is_empty() && explicit_id.is_none() {
                 return Some(bad_req("missing_name"));
             }
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            let Some(root) = settings.as_object_mut() else {
-                return Some(bad_req("corrupt_settings"));
-            };
-            let chains = root.entry("chains").or_insert_with(|| json!([]));
-            let saved_chain = if let Some(arr) = chains.as_array_mut() {
-                if let Some(id) = explicit_id {
-                    let Some(pos) = arr
+            let mut saved_chain = Value::Null;
+            let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
+                let root = settings
+                    .as_object_mut()
+                    .ok_or((StatusCode::BAD_REQUEST, "corrupt_settings"))?;
+                let chains = root.entry("chains").or_insert_with(|| json!([]));
+                let arr = chains
+                    .as_array_mut()
+                    .ok_or((StatusCode::BAD_REQUEST, "corrupt_settings"))?;
+                saved_chain = if let Some(id) = explicit_id {
+                    let pos = arr
                         .iter()
                         .position(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
-                    else {
-                        return Some(super::direct::json_response(
-                            StatusCode::NOT_FOUND,
-                            json!({ "error": "Chain not found" }),
-                        ));
-                    };
+                        .ok_or((StatusCode::NOT_FOUND, "Chain not found"))?;
                     if let (Some(dst), Some(src)) = (arr[pos].as_object_mut(), val.as_object()) {
                         for (k, v) in src {
                             if k != "id" {
@@ -314,7 +315,7 @@ pub async fn try_handle(
                     arr[pos].clone()
                 } else {
                     if arr.len() >= 100 {
-                        return Some(bad_req("Up to 100 chains are supported."));
+                        return Err((StatusCode::BAD_REQUEST, "Up to 100 chains are supported."));
                     }
                     let id = uuid::Uuid::new_v4().simple().to_string();
                     if let Some(obj) = val.as_object_mut() {
@@ -325,73 +326,74 @@ pub async fn try_handle(
                     }
                     arr.push(val.clone());
                     val
-                }
-            } else {
-                return Some(bad_req("corrupt_settings"));
-            };
-            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-                return Some(super::direct::json_response(
+                };
+                Ok(())
+            });
+            match res {
+                Ok(Ok(())) => Some(ok_json(json!({ "ok": true, "chain": saved_chain }))),
+                Ok(Err((st, msg))) => Some(super::direct::json_response(
+                    st,
+                    json!({ "error": msg }),
+                )),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(bad_req("no_settings")),
+                Err(_) => Some(super::direct::json_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     json!({ "error": "save_failed" }),
-                ));
+                )),
             }
-            Some(ok_json(json!({ "ok": true, "chain": saved_chain })))
         }
         (&Method::POST, "/admin/chains/delete") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            if let Some(arr) = settings.get_mut("chains").and_then(Value::as_array_mut) {
-                arr.retain(|c| c.get("id").and_then(Value::as_str) != Some(id));
-            }
-            Some(save_settings(state, settings))
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+            Some(update_ok(state, |settings| {
+                if let Some(arr) = settings.get_mut("chains").and_then(Value::as_array_mut) {
+                    arr.retain(|c| c.get("id").and_then(Value::as_str) != Some(id.as_str()));
+                }
+                Ok(())
+            }))
         }
         (&Method::POST, "/admin/routes/toggle") | (&Method::POST, "/admin/routes/resume") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            let Some(route) = settings
-                .get_mut("routes")
-                .and_then(Value::as_array_mut)
-                .and_then(|arr| {
-                    arr.iter_mut()
-                        .find(|r| r.get("id").and_then(Value::as_str) == Some(id))
-                })
-                .and_then(Value::as_object_mut)
-            else {
-                return Some(bad_req("not_found"));
-            };
-            if path.ends_with("/toggle") {
-                let enabled = val.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-                if !enabled {
-                    let is_ephemeral = route
-                        .get("ephemeral")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    if is_ephemeral {
-                        return Some(bad_req("ephemeral_route"));
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+            let is_toggle = path.ends_with("/toggle");
+            let enabled = val.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            Some(update_ok(state, |settings| {
+                let route = settings
+                    .get_mut("routes")
+                    .and_then(Value::as_array_mut)
+                    .and_then(|arr| {
+                        arr.iter_mut()
+                            .find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                    })
+                    .and_then(Value::as_object_mut)
+                    .ok_or("not_found")?;
+                if is_toggle {
+                    if !enabled {
+                        if route
+                            .get("ephemeral")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                        {
+                            return Err("ephemeral_route");
+                        }
+                        if id == "direct" {
+                            return Err("protected_route");
+                        }
                     }
-                    if id == "direct" {
-                        return Some(bad_req("protected_route"));
-                    }
+                    route.insert("enabled".into(), Value::Bool(enabled));
+                } else {
+                    route.remove("cooldownUntil");
+                    route.insert("failures".into(), json!(0));
+                    route.insert("opened".into(), json!(false));
                 }
-                route.insert("enabled".into(), Value::Bool(enabled));
-            } else {
-                route.remove("cooldownUntil");
-                route.insert("failures".into(), json!(0));
-                route.insert("opened".into(), json!(false));
-            }
-            Some(save_settings(state, settings))
+                Ok(())
+            }))
         }
         (&Method::POST, "/admin/model") => {
             let val = match read_json(body).await {
@@ -608,37 +610,34 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            let Some(root) = settings.as_object_mut() else {
-                return Some(bad_req("corrupt_settings"));
-            };
-            let slot = root.entry("notify").or_insert_with(|| json!({}));
-            if let (Some(dst), Some(src)) = (slot.as_object_mut(), val.as_object()) {
-                for (k, v) in src {
-                    if k == "webhookUrl" {
-                        if v.as_str() == Some("••••••••") {
-                            continue;
+            Some(update_ok(state, |settings| {
+                let root = settings.as_object_mut().ok_or("corrupt_settings")?;
+                let slot = root.entry("notify").or_insert_with(|| json!({}));
+                if let (Some(dst), Some(src)) = (slot.as_object_mut(), val.as_object()) {
+                    for (k, v) in src {
+                        if k == "webhookUrl" {
+                            if v.as_str() == Some("••••••••") {
+                                continue;
+                            }
+                            if let Some(s) = v.as_str().filter(|s| !s.is_empty())
+                                && url::Url::parse(s)
+                                    .ok()
+                                    .is_none_or(|u| !matches!(u.scheme(), "http" | "https"))
+                            {
+                                return Err("invalid_webhook_url");
+                            }
                         }
-                        if let Some(s) = v.as_str().filter(|s| !s.is_empty())
-                            && url::Url::parse(s)
-                                .ok()
-                                .is_none_or(|u| !matches!(u.scheme(), "http" | "https"))
+                        if k == "minLevel"
+                            && let Some(lv) = v.as_str()
+                            && !matches!(lv, "info" | "warn" | "error")
                         {
-                            return Some(bad_req("invalid_webhook_url"));
+                            return Err("invalid_min_level");
                         }
+                        dst.insert(k.clone(), v.clone());
                     }
-                    if k == "minLevel"
-                        && let Some(lv) = v.as_str()
-                        && !matches!(lv, "info" | "warn" | "error")
-                    {
-                        return Some(bad_req("invalid_min_level"));
-                    }
-                    dst.insert(k.clone(), v.clone());
                 }
-            }
-            Some(save_settings(state, settings))
+                Ok(())
+            }))
         }
         (&Method::GET, "/admin/pool") => Some(pool_json(state, "")),
         (&Method::POST, "/admin/pool/settings") => {
@@ -646,15 +645,12 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            let Some(root) = settings.as_object_mut() else {
-                return Some(bad_req("corrupt_settings"));
-            };
-            let slot = root.entry("pool").or_insert_with(|| json!({}));
-            super::native_zai_batch::merge_json(slot, val);
-            Some(save_settings(state, settings))
+            Some(update_ok(state, |settings| {
+                let root = settings.as_object_mut().ok_or("corrupt_settings")?;
+                let slot = root.entry("pool").or_insert_with(|| json!({}));
+                super::native_zai_batch::merge_json(slot, val);
+                Ok(())
+            }))
         }
         (&Method::GET, "/admin/warp/status") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -687,28 +683,27 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            let Some(root) = settings.as_object_mut() else {
-                return Some(bad_req("corrupt_settings"));
-            };
-            let slot = root.entry("mcp").or_insert_with(|| json!({}));
-            if let (Some(dst), Some(src)) = (slot.as_object_mut(), val.as_object()) {
-                for k in ["enabled", "builtin", "builtinKeys"] {
-                    if let Some(v) = src.get(k) {
-                        dst.insert(k.to_owned(), v.clone());
+            let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
+                let root = settings.as_object_mut().ok_or("corrupt_settings")?;
+                let slot = root.entry("mcp").or_insert_with(|| json!({}));
+                if let (Some(dst), Some(src)) = (slot.as_object_mut(), val.as_object()) {
+                    for k in ["enabled", "builtin", "builtinKeys"] {
+                        if let Some(v) = src.get(k) {
+                            dst.insert(k.to_owned(), v.clone());
+                        }
                     }
                 }
-            }
-            let snap = state.mcp.snapshot();
-            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-                return Some(super::direct::json_response(
+                Ok::<_, &'static str>(())
+            });
+            match res {
+                Ok(Ok(())) => Some(ok_json(state.mcp.snapshot())),
+                Ok(Err(e)) => Some(bad_req(e)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(bad_req("no_settings")),
+                Err(_) => Some(super::direct::json_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     json!({ "error": "save_failed" }),
-                ));
+                )),
             }
-            Some(ok_json(snap))
         }
         (&Method::POST, "/admin/mcp/call") => {
             let val = match read_json(body).await {
