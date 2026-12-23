@@ -186,10 +186,22 @@ pub(super) async fn send(
                 .await
         }
         "qwenwork" => {
-            pools
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+            let is_messages = target.model.api == "anthropic/messages";
+            return pools
                 .qwenwork
-                .send_chat_via_exit(exit, None, upstream, &body, now)
-                .await
+                .send_stream_via_exit(
+                    exit,
+                    None,
+                    upstream,
+                    is_messages,
+                    &body,
+                    &settings,
+                    target.timeout,
+                    now,
+                )
+                .await;
         }
         "zai" => {
             let settings =
