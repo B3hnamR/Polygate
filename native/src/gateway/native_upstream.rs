@@ -208,10 +208,23 @@ pub(super) async fn send(
                 .await;
         }
         "deepai" => {
-            pools
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+            let is_responses = target.model.api == "openai-responses";
+            return pools
                 .deepai
-                .send_chat_via_exit(exit, None, upstream, None, &body, now)
-                .await
+                .send_stream_via_exit(
+                    exit,
+                    None,
+                    upstream,
+                    is_responses,
+                    None,
+                    &body,
+                    &settings,
+                    target.timeout,
+                    now,
+                )
+                .await;
         }
         "freebuff" => {
             pools

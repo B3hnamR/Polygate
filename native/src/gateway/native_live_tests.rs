@@ -48,7 +48,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
             }),
         )
         .route(
-            "/models",
+            "/deepai_code/models",
             get(|headers: axum::http::HeaderMap| async move {
                 if headers
                     .get("x-deepai-code-theos")

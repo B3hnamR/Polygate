@@ -23,6 +23,8 @@ pub struct ModelRecord {
     pub upstream_id: String,
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub api: String,
     pub state: ModelState,
     pub fail_count: u64,
     pub cooldown_until: f64,

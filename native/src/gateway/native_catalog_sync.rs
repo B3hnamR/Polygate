@@ -205,6 +205,139 @@ pub async fn sync_from_settings(
                     Err(e) => errors.push(format!("{id}: {e}")),
                 }
             }
+            ("deepai", _) | (_, "deepai") => {
+                let exit = match super::native_exit_resolver::resolve_exit(
+                    settings, prov_route, proxies, now_ms,
+                ) {
+                    Ok((_, e)) => e,
+                    Err(e) => {
+                        errors.push(format!("{id}: {e}"));
+                        continue;
+                    }
+                };
+                let url_base = if !base_url.is_empty() {
+                    base_url
+                } else {
+                    providers.deepai.base_url.as_str()
+                };
+                let key = settings
+                    .pointer("/deepai/accounts")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter()
+                            .find(|a| a.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+                    })
+                    .and_then(|a| {
+                        a.get("apiKey")
+                            .or_else(|| a.get("accessToken"))
+                            .and_then(Value::as_str)
+                    });
+                let Some(key) = key.filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let mut lane = settings
+                    .pointer("/deepai/lane")
+                    .or_else(|| settings.pointer("/deepai/detectedLane"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("9")
+                    .to_owned();
+                let models_url = super::native_deepai_stream::deepai_model_url(url_base, "/models");
+                let fetch = |l: &str| {
+                    let hdrs = super::native_deepai_stream::build_deepai_headers(
+                        key, l, None, None, None, None,
+                    );
+                    super::native_exit_resolver::request_for_exit(
+                        client,
+                        &exit,
+                        reqwest::Method::GET,
+                        &models_url,
+                    )
+                    .map(|r| r.headers(hdrs))
+                };
+                let mut resp = match fetch(&lane) {
+                    Ok(r) => match r.send().await {
+                        Ok(res) => res,
+                        Err(e) => {
+                            errors.push(format!("{id}: {e}"));
+                            continue;
+                        }
+                    },
+                    Err(e) => {
+                        errors.push(format!("{id}: {e}"));
+                        continue;
+                    }
+                };
+                if resp.status().as_u16() == 426
+                    && let Ok(next_lane) =
+                        providers.deepai.detect_lane_via_exit(&exit, key, &lane).await
+                    && next_lane != lane
+                {
+                    lane = next_lane;
+                    if let Ok(r) = fetch(&lane)
+                        && let Ok(res) = r.send().await
+                    {
+                        resp = res;
+                    }
+                }
+                if !resp.status().is_success() {
+                    errors.push(format!("{id}: HTTP {}", resp.status().as_u16()));
+                    continue;
+                }
+                let Ok(doc) = resp.json::<Value>().await else {
+                    errors.push(format!("{id}: invalid catalog JSON"));
+                    continue;
+                };
+                let list = doc
+                    .get("models")
+                    .or_else(|| doc.get("data"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                for entry in list {
+                    let Some(mid) = entry.get("id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
+                        continue;
+                    };
+                    if entry.get("available").and_then(Value::as_bool) == Some(false) {
+                        continue;
+                    }
+                    let name = entry
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(mid)
+                        .to_owned();
+                    let api = entry
+                        .get("api")
+                        .and_then(Value::as_str)
+                        .unwrap_or("openai-completions")
+                        .to_owned();
+                    let context = entry
+                        .get("contextWindow")
+                        .or_else(|| entry.get("context_length"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let output = entry
+                        .get("maxTokens")
+                        .or_else(|| entry.get("max_output_tokens"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(131_072);
+                    models.upsert(ModelRecord {
+                        id: format!("deepai/{mid}"),
+                        provider_id: "deepai".to_owned(),
+                        upstream_id: mid.to_owned(),
+                        name,
+                        api,
+                        state: ModelState::Available,
+                        tools: true,
+                        reasoning: entry.get("reasoning").and_then(Value::as_bool).unwrap_or(true),
+                        context,
+                        output,
+                        priority: 100,
+                        ..ModelRecord::default()
+                    });
+                    total += 1;
+                }
+            }
             ("freebuff", _) | (_, "freebuff") => {
                 let cached = providers.freebuff.cached_models();
                 for mid in &cached {

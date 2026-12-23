@@ -2,8 +2,11 @@
 mod compact;
 mod input;
 mod pairs;
+#[allow(unused_imports)]
 pub(super) use compact::fit;
 mod reply;
+#[allow(unused_imports)]
+pub(crate) use reply::ResponsesStream;
 
 /// # Safety
 /// Caller owns disjoint live input and writable output for the full call.
@@ -15,7 +18,7 @@ pub unsafe extern "C" fn pg_deepai_reply_v1(
     capacity: u64,
 ) -> i32 {
     // SAFETY: disjoint buffers as required by the caller contract.
-    unsafe { crate::provider_bridge::transform(reply::convert, input, len, out, capacity) }
+    unsafe { super::transform(reply::convert, input, len, out, capacity) }
 }
 use super::truthy;
 use serde_json::{Value, json};
@@ -37,7 +40,7 @@ fn tool(t: &Value) -> Value {
     out
 }
 
-pub(super) fn responses(model: &str, chat: &Value) -> Value {
+pub(crate) fn responses(model: &str, chat: &Value) -> Value {
     let (prompt, rows) = input::convert(chat);
     let mut out = json!({"model":model,"input":rows,"stream":true,"store":false});
     if !prompt.is_empty() {

@@ -168,6 +168,75 @@ pub(super) fn convert(input: &[u8]) -> Option<Vec<u8>> {
     serde_json::to_vec(&json!({"state":state,"chunks":chunks,"done":done})).ok()
 }
 
+#[allow(dead_code)]
+pub(crate) struct ResponsesStream {
+    state: State,
+    head: Value,
+}
+
+#[allow(dead_code)]
+impl ResponsesStream {
+    pub(crate) fn new(model: String, created: u64) -> Self {
+        let id = format!("chatcmpl-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        Self {
+            state: State::default(),
+            head: json!({
+                "id": id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model,
+            }),
+        }
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.state.done
+    }
+
+    pub(crate) fn is_error(&self) -> bool {
+        self.state.error
+    }
+
+    pub(crate) fn feed_event(&mut self, data: &Value) -> Vec<Value> {
+        self.apply("event", data)
+    }
+
+    pub(crate) fn feed_json(&mut self, data: &Value) -> Vec<Value> {
+        self.apply("json", data)
+    }
+
+    pub(crate) fn finish(&mut self) -> Vec<Value> {
+        self.apply("done", &Value::Null)
+    }
+
+    fn apply(&mut self, mode: &str, data: &Value) -> Vec<Value> {
+        let mut chunks = Vec::new();
+        if !self.state.error && !self.state.done {
+            let finish = match mode {
+                "json" => {
+                    full(&self.head, &mut self.state, data, &mut chunks);
+                    Some(("stop", &data["usage"]))
+                }
+                "done" => Some(("stop", &Value::Null)),
+                "event" => event::apply(&self.head, &mut self.state, data, &mut chunks),
+                _ => return chunks,
+            };
+            if let Some((reason, usage)) = finish {
+                let reason = if self.state.next > 0 { "tool_calls" } else { reason };
+                chunks.push(choice(&self.head, json!({}), Some(reason)));
+                if let Some(counters) = counters(usage) {
+                    let mut summary = self.head.clone();
+                    summary["choices"] = json!([]);
+                    summary["usage"] = counters;
+                    chunks.push(summary);
+                }
+                self.state.done = true;
+            }
+        }
+        chunks
+    }
+}
+
 #[cfg(test)]
 #[path = "reply_tests.rs"]
 mod tests;

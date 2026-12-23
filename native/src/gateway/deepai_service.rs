@@ -1,8 +1,14 @@
 //! Standalone native Rust DeepAI pool orchestrator with isolated `PoolCoordinator`,
 //! optional proof-token header forwarding, and multi-account failover without Bun.
 #![allow(dead_code)]
+use super::native_deepai_stream::{
+    build_deepai_headers, build_outbound_body, deepai_model_url, inspect_and_stream,
+    is_blocked_error, is_lane_error, is_quota_error, is_waf_html, retry_after_ms,
+};
+use super::native_upstream::Sent;
 use super::pool_coordinator::{PoolConfig, PoolCoordinator};
 use serde_json::Value;
+use std::time::Duration;
 
 pub struct DeepAiService {
     pub pool: PoolCoordinator,
@@ -15,7 +21,10 @@ impl DeepAiService {
         Self {
             pool: PoolCoordinator::new(config),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_default(),
         }
     }
 
@@ -38,6 +47,165 @@ impl DeepAiService {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn send_stream_via_exit(
+        &self,
+        exit: &super::compatible_exit::Exit,
+        affinity_key: Option<&str>,
+        upstream_model: &str,
+        is_responses: bool,
+        proof_token: Option<&str>,
+        body: &Value,
+        settings: &Value,
+        timeout: Duration,
+        now_ms: u64,
+    ) -> Result<Sent, String> {
+        let base_override = settings
+            .pointer("/deepai/origin")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            .unwrap_or(&self.base_url);
+        let endpoint = if is_responses {
+            "/responses"
+        } else {
+            "/chat/completions"
+        };
+        let url = deepai_model_url(base_override, endpoint);
+        let mut active_lane = settings
+            .pointer("/deepai/lane")
+            .or_else(|| settings.pointer("/deepai/detectedLane"))
+            .and_then(Value::as_str)
+            .unwrap_or("9")
+            .to_owned();
+        let client_model = body
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or(upstream_model)
+            .to_owned();
+        let payload = build_outbound_body(upstream_model, body, is_responses);
+
+        let mut tried = Vec::new();
+        let mut lane_probed = false;
+        let mut last_refusal: Option<(u16, String)> = None;
+        let accts_json = settings
+            .pointer("/deepai/accounts")
+            .and_then(Value::as_array);
+        let max_attempts = self.pool.config().max_attempts.max(1);
+
+        for _ in 0..max_attempts {
+            let Some(lease) = self.pool.acquire(affinity_key, &tried, now_ms) else {
+                break;
+            };
+            let acct_id = lease.account.id.clone();
+            let token = lease.account.access_token.clone();
+            let acct_meta = accts_json.and_then(|arr| {
+                arr.iter()
+                    .find(|a| a.get("id").and_then(Value::as_str) == Some(acct_id.as_str()))
+            });
+            let machine_id = acct_meta
+                .and_then(|a| a.get("machineId"))
+                .and_then(Value::as_str);
+            let check_in_nonce = acct_meta
+                .and_then(|a| a.get("checkInNonce"))
+                .and_then(Value::as_str);
+            let headers = build_deepai_headers(
+                &token,
+                &active_lane,
+                machine_id,
+                affinity_key,
+                proof_token,
+                check_in_nonce,
+            );
+            let req = super::native_exit_resolver::request_for_exit(
+                &self.client,
+                exit,
+                reqwest::Method::POST,
+                &url,
+            )?
+            .headers(headers)
+            .json(&payload);
+
+            let resp = match tokio::time::timeout(timeout, req.send()).await {
+                Ok(Ok(r)) => r,
+                Ok(Err(_)) | Err(_) => {
+                    lease.finish_fail(502, false, 0, now_ms);
+                    tried.push(acct_id);
+                    continue;
+                }
+            };
+            let status = resp.status().as_u16();
+            if (300..400).contains(&status) {
+                let msg = serde_json::json!({
+                    "error": {
+                        "type": "auth_required",
+                        "code": "auth_required",
+                        "message": format!("upstream redirected the request (status={status})"),
+                    }
+                })
+                .to_string();
+                lease.finish_fail(401, false, 0, now_ms);
+                last_refusal = Some((401, msg));
+                tried.push(acct_id);
+                continue;
+            }
+            if status < 400 {
+                match inspect_and_stream(resp, client_model.clone(), is_responses, lease, now_ms)
+                    .await
+                {
+                    Ok(stream_body) => return Ok(Sent::Stream(stream_body, None)),
+                    Err(reject) => {
+                        let (st, text, lease) = *reject;
+                        let exhausted = is_quota_error(st, &text);
+                        let blocked = is_blocked_error(&text);
+                        lease.finish_fail(if blocked { 403 } else { st }, exhausted || blocked, 0, now_ms);
+                        last_refusal = Some((st, text));
+                        tried.push(acct_id);
+                        continue;
+                    }
+                }
+            }
+            let ct = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned();
+            let ra = retry_after_ms(resp.headers());
+            let text = resp.text().await.unwrap_or_default();
+            if is_waf_html(&ct, &text) {
+                lease.finish_fail(502, false, 0, now_ms);
+                last_refusal = Some((status, text));
+                tried.push(acct_id);
+                continue;
+            }
+            if is_lane_error(status, &text) && !lane_probed {
+                lane_probed = true;
+                if let Ok(detected) = self
+                    .detect_lane_via_exit(exit, &token, &active_lane)
+                    .await
+                    && detected != active_lane
+                {
+                    active_lane = detected;
+                    drop(lease);
+                    continue;
+                }
+            }
+            let exhausted = is_quota_error(status, &text);
+            let blocked = is_blocked_error(&text);
+            lease.finish_fail(status, exhausted || blocked, ra, now_ms);
+            last_refusal = Some((status, text));
+            tried.push(acct_id);
+            if !matches!(status, 401 | 402 | 403 | 409 | 429 | 500..=599) && !exhausted && !blocked {
+                return Ok(Sent::Refused(status, last_refusal.unwrap().1));
+            }
+        }
+        if let Some((status, text)) = last_refusal {
+            return Ok(Sent::Refused(status, text));
+        }
+        Err("No eligible DeepAI accounts available".to_owned())
+    }
+
     pub(super) async fn send_chat_via_exit(
         &self,
         exit: &super::compatible_exit::Exit,
@@ -47,7 +215,7 @@ impl DeepAiService {
         body: &Value,
         now_ms: u64,
     ) -> Result<(u16, String, String), String> {
-        let url = format!("{}/chat_response", self.base_url);
+        let url = deepai_model_url(&self.base_url, "/chat/completions");
         let mut tried = Vec::new();
         for _ in 0..self.pool.config().max_attempts {
             let Some(lease) = self.pool.acquire(affinity_key, &tried, now_ms) else {
@@ -55,31 +223,29 @@ impl DeepAiService {
             };
             let acct_id = lease.account.id.clone();
             let token = lease.account.access_token.clone();
-            let mut payload = body.clone();
-            if let Some(obj) = payload.as_object_mut() {
-                obj.insert("model".into(), Value::String(upstream_model.to_owned()));
-            }
-            let mut req = super::native_exit_resolver::request_for_exit(
+            let payload = build_outbound_body(upstream_model, body, false);
+            let headers =
+                build_deepai_headers(&token, "9", None, affinity_key, proof_token, None);
+            let req = super::native_exit_resolver::request_for_exit(
                 &self.client,
                 exit,
                 reqwest::Method::POST,
                 &url,
             )?
-            .header("api-key", &token)
+            .headers(headers)
             .json(&payload);
-            if let Some(proof) = proof_token.filter(|p| !p.is_empty()) {
-                req = req.header("x-deepai-code-proof", proof);
-            }
             match req.send().await {
                 Ok(r) => {
                     let status = r.status().as_u16();
+                    let ra = retry_after_ms(r.headers());
                     let text = r.text().await.unwrap_or_default();
                     if status < 400 {
                         lease.finish_ok(now_ms);
                         return Ok((status, text, acct_id));
                     }
-                    let exhausted = status == 402 || text.to_ascii_lowercase().contains("quota");
-                    lease.finish_fail(status, exhausted, 0, now_ms);
+                    let exhausted = is_quota_error(status, &text);
+                    let blocked = is_blocked_error(&text);
+                    lease.finish_fail(status, exhausted || blocked, ra, now_ms);
                     tried.push(acct_id);
                     if !matches!(status, 401 | 402 | 403 | 429 | 500..=599) {
                         return Ok((status, text, tried.pop().unwrap_or_default()));
@@ -99,17 +265,17 @@ impl DeepAiService {
         api_key: &str,
         current_lane: &str,
     ) -> Result<String, String> {
-        let url = format!("{}/models", self.base_url);
+        let url = deepai_model_url(&self.base_url, "/models");
         let mut last_err = "All candidate lanes were rejected (426)".to_owned();
         for candidate in lane_candidates(current_lane) {
+            let headers = build_deepai_headers(api_key, &candidate, None, None, None, None);
             let req = super::native_exit_resolver::request_for_exit(
                 &self.client,
                 exit,
                 reqwest::Method::GET,
                 &url,
             )?
-            .header("api-key", api_key)
-            .header("x-deepai-code-theos", &candidate)
+            .headers(headers)
             .timeout(std::time::Duration::from_secs(10));
             match req.send().await {
                 Ok(r) if r.status().is_success() => return Ok(candidate),
@@ -129,17 +295,14 @@ impl DeepAiService {
         lane: &str,
     ) -> Result<Value, String> {
         let url = format!("{}/get_usage_summary", self.base_url);
+        let headers = build_deepai_headers(api_key, lane, None, None, None, None);
         let req = super::native_exit_resolver::request_for_exit(
             &self.client,
             exit,
             reqwest::Method::GET,
             &url,
         )?
-        .header("api-key", api_key)
-        .header(
-            "x-deepai-code-theos",
-            if lane.is_empty() { "9" } else { lane },
-        )
+        .headers(headers)
         .timeout(std::time::Duration::from_secs(20));
         let resp = req.send().await.map_err(|e| e.to_string())?;
         let status = resp.status().as_u16();
@@ -184,9 +347,10 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let app = Router::new().route(
-            "/chat_response",
+            "/deepai_code/chat/completions",
             post(|headers: HeaderMap| async move {
                 assert_eq!(headers["x-deepai-code-proof"], "proof-xyz");
+                assert_eq!(headers["x-deepai-code-theos"], "9");
                 if headers["api-key"] == "k1" {
                     (StatusCode::TOO_MANY_REQUESTS, "slow down")
                 } else {
@@ -236,7 +400,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let app = Router::new()
             .route(
-                "/models",
+                "/deepai_code/models",
                 get(|headers: HeaderMap| async move {
                     if headers
                         .get("x-deepai-code-theos")
@@ -272,5 +436,114 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(usage["used"], 42);
+    }
+
+    #[tokio::test]
+    async fn streams_responses_sse_and_rotates_on_inline_quota_error() {
+        use axum::http::header;
+        use axum::response::IntoResponse;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route(
+                "/deepai_code/responses",
+                post(|headers: HeaderMap| async move {
+                    assert_eq!(headers["x-deepai-code-theos"], "10");
+                    let body = if headers["api-key"] == "k1" {
+                        "data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"too many requests today\"}}}\n\n"
+                    } else {
+                        "data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi \"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"deepai\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}}\n\n"
+                    };
+                    (
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        body,
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/deepai_code/chat/completions",
+                post(|headers: HeaderMap| async move {
+                    assert_eq!(headers["x-deepai-code-theos"], "10");
+                    let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"direct-sse\"}}]}\n\ndata: [DONE]\n\n";
+                    (
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        sse,
+                    )
+                        .into_response()
+                }),
+            );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let svc = DeepAiService::new(format!("http://{addr}"), PoolConfig::default());
+        for (id, tok) in [("d1", "k1"), ("d2", "k2")] {
+            svc.pool.upsert(PoolAccount {
+                id: id.into(),
+                access_token: tok.into(),
+                refresh_token: None,
+                expires_at_ms: None,
+                credits: None,
+                paused: false,
+                disabled: false,
+                exceeded: false,
+                cooldown_until_ms: 0,
+                last_used_ms: 0,
+                in_flight: 0,
+                fail_count: 0,
+            });
+        }
+        let settings = json!({ "deepai": { "lane": "10" } });
+        let exit = crate::gateway::compatible_exit::Exit::Direct {};
+        let sent = svc
+            .send_stream_via_exit(
+                &exit,
+                None,
+                "gpt-test",
+                true,
+                None,
+                &json!({ "model": "deepai/gpt-test", "messages": [{ "role": "user", "content": "hi" }] }),
+                &settings,
+                Duration::from_secs(5),
+                1000,
+            )
+            .await
+            .unwrap();
+        let Sent::Stream(body, _) = sent else {
+            panic!("expected live stream");
+        };
+        let text = String::from_utf8(
+            axum::body::to_bytes(body, 64 * 1024).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(text.contains("\"content\":\"hi \""));
+        assert!(text.contains("\"content\":\"deepai\""));
+        assert!(text.contains("[DONE]"));
+
+        let sent2 = svc
+            .send_stream_via_exit(
+                &exit,
+                None,
+                "glm-5.3-flash",
+                false,
+                None,
+                &json!({ "model": "deepai/glm-5.3-flash", "messages": [{ "role": "user", "content": "hi" }] }),
+                &settings,
+                Duration::from_secs(5),
+                2000,
+            )
+            .await
+            .unwrap();
+        let Sent::Stream(body2, _) = sent2 else {
+            panic!("expected passthrough stream");
+        };
+        let text2 = String::from_utf8(
+            axum::body::to_bytes(body2, 64 * 1024).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(text2.contains("direct-sse"));
+        assert!(text2.contains("[DONE]"));
     }
 }

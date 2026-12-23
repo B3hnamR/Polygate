@@ -69,6 +69,7 @@ mod native_core_ui_routes;
 mod native_deepai_app;
 mod native_deepai_login;
 mod native_deepai_qwen_routes;
+mod native_deepai_stream;
 mod native_diagnostics;
 mod native_exit_resolver;
 mod native_freebuff_login;
