@@ -1,9 +1,15 @@
 //! Standalone native Rust Freebuff pool orchestrator with isolated `PoolCoordinator`,
 //! catalog caching, wallet balance updates, and bearer chat failover without Bun.
 #![allow(dead_code)]
+use super::native_freebuff_stream::{
+    CHAT_PATH, build_bearer_chat_headers, build_chat_payload, inspect_and_stream, is_gzip_refusal,
+    is_quota_error, maybe_gzip, normalize_codebuff_base, now_epoch_ms,
+};
+use super::native_upstream::Sent;
 use super::pool_coordinator::{PoolConfig, PoolCoordinator};
 use serde_json::Value;
 use std::sync::RwLock;
+use std::time::Duration;
 
 pub struct FreebuffService {
     pub pool: PoolCoordinator,
@@ -86,6 +92,149 @@ impl FreebuffService {
             now_ms,
         )
         .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn send_stream_via_exit(
+        &self,
+        exit: &super::compatible_exit::Exit,
+        affinity_key: Option<&str>,
+        upstream_model: &str,
+        body: &Value,
+        settings: &Value,
+        timeout: Duration,
+        now_ms: u64,
+    ) -> Result<Sent, String> {
+        let base_raw = settings
+            .pointer("/freebuff/baseUrl")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.base_url);
+        let base = normalize_codebuff_base(base_raw);
+        let url = format!("{base}{CHAT_PATH}");
+        let accts_json = settings
+            .pointer("/freebuff/accounts")
+            .and_then(Value::as_array);
+        let mut tried = Vec::new();
+        let mut last_refusal: Option<(u16, String)> = None;
+
+        for _ in 0..self.pool.config().max_attempts.max(1) {
+            let Some(lease) = self.pool.acquire(affinity_key, &tried, now_ms) else {
+                break;
+            };
+            let acct_id = lease.account.id.clone();
+            let token = lease.account.access_token.clone();
+            let acct_meta = accts_json.and_then(|arr| {
+                arr.iter()
+                    .find(|a| a.get("id").and_then(Value::as_str) == Some(acct_id.as_str()))
+            });
+            let user_id = acct_meta
+                .and_then(|a| a.get("userId").or_else(|| a.get("uid")))
+                .and_then(Value::as_str);
+            let instance_id = acct_meta
+                .and_then(|a| a.get("instanceId"))
+                .and_then(Value::as_str);
+            let fetch_id = acct_meta
+                .and_then(|a| a.get("catalogFetchId"))
+                .and_then(Value::as_str);
+            let effort = body.get("reasoning_effort").and_then(Value::as_str);
+
+            let payload = build_chat_payload(upstream_model, body, settings, instance_id, effort);
+            let plain = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+            let headers = build_bearer_chat_headers(
+                &token,
+                settings,
+                user_id,
+                fetch_id,
+                &plain,
+                now_epoch_ms(),
+            );
+
+            let mut resp_opt = None;
+            if let Some(gz) = maybe_gzip(&plain, settings) {
+                let mut gz_headers = headers.clone();
+                gz_headers.insert(
+                    reqwest::header::CONTENT_ENCODING,
+                    reqwest::header::HeaderValue::from_static("gzip"),
+                );
+                let req = super::native_exit_resolver::request_for_exit(
+                    &self.client,
+                    exit,
+                    reqwest::Method::POST,
+                    &url,
+                )?
+                .headers(gz_headers)
+                .body(gz);
+                match tokio::time::timeout(timeout, req.send()).await {
+                    Ok(Ok(r)) => {
+                        if r.status().as_u16() == 400 {
+                            let text = r.text().await.unwrap_or_default();
+                            if !is_gzip_refusal(400, &text) {
+                                lease.finish_fail(400, false, 0, now_ms);
+                                return Ok(Sent::Refused(400, text));
+                            }
+                            // Fall through to plain JSON retry.
+                        } else {
+                            resp_opt = Some(r);
+                        }
+                    }
+                    Ok(Err(_)) | Err(_) => {
+                        lease.finish_fail(502, false, 0, now_ms);
+                        tried.push(acct_id);
+                        continue;
+                    }
+                }
+            }
+
+            let resp = match resp_opt {
+                Some(r) => r,
+                None => {
+                    let req = super::native_exit_resolver::request_for_exit(
+                        &self.client,
+                        exit,
+                        reqwest::Method::POST,
+                        &url,
+                    )?
+                    .headers(headers)
+                    .body(plain);
+                    match tokio::time::timeout(timeout, req.send()).await {
+                        Ok(Ok(r)) => r,
+                        Ok(Err(_)) | Err(_) => {
+                            lease.finish_fail(502, false, 0, now_ms);
+                            tried.push(acct_id);
+                            continue;
+                        }
+                    }
+                }
+            };
+
+            let status = resp.status().as_u16();
+            if status < 400 {
+                match inspect_and_stream(resp, lease, now_ms).await {
+                    Ok(stream_body) => return Ok(Sent::Stream(stream_body, None)),
+                    Err(reject) => {
+                        let (st, text, lease) = *reject;
+                        let exhausted = is_quota_error(st, &text);
+                        lease.finish_fail(st, exhausted, 0, now_ms);
+                        last_refusal = Some((st, text));
+                        tried.push(acct_id);
+                        continue;
+                    }
+                }
+            }
+            let text = resp.text().await.unwrap_or_default();
+            let exhausted = is_quota_error(status, &text);
+            lease.finish_fail(status, exhausted, 0, now_ms);
+            last_refusal = Some((status, text));
+            tried.push(acct_id);
+            if !matches!(status, 401 | 402 | 403 | 429 | 500..=599) && !exhausted {
+                return Ok(Sent::Refused(status, last_refusal.unwrap().1));
+            }
+        }
+        if let Some((status, text)) = last_refusal {
+            return Ok(Sent::Refused(status, text));
+        }
+        Err("No eligible Freebuff accounts available".to_owned())
     }
 
     pub(super) async fn send_bearer_chat_via_exit(
@@ -204,5 +353,94 @@ mod tests {
         assert_eq!(st, 200);
         assert_eq!(text, "freebuff-ok");
         assert_eq!(acct, "f2");
+    }
+
+    #[tokio::test]
+    async fn sends_metadata_signed_headers_and_streams_sse_with_failover() {
+        use axum::http::header;
+        use axum::response::IntoResponse;
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pub_hex: String = pair
+            .public_key()
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let priv_hex: String = pkcs8.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/api/v1/chat/completions",
+            post(|headers: HeaderMap, body: axum::Json<Value>| async move {
+                assert_eq!(headers["x-freebuff-sse-gzip-recovery"], "1");
+                assert_eq!(headers["x-freebuff-client-version"], "0.2.39");
+                assert!(headers.get("x-freebuff-env").is_none());
+                assert!(headers.get("x-freebuff-device-sig").is_some());
+                assert_eq!(body["codebuff_metadata"]["cost_mode"], "free");
+                assert_eq!(body["codebuff_metadata"]["surface"], "cli");
+                let sse = if headers["authorization"] == "Bearer empty" {
+                    "data: {\"type\":\"error\",\"error\":\"insufficient_freebucks\"}\n\n"
+                } else {
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"fb-live\"}}]}\n\ndata: [DONE]\n\n"
+                };
+                ([(header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let svc = FreebuffService::new(format!("http://{addr}"), PoolConfig::default());
+        for (id, tok) in [("f1", "empty"), ("f2", "loaded")] {
+            svc.pool.upsert(PoolAccount {
+                id: id.into(),
+                access_token: tok.into(),
+                refresh_token: None,
+                expires_at_ms: None,
+                credits: None,
+                paused: false,
+                disabled: false,
+                exceeded: false,
+                cooldown_until_ms: 0,
+                last_used_ms: 0,
+                in_flight: 0,
+                fail_count: 0,
+            });
+        }
+        let settings = json!({
+            "freebuff": {
+                "deviceKey": {
+                    "publicKey": pub_hex,
+                    "privatePkcs8Hex": priv_hex,
+                }
+            }
+        });
+        let exit = crate::gateway::compatible_exit::Exit::Direct {};
+        let sent = svc
+            .send_stream_via_exit(
+                &exit,
+                None,
+                "deepseek/deepseek-v4-flash",
+                &json!({ "model": "freebuff/deepseek", "messages": [{ "role": "user", "content": "hi" }] }),
+                &settings,
+                Duration::from_secs(5),
+                1000,
+            )
+            .await
+            .unwrap();
+        let Sent::Stream(body, _) = sent else {
+            panic!("expected live stream");
+        };
+        let text = String::from_utf8(
+            axum::body::to_bytes(body, 64 * 1024).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(text.contains("fb-live"));
+        assert!(text.contains("[DONE]"));
     }
 }

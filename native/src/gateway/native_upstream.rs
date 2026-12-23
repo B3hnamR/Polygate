@@ -227,10 +227,20 @@ pub(super) async fn send(
                 .await;
         }
         "freebuff" => {
-            pools
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+            return pools
                 .freebuff
-                .send_bearer_chat_via_exit(exit, None, upstream, &body, now)
-                .await
+                .send_stream_via_exit(
+                    exit,
+                    None,
+                    upstream,
+                    &body,
+                    &settings,
+                    target.timeout,
+                    now,
+                )
+                .await;
         }
         _ => return Err("Unsupported native provider".to_owned()),
     };

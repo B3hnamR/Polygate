@@ -74,6 +74,7 @@ mod native_diagnostics;
 mod native_exit_resolver;
 mod native_freebuff_login;
 mod native_freebuff_routes;
+mod native_freebuff_stream;
 mod native_https;
 mod native_inference;
 #[cfg(test)]
