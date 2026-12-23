@@ -557,6 +557,7 @@ pub async fn claim_account(state: &StandaloneState, val: &Value) -> Response {
         token.to_owned()
     };
     let headers = super::native_zai_client::zai_client_headers(&active_tok, device_mid, true, &ver);
+    report_app_activity(&state.backend.client, &exit, &base, &headers, &active_tok, device_mid, &ver).await;
     if dry_run {
         let preview_url = format!(
             "{base}/zcode-plan/billing/preview?platform={}&app_version={}",
@@ -577,6 +578,7 @@ pub async fn claim_account(state: &StandaloneState, val: &Value) -> Response {
                 );
             }
         };
+        let marketing = fetch_marketing_offers(&state.backend.client, &exit, &base, &headers).await;
         return match req
             .headers(headers)
             .timeout(std::time::Duration::from_secs(20))
@@ -588,7 +590,13 @@ pub async fn claim_account(state: &StandaloneState, val: &Value) -> Response {
                 let data: Value = resp.json().await.unwrap_or(json!({}));
                 super::direct::json_response(
                     StatusCode::OK,
-                    json!({ "ok": st < 400, "status": st, "dryRun": true, "preview": data }),
+                    json!({
+                        "ok": st < 400,
+                        "status": st,
+                        "dryRun": true,
+                        "preview": data,
+                        "marketingOffers": marketing,
+                    }),
                 )
             }
             Err(e) => super::direct::json_response(
@@ -681,5 +689,230 @@ pub async fn claim_account(state: &StandaloneState, val: &Value) -> Response {
             StatusCode::BAD_GATEWAY,
             json!({ "ok": false, "error": e.to_string() }),
         ),
+    }
+}
+
+/// Best-effort ZCode desktop activity report (`app_launch`, `app_daily_active`).
+pub(super) async fn report_app_activity(
+    client: &reqwest::Client,
+    exit: &super::compatible_exit::Exit,
+    base: &str,
+    headers: &reqwest::header::HeaderMap,
+    jwt: &str,
+    device_mid: &str,
+    ver: &str,
+) {
+    let claims = super::native_zai_client::decode_jwt_claims(jwt);
+    let user_id = claims
+        .get("user_id")
+        .or_else(|| claims.get("sub"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let url = format!("{base}/event/report");
+    let os_cat = if cfg!(windows) { "windows" } else { "linux" };
+    let os_ver = if cfg!(windows) {
+        "Windows 11 Pro"
+    } else {
+        "Linux"
+    };
+    for element_name in ["app_launch", "app_daily_active"] {
+        let Ok(req) = super::native_exit_resolver::request_for_exit(
+            client,
+            exit,
+            reqwest::Method::POST,
+            &url,
+        ) else {
+            return;
+        };
+        let body = json!({
+            "client_timezone": "UTC",
+            "client_language": "en-US",
+            "event_text": "",
+            "user_id": user_id,
+            "screen_resolution": "1920x1080",
+            "app_version": ver,
+            "device_os_category": os_cat,
+            "device_os_version": os_ver,
+            "device_mid": device_mid,
+            "mac_id": "",
+            "marketing_params": "{\"utm_source\":\"z.ai\"}",
+            "event_id": uuid::Uuid::new_v4().to_string(),
+            "element_name": element_name,
+            "event_region": "app",
+            "event_type": "view",
+            "event_extra_detail": {},
+        });
+        let _ = req
+            .headers(headers.clone())
+            .timeout(std::time::Duration::from_secs(15))
+            .json(&body)
+            .send()
+            .await;
+    }
+}
+
+/// Parses claimable `zcode-*` offers from `GET /marketing/touch?seq=0`.
+pub(super) async fn fetch_marketing_offers(
+    client: &reqwest::Client,
+    exit: &super::compatible_exit::Exit,
+    base: &str,
+    headers: &reqwest::header::HeaderMap,
+) -> Vec<Value> {
+    let url = format!("{base}/marketing/touch?seq=0");
+    let Ok(req) =
+        super::native_exit_resolver::request_for_exit(client, exit, reqwest::Method::GET, &url)
+    else {
+        return Vec::new();
+    };
+    let Ok(resp) = req
+        .headers(headers.clone())
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(doc) = resp.json::<Value>().await else {
+        return Vec::new();
+    };
+    let Some(deliveries) = doc.pointer("/data/deliveries").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut offers = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for delivery in deliveries {
+        let campaign_id = delivery
+            .get("campaign_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        for slot in ["banner", "popup"] {
+            let Some(content) = delivery.get(slot) else {
+                continue;
+            };
+            let Some(buttons) = content.get("buttons").and_then(Value::as_array) else {
+                continue;
+            };
+            for button in buttons {
+                let Some(action) = button.get("action") else {
+                    continue;
+                };
+                if action.get("type").and_then(Value::as_str) != Some("claim_zcode_plan") {
+                    continue;
+                }
+                let pid = action
+                    .pointer("/args/plan_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if pid.is_empty() || !seen.insert(pid.to_owned()) {
+                    continue;
+                }
+                let mut name = pid;
+                for k in ["background", "hero"] {
+                    if content.pointer(&format!("/{k}/args/zcode_plan/plan_id")).and_then(Value::as_str)
+                        == Some(pid)
+                        && let Some(n) = content
+                            .pointer(&format!("/{k}/args/zcode_plan/name"))
+                            .and_then(Value::as_str)
+                    {
+                        name = n;
+                        break;
+                    }
+                }
+                let mut offer = json!({
+                    "planId": pid,
+                    "name": name,
+                    "source": "marketing",
+                });
+                if !campaign_id.is_empty() {
+                    offer["campaignId"] = json!(campaign_id);
+                }
+                offers.push(offer);
+            }
+        }
+    }
+    offers
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn reports_activity_and_parses_marketing_offers() {
+        use axum::{Json, Router, routing::{get, post}};
+        use tokio::net::TcpListener;
+
+        let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let ev = events.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+
+        let app = Router::new()
+            .route(
+                "/event/report",
+                post(move |Json(body): Json<Value>| {
+                    let ev = ev.clone();
+                    async move {
+                        if let Some(name) = body.get("element_name").and_then(Value::as_str) {
+                            ev.lock().unwrap().push(name.to_owned());
+                        }
+                        Json(json!({ "code": 0 }))
+                    }
+                }),
+            )
+            .route(
+                "/marketing/touch",
+                get(|| async {
+                    Json(json!({
+                        "code": 0,
+                        "data": {
+                            "deliveries": [
+                                {
+                                    "campaign_id": "camp-1",
+                                    "banner": {
+                                        "hero": { "args": { "zcode_plan": { "plan_id": "zcode-start", "name": "Start Plan" } } },
+                                        "buttons": [
+                                            { "action": { "type": "claim_zcode_plan", "args": { "plan_id": "zcode-start" } } },
+                                            { "action": { "type": "open_url", "args": { "url": "https://example.test" } } }
+                                        ]
+                                    },
+                                    "popup": {
+                                        "buttons": [
+                                            { "action": { "type": "claim_zcode_plan", "args": { "plan_id": "zcode-start" } } },
+                                            { "action": { "type": "claim_zcode_plan", "args": { "plan_id": "zcode-weekend" } } }
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    }))
+                }),
+            );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let exit = super::super::compatible_exit::Exit::Direct {};
+        let headers = reqwest::header::HeaderMap::new();
+
+        report_app_activity(&client, &exit, &base, &headers, "", "mid-1", "1.0.0").await;
+        let recorded = events.lock().unwrap().clone();
+        assert_eq!(recorded, vec!["app_launch", "app_daily_active"]);
+
+        let offers = fetch_marketing_offers(&client, &exit, &base, &headers).await;
+        assert_eq!(offers.len(), 2);
+        assert_eq!(offers[0]["planId"], "zcode-start");
+        assert_eq!(offers[0]["name"], "Start Plan");
+        assert_eq!(offers[0]["campaignId"], "camp-1");
+        assert_eq!(offers[1]["planId"], "zcode-weekend");
+        assert_eq!(offers[1]["name"], "zcode-weekend");
     }
 }
