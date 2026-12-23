@@ -617,7 +617,7 @@ pub async fn handle_route(
     action: &str,
     val: Value,
 ) -> (axum::http::StatusCode, Value) {
-    let mut settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let (acct, token, email, worker_name) = creds_from_body_or_settings(&val, &settings, scope);
     let ep = MailEndpoints::default();
     let mail_route = settings
@@ -657,8 +657,11 @@ pub async fn handle_route(
                     if let Some(resolved) = doc.get("accountId").and_then(Value::as_str)
                         && !resolved.is_empty()
                     {
-                        persist_account_id(&mut settings, scope, resolved);
-                        let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+                        let resolved = resolved.to_owned();
+                        let _ = crate::storage::update_settings(&state.backend.state_dir, |s| {
+                            persist_account_id(s, scope, &resolved);
+                            Ok::<_, ()>(())
+                        });
                     }
                     Ok(doc)
                 }
@@ -690,48 +693,51 @@ pub async fn handle_route(
                     if doc.get("needsConfirmation").and_then(Value::as_bool) == Some(true) {
                         return (axum::http::StatusCode::OK, doc);
                     }
-                    if let Some(resolved) = doc.get("accountId").and_then(Value::as_str) {
-                        persist_account_id(&mut settings, scope, resolved);
-                    }
-                    let dom = doc.get("domain").and_then(Value::as_str).unwrap_or("");
-                    let zid = doc.get("zoneId").and_then(Value::as_str).unwrap_or("");
-                    let tag = doc.get("catchAllTag").and_then(Value::as_str).unwrap_or("");
-                    if let Some(m) = settings
-                        .get_mut(scope)
-                        .and_then(|s| s.get_mut("mail"))
-                        .and_then(Value::as_object_mut)
-                    {
-                        if m.get("activeDomain")
-                            .and_then(Value::as_str)
-                            .is_none_or(str::is_empty)
-                        {
-                            m.insert("activeDomain".into(), json!(dom));
+                    let resolved_opt = doc.get("accountId").and_then(Value::as_str).map(str::to_owned);
+                    let dom = doc.get("domain").and_then(Value::as_str).unwrap_or("").to_owned();
+                    let zid = doc.get("zoneId").and_then(Value::as_str).unwrap_or("").to_owned();
+                    let tag = doc.get("catchAllTag").and_then(Value::as_str).unwrap_or("").to_owned();
+                    let mut mail_pub = Value::Null;
+                    let _ = crate::storage::update_settings(&state.backend.state_dir, |s| {
+                        if let Some(resolved) = &resolved_opt {
+                            persist_account_id(s, scope, resolved);
                         }
-                        if let Some(arr) = m.get_mut("domains").and_then(Value::as_array_mut)
-                            && let Some(item) = arr.iter_mut().find(|d| {
-                                d.get("domain")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_ascii_lowercase)
-                                    .as_deref()
-                                    == Some(dom)
-                            })
-                            && let Some(obj) = item.as_object_mut()
+                        if let Some(m) = s
+                            .get_mut(scope)
+                            .and_then(|sc| sc.get_mut("mail"))
+                            .and_then(Value::as_object_mut)
                         {
-                            obj.insert("routingStatus".into(), json!("routed"));
-                            obj.insert("lastCheckedAt".into(), json!(now));
-                            if !zid.is_empty() {
-                                obj.insert("zoneId".into(), json!(zid));
+                            if m.get("activeDomain")
+                                .and_then(Value::as_str)
+                                .is_none_or(str::is_empty)
+                            {
+                                m.insert("activeDomain".into(), json!(dom));
                             }
-                            if !tag.is_empty() {
-                                obj.insert("catchAllTag".into(), json!(tag));
+                            if let Some(arr) = m.get_mut("domains").and_then(Value::as_array_mut)
+                                && let Some(item) = arr.iter_mut().find(|d| {
+                                    d.get("domain")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_ascii_lowercase)
+                                        .as_deref()
+                                        == Some(dom.as_str())
+                                })
+                                && let Some(obj) = item.as_object_mut()
+                            {
+                                obj.insert("routingStatus".into(), json!("routed"));
+                                obj.insert("lastCheckedAt".into(), json!(now));
+                                if !zid.is_empty() {
+                                    obj.insert("zoneId".into(), json!(zid));
+                                }
+                                if !tag.is_empty() {
+                                    obj.insert("catchAllTag".into(), json!(tag));
+                                }
+                                obj.remove("delivery");
+                                obj.remove("deliveryFingerprint");
                             }
-                            obj.remove("delivery");
-                            obj.remove("deliveryFingerprint");
                         }
-                    }
-                    let mail_pub =
-                        super::native_provider_ui_routes::public_mail_snapshot(scope, &settings);
-                    let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+                        mail_pub = super::native_provider_ui_routes::public_mail_snapshot(scope, s);
+                        Ok::<_, ()>(())
+                    });
                     if let Some(obj) = doc.as_object_mut() {
                         obj.insert("mail".into(), mail_pub);
                     }
@@ -783,40 +789,47 @@ pub async fn handle_route(
             .await
             {
                 Ok(mut doc) => {
-                    persist_account_id(&mut settings, scope, &resolved_acct);
                     let mut final_inbox = doc["inboxUrl"].as_str().unwrap_or("").to_owned();
                     let final_secret = doc["inboxSecret"].as_str().unwrap_or("").to_owned();
-                    if let Some(root) = settings.as_object_mut() {
-                        let sc = root.entry(scope).or_insert_with(|| json!({}));
-                        if let Some(sc_obj) = sc.as_object_mut() {
-                            let mail = sc_obj.entry("mail").or_insert_with(|| json!({}));
-                            if let Some(m) = mail.as_object_mut() {
-                                let existing_url = m
-                                    .get("inboxUrl")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .trim()
-                                    .to_owned();
-                                let is_custom = !existing_url.is_empty()
-                                    && url::Url::parse(&existing_url).ok().is_some_and(|u| {
-                                        u.host_str().is_some_and(|h| {
-                                            !h.to_ascii_lowercase().ends_with(".workers.dev")
-                                        })
-                                    });
-                                m.insert("workerName".into(), doc["workerName"].clone());
-                                m.insert("workerUrl".into(), doc["workerUrl"].clone());
-                                if is_custom {
-                                    final_inbox = normalize_inbox_url(&existing_url);
-                                    m.insert("inboxUrl".into(), json!(final_inbox));
-                                    doc["inboxUrl"] = json!(final_inbox);
-                                } else {
-                                    m.insert("inboxUrl".into(), doc["inboxUrl"].clone());
+                    let w_name = doc["workerName"].clone();
+                    let w_url = doc["workerUrl"].clone();
+                    let d_inbox = doc["inboxUrl"].clone();
+                    let d_secret = doc["inboxSecret"].clone();
+                    let _ = crate::storage::update_settings(&state.backend.state_dir, |s| {
+                        persist_account_id(s, scope, &resolved_acct);
+                        if let Some(root) = s.as_object_mut() {
+                            let sc = root.entry(scope).or_insert_with(|| json!({}));
+                            if let Some(sc_obj) = sc.as_object_mut() {
+                                let mail = sc_obj.entry("mail").or_insert_with(|| json!({}));
+                                if let Some(m) = mail.as_object_mut() {
+                                    let existing_url = m
+                                        .get("inboxUrl")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .trim()
+                                        .to_owned();
+                                    let is_custom = !existing_url.is_empty()
+                                        && url::Url::parse(&existing_url).ok().is_some_and(|u| {
+                                            u.host_str().is_some_and(|h| {
+                                                !h.to_ascii_lowercase().ends_with(".workers.dev")
+                                            })
+                                        });
+                                    m.insert("workerName".into(), w_name.clone());
+                                    m.insert("workerUrl".into(), w_url.clone());
+                                    if is_custom {
+                                        final_inbox = normalize_inbox_url(&existing_url);
+                                        m.insert("inboxUrl".into(), json!(final_inbox));
+                                    } else {
+                                        m.insert("inboxUrl".into(), d_inbox.clone());
+                                    }
+                                    m.insert("inboxSecret".into(), d_secret.clone());
+                                    m.insert("inboxOk".into(), json!(false));
                                 }
-                                m.insert("inboxSecret".into(), doc["inboxSecret"].clone());
-                                m.insert("inboxOk".into(), json!(false));
                             }
                         }
-                    }
+                        Ok::<_, ()>(())
+                    });
+                    doc["inboxUrl"] = json!(final_inbox);
                     let probe = test_inbox(&state.backend.client, exit, &final_inbox, &final_secret)
                         .await
                         .ok();
@@ -824,16 +837,18 @@ pub async fn handle_route(
                         .as_ref()
                         .and_then(|p| p.get("ok").and_then(Value::as_bool))
                         .unwrap_or(false);
-                    if let Some(m) = settings
-                        .get_mut(scope)
-                        .and_then(|s| s.get_mut("mail"))
-                        .and_then(Value::as_object_mut)
-                    {
-                        m.insert("inboxOk".into(), json!(probe_ok));
-                    }
-                    let mail_pub =
-                        super::native_provider_ui_routes::public_mail_snapshot(scope, &settings);
-                    let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+                    let mut mail_pub = Value::Null;
+                    let _ = crate::storage::update_settings(&state.backend.state_dir, |s| {
+                        if let Some(m) = s
+                            .get_mut(scope)
+                            .and_then(|sc| sc.get_mut("mail"))
+                            .and_then(Value::as_object_mut)
+                        {
+                            m.insert("inboxOk".into(), json!(probe_ok));
+                        }
+                        mail_pub = super::native_provider_ui_routes::public_mail_snapshot(scope, s);
+                        Ok::<_, ()>(())
+                    });
                     if let Some(obj) = doc.as_object_mut() {
                         obj.remove("inboxSecret");
                         obj.insert("probe".into(), probe.unwrap_or(Value::Null));
@@ -869,19 +884,22 @@ pub async fn handle_route(
             let res = test_inbox(&state.backend.client, exit, url, secret).await;
             if let Ok(ref doc) = res {
                 let ok = doc.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                if let Some(root) = settings.as_object_mut() {
-                    let sc = root.entry(scope).or_insert_with(|| json!({}));
-                    if let Some(sc_obj) = sc.as_object_mut() {
-                        let mail = sc_obj.entry("mail").or_insert_with(|| json!({}));
-                        if let Some(m) = mail.as_object_mut() {
-                            m.insert("inboxOk".into(), json!(ok));
-                            if let Some(u) = doc.get("inboxUrl").and_then(Value::as_str) {
-                                m.insert("inboxUrl".into(), json!(u));
+                let next_url = doc.get("inboxUrl").and_then(Value::as_str).map(str::to_owned);
+                let _ = crate::storage::update_settings(&state.backend.state_dir, |s| {
+                    if let Some(root) = s.as_object_mut() {
+                        let sc = root.entry(scope).or_insert_with(|| json!({}));
+                        if let Some(sc_obj) = sc.as_object_mut() {
+                            let mail = sc_obj.entry("mail").or_insert_with(|| json!({}));
+                            if let Some(m) = mail.as_object_mut() {
+                                m.insert("inboxOk".into(), json!(ok));
+                                if let Some(u) = &next_url {
+                                    m.insert("inboxUrl".into(), json!(u));
+                                }
                             }
                         }
                     }
-                }
-                let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+                    Ok::<_, ()>(())
+                });
             }
             res
         }

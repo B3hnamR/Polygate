@@ -375,70 +375,94 @@ pub async fn refresh_accounts(
     target_id: Option<&str>,
     now: u64,
 ) -> Response {
-    let mut settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let base = super::native_zai_client::zai_base_url(&settings);
     let ver = super::native_zai_client::zai_client_version(&settings);
     let exit = super::native_exit_resolver::resolve_exit(&settings, None, &state.proxies, now)
         .map(|(_, e)| e)
         .unwrap_or(super::compatible_exit::Exit::Direct {});
+    let targets: Vec<(String, String, String)> = settings
+        .pointer("/zai/accounts")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|acct| {
+                    let id = acct.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+                    let enabled = acct.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                    if !enabled || target_id.is_some_and(|t| t != id) {
+                        return None;
+                    }
+                    let tok = acct.get("token").and_then(Value::as_str).unwrap_or("").to_owned();
+                    if tok.is_empty() {
+                        return None;
+                    }
+                    let mid = acct
+                        .get("deviceMid")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("polygate")
+                        .to_owned();
+                    Some((id, tok, mid))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut updates: Vec<(String, Result<Value, String>)> = Vec::new();
     let mut refreshed = 0usize;
     let mut failed = 0usize;
-    if let Some(arr) = settings
-        .get_mut("zai")
-        .and_then(|z| z.get_mut("accounts"))
-        .and_then(Value::as_array_mut)
-    {
-        for acct in arr.iter_mut() {
-            let id = acct.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
-            let enabled = acct.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-            if !enabled || target_id.is_some_and(|t| t != id) {
-                continue;
-            }
-            let tok = acct.get("token").and_then(Value::as_str).unwrap_or("").to_owned();
-            let mid = acct
-                .get("deviceMid")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("polygate")
-                .to_owned();
-            if tok.is_empty() {
-                continue;
-            }
-            match super::native_zai_client::fetch_balance(
-                &state.backend.client,
-                &exit,
-                &base,
-                &ver,
-                &tok,
-                &mid,
-            )
-            .await
-            {
-                Ok(bal) => {
-                    if let Some(obj) = acct.as_object_mut() {
-                        if let Some(plans) = bal.get("plans") {
-                            obj.insert("plans".into(), plans.clone());
-                        }
-                        if let Some(balances) = bal.get("balances") {
-                            obj.insert("balances".into(), balances.clone());
-                        }
-                        obj.insert("checkedAt".into(), json!(now));
-                        obj.remove("quotaCheckError");
-                    }
-                    refreshed += 1;
-                }
-                Err(e) => {
-                    if let Some(obj) = acct.as_object_mut() {
-                        obj.insert("quotaCheckError".into(), json!(e));
-                    }
-                    failed += 1;
-                }
-            }
+    for (id, tok, mid) in targets {
+        let res = super::native_zai_client::fetch_balance(
+            &state.backend.client,
+            &exit,
+            &base,
+            &ver,
+            &tok,
+            &mid,
+        )
+        .await;
+        if res.is_ok() {
+            refreshed += 1;
+        } else {
+            failed += 1;
         }
+        updates.push((id, res));
     }
-    if refreshed > 0 || failed > 0 {
-        let snap = settings.clone();
-        if crate::storage::save_settings(&state.backend.state_dir, settings).is_ok() {
+    if !updates.is_empty() {
+        let mut updated_snap = None;
+        let saved = crate::storage::update_settings(&state.backend.state_dir, |s| {
+            if let Some(arr) = s
+                .get_mut("zai")
+                .and_then(|z| z.get_mut("accounts"))
+                .and_then(Value::as_array_mut)
+            {
+                for (id, res) in &updates {
+                    if let Some(obj) = arr
+                        .iter_mut()
+                        .find(|a| a.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                        .and_then(Value::as_object_mut)
+                    {
+                        match res {
+                            Ok(bal) => {
+                                if let Some(plans) = bal.get("plans") {
+                                    obj.insert("plans".into(), plans.clone());
+                                }
+                                if let Some(balances) = bal.get("balances") {
+                                    obj.insert("balances".into(), balances.clone());
+                                }
+                                obj.insert("checkedAt".into(), json!(now));
+                                obj.remove("quotaCheckError");
+                            }
+                            Err(e) => {
+                                obj.insert("quotaCheckError".into(), json!(e));
+                            }
+                        }
+                    }
+                }
+            }
+            updated_snap = Some(s.clone());
+            Ok::<_, ()>(())
+        });
+        if let (Ok(Ok(())), Some(snap)) = (saved, updated_snap) {
             account_store::sync_into_pool(&snap, "zai", &state.providers.zai.pool);
         }
     }

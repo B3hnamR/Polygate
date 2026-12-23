@@ -321,7 +321,7 @@ pub async fn handle_relay_deploy(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_ascii_lowercase();
-    let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+    let Some(settings) = crate::storage::load_settings(&state.backend.state_dir) else {
         return (
             axum::http::StatusCode::BAD_REQUEST,
             json!({ "error": "no_settings" }),
@@ -458,34 +458,38 @@ pub async fn handle_relay_deploy(
             if let Some(only) = &r.only {
                 route["only"] = json!(only);
             }
-            if let Some(root) = settings.as_object_mut() {
-                let routes = root.entry("routes").or_insert_with(|| json!([]));
-                if !routes.is_array() {
-                    *routes = json!([]);
-                }
-                if let Some(arr) = routes.as_array_mut() {
-                    arr.push(route);
-                }
-                if val.get("remember").and_then(Value::as_bool) == Some(true) && !use_saved {
-                    let tokens = root.entry("deployTokens").or_insert_with(|| json!({}));
-                    if !tokens.is_object() {
-                        *tokens = json!({});
+            let remember = val.get("remember").and_then(Value::as_bool) == Some(true) && !use_saved;
+            let acct_opt = r.account.clone();
+            let _ = crate::storage::update_settings(&state.backend.state_dir, |s| {
+                if let Some(root) = s.as_object_mut() {
+                    let routes = root.entry("routes").or_insert_with(|| json!([]));
+                    if !routes.is_array() {
+                        *routes = json!([]);
                     }
-                    if let Some(map) = tokens.as_object_mut() {
-                        map.insert(platform.clone(), json!(token));
+                    if let Some(arr) = routes.as_array_mut() {
+                        arr.push(route);
                     }
-                    if let Some(acct) = &r.account {
-                        let accts = root.entry("deployAccounts").or_insert_with(|| json!({}));
-                        if !accts.is_object() {
-                            *accts = json!({});
+                    if remember {
+                        let tokens = root.entry("deployTokens").or_insert_with(|| json!({}));
+                        if !tokens.is_object() {
+                            *tokens = json!({});
                         }
-                        if let Some(map) = accts.as_object_mut() {
-                            map.insert(platform, json!(acct));
+                        if let Some(map) = tokens.as_object_mut() {
+                            map.insert(platform.clone(), json!(token));
+                        }
+                        if let Some(acct) = &acct_opt {
+                            let accts = root.entry("deployAccounts").or_insert_with(|| json!({}));
+                            if !accts.is_object() {
+                                *accts = json!({});
+                            }
+                            if let Some(map) = accts.as_object_mut() {
+                                map.insert(platform.clone(), json!(acct));
+                            }
                         }
                     }
                 }
-            }
-            let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+                Ok::<_, ()>(())
+            });
             (
                 axum::http::StatusCode::OK,
                 json!({
@@ -508,7 +512,7 @@ pub async fn handle_relay_update(
     val: Value,
 ) -> (axum::http::StatusCode, Value) {
     let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-    let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+    let Some(settings) = crate::storage::load_settings(&state.backend.state_dir) else {
         return (
             axum::http::StatusCode::BAD_REQUEST,
             json!({ "error": "no_settings" }),
@@ -625,23 +629,28 @@ pub async fn handle_relay_update(
     .await
     {
         Ok(r) => {
-            if let Some(arr) = settings.get_mut("routes").and_then(Value::as_array_mut)
-                && let Some(target) = arr
-                    .iter_mut()
-                    .find(|x| x.get("id").and_then(Value::as_str) == Some(id))
-                && let Some(obj) = target.as_object_mut()
-            {
-                obj.insert("url".into(), json!(r.url));
-                if r.buffered {
-                    obj.insert("buffered".into(), json!(true));
-                } else {
-                    obj.remove("buffered");
+            let next_url = r.url.clone();
+            let buffered = r.buffered;
+            let reachable = r.reachable;
+            let _ = crate::storage::update_settings(&state.backend.state_dir, |s| {
+                if let Some(arr) = s.get_mut("routes").and_then(Value::as_array_mut)
+                    && let Some(target) = arr
+                        .iter_mut()
+                        .find(|x| x.get("id").and_then(Value::as_str) == Some(id))
+                    && let Some(obj) = target.as_object_mut()
+                {
+                    obj.insert("url".into(), json!(next_url));
+                    if buffered {
+                        obj.insert("buffered".into(), json!(true));
+                    } else {
+                        obj.remove("buffered");
+                    }
+                    if reachable {
+                        obj.insert("status".into(), json!("healthy"));
+                    }
                 }
-                if r.reachable {
-                    obj.insert("status".into(), json!("healthy"));
-                }
-            }
-            let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+                Ok::<_, ()>(())
+            });
             (
                 axum::http::StatusCode::OK,
                 json!({
@@ -664,7 +673,7 @@ pub async fn handle_relay_remove(
     val: Value,
 ) -> (axum::http::StatusCode, Value) {
     let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-    let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+    let Some(settings) = crate::storage::load_settings(&state.backend.state_dir) else {
         return (
             axum::http::StatusCode::BAD_REQUEST,
             json!({ "error": "no_settings" }),
@@ -749,10 +758,14 @@ pub async fn handle_relay_remove(
             }
         }
     }
-    if let Some(arr) = settings.get_mut("routes").and_then(Value::as_array_mut) {
-        arr.retain(|r| r.get("id").and_then(Value::as_str) != Some(id));
-    }
-    if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+    if crate::storage::update_settings(&state.backend.state_dir, |s| {
+        if let Some(arr) = s.get_mut("routes").and_then(Value::as_array_mut) {
+            arr.retain(|r| r.get("id").and_then(Value::as_str) != Some(id));
+        }
+        Ok::<_, ()>(())
+    })
+    .is_err()
+    {
         return (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "error": "save_failed" }),
