@@ -4,7 +4,6 @@
 #![allow(dead_code)]
 use super::native_server::StandaloneState;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 
 const PSIPHON_KNOWN: &[&str] = &[
     "BE", "CA", "CH", "DE", "DK", "ES", "FR", "GB", "IE", "IN", "IT", "JP", "NL", "NO", "PL", "SE",
@@ -63,155 +62,16 @@ fn route_flags(settings: &Value, route_id: &str) -> Value {
     })
 }
 
-pub fn warp_status(state: &StandaloneState, settings: &Value) -> Value {
-    let cfg = settings.get("warp");
-    let st = state.providers.warp.status();
-    let running = st.state == super::vpn_supervisor::HelperState::Running;
-    let bin = super::native_vpn_live::binary_name("warp");
-    let found = super::native_vpn_live::find_binary(bin);
-    let installed = found.is_some();
-    let helper_path = str_or(
-        cfg,
-        "helperPath",
-        &found
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-    );
-    json!({
-        "engine": "embedded",
-        "connected": running,
-        "host": "127.0.0.1",
-        "state": if running { "connected" } else { "disconnected" },
-        "busy": false,
-        "port": u64_or(cfg, "port", 40000),
-        "helper": { "path": helper_path, "installed": installed, "kind": "usque" },
-        "egress": null,
-        "tunnels": [],
-        "progress": { "percent": 0, "stage": "", "message": "" },
-        "lastError": st.last_error.unwrap_or_default(),
-        "autoStart": bool_or(cfg, "autoStart", false),
-        "pool": u64_or(cfg, "pool", 1),
-        "rotateMinutes": u64_or(cfg, "rotateMinutes", 0),
-        "platform": std::env::consts::OS,
-        "canRotate": installed && running,
-        "canSetHelper": false,
-        "config": {
-            "helperPath": helper_path,
-            "endpoint": str_or(cfg, "endpoint", ""),
-            "split": str_or(cfg, "split", "auto"),
-        },
-        "install": {
-            "kind": "usque",
-            "automatic": false,
-            "note": if installed {
-                "usque helper detected."
-            } else {
-                "Native WARP tunnel helper (usque) is not installed."
-            },
-        },
-    })
+pub fn warp_status(_state: &StandaloneState, settings: &Value) -> Value {
+    super::native_warp::status(settings)
 }
 
-pub fn psiphon_status(state: &StandaloneState, settings: &Value) -> Value {
-    let cfg = settings.get("psiphon");
-    let st = state.providers.psiphon.status();
-    let running = st.state == super::vpn_supervisor::HelperState::Running;
-    let found = super::native_vpn_live::find_binary(super::native_vpn_live::binary_name("psiphon"));
-    let installed = found.is_some();
-    let regions = arr_strings(cfg, "regions");
-    let saved_avail = arr_strings(cfg, "available");
-    let mut avail_set: BTreeSet<String> = if saved_avail.is_empty() {
-        PSIPHON_KNOWN.iter().map(|s| (*s).to_owned()).collect()
-    } else {
-        saved_avail.into_iter().collect()
-    };
-    for r in &regions {
-        avail_set.insert(r.clone());
-    }
-    let available: Vec<String> = avail_set.into_iter().collect();
-    json!({
-        "installed": installed,
-        "problem": if installed {
-            ""
-        } else {
-            "Native Psiphon tunnel helper (psiphon-tunnel-core) is not installed."
-        },
-        "platform": std::env::consts::OS,
-        "busy": "",
-        "lastError": st.last_error.unwrap_or_default(),
-        "running": running,
-        "live": usize::from(running),
-        "config": {
-            "enabled": bool_or(cfg, "enabled", false),
-            "autoStart": bool_or(cfg, "autoStart", false),
-            "regions": regions,
-            "mode": str_or(cfg, "mode", "spread"),
-            "pinned": str_or(cfg, "pinned", ""),
-            "skip": bool_or(cfg, "skip", true),
-            "renew": bool_or(cfg, "renew", false),
-        },
-        "available": available,
-        "updatedAt": u64_or(cfg, "updatedAt", 0),
-        "regions": [],
-        "spent": 0,
-        "route": route_flags(settings, "psiphon"),
-    })
+pub fn psiphon_status(_state: &StandaloneState, settings: &Value) -> Value {
+    super::native_psiphon::status(settings)
 }
 
-pub fn surfshark_status(state: &StandaloneState, settings: &Value) -> Value {
-    let cfg = settings.get("surfshark");
-    let st = state.providers.surfshark.status();
-    let running = st.state == super::vpn_supervisor::HelperState::Running;
-    let found =
-        super::native_vpn_live::find_binary(super::native_vpn_live::binary_name("surfshark"));
-    let installed = found.is_some();
-    let pub_key = cfg
-        .and_then(|c| c.get("publicKey").or_else(|| c.pointer("/keys/publicKey")))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let has_keys = !pub_key.is_empty()
-        || cfg
-            .and_then(|c| c.get("privateKey"))
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty())
-        || cfg
-            .and_then(|c| c.get("keys"))
-            .and_then(Value::as_array)
-            .is_some_and(|a| !a.is_empty());
-    let servers = cfg
-        .and_then(|c| c.get("servers"))
-        .filter(|v| v.is_array())
-        .cloned()
-        .unwrap_or_else(|| json!([]));
-    json!({
-        "installed": installed,
-        "problem": if installed {
-            ""
-        } else {
-            "Native Surfshark WireGuard helper (wireproxy) is not installed."
-        },
-        "platform": std::env::consts::OS,
-        "busy": "",
-        "lastError": st.last_error.unwrap_or_default(),
-        "running": running,
-        "live": usize::from(running),
-        "keys": { "saved": has_keys, "publicKey": pub_key },
-        "config": {
-            "enabled": bool_or(cfg, "enabled", false),
-            "autoStart": bool_or(cfg, "autoStart", false),
-            "regions": arr_strings(cfg, "regions"),
-            "mode": str_or(cfg, "mode", "spread"),
-            "pinned": str_or(cfg, "pinned", ""),
-            "skip": bool_or(cfg, "skip", true),
-            "renew": bool_or(cfg, "renew", false),
-        },
-        "servers": servers,
-        "updatedAt": u64_or(cfg, "updatedAt", 0),
-        "regions": [],
-        "spent": 0,
-        "route": route_flags(settings, "surfshark"),
-    })
+pub fn surfshark_status(_state: &StandaloneState, settings: &Value) -> Value {
+    super::native_surfshark::status(settings)
 }
 
 pub fn pool_config(settings: &Value) -> Value {

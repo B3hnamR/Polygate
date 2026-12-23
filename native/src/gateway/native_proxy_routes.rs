@@ -283,54 +283,105 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            if let Some(root) = settings.as_object_mut() {
-                let sf = root.entry("surfshark").or_insert_with(|| json!({}));
-                if let (Some(dst), Some(src)) = (sf.as_object_mut(), val.as_object()) {
-                    for k in ["privateKey", "publicKey", "address"] {
-                        if let Some(v) = src.get(k) {
-                            if k == "privateKey" && v.as_str() == Some("••••••••") {
-                                continue;
-                            }
-                            dst.insert(k.to_owned(), v.clone());
-                        }
-                    }
-                }
-            }
-            let status_doc = super::native_vpn_status::surfshark_status(state, &settings);
-            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-                return Some(super::direct::json_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "error": "save_failed" }),
+            let priv_in = val
+                .get("privateKey")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let pub_in = val
+                .get("publicKey")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let addr_in = val
+                .get("address")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if priv_in.is_empty() {
+                return Some(bad_req(
+                    "Paste the private key from your Surfshark account.",
                 ));
             }
-            Some(ok_json(status_doc))
+            let mut derived_pub: Option<String> = None;
+            if priv_in != "••••••••" {
+                let d = match super::native_vpn_common::derive_x25519_public_key(priv_in) {
+                    Ok(k) => k,
+                    Err(_) => {
+                        return Some(bad_req(
+                            "That is not a WireGuard private key: it is 44 characters ending in \"=\". Copy it again from your Surfshark account.",
+                        ));
+                    }
+                };
+                if !pub_in.is_empty() && pub_in != d {
+                    return Some(bad_req(
+                        "The public key does not belong to this private key. Copy both from the same key pair in your Surfshark account.",
+                    ));
+                }
+                derived_pub = Some(d);
+            }
+            let mut status_doc = Value::Null;
+            let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
+                let root = settings.as_object_mut().ok_or("corrupt_settings")?;
+                let sf = root.entry("surfshark").or_insert_with(|| json!({}));
+                if let Some(dst) = sf.as_object_mut() {
+                    if let Some(d) = &derived_pub {
+                        dst.insert("privateKey".into(), json!(priv_in));
+                        dst.insert("publicKey".into(), json!(d));
+                    }
+                    if let Some(a) = addr_in {
+                        dst.insert("address".into(), json!(a));
+                    } else if dst
+                        .get("address")
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty)
+                    {
+                        dst.insert("address".into(), json!("10.14.0.2/16"));
+                    }
+                }
+                status_doc = super::native_surfshark::status(settings);
+                Ok::<_, &'static str>(())
+            });
+            match res {
+                Ok(Ok(())) => Some(ok_json(status_doc)),
+                Ok(Err(e)) => Some(bad_req(e)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(bad_req("no_settings")),
+                Err(_) => Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "save_failed" }),
+                )),
+            }
         }
         (&Method::POST, "/admin/surfshark/keys/remove") => {
             let val = read_json(body).await.unwrap_or(json!({}));
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            if let Some(sf) = settings.get_mut("surfshark").and_then(Value::as_object_mut) {
-                if id.is_empty() {
-                    sf.remove("privateKey");
-                    sf.remove("publicKey");
-                    sf.remove("address");
-                }
-                if let Some(arr) = sf.get_mut("keys").and_then(Value::as_array_mut) {
-                    arr.retain(|k| k.get("id").and_then(Value::as_str) != Some(id));
-                }
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+            if id.is_empty() {
+                let _ = super::native_surfshark::disconnect(state);
             }
-            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-                return Some(super::direct::json_response(
+            let mut status_doc = Value::Null;
+            let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
+                if let Some(sf) = settings.get_mut("surfshark").and_then(Value::as_object_mut) {
+                    if id.is_empty() {
+                        sf.remove("privateKey");
+                        sf.remove("publicKey");
+                        sf.remove("address");
+                    }
+                    if let Some(arr) = sf.get_mut("keys").and_then(Value::as_array_mut) {
+                        arr.retain(|k| k.get("id").and_then(Value::as_str) != Some(id.as_str()));
+                    }
+                }
+                status_doc = super::native_surfshark::status(settings);
+                Ok::<_, &'static str>(())
+            });
+            match res {
+                Ok(Ok(())) => Some(ok_json(status_doc)),
+                Ok(Err(e)) => Some(bad_req(e)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(bad_req("no_settings")),
+                Err(_) => Some(super::direct::json_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     json!({ "error": "save_failed" }),
-                ));
+                )),
             }
-            Some(ok_json(json!({ "ok": true })))
         }
         _ => None,
     }

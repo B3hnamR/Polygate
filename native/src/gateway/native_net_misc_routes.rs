@@ -22,6 +22,13 @@ async fn read_json(body: Body) -> Result<Value, Response> {
     serde_json::from_slice(&bytes).map_err(|_| bad_req("bad_json"))
 }
 
+fn vpn_resp((st, doc): (u16, Value)) -> Response {
+    super::direct::json_response(
+        StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_GATEWAY),
+        doc,
+    )
+}
+
 fn bad_req(msg: &str) -> Response {
     super::direct::json_response(StatusCode::BAD_REQUEST, json!({ "error": msg }))
 }
@@ -252,75 +259,68 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            Some(update_section(state, "psiphon", v))
+            Some(vpn_resp(super::native_psiphon::apply_settings(state, v)))
         }
         (&Method::POST, "/admin/surfshark/settings") => {
             let v = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            Some(update_section(state, "surfshark", v))
+            Some(vpn_resp(super::native_surfshark::apply_settings(state, v)))
         }
         (&Method::GET, "/admin/surfshark/keys")
         | (&Method::POST, "/admin/surfshark/keys")
         | (&Method::POST, "/admin/surfshark/keys/remove") => {
             super::native_proxy_routes::try_handle(state, method, path, body).await
         }
-        (&Method::POST, "/admin/warp/connect")
-        | (&Method::POST, "/admin/psiphon/connect")
-        | (&Method::POST, "/admin/surfshark/connect") => {
-            let service = if path.contains("/warp/") {
-                "warp"
-            } else if path.contains("/psiphon/") {
-                "psiphon"
-            } else {
-                "surfshark"
-            };
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            Some(ok_json(super::native_vpn_live::connect_service(
-                state, service, &settings,
-            )))
+        (&Method::POST, "/admin/warp/connect") => {
+            Some(vpn_resp(super::native_warp::connect(state, false).await))
+        }
+        (&Method::POST, "/admin/psiphon/connect") => {
+            Some(vpn_resp(super::native_psiphon::connect(state).await))
+        }
+        (&Method::POST, "/admin/surfshark/connect") => {
+            Some(vpn_resp(super::native_surfshark::connect(state).await))
         }
         (&Method::POST, "/admin/warp/install") => {
-            let binary = super::native_vpn_live::binary_name("warp");
-            match super::native_vpn_live::find_binary(binary) {
-                Some(p) => Some(ok_json(json!({
-                    "ok": true,
-                    "installed": true,
-                    "path": p.to_string_lossy(),
-                    "binary": binary,
-                }))),
-                None => Some(ok_json(json!({
-                    "ok": false,
-                    "installed": false,
-                    "binary": binary,
-                    "error": format!("{binary} is not installed on this machine"),
-                }))),
-            }
-        }
-        (&Method::POST, "/admin/warp/rotate")
-        | (&Method::POST, "/admin/psiphon/renew")
-        | (&Method::POST, "/admin/surfshark/renew") => {
-            let svc = if path.contains("warp") {
-                "warp"
-            } else if path.contains("psiphon") {
-                "psiphon"
-            } else {
-                "surfshark"
-            };
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            Some(ok_json(super::native_vpn_live::rotate_service(
-                state, svc, &s,
-            )))
+            let cfg_p = s.pointer("/warp/helperPath").and_then(Value::as_str);
+            let binary = super::native_vpn_live::binary_name("warp");
+            Some(match super::native_vpn_common::find_usque(cfg_p) {
+                Some(p) => {
+                    let mut doc = super::native_warp::status(&s);
+                    if let Some(o) = doc.as_object_mut() {
+                        o.insert("ok".into(), json!(true));
+                        o.insert("installed".into(), json!(true));
+                        o.insert("path".into(), json!(p.to_string_lossy()));
+                        o.insert("binary".into(), json!(binary));
+                    }
+                    ok_json(doc)
+                }
+                None => vpn_resp((
+                    503,
+                    json!({ "ok": false, "installed": false, "binary": binary, "error": format!("{binary} is not installed on this machine") }),
+                )),
+            })
         }
-        (&Method::POST, "/admin/psiphon/update") | (&Method::POST, "/admin/surfshark/update") => {
-            let svc = if path.contains("psiphon") {
-                "psiphon"
-            } else {
-                "surfshark"
-            };
-            Some(ok_json(super::native_vpn_live::update_status(svc)))
+        (&Method::POST, "/admin/warp/rotate") => {
+            Some(vpn_resp(super::native_warp::rotate(state).await))
+        }
+        (&Method::POST, "/admin/psiphon/renew") => {
+            let v = read_json(body).await.unwrap_or(json!({}));
+            let reg = v.get("region").and_then(Value::as_str).unwrap_or("");
+            Some(vpn_resp(super::native_psiphon::renew(state, reg).await))
+        }
+        (&Method::POST, "/admin/surfshark/renew") => {
+            let v = read_json(body).await.unwrap_or(json!({}));
+            let reg = v.get("region").and_then(Value::as_str).unwrap_or("");
+            Some(vpn_resp(super::native_surfshark::renew(state, reg).await))
+        }
+        (&Method::POST, "/admin/psiphon/update") => {
+            Some(vpn_resp(super::native_psiphon::update_nodes(state).await))
+        }
+        (&Method::POST, "/admin/surfshark/update") => {
+            Some(vpn_resp(super::native_surfshark::update_servers(state).await))
         }
         // --- Proxies, pool, relays ---
         (&Method::POST, "/admin/proxies/import")

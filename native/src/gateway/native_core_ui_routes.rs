@@ -667,16 +667,13 @@ pub async fn try_handle(
             )))
         }
         (&Method::POST, "/admin/warp/disconnect") => {
-            state.providers.warp.stop();
-            Some(ok_json(json!({ "ok": true })))
+            Some(ok_json(super::native_warp::disconnect(state)))
         }
         (&Method::POST, "/admin/psiphon/disconnect") => {
-            state.providers.psiphon.stop();
-            Some(ok_json(json!({ "ok": true })))
+            Some(ok_json(super::native_psiphon::disconnect(state)))
         }
         (&Method::POST, "/admin/surfshark/disconnect") => {
-            state.providers.surfshark.stop();
-            Some(ok_json(json!({ "ok": true })))
+            Some(ok_json(super::native_surfshark::disconnect(state)))
         }
         (&Method::POST, "/admin/mcp/settings") => {
             let val = match read_json(body).await {

@@ -24,6 +24,25 @@ pub fn resolve_exit(
         return Ok((route_id.to_owned(), Exit::Proxy { url: entry.url }));
     }
 
+    if matches!(route_id, "psiphon" | "surfshark" | "warp") {
+        let port = match route_id {
+            "psiphon" => super::native_psiphon::pick_live_port(settings),
+            "surfshark" => super::native_surfshark::pick_live_port(settings),
+            _ => super::native_warp::pick_live_port(settings),
+        };
+        if let Some(p) = port {
+            return Ok((
+                route_id.to_owned(),
+                Exit::Proxy {
+                    url: format!("socks5h://127.0.0.1:{p}"),
+                },
+            ));
+        }
+        return Err(format!(
+            "Selected VPN route '{route_id}' is not connected"
+        ));
+    }
+
     let routes = settings.get("routes").and_then(Value::as_array);
     let found = routes.and_then(|arr| {
         arr.iter()
@@ -40,6 +59,30 @@ pub fn resolve_exit(
             }
             let kind = r.get("kind").and_then(Value::as_str).unwrap_or("direct");
             let url = r.get("url").and_then(Value::as_str).unwrap_or("");
+            if url.starts_with("psiphon://")
+                || url.starts_with("surfshark://")
+                || url.starts_with("warp://")
+            {
+                let (label, port) = if url.starts_with("psiphon://") {
+                    ("psiphon", super::native_psiphon::pick_live_port(settings))
+                } else if url.starts_with("surfshark://") {
+                    (
+                        "surfshark",
+                        super::native_surfshark::pick_live_port(settings),
+                    )
+                } else {
+                    ("warp", super::native_warp::pick_live_port(settings))
+                };
+                return match port {
+                    Some(p) => Ok((
+                        route_id.to_owned(),
+                        Exit::Proxy {
+                            url: format!("socks5h://127.0.0.1:{p}"),
+                        },
+                    )),
+                    None => Err(format!("Selected VPN route '{label}' is not connected")),
+                };
+            }
             match kind {
                 "direct" => Ok((route_id.to_owned(), Exit::Direct {})),
                 "proxy" | "warp" | "psiphon" | "surfshark" => {

@@ -1,0 +1,255 @@
+//! Unit tests for native Psiphon, Surfshark, WARP engines, X25519 key derivation,
+//! bundled helper discovery, managed route lifecycle, and strict exit isolation.
+use super::compatible_exit::Exit;
+use super::native_exit_resolver::resolve_exit;
+use super::native_psiphon;
+use super::native_surfshark;
+use super::native_vpn_common;
+use super::native_warp;
+use super::proxy_pool::ProxyPool;
+use serde_json::json;
+use std::fs;
+use std::path::Path;
+
+fn hex_to_bytes_32(hex: &str) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        out[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    out
+}
+
+fn b64_std_32(raw: &[u8; 32]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(44);
+    for chunk in raw.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[test]
+fn derives_rfc7748_x25519_public_key_and_rejects_invalid_keys() {
+    // RFC 7748 Section 6.1 test vector (Alice).
+    let priv_bytes =
+        hex_to_bytes_32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+    let expected_pub_bytes =
+        hex_to_bytes_32("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
+    let priv_b64 = b64_std_32(&priv_bytes);
+    let expected_pub_b64 = b64_std_32(&expected_pub_bytes);
+
+    let derived = native_vpn_common::derive_x25519_public_key(&priv_b64).unwrap();
+    assert_eq!(derived, expected_pub_b64);
+    assert!(native_vpn_common::is_valid_wg_key(&priv_b64));
+    assert!(!native_vpn_common::is_valid_wg_key("not-a-key"));
+    assert!(native_vpn_common::derive_x25519_public_key("bad").is_err());
+}
+
+#[test]
+fn discovers_bundled_psiphon_surfshark_and_warp_binaries() {
+    let psi = native_vpn_common::find_psiphon_bundle();
+    assert!(psi.is_some(), "expected bundled resources/psiphon");
+    let (_, bundle_dir) = psi.unwrap();
+    assert!(bundle_dir.join("psiphon.json").is_file());
+    assert!(bundle_dir.join("server-list.dat").is_file());
+
+    assert!(
+        native_vpn_common::find_wireproxy().is_some(),
+        "expected bundled resources/surfshark wireproxy"
+    );
+    assert!(
+        native_vpn_common::find_usque(None).is_some(),
+        "expected bundled resources/warp usque"
+    );
+}
+
+#[test]
+fn builds_merged_psiphon_surfshark_and_usque_configs() {
+    let (_, bundle_dir) = native_vpn_common::find_psiphon_bundle().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cfg =
+        native_psiphon::build_merged_psiphon_config(&bundle_dir, dir.path(), 47100, Some("nl"))
+            .unwrap();
+    assert_eq!(cfg["LocalSocksProxyPort"], 47100);
+    assert_eq!(cfg["EgressRegion"], "NL");
+    assert_eq!(cfg["DisableLocalHTTPProxy"], true);
+    assert_eq!(cfg["DisableRemoteServerListFetcher"], true);
+    assert_eq!(cfg["EnableUpgradeDownload"], false);
+    assert_eq!(cfg["EnableFeedbackUpload"], false);
+
+    let sample_key = b64_std_32(&[0x42u8; 32]);
+    let servers = native_surfshark::parse_servers(&json!([
+        {
+            "connectionName": "nl-ams.prod.surfshark.com",
+            "pubKey": sample_key,
+            "country": "Netherlands",
+            "countryCode": "nl",
+            "location": "Amsterdam",
+            "load": 25
+        },
+        {
+            "connectionName": "nl-ams.prod.surfshark.com",
+            "pubKey": sample_key,
+            "country": "Netherlands",
+            "countryCode": "NL",
+            "location": "Duplicate"
+        },
+        {
+            "connectionName": "bad.example.com",
+            "pubKey": sample_key,
+            "country": "Bad"
+        },
+        {
+            "connectionName": "de-fra.prod.surfshark.com",
+            "pubKey": sample_key,
+            "country": "Germany",
+            "countryCode": "de",
+            "location": "Frankfurt"
+        }
+    ]));
+    assert_eq!(servers.len(), 2);
+    assert_eq!(servers[0]["id"], "de-fra");
+    assert_eq!(servers[1]["id"], "nl-ams");
+
+    let ini = native_surfshark::build_surfshark_wireproxy_conf(
+        &sample_key,
+        "10.14.0.2/16",
+        &sample_key,
+        "nl-ams.prod.surfshark.com",
+        47400,
+    )
+    .unwrap();
+    assert!(ini.contains("Address = 10.14.0.2/32"));
+    assert!(ini.contains("DNS = 162.252.172.57"));
+    assert!(ini.contains("MTU = 1280"));
+    assert!(ini.contains("Endpoint = nl-ams.prod.surfshark.com:51820"));
+    assert!(ini.contains("BindAddress = 127.0.0.1:47400"));
+
+    let args = native_warp::build_usque_socks_args("C:\\warp\\id.json", 40000).unwrap();
+    assert_eq!(
+        args,
+        vec![
+            "-c",
+            "C:\\warp\\id.json",
+            "socks",
+            "--http2",
+            "-b",
+            "127.0.0.1",
+            "-p",
+            "40000",
+            "-d",
+            "8.8.8.8",
+            "-d",
+            "9.9.9.9",
+            "--keepalive-period",
+            "10s",
+            "--always-reconnect",
+        ]
+    );
+    let _ = Path::new(".");
+}
+
+#[test]
+fn managed_route_lifecycle_and_strict_vpn_exit_isolation() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("vault.key"), [0x51u8; 32]).unwrap();
+    crate::storage::save_settings(
+        dir.path(),
+        json!({
+            "enabled": true,
+            "routeId": "direct",
+            "previousRouteId": "direct",
+            "providers": [],
+            "routes": [{ "id": "direct", "name": "Direct", "kind": "direct", "enabled": true }]
+        }),
+    )
+    .unwrap();
+
+    native_vpn_common::ensure_managed_route(
+        dir.path(),
+        "psiphon",
+        "Psiphon",
+        "psiphon://local",
+        true,
+        false,
+    );
+    let s = crate::storage::load_settings(dir.path()).unwrap();
+    assert!(
+        s["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "psiphon" && r["enabled"] == true)
+    );
+
+    // Select psiphon and explicitly stop -> falls back to direct and records managedChoice.
+    crate::storage::update_settings(dir.path(), |v| {
+        v["routeId"] = json!("psiphon");
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    native_vpn_common::ensure_managed_route(
+        dir.path(),
+        "psiphon",
+        "Psiphon",
+        "psiphon://local",
+        false,
+        true,
+    );
+    let s2 = crate::storage::load_settings(dir.path()).unwrap();
+    assert_eq!(s2["routeId"], "direct");
+    assert_eq!(s2["managedChoice"], "psiphon");
+
+    // Re-enabling restores managedChoice.
+    native_vpn_common::ensure_managed_route(
+        dir.path(),
+        "psiphon",
+        "Psiphon",
+        "psiphon://local",
+        true,
+        false,
+    );
+    let s3 = crate::storage::load_settings(dir.path()).unwrap();
+    assert_eq!(s3["routeId"], "psiphon");
+    assert!(s3.get("managedChoice").is_none());
+
+    // Strict exit isolation: unconnected VPN route fails closed (never falls back to Direct).
+    let pool = ProxyPool::default();
+    let settings = json!({
+        "routeId": "direct",
+        "routes": [
+            { "id": "direct", "kind": "direct", "enabled": true },
+            { "id": "psiphon", "kind": "proxy", "url": "psiphon://local", "enabled": true },
+            { "id": "surfshark", "kind": "proxy", "url": "surfshark://local", "enabled": true },
+            { "id": "warp", "kind": "warp", "url": "warp://local", "enabled": true }
+        ]
+    });
+    native_psiphon::set_test_port(None);
+    native_surfshark::set_test_port(None);
+    native_warp::set_test_port(None);
+    assert!(resolve_exit(&settings, Some("psiphon"), &pool, 1000).is_err());
+    assert!(resolve_exit(&settings, Some("surfshark"), &pool, 1000).is_err());
+    assert!(resolve_exit(&settings, Some("warp"), &pool, 1000).is_err());
+
+    native_psiphon::set_test_port(Some(47105));
+    let (id, ex) = resolve_exit(&settings, Some("psiphon"), &pool, 1000).unwrap();
+    assert_eq!(id, "psiphon");
+    assert!(matches!(ex, Exit::Proxy { url } if url == "socks5h://127.0.0.1:47105"));
+    native_psiphon::set_test_port(None);
+}

@@ -407,9 +407,9 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
     assert!(det["models"].is_array());
     assert_eq!(det["models"][0]["id"], "free-live");
 
-    // Honest VPN binary lookup (no generic nativePending).
-    let warp_conn: Value = client
-        .post(format!("{base}/admin/warp/connect"))
+    // Honest offline VPN binary lookup (no live registration, no generic nativePending).
+    let warp_inst: Value = client
+        .post(format!("{base}/admin/warp/install"))
         .header("authorization", auth)
         .json(&json!({}))
         .send()
@@ -418,8 +418,9 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .json()
         .await
         .unwrap();
-    assert!(warp_conn.get("nativePending").is_none());
-    assert!(warp_conn.get("binary").is_some());
+    assert!(warp_inst.get("nativePending").is_none());
+    assert!(warp_inst.get("binary").is_some());
+    assert_eq!(warp_inst["installed"], true);
 
     // Live OpenAI-compatible chat + zero-buffer SSE + metrics recording + strict no-Direct fallback.
     client

@@ -1,0 +1,621 @@
+//! Native Rust Cloudflare WARP manager (`usque` MASQUE over HTTP/2).
+//! Ports `backend/warp.ts`: identity auto-registration (`register --accept-tos`),
+//! pooled local SOCKS5 tunnels (1..=4), plain/split handshake (`USQUE_FRAGMENT`) fallback
+//! across H2 endpoints, SOCKS5 + trace verification, managed route sync, and round-robin exit selection.
+#![allow(dead_code)]
+use super::native_server::StandaloneState;
+use super::native_vpn_common::{
+    EgressInfo, ensure_managed_route, find_usque, free_port, hide_window, now_ms, socks5_alive,
+    trace_via_socks,
+};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+use tokio::process::{Child, Command};
+
+const H2_ENDPOINTS: &[&str] = &["162.159.198.183", "162.159.198.2"];
+const DEFAULT_SPLIT: &str = "64:2:2048";
+const ROUTE_ID: &str = "warp";
+
+struct WarpTunnel {
+    port: u16,
+    index: usize,
+    endpoint: String,
+    split: bool,
+    egress: Option<EgressInfo>,
+    started_at: u64,
+    child: Option<Child>,
+}
+
+struct WarpState {
+    tunnels: HashMap<u16, WarpTunnel>,
+    egress: Option<EgressInfo>,
+    busy: bool,
+    state: String,
+    last_error: String,
+    progress_percent: u8,
+    progress_stage: String,
+    progress_message: String,
+    rr: usize,
+    epoch: u64,
+    #[cfg(test)]
+    test_port: Option<u16>,
+}
+
+impl Default for WarpState {
+    fn default() -> Self {
+        Self {
+            tunnels: HashMap::new(),
+            egress: None,
+            busy: false,
+            state: "disconnected".to_owned(),
+            last_error: String::new(),
+            progress_percent: 0,
+            progress_stage: "idle".to_owned(),
+            progress_message: "WARP is idle".to_owned(),
+            rr: 0,
+            epoch: 0,
+            #[cfg(test)]
+            test_port: None,
+        }
+    }
+}
+
+fn runtime() -> &'static Mutex<WarpState> {
+    static RT: OnceLock<Mutex<WarpState>> = OnceLock::new();
+    RT.get_or_init(|| Mutex::new(WarpState::default()))
+}
+
+#[cfg(test)]
+pub fn set_test_port(port: Option<u16>) {
+    if let Ok(mut rt) = runtime().lock() {
+        rt.test_port = port;
+    }
+}
+
+fn set_progress(percent: u8, stage: &str, message: &str) {
+    if let Ok(mut rt) = runtime().lock() {
+        rt.progress_percent = percent;
+        rt.progress_stage = stage.to_owned();
+        rt.progress_message = message.to_owned();
+    }
+}
+
+fn base_port(settings: &Value) -> u16 {
+    settings
+        .get("warpProxyPort")
+        .or_else(|| settings.pointer("/warp/port"))
+        .and_then(Value::as_u64)
+        .filter(|&p| (1024..=65535).contains(&p))
+        .unwrap_or(40000) as u16
+}
+
+fn helper_path_cfg(settings: &Value) -> Option<&str> {
+    settings
+        .pointer("/warp/helperPath")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn identity_file(state_dir: &Path, index: usize) -> PathBuf {
+    state_dir
+        .join("warp")
+        .join(format!("identity-{}.json", index + 1))
+}
+
+fn valid_identity(file: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(file) else {
+        return false;
+    };
+    let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    doc.get("private_key")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty())
+        && doc
+            .get("access_token")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+        && doc
+            .get("endpoint_pub_key")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+}
+
+fn write_identity_endpoint(file: &Path, endpoint: &str) -> Result<(), String> {
+    let raw = std::fs::read_to_string(file)
+        .map_err(|_| "WARP identity is missing or unreadable".to_owned())?;
+    let mut doc: Value = serde_json::from_str(&raw)
+        .map_err(|_| "WARP identity is missing or unreadable".to_owned())?;
+    if doc.get("endpoint_h2_v4").and_then(Value::as_str) != Some(endpoint) {
+        doc["endpoint_h2_v4"] = json!(endpoint);
+        std::fs::write(file, serde_json::to_string_pretty(&doc).unwrap_or_default())
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Exact `usque` MASQUE HTTP/2 argument layout from `backend/warp.ts:202`.
+pub fn build_usque_socks_args(identity_path: &str, port: u16) -> Result<Vec<String>, &'static str> {
+    if port < 1024 || identity_path.is_empty() || identity_path.contains(['\r', '\n', '\0']) {
+        return Err("invalid_config_field");
+    }
+    Ok(vec![
+        "-c".to_owned(),
+        identity_path.to_owned(),
+        "socks".to_owned(),
+        "--http2".to_owned(),
+        "-b".to_owned(),
+        "127.0.0.1".to_owned(),
+        "-p".to_owned(),
+        port.to_string(),
+        "-d".to_owned(),
+        "8.8.8.8".to_owned(),
+        "-d".to_owned(),
+        "9.9.9.9".to_owned(),
+        "--keepalive-period".to_owned(),
+        "10s".to_owned(),
+        "--always-reconnect".to_owned(),
+    ])
+}
+
+async fn register_identity(helper: &Path, file: &Path) -> Result<(), String> {
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let _ = std::fs::remove_file(file);
+    let mut cmd = Command::new(helper);
+    cmd.arg("-c")
+        .arg(file)
+        .arg("register")
+        .arg("--accept-tos")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(Stdio::null())
+        .env_remove("USQUE_FRAGMENT")
+        .kill_on_drop(true);
+    hide_window(&mut cmd);
+    let out = tokio::time::timeout(Duration::from_secs(90), cmd.output())
+        .await
+        .map_err(|_| "WARP registration timed out".to_owned())?
+        .map_err(|e| format!("WARP registration could not start: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let combined = format!("{stdout}\n{stderr}");
+        if combined.contains("429") || combined.contains("1015") {
+            return Err(
+                "Cloudflare is rate limiting WARP registrations; try again in 15 minutes."
+                    .to_owned(),
+            );
+        }
+        let tail: String = combined.trim().chars().rev().take(240).collect::<String>().chars().rev().collect();
+        return Err(format!("WARP registration failed: {tail}"));
+    }
+    if !valid_identity(file) {
+        return Err("WARP registration finished without a usable identity".to_owned());
+    }
+    Ok(())
+}
+
+fn split_order(mode: &str) -> Vec<&'static str> {
+    match mode {
+        "off" => vec![""],
+        "on" => vec![DEFAULT_SPLIT],
+        _ => vec!["", DEFAULT_SPLIT],
+    }
+}
+
+fn endpoint_candidates(preferred: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let p = preferred.trim();
+    if !p.is_empty() {
+        out.push(p.to_owned());
+    }
+    for ep in H2_ENDPOINTS {
+        if !out.iter().any(|x| x == ep) {
+            out.push((*ep).to_owned());
+        }
+    }
+    out
+}
+
+async fn start_one_tunnel(
+    helper: &Path,
+    identity: &Path,
+    index: usize,
+    port: u16,
+    preferred_endpoint: &str,
+    split_mode: &str,
+) -> Result<WarpTunnel, String> {
+    let mut tried = Vec::new();
+    for split in split_order(split_mode) {
+        for ep in endpoint_candidates(preferred_endpoint) {
+            write_identity_endpoint(identity, &ep)?;
+            let label = format!("{ep} {}", if split.is_empty() { "plain" } else { "split" });
+            set_progress(55, "starting", &format!("Trying {label}…"));
+            let args = build_usque_socks_args(&identity.to_string_lossy(), port)?;
+            let mut cmd = Command::new(helper);
+            cmd.args(&args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .stdin(Stdio::null())
+                .kill_on_drop(true);
+            if split.is_empty() {
+                cmd.env_remove("USQUE_FRAGMENT");
+            } else {
+                cmd.env("USQUE_FRAGMENT", split);
+            }
+            hide_window(&mut cmd);
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("WARP helper could not be started: {e}"))?;
+            let mut alive = false;
+            for _ in 0..40 {
+                if let Ok(Some(_)) = child.try_wait() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if socks5_alive(port, 800).await {
+                    alive = true;
+                    break;
+                }
+            }
+            if alive {
+                let until = tokio::time::Instant::now() + Duration::from_secs(15);
+                while tokio::time::Instant::now() < until {
+                    if let Ok(Some(_)) = child.try_wait() {
+                        break;
+                    }
+                    if let Some(eg) = trace_via_socks(port, 4000).await {
+                        if eg.warp != "off" {
+                            return Ok(WarpTunnel {
+                                port,
+                                index,
+                                endpoint: ep,
+                                split: !split.is_empty(),
+                                egress: Some(eg),
+                                started_at: now_ms(),
+                                child: Some(child),
+                            });
+                        }
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                }
+            }
+            let _ = child.start_kill();
+            tried.push(format!(
+                "{label}: {}",
+                if alive {
+                    "no answer in time"
+                } else {
+                    "no SOCKS port opened"
+                }
+            ));
+        }
+    }
+    Err(format!(
+        "Could not start a WARP tunnel. Tried {}.",
+        tried.join("; ")
+    ))
+}
+
+fn stop_all_sync() {
+    if let Ok(mut rt) = runtime().lock() {
+        rt.epoch = rt.epoch.wrapping_add(1);
+        for (_, mut t) in rt.tunnels.drain() {
+            if let Some(mut c) = t.child.take() {
+                let _ = c.start_kill();
+            }
+        }
+        rt.egress = None;
+        rt.state = "disconnected".to_owned();
+    }
+}
+
+pub fn pick_live_port(settings: &Value) -> Option<u16> {
+    let rt = runtime().lock().ok()?;
+    #[cfg(test)]
+    if let Some(p) = rt.test_port {
+        return Some(p);
+    }
+    if settings.pointer("/warp/engine").and_then(Value::as_str) == Some("disabled") {
+        return None;
+    }
+    let mut ports: Vec<u16> = rt.tunnels.keys().copied().collect();
+    if ports.is_empty() {
+        return None;
+    }
+    ports.sort_unstable();
+    let idx = rt.rr;
+    drop(rt);
+    if let Ok(mut rt_mut) = runtime().lock() {
+        rt_mut.rr = rt_mut.rr.wrapping_add(1);
+    }
+    Some(ports[idx % ports.len()])
+}
+
+pub async fn connect(state: &StandaloneState, fresh: bool) -> (u16, Value) {
+    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    if settings.pointer("/warp/engine").and_then(Value::as_str) == Some("disabled") {
+        return (
+            400,
+            json!({ "ok": false, "error": "WARP is turned off. Turn it on in the WARP settings first." }),
+        );
+    }
+    let binary = super::native_vpn_live::binary_name("warp");
+    let Some(helper) = find_usque(helper_path_cfg(&settings)) else {
+        return (
+            503,
+            json!({
+                "ok": false,
+                "installed": false,
+                "binary": binary,
+                "error": "WARP helper (usque) is not installed in resources/warp.",
+            }),
+        );
+    };
+    if let Ok(mut rt) = runtime().lock() {
+        if rt.busy {
+            return (
+                409,
+                json!({ "ok": false, "error": "WARP setup is already running" }),
+            );
+        }
+        rt.busy = true;
+        rt.last_error.clear();
+        rt.state = "connecting".to_owned();
+    }
+    if fresh {
+        stop_all_sync();
+    }
+    let pool = settings
+        .pointer("/warp/pool")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .clamp(1, 4) as usize;
+    let base = base_port(&settings);
+    let preferred_ep = settings
+        .pointer("/warp/endpoint")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let split_mode = settings
+        .pointer("/warp/split")
+        .and_then(Value::as_str)
+        .unwrap_or("auto")
+        .to_owned();
+
+    let mut first_err: Option<String> = None;
+    let mut connected_count = 0usize;
+    for i in 0..pool {
+        let already = runtime()
+            .lock()
+            .ok()
+            .is_some_and(|rt| rt.tunnels.values().any(|t| t.index == i));
+        if already {
+            connected_count += 1;
+            continue;
+        }
+        let avoid: HashSet<u16> = runtime()
+            .lock()
+            .ok()
+            .map(|rt| rt.tunnels.keys().copied().collect())
+            .unwrap_or_default();
+        let port = match free_port(base.saturating_add(i as u16), &avoid) {
+            Ok(p) => p,
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+                break;
+            }
+        };
+        let file = identity_file(&state.backend.state_dir, i);
+        if fresh {
+            let _ = std::fs::remove_file(&file);
+        }
+        if !valid_identity(&file) {
+            set_progress(
+                (25 + i * 10) as u8,
+                "registering",
+                &format!("Registering WARP identity {}/{pool}…", i + 1),
+            );
+            if let Err(e) = register_identity(&helper, &file).await {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+                if connected_count > 0 {
+                    break;
+                }
+                continue;
+            }
+        }
+        set_progress(
+            (50 + i * 10) as u8,
+            "starting",
+            &format!("Starting WARP tunnel {}/{pool} on port {port}…", i + 1),
+        );
+        match start_one_tunnel(&helper, &file, i, port, &preferred_ep, &split_mode).await {
+            Ok(tunnel) => {
+                if let Ok(mut rt) = runtime().lock() {
+                    if rt.egress.is_none() {
+                        rt.egress = tunnel.egress.clone();
+                    }
+                    rt.tunnels.insert(port, tunnel);
+                    rt.state = "connected".to_owned();
+                }
+                connected_count += 1;
+            }
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+
+    if let Ok(mut rt) = runtime().lock() {
+        rt.busy = false;
+        if connected_count == 0 {
+            rt.state = "error".to_owned();
+            rt.last_error = first_err
+                .clone()
+                .unwrap_or_else(|| "No WARP tunnel could be started.".to_owned());
+        } else {
+            rt.state = "connected".to_owned();
+            rt.progress_percent = 100;
+            rt.progress_stage = "connected".to_owned();
+            rt.progress_message = "Cloudflare WARP is connected".to_owned();
+        }
+    }
+
+    if connected_count == 0 {
+        return (
+            502,
+            json!({
+                "ok": false,
+                "binary": binary,
+                "error": first_err.unwrap_or_else(|| "No WARP tunnel could be started.".to_owned()),
+            }),
+        );
+    }
+    ensure_managed_route(
+        &state.backend.state_dir,
+        ROUTE_ID,
+        "Cloudflare WARP",
+        &format!("socks5://127.0.0.1:{base}"),
+        true,
+        false,
+    );
+    let fresh_s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let mut doc = status(&fresh_s);
+    if let Some(o) = doc.as_object_mut() {
+        o.insert("ok".into(), json!(true));
+        o.insert("binary".into(), json!(binary));
+    }
+    (200, doc)
+}
+
+pub fn disconnect(state: &StandaloneState) -> Value {
+    stop_all_sync();
+    set_progress(0, "idle", "WARP is disconnected");
+    let fresh = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let mut doc = status(&fresh);
+    if let Some(o) = doc.as_object_mut() {
+        o.insert("ok".into(), json!(true));
+    }
+    doc
+}
+
+pub async fn rotate(state: &StandaloneState) -> (u16, Value) {
+    connect(state, true).await
+}
+
+pub fn status(settings: &Value) -> Value {
+    let cfg = settings.get("warp");
+    let found = find_usque(helper_path_cfg(settings));
+    let installed = found.is_some();
+    let engine = cfg
+        .and_then(|c| c.get("engine"))
+        .and_then(Value::as_str)
+        .unwrap_or("embedded");
+    let helper_path = cfg
+        .and_then(|c| c.get("helperPath"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            found
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+    let (connected, busy, st, egress, tunnels, last_err, pct, stage, msg) = runtime()
+        .lock()
+        .map(|rt| {
+            let conn = !rt.tunnels.is_empty();
+            let eg = rt.egress.as_ref().map(|e| {
+                json!({
+                    "ip": e.ip,
+                    "colo": e.colo,
+                    "warp": e.warp,
+                    "loc": e.loc,
+                })
+            });
+            let trows: Vec<Value> = rt
+                .tunnels
+                .values()
+                .map(|t| {
+                    json!({
+                        "port": t.port,
+                        "egressIp": t.egress.as_ref().map_or("", |e| e.ip.as_str()),
+                        "endpoint": t.endpoint,
+                        "split": t.split,
+                        "since": t.started_at,
+                        "cooling": false,
+                    })
+                })
+                .collect();
+            let state_label = if engine == "disabled" {
+                "disabled".to_owned()
+            } else if conn {
+                "connected".to_owned()
+            } else if !installed {
+                "not_installed".to_owned()
+            } else {
+                rt.state.clone()
+            };
+            (
+                conn,
+                rt.busy,
+                state_label,
+                eg.unwrap_or(Value::Null),
+                trows,
+                rt.last_error.clone(),
+                rt.progress_percent,
+                rt.progress_stage.clone(),
+                rt.progress_message.clone(),
+            )
+        })
+        .unwrap_or_default();
+
+    json!({
+        "engine": engine,
+        "connected": connected,
+        "host": "127.0.0.1",
+        "state": st,
+        "busy": busy,
+        "port": base_port(settings),
+        "helper": { "path": helper_path, "installed": installed, "kind": "usque" },
+        "egress": egress,
+        "tunnels": tunnels,
+        "progress": { "percent": pct, "stage": stage, "message": msg },
+        "lastError": last_err,
+        "autoStart": cfg.and_then(|c| c.get("autoStart")).and_then(Value::as_bool).unwrap_or(false),
+        "pool": cfg.and_then(|c| c.get("pool")).and_then(Value::as_u64).unwrap_or(1),
+        "rotateMinutes": cfg.and_then(|c| c.get("rotateMinutes")).and_then(Value::as_u64).unwrap_or(0),
+        "platform": std::env::consts::OS,
+        "canRotate": engine == "embedded" && installed,
+        "canSetHelper": false,
+        "config": {
+            "helperPath": helper_path,
+            "endpoint": cfg.and_then(|c| c.get("endpoint")).and_then(Value::as_str).unwrap_or(""),
+            "split": cfg.and_then(|c| c.get("split")).and_then(Value::as_str).unwrap_or("auto"),
+        },
+        "install": {
+            "kind": "usque",
+            "automatic": false,
+            "note": if installed {
+                "usque helper detected."
+            } else {
+                "Native WARP tunnel helper (usque) is not installed."
+            },
+        },
+    })
+}

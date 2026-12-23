@@ -99,6 +99,7 @@ mod native_mode;
 mod native_net_misc_routes;
 mod native_notifications;
 mod native_oauth;
+mod native_psiphon;
 #[cfg(test)]
 mod native_protocol_tests;
 mod native_protocols;
@@ -108,6 +109,11 @@ mod native_proxy_routes;
 mod native_qw_wb_accounts;
 mod native_qw_wb_hubs;
 mod native_qw_wb_live;
+mod native_surfshark;
+mod native_vpn_common;
+#[cfg(test)]
+mod native_vpn_tests;
+mod native_warp;
 mod native_qwenwork_stream;
 #[cfg(test)]
 mod native_qw_wb_live_tests;
