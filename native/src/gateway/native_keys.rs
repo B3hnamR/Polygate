@@ -527,13 +527,29 @@ impl KeyGate {
             }),
             ("forbidden", _) => Err(forbidden()),
             ("invalid", _) => Err(unbounded()),
-            ("budget", _) => Err(Refusal::limited(
-                "insufficient_quota",
-                format!(
-                    "{needs} remaining token budget. Lower max_completion_tokens/max_tokens or increase the key budget."
-                ),
-                0,
-            )),
+            ("budget", _) => {
+                let label = if key.name.is_empty() {
+                    key.id.as_str()
+                } else {
+                    key.name.as_str()
+                };
+                super::native_notifications::record_notice(
+                    root,
+                    "Token budget used up",
+                    &format!("API key \"{label}\" has reached its token budget."),
+                    "warning",
+                    &format!("budget|{}", key.id),
+                    600_000,
+                    now_ms(),
+                );
+                Err(Refusal::limited(
+                    "insufficient_quota",
+                    format!(
+                        "{needs} remaining token budget. Lower max_completion_tokens/max_tokens or increase the key budget."
+                    ),
+                    0,
+                ))
+            }
             ("rate", wait) => Err(token_rate(key, wait)),
             ("allowance", wait) => Err(Refusal::limited(
                 "rate_limit_error",

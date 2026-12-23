@@ -781,17 +781,21 @@ pub async fn try_handle(
                 "session.message",
                 json!({ "sessionID": sid, "message": user_msg }),
             );
-            super::native_agent_events::publish(
-                &state.backend.state_dir,
-                sid,
-                "session.status",
-                json!({ "sessionID": sid, "busy": false, "status": "idle" }),
-            );
+            let model_hint = val
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             let resp = save_settings(state, settings);
             if resp.status() == StatusCode::OK {
+                let turn_id = super::native_agent_turn::spawn_turn(
+                    state.clone(),
+                    sid.to_owned(),
+                    model_hint,
+                );
                 return Some(ok_json(json!({
                     "ok": true,
                     "id": msg_id,
+                    "turnId": turn_id,
                     "session": sid,
                     "limited": false,
                 })));

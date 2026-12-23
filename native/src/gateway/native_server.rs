@@ -791,12 +791,20 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
     if method == Method::POST && path == "/v1/messages/count_tokens" {
         return super::native_protocols::handle_count_tokens(body).await;
     }
-    if let Some(key) = client
+    if let Some(key) = &client
         && method == Method::POST
         && let Some(protocol) = super::native_inference::Protocol::route(&path)
     {
-        return super::native_inference::handle(&state, protocol, key, body).await;
+        return super::native_inference::handle(&state, protocol, key.clone(), body).await;
     }
+    let body = if let Some(key) = &client {
+        match super::native_v1_ext::try_handle(&state, &method, &path, &headers, key, body).await {
+            Ok(response) => return response,
+            Err(body) => body,
+        }
+    } else {
+        body
+    };
     let body = match super::native_key_routes::try_handle(&state, &method, &path, body).await {
         Ok(response) => return response,
         Err(body) => body,

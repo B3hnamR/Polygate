@@ -437,6 +437,7 @@ pub(super) async fn handle(
                         // On FreeUsageLimit with non-core tools, retry once trimmed.
                         if exhausted
                             && trim_enabled
+                            && !key.agent
                             && !trimmed_once
                             && let Some(trimmed) =
                                 super::native_routing::core_only_chat(&model_chat)

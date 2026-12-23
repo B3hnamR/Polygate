@@ -69,6 +69,42 @@ pub fn clear_notices(state_dir: &Path) {
     save_items(state_dir, &[]);
 }
 
+/// Appends a persistent dashboard notice unless an identical `dedupe_key` was
+/// recorded within `cooldown_ms`. Newest notices appear first.
+pub fn record_notice(
+    state_dir: &Path,
+    title: &str,
+    message: &str,
+    level: &str,
+    dedupe_key: &str,
+    cooldown_ms: u64,
+    now_ms: u64,
+) {
+    let mut items = load_items(state_dir);
+    if !dedupe_key.is_empty()
+        && items.iter().any(|n| {
+            n.get("key").and_then(Value::as_str) == Some(dedupe_key)
+                && n.get("time")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|t| t.saturating_add(cooldown_ms) > now_ms)
+        })
+    {
+        return;
+    }
+    let entry = json!({
+        "id": uuid::Uuid::new_v4().simple().to_string(),
+        "title": title,
+        "message": message,
+        "level": level,
+        "key": dedupe_key,
+        "time": now_ms,
+        "read": false,
+    });
+    items.insert(0, entry);
+    items.truncate(MAX_NOTICES);
+    save_items(state_dir, &items);
+}
+
 #[derive(Clone)]
 pub struct Notifier {
     client: reqwest::Client,
@@ -205,5 +241,16 @@ mod tests {
             list_notices(dir.path())["items"].as_array().unwrap().len(),
             0
         );
+    }
+
+    #[test]
+    fn record_notice_persists_and_deduplicates_by_key() {
+        let dir = tempfile::tempdir().unwrap();
+        record_notice(dir.path(), "Token budget used up", "k1 reached limit", "warning", "budget|k1", 60_000, 1_000);
+        record_notice(dir.path(), "Token budget used up", "k1 reached limit", "warning", "budget|k1", 60_000, 5_000);
+        record_notice(dir.path(), "Token budget used up", "k2 reached limit", "warning", "budget|k2", 60_000, 5_000);
+        let listed = list_notices(dir.path());
+        assert_eq!(listed["unread"], 2);
+        assert_eq!(listed["items"][0]["key"], "budget|k2");
     }
 }

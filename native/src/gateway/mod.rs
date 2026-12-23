@@ -59,6 +59,7 @@ mod native_agent_exec;
 mod native_agent_loop;
 mod native_agent_routes;
 mod native_agent_tools;
+mod native_agent_turn;
 mod native_agent_ui_routes;
 #[cfg(test)]
 mod native_batch2_tests;
@@ -121,6 +122,7 @@ mod native_server_tests;
 mod native_temp_mail;
 mod native_tool_guard;
 mod native_upstream;
+mod native_v1_ext;
 mod native_vpn_live;
 mod native_vpn_status;
 mod native_workbuddy_stream;
