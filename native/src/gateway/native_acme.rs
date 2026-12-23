@@ -238,7 +238,7 @@ pub fn build_csr_der(id: Identifier<'_>, pkcs8: &[u8]) -> Result<Vec<u8>, &'stat
     Ok(der(0x30, &[&info, &sig_alg, &der(0x03, &[&sig_bit])]))
 }
 
-fn tls_dir(state_dir: &Path) -> PathBuf {
+pub(super) fn tls_dir(state_dir: &Path) -> PathBuf {
     state_dir.join("tls")
 }
 
@@ -250,7 +250,7 @@ fn key_path(state_dir: &Path, id: &str) -> PathBuf {
     tls_dir(state_dir).join(format!("{id}-privkey.pem"))
 }
 
-fn journal_path(state_dir: &Path, id: &str) -> PathBuf {
+pub(super) fn journal_path(state_dir: &Path, id: &str) -> PathBuf {
     tls_dir(state_dir).join(format!("{id}-pair-before.json"))
 }
 
@@ -620,233 +620,194 @@ pub async fn issue_certificate(
     Ok((cert_pem, key_pem))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+const LETSENCRYPT_DIRECTORY: &str = "https://acme-v02.api.letsencrypt.org/directory";
 
-    #[test]
-    fn builds_jws_thumbprint_dns_and_ip_csr_and_journaled_pem_pair() {
-        let pkcs8 = generate_p256_pkcs8().unwrap();
-        let jwk = p256_jwk(&pkcs8).unwrap();
-        assert_eq!(jwk["kty"], "EC");
-        assert_eq!(jwk["crv"], "P-256");
-        let tp = jwk_thumbprint(&jwk).unwrap();
-        assert_eq!(tp.len(), 43);
-
-        let jws = sign_acme_jws(
-            &pkcs8,
-            "https://acme.example/new-order",
-            "nonce-1",
-            None,
-            Some(&json!({ "identifiers": [{ "type": "dns", "value": "gw.example.com" }] })),
-        )
-        .unwrap();
-        assert!(jws["protected"].as_str().is_some_and(|s| !s.is_empty()));
-        assert!(jws["signature"].as_str().is_some_and(|s| !s.is_empty()));
-
-        let csr_dns = build_csr_der(Identifier::Dns("gw.example.com"), &pkcs8).unwrap();
-        assert_eq!(csr_dns[0], 0x30);
-        let csr_ip = build_csr_der(Identifier::Ip(Ipv4Addr::new(198, 51, 100, 1)), &pkcs8).unwrap();
-        assert_eq!(csr_ip[0], 0x30);
-
-        let dir = tempfile::tempdir().unwrap();
-        let cert = "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----";
-        let key = "-----BEGIN PRIVATE KEY-----\nBBB\n-----END PRIVATE KEY-----";
-        write_pem_pair(dir.path(), "acme", cert, key).unwrap();
-        assert_eq!(
-            read_pem_pair(dir.path(), "acme"),
-            (Some(cert.to_owned()), Some(key.to_owned()))
-        );
-        assert!(!journal_path(dir.path(), "acme").exists());
-
-        set_http01_challenge("tok_123-abc", "tok_123-abc.thumb").unwrap();
-        assert_eq!(
-            lookup_http01_challenge("tok_123-abc").as_deref(),
-            Some("tok_123-abc.thumb")
-        );
-        clear_http01_challenge("tok_123-abc");
-        assert!(lookup_http01_challenge("tok_123-abc").is_none());
-
-        assert_eq!(
-            safe_https_redirect(Some("evil.example"), &["gw.example.com"], 443, "/v1/models"),
-            Some("https://gw.example.com/v1/models".to_owned())
-        );
+fn load_or_create_account_key(state_dir: &Path, directory_url: &str) -> Result<Vec<u8>, String> {
+    let dir = tls_dir(state_dir);
+    let key_file = dir.join("acme-account.der");
+    let meta_file = dir.join("acme-account.dir");
+    if key_file.is_file()
+        && let Ok(saved_dir) = fs::read_to_string(&meta_file)
+        && saved_dir.trim() == directory_url
+        && let Ok(bytes) = fs::read(&key_file)
+        && !bytes.is_empty()
+    {
+        return Ok(bytes);
     }
+    let fresh = generate_p256_pkcs8().map_err(str::to_owned)?;
+    atomic_write(&key_file, &fresh).map_err(str::to_owned)?;
+    atomic_write(&meta_file, directory_url.as_bytes()).map_err(str::to_owned)?;
+    Ok(fresh)
+}
 
-    #[tokio::test]
-    async fn issues_certificate_against_loopback_mock_acme_ca() {
-        use axum::{
-            Router,
-            http::HeaderMap,
-            response::IntoResponse,
-            routing::{get, head, post},
-        };
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        };
-        use tokio::net::TcpListener;
+/// Runs ACME renewal directly from `settings.https` and persists the resulting PEM pair.
+pub async fn renew_from_settings(
+    client: &reqwest::Client,
+    state_dir: &Path,
+) -> (u16, Value) {
+    let settings = crate::storage::load_settings(state_dir).unwrap_or(json!({}));
+    let https = settings.get("https").cloned().unwrap_or(json!({}));
+    let mode = https
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("off")
+        .to_owned();
+    let domain = https
+        .get("domain")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let ip_str = https
+        .get("ip")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let email = https
+        .get("email")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let directory_url = https
+        .get("directoryUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(LETSENCRYPT_DIRECTORY)
+        .to_owned();
 
-        let validated = Arc::new(AtomicBool::new(false));
-        let v_authz = validated.clone();
-        let v_ch = validated.clone();
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let base = format!("http://{addr}");
-        let b1 = base.clone();
-        let b2 = base.clone();
-        let b3 = base.clone();
-        let b4 = base.clone();
-        let app = Router::new()
-            .route(
-                "/dir",
-                get(move || {
-                    let b = b1.clone();
-                    async move {
-                        axum::Json(json!({
-                            "newNonce": format!("{b}/nonce"),
-                            "newAccount": format!("{b}/acct"),
-                            "newOrder": format!("{b}/order"),
-                        }))
-                    }
-                }),
-            )
-            .route(
-                "/nonce",
-                head(|| async { ([("replay-nonce", "n1")], "") }),
-            )
-            .route(
-                "/acct",
-                post(move |_h: HeaderMap| {
-                    let b = b2.clone();
-                    async move {
-                        (
-                            [("location", format!("{b}/acct/1")), ("replay-nonce", "n2".to_owned())],
-                            axum::Json(json!({ "status": "valid" })),
-                        )
-                            .into_response()
-                    }
-                }),
-            )
-            .route(
-                "/order",
-                post(move || {
-                    let b = b3.clone();
-                    async move {
-                        (
-                            [("location", format!("{b}/order/1")), ("replay-nonce", "n3".to_owned())],
-                            axum::Json(json!({
-                                "status": "pending",
-                                "authorizations": [format!("{b}/authz/1")],
-                                "finalize": format!("{b}/finalize"),
-                            })),
-                        )
-                            .into_response()
-                    }
-                }),
-            )
-            .route(
-                "/authz/1",
-                post(move || {
-                    let b = b4.clone();
-                    let v = v_authz.clone();
-                    async move {
-                        let status = if v.load(Ordering::SeqCst) {
-                            "valid"
-                        } else {
-                            "pending"
-                        };
-                        (
-                            [("replay-nonce", "n4")],
-                            axum::Json(json!({
-                                "status": status,
-                                "challenges": [{ "type": "http-01", "token": "tok_mock", "url": format!("{b}/ch/1") }]
-                            })),
-                        )
-                            .into_response()
-                    }
-                }),
-            )
-            .route(
-                "/ch/1",
-                post(move || {
-                    let v = v_ch.clone();
-                    async move {
-                        assert!(lookup_http01_challenge("tok_mock").is_some());
-                        v.store(true, Ordering::SeqCst);
-                        (
-                            [("replay-nonce", "n5")],
-                            axum::Json(json!({ "status": "valid" })),
-                        )
-                            .into_response()
-                    }
-                }),
-            )
-            .route(
-                "/finalize",
-                post({
-                    let b = base.clone();
-                    move || {
-                        let b = b.clone();
-                        async move {
-                            (
-                                [("replay-nonce", "n6")],
-                                axum::Json(json!({
-                                    "status": "valid",
-                                    "certificate": format!("{b}/cert/1"),
-                                })),
-                            )
-                                .into_response()
-                        }
-                    }
-                }),
-            )
-            .route(
-                "/cert/1",
-                post(|| async {
-                    (
-                        [("replay-nonce", "n7")],
-                        "-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n",
-                    )
-                        .into_response()
-                }),
+    let (store_id, parsed_ip) = match mode.as_str() {
+        "off" => {
+            return (
+                400,
+                json!({ "ok": false, "error": "HTTPS is not enabled with a domain to renew" }),
             );
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        }
+        "manual" | "custom" => {
+            return (
+                400,
+                json!({ "ok": false, "mode": mode, "error": "Manual certificates must be replaced directly" }),
+            );
+        }
+        "ip" => match ip_str.parse::<Ipv4Addr>() {
+            Ok(ip) => ("ip", Some(ip)),
+            Err(_) => {
+                return (
+                    400,
+                    json!({ "ok": false, "mode": mode, "error": "Valid IPv4 address required for IP certificate renewal" }),
+                );
+            }
+        },
+        "acme" | "domain" => {
+            if let Err(e) = super::native_https::validate_acme_domain(&domain) {
+                return (
+                    400,
+                    json!({ "ok": false, "mode": mode, "domain": domain, "error": e }),
+                );
+            }
+            ("acme", None)
+        }
+        other => {
+            return (
+                400,
+                json!({ "ok": false, "mode": other, "error": "Unsupported HTTPS mode for ACME renewal" }),
+            );
+        }
+    };
 
-        let acct_key = generate_p256_pkcs8().unwrap();
-        let cert_key = generate_p256_pkcs8().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let (cert_pem, key_pem) = issue_certificate(
-            &reqwest::Client::new(),
-            &format!("{base}/dir"),
-            Identifier::Dns("gw.example.com"),
-            &acct_key,
-            &cert_key,
-            dir.path(),
-            "acme",
-            Some("ops@example.test"),
-        )
-        .await
-        .expect("ACME loopback issuance should succeed");
+    let identifier = match parsed_ip {
+        Some(ip) => Identifier::Ip(ip),
+        None => Identifier::Dns(&domain),
+    };
+    let acct_key = match load_or_create_account_key(state_dir, &directory_url) {
+        Ok(k) => k,
+        Err(e) => {
+            return (
+                500,
+                json!({ "ok": false, "mode": mode, "domain": domain, "error": e }),
+            );
+        }
+    };
+    let cert_key = match generate_p256_pkcs8() {
+        Ok(k) => k,
+        Err(e) => {
+            return (
+                500,
+                json!({ "ok": false, "mode": mode, "domain": domain, "error": e }),
+            );
+        }
+    };
 
-        assert!(cert_pem.contains("BEGIN CERTIFICATE"));
-        assert!(key_pem.contains("BEGIN PRIVATE KEY"));
-        assert!(!key_pem.contains('-') || key_pem.starts_with("-----BEGIN"));
-        let inner = key_pem
-            .lines()
-            .filter(|l| !l.starts_with("-----"))
-            .collect::<String>();
-        assert!(
-            inner.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')),
-            "key PEM must use standard base64"
-        );
-        assert_eq!(
-            read_pem_pair(dir.path(), "acme"),
-            (Some(cert_pem), Some(key_pem))
-        );
-        assert!(lookup_http01_challenge("tok_mock").is_none());
+    match issue_certificate(
+        client,
+        &directory_url,
+        identifier,
+        &acct_key,
+        &cert_key,
+        state_dir,
+        store_id,
+        email.as_deref(),
+    )
+    .await
+    {
+        Ok((cert_pem, key_pem)) => {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let issuer = if directory_url.contains("letsencrypt") {
+                "Let's Encrypt"
+            } else {
+                directory_url.as_str()
+            };
+            let _ = crate::storage::update_settings(state_dir, |s| {
+                if let Some(root) = s.as_object_mut() {
+                    let slot = root.entry("https").or_insert_with(|| json!({}));
+                    if let Some(obj) = slot.as_object_mut() {
+                        obj.insert("certPem".into(), json!(cert_pem));
+                        obj.insert("keyPem".into(), json!(key_pem));
+                        obj.insert("issuer".into(), json!(issuer));
+                        obj.insert("lastError".into(), json!(""));
+                        obj.insert("active".into(), json!(true));
+                        obj.insert("renewedAt".into(), json!(now_ms));
+                    }
+                }
+                Ok::<_, ()>(())
+            });
+            (
+                200,
+                json!({
+                    "ok": true,
+                    "mode": mode,
+                    "domain": domain,
+                    "ip": ip_str,
+                    "issuer": issuer,
+                    "renewedAt": now_ms,
+                }),
+            )
+        }
+        Err(e) => {
+            let err_copy = e.clone();
+            let _ = crate::storage::update_settings(state_dir, |s| {
+                if let Some(root) = s.as_object_mut() {
+                    let slot = root.entry("https").or_insert_with(|| json!({}));
+                    if let Some(obj) = slot.as_object_mut() {
+                        obj.insert("lastError".into(), json!(err_copy));
+                    }
+                }
+                Ok::<_, ()>(())
+            });
+            (
+                200,
+                json!({
+                    "ok": false,
+                    "mode": mode,
+                    "domain": domain,
+                    "ip": ip_str,
+                    "error": e,
+                }),
+            )
+        }
     }
 }

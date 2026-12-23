@@ -54,6 +54,8 @@ mod model_loopback;
 mod model_registry;
 mod native_admin_ext;
 mod native_acme;
+#[cfg(test)]
+mod native_acme_tests;
 mod native_admin_routes;
 mod native_agent_events;
 mod native_agent_exec;

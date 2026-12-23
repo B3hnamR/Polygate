@@ -966,17 +966,13 @@ pub async fn try_handle(
             }
         }
         (&Method::POST, "/admin/https/renew") => {
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let https = settings.get("https").cloned().unwrap_or(json!({}));
-            let mode = https.get("mode").and_then(Value::as_str).unwrap_or("off");
-            let domain = https.get("domain").and_then(Value::as_str).unwrap_or("");
-            if mode == "off" || domain.is_empty() {
-                return Some(bad_req("HTTPS is not enabled with a domain to renew"));
-            }
-            Some(ok_json(
-                json!({ "ok": false, "mode": mode, "domain": domain, "error": "ACME renewal requires an active external ACME challenge listener" }),
-            ))
+            let (code, body) = super::native_acme::renew_from_settings(
+                &state.backend.client,
+                &state.backend.state_dir,
+            )
+            .await;
+            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            Some(super::direct::json_response(status, body))
         }
         _ => None,
     }
