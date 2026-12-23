@@ -526,7 +526,9 @@ async fn batch1_and_batch2_routes_enforce_auth_guards_and_persist_state() {
         .send()
         .await
         .unwrap();
-    assert_eq!(qsig_start.status(), 503);
+    assert!(matches!(qsig_start.status().as_u16(), 400 | 503));
+    let qsig_body: Value = qsig_start.json().await.unwrap();
+    assert!(qsig_body.get("nativePending").is_none());
 
     // Lone optional captcha/mint returns honest 501 (no nativePending flag anywhere).
     let mint = client

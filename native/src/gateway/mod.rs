@@ -106,6 +106,7 @@ mod native_protocols;
 mod native_provider_import;
 mod native_provider_ui_routes;
 mod native_proxy_routes;
+mod native_qw_signup;
 mod native_qw_wb_accounts;
 mod native_qw_wb_hubs;
 mod native_qw_wb_live;

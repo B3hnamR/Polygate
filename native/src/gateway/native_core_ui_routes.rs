@@ -455,12 +455,18 @@ pub async fn try_handle(
                 "label": "v2-Rust",
             })))
         }
-        (&Method::GET, "/admin/browser") => Some(ok_json(json!({
-            "available": false,
-            "canInstall": false,
-            "nativeManaged": true,
-            "install": { "running": false, "ok": false, "error": "" },
-        }))),
+        (&Method::GET, "/admin/browser") => {
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let shared_ok =
+                super::native_qw_signup::has_playwright_runner(&state.backend.state_dir, &s);
+            Some(ok_json(json!({
+                "available": shared_ok,
+                "canInstall": false,
+                "nativeManaged": true,
+                "sharedWithZai": true,
+                "install": { "running": false, "ok": shared_ok, "error": "" },
+            })))
+        }
         (&Method::GET, "/admin/https") => {
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));

@@ -898,18 +898,14 @@ pub async fn try_handle(
         }
         (&Method::GET, "/admin/qwenwork/signup") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            Some(ok_json(
-                super::native_qw_wb_accounts::public_qwen_signup_snapshot(&s),
-            ))
+            Some(ok_json(super::native_qw_signup::snapshot(state, &s)))
         }
         (&Method::POST, "/admin/qwenwork/signup") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            Some(super::native_qw_wb_accounts::handle_qwen_signup_post(
-                state, &val,
-            ))
+            Some(super::native_qw_signup::handle_post(state, &val).await)
         }
         (&Method::POST, "/admin/qwenwork/mail/route") => {
             let val = match read_json(body).await {
