@@ -477,9 +477,19 @@ pub async fn try_handle(
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.is_empty());
             let url = raw.get("url").and_then(Value::as_str).unwrap_or("");
+            let (rt_active, rt_addr, rt_err) = super::native_tls_server::runtime_status();
+            let last_error = if !rt_err.is_empty() {
+                rt_err
+            } else {
+                raw.get("lastError")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned()
+            };
             Some(ok_json(json!({
                 "mode": mode,
-                "active": mode != "off" && has_cert,
+                "active": rt_active || (mode != "off" && has_cert),
+                "boundAddr": rt_addr.unwrap_or_default(),
                 "domain": domain,
                 "ip": ip,
                 "email": raw.get("email").and_then(Value::as_str).unwrap_or(""),
@@ -492,7 +502,7 @@ pub async fn try_handle(
                 "keyPem": if has_key { "••••••••" } else { "" },
                 "daysLeft": raw.get("daysLeft").and_then(Value::as_i64).unwrap_or(0),
                 "issuer": raw.get("issuer").and_then(Value::as_str).unwrap_or(""),
-                "lastError": raw.get("lastError").and_then(Value::as_str).unwrap_or(""),
+                "lastError": last_error,
                 "publicIp": raw.get("publicIp").and_then(Value::as_str).unwrap_or(""),
                 "url": url,
                 "job": {
@@ -556,6 +566,7 @@ pub async fn try_handle(
                     {
                         return Some(bad_req(e));
                     }
+                    let _ = super::native_tls_server::reload_registered(&state_dir).await;
                     Some(ok_json(json!({ "ok": true })))
                 }
                 Ok(Err(e)) => Some(bad_req(e)),
@@ -563,6 +574,7 @@ pub async fn try_handle(
             }
         }
         (&Method::POST, "/admin/https/disable") => {
+            super::native_tls_server::stop();
             let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
                 let root = settings.as_object_mut().ok_or("corrupt_settings")?;
                 let slot = root.entry("https").or_insert_with(|| json!({}));

@@ -1,0 +1,169 @@
+//! Unit and loopback TLS tests for `native_tls_server`.
+use super::native_tls_server::{build_server_config, runtime_status, start_or_reload, stop};
+use axum::routing::get;
+use axum::{Json, Router};
+use ring::rand::SystemRandom;
+use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+use serde_json::json;
+
+fn der(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len() + 4);
+    out.push(tag);
+    if body.len() < 128 {
+        out.push(body.len() as u8);
+    } else if body.len() < 256 {
+        out.push(0x81);
+        out.push(body.len() as u8);
+    } else {
+        out.push(0x82);
+        out.push((body.len() >> 8) as u8);
+        out.push((body.len() & 0xff) as u8);
+    }
+    out.extend_from_slice(body);
+    out
+}
+
+fn der_seq(parts: &[Vec<u8>]) -> Vec<u8> {
+    let body: Vec<u8> = parts.iter().flat_map(|p| p.iter().copied()).collect();
+    der(0x30, &body)
+}
+
+fn der_oid(arcs: &[u32]) -> Vec<u8> {
+    let mut body = vec![(arcs[0] * 40 + arcs[1]) as u8];
+    for &arc in &arcs[2..] {
+        let mut stack = vec![(arc & 0x7f) as u8];
+        let mut v = arc >> 7;
+        while v > 0 {
+            stack.push(((v & 0x7f) | 0x80) as u8);
+            v >>= 7;
+        }
+        stack.reverse();
+        body.extend_from_slice(&stack);
+    }
+    der(0x06, &body)
+}
+
+fn pem_wrap(label: &str, data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut raw = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        raw.push(TABLE[((n >> 18) & 63) as usize] as char);
+        raw.push(TABLE[((n >> 12) & 63) as usize] as char);
+        raw.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        raw.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    let mut body = String::new();
+    for (i, ch) in raw.bytes().enumerate() {
+        if i > 0 && i % 64 == 0 {
+            body.push('\n');
+        }
+        body.push(ch as char);
+    }
+    format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----\n")
+}
+
+/// Builds a minimal self-signed X.509 v3 P-256 certificate + PKCS#8 key PEM pair
+/// valid from 2020-01-01 to 2035-01-01 for `localhost` / `127.0.0.1`.
+fn generate_self_signed_p256_pem() -> (String, String) {
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+    let kp =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+
+    let version = der(0xa0, &der(0x02, &[0x02]));
+    let serial = der(0x02, &[0x01]);
+    let sig_alg = der_seq(&[der_oid(&[1, 2, 840, 10045, 4, 3, 2])]);
+    let cn_attr = der_seq(&[der_oid(&[2, 5, 4, 3]), der(0x0c, b"localhost")]);
+    let name = der_seq(&[der(0x31, &cn_attr)]);
+    let validity = der_seq(&[der(0x17, b"200101000000Z"), der(0x17, b"350101000000Z")]);
+
+    let spki_alg = der_seq(&[
+        der_oid(&[1, 2, 840, 10045, 2, 1]),
+        der_oid(&[1, 2, 840, 10045, 3, 1, 7]),
+    ]);
+    let mut pub_bit = vec![0u8];
+    pub_bit.extend_from_slice(kp.public_key().as_ref());
+    let spki = der_seq(&[spki_alg, der(0x03, &pub_bit)]);
+
+    let san_entries = der_seq(&[der(0x82, b"localhost"), der(0x87, &[127, 0, 0, 1])]);
+    let san_ext = der_seq(&[der_oid(&[2, 5, 29, 17]), der(0x04, &san_entries)]);
+    let exts = der(0xa3, &der_seq(&[san_ext]));
+
+    let tbs = der_seq(&[version, serial, sig_alg.clone(), name.clone(), validity, name, spki, exts]);
+    let sig = kp.sign(&rng, &tbs).unwrap();
+    let mut sig_bit = vec![0u8];
+    sig_bit.extend_from_slice(sig.as_ref());
+    let cert_der = der_seq(&[tbs, sig_alg, der(0x03, &sig_bit)]);
+
+    (
+        pem_wrap("CERTIFICATE", &cert_der),
+        pem_wrap("PRIVATE KEY", pkcs8.as_ref()),
+    )
+}
+
+#[test]
+fn validates_cert_and_key_pair_and_rejects_mismatch() {
+    let (cert_a, key_a) = generate_self_signed_p256_pem();
+    let (_, key_b) = generate_self_signed_p256_pem();
+    assert!(build_server_config(&cert_a, &key_a).is_ok());
+    assert!(build_server_config(&cert_a, &key_b).is_err());
+    assert!(build_server_config("not-a-cert", &key_a).is_err());
+}
+
+#[tokio::test]
+async fn serves_live_https_with_hsts_over_loopback() {
+    let (cert_pem, key_pem) = generate_self_signed_p256_pem();
+    let dir = tempfile::tempdir().unwrap();
+    let router = Router::new().route("/health", get(|| async { Json(json!({ "ok": true })) }));
+    let settings = json!({
+        "https": {
+            "mode": "manual",
+            "bindHost": "127.0.0.1",
+            "port": 0,
+            "hsts": true,
+            "redirect": false,
+            "certPem": cert_pem,
+            "keyPem": key_pem,
+        }
+    });
+
+    let bound = start_or_reload(router, dir.path(), &settings)
+        .await
+        .expect("HTTPS listener should bind on loopback");
+    assert!(runtime_status().0);
+
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .no_proxy()
+        .build()
+        .unwrap();
+    let resp = client
+        .get(format!("https://127.0.0.1:{}/health", bound.port()))
+        .send()
+        .await
+        .expect("HTTPS GET should succeed");
+    assert_eq!(resp.status().as_u16(), 200);
+    assert!(
+        resp.headers()
+            .get("strict-transport-security")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.contains("max-age=31536000"))
+    );
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["ok"], true);
+
+    stop();
+    assert!(!runtime_status().0);
+}

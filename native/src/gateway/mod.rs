@@ -110,6 +110,9 @@ mod native_qw_wb_accounts;
 mod native_qw_wb_hubs;
 mod native_qw_wb_live;
 mod native_surfshark;
+mod native_tls_server;
+#[cfg(test)]
+mod native_tls_tests;
 mod native_vpn_common;
 #[cfg(test)]
 mod native_vpn_tests;
@@ -220,6 +223,7 @@ pub struct Gateway {
 }
 impl Drop for Gateway {
     fn drop(&mut self) {
+        native_tls_server::stop();
         self.server.abort();
         self.save_usage();
         if let Some(ref pipe) = self.pipe {
@@ -238,6 +242,7 @@ impl Gateway {
         }
     }
     pub async fn stop(&mut self) {
+        native_tls_server::stop();
         self.server.abort();
         // Keep the pipe serving outstanding SQLite and ledger replies until exit.
         if let Some(shutdown) = self.shutdown.take() {
@@ -309,6 +314,13 @@ impl Gateway {
                 client,
             };
             let router = native_mode::build_native_router(backend, &profile.join("agent"), keys)?;
+            native_tls_server::register_router(router.clone());
+            if !smoke {
+                let tls_state_dir = profile.join("state");
+                tokio::spawn(async move {
+                    let _ = native_tls_server::reload_registered(&tls_state_dir).await;
+                });
+            }
             let server = tokio::spawn(async move {
                 if let Err(e) = axum::serve(listener, router).await {
                     eprintln!("Native gateway stopped: {e}");
