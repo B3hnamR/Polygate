@@ -768,6 +768,15 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             .unwrap_or_default();
         let refs: Vec<&str> = enabled.iter().map(String::as_str).collect();
         let mut rows = vec![json!({ "id": "auto", "object": "model", "owned_by": "polygate" })];
+        if let Some(chains) = settings.get("chains").and_then(Value::as_array) {
+            for c in chains {
+                if c.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+                    && let Some(name) = c.get("name").and_then(Value::as_str).filter(|s| !s.is_empty())
+                {
+                    rows.push(json!({ "id": name, "object": "model", "owned_by": "polygate-chain" }));
+                }
+            }
+        }
         for m in state.models.usable_for_providers(&refs, now_ms() as f64) {
             if !key.may_use(&m.id, &m.upstream_id) {
                 continue;

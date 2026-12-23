@@ -114,6 +114,7 @@ mod native_relay_deploy_tests;
 mod native_relay_platforms;
 mod native_reply;
 mod native_route_test;
+mod native_routing;
 mod native_server;
 #[cfg(test)]
 mod native_server_tests;

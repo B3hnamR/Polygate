@@ -1,7 +1,7 @@
 use super::tokens::MAX_TOKENS;
 use serde::Deserialize;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Bound {
     pub kind: String,
     pub input: u64,

@@ -299,10 +299,16 @@ pub(super) async fn handle(
     if known && !usable.iter().any(|m| m.id == asked_for) {
         return refusal_response(Some(protocol), &forbidden());
     }
-    let (candidates, _) =
-        state
-            .selector
-            .select_candidates(&usable, strategy, chat["model"].as_str(), now as f64);
+    let needs = super::native_routing::needs_of(&chat);
+    let (candidates, _) = super::native_routing::expand_candidates(
+        &settings,
+        &usable,
+        chat["model"].as_str(),
+        needs,
+        strategy,
+        &state.selector,
+        now as f64,
+    );
     if candidates.is_empty() {
         return refuse(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -311,9 +317,9 @@ pub(super) async fn handle(
         );
     }
 
-    let estimate = super::catalog::estimate(&chat)["input_tokens"]
-        .as_u64()
-        .unwrap_or_default();
+    let estimate = needs.tokens;
+    let trim_enabled = settings["trimTools"].as_bool().unwrap_or(true);
+    let failover_enabled = settings["failover"].as_bool().unwrap_or(true);
     // Kept with the answer, so the slot frees up only when the answer has ended.
     let mut permit = Some(permit);
     let mut last = upstream_refusal(502, "All candidates failed".to_owned());
@@ -336,103 +342,171 @@ pub(super) async fn handle(
         } else {
             None
         };
-        let resolved = super::native_exit_resolver::resolve_exit(
-            &settings,
-            config["routeId"].as_str(),
-            &state.proxies,
-            now,
-        );
-        let (route, exit) = match resolved {
-            Ok(pair) => pair,
-            Err(message) => {
-                last = upstream_refusal(502, message);
-                continue;
-            }
-        };
-        // A key changed or removed during an earlier attempt stops here.
-        let reserved = state.keys.renew(root, &key).and_then(|key| {
-            let names = (model.id.as_str(), model.upstream_id.as_str());
-            state.keys.reserve(root, &key, names, estimate, bound)
-        });
-        let hold = match reserved {
-            Ok(hold) => hold,
-            Err(refusal) => return refusal_response(Some(protocol), &refusal),
-        };
-        let allowance = hold.allowance;
-        let attempt = Attempt {
-            state: state.clone(),
-            id: uuid::Uuid::new_v4().simple().to_string(),
-            model: model.id.clone(),
-            provider: model.provider_id.clone(),
-            protocol: protocol.label,
-            key: if key.name.is_empty() {
-                key.id.clone()
-            } else {
-                key.name.clone()
-            },
-            route: route.clone(),
-            cooldowns,
-            began: now_ms(),
-            clock: Instant::now(),
-            hold,
-        };
-        let target = Target {
-            model,
-            config,
-            exit,
-            timeout,
-            now,
-        };
-        let (upstream, guard) = match native_upstream::send(state, target, chat.clone()).await {
-            Ok(Sent::Stream(body, guard)) => (body, guard),
-            Ok(Sent::Refused(status, text)) => {
-                last = upstream_refusal(status, upstream_error(&model.id, status, &text));
-                attempt.refused(status, &last.message, &text);
-                continue;
-            }
-            Err(message) => {
-                // Without an account to send it with, nothing was used.
-                if message.starts_with("No eligible") {
-                    attempt.hold.settle(0);
+        let primary_route = config["routeId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| settings["routeId"].as_str().filter(|s| !s.is_empty()));
+        let route_ids: Vec<String> = if let Some(rid) = primary_route {
+            let mut ids = vec![rid.to_owned()];
+            if failover_enabled
+                && let Some(extra_ids) = config.pointer("/routes/ids").and_then(Value::as_array)
+            {
+                for extra in extra_ids.iter().filter_map(Value::as_str) {
+                    if !extra.is_empty() && !ids.iter().any(|x| x == extra) {
+                        ids.push(extra.to_owned());
+                    }
                 }
-                last = upstream_refusal(502, message);
-                continue;
             }
-        };
-        let observer = Observer::new(asked, guard).metered(estimate, allowance);
-        if streaming {
-            let permit = permit.take();
-            let on_end = Box::new(move |ending, usage| {
-                attempt.ended(ending, usage);
-                drop(permit);
-            });
-            let body = native_reply::relay(
-                upstream,
-                observer,
-                protocol.format,
-                &model.id,
-                timeout,
-                on_end,
+            ids
+        } else if failover_enabled {
+            let ordered = super::route_selector::RouteSelector::route_order(
+                &settings,
+                &model.provider_id,
+                now as f64,
             );
-            return answer(body, true, &model.id, &route);
-        }
-        let observer = observer.on_end(Box::new(move |ending, usage| attempt.ended(ending, usage)));
-        match native_reply::collect(upstream, observer, timeout).await.0 {
-            Ok(mut data) => {
-                data["model"] = json!(model.id);
-                let data = match protocol.format {
-                    Some(format) => format.convert(&data, &model.id).unwrap_or(data),
-                    None => data,
+            if ordered.is_empty() {
+                vec!["direct".to_owned()]
+            } else {
+                ordered
+            }
+        } else {
+            vec!["direct".to_owned()]
+        };
+
+        let mut model_chat = chat.clone();
+        let mut trimmed_once = false;
+        let mut route_idx = 0usize;
+        while route_idx < route_ids.len() {
+            let candidate_route = &route_ids[route_idx];
+            route_idx += 1;
+            let resolved = super::native_exit_resolver::resolve_exit(
+                &settings,
+                Some(candidate_route.as_str()),
+                &state.proxies,
+                now,
+            );
+            let (route, exit) = match resolved {
+                Ok(pair) => pair,
+                Err(message) => {
+                    last = upstream_refusal(502, message);
+                    continue;
+                }
+            };
+            // A key changed or removed during an earlier attempt stops here.
+            let reserved = state.keys.renew(root, &key).and_then(|key| {
+                let names = (model.id.as_str(), model.upstream_id.as_str());
+                state.keys.reserve(root, &key, names, estimate, bound.clone())
+            });
+            let hold = match reserved {
+                Ok(hold) => hold,
+                Err(refusal) => return refusal_response(Some(protocol), &refusal),
+            };
+            let allowance = hold.allowance;
+            let attempt = Attempt {
+                state: state.clone(),
+                id: uuid::Uuid::new_v4().simple().to_string(),
+                model: model.id.clone(),
+                provider: model.provider_id.clone(),
+                protocol: protocol.label,
+                key: if key.name.is_empty() {
+                    key.id.clone()
+                } else {
+                    key.name.clone()
+                },
+                route: route.clone(),
+                cooldowns,
+                began: now_ms(),
+                clock: Instant::now(),
+                hold,
+            };
+            let target = Target {
+                model,
+                config,
+                exit,
+                timeout,
+                now,
+            };
+            let (upstream, guard) =
+                match native_upstream::send(state, target, model_chat.clone()).await {
+                    Ok(Sent::Stream(body, guard)) => (body, guard),
+                    Ok(Sent::Refused(status, text)) => {
+                        let exhausted =
+                            super::native_routing::is_exhausted_refusal(status, &text);
+                        last = upstream_refusal(status, upstream_error(&model.id, status, &text));
+                        attempt.refused(status, &last.message, &text);
+                        // On FreeUsageLimit with non-core tools, retry once trimmed.
+                        if exhausted
+                            && trim_enabled
+                            && !trimmed_once
+                            && let Some(trimmed) =
+                                super::native_routing::core_only_chat(&model_chat)
+                        {
+                            trimmed_once = true;
+                            model_chat = trimmed;
+                            route_idx -= 1;
+                            continue;
+                        }
+                        if exhausted && route_idx < route_ids.len() {
+                            continue;
+                        }
+                        break;
+                    }
+                    Err(message) => {
+                        // Without an account to send it with, nothing was used.
+                        if message.starts_with("No eligible") {
+                            attempt.hold.settle(0);
+                        }
+                        last = upstream_refusal(502, message);
+                        if route_idx < route_ids.len() {
+                            continue;
+                        }
+                        break;
+                    }
                 };
-                return answer(Body::from(data.to_string()), false, &model.id, &route);
+            let observer = Observer::new(asked, guard).metered(estimate, allowance);
+            if streaming {
+                let permit = permit.take();
+                let on_end = Box::new(move |ending, usage| {
+                    attempt.ended(ending, usage);
+                    drop(permit);
+                });
+                let body = native_reply::relay(
+                    upstream,
+                    observer,
+                    protocol.format,
+                    &model.id,
+                    timeout,
+                    on_end,
+                );
+                return answer(body, true, &model.id, &route);
             }
-            Err(message) if message == EXCEEDED => {
-                let refusal =
-                    Refusal::new(StatusCode::TOO_MANY_REQUESTS, "insufficient_quota", message);
-                return refusal_response(Some(protocol), &refusal);
-            }
-            Err(message) => {
-                last = upstream_refusal(502, format!("{}: {message}", model.id));
+            let observer =
+                observer.on_end(Box::new(move |ending, usage| attempt.ended(ending, usage)));
+            match native_reply::collect(upstream, observer, timeout).await.0 {
+                Ok(mut data) => {
+                    super::native_routing::repair_completion_tool_args(
+                        &mut data,
+                        model_chat.get("tools"),
+                    );
+                    data["model"] = json!(model.id);
+                    let data = match protocol.format {
+                        Some(format) => format.convert(&data, &model.id).unwrap_or(data),
+                        None => data,
+                    };
+                    return answer(Body::from(data.to_string()), false, &model.id, &route);
+                }
+                Err(message) if message == EXCEEDED => {
+                    let refusal = Refusal::new(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "insufficient_quota",
+                        message,
+                    );
+                    return refusal_response(Some(protocol), &refusal);
+                }
+                Err(message) => {
+                    last = upstream_refusal(502, format!("{}: {message}", model.id));
+                    break;
+                }
             }
         }
     }

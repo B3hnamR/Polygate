@@ -68,7 +68,10 @@ impl RouteSelector {
 
         if eligible.len() > 1 {
             match strategy {
-                Strategy::Single | Strategy::Fastest => {}
+                Strategy::Single => {}
+                Strategy::Fastest => {
+                    eligible.sort_by_key(|m| (m.latency == 0, m.latency, m.priority));
+                }
                 Strategy::RoundRobin => {
                     let offset = self.cursor.fetch_add(1, Ordering::Relaxed) % eligible.len();
                     eligible.rotate_left(offset);
