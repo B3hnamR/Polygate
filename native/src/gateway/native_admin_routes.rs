@@ -75,6 +75,27 @@ pub async fn try_handle(
 ) -> Option<Response> {
     let now = now_ms();
     match (method, path) {
+        (&Method::GET, "/admin/version") => Some(ok_json(json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "label": "v2-Rust",
+        }))),
+        (&Method::GET, "/admin/providers")
+        | (&Method::GET, "/admin/routes")
+        | (&Method::GET, "/admin/keys") => {
+            let field = match path {
+                "/admin/providers" => "providers",
+                "/admin/routes" => "routes",
+                _ => "keys",
+            };
+            let mut raw =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            if field == "keys" {
+                state.keys.overlay(&mut raw);
+            }
+            let public = admin_read::public_settings(&raw);
+            let value = public.get(field).cloned().unwrap_or_else(|| json!([]));
+            Some(ok_json(json!({ field: value })))
+        }
         (&Method::GET, "/admin/state") => {
             let mut raw =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -112,19 +133,42 @@ pub async fn try_handle(
                 .and_then(|s| s.get("enabled"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let models_list = state.models.all();
+            let enabled_provider_ids: std::collections::HashSet<String> = public
+                .get("providers")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|p| p.get("enabled").and_then(Value::as_bool).unwrap_or(false))
+                        .filter_map(|p| p.get("id").and_then(Value::as_str).map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut models_list: Vec<_> = state
+                .models
+                .all()
+                .into_iter()
+                .filter(|m| enabled_provider_ids.contains(&m.provider_id))
+                .collect();
+            models_list.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
+            let usable_models_count = models_list
+                .iter()
+                .filter(|m| {
+                    m.state != super::model_registry::ModelState::Unavailable
+                        && m.cooldown_until <= now as f64
+                })
+                .count();
             let routes_count = public
                 .get("routes")
                 .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            let providers_count = public
-                .get("providers")
-                .and_then(Value::as_array)
                 .map_or(0, |arr| {
                     arr.iter()
-                        .filter(|p| p.get("enabled").and_then(Value::as_bool).unwrap_or(false))
+                        .filter(|r| {
+                            r.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+                                && !r.get("ephemeral").and_then(Value::as_bool).unwrap_or(false)
+                        })
                         .count()
                 });
+            let providers_count = enabled_provider_ids.len();
             let unread_notices =
                 super::native_notifications::list_notices(&state.backend.state_dir)
                     .get("unread")
@@ -135,7 +179,7 @@ pub async fn try_handle(
                 issues.push(json!({
                     "code": "no_provider",
                     "message": "No enabled providers",
-                    "page": "providers",
+                    "page": "Providers",
                 }));
             }
             let ready_state = if !enabled {
@@ -159,36 +203,76 @@ pub async fn try_handle(
                 .get("routeId")
                 .and_then(Value::as_str)
                 .unwrap_or("direct");
+            let backup_on = public
+                .get("exhaustedFailover")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let allow_direct = public
+                .get("allowDirect")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let rotate_on = public
+                .get("rotate")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let spread_direct = public
+                .get("spreadDirect")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let mut route_info = serde_json::Map::new();
             let mut backup_routes = Vec::new();
             let mut spread_routes = Vec::new();
             let psi_ready = super::native_psiphon::ready_regions_with_info().len();
             let sf_ready = super::native_surfshark::ready_regions_with_info().len();
             if let Some(arr) = public.get("routes").and_then(Value::as_array) {
+                let mut backup_pool: Option<Value> = None;
+                let mut backup_warp: Vec<Value> = Vec::new();
+                let mut backup_other: Vec<Value> = Vec::new();
+                let mut backup_direct: Option<Value> = None;
                 for r in arr {
                     let rid = r.get("id").and_then(Value::as_str).unwrap_or("");
                     if rid.is_empty() {
                         continue;
                     }
-                    let en = r.get("enabled").and_then(Value::as_bool).unwrap_or(true);
                     let eph = r.get("ephemeral").and_then(Value::as_bool).unwrap_or(false);
+                    if eph {
+                        continue;
+                    }
+                    let en = r.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                    let kind = r.get("kind").and_then(Value::as_str).unwrap_or("proxy");
+                    let name = r
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(rid);
                     let st = r.get("status").and_then(Value::as_str).unwrap_or("");
                     let cd = r.get("cooldownUntil").and_then(Value::as_u64).unwrap_or(0);
                     let ex = r.get("exhaustedUntil").and_then(Value::as_u64).unwrap_or(0);
-                    let (role, tone, label) = if !en {
-                        ("off", "neutral", "Disabled")
+                    let role = if !en {
+                        "off"
                     } else if rid == selected_route {
-                        ("primary", "ok", "In use")
-                    } else if ex > now {
-                        ("cooldown", "warn", "Used up")
-                    } else if cd > now {
-                        ("cooldown", "warn", "Cooling")
-                    } else if st == "healthy" {
-                        ("standby", "ok", "Healthy")
-                    } else if st == "unreachable" {
-                        ("standby", "bad", "Unreachable")
+                        "active"
+                    } else if backup_on
+                        && (rid == "proxy-pool" || kind != "direct" || allow_direct)
+                    {
+                        "backup"
                     } else {
-                        ("standby", "neutral", "Ready")
+                        "off"
+                    };
+                    let (tone, label) = if !en {
+                        ("neutral", "Disabled")
+                    } else if ex > now {
+                        ("cooldown", "OpenCode limit/access error")
+                    } else if cd > now {
+                        ("cooldown", "Cooling down")
+                    } else if st == "healthy" {
+                        ("healthy", "Healthy")
+                    } else if st.starts_with("HTTP") {
+                        ("cooldown", st)
+                    } else if st == "unreachable" || !st.is_empty() {
+                        ("error", st)
+                    } else {
+                        ("neutral", "Not tested")
                     };
                     let detail = match rid {
                         "psiphon" => format!("{psi_ready} region(s) connected"),
@@ -199,14 +283,72 @@ pub async fn try_handle(
                         rid.to_owned(),
                         json!({ "role": role, "tone": tone, "label": label, "detail": detail }),
                     );
-                    if en && !eph {
-                        if rid != selected_route {
-                            backup_routes.push(json!(rid));
-                        }
-                        if rid != "direct" {
-                            spread_routes.push(json!(rid));
+                    if backup_on && rid != selected_route {
+                        let cooling = cd > now || ex > now;
+                        let usable = match rid {
+                            "psiphon" => en && !cooling && psi_ready > 0,
+                            "surfshark" => en && !cooling && sf_ready > 0,
+                            "direct" => en && allow_direct && !cooling,
+                            _ => en && !cooling,
+                        };
+                        let why = if !en {
+                            if kind == "direct" {
+                                "switched off".to_owned()
+                            } else {
+                                "disabled".to_owned()
+                            }
+                        } else if ex > now {
+                            "used up today".to_owned()
+                        } else if cd > now {
+                            "cooling down".to_owned()
+                        } else if rid == "psiphon" {
+                            if psi_ready > 0 {
+                                format!("{psi_ready} region(s) ready")
+                            } else {
+                                "not connected".to_owned()
+                            }
+                        } else if rid == "surfshark" {
+                            if sf_ready > 0 {
+                                format!("{sf_ready} location(s) ready")
+                            } else {
+                                "not connected".to_owned()
+                            }
+                        } else if kind == "direct" {
+                            if allow_direct {
+                                "allowed as last resort".to_owned()
+                            } else {
+                                "not a backup (see Your own address)".to_owned()
+                            }
+                        } else {
+                            "ready".to_owned()
+                        };
+                        let entry = json!({
+                            "id": rid,
+                            "name": name,
+                            "usable": usable,
+                            "why": why,
+                        });
+                        if rid == "proxy-pool" {
+                            backup_pool = Some(entry);
+                        } else if kind == "direct" {
+                            backup_direct = Some(entry);
+                        } else if kind == "warp" {
+                            backup_warp.push(entry);
+                        } else {
+                            backup_other.push(entry);
                         }
                     }
+                    if rotate_on && en && (kind != "direct" || spread_direct) {
+                        spread_routes.push(json!(rid));
+                    }
+                }
+                if let Some(p) = backup_pool {
+                    backup_routes.push(p);
+                }
+                backup_routes.extend(backup_warp);
+                backup_routes.extend(backup_other);
+                if let Some(d) = backup_direct {
+                    backup_routes.push(d);
                 }
             }
             let live_vpn = json!({
@@ -235,7 +377,7 @@ pub async fn try_handle(
                     "checklist": [],
                     "acknowledged": 0,
                     "enabled": enabled,
-                    "models": models_list.len(),
+                    "models": usable_models_count,
                     "routes": routes_count,
                     "queue": { "active": 0, "waiting": 0 },
                 },
@@ -268,6 +410,7 @@ pub async fn try_handle(
             if let Some(err) = save_or_500(state, settings) {
                 return Some(err);
             }
+            state.models.remove_provider(id);
             Some(ok_json(json!({ "ok": true })))
         }
         (&Method::POST, "/admin/routes") => {

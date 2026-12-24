@@ -806,6 +806,8 @@ pub async fn try_handle(
                         provider_id,
                         base_url,
                         api_key,
+                        None,
+                        None,
                     )
                     .await
                 };

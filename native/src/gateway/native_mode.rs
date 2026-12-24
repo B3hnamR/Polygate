@@ -35,9 +35,17 @@ pub fn build_native_router(
     keys: KeyGate,
 ) -> std::io::Result<Router> {
     let mut session_key = [0u8; 32];
-    SystemRandom::new()
-        .fill(&mut session_key)
-        .map_err(|_| std::io::Error::other("Cannot generate session key"))?;
+    if let Ok(vk) = std::fs::read(backend.state_dir.join("vault.key"))
+        && !vk.is_empty()
+    {
+        let mac_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &vk);
+        let tag = ring::hmac::sign(&mac_key, b"polygate-session-key-v1");
+        session_key.copy_from_slice(tag.as_ref());
+    } else {
+        SystemRandom::new()
+            .fill(&mut session_key)
+            .map_err(|_| std::io::Error::other("Cannot generate session key"))?;
+    }
     let oc_cfg = super::opencode_service::ServiceConfig {
         cache_file: Some(backend.state_dir.join("opencode-identity.json")),
         ..Default::default()
@@ -106,6 +114,32 @@ pub fn build_native_router(
     let spawn_bg = state.backend.address != "127.0.0.1:0" && !state.backend.address.ends_with(":0");
     let bg_state = state.clone();
     if spawn_bg && tokio::runtime::Handle::try_current().is_ok() {
+        let catalog_state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                let settings =
+                    crate::storage::load_settings(&catalog_state.backend.state_dir).unwrap_or_default();
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64);
+                let _ = super::native_catalog_sync::sync_from_settings(
+                    &catalog_state.backend.client,
+                    &catalog_state.providers,
+                    &catalog_state.models,
+                    &catalog_state.proxies,
+                    &settings,
+                    None,
+                    now_ms,
+                )
+                .await;
+                let mins = settings
+                    .get("refreshMinutes")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(30)
+                    .clamp(5, 1440);
+                tokio::time::sleep(std::time::Duration::from_secs(mins * 60)).await;
+            }
+        });
         super::native_zai_maint::spawn_zai_background_loops(bg_state);
     }
     Ok(native_server::router(state))

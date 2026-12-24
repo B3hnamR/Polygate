@@ -57,7 +57,10 @@ fn pool_for<'a>(
     }
 }
 
-pub fn events_json(state: &StandaloneState, query: &str) -> Response {
+fn filter_events(
+    state: &StandaloneState,
+    query: &str,
+) -> (Vec<Value>, Vec<super::native_diagnostics::LogEvent>, Value, Vec<Value>, usize, usize) {
     let param = |key: &str| {
         query.split('&').find_map(|kv| {
             let (k, v) = kv.split_once('=')?;
@@ -102,7 +105,7 @@ pub fn events_json(state: &StandaloneState, query: &str) -> Response {
     let mut entries = Vec::new();
     let mut filtered_events = Vec::new();
     for (i, e) in raw.iter().enumerate() {
-        let entry_id = (raw.len() - i) as u64;
+        let entry_id = if e.id > 0 { e.id } else { (raw.len() - i) as u64 };
         let lvl = if e.level == "warning" {
             "warn"
         } else {
@@ -142,20 +145,226 @@ pub fn events_json(state: &StandaloneState, query: &str) -> Response {
         filtered_events.push(e.clone());
     }
     let total = entries.len();
-    let more = total > limit;
-    entries.truncate(limit);
-    filtered_events.truncate(limit);
     let sources: Vec<Value> = source_counts
         .into_iter()
         .map(|(source, count)| json!({ "source": source, "count": count }))
         .collect();
+    (entries, filtered_events, Value::Object(levels), sources, total, limit)
+}
+
+pub fn events_json(state: &StandaloneState, query: &str) -> Response {
+    let (mut entries, mut filtered_events, levels, sources, total, limit) =
+        filter_events(state, query);
+    let more = total > limit;
+    entries.truncate(limit);
+    filtered_events.truncate(limit);
     ok_json(json!({
         "entries": entries,
         "events": filtered_events,
         "more": more,
-        "levels": Value::Object(levels),
+        "levels": levels,
         "sources": sources,
         "total": total,
+    }))
+}
+
+pub fn events_export_response(state: &StandaloneState, query: &str) -> Response {
+    let is_txt = query.split('&').any(|kv| kv == "format=txt");
+    let (entries, _, _, _, _, _) = filter_events(state, query);
+    let mut resp = if is_txt {
+        let text: String = entries
+            .iter()
+            .map(|e| {
+                format!(
+                    "[{}] {} {}: {}\n",
+                    e.get("time").and_then(Value::as_u64).unwrap_or(0),
+                    e.get("level").and_then(Value::as_str).unwrap_or("info"),
+                    e.get("source").and_then(Value::as_str).unwrap_or(""),
+                    e.get("message").and_then(Value::as_str).unwrap_or(""),
+                )
+            })
+            .collect();
+        let mut r = Response::new(Body::from(text));
+        r.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
+        r.headers_mut().insert(
+            axum::http::header::CONTENT_DISPOSITION,
+            axum::http::HeaderValue::from_static("attachment; filename=\"polygate-logs.txt\""),
+        );
+        r
+    } else {
+        let ndjson = entries
+            .iter()
+            .filter_map(|e| serde_json::to_string(e).ok())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut r = Response::new(Body::from(ndjson));
+        r.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/x-ndjson; charset=utf-8"),
+        );
+        r.headers_mut().insert(
+            axum::http::header::CONTENT_DISPOSITION,
+            axum::http::HeaderValue::from_static("attachment; filename=\"polygate-logs.ndjson\""),
+        );
+        r
+    };
+    *resp.status_mut() = StatusCode::OK;
+    resp
+}
+
+pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response {
+    use super::native_routing::{Needs, expand_candidates};
+    use super::route_selector::Strategy;
+
+    let asked = req_val
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("auto")
+        .to_owned();
+    let needs_tools = req_val.get("tools").and_then(Value::as_bool).unwrap_or(false);
+    let needs_images = req_val.get("images").and_then(Value::as_bool).unwrap_or(false);
+    let needs_tokens = req_val.get("tokens").and_then(Value::as_u64).unwrap_or(0);
+    let needs = Needs {
+        tools: needs_tools,
+        images: needs_images,
+        tokens: needs_tokens,
+    };
+    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let mut notes: Vec<String> = Vec::new();
+    let key_id = req_val
+        .get("keyId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let mut key_name: Value = Value::Null;
+    let mut selected_key: Option<super::native_keys::ClientKey> = None;
+    if let Some(kid) = key_id {
+        let Some(kval) = settings
+            .get("keys")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.iter().find(|k| k.get("id").and_then(Value::as_str) == Some(kid)))
+        else {
+            return super::direct::json_response(
+                StatusCode::NOT_FOUND,
+                json!({ "error": "Key not found" }),
+            );
+        };
+        let parsed = super::native_keys::ClientKey::read(kval);
+        key_name = json!(
+            kval.get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(kid)
+        );
+        if kval.get("enabled").and_then(Value::as_bool) == Some(false) {
+            notes.push("This client key is disabled.".to_owned());
+        }
+        selected_key = Some(parsed);
+    }
+
+    let strategy = settings
+        .get("strategy")
+        .and_then(Value::as_str)
+        .map(Strategy::parse)
+        .unwrap_or(Strategy::Single);
+    let mut provider_names = std::collections::HashMap::<String, String>::new();
+    let mut enabled = Vec::new();
+    if let Some(arr) = settings.get("providers").and_then(Value::as_array) {
+        for p in arr {
+            let pid = p.get("id").and_then(Value::as_str).unwrap_or("");
+            if pid.is_empty() {
+                continue;
+            }
+            let pname = p
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(pid);
+            provider_names.insert(pid.to_owned(), pname.to_owned());
+            if p.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
+                enabled.push(pid.to_owned());
+            }
+        }
+    }
+    let refs: Vec<&str> = enabled.iter().map(String::as_str).collect();
+    let now = now_ms() as f64;
+    let all_usable = state.models.usable_for_providers(&refs, now);
+    let mut skipped: Vec<Value> = Vec::new();
+    let mut usable = Vec::new();
+    for m in all_usable {
+        if let Some(k) = &selected_key
+            && !k.may_use(&m.id, &m.upstream_id)
+        {
+            skipped.push(json!({ "id": m.id, "reason": "not allowed by this API key" }));
+            continue;
+        }
+        usable.push(m);
+    }
+    let (order, is_chain) = expand_candidates(
+        &settings,
+        &usable,
+        Some(&asked),
+        needs,
+        strategy,
+        &state.selector,
+        now,
+    );
+    let kind = if is_chain {
+        "chain"
+    } else if matches!(asked.as_str(), "auto" | "auto:smart" | "auto:fast") {
+        "auto"
+    } else {
+        "model"
+    };
+    let mut steps: Vec<Value> = order
+        .iter()
+        .take(12)
+        .enumerate()
+        .map(|(i, c)| {
+            let provider = provider_names
+                .get(&c.provider_id)
+                .map(String::as_str)
+                .unwrap_or(&c.provider_id);
+            json!({
+                "model": c.id,
+                "provider": provider,
+                "status": if i == 0 { "try" } else { "backup" },
+                "reason": "Eligible under current strategy",
+            })
+        })
+        .collect();
+    for s in skipped.iter().take(5) {
+        let sid = s.get("id").and_then(Value::as_str).unwrap_or("");
+        let reason = s.get("reason").and_then(Value::as_str).unwrap_or("");
+        steps.push(json!({
+            "model": sid,
+            "provider": "-",
+            "status": "skip",
+            "reason": reason,
+        }));
+        notes.push(format!("Skipped {sid}: {reason}"));
+    }
+    let summary = if let Some(first) = order.first() {
+        format!("Would try {} ({}) first.", first.id, first.provider_id)
+    } else {
+        "No model can take this request right now.".to_owned()
+    };
+    ok_json(json!({
+        "request": asked,
+        "kind": kind,
+        "key": key_name,
+        "needs": { "tools": needs_tools, "images": needs_images, "tokens": needs_tokens },
+        "steps": steps,
+        "notes": notes,
+        "summary": summary,
+        "sent": false,
+        "candidates": order,
+        "skipped": skipped,
     }))
 }
 
@@ -311,7 +520,18 @@ pub async fn try_handle(
                 .send_webhook(url, "test", "PolyGate test", "Native webhook OK", now_ms())
                 .await
             {
-                Ok(sent) => Some(ok_json(json!({ "ok": true, "sent": sent }))),
+                Ok(sent) => {
+                    super::native_notifications::record_notice(
+                        &state.backend.state_dir,
+                        "Test notification",
+                        "Webhook test sent from PolyGate.",
+                        "info",
+                        "",
+                        0,
+                        now_ms(),
+                    );
+                    Some(ok_json(json!({ "ok": true, "sent": sent })))
+                }
                 Err(e) => Some(bad_req(&e)),
             }
         }
@@ -367,6 +587,8 @@ pub async fn try_handle(
                         pid,
                         base_url,
                         api_key,
+                        None,
+                        None,
                     )
                     .await
                 };
@@ -391,6 +613,7 @@ pub async fn try_handle(
                 format!("Discovered {count} models ({})", errors.join("; "))
             };
             state.events.push(super::native_diagnostics::LogEvent {
+                id: 0,
                 ts_ms: now_ms(),
                 level: if errors.is_empty() { "info" } else { "warn" }.into(),
                 tag: "catalog".into(),

@@ -103,10 +103,18 @@ pub fn create_backup(
         )
         .map_err(|_| "cipher_failed")?;
 
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let (date, hour, minute) = super::native_zai_maint::local_date_parts(now_ms, 0.0);
+    let sec = (now_ms / 1000) % 60;
+    let created = format!("{date}T{hour:02}:{minute:02}:{sec:02}Z");
+    let filename = format!("polygate-backup-{date}.pgbackup");
     let envelope = json!({
         "format": FORMAT,
         "version": 1,
         "app": app_version,
+        "created": created,
         "kdf": { "name": "scrypt", "N": SEAL_N, "r": 8, "p": 1, "salt": b64_encode(&salt) },
         "iv": b64_encode(&iv),
         "tag": b64_encode(tag.as_ref()),
@@ -114,6 +122,8 @@ pub fn create_backup(
     });
     Ok(json!({
         "content": serde_json::to_string(&envelope).map_err(|_| "serialize_failed")?,
+        "filename": filename,
+        "created": created,
         "providers": providers_len,
         "routes": routes_len,
         "keys": keys_len,

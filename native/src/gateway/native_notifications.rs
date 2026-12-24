@@ -37,6 +37,17 @@ fn save_items(state_dir: &Path, items: &[Value]) {
 pub fn list_notices(state_dir: &Path) -> Value {
     let mut items = load_items(state_dir);
     items.truncate(MAX_NOTICES);
+    for item in &mut items {
+        if let Some(obj) = item.as_object_mut()
+            && !obj.contains_key("type")
+        {
+            let lvl = obj
+                .get("level")
+                .cloned()
+                .unwrap_or_else(|| json!("info"));
+            obj.insert("type".to_owned(), lvl);
+        }
+    }
     let unread = items
         .iter()
         .filter(|n| !n.get("read").and_then(Value::as_bool).unwrap_or(false))
@@ -95,6 +106,7 @@ pub fn record_notice(
         "id": uuid::Uuid::new_v4().simple().to_string(),
         "title": title,
         "message": message,
+        "type": level,
         "level": level,
         "key": dedupe_key,
         "time": now_ms,
@@ -166,8 +178,11 @@ impl Notifier {
             json!({
                 "app": "Polygate",
                 "event": event_key,
+                "type": event_key,
                 "title": title,
                 "message": message,
+                "text": format!("{title}: {message}"),
+                "time": now_ms,
                 "ts": now_ms,
             })
         };

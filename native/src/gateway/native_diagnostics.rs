@@ -8,9 +8,11 @@ use std::sync::{Arc, Mutex};
 
 const MAX_EVENTS: usize = 500;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogEvent {
+    #[serde(default)]
+    pub id: u64,
     pub ts_ms: u64,
     pub level: String,
     pub tag: String,
@@ -21,25 +23,41 @@ pub struct LogEvent {
     pub provider: Option<String>,
 }
 
+struct EventBookInner {
+    next_id: u64,
+    events: VecDeque<LogEvent>,
+}
+
+impl Default for EventBookInner {
+    fn default() -> Self {
+        Self {
+            next_id: 1,
+            events: VecDeque::new(),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct EventLogbook {
-    inner: Arc<Mutex<VecDeque<LogEvent>>>,
+    inner: Arc<Mutex<EventBookInner>>,
 }
 
 impl EventLogbook {
     pub fn push(&self, mut event: LogEvent) {
         event.message = event.message.chars().take(600).collect();
         if let Ok(mut g) = self.inner.lock() {
-            if g.len() >= MAX_EVENTS {
-                g.pop_front();
+            event.id = g.next_id;
+            g.next_id = g.next_id.saturating_add(1);
+            if g.events.len() >= MAX_EVENTS {
+                g.events.pop_front();
             }
-            g.push_back(event);
+            g.events.push_back(event);
         }
     }
 
     pub fn clear(&self) {
         if let Ok(mut g) = self.inner.lock() {
-            g.clear();
+            g.events.clear();
         }
     }
 
@@ -47,7 +65,8 @@ impl EventLogbook {
         let Ok(g) = self.inner.lock() else {
             return Vec::new();
         };
-        g.iter()
+        g.events
+            .iter()
             .rev()
             .filter(|e| level.is_none_or(|l| e.level.eq_ignore_ascii_case(l)))
             .filter(|e| tag.is_none_or(|t| e.tag.eq_ignore_ascii_case(t)))
@@ -91,6 +110,7 @@ mod tests {
         let book = EventLogbook::default();
         for i in 0..(MAX_EVENTS + 10) {
             book.push(LogEvent {
+                id: 0,
                 ts_ms: i as u64,
                 level: if i % 5 == 0 {
                     "error".into()
@@ -108,6 +128,8 @@ mod tests {
             });
         }
         assert_eq!(book.query(None, None, 1000).len(), MAX_EVENTS);
+        let newest = book.query(None, None, 1);
+        assert_eq!(newest[0].id, (MAX_EVENTS + 10) as u64);
         let errs = book.query(Some("error"), Some("gateway"), 5);
         assert!(!errs.is_empty());
         assert!(

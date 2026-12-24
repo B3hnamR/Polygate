@@ -227,9 +227,8 @@ pub(super) fn handle_checklist_ack(backend: &Backend, raw: &[u8]) -> Response {
     };
     if body.get("clear").and_then(Value::as_bool) == Some(true) {
         target.remove("checklistAck");
-    } else if let Some(id) = body.get("id").and_then(Value::as_str)
-        && let Some(detail) = body.get("detail").and_then(Value::as_str)
-    {
+    } else if let Some(id) = body.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        let detail = body.get("detail").and_then(Value::as_str).unwrap_or("");
         let ack = target
             .entry("checklistAck")
             .or_insert_with(|| Value::Object(Map::new()));
@@ -237,7 +236,7 @@ pub(super) fn handle_checklist_ack(backend: &Backend, raw: &[u8]) -> Response {
             map.insert(id.to_owned(), Value::String(detail.to_owned()));
         }
     } else {
-        return error_response(StatusCode::BAD_REQUEST, "Expected clear or id and detail");
+        return error_response(StatusCode::BAD_REQUEST, "Expected clear or id");
     }
     if crate::storage::save_settings(&backend.state_dir, settings).is_err() {
         return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Failed to save settings");
@@ -304,11 +303,34 @@ pub(super) fn handle_backup_restore(backend: &Backend, raw: &[u8]) -> Response {
             "Failed to snapshot existing settings",
         );
     }
-    // Preserve local dashboard password hash/salt when restoring on this machine.
-    if let Some(admin) = previous.as_ref().and_then(|p| p.get("admin")).cloned()
-        && let Some(obj) = restored.as_object_mut()
-    {
-        obj.insert("admin".into(), admin);
+    // Preserve local dashboard password hash/salt and HTTPS config when restoring on this machine.
+    if let Some(obj) = restored.as_object_mut() {
+        if let Some(admin) = previous.as_ref().and_then(|p| p.get("admin")).cloned() {
+            obj.insert("admin".into(), admin);
+        }
+        if let Some(https) = previous.as_ref().and_then(|p| p.get("https")).cloned() {
+            obj.insert("https".into(), https);
+        }
+        let routes = obj
+            .entry("routes")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(arr) = routes.as_array_mut() {
+            arr.retain(|r| !r.get("ephemeral").and_then(Value::as_bool).unwrap_or(false));
+            let has_direct = arr
+                .iter()
+                .any(|r| r.get("id").and_then(Value::as_str) == Some("direct"));
+            if !has_direct {
+                arr.insert(
+                    0,
+                    json!({
+                        "id": "direct",
+                        "name": "Direct connection",
+                        "kind": "direct",
+                        "enabled": true,
+                    }),
+                );
+            }
+        }
     }
     let providers = restored
         .get("providers")

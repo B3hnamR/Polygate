@@ -168,6 +168,7 @@ impl Attempt {
             models.record_outcome(id, status, false, self.cooldowns, 60_000, 0.0, self.began);
         }
         self.state.events.push(LogEvent {
+            id: 0,
             ts_ms: self.began,
             level: if ok || neutral { "info" } else { "error" }.into(),
             tag: "requests".into(),

@@ -6,6 +6,61 @@ use super::kilo_service;
 use super::model_registry::{ModelRecord, ModelRegistry, ModelState};
 use super::provider_registry::ProviderRegistry;
 use serde_json::Value;
+use std::collections::HashSet;
+
+const ZAI_CATALOG: &[(&str, u64, u64)] = &[
+    ("GLM-5.4", 1_048_576, 131_072),
+    ("GLM-5.3-Flash", 1_048_576, 128_000),
+];
+
+const QWENWORK_FALLBACK_MODELS: &[(&str, &str, u64, bool)] = &[
+    ("qwen3.8-flash", "Qwen3.8-Flash", 1_000_000, true),
+    ("glm-5.3", "GLM-5.3", 1_000_000, true),
+    ("gpt-6.1-sol", "Flagship (GPT-6.1-Sol)", 1_000_000, true),
+    ("qwen4-max", "Qwen4-Max", 1_000_000, true),
+    ("qwen3.8-max", "Qwen3.8-Max", 1_000_000, true),
+    ("deepseek-flash", "DeepSeek-V4.1-Flash", 1_000_000, true),
+    ("glm-5.3-flash", "GLM-5.3-Flash", 1_000_000, true),
+    ("kimi-k3.1-pro", "Kimi-K3.1-Pro", 1_000_000, true),
+    ("minimax-m3.1-flash", "MiniMax-M3.1-Flash", 1_000_000, true),
+    ("minimax-m4", "MiniMax-M4", 500_000, true),
+];
+
+fn extract_string_list(val: Option<&Value>) -> Vec<String> {
+    val.and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .or_else(|| v.get("id").and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn is_selected(provider_id: &str, raw_id: &str, selected: &[String]) -> bool {
+    if selected.is_empty() {
+        return true;
+    }
+    let full = format!("{provider_id}/{raw_id}");
+    selected
+        .iter()
+        .any(|s| s == raw_id || s == &full)
+}
+
+fn has_enabled_account(settings: &Value, pointer: &str) -> bool {
+    settings
+        .pointer(pointer)
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter()
+                .any(|a| a.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+        })
+}
 
 pub async fn sync_opencode_models(
     providers: &ProviderRegistry,
@@ -65,6 +120,7 @@ pub(super) async fn sync_kilo_models_via_exit(
     Ok(found.len())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn sync_openai_compat_models_via_exit(
     client: &reqwest::Client,
     exit: &Exit,
@@ -72,46 +128,89 @@ pub(super) async fn sync_openai_compat_models_via_exit(
     provider_id: &str,
     base_url: &str,
     api_key: Option<&str>,
+    selected: Option<&[String]>,
+    manual_models: Option<&[String]>,
 ) -> Result<usize, String> {
-    let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let mut req =
-        super::native_exit_resolver::request_for_exit(client, exit, reqwest::Method::GET, &url)?;
-    if let Some(k) = api_key.filter(|s| !s.is_empty()) {
-        req = req.bearer_auth(k);
-    }
-    let resp = req.send().await.map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("HTTP {}", resp.status().as_u16()));
-    }
-    let doc: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let list = doc
-        .get("data")
-        .or_else(|| doc.get("models"))
-        .and_then(Value::as_array)
-        .ok_or_else(|| "Missing model list".to_owned())?;
-    let mut count = 0usize;
-    for entry in list {
-        if let Some(id) = entry.get("id").and_then(Value::as_str)
-            && !id.trim().is_empty()
+    let manual = manual_models.unwrap_or(&[]);
+    let sel = selected.unwrap_or(&[]);
+    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut upstream_err: Option<String> = None;
+
+    if !base_url.trim().is_empty() {
+        let url = format!("{}/models", base_url.trim_end_matches('/'));
+        match super::native_exit_resolver::request_for_exit(client, exit, reqwest::Method::GET, &url)
         {
-            let name = entry
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(id)
-                .to_owned();
-            models.upsert(ModelRecord {
-                id: format!("{provider_id}/{id}"),
-                provider_id: provider_id.to_owned(),
-                upstream_id: id.to_owned(),
-                name,
-                state: ModelState::Available,
-                priority: 100,
-                ..ModelRecord::default()
-            });
-            count += 1;
+            Ok(mut req) => {
+                if let Some(k) = api_key.filter(|s| !s.is_empty()) {
+                    req = req.bearer_auth(k);
+                }
+                match req.send().await {
+                    Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+                        Ok(doc) => {
+                            if let Some(list) = doc
+                                .get("data")
+                                .or_else(|| doc.get("models"))
+                                .and_then(Value::as_array)
+                            {
+                                for entry in list {
+                                    if let Some(id) = entry.get("id").and_then(Value::as_str)
+                                        && !id.trim().is_empty()
+                                        && seen.insert(id.to_owned())
+                                    {
+                                        let name = entry
+                                            .get("name")
+                                            .and_then(Value::as_str)
+                                            .filter(|s| !s.is_empty())
+                                            .unwrap_or(id)
+                                            .to_owned();
+                                        entries.push((id.to_owned(), name));
+                                    }
+                                }
+                            } else {
+                                upstream_err = Some("Missing model list".to_owned());
+                            }
+                        }
+                        Err(e) => upstream_err = Some(e.to_string()),
+                    },
+                    Ok(resp) => upstream_err = Some(format!("HTTP {}", resp.status().as_u16())),
+                    Err(e) => upstream_err = Some(e.to_string()),
+                }
+            }
+            Err(e) => upstream_err = Some(e),
         }
     }
+
+    for mid in manual {
+        if !mid.trim().is_empty() && seen.insert(mid.clone()) {
+            entries.push((mid.clone(), mid.clone()));
+        }
+    }
+
+    if entries.is_empty() {
+        return Err(upstream_err.unwrap_or_else(|| "Missing model list".to_owned()));
+    }
+
+    let mut keep_ids = HashSet::new();
+    let mut count = 0usize;
+    for (id, name) in entries {
+        if !is_selected(provider_id, &id, sel) {
+            continue;
+        }
+        let full = format!("{provider_id}/{id}");
+        models.upsert(ModelRecord {
+            id: full.clone(),
+            provider_id: provider_id.to_owned(),
+            upstream_id: id,
+            name,
+            state: ModelState::Available,
+            priority: 100,
+            ..ModelRecord::default()
+        });
+        keep_ids.insert(full);
+        count += 1;
+    }
+    models.retain_provider_models(provider_id, &keep_ids);
     Ok(count)
 }
 
@@ -149,6 +248,8 @@ pub async fn sync_from_settings(
         let base_url = p.get("baseUrl").and_then(Value::as_str).unwrap_or("");
         let api_key = p.get("apiKey").and_then(Value::as_str);
         let prov_route = p.get("routeId").and_then(Value::as_str);
+        let selected = extract_string_list(p.get("selected"));
+        let manual_models = extract_string_list(p.get("models"));
         match (kind, id) {
             ("free", _) | (_, "opencode") => {
                 let exit = match super::native_exit_resolver::resolve_exit(
@@ -163,6 +264,15 @@ pub async fn sync_from_settings(
                 let n = sync_opencode_models(providers, models, exit).await;
                 if n == 0 {
                     errors.push(format!("{id}: no active free models found"));
+                } else {
+                    let keep: HashSet<String> = providers
+                        .opencode
+                        .active_free_models()
+                        .into_iter()
+                        .filter(|mid| is_selected("opencode", mid, &selected))
+                        .map(|mid| format!("opencode/{mid}"))
+                        .collect();
+                    models.retain_provider_models("opencode", &keep);
                 }
                 total += n;
             }
@@ -182,11 +292,25 @@ pub async fn sync_from_settings(
                     base_url
                 };
                 match sync_kilo_models_via_exit(client, &exit, models, url, api_key).await {
-                    Ok(n) => total += n,
+                    Ok(n) => {
+                        if n > 0 && !selected.is_empty() {
+                            let keep: HashSet<String> = models
+                                .all()
+                                .into_iter()
+                                .filter(|m| {
+                                    m.provider_id == "kilo"
+                                        && is_selected("kilo", &m.upstream_id, &selected)
+                                })
+                                .map(|m| m.id)
+                                .collect();
+                            models.retain_provider_models("kilo", &keep);
+                        }
+                        total += n;
+                    }
                     Err(e) => errors.push(format!("{id}: {e}")),
                 }
             }
-            ("openai", _) | ("opencode", _) if !base_url.is_empty() => {
+            ("openai", _) | ("opencode", _) if !base_url.is_empty() || !manual_models.is_empty() => {
                 let exit = match super::native_exit_resolver::resolve_exit(
                     settings, prov_route, proxies, now_ms,
                 ) {
@@ -197,12 +321,167 @@ pub async fn sync_from_settings(
                     }
                 };
                 match sync_openai_compat_models_via_exit(
-                    client, &exit, models, id, base_url, api_key,
+                    client,
+                    &exit,
+                    models,
+                    id,
+                    base_url,
+                    api_key,
+                    Some(&selected),
+                    Some(&manual_models),
                 )
                 .await
                 {
                     Ok(n) => total += n,
                     Err(e) => errors.push(format!("{id}: {e}")),
+                }
+            }
+            ("zai", _) | (_, "zai") => {
+                if !has_enabled_account(settings, "/zai/accounts") {
+                    models.remove_provider("zai");
+                    continue;
+                }
+                let mut keep = HashSet::new();
+                for &(mid, ctx, out) in ZAI_CATALOG {
+                    if !is_selected("zai", mid, &selected) {
+                        continue;
+                    }
+                    let full = format!("zai/{mid}");
+                    models.upsert(ModelRecord {
+                        id: full.clone(),
+                        provider_id: "zai".to_owned(),
+                        upstream_id: mid.to_owned(),
+                        name: mid.to_owned(),
+                        state: ModelState::Available,
+                        tools: true,
+                        reasoning: true,
+                        context: ctx,
+                        output: out,
+                        priority: 100,
+                        ..ModelRecord::default()
+                    });
+                    keep.insert(full);
+                    total += 1;
+                }
+                models.retain_provider_models("zai", &keep);
+            }
+            ("qwenwork", _) | (_, "qwenwork") => {
+                if !has_enabled_account(settings, "/qwenwork/accounts") {
+                    models.remove_provider("qwenwork");
+                    continue;
+                }
+                let mut saved_ids: Vec<String> = Vec::new();
+                let mut seen = HashSet::new();
+                if let Some(arr) = settings.pointer("/qwenwork/accounts").and_then(Value::as_array) {
+                    for acct in arr {
+                        if !acct.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+                            continue;
+                        }
+                        if let Some(fmts) = acct.get("formats").and_then(Value::as_object) {
+                            for k in fmts.keys() {
+                                if seen.insert(k.clone()) {
+                                    saved_ids.push(k.clone());
+                                }
+                            }
+                        }
+                        for mid in extract_string_list(acct.get("models")) {
+                            if seen.insert(mid.clone()) {
+                                saved_ids.push(mid);
+                            }
+                        }
+                        for mid in extract_string_list(acct.get("chatModes")) {
+                            if seen.insert(mid.clone()) {
+                                saved_ids.push(mid);
+                            }
+                        }
+                    }
+                }
+                let mut keep = HashSet::new();
+                if saved_ids.is_empty() {
+                    for &(mid, name, ctx, reasoning) in QWENWORK_FALLBACK_MODELS {
+                        if !is_selected("qwenwork", mid, &selected) {
+                            continue;
+                        }
+                        let full = format!("qwenwork/{mid}");
+                        models.upsert(ModelRecord {
+                            id: full.clone(),
+                            provider_id: "qwenwork".to_owned(),
+                            upstream_id: mid.to_owned(),
+                            name: name.to_owned(),
+                            state: ModelState::Available,
+                            tools: true,
+                            reasoning,
+                            context: ctx,
+                            priority: 100,
+                            ..ModelRecord::default()
+                        });
+                        keep.insert(full);
+                        total += 1;
+                    }
+                } else {
+                    for mid in saved_ids {
+                        if !is_selected("qwenwork", &mid, &selected) {
+                            continue;
+                        }
+                        let full = format!("qwenwork/{mid}");
+                        models.upsert(ModelRecord {
+                            id: full.clone(),
+                            provider_id: "qwenwork".to_owned(),
+                            upstream_id: mid.clone(),
+                            name: mid,
+                            state: ModelState::Available,
+                            tools: true,
+                            reasoning: true,
+                            priority: 100,
+                            ..ModelRecord::default()
+                        });
+                        keep.insert(full);
+                        total += 1;
+                    }
+                }
+                models.retain_provider_models("qwenwork", &keep);
+            }
+            ("workbuddy", _) | (_, "workbuddy") => {
+                if !has_enabled_account(settings, "/workbuddy/accounts") {
+                    models.remove_provider("workbuddy");
+                    continue;
+                }
+                let mut saved_ids: Vec<String> = Vec::new();
+                let mut seen = HashSet::new();
+                if let Some(arr) = settings.pointer("/workbuddy/accounts").and_then(Value::as_array) {
+                    for acct in arr {
+                        if !acct.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+                            continue;
+                        }
+                        for mid in extract_string_list(acct.get("models")) {
+                            if seen.insert(mid.clone()) {
+                                saved_ids.push(mid);
+                            }
+                        }
+                    }
+                }
+                let mut keep = HashSet::new();
+                for mid in saved_ids {
+                    if !is_selected("workbuddy", &mid, &selected) {
+                        continue;
+                    }
+                    let full = format!("workbuddy/{mid}");
+                    models.upsert(ModelRecord {
+                        id: full.clone(),
+                        provider_id: "workbuddy".to_owned(),
+                        upstream_id: mid.clone(),
+                        name: mid,
+                        state: ModelState::Available,
+                        tools: true,
+                        reasoning: true,
+                        priority: 100,
+                        ..ModelRecord::default()
+                    });
+                    keep.insert(full);
+                    total += 1;
+                }
+                if !keep.is_empty() {
+                    models.retain_provider_models("workbuddy", &keep);
                 }
             }
             ("deepai", _) | (_, "deepai") => {
@@ -295,11 +574,15 @@ pub async fn sync_from_settings(
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
+                let mut keep = HashSet::new();
                 for entry in list {
                     let Some(mid) = entry.get("id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
                         continue;
                     };
                     if entry.get("available").and_then(Value::as_bool) == Some(false) {
+                        continue;
+                    }
+                    if !is_selected("deepai", mid, &selected) {
                         continue;
                     }
                     let name = entry
@@ -323,8 +606,9 @@ pub async fn sync_from_settings(
                         .or_else(|| entry.get("max_output_tokens"))
                         .and_then(Value::as_u64)
                         .unwrap_or(131_072);
+                    let full = format!("deepai/{mid}");
                     models.upsert(ModelRecord {
-                        id: format!("deepai/{mid}"),
+                        id: full.clone(),
                         provider_id: "deepai".to_owned(),
                         upstream_id: mid.to_owned(),
                         name,
@@ -337,14 +621,23 @@ pub async fn sync_from_settings(
                         priority: 100,
                         ..ModelRecord::default()
                     });
+                    keep.insert(full);
                     total += 1;
+                }
+                if !keep.is_empty() {
+                    models.retain_provider_models("deepai", &keep);
                 }
             }
             ("freebuff", _) | (_, "freebuff") => {
                 let cached = providers.freebuff.cached_models();
+                let mut keep = HashSet::new();
                 for mid in &cached {
+                    if !is_selected("freebuff", mid, &selected) {
+                        continue;
+                    }
+                    let full = format!("freebuff/{mid}");
                     models.upsert(ModelRecord {
-                        id: format!("freebuff/{mid}"),
+                        id: full.clone(),
                         provider_id: "freebuff".to_owned(),
                         upstream_id: mid.clone(),
                         name: mid.clone(),
@@ -352,8 +645,12 @@ pub async fn sync_from_settings(
                         priority: 100,
                         ..ModelRecord::default()
                     });
+                    keep.insert(full);
+                    total += 1;
                 }
-                total += cached.len();
+                if !keep.is_empty() {
+                    models.retain_provider_models("freebuff", &keep);
+                }
             }
             _ => {}
         }
@@ -414,6 +711,8 @@ mod tests {
                 "custom",
                 &format!("http://{addr}/openai"),
                 None,
+                None,
+                None,
             )
             .await
             .unwrap(),
@@ -422,5 +721,46 @@ mod tests {
         assert!(reg.get("kilo/free-1").is_some());
         assert!(reg.get("kilo/paid-1").is_none());
         assert!(reg.get("custom/gpt-test").is_some());
+
+        let selected = vec!["manual-1".to_owned()];
+        let manual = vec!["manual-1".to_owned(), "manual-2".to_owned()];
+        assert_eq!(
+            sync_openai_compat_models_via_exit(
+                &client,
+                &Exit::Direct {},
+                &reg,
+                "custom",
+                &format!("http://{addr}/openai"),
+                None,
+                Some(&selected),
+                Some(&manual),
+            )
+            .await
+            .unwrap(),
+            1
+        );
+        assert!(reg.get("custom/manual-1").is_some());
+        assert!(reg.get("custom/gpt-test").is_none());
+        assert!(reg.get("custom/manual-2").is_none());
+
+        let providers = ProviderRegistry::default();
+        let proxies = super::super::proxy_pool::ProxyPool::default();
+        let settings_on = json!({
+            "providers": [{ "id": "zai", "kind": "zai", "enabled": true }],
+            "zai": { "accounts": [{ "id": "a1", "enabled": true }] }
+        });
+        let (n, errs) = sync_from_settings(&client, &providers, &reg, &proxies, &settings_on, None, 1).await;
+        assert!(errs.is_empty());
+        assert_eq!(n, 2);
+        assert!(reg.get("zai/GLM-5.4").is_some());
+        assert!(reg.get("zai/GLM-5.3-Flash").is_some());
+
+        let settings_off = json!({
+            "providers": [{ "id": "zai", "kind": "zai", "enabled": true }],
+            "zai": { "accounts": [] }
+        });
+        let (n2, _) = sync_from_settings(&client, &providers, &reg, &proxies, &settings_off, None, 1).await;
+        assert_eq!(n2, 0);
+        assert!(reg.get("zai/GLM-5.4").is_none());
     }
 }

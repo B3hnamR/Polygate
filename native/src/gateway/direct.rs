@@ -48,13 +48,43 @@ fn bearer_matches(headers: &HeaderMap, expected: &str) -> bool {
     supplied.len() == expected.len() && bool::from(supplied.as_bytes().ct_eq(expected.as_bytes()))
 }
 
+pub(super) fn attach_cors_headers(resp: &mut Response) {
+    let out = resp.headers_mut();
+    out.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    out.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static(
+            "authorization, content-type, x-api-key, anthropic-version, anthropic-beta, x-session-id, x-session-affinity, x-zcode-affinity-scope, x-deepai-group, x-freebuff-workspace-id, mcp-session-id, mcp-protocol-version",
+        ),
+    );
+    out.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
+    );
+    out.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        HeaderValue::from_static(
+            "x-polygate-model, x-polygate-route, x-polygate-chain, x-polygate-skipped, retry-after, mcp-session-id",
+        ),
+    );
+    out.insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("600"),
+    );
+}
+
 pub(super) fn try_handle(
     backend: &Backend,
     method: &Method,
     path: &str,
     headers: &HeaderMap,
 ) -> Option<Response> {
-    if method == Method::OPTIONS && path.starts_with("/v1/") {
+    if method == Method::OPTIONS
+        && (path.starts_with("/v1/") || path == "/mcp" || path.starts_with("/mcp/"))
+    {
         let mut response = Response::new(Body::empty());
         *response.status_mut() = StatusCode::NO_CONTENT;
         let out = response.headers_mut();
@@ -63,30 +93,7 @@ pub(super) fn try_handle(
             HeaderValue::from_static("nosniff"),
         );
         out.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-        out.insert(
-            header::ACCESS_CONTROL_ALLOW_ORIGIN,
-            HeaderValue::from_static("*"),
-        );
-        out.insert(
-            header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static(
-                "authorization, content-type, x-api-key, anthropic-version, anthropic-beta, x-session-id, x-session-affinity, x-zcode-affinity-scope, x-deepai-group, x-freebuff-workspace-id",
-            ),
-        );
-        out.insert(
-            header::ACCESS_CONTROL_ALLOW_METHODS,
-            HeaderValue::from_static("GET, POST, OPTIONS"),
-        );
-        out.insert(
-            header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            HeaderValue::from_static(
-                "x-polygate-model, x-polygate-route, x-polygate-chain, x-polygate-skipped, retry-after",
-            ),
-        );
-        out.insert(
-            header::ACCESS_CONTROL_MAX_AGE,
-            HeaderValue::from_static("600"),
-        );
+        attach_cors_headers(&mut response);
         return Some(response);
     }
     if method == Method::GET

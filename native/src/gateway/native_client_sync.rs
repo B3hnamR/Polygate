@@ -55,14 +55,14 @@ pub fn find_kilo_config() -> Option<PathBuf> {
 
 /// Strips `//` and `/* ... */` comments plus trailing commas before `}` or `]`.
 pub fn strip_json_comments(text: &str) -> String {
-    let bytes = text.as_bytes();
+    let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     let mut in_str = false;
     let mut escaped = false;
-    while i < bytes.len() {
-        let ch = bytes[i] as char;
-        let next = bytes.get(i + 1).map(|b| *b as char);
+    while i < chars.len() {
+        let ch = chars[i];
+        let next = chars.get(i + 1).copied();
         if in_str {
             out.push(ch);
             if escaped {
@@ -82,10 +82,10 @@ pub fn strip_json_comments(text: &str) -> String {
             continue;
         }
         if ch == '/' && next == Some('/') {
-            while i < bytes.len() && bytes[i] != b'\n' {
+            while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
-            if i < bytes.len() {
+            if i < chars.len() {
                 out.push('\n');
                 i += 1;
             }
@@ -93,10 +93,10 @@ pub fn strip_json_comments(text: &str) -> String {
         }
         if ch == '/' && next == Some('*') {
             i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
                 i += 1;
             }
-            i = (i + 2).min(bytes.len());
+            i = (i + 2).min(chars.len());
             continue;
         }
         out.push(ch);
@@ -104,12 +104,12 @@ pub fn strip_json_comments(text: &str) -> String {
     }
     // Remove trailing commas before `}` or `]` outside strings.
     let mut cleaned = String::with_capacity(out.len());
-    let cb = out.as_bytes();
+    let cc: Vec<char> = out.chars().collect();
     let mut j = 0;
     in_str = false;
     escaped = false;
-    while j < cb.len() {
-        let ch = cb[j] as char;
+    while j < cc.len() {
+        let ch = cc[j];
         if in_str {
             cleaned.push(ch);
             if escaped {
@@ -130,10 +130,10 @@ pub fn strip_json_comments(text: &str) -> String {
         }
         if ch == ',' {
             let mut k = j + 1;
-            while k < cb.len() && matches!(cb[k], b' ' | b'\t' | b'\r' | b'\n') {
+            while k < cc.len() && matches!(cc[k], ' ' | '\t' | '\r' | '\n') {
                 k += 1;
             }
-            if k < cb.len() && matches!(cb[k], b'}' | b']') {
+            if k < cc.len() && matches!(cc[k], '}' | ']') {
                 j += 1;
                 continue;
             }
@@ -576,5 +576,18 @@ mod tests {
                 .get("reasoning")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn strip_json_comments_preserves_multibyte_utf8() {
+        let input = r#"{
+  // Comment with café — 测试 🚀
+  "note": "em-dash — café 测试 🚀", /* block */
+  "arr": [1, 2,],
+}"#;
+        let stripped = strip_json_comments(input);
+        let parsed: Value = serde_json::from_str(&stripped).unwrap();
+        assert_eq!(parsed["note"], "em-dash — café 测试 🚀");
+        assert_eq!(parsed["arr"], json!([1, 2]));
     }
 }

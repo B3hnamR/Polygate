@@ -107,9 +107,17 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
             .status(),
         200
     );
+    let whoami_unauth = client
+        .get(format!("{base}/admin/whoami"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(whoami_unauth.status(), 200);
+    let whoami_body: Value = whoami_unauth.json().await.unwrap();
+    assert_eq!(whoami_body["authenticated"], false);
     assert_eq!(
         client
-            .get(format!("{base}/admin/whoami"))
+            .get(format!("{base}/admin/state"))
             .send()
             .await
             .unwrap()
@@ -169,17 +177,90 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         .await
         .unwrap();
     assert_eq!(preview["candidates"][0]["id"], "kilo/free-1");
+    assert_eq!(preview["sent"], false);
+    assert_eq!(preview["steps"][0]["status"], "try");
 
-    let models_resp: Value = client
+    let models_http = client
         .get(format!("{base}/v1/models"))
         .header("x-api-key", "pg-test-0")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        models_http.headers()["access-control-allow-origin"],
+        "*"
+    );
+    let models_resp: Value = models_http.json().await.unwrap();
+    assert_eq!(models_resp["data"].as_array().unwrap().len(), 2);
+
+    let mcp_options = client
+        .request(reqwest::Method::OPTIONS, format!("{base}/mcp"))
+        .header("origin", "https://example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mcp_options.status(), 204);
+    assert_eq!(
+        mcp_options.headers()["access-control-allow-origin"],
+        "*"
+    );
+    let mcp_xorigin = client
+        .post(format!("{base}/mcp"))
+        .header("origin", "https://example.com")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(mcp_xorigin.status(), 403);
+
+    assert_eq!(
+        client
+            .post(format!("{base}/admin/checklist/ack"))
+            .header("cookie", &cookie_pair)
+            .json(&json!({ "id": "k1" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+
+    let gen_prov: Value = client
+        .post(format!("{base}/admin/providers"))
+        .header("cookie", &cookie_pair)
+        .json(&json!({ "kind": "openai", "name": "GenProv", "enabled": false }))
         .send()
         .await
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(models_resp["data"].as_array().unwrap().len(), 2);
+    assert!(!gen_prov["id"].as_str().unwrap_or("").is_empty());
+    assert_eq!(gen_prov["provider"]["id"], gen_prov["id"]);
+
+    let gen_route: Value = client
+        .post(format!("{base}/admin/routes"))
+        .header("cookie", &cookie_pair)
+        .json(&json!({ "kind": "proxy", "url": "http://127.0.0.1:18080" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!gen_route["id"].as_str().unwrap_or("").is_empty());
+    assert_eq!(gen_route["route"]["id"], gen_route["id"]);
+
+    assert_eq!(
+        client
+            .get(format!("{base}/admin/version"))
+            .header("cookie", &cookie_pair)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
 
     assert_eq!(
         client
@@ -256,6 +337,25 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
     assert!(dash["ready"]["issues"].is_array());
     assert!(dash["inboxWarnings"].is_array());
     assert!(dash["routeInfo"].is_object());
+    for (_, info) in dash["routeInfo"].as_object().unwrap() {
+        let tone = info["tone"].as_str().unwrap_or("");
+        assert!(
+            matches!(tone, "healthy" | "cooldown" | "error" | "neutral"),
+            "invalid routeInfo tone: {tone}"
+        );
+        let role = info["role"].as_str().unwrap_or("");
+        assert!(
+            matches!(role, "active" | "backup" | "off"),
+            "invalid routeInfo role: {role}"
+        );
+    }
+    assert!(dash["backup"].is_array());
+    if let Some(first_b) = dash["backup"].as_array().unwrap().first() {
+        assert!(first_b.is_object(), "backup entries must be objects");
+        assert!(first_b["id"].is_string());
+        assert!(first_b["usable"].is_boolean());
+        assert!(first_b["why"].is_string());
+    }
     assert!(dash["settings"]["providers"].is_array());
     assert_eq!(dash["poolCounts"]["zai"], 1);
     assert_eq!(dash["mcp"]["servers"].as_array().unwrap().len(), 1);

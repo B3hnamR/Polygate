@@ -44,6 +44,28 @@ fn is_local_url(raw: &str) -> bool {
     matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "::1"))
 }
 
+fn normalize_provider_routes(obj: &mut Map<String, Value>) {
+    match obj.get("routes").cloned() {
+        Some(Value::Null) => {
+            obj.remove("routes");
+            obj.remove("routeId");
+        }
+        Some(Value::Object(rmap)) => {
+            let first = rmap
+                .get("ids")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.iter().find_map(|v| v.as_str().filter(|s| !s.is_empty())));
+            if let Some(first_id) = first {
+                obj.insert("routeId".into(), Value::String(first_id.to_owned()));
+            } else if rmap.contains_key("ids") {
+                obj.remove("routes");
+                obj.remove("routeId");
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn upsert_provider(
     settings: &mut Value,
     input: &Map<String, Value>,
@@ -99,6 +121,10 @@ pub fn upsert_provider(
             }
             next.insert(k.clone(), v.clone());
         }
+        next.insert("id".into(), Value::String(id.to_owned()));
+        if input.contains_key("routes") {
+            normalize_provider_routes(&mut next);
+        }
         let saved = Value::Object(next);
         list[pos] = saved.clone();
         return Ok(saved);
@@ -111,9 +137,11 @@ pub fn upsert_provider(
     {
         return Err("missing_kind");
     }
+    created.insert("id".into(), Value::String(id.to_owned()));
     if is_masked_or_empty(created.get("apiKey")) {
         created.insert("apiKey".into(), Value::String(String::new()));
     }
+    normalize_provider_routes(&mut created);
     created.entry("enabled").or_insert(Value::Bool(true));
     let saved = Value::Object(created);
     list.push(saved.clone());
@@ -198,6 +226,7 @@ pub fn upsert_route(
         return Ok(saved);
     }
     let mut created = input.clone();
+    created.insert("id".into(), Value::String(id.to_owned()));
     if is_masked_or_empty(created.get("token")) {
         created.insert("token".into(), Value::String(String::new()));
     }
@@ -348,5 +377,36 @@ mod tests {
         assert_eq!(delete_key(&mut settings, "k1").unwrap_err(), "last_key");
         settings["keys"] = json!([{ "id": "k1" }, { "id": "k2" }]);
         delete_key(&mut settings, "k1").unwrap();
+    }
+
+    #[test]
+    fn generates_and_stores_ids_and_normalizes_provider_routes() {
+        let mut settings = json!({ "providers": [], "routes": [], "keys": [] });
+        let p_in = json!({ "kind": "openai", "name": "My OpenAI", "routes": { "ids": ["r1"] } })
+            .as_object()
+            .unwrap()
+            .clone();
+        let saved_p = upsert_provider(&mut settings, &p_in).unwrap();
+        let pid = saved_p["id"].as_str().unwrap().to_owned();
+        assert!(!pid.is_empty());
+        assert_eq!(settings["providers"][0]["id"], pid);
+        assert_eq!(settings["providers"][0]["routeId"], "r1");
+
+        let p_clear = json!({ "id": pid, "routes": null })
+            .as_object()
+            .unwrap()
+            .clone();
+        let cleared = upsert_provider(&mut settings, &p_clear).unwrap();
+        assert!(cleared.get("routes").is_none());
+        assert!(cleared.get("routeId").is_none());
+
+        let r_in = json!({ "kind": "proxy", "url": "http://127.0.0.1:8080" })
+            .as_object()
+            .unwrap()
+            .clone();
+        let saved_r = upsert_route(&mut settings, &r_in).unwrap();
+        let rid = saved_r["id"].as_str().unwrap().to_owned();
+        assert!(!rid.is_empty());
+        assert_eq!(settings["routes"][0]["id"], rid);
     }
 }

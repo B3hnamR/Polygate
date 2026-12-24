@@ -70,6 +70,28 @@ impl ModelRegistry {
         self.models.read().ok()?.get(id).cloned()
     }
 
+    pub fn remove_provider(&self, provider_id: &str) -> usize {
+        let Ok(mut guard) = self.models.write() else {
+            return 0;
+        };
+        let before = guard.len();
+        guard.retain(|_, m| m.provider_id != provider_id);
+        before - guard.len()
+    }
+
+    pub fn retain_provider_models(
+        &self,
+        provider_id: &str,
+        keep_ids: &std::collections::HashSet<String>,
+    ) -> usize {
+        let Ok(mut guard) = self.models.write() else {
+            return 0;
+        };
+        let before = guard.len();
+        guard.retain(|_, m| m.provider_id != provider_id || keep_ids.contains(&m.id));
+        before - guard.len()
+    }
+
     pub fn all(&self) -> Vec<ModelRecord> {
         self.models
             .read()

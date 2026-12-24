@@ -16,7 +16,7 @@ use super::native_notifications::Notifier;
 use super::native_relay::RelayPool;
 use super::provider_registry::ProviderRegistry;
 use super::proxy_pool::ProxyPool;
-use super::route_selector::{RouteSelector, Strategy};
+use super::route_selector::RouteSelector;
 use axum::{
     Router,
     extract::{Request, State},
@@ -96,6 +96,10 @@ fn json_with_cookie(status: StatusCode, body: Value, cookie: String) -> Response
 }
 
 pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Response {
+    let is_api = {
+        let p = req.uri().path();
+        p.starts_with("/v1/") || p == "/mcp" || p.starts_with("/mcp/")
+    };
     let mut resp = dispatch_inner(state, req).await;
     resp.headers_mut()
         .entry(header::X_CONTENT_TYPE_OPTIONS)
@@ -103,6 +107,9 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
     resp.headers_mut()
         .entry(header::REFERRER_POLICY)
         .or_insert_with(|| HeaderValue::from_static("no-referrer"));
+    if is_api {
+        super::direct::attach_cors_headers(&mut resp);
+    }
     resp
 }
 
@@ -148,7 +155,11 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         };
     }
 
-    if !path.starts_with("/v1/") && !is_same_origin(&headers) {
+    if !path.starts_with("/v1/")
+        && path != "/mcp"
+        && !path.starts_with("/mcp/")
+        && !is_same_origin(&headers)
+    {
         return super::direct::json_response(
             StatusCode::FORBIDDEN,
             json!({ "error": { "message": "Cross-origin request refused", "type": "invalid_request_error" } }),
@@ -210,11 +221,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             });
     }
     if method == Method::POST && path == "/admin/login" {
-        let ip = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("127.0.0.1")
-            .to_owned();
+        let ip = "127.0.0.1".to_owned();
         let now = now_ms();
         let wait = state
             .login_gate
@@ -272,17 +279,21 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         return json_with_cookie(StatusCode::OK, json!({ "ok": true }), cookie);
     }
 
+    if method == Method::GET && path == "/admin/whoami" {
+        return super::direct::json_response(
+            StatusCode::OK,
+            json!({
+                "authenticated": is_authed(&state, &headers),
+                "mode": "desktop",
+                "passwordManagedByEnv": false,
+            }),
+        );
+    }
+
     if path.starts_with("/admin/") && !is_authed(&state, &headers) {
         return super::direct::json_response(
             StatusCode::UNAUTHORIZED,
             json!({ "error": { "message": "Sign in required", "type": "authentication_error" } }),
-        );
-    }
-
-    if method == Method::GET && path == "/admin/whoami" {
-        return super::direct::json_response(
-            StatusCode::OK,
-            json!({ "authenticated": true, "mode": "desktop", "passwordManagedByEnv": false }),
         );
     }
     if method == Method::POST && path == "/admin/reset-password" {
@@ -302,10 +313,10 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             .ok()
             .and_then(|v| v.get("password").and_then(Value::as_str).map(str::to_owned))
             .unwrap_or_default();
-        if next.chars().count() < 8 {
+        if next.chars().count() < 12 {
             return super::direct::json_response(
                 StatusCode::BAD_REQUEST,
-                json!({ "error": "Password must be at least 8 characters" }),
+                json!({ "error": "Password must be at least 12 characters" }),
             );
         }
         let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
@@ -342,6 +353,11 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
                 json!({ "error": "Only the local manager can shut down the gateway" }),
             );
         }
+        state.keys.save(&state.backend.state_dir);
+        super::native_tls_server::stop();
+        let _ = super::native_warp::disconnect(&state);
+        let _ = super::native_psiphon::disconnect(&state);
+        let _ = super::native_surfshark::disconnect(&state);
         if std::env::var("POLYGATE_TEST_NO_EXIT").as_deref() != Ok("1") {
             tokio::spawn(async {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -625,27 +641,10 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         );
     }
     if method == Method::GET && path == "/admin/events/export" {
-        let q = parts.uri.query().unwrap_or("");
-        let is_txt = q.split('&').any(|kv| kv == "format=txt");
-        if is_txt {
-            let text: String = state
-                .events
-                .query(None, None, 1000)
-                .into_iter()
-                .map(|e| format!("[{}] {} {}: {}\n", e.ts_ms, e.level, e.tag, e.message))
-                .collect();
-            let mut resp = Response::new(axum::body::Body::from(text));
-            *resp.status_mut() = StatusCode::OK;
-            resp.headers_mut().insert(
-                axum::http::header::CONTENT_TYPE,
-                axum::http::HeaderValue::from_static("text/plain; charset=utf-8"),
-            );
-            resp.headers_mut().insert(
-                axum::http::header::CONTENT_DISPOSITION,
-                axum::http::HeaderValue::from_static("attachment; filename=\"polygate-logs.txt\""),
-            );
-            return resp;
-        }
+        return super::native_admin_ext::events_export_response(
+            &state,
+            parts.uri.query().unwrap_or(""),
+        );
     }
     if method == Method::GET && path == "/admin/usage" {
         let days = parts
@@ -733,6 +732,31 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         };
         if let Some(saved) = crate::storage::load_settings(&state.backend.state_dir) {
             state.keys.resize(&saved);
+            if path == "/admin/backup/restore" {
+                for (prov, pool) in [
+                    ("zai", &state.providers.zai.pool),
+                    ("qwenwork", &state.providers.qwenwork.pool),
+                    ("workbuddy", &state.providers.workbuddy.pool),
+                    ("deepai", &state.providers.deepai.pool),
+                    ("freebuff", &state.providers.freebuff.pool),
+                ] {
+                    super::account_store::sync_into_pool(&saved, prov, pool);
+                }
+                let entries: Vec<super::mcp_hub::McpServerEntry> = saved
+                    .pointer("/mcp/servers")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                state.mcp.replace_servers(entries);
+            } else if path == "/admin/settings"
+                && saved.get("cooldowns") == Some(&Value::Bool(false))
+            {
+                state.models.reset_cooldowns();
+            }
         }
         return response;
     }
@@ -793,85 +817,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
     if method == Method::POST && path == "/admin/route-preview" {
         let req_bytes = axum::body::to_bytes(body, 256 * 1024).await.unwrap_or_default();
         let req_val: Value = serde_json::from_slice(&req_bytes).unwrap_or(json!({}));
-        let asked = req_val
-            .get("model")
-            .and_then(Value::as_str)
-            .unwrap_or("auto")
-            .to_owned();
-        let protocol = req_val
-            .get("protocol")
-            .and_then(Value::as_str)
-            .unwrap_or("openai")
-            .to_owned();
-        let needs_tools = req_val.get("tools").and_then(Value::as_bool).unwrap_or(false);
-        let needs_images = req_val.get("images").and_then(Value::as_bool).unwrap_or(false);
-        let needs_tokens = req_val.get("tokens").and_then(Value::as_u64).unwrap_or(0);
-        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-        let strategy = settings
-            .get("strategy")
-            .and_then(Value::as_str)
-            .map(Strategy::parse)
-            .unwrap_or(Strategy::Single);
-        let enabled: Vec<String> = settings
-            .get("providers")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter(|p| p.get("enabled").and_then(Value::as_bool).unwrap_or(false))
-                    .filter_map(|p| p.get("id").and_then(Value::as_str).map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let refs: Vec<&str> = enabled.iter().map(String::as_str).collect();
-        let usable = state.models.usable_for_providers(&refs, now_ms() as f64);
-        let (order, skipped) =
-            state
-                .selector
-                .select_candidates(&usable, strategy, None, now_ms() as f64);
-        let steps: Vec<Value> = order
-            .iter()
-            .take(10)
-            .map(|c| {
-                json!({
-                    "model": c.id,
-                    "provider": c.provider_id,
-                    "outcome": "try",
-                    "reason": "Eligible under current strategy",
-                })
-            })
-            .collect();
-        let sent = order.first().map(|c| json!(c.id)).unwrap_or(Value::Null);
-        let summary = if let Some(first) = order.first() {
-            format!("Would try {} ({}) first.", first.id, first.provider_id)
-        } else {
-            "No eligible models match this request right now.".to_owned()
-        };
-        let notes: Vec<String> = skipped
-            .iter()
-            .take(5)
-            .map(|s| {
-                format!(
-                    "Skipped {}: {}",
-                    s.get("id").and_then(Value::as_str).unwrap_or(""),
-                    s.get("reason").and_then(Value::as_str).unwrap_or("")
-                )
-            })
-            .collect();
-        return super::direct::json_response(
-            StatusCode::OK,
-            json!({
-                "request": asked,
-                "kind": protocol,
-                "key": req_val.get("keyId").cloned().unwrap_or(Value::Null),
-                "needs": { "tools": needs_tools, "images": needs_images, "tokens": needs_tokens },
-                "steps": steps,
-                "notes": notes,
-                "summary": summary,
-                "sent": sent,
-                "candidates": order,
-                "skipped": skipped,
-            }),
-        );
+        return super::native_admin_ext::route_preview_json(&state, &req_val);
     }
     if method == Method::POST && path == "/mcp" {
         let key = match state

@@ -105,6 +105,16 @@ impl McpHub {
         }
     }
 
+    pub fn replace_servers(&self, entries: Vec<McpServerEntry>) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.servers.clear();
+            g.tools.clear();
+            for entry in entries {
+                g.servers.insert(entry.id.clone(), entry);
+            }
+        }
+    }
+
     pub fn remove_server(&self, id: &str) -> bool {
         let Ok(mut g) = self.inner.lock() else {
             return false;
