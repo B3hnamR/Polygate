@@ -405,7 +405,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .unwrap();
     assert_eq!(det["ok"], true);
     assert!(det["models"].is_array());
-    assert_eq!(det["models"][0]["id"], "free-live");
+    assert_eq!(det["models"][0], "free-live");
 
     // Honest offline VPN binary lookup (no live registration, no generic nativePending).
     let warp_inst: Value = client

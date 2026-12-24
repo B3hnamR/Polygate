@@ -794,7 +794,11 @@ pub async fn try_handle(
                     }
                 });
             }
-            let provider_id = val.get("providerId").and_then(Value::as_str).unwrap_or("");
+            let provider_id = val
+                .get("providerId")
+                .or_else(|| val.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let base_url = val.get("baseUrl").and_then(Value::as_str).unwrap_or("");
             let api_key = val.get("apiKey").and_then(Value::as_str);
             if !provider_id.is_empty() && !base_url.is_empty() {
@@ -933,23 +937,28 @@ pub async fn try_handle(
                 Ok(r) => r,
                 Err(e) => return Some(ok_json(json!({ "ok": false, "error": e, "models": [] }))),
             };
-            if let Some(k) = api_key.filter(|s| !s.is_empty()) {
+            let prov_id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let real_key = if api_key == Some("••••••••") && !prov_id.is_empty() {
+                settings.get("providers").and_then(Value::as_array).and_then(|arr| {
+                    arr.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(prov_id))
+                        .and_then(|p| p.get("apiKey").and_then(Value::as_str))
+                })
+            } else {
+                api_key
+            };
+            if let Some(k) = real_key.filter(|s| !s.is_empty() && *s != "••••••••") {
                 req = req.bearer_auth(k);
             }
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {
                     let doc: Value = resp.json().await.unwrap_or(json!({}));
-                    let models: Vec<Value> = doc
+                    let models: Vec<String> = doc
                         .get("data")
                         .or_else(|| doc.get("models"))
                         .and_then(Value::as_array)
                         .map(|arr| {
                             arr.iter()
-                                .filter_map(|e| {
-                                    let id = e.get("id").and_then(Value::as_str)?;
-                                    let name = e.get("name").and_then(Value::as_str).unwrap_or(id);
-                                    Some(json!({ "id": id, "name": name }))
-                                })
+                                .filter_map(|e| e.get("id").and_then(Value::as_str).or_else(|| e.as_str()).map(str::to_owned))
                                 .collect()
                         })
                         .unwrap_or_default();

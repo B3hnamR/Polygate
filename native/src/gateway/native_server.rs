@@ -600,6 +600,53 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             .unwrap_or_default();
         return super::direct::json_response(StatusCode::OK, json!({ "forms": forms }));
     }
+    if method == Method::GET && path == "/admin/metrics" {
+        let q = parts.uri.query().unwrap_or("");
+        let hours = q
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("range="))
+            .map(|r| match r {
+                "1h" => 1,
+                "6h" => 6,
+                "12h" => 12,
+                _ => 24,
+            })
+            .unwrap_or(24);
+        let now = now_ms();
+        return super::direct::json_response(
+            StatusCode::OK,
+            state.metrics.metrics_json_range(
+                now,
+                state.backend.started.elapsed().as_secs(),
+                state.providers.pool_counts(now),
+                state.events.query(None, None, 50).len(),
+                hours,
+            ),
+        );
+    }
+    if method == Method::GET && path == "/admin/events/export" {
+        let q = parts.uri.query().unwrap_or("");
+        let is_txt = q.split('&').any(|kv| kv == "format=txt");
+        if is_txt {
+            let text: String = state
+                .events
+                .query(None, None, 1000)
+                .into_iter()
+                .map(|e| format!("[{}] {} {}: {}\n", e.ts_ms, e.level, e.tag, e.message))
+                .collect();
+            let mut resp = Response::new(axum::body::Body::from(text));
+            *resp.status_mut() = StatusCode::OK;
+            resp.headers_mut().insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("text/plain; charset=utf-8"),
+            );
+            resp.headers_mut().insert(
+                axum::http::header::CONTENT_DISPOSITION,
+                axum::http::HeaderValue::from_static("attachment; filename=\"polygate-logs.txt\""),
+            );
+            return resp;
+        }
+    }
     if method == Method::GET && path == "/admin/usage" {
         let days = parts
             .uri
@@ -699,22 +746,50 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             );
         };
         return match admin_crud::upsert_provider(&mut settings, input) {
-            Ok(saved) => {
+            Ok(mut saved) => {
                 if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
                     return super::direct::json_response(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         json!({ "error": "save_failed" }),
                     );
                 }
+                let id = saved
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                if let Some(obj) = saved.as_object_mut()
+                    && obj
+                        .get("apiKey")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                {
+                    obj.insert("apiKey".into(), json!("••••••••"));
+                }
                 super::direct::json_response(
                     StatusCode::OK,
-                    json!({ "ok": true, "provider": saved }),
+                    json!({ "ok": true, "id": id, "provider": saved }),
                 )
             }
             Err(e) => super::direct::json_response(StatusCode::BAD_REQUEST, json!({ "error": e })),
         };
     }
     if method == Method::POST && path == "/admin/route-preview" {
+        let req_bytes = axum::body::to_bytes(body, 256 * 1024).await.unwrap_or_default();
+        let req_val: Value = serde_json::from_slice(&req_bytes).unwrap_or(json!({}));
+        let asked = req_val
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("auto")
+            .to_owned();
+        let protocol = req_val
+            .get("protocol")
+            .and_then(Value::as_str)
+            .unwrap_or("openai")
+            .to_owned();
+        let needs_tools = req_val.get("tools").and_then(Value::as_bool).unwrap_or(false);
+        let needs_images = req_val.get("images").and_then(Value::as_bool).unwrap_or(false);
+        let needs_tokens = req_val.get("tokens").and_then(Value::as_u64).unwrap_or(0);
         let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
         let strategy = settings
             .get("strategy")
@@ -737,9 +812,49 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             state
                 .selector
                 .select_candidates(&usable, strategy, None, now_ms() as f64);
+        let steps: Vec<Value> = order
+            .iter()
+            .take(10)
+            .map(|c| {
+                json!({
+                    "model": c.id,
+                    "provider": c.provider_id,
+                    "outcome": "try",
+                    "reason": "Eligible under current strategy",
+                })
+            })
+            .collect();
+        let sent = order.first().map(|c| json!(c.id)).unwrap_or(Value::Null);
+        let summary = if let Some(first) = order.first() {
+            format!("Would try {} ({}) first.", first.id, first.provider_id)
+        } else {
+            "No eligible models match this request right now.".to_owned()
+        };
+        let notes: Vec<String> = skipped
+            .iter()
+            .take(5)
+            .map(|s| {
+                format!(
+                    "Skipped {}: {}",
+                    s.get("id").and_then(Value::as_str).unwrap_or(""),
+                    s.get("reason").and_then(Value::as_str).unwrap_or("")
+                )
+            })
+            .collect();
         return super::direct::json_response(
             StatusCode::OK,
-            json!({ "candidates": order, "skipped": skipped }),
+            json!({
+                "request": asked,
+                "kind": protocol,
+                "key": req_val.get("keyId").cloned().unwrap_or(Value::Null),
+                "needs": { "tools": needs_tools, "images": needs_images, "tokens": needs_tokens },
+                "steps": steps,
+                "notes": notes,
+                "summary": summary,
+                "sent": sent,
+                "candidates": order,
+                "skipped": skipped,
+            }),
         );
     }
     if method == Method::POST && path == "/mcp" {

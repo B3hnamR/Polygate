@@ -211,7 +211,19 @@ impl MetricsStore {
         pool_counts: Value,
         events_count: usize,
     ) -> Value {
-        let window_ms = 24 * 3_600_000u64;
+        self.metrics_json_range(now_ms, uptime_secs, pool_counts, events_count, 24)
+    }
+
+    pub fn metrics_json_range(
+        &self,
+        now_ms: u64,
+        uptime_secs: u64,
+        pool_counts: Value,
+        events_count: usize,
+        range_hours: u64,
+    ) -> Value {
+        let hours = range_hours.clamp(1, 24);
+        let window_ms = hours * 3_600_000u64;
         let cutoff = now_ms.saturating_sub(window_ms);
         let rows: Vec<RequestRecord> = self.inner.lock().map_or_else(
             |_| Vec::new(),
@@ -333,7 +345,7 @@ impl MetricsStore {
         let by_key: Vec<Value> = key_map
             .into_iter()
             .map(|(key, (requests, errors, tokens))| {
-                json!({ "key": key, "requests": requests, "errors": errors, "tokens": tokens })
+                json!({ "key": key, "name": key, "requests": requests, "errors": errors, "tokens": tokens })
             })
             .collect();
         let failures: Vec<Value> = failure_map
@@ -351,7 +363,7 @@ impl MetricsStore {
             .sum();
 
         json!({
-            "rangeHours": 24,
+            "rangeHours": hours,
             "uptimeSeconds": uptime_secs,
             "uptime": uptime_secs,
             "requests": total,
@@ -430,10 +442,18 @@ impl MetricsStore {
     }
 
     pub fn usage_json(&self, days: u64) -> Value {
-        let rows = self
-            .inner
-            .lock()
-            .map_or_else(|_| Vec::new(), |g| g.iter().cloned().collect());
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        self.usage_json_at(days, now_ms)
+    }
+
+    pub fn usage_json_at(&self, days: u64, now_ms: u64) -> Value {
+        let cutoff = now_ms.saturating_sub(days.max(1).saturating_mul(86_400_000));
+        let rows = self.inner.lock().map_or_else(
+            |_| Vec::new(),
+            |g| g.iter().filter(|r| r.time >= cutoff).cloned().collect(),
+        );
         let mut daily_map = BTreeMap::<u64, (u64, u64, u64, u64)>::new();
         let mut model_map = BTreeMap::<String, (u64, u64, u64, u64)>::new();
         let mut route_map = BTreeMap::<String, (u64, u64, u64, u64)>::new();
@@ -561,7 +581,7 @@ mod tests {
         assert_eq!(m["byStatus"].as_array().unwrap().len(), 2);
         assert_eq!(m["byKey"].as_array().unwrap().len(), 1);
         assert_eq!(m["failures"].as_array().unwrap().len(), 1);
-        let u = store.usage_json(30);
+        let u = store.usage_json_at(30, 1_700_000_010_000);
         assert_eq!(u["totals"]["requests"], 2);
         assert_eq!(u["totals"]["errors"], 1);
         assert_eq!(store.find("r2").unwrap().status, 502);

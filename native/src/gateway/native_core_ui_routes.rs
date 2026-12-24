@@ -364,33 +364,64 @@ pub async fn try_handle(
             let is_toggle = path.ends_with("/toggle");
             let enabled = val.get("enabled").and_then(Value::as_bool).unwrap_or(true);
             Some(update_ok(state, |settings| {
-                let route = settings
-                    .get_mut("routes")
-                    .and_then(Value::as_array_mut)
+                let is_ephemeral = settings
+                    .get("routes")
+                    .and_then(Value::as_array)
                     .and_then(|arr| {
-                        arr.iter_mut()
+                        arr.iter()
                             .find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str()))
                     })
-                    .and_then(Value::as_object_mut)
-                    .ok_or("not_found")?;
+                    .ok_or("not_found")?
+                    .get("ephemeral")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 if is_toggle {
                     if !enabled {
-                        if route
-                            .get("ephemeral")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false)
-                        {
+                        if is_ephemeral {
                             return Err("ephemeral_route");
                         }
                         if id == "direct" {
-                            return Err("protected_route");
+                            let other_enabled = settings
+                                .get("routes")
+                                .and_then(Value::as_array)
+                                .is_some_and(|arr| {
+                                    arr.iter().any(|r| {
+                                        r.get("id").and_then(Value::as_str) != Some("direct")
+                                            && r.get("enabled")
+                                                .and_then(Value::as_bool)
+                                                .unwrap_or(false)
+                                    })
+                                });
+                            if !other_enabled {
+                                return Err("protected_route");
+                            }
                         }
                     }
+                    let route = settings
+                        .get_mut("routes")
+                        .and_then(Value::as_array_mut)
+                        .and_then(|arr| {
+                            arr.iter_mut()
+                                .find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                        })
+                        .and_then(Value::as_object_mut)
+                        .ok_or("not_found")?;
                     route.insert("enabled".into(), Value::Bool(enabled));
                 } else {
+                    let route = settings
+                        .get_mut("routes")
+                        .and_then(Value::as_array_mut)
+                        .and_then(|arr| {
+                            arr.iter_mut()
+                                .find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                        })
+                        .and_then(Value::as_object_mut)
+                        .ok_or("not_found")?;
                     route.remove("cooldownUntil");
+                    route.remove("exhaustedUntil");
                     route.insert("failures".into(), json!(0));
-                    route.insert("opened".into(), json!(false));
+                    route.insert("opened".into(), json!(0));
+                    route.insert("status".into(), json!("healthy"));
                 }
                 Ok(())
             }))
@@ -647,7 +678,7 @@ pub async fn try_handle(
                         }
                         if k == "minLevel"
                             && let Some(lv) = v.as_str()
-                            && !matches!(lv, "info" | "warn" | "error")
+                            && !matches!(lv, "info" | "success" | "warn" | "warning" | "error")
                         {
                             return Err("invalid_min_level");
                         }

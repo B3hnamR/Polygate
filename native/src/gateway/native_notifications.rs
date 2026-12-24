@@ -152,20 +152,30 @@ impl Notifier {
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err("Unsupported webhook scheme".to_owned());
         }
-        if !self.should_send(event_key, now_ms) {
+        if event_key != "test" && !self.should_send(event_key, now_ms) {
             return Ok(false);
         }
-        let resp = self
-            .client
-            .post(webhook_url)
-            .timeout(Duration::from_secs(10))
-            .json(&json!({
+        let lower_url = webhook_url.to_ascii_lowercase();
+        let payload = if lower_url.contains("discord.com/api/webhooks")
+            || lower_url.contains("discordapp.com/api/webhooks")
+        {
+            json!({ "content": format!("**{title}**\n{message}") })
+        } else if lower_url.contains("hooks.slack.com") {
+            json!({ "text": format!("*{title}*\n{message}") })
+        } else {
+            json!({
                 "app": "Polygate",
                 "event": event_key,
                 "title": title,
                 "message": message,
                 "ts": now_ms,
-            }))
+            })
+        };
+        let resp = self
+            .client
+            .post(webhook_url)
+            .timeout(Duration::from_secs(10))
+            .json(&payload)
             .send()
             .await
             .map_err(|e| e.to_string())?;

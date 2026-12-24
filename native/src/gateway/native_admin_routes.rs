@@ -120,7 +120,16 @@ pub async fn try_handle(
             let providers_count = public
                 .get("providers")
                 .and_then(Value::as_array)
-                .map_or(0, Vec::len);
+                .map_or(0, |arr| {
+                    arr.iter()
+                        .filter(|p| p.get("enabled").and_then(Value::as_bool).unwrap_or(false))
+                        .count()
+                });
+            let unread_notices =
+                super::native_notifications::list_notices(&state.backend.state_dir)
+                    .get("unread")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
             let mut issues = Vec::new();
             if providers_count == 0 {
                 issues.push(json!({
@@ -171,7 +180,7 @@ pub async fn try_handle(
                     "routes": routes_count,
                     "queue": { "active": 0, "waiting": 0 },
                 },
-                "notices": 0,
+                "notices": unread_notices,
                 "server": { "platform": platform, "mode": "desktop" },
                 "version": env!("CARGO_PKG_VERSION"),
                 "label": "v2-Rust",

@@ -48,11 +48,39 @@ pub fn upsert_provider(
     settings: &mut Value,
     input: &Map<String, Value>,
 ) -> Result<Value, &'static str> {
-    let id = input
+    let generated_id;
+    let id = match input
         .get("id")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or("missing_id")?;
+    {
+        Some(s) => s,
+        None => {
+            let prefix_src = input
+                .get("idPrefix")
+                .or_else(|| input.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("custom");
+            let slug: String = prefix_src
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() {
+                        c.to_ascii_lowercase()
+                    } else {
+                        '-'
+                    }
+                })
+                .collect::<String>()
+                .trim_matches('-')
+                .chars()
+                .take(20)
+                .collect();
+            let base = if slug.is_empty() { "custom" } else { &slug };
+            let short = &uuid::Uuid::new_v4().simple().to_string()[..6];
+            generated_id = format!("{base}-{short}");
+            &generated_id
+        }
+    };
     let list = ensure_array(settings, "providers")?;
     if let Some(pos) = list
         .iter()
@@ -93,7 +121,10 @@ pub fn upsert_provider(
 }
 
 pub fn delete_provider(settings: &mut Value, id: &str) -> Result<(), &'static str> {
-    if id == "opencode" {
+    if matches!(
+        id,
+        "opencode" | "kilo" | "zai" | "deepai" | "nexamodel" | "freebuff" | "workbuddy" | "qwenwork"
+    ) {
         return Err("protected_provider");
     }
     let list = ensure_array(settings, "providers")?;
@@ -109,12 +140,21 @@ pub fn upsert_route(
     settings: &mut Value,
     input: &Map<String, Value>,
 ) -> Result<Value, &'static str> {
-    let id = input
+    let generated_id;
+    let id = match input
         .get("id")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or("missing_id")?;
-    if let Some(u) = input.get("url").and_then(Value::as_str)
+    {
+        Some(s) => s,
+        None => {
+            generated_id = format!("r-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+            &generated_id
+        }
+    };
+    let kind = input.get("kind").and_then(Value::as_str).unwrap_or("proxy");
+    if kind == "relay"
+        && let Some(u) = input.get("url").and_then(Value::as_str)
         && u.starts_with("http://")
         && !is_local_url(u)
     {

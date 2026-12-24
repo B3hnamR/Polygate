@@ -69,25 +69,40 @@ pub fn events_json(state: &StandaloneState, query: &str) -> Response {
             })
         })
     };
-    let level_f = param("level")
-        .map(|s| s.to_ascii_lowercase())
-        .filter(|s| !s.is_empty() && s != "all");
-    let source_f = param("source")
-        .map(|s| s.to_ascii_lowercase())
-        .filter(|s| !s.is_empty() && s != "all");
+    let level_set: std::collections::HashSet<String> = param("level")
+        .map(|s| {
+            s.split(',')
+                .map(|t| t.trim().to_ascii_lowercase())
+                .filter(|t| !t.is_empty() && t != "all")
+                .map(|t| if t == "warning" { "warn".to_owned() } else { t })
+                .collect()
+        })
+        .unwrap_or_default();
+    let source_set: std::collections::HashSet<String> = param("source")
+        .map(|s| {
+            s.split(',')
+                .map(|t| t.trim().to_ascii_lowercase())
+                .filter(|t| !t.is_empty() && t != "all")
+                .collect()
+        })
+        .unwrap_or_default();
     let q_f = param("q")
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
+    let from_ms = param("from").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let after_id = param("after").and_then(|s| s.parse::<u64>().ok());
+    let before_id = param("before").and_then(|s| s.parse::<u64>().ok());
     let limit = param("limit")
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(200)
         .clamp(1, 500);
     let raw = state.events.query(None, None, 1000);
     let mut levels = serde_json::Map::new();
-    let mut sources = std::collections::BTreeSet::new();
+    let mut source_counts = std::collections::BTreeMap::<String, u64>::new();
     let mut entries = Vec::new();
     let mut filtered_events = Vec::new();
     for (i, e) in raw.iter().enumerate() {
+        let entry_id = (raw.len() - i) as u64;
         let lvl = if e.level == "warning" {
             "warn"
         } else {
@@ -95,11 +110,20 @@ pub fn events_json(state: &StandaloneState, query: &str) -> Response {
         };
         let next = levels.get(lvl).and_then(Value::as_u64).unwrap_or(0) + 1;
         levels.insert(lvl.to_owned(), json!(next));
-        sources.insert(e.tag.clone());
-        if level_f.as_deref().is_some_and(|f| lvl != f) {
+        *source_counts.entry(e.tag.clone()).or_default() += 1;
+        if from_ms > 0 && e.ts_ms < from_ms {
             continue;
         }
-        if source_f.as_deref().is_some_and(|f| !e.tag.eq_ignore_ascii_case(f)) {
+        if after_id.is_some_and(|aid| entry_id <= aid) {
+            continue;
+        }
+        if before_id.is_some_and(|bid| entry_id >= bid) {
+            continue;
+        }
+        if !level_set.is_empty() && !level_set.contains(lvl) {
+            continue;
+        }
+        if !source_set.is_empty() && !source_set.contains(&e.tag.to_ascii_lowercase()) {
             continue;
         }
         if q_f.as_deref().is_some_and(|q| {
@@ -109,7 +133,7 @@ pub fn events_json(state: &StandaloneState, query: &str) -> Response {
             continue;
         }
         entries.push(json!({
-            "id": (raw.len() - i) as u64,
+            "id": entry_id,
             "time": e.ts_ms,
             "level": lvl,
             "source": e.tag,
@@ -121,12 +145,16 @@ pub fn events_json(state: &StandaloneState, query: &str) -> Response {
     let more = total > limit;
     entries.truncate(limit);
     filtered_events.truncate(limit);
+    let sources: Vec<Value> = source_counts
+        .into_iter()
+        .map(|(source, count)| json!({ "source": source, "count": count }))
+        .collect();
     ok_json(json!({
         "entries": entries,
         "events": filtered_events,
         "more": more,
         "levels": Value::Object(levels),
-        "sources": sources.into_iter().collect::<Vec<_>>(),
+        "sources": sources,
         "total": total,
     }))
 }
