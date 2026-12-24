@@ -668,6 +668,16 @@ pub async fn sync_from_settings(
             ("freebuff", _) | (_, "freebuff") => {
                 let cached = providers.freebuff.cached_models();
                 let mut keep = HashSet::new();
+                if super::native_workspace::active(settings) {
+                    if let Some(mid)=settings["freebuff"]["workspace"]["model"].as_str().filter(|v|!v.is_empty()) {
+                        let id=format!("freebuff/{mid}");
+                        models.refresh(ModelRecord{id:id.clone(),provider_id:"freebuff".into(),upstream_id:mid.into(),name:mid.into(),priority:100,..Default::default()});
+                        keep.insert(id);
+                        total+=1;
+                    }
+                    models.retain_provider_models("freebuff",&keep);
+                    continue;
+                }
                 if cached.is_empty() {
                     for m in super::native_freebuff_catalog::compiled_default_models(now_ms) {
                         let mid = m.get("id").and_then(Value::as_str).unwrap_or("");

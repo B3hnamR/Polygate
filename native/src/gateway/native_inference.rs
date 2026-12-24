@@ -288,6 +288,10 @@ pub(super) async fn handle(
         return invalid("Invalid JSON body");
     };
     drop(bytes);
+    let workspace_shape=protocol.input=="chat" && request.as_object().is_some_and(|o|
+        o.keys().all(|k|matches!(k.as_str(),"model"|"messages"|"stream"|"workspace_id"))
+        && o.get("stream").is_none_or(Value::is_boolean));
+    let workspace_id=request.get("workspace_id").cloned();
     let streaming = request["stream"] == true;
     let chat = match input::normalize(protocol.input, request) {
         Ok(chat) => chat,
@@ -431,6 +435,12 @@ pub(super) async fn handle(
             .find(|p| p["id"].as_str() == Some(&model.provider_id))
             .unwrap_or(&Value::Null);
         let kind = config["kind"].as_str().unwrap_or(&model.provider_id);
+        if kind=="freebuff" && super::native_workspace::active(&settings) &&
+            (!workspace_shape || workspace_id.as_ref().is_some_and(|id|*id!=settings["freebuff"]["workspace"]["workspaceId"])
+            || super::native_workspace::chat_prompt(&settings,&chat).is_none()){
+            if candidates.len()>1 {continue}
+            return invalid("Workspace chat accepts a single user text message and optional matching workspace_id");
+        }
         let bound = if key.metered() {
             let names = (model.id.as_str(), model.upstream_id.as_str());
             match native_allowance::bound(kind, names, model.output, &chat, estimate) {

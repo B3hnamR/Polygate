@@ -270,6 +270,15 @@ pub(super) async fn send(
         "freebuff" => {
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+            if super::native_workspace::active(&settings) {
+                let Some(prompt)=super::native_workspace::chat_prompt(&settings,&body)
+                    .filter(|_|settings["freebuff"]["workspace"]["model"]==upstream)
+                else{return Ok(Sent::Refused(400,"Workspace requires the configured model and one user message".into()))};
+                return Ok(match super::native_workspace::start(&state.backend.state_dir,exit,&settings,prompt).await {
+                    Ok(turn)=>Sent::Stream(turn.stream(true),None),
+                    Err((status,message))=>Sent::Refused(status,message.into()),
+                });
+            }
             pools
                 .freebuff
                 .send_stream_via_exit(
