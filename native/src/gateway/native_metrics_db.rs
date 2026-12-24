@@ -49,6 +49,17 @@ async fn connect(path: &Path) -> sqlx::Result<SqlitePool> {
     Ok(pool)
 }
 
+pub async fn penalties(path: &Path, now: u64) -> sqlx::Result<std::collections::HashMap<String,i64>> {
+    let pool = connect(path).await?;
+    let rows = sqlx::query_as::<_, (String,i64,i64)>(
+        "SELECT model, COUNT(*), SUM(fault) FROM requests WHERE time > ? AND (fault=1 OR status<400) GROUP BY model HAVING COUNT(*)>=5"
+    ).bind(now.saturating_sub(7*86_400_000) as i64).fetch_all(&pool).await?;
+    Ok(rows.into_iter().map(|(model,n,errors)| {
+        (model, if errors*5 >= n*4 {8} else if errors*2 >= n {4} else {0})
+    }).collect())
+}
+
+#[cfg(test)]
 pub async fn load_recent(path: PathBuf, limit: usize) -> Vec<RequestRecord> {
     load_rows(path,limit,0).await
 }
@@ -394,6 +405,15 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, "req-1");
         assert_eq!(loaded[0].account_id, "acct-1");
+        for i in 0..4 {
+            let mut r = loaded[0].clone();
+            r.id = format!("failed-{i}");
+            r.status = 503;
+            persist_record(db_path.clone(),r).await;
+        }
+        let now = loaded[0].time+1;
+        assert_eq!(penalties(&db_path,now).await.unwrap()["zai/GLM-5.4"],8);
+        assert!(penalties(&db_path,now+7*86_400_000).await.unwrap().is_empty());
         assert_eq!(
             loaded[0].detail.as_ref().unwrap()["clientShape"]["stream"],
             false

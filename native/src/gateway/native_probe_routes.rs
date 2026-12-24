@@ -130,6 +130,7 @@ fn due(
 }
 
 pub async fn schedule(state: StandaloneState) {
+    let mut scored_at = 0;
     let mut attempted = HashMap::new();
     let mut backoff = HashMap::<String, u64>::new();
     loop {
@@ -139,6 +140,15 @@ pub async fn schedule(state: StandaloneState) {
         };
         if settings["enabled"] != true {
             continue;
+        }
+        let timestamp = super::native_keys::now_ms();
+        if timestamp.saturating_sub(scored_at) >= 60_000
+            && let Ok(penalties) = super::native_metrics_db::penalties(
+                &state.backend.state_dir.join("activity.sqlite"), timestamp
+            ).await
+        {
+            state.models.apply_penalties(&penalties);
+            scored_at = timestamp;
         }
         for p in settings["providers"]
             .as_array()

@@ -81,6 +81,14 @@ pub struct ModelRegistry {
 }
 
 impl ModelRegistry {
+    pub fn apply_penalties(&self, penalties: &std::collections::HashMap<String,i64>) {
+        if let Ok(mut models) = self.models.write() {
+            for (id,m) in models.iter_mut() {
+                m.penalty = penalties.get(id).copied().unwrap_or_default();
+            }
+        }
+    }
+
     pub fn refresh(&self, mut record: ModelRecord) {
         if let Ok(mut guard) = self.models.write() {
             record.score = coding_score(&record.id);

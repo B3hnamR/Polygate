@@ -207,7 +207,7 @@ pub(super) async fn sync_openai_compat_models_via_exit(
             context:facts["context_length"].as_u64().unwrap_or_default(),
             output:facts["maxOutput"].as_u64().unwrap_or_default(),
             reasoning:facts["reasoning"]==true,
-            images:facts["input_modalities"].as_array().map(|a|a.iter().any(|v|v.as_str().is_some_and(|t|t=="image"||t.starts_with("image/")))),
+            images:facts.get("input_modalities").or_else(||facts.pointer("/modalities/input")).or_else(||facts.pointer("/architecture/input_modalities")).and_then(Value::as_array).map(|a|a.iter().any(|v|v.as_str().is_some_and(|t|t=="image"||t.starts_with("image/")))),
             priority: 100,
             ..ModelRecord::default()
         });
