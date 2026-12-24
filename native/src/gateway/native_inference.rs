@@ -20,10 +20,10 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicUsize;
+
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-static SPREAD_CURSOR: AtomicUsize = AtomicUsize::new(0);
+
 
 const MAX_BODY: usize = 8 * 1024 * 1024;
 
@@ -455,12 +455,12 @@ pub(super) async fn handle(
         } else {
             None
         };
-        let route_ids = match native_route_dispatch::plan_routes_for_provider(
+        let route_ids = match super::native_route_plan::plan(
             &settings,
             config,
             kind,
             now,
-            &SPREAD_CURSOR,
+            &super::native_route_plan::SPREAD_CURSOR,&model.id,false,
         ) {
             Ok(ids) => ids,
             Err(message) => {
@@ -571,6 +571,7 @@ pub(super) async fn handle(
                         "response": { "status": status },
                     }));
                     attempt.refused(status, &last.message, &text, exhausted || kilo_addr_limit);
+                    if kilo_addr_limit {super::native_route_plan::limit_kilo(candidate_route,now);}
                     if kilo_addr_limit && route_idx >= route_ids.len() {
                         state.models.pause_provider(
                             "kilo",

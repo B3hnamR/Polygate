@@ -3,7 +3,6 @@ use super::{
     native_keys::{ClientKey, whole},
 };
 use serde_json::{Value, json};
-use std::sync::atomic::AtomicUsize;
 
 fn rows(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
@@ -72,21 +71,25 @@ pub fn evaluate(s: &Value, models: &[ModelRecord], now: u64, warming: bool) -> V
         {
             missing.push(json!({"provider_id":p["id"],"provider_name":p["name"].as_str().unwrap_or("Provider")}));
         }
-        if !usable.iter().any(|m| {
+        for m in usable.iter().filter(|m| {
             p["id"] == m.provider_id && good.iter().any(|k| k.may_use(&m.id, &m.upstream_id))
         }) {
-            continue;
-        }
-        allowed = true;
-        match super::native_route_plan::plan_routes_for_provider(
-            s,
-            p,
-            p["kind"].as_str().unwrap_or_default(),
-            now,
-            &AtomicUsize::new(0),
-        ) {
-            Ok(ids) => routed |= !ids.is_empty(),
-            Err(e) => reason = e,
+            if routed {
+                break;
+            }
+            allowed = true;
+            match super::native_route_plan::plan(
+                s,
+                p,
+                p["kind"].as_str().unwrap_or_default(),
+                now,
+                &super::native_route_plan::SPREAD_CURSOR,
+                &m.id,
+                true,
+            ) {
+                Ok(ids) => routed |= !ids.is_empty(),
+                Err(e) => reason = e,
+            }
         }
     }
     let until = |v: &Value| Some(whole(v)).filter(|&n| n > now).map(label);

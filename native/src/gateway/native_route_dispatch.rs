@@ -170,6 +170,7 @@ pub(super) fn group_unavailable_reason(settings: &Value, group: &str, scope: Exi
     }
 }
 
+#[cfg(test)]
 pub(super) use super::native_route_plan::plan_routes_for_provider;
 
 pub(super) enum RouteSendOutcome {

@@ -15,12 +15,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{
     Arc, Mutex, OnceLock,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-static AGENT_SPREAD_CURSOR: AtomicUsize = AtomicUsize::new(0);
+
 
 const TURN_CANCELED: &str = "__PG_AGENT_TURN_CANCELED__";
 
@@ -508,12 +508,12 @@ async fn run_turn_loop(
                 .get("kind")
                 .and_then(Value::as_str)
                 .unwrap_or(&model.provider_id);
-            let route_ids = match native_route_dispatch::plan_routes_for_provider(
+            let route_ids = match super::native_route_plan::plan(
                 settings,
                 config,
                 kind,
                 now,
-                &AGENT_SPREAD_CURSOR,
+                &super::native_route_plan::SPREAD_CURSOR,&model.id,false,
             ) {
                 Ok(ids) => ids,
                 Err(e) => {

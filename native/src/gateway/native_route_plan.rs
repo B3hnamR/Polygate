@@ -7,12 +7,20 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-fn provider_cursor(id: &str, n: usize) -> usize {
+static KILO_LIMITS: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+pub(super) fn limit_kilo(id: &str, now: u64) {
+    let mut limits = KILO_LIMITS.lock().unwrap_or_else(|e| e.into_inner());
+    limits.retain(|_, until| *until > now);
+    limits.insert(id.into(), now + super::kilo_service::KILO_LIMIT_PAUSE_MS);
+}
+fn provider_cursor(id: &str, n: usize, peek: bool) -> usize {
     static NEXT: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(Default::default);
     let mut cursors = NEXT.lock().unwrap_or_else(|e| e.into_inner());
     let next = cursors.entry(id.into()).or_default();
     let at = *next % n;
-    *next = (at + 1) % n;
+    if !peek {
+        *next = next.wrapping_add(1);
+    }
     at
 }
 pub(super) fn carries(route: &Value, kind: &str) -> bool {
@@ -40,12 +48,26 @@ pub(super) fn may_advance(settings: &Value, config: &Value, next: &str, exhauste
     }
     settings["failover"] != false && (!pinned || own)
 }
+pub(super) static SPREAD_CURSOR: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
 pub(super) fn plan_routes_for_provider(
     settings: &Value,
     config: &Value,
     kind: &str,
     now: u64,
+    cursor: &AtomicUsize,
+) -> Result<Vec<String>, String> {
+    plan(settings, config, kind, now, cursor, "", false)
+}
+
+pub(super) fn plan(
+    settings: &Value,
+    config: &Value,
+    kind: &str,
+    now: u64,
     spread_cursor: &AtomicUsize,
+    model: &str,
+    peek: bool,
 ) -> Result<Vec<String>, String> {
     let failover_enabled = settings
         .get("failover")
@@ -81,6 +103,18 @@ pub(super) fn plan_routes_for_provider(
         })
         .unwrap_or_default();
 
+    let public_pool = |id: &str| {
+        id == "proxy-pool" && !matches!(kind, "free" | "kilo" | "zai" | "deepai" | "freebuff")
+    };
+    let spent = |r: &Value| match scope {
+        ExitScope::OpenCode => r["exhaustedUntil"].as_u64().unwrap_or_default() > now,
+        ExitScope::Kilo => KILO_LIMITS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(r["id"].as_str().unwrap_or_default())
+            .is_some_and(|&until| until > now),
+        _ => false,
+    };
     let route_usable = |rid: &str| -> bool {
         if paused_set.iter().any(|p| p == rid) {
             return false;
@@ -107,10 +141,8 @@ pub(super) fn plan_routes_for_provider(
             {
                 return false;
             }
-            if matches!(scope, ExitScope::OpenCode)
-                && m.get("exhaustedUntil")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|u| u > now)
+            if spent(m)
+                || (m["kind"] == "warp" && super::native_warp::pick_live_port(settings).is_none())
             {
                 return false;
             }
@@ -187,6 +219,7 @@ pub(super) fn plan_routes_for_provider(
             for r in sorted {
                 let rid = r.get("id").and_then(Value::as_str).unwrap_or("");
                 if rid.is_empty()
+                    || public_pool(rid)
                     || r.get("ephemeral").and_then(Value::as_bool).unwrap_or(false)
                     || ids.iter().any(|x| x == rid)
                 {
@@ -227,7 +260,7 @@ pub(super) fn plan_routes_for_provider(
         }
         if config.pointer("/routes/spread") == Some(&Value::Bool(true)) && route_ids.len() > 1 {
             let n = route_ids.len();
-            let at = provider_cursor(config["id"].as_str().unwrap_or(kind), n);
+            let at = provider_cursor(config["id"].as_str().unwrap_or(kind), n, peek);
             route_ids.rotate_left(at);
         }
         if allow_backups {
@@ -248,41 +281,84 @@ pub(super) fn plan_routes_for_provider(
         return Ok(route_ids);
     }
 
-    if rotate_on && let Some(arr) = routes_arr {
-        let mut pool: Vec<String> = arr
-            .iter()
-            .filter(|r| !r.get("ephemeral").and_then(Value::as_bool).unwrap_or(false))
-            .filter(|r| r.get("kind").and_then(Value::as_str) != Some("direct") || spread_direct)
-            .filter_map(|r| r.get("id").and_then(Value::as_str))
-            .filter(|rid| route_usable(rid))
-            .map(str::to_owned)
+    let selected = settings["routeId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .unwrap_or("direct");
+    let current = routes_arr.and_then(|arr| arr.iter().find(|r| r["id"] == selected));
+    if rotate_on {
+        let mut pool: Vec<_> = routes_arr
+            .into_iter()
+            .flatten()
+            .filter(|r| r["ephemeral"] != true && (r["kind"] != "direct" || spread_direct))
+            .filter(|r| {
+                r["id"]
+                    .as_str()
+                    .is_some_and(|id| !public_pool(id) && route_usable(id))
+            })
+            .filter(|r| {
+                model.is_empty()
+                    || r["models"].as_array().is_none_or(|a| {
+                        a.is_empty()
+                            || a.iter()
+                                .filter_map(Value::as_str)
+                                .any(|x| x == model || model.ends_with(&format!("/{x}")))
+                    })
+            })
             .collect();
-        if pool.len() > 1 {
-            let off = spread_cursor.fetch_add(1, Ordering::Relaxed) % pool.len();
-            pool.rotate_left(off);
+        if !pool.is_empty() {
+            let n = pool.len();
+            let at = match settings["strategy"].as_str().unwrap_or("single") {
+                "fastest" => {
+                    pool.sort_by_key(|r| r["latency"].as_u64());
+                    0
+                }
+                "random" if !peek => uuid::Uuid::new_v4().as_u128() as usize % n,
+                "round_robin" | "single" => {
+                    if peek || n == 1 {
+                        spread_cursor.load(Ordering::Relaxed) % n
+                    } else {
+                        spread_cursor.fetch_add(1, Ordering::Relaxed) % n
+                    }
+                }
+                _ => pool
+                    .iter()
+                    .position(|r| r["id"] == selected)
+                    .unwrap_or_default(),
+            };
+            route_ids.push(pool[at]["id"].as_str().unwrap().to_owned());
+        } else if current.is_some_and(spent) && exhausted_failover {
+            append_global_backups(&mut route_ids);
+        } else if allow_direct && route_usable("direct") {
+            route_ids.push("direct".into());
+        } else {
+            return Err("No eligible route in the rotation".into());
         }
-        route_ids.extend(pool);
-    }
-    let active = settings
-        .get("routeId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
-    if route_ids.is_empty()
-        && let Some(act) = active
-        && route_usable(act)
+    } else if route_usable(selected) {
+        route_ids.push(selected.into());
+    } else if let Some(r) =
+        current.filter(|r| r["enabled"] != false && r["paused"] != true && carries(r, kind))
     {
-        route_ids.push(act.to_owned());
+        let transport = r["cooldownUntil"].as_u64().is_some_and(|u| u > now);
+        let can_switch = if transport || !spent(r) {
+            failover_enabled
+        } else {
+            exhausted_failover
+        };
+        if can_switch {
+            append_global_backups(&mut route_ids);
+        }
+    } else {
+        return Err("Selected route is disabled, missing or restricted".into());
     }
-    if failover_enabled || exhausted_failover {
+    if !route_ids.is_empty() && (failover_enabled || exhausted_failover) {
         append_global_backups(&mut route_ids);
     }
     if route_ids.is_empty() && routes_arr.is_none() {
         route_ids.push("direct".to_owned());
     }
     if route_ids.is_empty() {
-        if let Some(act) = active
-            && let Some(group) = native_exit_resolver::exit_group_of(settings, act)
-        {
+        if let Some(group) = native_exit_resolver::exit_group_of(settings, selected) {
             return Err(group_unavailable_reason(settings, group, scope));
         }
         return Err("All configured routes are unavailable or cooling down.".to_owned());
@@ -290,10 +366,42 @@ pub(super) fn plan_routes_for_provider(
     Ok(route_ids)
 }
 
-pub(super) fn provider_exit(settings:&Value,config:&Value,kind:&str,proxies:&super::proxy_pool::ProxyPool,now:u64)->Result<(String,super::compatible_exit::Exit),String>{
- static CURSOR:AtomicUsize=AtomicUsize::new(0);
- if config["enabled"]==false{return Err("Provider is disabled".into());}
- let ids=plan_routes_for_provider(settings,config,kind,now,&CURSOR)?;
- let id=ids.first().ok_or("No usable route")?;
- native_exit_resolver::resolve_exit(settings,Some(id),proxies,now)
+pub(super) fn provider_exit(
+    settings: &Value,
+    config: &Value,
+    kind: &str,
+    proxies: &super::proxy_pool::ProxyPool,
+    now: u64,
+) -> Result<(String, super::compatible_exit::Exit), String> {
+    if config["enabled"] == false {
+        return Err("Provider is disabled".into());
+    }
+    let ids = plan(settings, config, kind, now, &SPREAD_CURSOR, "", false)?;
+    let id = ids.first().ok_or("No usable route")?;
+    native_exit_resolver::resolve_exit(settings, Some(id), proxies, now)
+}
+
+#[test]
+fn preview_spread_and_global_transport_eligibility() {
+    let mut s = serde_json::json!({"routeId":"a","routes":[{"id":"a","kind":"proxy","latency":50,"models":["m"]},{"id":"b","kind":"proxy","latency":80},{"id":"direct","kind":"direct"}]});
+    let p = serde_json::json!({"id":"fixture-peek","routes":{"ids":["a","b"],"spread":true}});
+    let cursor = AtomicUsize::new(0);
+    let first = |s: &Value, p: &Value, model: &str, peek| {
+        plan(s, p, "openai", 10, &cursor, model, peek).map(|ids| ids[0].clone())
+    };
+    assert_eq!(
+        first(&s, &p, "", true).unwrap(),
+        first(&s, &p, "", false).unwrap()
+    );
+    s["rotate"] = Value::Bool(true);
+    s["strategy"] = Value::from("fastest");
+    assert_eq!(first(&s, &Value::Null, "p/m", false).unwrap(), "a");
+    assert_eq!(first(&s, &Value::Null, "p/other", false).unwrap(), "b");
+    s["rotate"] = Value::Bool(false);
+    s["routes"][0]["cooldownUntil"] = Value::from(20);
+    s["failover"] = Value::Bool(false);
+    assert!(first(&s, &Value::Null, "", false).is_err());
+    s["routes"][0]["enabled"] = Value::Bool(false);
+    s["failover"] = Value::Bool(true);
+    assert!(first(&s, &Value::Null, "", false).is_err());
 }
