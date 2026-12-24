@@ -104,7 +104,7 @@
 .agent-live{font-size:var(--fs-xs);color:var(--muted)}.agent-live.live{color:var(--green)}.agent-live.lost{color:var(--amber)}
 .agent-hint{margin:auto 0;text-align:center;max-width:520px;align-self:center}
 .agent-working{display:flex;gap:8px;align-items:center;color:var(--muted);font-size:var(--fs-md)}
-.agent-note{font-size:var(--fs-sm);color:var(--muted)}.agent-note.warn{color:var(--amber)}.agent-note.bad{color:var(--red)}
+.agent-note{font-size:var(--fs-sm);color:var(--muted)}.agent-note.warn,.agent-note.bad{display:flex;align-items:flex-start;gap:10px;padding:11px 14px;border-radius:var(--r-md);font-size:var(--fs-md);line-height:1.5;overflow-wrap:anywhere}.agent-note.warn svg,.agent-note.bad svg{flex:none;margin-top:2px}.agent-note.warn{border:1px solid color-mix(in srgb,var(--amber) 40%,transparent);background:var(--amber-soft);color:var(--amber)}.agent-note.bad{border:1px solid var(--red-dim);background:var(--red-soft);color:var(--red)}.agent-note-body{display:flex;flex-direction:column;gap:2px;min-width:0}.agent-note-title{font-weight:600}.agent-note-detail{font-size:var(--fs-sm);color:var(--text-secondary)}
 .agent-tool{border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface-raised)}.agent-tool.failed{border-color:var(--red-dim)}
 .agent-tool summary{display:flex;align-items:center;gap:8px;padding:7px 10px;cursor:pointer;min-width:0}.agent-tool summary svg{flex:none}
 .agent-tool summary code{font-family:var(--mono);font-size:var(--fs-sm);color:var(--text-secondary);min-width:0}

@@ -279,6 +279,14 @@ async fn execute_turn_with_mode(
                 summary: "canceled".to_owned(),
             });
         }
+        let idle_msg = json!({
+            "id": Uuid::new_v4().simple().to_string(),
+            "type": "idle",
+            "outcome": "interrupted",
+            "turnId": turn_id,
+            "createdAt": finished,
+        });
+        native_agent_events::append_message(&state.backend.state_dir, &session_id, idle_msg);
         native_agent_events::publish(
             &state.backend.state_dir,
             &session_id,
@@ -293,84 +301,91 @@ async fn execute_turn_with_mode(
         );
         return;
     }
-    let (status, summary, assistant_text, used_model) = match result {
-        Ok((text, m)) => {
-            let short: String = text.chars().take(120).collect();
-            (TurnStatus::Completed, short, text, m)
-        }
-        Err(err) => (
-            TurnStatus::Failed,
-            err.clone(),
-            format!("Agent error: {err}"),
-            model_hint.clone(),
-        ),
-    };
-
     let msg_id = Uuid::new_v4().simple().to_string();
-    let is_failed = matches!(status, TurnStatus::Failed);
-    if !is_failed {
-        native_agent_events::publish(
-            &state.backend.state_dir,
-            &session_id,
-            "session.text.started",
-            json!({ "sessionID": session_id, "assistantMessageID": msg_id, "ordinal": 0 }),
-        );
-        native_agent_events::publish(
-            &state.backend.state_dir,
-            &session_id,
-            "session.text.delta",
-            json!({ "sessionID": session_id, "assistantMessageID": msg_id, "ordinal": 0, "delta": assistant_text }),
-        );
-        native_agent_events::publish(
-            &state.backend.state_dir,
-            &session_id,
-            "session.text.ended",
-            json!({ "sessionID": session_id, "assistantMessageID": msg_id, "ordinal": 0, "text": assistant_text }),
-        );
-    }
-    let assistant_msg = json!({
-        "id": msg_id,
-        "type": "assistant",
-        "role": "assistant",
-        "text": assistant_text,
-        "content": [{ "type": "text", "text": assistant_text }],
-        "model": used_model,
-        "turnId": turn_id,
-        "error": is_failed,
-        "createdAt": finished,
-    });
-    native_agent_events::append_message(&state.backend.state_dir, &session_id, assistant_msg.clone());
-    native_agent_events::publish(
-        &state.backend.state_dir,
-        &session_id,
-        "session.message",
-        json!({ "sessionID": session_id, "message": assistant_msg }),
-    );
-    if let Ok(j) = state.agent.lock() {
-        let _ = j.append_turn(&TurnEntry {
-            id: turn_id.clone(),
-            session_id: session_id.clone(),
-            status,
-            model: used_model,
-            started_ms: started,
-            finished_ms: Some(finished),
-            summary: summary.clone(),
-        });
-    }
-    if is_failed {
-        native_agent_events::publish(
-            &state.backend.state_dir,
-            &session_id,
-            "session.execution.failed",
-            json!({ "sessionID": session_id, "turnId": turn_id, "error": { "message": summary } }),
-        );
-    } else {
-        native_agent_events::publish(
-            &state.backend.state_dir,
-            &session_id,
-            "session.execution.succeeded",
-            json!({ "sessionID": session_id, "turnId": turn_id }),
-        );
+    match result {
+        Ok((assistant_text, used_model)) => {
+            let short: String = assistant_text.chars().take(120).collect();
+            native_agent_events::publish(
+                &state.backend.state_dir,
+                &session_id,
+                "session.text.started",
+                json!({ "sessionID": session_id, "assistantMessageID": msg_id, "ordinal": 0 }),
+            );
+            native_agent_events::publish(
+                &state.backend.state_dir,
+                &session_id,
+                "session.text.delta",
+                json!({ "sessionID": session_id, "assistantMessageID": msg_id, "ordinal": 0, "delta": assistant_text }),
+            );
+            native_agent_events::publish(
+                &state.backend.state_dir,
+                &session_id,
+                "session.text.ended",
+                json!({ "sessionID": session_id, "assistantMessageID": msg_id, "ordinal": 0, "text": assistant_text }),
+            );
+            let assistant_msg = json!({
+                "id": msg_id,
+                "type": "assistant",
+                "role": "assistant",
+                "text": assistant_text,
+                "content": [{ "type": "text", "text": assistant_text }],
+                "model": used_model,
+                "turnId": turn_id,
+                "createdAt": finished,
+            });
+            native_agent_events::append_message(&state.backend.state_dir, &session_id, assistant_msg.clone());
+            native_agent_events::publish(
+                &state.backend.state_dir,
+                &session_id,
+                "session.message",
+                json!({ "sessionID": session_id, "message": assistant_msg }),
+            );
+            if let Ok(j) = state.agent.lock() {
+                let _ = j.append_turn(&TurnEntry {
+                    id: turn_id.clone(),
+                    session_id: session_id.clone(),
+                    status: TurnStatus::Completed,
+                    model: used_model,
+                    started_ms: started,
+                    finished_ms: Some(finished),
+                    summary: short,
+                });
+            }
+            native_agent_events::publish(
+                &state.backend.state_dir,
+                &session_id,
+                "session.execution.succeeded",
+                json!({ "sessionID": session_id, "turnId": turn_id }),
+            );
+        }
+        Err(err) => {
+            let failed_msg = json!({
+                "id": msg_id,
+                "type": "idle",
+                "outcome": "failed",
+                "error": { "message": err },
+                "turnId": turn_id,
+                "createdAt": finished,
+            });
+            native_agent_events::append_message(&state.backend.state_dir, &session_id, failed_msg);
+            if let Ok(j) = state.agent.lock() {
+                let _ = j.append_turn(&TurnEntry {
+                    id: turn_id.clone(),
+                    session_id: session_id.clone(),
+                    status: TurnStatus::Failed,
+                    model: model_hint,
+                    started_ms: started,
+                    finished_ms: Some(finished),
+                    summary: err.clone(),
+                });
+            }
+            native_agent_events::publish(
+                &state.backend.state_dir,
+                &session_id,
+                "session.execution.failed",
+                json!({ "sessionID": session_id, "turnId": turn_id, "error": { "message": err } }),
+            );
+        }
     }
     native_agent_events::publish(
         &state.backend.state_dir,
@@ -413,6 +428,15 @@ async fn run_turn_loop(
     let mut messages: Vec<Value> = native_agent_events::get_messages(&state.backend.state_dir, session_id)
         .into_iter()
         .filter_map(|m| {
+            if m.get("error").and_then(Value::as_bool) == Some(true) {
+                return None;
+            }
+            if let Some(t) = m.get("type").and_then(Value::as_str)
+                && t != "user"
+                && t != "assistant"
+            {
+                return None;
+            }
             let role = m.get("role").and_then(Value::as_str)?;
             let text = m.get("text").and_then(Value::as_str)?;
             if text.is_empty() {
@@ -811,5 +835,106 @@ mod tests {
         };
         drop(guard);
         assert!(!cancel_session(&sid));
+    }
+
+    #[tokio::test]
+    async fn failed_turn_records_idle_error_and_omits_fake_assistant_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("state");
+        crate::storage::prepare(&state_dir).await.unwrap();
+        crate::storage::save_settings(
+            &state_dir,
+            json!({
+                "enabled": false,
+                "routeId": "direct",
+                "providers": [{ "id": "oa", "kind": "openai", "enabled": true, "baseUrl": "http://127.0.0.1:9/v1" }],
+                "routes": [{ "id": "direct", "kind": "direct", "enabled": true }],
+            }),
+        )
+        .unwrap();
+        let backend = crate::gateway::http::Backend {
+            address: "127.0.0.1:0".into(),
+            projection: "p".into(),
+            input_secret: "s".into(),
+            admin_token: "adm".into(),
+            state_dir: state_dir.clone(),
+            started: std::time::Instant::now(),
+            db: crate::analytics::open(dir.path()).await.unwrap(),
+            url: "http://127.0.0.1:0".into(),
+            client: reqwest::Client::new(),
+        };
+        let state = StandaloneState {
+            backend,
+            session_key: [0x33u8; 32],
+            login_gate: Arc::new(Mutex::new(crate::gateway::dashboard_auth::LoginGate::default())),
+            providers: Arc::new(ProviderRegistry::default()),
+            models: Arc::new(ModelRegistry::default()),
+            selector: Arc::new(RouteSelector::default()),
+            mcp: Arc::new(crate::gateway::mcp_hub::McpHub::default()),
+            agent: Arc::new(Mutex::new(
+                crate::gateway::agent_journal::AgentJournal::open(dir.path()).unwrap(),
+            )),
+            proxies: ProxyPool::default(),
+            relays: crate::gateway::native_relay::RelayPool::default(),
+            events: EventLogbook::default(),
+            metrics: MetricsStore::default(),
+            notifier: crate::gateway::native_notifications::Notifier::default(),
+            captcha_cards: crate::gateway::native_captcha_cards::CaptchaCardHub::default(),
+            zai_generator: crate::gateway::native_zai_generator::ZaiGeneratorHub::default(),
+            keys: KeyGate::default(),
+        };
+        native_agent_events::append_message(
+            &state_dir,
+            "s-fail",
+            json!({ "id": "u1", "type": "user", "role": "user", "text": "hi" }),
+        );
+        // Seed a legacy error message to confirm subsequent turns also ignore it.
+        native_agent_events::append_message(
+            &state_dir,
+            "s-fail",
+            json!({ "id": "legacy-err", "type": "assistant", "role": "assistant", "text": "Agent error: old", "error": true }),
+        );
+        execute_turn(
+            state.clone(),
+            "s-fail".into(),
+            "t-fail".into(),
+            Some("oa/demo".into()),
+            None,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+        let msgs = native_agent_events::get_messages(&state_dir, "s-fail");
+        assert_eq!(msgs.len(), 3);
+        let last = &msgs[2];
+        assert_eq!(last["type"], "idle");
+        assert_eq!(last["outcome"], "failed");
+        assert_eq!(
+            last["error"]["message"],
+            "Gateway is paused. Resume it in Polygate."
+        );
+        assert!(last.get("role").is_none());
+        let turns = state.agent.lock().unwrap().latest_by_turn("s-fail").unwrap();
+        assert_eq!(turns[0].status, TurnStatus::Failed);
+        assert_eq!(turns[0].summary, "Gateway is paused. Resume it in Polygate.");
+
+        // Confirm run_turn_loop filters out legacy error and idle entries.
+        let filtered: Vec<Value> = msgs
+            .into_iter()
+            .filter_map(|m| {
+                if m.get("error").and_then(Value::as_bool) == Some(true) {
+                    return None;
+                }
+                if let Some(t) = m.get("type").and_then(Value::as_str)
+                    && t != "user"
+                    && t != "assistant"
+                {
+                    return None;
+                }
+                let role = m.get("role").and_then(Value::as_str)?;
+                let text = m.get("text").and_then(Value::as_str)?;
+                (!text.is_empty()).then(|| json!({ "role": role, "content": text }))
+            })
+            .collect();
+        assert_eq!(filtered, vec![json!({ "role": "user", "content": "hi" })]);
     }
 }

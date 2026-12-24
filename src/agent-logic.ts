@@ -49,6 +49,11 @@ export function fromHistory(messages: any[]): Item[] {
   for (const m of messages || []) {
     if (m?.type === 'user') out.push({ kind: 'user', key: m.id, text: String(m.text ?? textOf(m.content)), ...filesOf(m.files), ...skillsOf(m.skills) });
     else if (m?.type === 'assistant') {
+      if (m.error === true) {
+        const raw = String(m.text ?? textOf(m.content)).replace(/^Agent error:\s*/i, '').trim();
+        out.push({ kind: 'note', key: m.id, tone: 'bad', text: failedText(raw) });
+        continue;
+      }
       // Projected content has no ordinal field. Live ordinals count text and reasoning independently.
       let text = 0, reasoning = 0;
       (m.content || []).forEach((c: any, i: number) => {

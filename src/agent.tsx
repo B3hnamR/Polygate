@@ -662,7 +662,13 @@ function Row({block,folder,busy,blocked,onUndo}:{block:Block;folder:string;busy:
   if(block.kind==='user')return <div className="ag-message ag-message-user">{!!block.skills?.length&&<SkillChips skills={block.skills}/>}{!!block.files?.length&&<Attachments files={block.files}/>} {!!block.text&&<><div className="ag-msg-user"><pre dir="auto">{block.text}</pre></div><MessageCopy text={block.text} who="your message"/></>}</div>;
   if(block.kind==='text')return block.text?<div className="ag-message ag-msg-agent"><Markdown text={block.text}/><MessageCopy text={block.text} who="agent message"/></div>:null;
   if(block.kind==='queued')return null;
-  if(block.kind==='note')return <div className={`agent-note ${block.tone}`}>{block.text}</div>;
+  if(block.kind==='note'){
+    if(block.tone==='bad'||block.tone==='warn'){
+      const m=block.text.match(/^(This turn failed|Blocked by permission rules|The model request failed):\s*([\s\S]+)$/);
+      return <div className={`agent-note ${block.tone}`} role={block.tone==='bad'?'alert':'status'}><TriangleAlert size={16}/><div className="agent-note-body">{m?<><strong className="agent-note-title">{m[1]}</strong><span className="agent-note-detail">{m[2]}</span></>:<span>{block.text}</span>}</div></div>;
+    }
+    return <div className="agent-note info">{block.text}</div>;
+  }
   return <Steps block={block} folder={folder}/>;
 }
 function MessageCopy({text,who}:{text:string;who:string}){
