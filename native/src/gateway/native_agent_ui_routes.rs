@@ -700,6 +700,7 @@ pub async fn try_handle(
             if !valid_inbox {
                 return Some(bad_req("Name the queued message."));
             }
+            let sid = val.get("id").and_then(Value::as_str).unwrap_or("");
             let is_steer = path.ends_with("/steer");
             if is_steer {
                 let folder = val.get("folder").and_then(Value::as_str).unwrap_or("");
@@ -715,12 +716,44 @@ pub async fn try_handle(
                         json!({ "error": "Folder is not trusted" }),
                     ));
                 }
+                if let Some(item) =
+                    super::native_agent_inbox::take_item_for_steer(&state.backend.state_dir, sid, inbox)
+                {
+                    let user_msg = super::native_agent_inbox::build_user_message(
+                        &item.id,
+                        &item.text,
+                        &item.files,
+                        &item.skills,
+                        now,
+                    );
+                    super::native_agent_events::append_message(
+                        &state.backend.state_dir,
+                        sid,
+                        user_msg,
+                    );
+                    super::native_agent_events::publish(
+                        &state.backend.state_dir,
+                        sid,
+                        "session.inbox.delivered",
+                        json!({ "sessionID": sid, "inboxID": item.id }),
+                    );
+                    let turn_id = super::native_agent_turn::spawn_turn_with_mode(
+                        state.clone(),
+                        sid.to_owned(),
+                        item.model,
+                        item.folder.filter(|f| !f.is_empty()),
+                        item.mode,
+                    );
+                    return Some(ok_json(json!({ "ok": true, "turnId": turn_id, "steered": true })));
+                }
+            } else {
+                let _ = super::native_agent_inbox::cancel_item(&state.backend.state_dir, sid, inbox);
             }
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
             let rec = json!({
-                "session": val.get("id").and_then(Value::as_str).unwrap_or(""),
+                "session": sid,
                 "inbox": inbox,
                 "action": if is_steer { "steer" } else { "cancel" },
                 "at": now,
@@ -874,26 +907,65 @@ pub async fn try_handle(
                     json!({ "error": "Folder is not trusted" }),
                 ));
             }
+            let delivery = val
+                .get("delivery")
+                .and_then(Value::as_str)
+                .unwrap_or("steer");
+            let files = val.get("files").cloned().unwrap_or_else(|| json!([]));
+            let skills = val.get("skills").cloned().unwrap_or_else(|| json!([]));
+            let msg_id = Uuid::new_v4().simple().to_string();
+            if delivery == "queue" && super::native_agent_turn::is_busy(sid) {
+                super::native_agent_inbox::enqueue(
+                    &state.backend.state_dir,
+                    sid,
+                    super::native_agent_inbox::QueuedPrompt {
+                        id: msg_id.clone(),
+                        text: prompt.to_owned(),
+                        model: model_hint,
+                        folder: (!folder.is_empty()).then_some(folder),
+                        mode: mode_hint,
+                        files,
+                        skills,
+                    },
+                );
+                return Some(ok_json(json!({
+                    "ok": true,
+                    "queued": true,
+                    "id": msg_id,
+                    "inboxID": msg_id,
+                    "session": sid,
+                    "limited": false,
+                })));
+            }
             let Some(agent) = agent_mut(&mut settings) else {
                 return Some(bad_req("corrupt_settings"));
             };
             if let Some(list) = agent_array_mut(agent, "prompts") {
                 list.push(json!({ "session": sid, "prompt": prompt, "at": now }));
             }
-            let msg_id = Uuid::new_v4().simple().to_string();
-            let user_msg = json!({
-                "id": msg_id,
-                "type": "user",
-                "role": "user",
-                "text": prompt,
-                "createdAt": now,
-            });
+            let user_msg = super::native_agent_inbox::build_user_message(
+                &msg_id, prompt, &files, &skills, now,
+            );
             super::native_agent_events::append_message(&state.backend.state_dir, sid, user_msg.clone());
             super::native_agent_events::publish(
                 &state.backend.state_dir,
                 sid,
-                "session.message",
-                json!({ "sessionID": sid, "message": user_msg }),
+                "session.inbox.enqueued",
+                json!({
+                    "sessionID": sid,
+                    "inboxID": msg_id,
+                    "item": {
+                        "type": "user",
+                        "delivery": "steer",
+                        "payload": { "text": prompt, "files": files, "skills": skills },
+                    }
+                }),
+            );
+            super::native_agent_events::publish(
+                &state.backend.state_dir,
+                sid,
+                "session.inbox.delivered",
+                json!({ "sessionID": sid, "inboxID": msg_id }),
             );
             let resp = save_settings(state, settings);
             if resp.status() == StatusCode::OK {

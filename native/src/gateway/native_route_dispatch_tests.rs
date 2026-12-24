@@ -185,17 +185,163 @@ async fn spawn_mock_opencode(limited: bool, hits: Arc<AtomicUsize>) -> u16 {
 
 #[test]
 fn format_upstream_error_parses_long_opencode_free_limit_json_without_truncation() {
-    let raw = r#"{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go"}}"#;
+    let raw = r#"{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go?utm_source=gateway&utm_medium=refusal&utm_campaign=free-limit"}}"#;
     let formatted = format_upstream_error("opencode/deepseek-v4.1-flash-free", 429, raw);
     assert!(!formatted.contains('{'));
     assert!(!formatted.contains('}'));
-    assert!(formatted.contains("Free usage limit reached."));
-    assert!(formatted.contains("(FreeUsageLimitError)"));
+    assert!(!formatted.contains("opencode.ai/go"));
+    assert!(!formatted.contains("utm_source"));
+    assert!(formatted.contains("OpenCode Free usage limit reached"));
 
     let truncated = &raw[..160];
     let from_cut = format_upstream_error("opencode/deepseek-v4.1-flash-free", 429, truncated);
     assert!(!from_cut.contains('{'));
-    assert!(from_cut.contains("Free usage limit reached."));
+    assert!(!from_cut.contains("opencode.ai/go"));
+    assert!(from_cut.contains("OpenCode Free usage limit reached"));
+}
+
+#[test]
+fn plan_routes_never_leaks_to_direct_when_only_surfshark_is_disconnected_even_with_backups_on() {
+    let _g = VPN_TEST_LOCK.blocking_lock();
+    let _cleanup = SurfsharkCleanup;
+    let now = now_ms();
+    let settings = json!({
+        "routeId": "direct",
+        "exhaustedFailover": true,
+        "allowDirect": true,
+        "routes": [
+            { "id": "surfshark", "kind": "proxy", "url": "surfshark://local", "enabled": true },
+            { "id": "direct", "kind": "direct", "enabled": true }
+        ],
+        "surfshark": {
+            "enabled": true,
+            "mode": "spread",
+            "skip": true,
+            "regions": ["de-ber", "de-fra"]
+        }
+    });
+    let cursor = AtomicUsize::new(0);
+    let only_sf_with_backups = json!({ "routes": { "ids": ["surfshark"], "backups": true } });
+    let err = plan_routes_for_provider(&settings, &only_sf_with_backups, "free", now, &cursor)
+        .unwrap_err();
+    assert!(err.contains("Surfshark is not connected"), "unexpected err: {err}");
+}
+
+async fn spawn_mock_opencode_canary_clean(hits: Arc<AtomicUsize>, canaries: Arc<AtomicUsize>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new().route(
+        "/chat/completions",
+        post(move |body: axum::body::Bytes| {
+            let hits = hits.clone();
+            let canaries = canaries.clone();
+            async move {
+                let text = String::from_utf8_lossy(&body);
+                if text.contains("Reply with OK.") {
+                    canaries.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::OK,
+                        [("content-type", "text/event-stream")],
+                        "data: {\"id\":\"k\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                    )
+                        .into_response()
+                } else {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("content-type", "application/json")],
+                        r#"{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go"}}"#,
+                    )
+                        .into_response()
+                }
+            }
+        }),
+    );
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    port
+}
+
+#[tokio::test]
+async fn surfshark_clean_canary_does_not_mark_locations_spent_and_caps_retries() {
+    let _g = VPN_TEST_LOCK.lock().await;
+    let _cleanup = SurfsharkCleanup;
+    let mut hits = Vec::new();
+    let mut canaries = Vec::new();
+    let mut instances = Vec::new();
+    let mut regions = Vec::new();
+    for i in 1..=5 {
+        let h = Arc::new(AtomicUsize::new(0));
+        let c = Arc::new(AtomicUsize::new(0));
+        let sp = spawn_socks5_forwarder(spawn_mock_opencode_canary_clean(h.clone(), c.clone()).await).await;
+        let reg = format!("de-t{i}");
+        instances.push((reg.clone(), sp, format!("10.20.30.{i}")));
+        regions.push(reg);
+        hits.push(h);
+        canaries.push(c);
+    }
+    native_surfshark::set_test_instances(instances);
+    let settings = json!({
+        "enabled": true,
+        "routeId": "surfshark",
+        "routes": [{ "id": "surfshark", "kind": "proxy", "url": "surfshark://local", "enabled": true }],
+        "providers": [{ "id": "opencode", "kind": "opencode", "baseUrl": "http://127.0.0.1:9", "enabled": true }],
+        "surfshark": {
+            "enabled": true,
+            "mode": "spread",
+            "skip": true,
+            "renew": false,
+            "regions": regions
+        }
+    });
+    let (state, _dir) = make_test_state(settings.clone()).await;
+    let model = ModelRecord {
+        id: "opencode/deepseek-v4.1-flash-free".into(),
+        upstream_id: "deepseek-v4.1-flash-free".into(),
+        provider_id: "opencode".into(),
+        api: "openai/chat".into(),
+        ..ModelRecord::default()
+    };
+    let config = json!({ "id": "opencode", "kind": "opencode", "baseUrl": "http://127.0.0.1:9" });
+    let chat = json!({ "model": model.id, "messages": [{ "role": "user", "content": "big prompt" }], "stream": true });
+    let now = now_ms();
+    let outcome = send_on_route(
+        &state,
+        &settings,
+        &model,
+        &config,
+        "opencode",
+        "surfshark",
+        &chat,
+        Duration::from_secs(10),
+        now,
+        &BTreeMap::new(),
+        None,
+    )
+    .await;
+    match outcome {
+        RouteSendOutcome::Refused {
+            status,
+            message,
+            exhausted,
+            ..
+        } => {
+            assert_eq!(status, 429);
+            assert!(!exhausted);
+            assert!(message.contains("is working (a small check passed)"), "unexpected: {message}");
+        }
+        RouteSendOutcome::Stream { .. } => panic!("expected refusal"),
+        RouteSendOutcome::Failed { message, .. } => panic!("unexpected failure: {message}"),
+    }
+    let total_hits: usize = hits.iter().map(|h| h.load(Ordering::SeqCst)).sum();
+    let total_canaries: usize = canaries.iter().map(|c| c.load(Ordering::SeqCst)).sum();
+    assert_eq!(total_hits, 3, "should cap clean-refusal retries at 1 initial + 2 retries");
+    assert_eq!(total_canaries, 3);
+    let saved = crate::storage::load_settings(&state.backend.state_dir).unwrap();
+    for i in 1..=5 {
+        assert_eq!(spent_until_for(&saved, "surfshark", &format!("10.20.30.{i}"), now), 0);
+    }
 }
 
 #[test]
@@ -422,6 +568,7 @@ async fn surfshark_reports_clean_error_when_every_connected_location_is_spent() 
         RouteSendOutcome::Stream { .. } => panic!("expected refusal"),
         RouteSendOutcome::Failed { message, .. } => panic!("unexpected failure: {message}"),
     }
-    assert_eq!(h1.load(Ordering::SeqCst), 1);
-    assert_eq!(h2.load(Ordering::SeqCst), 1);
+    // Each location receives 1 real request + 1 canary confirmation request.
+    assert_eq!(h1.load(Ordering::SeqCst), 2);
+    assert_eq!(h2.load(Ordering::SeqCst), 2);
 }

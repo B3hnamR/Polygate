@@ -107,20 +107,23 @@ pub fn spawn_turn_with_mode(
         prev.store(true, Ordering::SeqCst);
     }
     tokio::spawn(async move {
-        let _guard = ActiveTurnGuard {
-            session_id: session_id.clone(),
-            flag: flag.clone(),
-        };
-        execute_turn_with_mode(
-            state,
-            session_id,
-            tid,
-            requested_model,
-            workspace_folder,
-            mode.unwrap_or_else(|| "ask".to_owned()),
-            flag,
-        )
-        .await;
+        let lock = super::native_agent_inbox::session_turn_lock(&session_id);
+        let _serial = lock.lock().await;
+        let _guard = ActiveTurnGuard { session_id: session_id.clone(), flag: flag.clone() };
+        let (mut cur_tid, mut cur_model, mut cur_folder, mut cur_mode) =
+            (tid, requested_model, workspace_folder, mode.unwrap_or_else(|| "ask".to_owned()));
+        while !flag.load(Ordering::SeqCst) {
+            execute_turn_with_mode(state.clone(), session_id.clone(), cur_tid, cur_model, cur_folder, cur_mode, flag.clone()).await;
+            if flag.load(Ordering::SeqCst) { break; }
+            let Some(next) = super::native_agent_inbox::take_next(&session_id) else { break; };
+            let msg = super::native_agent_inbox::build_user_message(&next.id, &next.text, &next.files, &next.skills, now_ms());
+            native_agent_events::append_message(&state.backend.state_dir, &session_id, msg);
+            native_agent_events::publish(&state.backend.state_dir, &session_id, "session.inbox.delivered", json!({ "sessionID": session_id, "inboxID": next.id }));
+            cur_tid = Uuid::new_v4().simple().to_string();
+            cur_model = next.model;
+            cur_folder = next.folder.filter(|f| !f.is_empty());
+            cur_mode = next.mode.unwrap_or_else(|| "ask".to_owned());
+        }
     });
     turn_id
 }
@@ -256,20 +259,19 @@ async fn execute_turn_with_mode(
                 .ok()
                 .is_some_and(|j| j.is_trusted(f))
     });
+    let mut tool_parts: Vec<Value> = Vec::new();
     let result = run_turn_loop(
-        &state,
-        &settings,
-        &session_id,
-        &turn_id,
-        &model_hint,
-        trusted_folder.as_deref(),
-        mode,
-        started,
-        &canceled,
-    )
-    .await;
+        &state, &settings, &session_id, &turn_id, &model_hint,
+        trusted_folder.as_deref(), mode, started, &canceled, &mut tool_parts,
+    ).await;
     let finished = now_ms();
     if matches!(&result, Err(e) if e == TURN_CANCELED) {
+        if !tool_parts.is_empty() {
+            native_agent_events::append_message(&state.backend.state_dir, &session_id, json!({
+                "id": Uuid::new_v4().simple().to_string(), "type": "assistant", "role": "assistant",
+                "text": "", "content": tool_parts, "turnId": turn_id, "createdAt": finished,
+            }));
+        }
         if let Ok(j) = state.agent.lock() {
             let _ = j.append_turn(&TurnEntry {
                 id: turn_id.clone(),
@@ -325,15 +327,12 @@ async fn execute_turn_with_mode(
                 "session.text.ended",
                 json!({ "sessionID": session_id, "assistantMessageID": msg_id, "ordinal": 0, "text": assistant_text }),
             );
+            let mut content = tool_parts;
+            content.push(json!({ "type": "text", "text": assistant_text }));
             let assistant_msg = json!({
-                "id": msg_id,
-                "type": "assistant",
-                "role": "assistant",
-                "text": assistant_text,
-                "content": [{ "type": "text", "text": assistant_text }],
-                "model": used_model,
-                "turnId": turn_id,
-                "createdAt": finished,
+                "id": msg_id, "type": "assistant", "role": "assistant",
+                "text": assistant_text, "content": content,
+                "model": used_model, "turnId": turn_id, "createdAt": finished,
             });
             native_agent_events::append_message(&state.backend.state_dir, &session_id, assistant_msg.clone());
             native_agent_events::publish(
@@ -361,13 +360,15 @@ async fn execute_turn_with_mode(
             );
         }
         Err(err) => {
+            if !tool_parts.is_empty() {
+                native_agent_events::append_message(&state.backend.state_dir, &session_id, json!({
+                    "id": Uuid::new_v4().simple().to_string(), "type": "assistant", "role": "assistant",
+                    "text": "", "content": tool_parts, "turnId": turn_id, "createdAt": finished,
+                }));
+            }
             let failed_msg = json!({
-                "id": msg_id,
-                "type": "idle",
-                "outcome": "failed",
-                "error": { "message": err },
-                "turnId": turn_id,
-                "createdAt": finished,
+                "id": msg_id, "type": "idle", "outcome": "failed",
+                "error": { "message": err }, "turnId": turn_id, "createdAt": finished,
             });
             native_agent_events::append_message(&state.backend.state_dir, &session_id, failed_msg);
             if let Ok(j) = state.agent.lock() {
@@ -408,6 +409,7 @@ async fn run_turn_loop(
     mode: &str,
     now: u64,
     canceled: &AtomicBool,
+    tool_parts: &mut Vec<Value>,
 ) -> Result<(String, String), String> {
     if settings.get("enabled").and_then(Value::as_bool) == Some(false) {
         return Err("Gateway is paused. Resume it in Polygate.".to_owned());
@@ -714,11 +716,8 @@ async fn run_turn_loop(
                 "session.tool",
                 json!({ "sessionID": session_id, "turnId": turn_id, "callId": call_id, "tool": tool_name, "status": if ok { "done" } else { "error" } }),
             );
-            messages.push(json!({
-                "role": "tool",
-                "tool_call_id": call_id,
-                "content": payload,
-            }));
+            tool_parts.push(super::native_agent_inbox::build_tool_content_part(&call_id, &tool_name, &args, ok, &payload));
+            messages.push(json!({ "role": "tool", "tool_call_id": call_id, "content": payload }));
         }
     }
     Err("Agent reached maximum tool steps without a final answer".to_owned())

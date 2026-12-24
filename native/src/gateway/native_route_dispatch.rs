@@ -27,6 +27,14 @@ const KILO_SPENT_TTL_MS: u64 = 30 * 60_000;
 /// and `backend/plain-error.ts`).
 pub(super) fn format_upstream_error(model: &str, status: u16, raw: &str) -> String {
     let extracted = extract_plain_text(raw, 0);
+    if status == 429 && is_exhausted_refusal(status, raw) {
+        let lower = raw.to_ascii_lowercase();
+        if lower.contains("freeusagelimit") || lower.contains("free usage limit") {
+            return format!(
+                "{model} HTTP 429: OpenCode Free usage limit reached for this exit. Try another route/location or model."
+            );
+        }
+    }
     if extracted.is_empty() {
         return format!("{model} HTTP {status}");
     }
@@ -295,6 +303,21 @@ pub(super) fn plan_routes_for_provider(
                 route_ids.push(rid.clone());
             }
         }
+        // If explicit exit-group route(s) are strictly disconnected (not merely used up),
+        // never leak to backup routes even when `backups: true`.
+        let all_groups_disconnected = route_ids.is_empty()
+            && !exp.is_empty()
+            && exp.iter().all(|rid| {
+                native_exit_resolver::exit_group_of(settings, rid)
+                    .is_some_and(|g| group_live_count(g) == 0)
+            });
+        if all_groups_disconnected
+            && let Some(group) = exp
+                .iter()
+                .find_map(|rid| native_exit_resolver::exit_group_of(settings, rid))
+        {
+            return Err(group_unavailable_reason(settings, group, scope));
+        }
         if allow_backups {
             append_global_backups(&mut route_ids);
         }
@@ -490,6 +513,42 @@ pub(super) async fn send_on_route(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CanaryVerdict {
+    Exhausted,
+    Clean,
+    Unknown,
+}
+
+async fn canary_check_exit(
+    state: &StandaloneState,
+    model: &ModelRecord,
+    config: &Value,
+    exit: Exit,
+    timeout: Duration,
+    now: u64,
+) -> CanaryVerdict {
+    let probe = serde_json::json!({
+        "model": model.upstream_id,
+        "messages": [{ "role": "user", "content": "Reply with OK." }],
+        "max_tokens": 8,
+        "stream": true,
+    });
+    let target = Target {
+        model,
+        config,
+        exit,
+        timeout: timeout.min(Duration::from_secs(15)),
+        now,
+        incoming_headers: BTreeMap::new(),
+    };
+    match native_upstream::send(state, target, probe).await {
+        Ok(Sent::Stream(..)) => CanaryVerdict::Clean,
+        Ok(Sent::Refused(st, text)) if is_exhausted_refusal(st, &text) => CanaryVerdict::Exhausted,
+        _ => CanaryVerdict::Unknown,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn send_on_exit_group(
     state: &StandaloneState,
@@ -515,6 +574,8 @@ async fn send_on_exit_group(
     let max_tries = group_live_count(group).max(1);
     let mut tried: HashSet<String> = HashSet::new();
     let mut last_refused: Option<(u16, String, String, String)> = None;
+    let mut last_clean_refusal: Option<(String, String, String)> = None;
+    let mut clean_refusals: usize = 0;
     let mut last_err: Option<(String, String)> = None;
     let mut any_exhausted = false;
     let mut any_kilo_limit = false;
@@ -547,13 +608,14 @@ async fn send_on_exit_group(
         let skips = group_skips(&latest_settings, group);
         let region = pick.region.clone();
         let route_label = format!("{candidate_route}:{region}");
+        let exit_url = format!("socks5h://127.0.0.1:{}", pick.port);
         tried.insert(region.clone());
 
         let target = Target {
             model,
             config,
             exit: Exit::Proxy {
-                url: format!("socks5h://127.0.0.1:{}", pick.port),
+                url: exit_url.clone(),
             },
             timeout,
             now,
@@ -583,40 +645,97 @@ async fn send_on_exit_group(
                     scope == ExitScope::Kilo && kilo_service::is_address_limit(status, &raw);
                 let formatted = format_upstream_error(&model.id, status, &raw);
                 if exhausted {
-                    any_exhausted = true;
-                    match group {
-                        "surfshark" => native_surfshark::record_spent(
-                            &state.backend.state_dir,
-                            &latest_settings,
-                            &region,
-                            ExitScope::OpenCode,
-                            OPENCODE_SPENT_TTL_MS,
-                            now,
-                        ),
-                        "psiphon" => native_psiphon::record_spent(
-                            &state.backend.state_dir,
-                            &latest_settings,
-                            &region,
-                            ExitScope::OpenCode,
-                            OPENCODE_SPENT_TTL_MS,
-                            now,
-                        ),
-                        _ => {}
-                    }
-                    state.events.push(LogEvent {
-                        id: 0,
-                        ts_ms: now,
-                        level: "info".into(),
-                        tag: group.into(),
-                        message: format!(
-                            "{group_label} {region} used up for OpenCode Free; trying next location"
-                        ),
-                        status: Some(status),
-                        provider: Some(model.provider_id.clone()),
-                    });
-                    if skips {
-                        last_refused = Some((status, formatted, raw, region));
-                        continue;
+                    match canary_check_exit(
+                        state,
+                        model,
+                        config,
+                        Exit::Proxy { url: exit_url },
+                        timeout,
+                        now,
+                    )
+                    .await
+                    {
+                        CanaryVerdict::Exhausted => {
+                            any_exhausted = true;
+                            match group {
+                                "surfshark" => native_surfshark::record_spent(
+                                    &state.backend.state_dir,
+                                    &latest_settings,
+                                    &region,
+                                    ExitScope::OpenCode,
+                                    OPENCODE_SPENT_TTL_MS,
+                                    now,
+                                ),
+                                "psiphon" => native_psiphon::record_spent(
+                                    &state.backend.state_dir,
+                                    &latest_settings,
+                                    &region,
+                                    ExitScope::OpenCode,
+                                    OPENCODE_SPENT_TTL_MS,
+                                    now,
+                                ),
+                                _ => {}
+                            }
+                            state.events.push(LogEvent {
+                                id: 0,
+                                ts_ms: now,
+                                level: "info".into(),
+                                tag: group.into(),
+                                message: format!(
+                                    "{group_label} {region} confirmed used up for OpenCode Free; trying next location"
+                                ),
+                                status: Some(status),
+                                provider: Some(model.provider_id.clone()),
+                            });
+                            if skips {
+                                last_refused = Some((status, formatted, raw, region));
+                                continue;
+                            }
+                        }
+                        CanaryVerdict::Clean => {
+                            clean_refusals += 1;
+                            let clean_msg = format!(
+                                "OpenCode Free refused this request (HTTP 429), even though {group_label} {region} is working (a small check passed). Try another model, a shorter conversation, or fewer tools."
+                            );
+                            state.events.push(LogEvent {
+                                id: 0,
+                                ts_ms: now,
+                                level: "info".into(),
+                                tag: group.into(),
+                                message: clean_msg.clone(),
+                                status: Some(status),
+                                provider: Some(model.provider_id.clone()),
+                            });
+                            if skips && clean_refusals <= 2 {
+                                last_clean_refusal = Some((clean_msg, raw, region));
+                                continue;
+                            }
+                            return RouteSendOutcome::Refused {
+                                status: 429,
+                                message: clean_msg,
+                                raw,
+                                exhausted: false,
+                                kilo_limit: false,
+                                route_label,
+                                region: Some(region),
+                            };
+                        }
+                        CanaryVerdict::Unknown => {
+                            if skips && clean_refusals < 1 {
+                                clean_refusals += 1;
+                                last_refused = Some((status, formatted, raw, region));
+                                continue;
+                            }
+                            return RouteSendOutcome::Refused {
+                                status,
+                                message: formatted,
+                                raw,
+                                exhausted: false,
+                                kilo_limit: false,
+                                route_label,
+                                region: Some(region),
+                            };
+                        }
                     }
                 } else if kilo_limit {
                     any_kilo_limit = true;
@@ -696,6 +815,19 @@ async fn send_on_exit_group(
             message: group_unavailable_reason(&latest_settings, group, scope),
             route_label: candidate_route.to_owned(),
             region: None,
+        };
+    }
+    if let Some((msg, raw, region)) = last_clean_refusal
+        && !any_exhausted
+    {
+        return RouteSendOutcome::Refused {
+            status: 429,
+            message: msg,
+            raw,
+            exhausted: false,
+            kilo_limit: false,
+            route_label: format!("{candidate_route}:{region}"),
+            region: Some(region),
         };
     }
     if any_exhausted && group_skips(&latest_settings, group) {

@@ -475,7 +475,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
                 "session": info,
                 "messages": messages,
                 "items": messages,
-                "inbox": [],
+                "inbox": super::native_agent_inbox::list_inbox(&sid),
                 "recording": [],
                 "paused": "",
                 "approvals": approvals,

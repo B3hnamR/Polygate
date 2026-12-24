@@ -61,6 +61,7 @@ mod native_agent_approvals;
 mod native_agent_changes;
 mod native_agent_events;
 mod native_agent_exec;
+mod native_agent_inbox;
 mod native_agent_loop;
 mod native_agent_routes;
 mod native_agent_terminal;

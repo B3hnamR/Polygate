@@ -226,11 +226,15 @@ pub fn project_message(m: Value) -> Value {
         .or_else(|| m.get("at"))
         .cloned()
         .unwrap_or(json!(0));
+    let content = match m.get("content") {
+        Some(Value::Array(arr)) if !arr.is_empty() => Value::Array(arr.clone()),
+        _ => json!([{ "type": "text", "text": text }]),
+    };
     let mut out = json!({
         "id": mid,
         "type": if role == "user" { "user" } else { "assistant" },
         "text": text,
-        "content": [{ "type": "text", "text": text }],
+        "content": content,
         "info": { "id": mid, "role": role, "time": ts },
         "parts": [{ "type": "text", "text": text }],
     });
