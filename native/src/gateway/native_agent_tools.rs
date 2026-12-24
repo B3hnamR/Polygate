@@ -114,30 +114,50 @@ pub fn search_text_tool(
     needle: &str,
     max_hits: usize,
 ) -> Result<Value, &'static str> {
+    search_text_in_tool(workspace_root, ".", needle, max_hits)
+}
+
+pub fn search_text_in_tool(
+    workspace_root: &Path,
+    subpath: &str,
+    needle: &str,
+    max_hits: usize,
+) -> Result<Value, &'static str> {
     if needle.is_empty() {
         return Err("empty_query");
     }
     let root = fs::canonicalize(workspace_root).map_err(|_| "invalid_workspace")?;
-    let mut stack = vec![root.clone()];
+    let start_dir = if subpath.trim().is_empty() || subpath.trim() == "." {
+        root.clone()
+    } else {
+        resolve_sandboxed(workspace_root, subpath)?
+    };
+    let mut stack = vec![start_dir];
     let mut hits = Vec::new();
     let cap = max_hits.clamp(1, 200);
     while let Some(dir) = stack.pop() {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for entry in rd.flatten() {
             let path = entry.path();
+            let Ok(canon) = fs::canonicalize(&path) else {
+                continue;
+            };
+            if !canon.starts_with(&root) {
+                continue;
+            }
             let name = entry.file_name().to_string_lossy().into_owned();
-            if path.is_dir() {
+            if canon.is_dir() {
                 if !SKIP_DIRS.contains(&name.as_str()) {
-                    stack.push(path);
+                    stack.push(canon);
                 }
                 continue;
             }
             if entry.metadata().is_ok_and(|m| m.len() <= MAX_READ_BYTES)
-                && let Ok(text) = fs::read_to_string(&path)
+                && let Ok(text) = fs::read_to_string(&canon)
             {
-                let rel = path
+                let rel = canon
                     .strip_prefix(&root)
-                    .unwrap_or(&path)
+                    .unwrap_or(&canon)
                     .to_string_lossy()
                     .replace('\\', "/");
                 for (i, line) in text.lines().enumerate() {

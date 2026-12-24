@@ -57,10 +57,13 @@ mod native_acme;
 #[cfg(test)]
 mod native_acme_tests;
 mod native_admin_routes;
+mod native_agent_approvals;
+mod native_agent_changes;
 mod native_agent_events;
 mod native_agent_exec;
 mod native_agent_loop;
 mod native_agent_routes;
+mod native_agent_terminal;
 mod native_agent_tools;
 mod native_agent_turn;
 mod native_agent_ui_routes;

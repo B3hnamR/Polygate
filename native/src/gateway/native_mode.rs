@@ -99,6 +99,29 @@ pub fn build_native_router(
     } else {
         super::native_metrics::MetricsStore::default()
     };
+    let mut journal = AgentJournal::open(agent_dir)?;
+    if let Some(boot_settings) = crate::storage::load_settings(&backend.state_dir) {
+        if let Some(arr) = boot_settings
+            .pointer("/agent/trustedFolders")
+            .and_then(serde_json::Value::as_array)
+        {
+            for f in arr.iter().filter_map(serde_json::Value::as_str) {
+                journal.trust_workspace(f);
+            }
+        }
+        if let Some(arr) = boot_settings
+            .pointer("/agent/folders")
+            .and_then(serde_json::Value::as_array)
+        {
+            for item in arr {
+                if item.get("trusted").and_then(serde_json::Value::as_bool) == Some(true)
+                    && let Some(f) = item.get("folder").and_then(serde_json::Value::as_str)
+                {
+                    journal.trust_workspace(f);
+                }
+            }
+        }
+    }
     let state = StandaloneState {
         backend,
         session_key,
@@ -107,7 +130,7 @@ pub fn build_native_router(
         selector: Arc::new(RouteSelector::default()),
         providers,
         mcp: Arc::new(mcp),
-        agent: Arc::new(Mutex::new(AgentJournal::open(agent_dir)?)),
+        agent: Arc::new(Mutex::new(journal)),
         events: EventLogbook::default(),
         metrics,
         notifier: Notifier::default(),

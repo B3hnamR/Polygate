@@ -44,6 +44,14 @@ impl Drop for ActiveTurnGuard {
     }
 }
 
+/// Returns `true` if a live turn is currently executing for `session_id`.
+pub fn is_busy(session_id: &str) -> bool {
+    active_cancels()
+        .lock()
+        .ok()
+        .is_some_and(|map| map.contains_key(session_id))
+}
+
 /// Signals any running turn for `session_id` to stop at its next checkpoint.
 pub fn cancel_session(session_id: &str) -> bool {
     if let Ok(map) = active_cancels().lock()
@@ -61,11 +69,32 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+fn normalize_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "plan" => "plan",
+        "full" => "full",
+        "accept-edits" | "auto" => "accept-edits",
+        "rules" => "rules",
+        _ => "ask",
+    }
+}
+
+#[allow(dead_code)]
 pub fn spawn_turn(
     state: StandaloneState,
     session_id: String,
     requested_model: Option<String>,
     workspace_folder: Option<String>,
+) -> String {
+    spawn_turn_with_mode(state, session_id, requested_model, workspace_folder, None)
+}
+
+pub fn spawn_turn_with_mode(
+    state: StandaloneState,
+    session_id: String,
+    requested_model: Option<String>,
+    workspace_folder: Option<String>,
+    mode: Option<String>,
 ) -> String {
     let turn_id = Uuid::new_v4().simple().to_string();
     let tid = turn_id.clone();
@@ -80,12 +109,13 @@ pub fn spawn_turn(
             session_id: session_id.clone(),
             flag: flag.clone(),
         };
-        execute_turn(
+        execute_turn_with_mode(
             state,
             session_id,
             tid,
             requested_model,
             workspace_folder,
+            mode.unwrap_or_else(|| "ask".to_owned()),
             flag,
         )
         .await;
@@ -148,6 +178,7 @@ async fn dispatch_tool(
     native_agent_exec::execute_tool(Path::new(folder), policy, name, args).await
 }
 
+#[cfg(test)]
 async fn execute_turn(
     state: StandaloneState,
     session_id: String,
@@ -156,6 +187,28 @@ async fn execute_turn(
     workspace_folder: Option<String>,
     canceled: Arc<AtomicBool>,
 ) {
+    execute_turn_with_mode(
+        state,
+        session_id,
+        turn_id,
+        requested_model,
+        workspace_folder,
+        "full".to_owned(),
+        canceled,
+    )
+    .await;
+}
+
+async fn execute_turn_with_mode(
+    state: StandaloneState,
+    session_id: String,
+    turn_id: String,
+    requested_model: Option<String>,
+    workspace_folder: Option<String>,
+    raw_mode: String,
+    canceled: Arc<AtomicBool>,
+) {
+    let mode = normalize_mode(&raw_mode);
     let started = now_ms();
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let model_hint = requested_model
@@ -183,6 +236,12 @@ async fn execute_turn(
     native_agent_events::publish(
         &state.backend.state_dir,
         &session_id,
+        "session.execution.started",
+        json!({ "sessionID": session_id, "turnId": turn_id, "mode": mode }),
+    );
+    native_agent_events::publish(
+        &state.backend.state_dir,
+        &session_id,
         "session.status",
         json!({ "sessionID": session_id, "busy": true, "status": "running", "turnId": turn_id }),
     );
@@ -202,6 +261,7 @@ async fn execute_turn(
         &turn_id,
         &model_hint,
         trusted_folder.as_deref(),
+        mode,
         started,
         &canceled,
     )
@@ -210,7 +270,7 @@ async fn execute_turn(
     if matches!(&result, Err(e) if e == TURN_CANCELED) {
         if let Ok(j) = state.agent.lock() {
             let _ = j.append_turn(&TurnEntry {
-                id: turn_id,
+                id: turn_id.clone(),
                 session_id: session_id.clone(),
                 status: TurnStatus::Canceled,
                 model: model_hint,
@@ -219,6 +279,12 @@ async fn execute_turn(
                 summary: "canceled".to_owned(),
             });
         }
+        native_agent_events::publish(
+            &state.backend.state_dir,
+            &session_id,
+            "session.execution.interrupted",
+            json!({ "sessionID": session_id, "turnId": turn_id }),
+        );
         native_agent_events::publish(
             &state.backend.state_dir,
             &session_id,
@@ -241,13 +307,36 @@ async fn execute_turn(
     };
 
     let msg_id = Uuid::new_v4().simple().to_string();
+    let is_failed = matches!(status, TurnStatus::Failed);
+    if !is_failed {
+        native_agent_events::publish(
+            &state.backend.state_dir,
+            &session_id,
+            "session.text.started",
+            json!({ "sessionID": session_id, "assistantMessageID": msg_id, "ordinal": 0 }),
+        );
+        native_agent_events::publish(
+            &state.backend.state_dir,
+            &session_id,
+            "session.text.delta",
+            json!({ "sessionID": session_id, "assistantMessageID": msg_id, "ordinal": 0, "delta": assistant_text }),
+        );
+        native_agent_events::publish(
+            &state.backend.state_dir,
+            &session_id,
+            "session.text.ended",
+            json!({ "sessionID": session_id, "assistantMessageID": msg_id, "ordinal": 0, "text": assistant_text }),
+        );
+    }
     let assistant_msg = json!({
         "id": msg_id,
+        "type": "assistant",
         "role": "assistant",
         "text": assistant_text,
+        "content": [{ "type": "text", "text": assistant_text }],
         "model": used_model,
         "turnId": turn_id,
-        "error": matches!(status, TurnStatus::Failed),
+        "error": is_failed,
         "createdAt": finished,
     });
     native_agent_events::append_message(&state.backend.state_dir, &session_id, assistant_msg.clone());
@@ -259,14 +348,29 @@ async fn execute_turn(
     );
     if let Ok(j) = state.agent.lock() {
         let _ = j.append_turn(&TurnEntry {
-            id: turn_id,
+            id: turn_id.clone(),
             session_id: session_id.clone(),
             status,
             model: used_model,
             started_ms: started,
             finished_ms: Some(finished),
-            summary,
+            summary: summary.clone(),
         });
+    }
+    if is_failed {
+        native_agent_events::publish(
+            &state.backend.state_dir,
+            &session_id,
+            "session.execution.failed",
+            json!({ "sessionID": session_id, "turnId": turn_id, "error": { "message": summary } }),
+        );
+    } else {
+        native_agent_events::publish(
+            &state.backend.state_dir,
+            &session_id,
+            "session.execution.succeeded",
+            json!({ "sessionID": session_id, "turnId": turn_id }),
+        );
     }
     native_agent_events::publish(
         &state.backend.state_dir,
@@ -284,6 +388,7 @@ async fn run_turn_loop(
     turn_id: &str,
     model_hint: &str,
     workspace_folder: Option<&str>,
+    mode: &str,
     now: u64,
     canceled: &AtomicBool,
 ) -> Result<(String, String), String> {
@@ -454,22 +559,98 @@ async fn run_turn_loop(
             native_agent_events::publish(
                 &state.backend.state_dir,
                 session_id,
+                "session.tool.input.started",
+                json!({ "sessionID": session_id, "id": call_id, "name": tool_name }),
+            );
+            native_agent_events::publish(
+                &state.backend.state_dir,
+                session_id,
+                "session.tool.called",
+                json!({ "sessionID": session_id, "id": call_id, "input": args }),
+            );
+            native_agent_events::publish(
+                &state.backend.state_dir,
+                session_id,
                 "session.tool",
                 json!({ "sessionID": session_id, "turnId": turn_id, "callId": call_id, "tool": tool_name, "status": "running" }),
             );
-            let outcome = dispatch_tool(
-                state,
-                settings,
-                workspace_folder,
-                &policy,
-                &tool_name,
-                &args,
-            )
-            .await;
+            let is_write = matches!(tool_name.as_str(), "write_file" | "write");
+            let is_exec = tool_name == "run_command";
+            let outcome = if (is_write || is_exec) && mode == "plan" {
+                Err(format!("Tool '{tool_name}' is blocked in Plan mode."))
+            } else {
+                let needs_ask = (is_write && matches!(mode, "ask" | "rules"))
+                    || (is_exec && matches!(mode, "ask" | "accept-edits" | "rules"));
+                let allowed = if needs_ask {
+                    let res_list = args
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .map(|p| vec![p.to_owned()])
+                        .unwrap_or_default();
+                    let note = if is_exec {
+                        format!("Run command: {}", args.get("program").and_then(Value::as_str).unwrap_or(""))
+                    } else {
+                        format!("Edit file: {}", args.get("path").and_then(Value::as_str).unwrap_or(""))
+                    };
+                    let dec = super::native_agent_approvals::request_approval(
+                        &state.backend.state_dir,
+                        session_id,
+                        &tool_name,
+                        res_list,
+                        &note,
+                        args.clone(),
+                        canceled,
+                    )
+                    .await;
+                    dec != "deny"
+                } else {
+                    true
+                };
+                if !allowed {
+                    Err(format!("Permission denied for tool '{tool_name}'."))
+                } else {
+                    if is_write
+                        && let Some(folder) = workspace_folder
+                        && let Some(rel) = args.get("path").and_then(Value::as_str)
+                    {
+                        super::native_agent_changes::snapshot_before_write(
+                            &state.backend.state_dir,
+                            session_id,
+                            turn_id,
+                            Path::new(folder),
+                            rel,
+                        );
+                    }
+                    dispatch_tool(
+                        state,
+                        settings,
+                        workspace_folder,
+                        &policy,
+                        &tool_name,
+                        &args,
+                    )
+                    .await
+                }
+            };
             let (ok, payload) = match outcome {
                 Ok(v) => (true, v.to_string()),
                 Err(e) => (false, json!({ "error": e }).to_string()),
             };
+            if ok {
+                native_agent_events::publish(
+                    &state.backend.state_dir,
+                    session_id,
+                    "session.tool.success",
+                    json!({ "sessionID": session_id, "id": call_id, "content": [{ "type": "text", "text": payload }] }),
+                );
+            } else {
+                native_agent_events::publish(
+                    &state.backend.state_dir,
+                    session_id,
+                    "session.tool.failed",
+                    json!({ "sessionID": session_id, "id": call_id, "error": { "message": payload } }),
+                );
+            }
             native_agent_events::publish(
                 &state.backend.state_dir,
                 session_id,

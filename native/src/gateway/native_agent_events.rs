@@ -48,33 +48,83 @@ pub fn publish(state_dir: &Path, session_id: &str, event_type: &str, data: Value
     });
 }
 
+fn messages_file(state_dir: &Path, session_id: &str) -> PathBuf {
+    let safe: String = session_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        .take(80)
+        .collect();
+    let name = if safe.is_empty() { "default" } else { &safe };
+    state_dir
+        .join("agent")
+        .join("sessions")
+        .join(format!("{name}.json"))
+}
+
 pub fn append_message(state_dir: &Path, session_id: &str, msg: Value) {
     let k = key_for(state_dir, session_id);
-    if let Ok(mut map) = hub().messages.lock() {
-        let list = map.entry(k).or_default();
+    let snapshot = if let Ok(mut map) = hub().messages.lock() {
+        let list = map.entry(k).or_insert_with(|| {
+            std::fs::read_to_string(messages_file(state_dir, session_id))
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+                .unwrap_or_default()
+        });
         list.push(msg);
         if list.len() > 200 {
             let drop_n = list.len() - 200;
             list.drain(0..drop_n);
+        }
+        Some(list.clone())
+    } else {
+        None
+    };
+    if let Some(list) = snapshot
+        && state_dir.exists()
+    {
+        let path = messages_file(state_dir, session_id);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(bytes) = serde_json::to_vec(&list) {
+            let _ = std::fs::write(path, bytes);
         }
     }
 }
 
 pub fn get_messages(state_dir: &Path, session_id: &str) -> Vec<Value> {
     let k = key_for(state_dir, session_id);
-    hub()
-        .messages
-        .lock()
-        .ok()
-        .and_then(|m| m.get(&k).cloned())
-        .unwrap_or_default()
+    if let Ok(mut map) = hub().messages.lock() {
+        if let Some(list) = map.get(&k) {
+            return list.clone();
+        }
+        if let Ok(raw) = std::fs::read_to_string(messages_file(state_dir, session_id))
+            && let Ok(loaded) = serde_json::from_str::<Vec<Value>>(&raw)
+        {
+            map.insert(k, loaded.clone());
+            return loaded;
+        }
+    }
+    Vec::new()
 }
 
 pub fn sse_response(state_dir: PathBuf, session_id: String) -> Response {
     let target = key_for(&state_dir, &session_id);
     let rx = hub().tx.subscribe();
-    let initial = futures_util::stream::once(async {
-        Ok::<_, std::convert::Infallible>(Bytes::from_static(b": connected\n\n"))
+    let pending = super::native_agent_approvals::list_pending(&session_id);
+    let busy = super::native_agent_turn::is_busy(&session_id);
+    let init_frame = json!({
+        "type": "agent.state",
+        "data": {
+            "sessionID": session_id,
+            "pending": pending,
+            "paused": "",
+            "busy": busy,
+        }
+    });
+    let init_bytes = Bytes::from(format!(": connected\n\ndata: {init_frame}\n\n"));
+    let initial = futures_util::stream::once(async move {
+        Ok::<_, std::convert::Infallible>(init_bytes)
     });
     let live = futures_util::stream::unfold(rx, move |mut rx| {
         let target = target.clone();

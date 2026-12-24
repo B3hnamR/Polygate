@@ -40,8 +40,9 @@ pub async fn execute_tool(
         }
         "search_text" | "grep" => {
             let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+            let subpath = args.get("path").and_then(Value::as_str).unwrap_or(".");
             let max_hits = args.get("maxHits").and_then(Value::as_u64).unwrap_or(50) as usize;
-            native_agent_tools::search_text_tool(workspace_root, query, max_hits)
+            native_agent_tools::search_text_in_tool(workspace_root, subpath, query, max_hits)
                 .map_err(str::to_owned)
         }
         "run_command" => {

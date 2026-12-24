@@ -407,6 +407,28 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             super::native_agent_ui_routes::trust_report_json(&state, &folder),
         );
     }
+    if method == Method::GET && path == "/admin/agent/session/changes" {
+        let sid = super::native_agent_events::parse_query_param(
+            parts.uri.query().unwrap_or(""),
+            "id",
+        )
+        .unwrap_or_default();
+        return super::direct::json_response(
+            StatusCode::OK,
+            super::native_agent_changes::list_changes(&state.backend.state_dir, &sid),
+        );
+    }
+    if method == Method::GET && path == "/admin/agent/session/terminal" {
+        let sid = super::native_agent_events::parse_query_param(
+            parts.uri.query().unwrap_or(""),
+            "id",
+        )
+        .unwrap_or_default();
+        return super::direct::json_response(
+            StatusCode::OK,
+            super::native_agent_terminal::state_json(&sid),
+        );
+    }
     if method == Method::GET && path == "/admin/agent/session" {
         let sid = super::native_agent_events::parse_query_param(
             parts.uri.query().unwrap_or(""),
@@ -439,25 +461,29 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             super::native_agent_events::get_messages(&state.backend.state_dir, &sid)
                 .into_iter()
                 .map(|m| {
-                    if m.get("info").is_some() && m.get("parts").is_some() {
-                        m
-                    } else {
-                        let text = m
-                            .get("text")
-                            .or_else(|| m.get("content"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        json!({
-                            "info": {
-                                "id": m.get("id").cloned().unwrap_or(json!("")),
-                                "role": m.get("role").cloned().unwrap_or(json!("assistant")),
-                                "time": m.get("time").or_else(|| m.get("at")).cloned().unwrap_or(json!(0)),
-                            },
-                            "parts": [{ "type": "text", "text": text }],
-                        })
-                    }
+                    let mid = m.get("id").cloned().unwrap_or(json!(""));
+                    let role = m
+                        .get("role")
+                        .and_then(Value::as_str)
+                        .unwrap_or("assistant");
+                    let text = m
+                        .get("text")
+                        .or_else(|| m.get("content"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let ts = m.get("time").or_else(|| m.get("createdAt")).or_else(|| m.get("at")).cloned().unwrap_or(json!(0));
+                    json!({
+                        "id": mid,
+                        "type": if role == "user" { "user" } else { "assistant" },
+                        "text": text,
+                        "content": [{ "type": "text", "text": text }],
+                        "info": { "id": mid, "role": role, "time": ts },
+                        "parts": [{ "type": "text", "text": text }],
+                    })
                 })
                 .collect();
+        let busy = super::native_agent_turn::is_busy(&sid);
+        let pending = super::native_agent_approvals::list_pending(&sid);
         return super::direct::json_response(
             StatusCode::OK,
             json!({
@@ -467,9 +493,9 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
                 "items": messages,
                 "approvals": approvals,
                 "todos": [],
-                "pending": [],
-                "busy": false,
-                "reconnect": { "connected": true },
+                "pending": pending,
+                "busy": busy,
+                "reconnect": { "connected": true, "busy": busy },
             }),
         );
     }

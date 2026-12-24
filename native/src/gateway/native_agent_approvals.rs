@@ -1,0 +1,157 @@
+//! Live permission approval registry for native Agent turns.
+//! Pauses write/exec tool execution until `POST /admin/agent/session/approve` resolves
+//! the pending request (or the turn is canceled / times out).
+use super::native_agent_events;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+struct PendingEntry {
+    id: String,
+    session_id: String,
+    action: String,
+    resources: Vec<String>,
+    note: String,
+    input: Value,
+    tx: Option<oneshot::Sender<String>>,
+}
+
+#[derive(Default)]
+struct ApprovalHub {
+    pending: HashMap<String, PendingEntry>,
+    session_allows: HashMap<String, HashSet<String>>,
+}
+
+fn hub() -> &'static Mutex<ApprovalHub> {
+    static HUB: OnceLock<Mutex<ApprovalHub>> = OnceLock::new();
+    HUB.get_or_init(|| Mutex::new(ApprovalHub::default()))
+}
+
+/// Returns pending permission requests for a session, formatted for `agent.state` & `/admin/agent/session`.
+pub fn list_pending(session_id: &str) -> Vec<Value> {
+    let Ok(g) = hub().lock() else {
+        return Vec::new();
+    };
+    g.pending
+        .values()
+        .filter(|e| session_id.is_empty() || e.session_id == session_id)
+        .map(|e| {
+            json!({
+                "id": e.id,
+                "action": e.action,
+                "resources": e.resources,
+                "note": e.note,
+                "input": e.input,
+            })
+        })
+        .collect()
+}
+
+/// Checks whether a session already granted `"session"`/`"always"` approval for `action`.
+pub fn is_preapproved(session_id: &str, action: &str) -> bool {
+    hub().lock().ok().is_some_and(|g| {
+        g.session_allows
+            .get(session_id)
+            .is_some_and(|set| set.contains(action))
+    })
+}
+
+/// Resolves a pending approval request by ID. Returns `true` if a live waiter was resumed.
+pub fn resolve_approval(request_id: &str, decision: &str) -> bool {
+    let Some(entry) = hub().lock().ok().and_then(|mut g| g.pending.remove(request_id)) else {
+        return false;
+    };
+    if matches!(decision, "session" | "always" | "project")
+        && let Ok(mut g) = hub().lock()
+    {
+        g.session_allows
+            .entry(entry.session_id.clone())
+            .or_default()
+            .insert(entry.action.clone());
+    }
+    if let Some(tx) = entry.tx {
+        let _ = tx.send(decision.to_owned());
+        return true;
+    }
+    false
+}
+
+/// Emits `permission.asked`, waits for user decision (up to 300s, polling `canceled`),
+/// then emits `permission.replied` and returns the decision string.
+#[allow(clippy::too_many_arguments)]
+pub async fn request_approval(
+    state_dir: &Path,
+    session_id: &str,
+    action: &str,
+    resources: Vec<String>,
+    note: &str,
+    input: Value,
+    canceled: &AtomicBool,
+) -> String {
+    if is_preapproved(session_id, action) {
+        return "session".to_owned();
+    }
+    let id = format!("perm-{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let (tx, mut rx) = oneshot::channel::<String>();
+    if let Ok(mut g) = hub().lock() {
+        g.pending.insert(
+            id.clone(),
+            PendingEntry {
+                id: id.clone(),
+                session_id: session_id.to_owned(),
+                action: action.to_owned(),
+                resources: resources.clone(),
+                note: note.to_owned(),
+                input: input.clone(),
+                tx: Some(tx),
+            },
+        );
+    }
+    native_agent_events::publish(
+        state_dir,
+        session_id,
+        "permission.asked",
+        json!({
+            "id": id,
+            "sessionID": session_id,
+            "action": action,
+            "resources": resources,
+            "note": note,
+            "input": input,
+        }),
+    );
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+    let decision = loop {
+        if canceled.load(Ordering::SeqCst) {
+            break "deny".to_owned();
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break "deny".to_owned();
+        }
+        match tokio::time::timeout(Duration::from_millis(200), &mut rx).await {
+            Ok(Ok(dec)) => break dec,
+            Ok(Err(_)) => break "deny".to_owned(),
+            Err(_) => continue,
+        }
+    };
+    if let Ok(mut g) = hub().lock() {
+        g.pending.remove(&id);
+    }
+    native_agent_events::publish(
+        state_dir,
+        session_id,
+        "permission.replied",
+        json!({
+            "sessionID": session_id,
+            "requestID": id,
+            "decision": decision,
+        }),
+    );
+    decision
+}

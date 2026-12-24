@@ -531,14 +531,23 @@ pub async fn try_handle(
                     obj.insert("effort".into(), eff);
                 }
             }
-            Some(save_settings(state, settings))
+            let resp = save_settings(state, settings);
+            if field == "mode" && resp.status() == StatusCode::OK {
+                super::native_agent_events::publish(
+                    &state.backend.state_dir,
+                    id,
+                    "agent.mode",
+                    json!({ "sessionID": id, "mode": val.get("mode").cloned().unwrap_or(json!("ask")) }),
+                );
+            }
+            Some(resp)
         }
         (&Method::POST, "/admin/agent/session/delete") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
+            let id = val.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
@@ -546,8 +555,14 @@ pub async fn try_handle(
                 .and_then(|a| a.get_mut("sessions"))
                 .and_then(Value::as_array_mut)
             {
-                list.retain(|s| s.get("id").and_then(Value::as_str) != Some(id));
+                list.retain(|s| s.get("id").and_then(Value::as_str) != Some(id.as_str()));
             }
+            super::native_agent_events::publish(
+                &state.backend.state_dir,
+                &id,
+                "agent.deleted",
+                json!({ "sessionID": id }),
+            );
             Some(save_settings(state, settings))
         }
         (&Method::GET, "/admin/agent/events") => Some(super::native_agent_events::sse_response(
@@ -570,80 +585,32 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            if val.get("confirm").and_then(Value::as_bool) != Some(true) {
-                return Some(bad_req(
-                    "Confirm Git inspection first before running read-only git commands.",
-                ));
-            }
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let Some(folder) = load_sessions(&s)
-                .into_iter()
-                .find(|x| x.get("id").and_then(Value::as_str) == Some(id))
-                .and_then(|x| x.get("folder").and_then(Value::as_str).map(str::to_owned))
-                .filter(|f| !f.is_empty())
-            else {
-                return Some(ok_json(json!({ "repo": false, "files": [] })));
-            };
-            let trusted = state
-                .agent
-                .lock()
-                .map(|j| j.is_trusted(&folder))
-                .unwrap_or(false);
-            if !trusted {
-                return Some(super::direct::json_response(
-                    StatusCode::FORBIDDEN,
-                    json!({ "error": "Working folder is not trusted." }),
-                ));
-            }
-            let file = val.get("file").and_then(Value::as_str);
-            if let Some(f) = file {
-                if f.is_empty()
-                    || f.starts_with('-')
-                    || f.contains('\0')
-                    || std::path::Path::new(f).is_absolute()
-                    || std::path::Path::new(f)
-                        .components()
-                        .any(|c| matches!(c, std::path::Component::ParentDir))
-                {
-                    return Some(bad_req("invalid_file_path"));
-                }
-                let out = std::process::Command::new("git")
-                    .current_dir(&folder)
-                    .args(["diff", "--", f])
-                    .output();
-                return match out {
-                    Ok(o) => Some(ok_json(json!({
-                        "file": f,
-                        "patch": String::from_utf8_lossy(&o.stdout).into_owned(),
-                    }))),
-                    Err(e) => Some(ok_json(
-                        json!({ "file": f, "patch": "", "error": e.to_string() }),
-                    )),
-                };
-            }
-            let status_out = std::process::Command::new("git")
-                .current_dir(&folder)
-                .args(["status", "--porcelain"])
-                .output();
-            match status_out {
-                Ok(o) if o.status.success() => {
-                    let files: Vec<Value> = String::from_utf8_lossy(&o.stdout)
-                        .lines()
-                        .filter(|l| l.len() >= 4)
-                        .map(|l| {
-                            let code = l[..2].trim().to_owned();
-                            let path = l[3..].trim().to_owned();
-                            json!({ "status": code, "path": path })
-                        })
-                        .collect();
-                    Some(ok_json(json!({ "repo": true, "files": files })))
-                }
-                _ => Some(ok_json(json!({ "repo": false, "files": [] }))),
-            }
+            let (st, doc) = super::native_agent_terminal::inspect_git(state, &val);
+            Some(super::direct::json_response(st, doc))
         }
         (&Method::GET, "/admin/agent/session/terminal") => {
-            Some(ok_json(json!({ "sessions": [], "output": "" })))
+            Some(ok_json(super::native_agent_terminal::state_json("")))
+        }
+        (&Method::POST, "/admin/agent/session/terminal/run") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            let (st, doc) = super::native_agent_terminal::handle_run_post(state, &val);
+            Some(super::direct::json_response(st, doc))
+        }
+        (&Method::POST, "/admin/agent/session/terminal/stop") => {
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let sid = val.get("id").and_then(Value::as_str).unwrap_or("");
+            Some(ok_json(super::native_agent_terminal::stop_command(sid)))
+        }
+        (&Method::POST, "/admin/agent/session/terminal/clear") => {
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let sid = val.get("id").and_then(Value::as_str).unwrap_or("");
+            match super::native_agent_terminal::clear_terminal(sid) {
+                Ok(doc) => Some(ok_json(doc)),
+                Err(e) => Some(bad_req(&e)),
+            }
         }
         (&Method::POST, "/admin/agent/session/cancel") => {
             let val = read_json(body).await.unwrap_or(json!({}));
@@ -674,10 +641,17 @@ pub async fn try_handle(
             if !matches!(decision, "once" | "always" | "session" | "project" | "deny") {
                 return Some(bad_req("invalid_decision"));
             }
+            let req_id = val.get("request").and_then(Value::as_str).unwrap_or("");
+            let resumed = if !req_id.is_empty() {
+                super::native_agent_approvals::resolve_approval(req_id, decision)
+            } else {
+                false
+            };
             let rec = json!({
                 "session": val.get("id").and_then(Value::as_str).unwrap_or(""),
-                "request": val.get("request").and_then(Value::as_str).unwrap_or(""),
+                "request": req_id,
                 "decision": decision,
+                "resumed": resumed,
                 "at": now,
             });
             let Some(agent) = agent_mut(&mut settings) else {
@@ -817,13 +791,17 @@ pub async fn try_handle(
         (&Method::POST, "/admin/agent/session/undo") => {
             let val = read_json(body).await.unwrap_or(json!({}));
             let sid = val.get("id").and_then(Value::as_str).unwrap_or("");
-            Some(ok_json(json!({
-                "ok": false,
-                "session": sid,
-                "reverted": false,
-                "files": [],
-                "error": "No undo snapshot available for this session",
-            })))
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let folder = load_sessions(&s)
+                .into_iter()
+                .find(|x| x.get("id").and_then(Value::as_str) == Some(sid))
+                .and_then(|x| x.get("folder").and_then(Value::as_str).map(str::to_owned))
+                .filter(|f| !f.is_empty() && state.agent.lock().ok().is_some_and(|j| j.is_trusted(f)));
+            Some(ok_json(super::native_agent_changes::undo_session(
+                &state.backend.state_dir,
+                sid,
+                folder.as_deref().map(std::path::Path::new),
+            )))
         }
         (&Method::POST, "/admin/agent/session/prompt") => {
             let val = match read_json(body).await {
@@ -840,26 +818,62 @@ pub async fn try_handle(
             if prompt.is_empty() {
                 return Some(bad_req("Prompt text is required"));
             }
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            let sess_meta = load_sessions(&settings)
+                .into_iter()
+                .find(|x| x.get("id").and_then(Value::as_str) == Some(sid));
             let folder = val
                 .get("folder")
                 .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    sess_meta
+                        .as_ref()
+                        .and_then(|x| x.get("folder").and_then(Value::as_str))
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or_default();
+            let model_hint = val
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    sess_meta
+                        .as_ref()
+                        .and_then(|x| x.get("model").and_then(Value::as_str))
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                });
+            let mode_hint = val
+                .get("mode")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    sess_meta
+                        .as_ref()
+                        .and_then(|x| x.get("mode").and_then(Value::as_str))
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                });
             if !folder.is_empty()
                 && !state
                     .agent
                     .lock()
                     .ok()
-                    .is_some_and(|j| j.is_trusted(folder))
+                    .is_some_and(|j| j.is_trusted(&folder))
             {
                 return Some(super::direct::json_response(
                     StatusCode::FORBIDDEN,
                     json!({ "error": "Folder is not trusted" }),
                 ));
             }
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
             let Some(agent) = agent_mut(&mut settings) else {
                 return Some(bad_req("corrupt_settings"));
             };
@@ -869,6 +883,7 @@ pub async fn try_handle(
             let msg_id = Uuid::new_v4().simple().to_string();
             let user_msg = json!({
                 "id": msg_id,
+                "type": "user",
                 "role": "user",
                 "text": prompt,
                 "createdAt": now,
@@ -880,17 +895,14 @@ pub async fn try_handle(
                 "session.message",
                 json!({ "sessionID": sid, "message": user_msg }),
             );
-            let model_hint = val
-                .get("model")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
             let resp = save_settings(state, settings);
             if resp.status() == StatusCode::OK {
-                let turn_id = super::native_agent_turn::spawn_turn(
+                let turn_id = super::native_agent_turn::spawn_turn_with_mode(
                     state.clone(),
                     sid.to_owned(),
                     model_hint,
-                    (!folder.is_empty()).then(|| folder.to_owned()),
+                    (!folder.is_empty()).then_some(folder),
+                    mode_hint,
                 );
                 return Some(ok_json(json!({
                     "ok": true,
