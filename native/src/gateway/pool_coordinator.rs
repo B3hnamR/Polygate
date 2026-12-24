@@ -246,6 +246,10 @@ impl PoolCoordinator {
         exclude: &[String],
         now_ms: u64,
     ) -> Option<AccountLease> {
+        self.acquire_matching(affinity_key,exclude,now_ms,|_|true)
+    }
+
+    pub fn acquire_matching(&self,affinity_key:Option<&str>,exclude:&[String],now_ms:u64,accept:impl Fn(&str)->bool)->Option<AccountLease>{
         let mut guard = self.inner.lock().ok()?;
         let max_in_flight = self.config.max_in_flight_per_account;
         let ttl = self.config.affinity_ttl_ms;
@@ -257,7 +261,7 @@ impl PoolCoordinator {
             .and_then(|k| guard.affinity.get(k))
             .map(|(id, _)| id.clone())
             .filter(|id| {
-                !exclude.contains(id)
+                accept(id) && !exclude.contains(id)
                     && guard
                         .accounts
                         .get(id)
@@ -268,7 +272,7 @@ impl PoolCoordinator {
             guard
                 .accounts
                 .values()
-                .filter(|a| !exclude.contains(&a.id) && a.is_eligible(now_ms, max_in_flight))
+                .filter(|a| accept(&a.id) && !exclude.contains(&a.id) && a.is_eligible(now_ms, max_in_flight))
                 .min_by_key(|a| (a.in_flight, a.last_used_ms))
                 .map(|a| a.id.clone())
         })?;

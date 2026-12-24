@@ -251,13 +251,12 @@ pub async fn sync_from_settings(
         let kind = p.get("kind").and_then(Value::as_str).unwrap_or("");
         let base_url = p.get("baseUrl").and_then(Value::as_str).unwrap_or("");
         let api_key = p.get("apiKey").and_then(Value::as_str);
-        let prov_route = p.get("routeId").and_then(Value::as_str);
         let selected = extract_string_list(p.get("selected"));
         let manual_models = extract_string_list(p.get("models"));
         match (kind, id) {
             ("free", _) | (_, "opencode") => {
-                let exit = match super::native_exit_resolver::resolve_exit(
-                    settings, prov_route, proxies, now_ms,
+                let exit = match super::native_route_plan::provider_exit(
+                    settings, &p, kind,proxies, now_ms,
                 ) {
                     Ok((_, e)) => e,
                     Err(e) => {
@@ -281,8 +280,8 @@ pub async fn sync_from_settings(
                 total += n;
             }
             ("kilo", _) | (_, "kilo") => {
-                let exit = match super::native_exit_resolver::resolve_exit(
-                    settings, prov_route, proxies, now_ms,
+                let exit = match super::native_route_plan::provider_exit(
+                    settings, &p, kind,proxies, now_ms,
                 ) {
                     Ok((_, e)) => e,
                     Err(e) => {
@@ -315,8 +314,8 @@ pub async fn sync_from_settings(
                 }
             }
             ("openai", _) | ("opencode", _) if !base_url.is_empty() || !manual_models.is_empty() => {
-                let exit = match super::native_exit_resolver::resolve_exit(
-                    settings, prov_route, proxies, now_ms,
+                let exit = match super::native_route_plan::provider_exit(
+                    settings, &p, kind,proxies, now_ms,
                 ) {
                     Ok((_, e)) => e,
                     Err(e) => {
@@ -489,8 +488,8 @@ pub async fn sync_from_settings(
                 }
             }
             ("deepai", _) | (_, "deepai") => {
-                let exit = match super::native_exit_resolver::resolve_exit(
-                    settings, prov_route, proxies, now_ms,
+                let exit = match super::native_route_plan::provider_exit(
+                    settings, &p, kind,proxies, now_ms,
                 ) {
                     Ok((_, e)) => e,
                     Err(e) => {

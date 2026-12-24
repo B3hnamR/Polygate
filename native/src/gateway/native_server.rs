@@ -881,7 +881,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
     if path.starts_with("/v1/") {
         let protocol = super::native_inference::Protocol::route(&path);
         // Only requests that reach a model use up the key's requests per minute.
-        let count = method == Method::POST && protocol.is_some();
+        let count = method == Method::POST && (protocol.is_some()||matches!(path.as_str(),"/v1/agent/turns"|"/v1/freebuff/agent/turns"));
         match state
             .keys
             .authorize(&state.backend.state_dir, &headers, count)
@@ -940,6 +940,11 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         && let Some(protocol) = super::native_inference::Protocol::route(&path)
     {
         return super::native_inference::handle(&state, protocol, key.clone(), &headers, body).await;
+    }
+    let mut headers=headers;
+    if matches!(path.as_str(),"/v1/deepai/usage"|"/v1/deepai/theos") && let Some(query)=parts.uri.query()
+       && let Some(group)=url::form_urlencoded::parse(query.as_bytes()).find(|(k,_)|k=="group").and_then(|(_,v)|HeaderValue::from_str(&v).ok()){
+        headers.insert("x-deepai-group",group);
     }
     let body = if let Some(key) = &client {
         match super::native_v1_ext::try_handle(&state, &method, &path, &headers, key, body).await {

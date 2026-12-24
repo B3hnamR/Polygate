@@ -29,7 +29,14 @@ fn err_resp(status: StatusCode, kind: &str, message: &str) -> Response {
     )
 }
 
-fn deepai_config(state: &StandaloneState) -> Result<(Value, String, String, Vec<String>), Response> {
+fn provider_exit(state:&StandaloneState,settings:&Value,kind:&str)->Result<(String,super::compatible_exit::Exit),String>{
+    let p=settings["providers"].as_array().into_iter().flatten().find(|p|p["enabled"]==true&&(p["kind"]==kind||p["id"]==kind)).ok_or("No enabled provider")?;
+    let mut config=p.clone();
+    if config["routeId"].is_null()&&config["routes"].is_null(){config["routeId"]=settings[kind]["routeId"].clone();}
+    super::native_route_plan::provider_exit(settings,&config,kind,&state.proxies,now_ms())
+}
+
+fn deepai_config(state: &StandaloneState,headers:&HeaderMap) -> Result<(Value, String, String, Vec<String>), Response> {
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     if settings.get("enabled").and_then(Value::as_bool) == Some(false) {
         return Err(err_resp(
@@ -55,12 +62,14 @@ fn deepai_config(state: &StandaloneState) -> Result<(Value, String, String, Vec<
             "DeepAI Code provider is disabled. Enable it in Providers.",
         ));
     }
+    let group=headers.get("x-deepai-group").and_then(|v|v.to_str().ok()).unwrap_or("").trim();
     let keys: Vec<String> = settings
         .pointer("/deepai/accounts")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
                 .filter(|a| a.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+                .filter(|a|super::deepai_service::in_group(a,group))
                 .filter_map(|a| {
                     a.get("apiKey")
                         .or_else(|| a.get("accessToken"))
@@ -169,13 +178,13 @@ pub async fn try_handle(
             Ok(handle_transcribe(state, headers, body).await)
         }
         (&Method::POST, "/v1/deepai/web_search") => {
-            Ok(handle_deepai_json(state, "/web_search", body).await)
+            Ok(handle_deepai_json(state,headers, "/web_search", body).await)
         }
         (&Method::POST, "/v1/deepai/find_service") => {
-            Ok(handle_deepai_json(state, "/find_service", body).await)
+            Ok(handle_deepai_json(state,headers, "/find_service", body).await)
         }
-        (&Method::GET, "/v1/deepai/theos") => Ok(handle_deepai_get(state, true).await),
-        (&Method::GET, "/v1/deepai/usage") => Ok(handle_deepai_get(state, false).await),
+        (&Method::GET, "/v1/deepai/theos") => Ok(handle_deepai_get(state,headers, true).await),
+        (&Method::GET, "/v1/deepai/usage") => Ok(handle_deepai_get(state,headers, false).await),
         (&Method::POST, "/v1/agent/turns" | "/v1/freebuff/agent/turns") => {
             Ok(handle_agent_turn(state, key, body).await)
         }
@@ -188,7 +197,7 @@ pub async fn try_handle(
 }
 
 async fn handle_transcribe(state: &StandaloneState, headers: &HeaderMap, body: Body) -> Response {
-    let (settings, base, _lane, keys) = match deepai_config(state) {
+    let (settings, base, _lane, keys) = match deepai_config(state,headers) {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -210,9 +219,7 @@ async fn handle_transcribe(state: &StandaloneState, headers: &HeaderMap, body: B
             "Request exceeds 10 MiB",
         );
     };
-    let route_id = settings.pointer("/deepai/routeId").and_then(Value::as_str);
-    let Ok((_, exit)) =
-        super::native_exit_resolver::resolve_exit(&settings, route_id, &state.proxies, now_ms())
+    let Ok((_,exit))=provider_exit(state,&settings,"deepai")
     else {
         return err_resp(StatusCode::BAD_GATEWAY, "route_unavailable", "Route unavailable");
     };
@@ -263,8 +270,8 @@ async fn handle_transcribe(state: &StandaloneState, headers: &HeaderMap, body: B
     err_resp(last_status, "upstream_error", &last_msg)
 }
 
-async fn handle_deepai_json(state: &StandaloneState, sub_path: &str, body: Body) -> Response {
-    let (settings, base, lane, keys) = match deepai_config(state) {
+async fn handle_deepai_json(state: &StandaloneState,headers:&HeaderMap, sub_path: &str, body: Body) -> Response {
+    let (settings, base, lane, keys) = match deepai_config(state,headers) {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -289,9 +296,7 @@ async fn handle_deepai_json(state: &StandaloneState, sub_path: &str, body: Body)
             "JSON object body required",
         );
     }
-    let route_id = settings.pointer("/deepai/routeId").and_then(Value::as_str);
-    let Ok((_, exit)) =
-        super::native_exit_resolver::resolve_exit(&settings, route_id, &state.proxies, now_ms())
+    let Ok((_,exit))=provider_exit(state,&settings,"deepai")
     else {
         return err_resp(StatusCode::BAD_GATEWAY, "route_unavailable", "Route unavailable");
     };
@@ -323,14 +328,12 @@ async fn handle_deepai_json(state: &StandaloneState, sub_path: &str, body: Body)
     }
 }
 
-async fn handle_deepai_get(state: &StandaloneState, is_theos: bool) -> Response {
-    let (settings, base, lane, keys) = match deepai_config(state) {
+async fn handle_deepai_get(state: &StandaloneState,headers:&HeaderMap, is_theos: bool) -> Response {
+    let (settings, base, lane, keys) = match deepai_config(state,headers) {
         Ok(c) => c,
         Err(r) => return r,
     };
-    let route_id = settings.pointer("/deepai/routeId").and_then(Value::as_str);
-    let Ok((_, exit)) =
-        super::native_exit_resolver::resolve_exit(&settings, route_id, &state.proxies, now_ms())
+    let Ok((_,exit))=provider_exit(state,&settings,"deepai")
     else {
         return err_resp(StatusCode::BAD_GATEWAY, "route_unavailable", "Route unavailable");
     };
@@ -392,9 +395,7 @@ async fn handle_freebuff_tool(state: &StandaloneState, sub_path: &str, body: Bod
             }
         }
     };
-    let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
-    let Ok((_, exit)) =
-        super::native_exit_resolver::resolve_exit(&settings, route_id, &state.proxies, now_ms())
+    let Ok((_,exit))=provider_exit(state,&settings,"freebuff")
     else {
         return err_resp(StatusCode::BAD_GATEWAY, "route_unavailable", "Route unavailable");
     };
@@ -505,9 +506,7 @@ async fn handle_agent_turn(state: &StandaloneState, key: &ClientKey, body: Body)
             "No enabled Freebuff bearer account available",
         );
     }
-    let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
-    let Ok((_, exit)) =
-        super::native_exit_resolver::resolve_exit(&settings, route_id, &state.proxies, now_ms())
+    let Ok((_,exit))=provider_exit(state,&settings,"freebuff")
     else {
         return err_resp(StatusCode::BAD_GATEWAY, "route_unavailable", "Route unavailable");
     };

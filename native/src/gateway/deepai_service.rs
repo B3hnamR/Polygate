@@ -51,6 +51,7 @@ impl DeepAiService {
     pub(super) async fn send_stream_via_exit(
         &self,
         exit: &super::compatible_exit::Exit,
+        group:&str,
         affinity_key: Option<&str>,
         upstream_model: &str,
         is_responses: bool,
@@ -107,7 +108,7 @@ impl DeepAiService {
         let max_attempts = self.pool.config().max_attempts.max(1);
 
         for _ in 0..max_attempts {
-            let Some(lease) = self.pool.acquire(affinity_key, &tried, now_ms) else {
+            let Some(lease) = self.pool.acquire_matching(affinity_key,&tried,now_ms,|id|group.is_empty()||accts_json.is_some_and(|arr|arr.iter().any(|a|a["id"]==id&&in_group(a,group)))) else {
                 break;
             };
             let acct_id = lease.account.id.clone();
@@ -522,6 +523,7 @@ mod tests {
         let sent = svc
             .send_stream_via_exit(
                 &exit,
+                "",
                 None,
                 "gpt-test",
                 true,
@@ -547,6 +549,7 @@ mod tests {
         let sent2 = svc
             .send_stream_via_exit(
                 &exit,
+                "",
                 None,
                 "glm-5.3-flash",
                 false,
@@ -568,4 +571,8 @@ mod tests {
         assert!(text2.contains("direct-sse"));
         assert!(text2.contains("[DONE]"));
     }
+}
+
+pub(super) fn in_group(account:&Value,group:&str)->bool{
+ group.is_empty()||account["group"].as_str().filter(|v|!v.is_empty()).unwrap_or("default").eq_ignore_ascii_case(group)
 }

@@ -289,3 +289,11 @@ pub(super) fn plan_routes_for_provider(
     }
     Ok(route_ids)
 }
+
+pub(super) fn provider_exit(settings:&Value,config:&Value,kind:&str,proxies:&super::proxy_pool::ProxyPool,now:u64)->Result<(String,super::compatible_exit::Exit),String>{
+ static CURSOR:AtomicUsize=AtomicUsize::new(0);
+ if config["enabled"]==false{return Err("Provider is disabled".into());}
+ let ids=plan_routes_for_provider(settings,config,kind,now,&CURSOR)?;
+ let id=ids.first().ok_or("No usable route")?;
+ native_exit_resolver::resolve_exit(settings,Some(id),proxies,now)
+}

@@ -187,7 +187,7 @@ pub(super) async fn send(
         .or_else(|| header_val("x-session-affinity"))
         .or_else(|| header_val("x-session-id"))
         .or_else(|| header_val("x-conversation-id"));
-    let deepai_group = header_val("x-deepai-group").or(affinity);
+    let deepai_group = header_val("x-deepai-group").unwrap_or("").trim();
     let freebuff_ws = header_val("x-freebuff-workspace-id").or(affinity);
     match kind {
         "free" => opencode(state, &target, body).await,
@@ -256,7 +256,7 @@ pub(super) async fn send(
                 .deepai
                 .send_stream_via_exit(
                     exit,
-                    deepai_group,
+                    deepai_group,affinity,
                     upstream,
                     is_responses,
                     None,
