@@ -230,14 +230,35 @@ def poll_verification(args, since_ms: int):
                     ml = LINK_RE.search(blob)
                     if mc or ml:
                         return (mc.group(1) if mc else None, ml.group(0) if ml else None)
+        elif args.mail_provider == "temptf" and args.email:
+            url = f"https://temp.tf/api/check?email={urllib.parse.quote(args.email)}"
+            hdrs = {
+                "accept": "application/json",
+                "origin": "https://temp.tf",
+                "referer": "https://temp.tf/",
+                "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+            }
+            doc = http_get_json(url, hdrs)
+            msgs = doc.get("emails") or doc.get("messages") or (doc if isinstance(doc, list) else [])
+            for m in msgs:
+                if not isinstance(m, dict):
+                    continue
+                blob = f"{m.get('subject', '')} {m.get('body', '')} {m.get('text', '')} {m.get('html', '')}"
+                mc = CODE_RE.search(blob)
+                ml = LINK_RE.search(blob)
+                if mc or ml:
+                    return (mc.group(1) if mc else None, ml.group(0) if ml else None)
         elif args.mail_provider == "tempmail_lol" and args.tempmail_token:
-            url = f"https://api.tempmail.lol/v2/inbox?token={urllib.parse.quote(args.tempmail_token)}"
+            url = f"https://api.tempmail.lol/v3/inboxes/{urllib.parse.quote(args.tempmail_token)}/emails"
             hdrs = {"accept": "application/json"}
             if args.tempmail_key:
                 hdrs["authorization"] = f"Bearer {args.tempmail_key}"
             doc = http_get_json(url, hdrs)
-            for m in (doc.get("emails") or []):
-                blob = f"{m.get('subject', '')} {m.get('body', '')} {m.get('html', '')}"
+            msgs = doc.get("emails") or doc.get("data") or (doc if isinstance(doc, list) else [])
+            for m in msgs:
+                if not isinstance(m, dict):
+                    continue
+                blob = f"{m.get('subject', '')} {m.get('body', '')} {m.get('text', '')} {m.get('html', '')}"
                 mc = CODE_RE.search(blob)
                 ml = LINK_RE.search(blob)
                 if mc or ml:

@@ -53,9 +53,32 @@ impl WorkBuddyService {
         refresh_token: &str,
         access_token: &str,
     ) -> Result<Value, String> {
+        self.refresh_account_token_for_site(
+            exit,
+            account_id,
+            refresh_token,
+            access_token,
+            &self.base_url,
+            &self.domain,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn refresh_account_token_for_site(
+        &self,
+        exit: &Exit,
+        account_id: &str,
+        refresh_token: &str,
+        access_token: &str,
+        origin: &str,
+        domain: &str,
+        state_dir: Option<&std::path::Path>,
+    ) -> Result<Value, String> {
         let mut headers: BTreeMap<String, String> = BTreeMap::new();
         headers.insert("content-type".into(), "application/json".into());
-        headers.insert("x-domain".into(), self.domain.clone());
+        headers.insert("x-domain".into(), domain.to_owned());
         headers.insert("authorization".into(), format!("Bearer {access_token}"));
         headers.insert("x-refresh-token".into(), refresh_token.to_owned());
         let transport: workbuddy_http::Transport = serde_json::from_value(json!({
@@ -64,7 +87,7 @@ impl WorkBuddyService {
             "body": "{}"
         }))
         .map_err(|e| e.to_string())?;
-        let url = format!("{}/v2/plugin/auth/token/refresh", self.base_url);
+        let url = format!("{}/v2/plugin/auth/token/refresh", origin.trim_end_matches('/'));
         let resp = workbuddy_http::send(&self.client, exit.clone(), url, transport)
             .await
             .map_err(|s| format!("HTTP {s}"))?;
@@ -72,18 +95,47 @@ impl WorkBuddyService {
             return Err(format!("Refresh HTTP {}", resp.status().as_u16()));
         }
         let doc: Value = resp.json().await.map_err(|e| e.to_string())?;
-        if let Some(new_access) = doc
-            .get("accessToken")
-            .or_else(|| doc.get("data").and_then(|d| d.get("accessToken")))
-            .and_then(Value::as_str)
-        {
-            let new_refresh = doc
+        let d = doc.get("data").unwrap_or(&doc);
+        if let Some(new_access) = d.get("accessToken").and_then(Value::as_str) {
+            let new_refresh = d
                 .get("refreshToken")
-                .or_else(|| doc.get("data").and_then(|d| d.get("refreshToken")))
                 .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            self.pool
-                .update_tokens(account_id, new_access.to_owned(), new_refresh, None);
+            let exp = d
+                .get("expiresIn")
+                .map(|v| super::native_qw_wb_hubs::parse_relative_expiry_ms(Some(v), 86_400_000));
+            self.pool.update_tokens(
+                account_id,
+                new_access.to_owned(),
+                new_refresh.clone(),
+                exp,
+            );
+            if let Some(dir) = state_dir {
+                let _ = crate::storage::update_settings(dir, |s| {
+                    if let Some(arr) = s
+                        .get_mut("workbuddy")
+                        .and_then(|w| w.get_mut("accounts"))
+                        .and_then(Value::as_array_mut)
+                        && let Some(obj) = arr
+                            .iter_mut()
+                            .find(|a| {
+                                a.get("uid").or_else(|| a.get("id")).and_then(Value::as_str)
+                                    == Some(account_id)
+                            })
+                            .and_then(Value::as_object_mut)
+                    {
+                        obj.insert("token".into(), json!(new_access));
+                        if let Some(r) = new_refresh {
+                            obj.insert("refresh".into(), json!(r));
+                        }
+                        if let Some(e) = exp {
+                            obj.insert("expires".into(), json!(e));
+                        }
+                    }
+                    Ok::<_, ()>(())
+                });
+            }
         }
         Ok(doc)
     }
@@ -153,6 +205,7 @@ impl WorkBuddyService {
         settings: &Value,
         timeout: Duration,
         now_ms: u64,
+        state_dir: Option<&std::path::Path>,
     ) -> Result<Sent, String> {
         let (required_region, wire_model) = split_region_model(upstream_model);
         let accts_json = settings
@@ -161,8 +214,9 @@ impl WorkBuddyService {
         let mut tried = Vec::new();
         let mut last_refusal: Option<(u16, String)> = None;
         let max_attempts = self.pool.config().max_attempts.max(1);
+        let mut attempts_used = 0usize;
 
-        for _ in 0..max_attempts {
+        while attempts_used < max_attempts {
             let Some(lease) = self.pool.acquire(affinity_key, &tried, now_ms) else {
                 break;
             };
@@ -185,6 +239,7 @@ impl WorkBuddyService {
                 tried.push(acct_id);
                 continue;
             }
+            attempts_used += 1;
             let (origin, domain) = site_origin(site)
                 .map(|(o, d)| (o.to_owned(), d.to_owned()))
                 .unwrap_or_else(|| (self.base_url.clone(), self.domain.clone()));
@@ -196,7 +251,9 @@ impl WorkBuddyService {
                 .needs_refresh(now_ms, self.pool.config().refresh_lead_ms)
                 && let Some(ref rt) = lease.account.refresh_token
                 && let Ok(refreshed) = self
-                    .refresh_account_token_via_exit(exit, &acct_id, rt, &token)
+                    .refresh_account_token_for_site(
+                        exit, &acct_id, rt, &token, &origin, &domain, state_dir,
+                    )
                     .await
                 && let Some(fresh) = refreshed
                     .get("accessToken")
@@ -236,7 +293,9 @@ impl WorkBuddyService {
                     && !retried_auth
                     && let Some(ref rt) = lease.account.refresh_token
                     && let Ok(refreshed) = self
-                        .refresh_account_token_via_exit(exit, &acct_id, rt, &token)
+                        .refresh_account_token_for_site(
+                            exit, &acct_id, rt, &token, &origin, &domain, state_dir,
+                        )
                         .await
                     && let Some(fresh) = refreshed
                         .get("accessToken")
@@ -491,6 +550,7 @@ mod tests {
                 &json!({}),
                 Duration::from_secs(5),
                 1000,
+                None,
             )
             .await
             .unwrap();

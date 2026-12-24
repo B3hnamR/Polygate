@@ -13,10 +13,79 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+pub const QWEN_CLIENT_ID: &str = "cc65e5fc-05bd-4f5d-a4e8-0df19aa3d75a";
+pub const CLIENT_HEADERS: &[(&str, &str)] = &[
+    ("x-qwenwork-version", "2.1.0"),
+    ("x-qwenwork-release-version", "2.1.0-26120204"),
+    ("x-qwenwork-build", "26120204"),
+    ("x-qwenwork-platform", "win32"),
+    ("x-qwenwork-arch", "x64"),
+    ("x-qwenwork-channel", "stable"),
+    ("x-qwenwork-app-mode", "standard"),
+    ("user-agent", "node"),
+];
+
 pub struct QwenWorkService {
     pub pool: PoolCoordinator,
     pub base_url: String,
     client: reqwest::Client,
+}
+
+fn persist_qwen_account_fields(
+    state_dir: Option<&std::path::Path>,
+    account_id: &str,
+    patch: Value,
+) {
+    let Some(dir) = state_dir else {
+        return;
+    };
+    let _ = crate::storage::update_settings(dir, |s| {
+        if let Some(arr) = s
+            .get_mut("qwenwork")
+            .and_then(|q| q.get_mut("accounts"))
+            .and_then(Value::as_array_mut)
+            && let Some(obj) = arr
+                .iter_mut()
+                .find(|a| {
+                    a.get("uid").or_else(|| a.get("id")).and_then(Value::as_str)
+                        == Some(account_id)
+                })
+                .and_then(Value::as_object_mut)
+            && let Some(pm) = patch.as_object()
+        {
+            for (k, v) in pm {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+        Ok::<_, ()>(())
+    });
+}
+
+fn extract_qwen_token(doc: &Value) -> Option<(String, Option<String>, Option<u64>)> {
+    let d = doc.get("data").unwrap_or(doc);
+    let tok = d
+        .get("device_token")
+        .or_else(|| d.get("accessToken"))
+        .or_else(|| d.get("token"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let refresh = d
+        .get("refresh_token")
+        .or_else(|| d.get("refreshToken"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let exp = d
+        .get("expires_at")
+        .or_else(|| d.get("expiresAt"))
+        .and_then(|v| {
+            let ms = super::native_qw_wb_hubs::parse_expiry_ms(Some(v), 604_800_000);
+            (ms > 0).then_some(ms)
+        });
+    Some((tok, refresh, exp))
 }
 
 impl QwenWorkService {
@@ -33,7 +102,7 @@ impl QwenWorkService {
         account_id: &str,
         refresh_token: &str,
     ) -> Result<Value, String> {
-        self.refresh_device_token_via_exit(&Exit::Direct {}, account_id, refresh_token)
+        self.refresh_device_token_via_exit(&Exit::Direct {}, account_id, refresh_token, None)
             .await
     }
 
@@ -42,11 +111,21 @@ impl QwenWorkService {
         exit: &Exit,
         account_id: &str,
         refresh_token: &str,
+        state_dir: Option<&std::path::Path>,
     ) -> Result<Value, String> {
         let mut headers: BTreeMap<String, String> = BTreeMap::new();
         headers.insert("content-type".into(), "application/json".into());
-        let body = serde_json::to_string(&json!({ "refreshToken": refresh_token }))
-            .map_err(|e| e.to_string())?;
+        headers.insert("accept".into(), "application/json".into());
+        headers.insert("x-request-id".into(), uuid::Uuid::new_v4().to_string());
+        for (k, v) in CLIENT_HEADERS {
+            headers.insert((*k).into(), (*v).into());
+        }
+        let body = serde_json::to_string(&json!({
+            "client_id": QWEN_CLIENT_ID,
+            "redirect_uri": "qwenwork://",
+            "refresh_token": refresh_token,
+        }))
+        .map_err(|e| e.to_string())?;
         let transport: qwenwork_http::Transport = serde_json::from_value(json!({
             "operation": "deviceTokenRefresh",
             "headers": headers,
@@ -61,15 +140,154 @@ impl QwenWorkService {
             return Err(format!("Refresh HTTP {}", resp.status().as_u16()));
         }
         let doc: Value = resp.json().await.map_err(|e| e.to_string())?;
-        if let Some(tok) = doc
-            .get("accessToken")
-            .or_else(|| doc.get("data").and_then(|d| d.get("accessToken")))
-            .and_then(Value::as_str)
-        {
+        if let Some((tok, next_ref, exp)) = extract_qwen_token(&doc) {
             self.pool
-                .update_tokens(account_id, tok.to_owned(), None, None);
+                .update_tokens(account_id, tok.clone(), next_ref.clone(), exp);
+            let mut patch = json!({ "token": tok });
+            if let Some(pm) = patch.as_object_mut() {
+                if let Some(r) = next_ref {
+                    pm.insert("refresh".into(), json!(r));
+                }
+                if let Some(e) = exp {
+                    pm.insert("expires".into(), json!(e));
+                }
+            }
+            persist_qwen_account_fields(state_dir, account_id, patch);
         }
         Ok(doc)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn ensure_maas_session(
+        &self,
+        exit: &Exit,
+        account_id: &str,
+        uid: &str,
+        device_token: &str,
+        old_session: Option<&Value>,
+        state_dir: Option<&std::path::Path>,
+        now_ms: u64,
+    ) -> Result<(String, String, String), String> {
+        let old_id = old_session
+            .and_then(|s| s.get("id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let old_access = old_session
+            .and_then(|s| s.get("access"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let old_base = old_session
+            .and_then(|s| s.get("base"))
+            .and_then(Value::as_str)
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            .map(|s| s.trim_end_matches('/').to_owned());
+        let old_exp = old_session
+            .and_then(|s| s.get("expires"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if let (Some(id), Some(acc), Some(base)) = (&old_id, &old_access, &old_base) {
+            if old_exp > now_ms.saturating_add(60_000) {
+                return Ok((id.clone(), acc.clone(), base.clone()));
+            }
+            let ex_url = format!("{base}/v1/access-tokens/exchange");
+            if let Ok(mut req) = super::native_exit_resolver::request_for_exit(
+                &self.client,
+                exit,
+                reqwest::Method::POST,
+                &ex_url,
+            ) {
+                req = req
+                    .bearer_auth(acc)
+                    .header("x-session-id", id)
+                    .header("content-type", "application/json");
+                for (k, v) in CLIENT_HEADERS {
+                    req = req.header(*k, *v);
+                }
+                if let Ok(r) = req
+                    .json(&json!({ "ttl_ms": 7_200_000 }))
+                    .timeout(Duration::from_secs(15))
+                    .send()
+                    .await
+                    && r.status().is_success()
+                    && let Ok(d) = r.json::<Value>().await
+                    && let Some(fresh) = d
+                        .get("access_token")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                {
+                    let exp = super::native_qw_wb_hubs::parse_expiry_ms(
+                        d.get("expires_at_ms").or_else(|| d.get("expires_at")),
+                        7_200_000,
+                    );
+                    persist_qwen_account_fields(
+                        state_dir,
+                        account_id,
+                        json!({
+                            "session": { "id": id, "access": fresh, "base": base, "expires": exp }
+                        }),
+                    );
+                    return Ok((id.clone(), fresh.to_owned(), base.clone()));
+                }
+            }
+        }
+        let sid = old_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let mint_url = format!("{}/api/desktop-sessions", self.base_url);
+        let mut req = super::native_exit_resolver::request_for_exit(
+            &self.client,
+            exit,
+            reqwest::Method::POST,
+            &mint_url,
+        )?;
+        req = req
+            .bearer_auth(device_token)
+            .header("accept", "application/json")
+            .header("content-type", "application/json")
+            .header("x-request-id", uuid::Uuid::new_v4().to_string())
+            .header("x-qwenwork-user-id", uid);
+        for (k, v) in CLIENT_HEADERS {
+            req = req.header(*k, *v);
+        }
+        let resp = req
+            .json(&json!({ "session_id": sid }))
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let st = resp.status().as_u16();
+        if st >= 400 {
+            return Err(format!("session_mint_http_{st}"));
+        }
+        let d: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let access = d
+            .get("access_token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "missing_session_access_token".to_owned())?
+            .to_owned();
+        let next_sid = d
+            .get("session_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&sid)
+            .to_owned();
+        let base = d
+            .get("base_url")
+            .and_then(Value::as_str)
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            .map(|s| s.trim_end_matches('/').to_owned())
+            .unwrap_or_else(|| self.base_url.clone());
+        let ttl = d.get("ttl_ms").and_then(Value::as_u64).unwrap_or(7_200_000);
+        let exp = super::native_qw_wb_hubs::parse_expiry_ms(d.get("expires_at_ms"), ttl);
+        persist_qwen_account_fields(
+            state_dir,
+            account_id,
+            json!({
+                "session": { "id": next_sid, "access": access, "base": base, "expires": exp }
+            }),
+        );
+        Ok((next_sid, access, base))
     }
 
     pub async fn fetch_balance(
@@ -152,6 +370,7 @@ impl QwenWorkService {
         settings: &Value,
         timeout: Duration,
         now_ms: u64,
+        state_dir: Option<&std::path::Path>,
     ) -> Result<Sent, String> {
         let client_model = body
             .get("model")
@@ -175,37 +394,69 @@ impl QwenWorkService {
                         == Some(acct_id.as_str())
                 })
             });
-            let mut token = acct_meta
-                .and_then(|a| a.pointer("/session/access"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&lease.account.access_token)
-                .to_owned();
-            let session_id = acct_meta
-                .and_then(|a| a.pointer("/session/id"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            let base = acct_meta
-                .and_then(|a| a.pointer("/session/base"))
-                .and_then(Value::as_str)
-                .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
-                .unwrap_or(&self.base_url)
-                .trim_end_matches('/');
-
+            let mut device_tok = lease.account.access_token.clone();
             if lease
                 .account
                 .needs_refresh(now_ms, self.pool.config().refresh_lead_ms)
                 && let Some(ref rt) = lease.account.refresh_token
-                && let Ok(refreshed) = self.refresh_device_token_via_exit(exit, &acct_id, rt).await
-                && let Some(fresh) = refreshed
-                    .get("accessToken")
-                    .or_else(|| refreshed.get("data").and_then(|d| d.get("accessToken")))
-                    .and_then(Value::as_str)
+                && let Ok(refreshed) = self
+                    .refresh_device_token_via_exit(exit, &acct_id, rt, state_dir)
+                    .await
+                && let Some((fresh, _, _)) = extract_qwen_token(&refreshed)
             {
-                token = fresh.to_owned();
+                device_tok = fresh;
             }
+            let uid = acct_meta
+                .and_then(|a| a.get("uid").or_else(|| a.get("id")))
+                .and_then(Value::as_str)
+                .unwrap_or(&acct_id);
+            let old_session = acct_meta.and_then(|a| a.get("session"));
+            let (session_id, mut token, base) = match self
+                .ensure_maas_session(
+                    exit,
+                    &acct_id,
+                    uid,
+                    &device_tok,
+                    old_session,
+                    state_dir,
+                    now_ms,
+                )
+                .await
+            {
+                Ok(t) => t,
+                Err(e) if e == "session_mint_http_401" => {
+                    if let Some(ref rt) = lease.account.refresh_token
+                        && let Ok(refreshed) = self
+                            .refresh_device_token_via_exit(exit, &acct_id, rt, state_dir)
+                            .await
+                        && let Some((fresh, _, _)) = extract_qwen_token(&refreshed)
+                        && let Ok(t) = self
+                            .ensure_maas_session(
+                                exit,
+                                &acct_id,
+                                uid,
+                                &fresh,
+                                old_session,
+                                state_dir,
+                                now_ms,
+                            )
+                            .await
+                    {
+                        t
+                    } else {
+                        lease.finish_fail(401, false, 0, now_ms);
+                        last_refusal = Some((401, e));
+                        tried.push(acct_id);
+                        continue;
+                    }
+                }
+                Err(e) => {
+                    lease.finish_fail(502, false, 0, now_ms);
+                    last_refusal = Some((502, e));
+                    tried.push(acct_id);
+                    continue;
+                }
+            };
 
             let url = format!(
                 "{base}{}",
@@ -250,14 +501,23 @@ impl QwenWorkService {
                 if status == 401
                     && !retried_auth
                     && let Some(ref rt) = lease.account.refresh_token
-                    && let Ok(refreshed) =
-                        self.refresh_device_token_via_exit(exit, &acct_id, rt).await
-                    && let Some(fresh) = refreshed
-                        .get("accessToken")
-                        .or_else(|| refreshed.get("data").and_then(|d| d.get("accessToken")))
-                        .and_then(Value::as_str)
+                    && let Ok(refreshed) = self
+                        .refresh_device_token_via_exit(exit, &acct_id, rt, state_dir)
+                        .await
+                    && let Some((fresh_dev, _, _)) = extract_qwen_token(&refreshed)
+                    && let Ok((_, fresh_sess, _)) = self
+                        .ensure_maas_session(
+                            exit,
+                            &acct_id,
+                            uid,
+                            &fresh_dev,
+                            None,
+                            state_dir,
+                            now_ms,
+                        )
+                        .await
                 {
-                    token = fresh.to_owned();
+                    token = fresh_sess;
                     retried_auth = true;
                     continue;
                 }
@@ -319,13 +579,12 @@ impl QwenWorkService {
                 .account
                 .needs_refresh(now_ms, self.pool.config().refresh_lead_ms)
                 && let Some(ref rt) = lease.account.refresh_token
-                && let Ok(refreshed) = self.refresh_device_token_via_exit(exit, &acct_id, rt).await
-                && let Some(fresh) = refreshed
-                    .get("accessToken")
-                    .or_else(|| refreshed.get("data").and_then(|d| d.get("accessToken")))
-                    .and_then(Value::as_str)
+                && let Ok(refreshed) = self
+                    .refresh_device_token_via_exit(exit, &acct_id, rt, None)
+                    .await
+                && let Some((fresh, _, _)) = extract_qwen_token(&refreshed)
             {
-                token = fresh.to_owned();
+                token = fresh;
             }
             let mut payload = body.clone();
             if let Some(obj) = payload.as_object_mut() {
@@ -438,20 +697,33 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let app = Router::new().route(
-            "/v1/messages",
-            post(|headers: HeaderMap| async move {
-                assert_eq!(headers["x-mm-client-request-source"], "qwenwork_desktop");
-                assert_eq!(headers["x-qwenwork-app-mode"], "standard");
-                assert_eq!(headers["anthropic-version"], "2023-06-01");
-                let sse = if headers["authorization"] == "Bearer empty" {
-                    "data: {\"type\":\"error\",\"error\":{\"message\":\"balance_insufficient\"}}\n\n"
-                } else {
-                    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_q1\",\"role\":\"assistant\",\"content\":[]}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"qwen-sse\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
-                };
-                ([(header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
-            }),
-        );
+        let app = Router::new()
+            .route(
+                "/api/desktop-sessions",
+                post(|headers: HeaderMap| async move {
+                    let auth = headers["authorization"].to_str().unwrap_or("");
+                    let tok = auth.strip_prefix("Bearer ").unwrap_or("good");
+                    axum::Json(json!({
+                        "session_id": "sess-mint-1",
+                        "access_token": format!("maas-{tok}"),
+                        "ttl_ms": 7200000
+                    }))
+                }),
+            )
+            .route(
+                "/v1/messages",
+                post(|headers: HeaderMap| async move {
+                    assert_eq!(headers["x-mm-client-request-source"], "qwenwork_desktop");
+                    assert_eq!(headers["x-qwenwork-app-mode"], "standard");
+                    assert_eq!(headers["anthropic-version"], "2023-06-01");
+                    let sse = if headers["authorization"] == "Bearer maas-empty" {
+                        "data: {\"type\":\"error\",\"error\":{\"message\":\"balance_insufficient\"}}\n\n"
+                    } else {
+                        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_q1\",\"role\":\"assistant\",\"content\":[]}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"qwen-sse\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                    };
+                    ([(header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
+                }),
+            );
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
@@ -484,6 +756,7 @@ mod tests {
                 &json!({}),
                 Duration::from_secs(5),
                 1000,
+                None,
             )
             .await
             .unwrap();

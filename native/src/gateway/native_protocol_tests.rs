@@ -107,7 +107,21 @@ pub(super) async fn fixture() -> Fixture {
         post(
             move |headers: HeaderMap, bytes: Bytes| async move { provider(&headers, &bytes, &log) },
         );
-    let up = serve(Router::new().route("/v1/chat/completions", handler)).await;
+    let up = serve(
+        Router::new()
+            .route("/v1/chat/completions", handler)
+            .route(
+                "/api/desktop-sessions",
+                post(|| async {
+                    axum::Json(json!({
+                        "session_id": "sess-test",
+                        "access_token": "maas-tok",
+                        "ttl_ms": 7_200_000
+                    }))
+                }),
+            ),
+    )
+    .await;
     let dir = tempfile::tempdir().unwrap();
     let state_dir = dir.path().join("state");
     std::fs::create_dir_all(&state_dir).unwrap();

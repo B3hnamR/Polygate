@@ -254,6 +254,102 @@ pub async fn tempmail_lol_test(
     }))
 }
 
+/// Allocates a `temp.tf` disposable inbox returning `(email, query_string)`.
+pub async fn temptf_allocate(
+    client: &reqwest::Client,
+    exit: &Exit,
+    cfg: &Value,
+) -> Result<(String, String), String> {
+    let qs = temptf_query(cfg);
+    let acct_url = format!("{TEMPTF_BASE}/account?{qs}");
+    let req = request_for_exit(client, exit, reqwest::Method::GET, &acct_url)?
+        .header("user-agent", TEMPTF_UA)
+        .header("origin", "https://temp.tf")
+        .header("referer", "https://temp.tf/")
+        .header("accept", "application/json")
+        .timeout(Duration::from_secs(15));
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("temp.tf /account failed: {e}"))?;
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    if status >= 400 {
+        return Err(format!("temp.tf /account HTTP {status}"));
+    }
+    let doc: Value = serde_json::from_str(&text)
+        .map_err(|_| "temp.tf /account returned non-JSON".to_owned())?;
+    let email = doc
+        .get("email")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.contains('@'))
+        .ok_or_else(|| "temp.tf did not return an email address".to_owned())?
+        .to_owned();
+    Ok((email, qs))
+}
+
+/// Allocates a TempMail.lol v3 inbox returning `(email, token, api_key)`.
+pub async fn tempmail_lol_allocate(
+    client: &reqwest::Client,
+    exit: &Exit,
+    cfg: &Value,
+) -> Result<(String, String, String), String> {
+    let api_key = cfg
+        .get("apiKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
+    if api_key.is_empty() {
+        return Err("Save a TempMail.lol API key first.".to_owned());
+    }
+    let mut body = serde_json::Map::new();
+    body.insert("prefix".into(), json!("qw"));
+    if let Some(d) = cfg
+        .get("domain")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        body.insert("domain".into(), json!(d.trim()));
+    }
+    if cfg.get("community").and_then(Value::as_bool) == Some(true) {
+        body.insert("community".into(), json!(true));
+    }
+    let create_url = format!("{TEMPMAIL_LOL_BASE}/inboxes");
+    let req = request_for_exit(client, exit, reqwest::Method::POST, &create_url)?
+        .header("accept", "application/json")
+        .header("authorization", format!("Bearer {api_key}"))
+        .json(&Value::Object(body))
+        .timeout(Duration::from_secs(15));
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| scrub(&format!("TempMail.lol /inboxes failed: {e}"), &api_key))?;
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    if status >= 400 {
+        return Err(format!("TempMail.lol /inboxes HTTP {status}"));
+    }
+    let doc: Value = serde_json::from_str(&text)
+        .map_err(|_| "TempMail.lol /inboxes returned invalid JSON".to_owned())?;
+    let email = doc
+        .get("address")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.contains('@'))
+        .ok_or_else(|| "TempMail.lol did not return an inbox address".to_owned())?
+        .to_owned();
+    let token = doc
+        .get("token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "TempMail.lol did not return an inbox token".to_owned())?
+        .to_owned();
+    Ok((email, token, api_key))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

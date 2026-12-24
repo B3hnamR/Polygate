@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 struct QwenWorker {
     id: String,
+    kind: String,
     state: String,
     message: String,
     email: String,
@@ -131,6 +132,9 @@ pub fn build_signup_args(
     mail_provider: &str,
     inbox_url: &str,
     inbox_secret: &str,
+    tempmail_token: &str,
+    tempmail_key: &str,
+    timeout_sec: u64,
 ) -> Vec<String> {
     let mut args = vec![
         script.to_string_lossy().into_owned(),
@@ -148,6 +152,8 @@ pub fn build_signup_args(
         if headless { "1" } else { "0" }.to_owned(),
         "--mail-provider".to_owned(),
         mail_provider.to_owned(),
+        "--timeout-sec".to_owned(),
+        timeout_sec.max(30).to_string(),
     ];
     if let Some(px) = proxy.filter(|s| !s.trim().is_empty()) {
         args.push("--proxy".to_owned());
@@ -160,6 +166,14 @@ pub fn build_signup_args(
     if !inbox_secret.is_empty() {
         args.push("--inbox-secret".to_owned());
         args.push(inbox_secret.to_owned());
+    }
+    if !tempmail_token.is_empty() {
+        args.push("--tempmail-token".to_owned());
+        args.push(tempmail_token.to_owned());
+    }
+    if !tempmail_key.is_empty() {
+        args.push("--tempmail-key".to_owned());
+        args.push(tempmail_key.to_owned());
     }
     args
 }
@@ -224,10 +238,12 @@ pub fn snapshot(state: &StandaloneState, settings: &Value) -> Value {
                 .map(|w| {
                     json!({
                         "id": w.id,
+                        "kind": w.kind,
                         "state": w.state,
                         "message": w.message,
                         "email": w.email,
                         "exit": w.exit_label,
+                        "exitLabel": w.exit_label,
                         "startedAt": w.started_at,
                         "finishedAt": w.finished_at,
                         "uid": w.uid,
@@ -294,6 +310,14 @@ pub fn snapshot(state: &StandaloneState, settings: &Value) -> Value {
 }
 
 fn resolve_signup_proxy(state: &StandaloneState, settings: &Value, val: &Value) -> (String, Option<String>) {
+    if let Some(explicit) = val
+        .get("proxy")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return ("Proxy".to_owned(), Some(explicit.to_owned()));
+    }
     let sources: Vec<String> = val
         .get("sources")
         .and_then(Value::as_array)
@@ -327,6 +351,19 @@ fn resolve_signup_proxy(state: &StandaloneState, settings: &Value, val: &Value) 
             "warp" => {
                 if let Some(p) = super::native_warp::pick_live_port(settings) {
                     return ("WARP".to_owned(), Some(format!("socks5://127.0.0.1:{p}")));
+                }
+            }
+            "routes" => {
+                if let Some(arr) = settings.get("routes").and_then(Value::as_array)
+                    && let Some(r) = arr.iter().find(|r| {
+                        r.get("enabled").and_then(Value::as_bool).unwrap_or(false)
+                            && r.get("kind").and_then(Value::as_str) != Some("direct")
+                            && r.get("url").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+                    })
+                    && let Some(u) = r.get("url").and_then(Value::as_str)
+                {
+                    let name = r.get("name").and_then(Value::as_str).unwrap_or("Route");
+                    return (name.to_owned(), Some(u.to_owned()));
                 }
             }
             "pool" => {
@@ -455,7 +492,18 @@ pub async fn handle_post(state: &StandaloneState, val: &Value) -> Response {
             ok_json(snapshot(state, &s))
         }
         "autogen-start" => start_autogen(state, val).await,
-        "start" => start_worker(state, val).await,
+        "start" => {
+            let count = val.get("count").and_then(Value::as_u64).unwrap_or(1).clamp(1, 4);
+            let mut last = None;
+            for _ in 0..count {
+                let r = start_worker(state, val, "manual").await;
+                if !r.status().is_success() && last.is_none() {
+                    return r;
+                }
+                last = Some(r);
+            }
+            last.unwrap_or_else(|| err_json(StatusCode::BAD_REQUEST, "No worker started."))
+        }
         _ => err_json(StatusCode::BAD_REQUEST, "Unsupported signup action."),
     }
 }
@@ -544,7 +592,7 @@ async fn start_autogen(state: &StandaloneState, val: &Value) -> Response {
             if succeeded >= target {
                 if let Ok(mut rt) = runtime().lock() {
                     rt.autogen_running = false;
-                    rt.autogen_status = "done".to_owned();
+                    rt.autogen_status = "completed".to_owned();
                     rt.autogen_reason = format!("Reached target ({succeeded}/{target}).");
                     rt.autogen_finished_at = now_ms();
                 }
@@ -553,7 +601,7 @@ async fn start_autogen(state: &StandaloneState, val: &Value) -> Response {
             if attempts >= attempt_limit {
                 if let Ok(mut rt) = runtime().lock() {
                     rt.autogen_running = false;
-                    rt.autogen_status = "done".to_owned();
+                    rt.autogen_status = "completed".to_owned();
                     rt.autogen_reason = format!("Reached attempt limit ({attempt_limit}).");
                     rt.autogen_finished_at = now_ms();
                 }
@@ -575,7 +623,7 @@ async fn start_autogen(state: &StandaloneState, val: &Value) -> Response {
             if let Ok(mut rt) = runtime().lock() {
                 rt.autogen_attempts += 1;
             }
-            let resp = start_worker(&st_clone, &base_val).await;
+            let resp = start_worker(&st_clone, &base_val, "autogen").await;
             let ok_spawn = resp.status().is_success();
             let wid_opt = if ok_spawn {
                 axum::body::to_bytes(resp.into_body(), 128 * 1024)
@@ -639,7 +687,7 @@ async fn start_autogen(state: &StandaloneState, val: &Value) -> Response {
     ok_json(snapshot(state, &settings))
 }
 
-async fn start_worker(state: &StandaloneState, val: &Value) -> Response {
+async fn start_worker(state: &StandaloneState, val: &Value, kind: &str) -> Response {
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let Some(script) = find_qwen_signup_script(&settings) else {
         return err_json(
@@ -654,143 +702,104 @@ async fn start_worker(state: &StandaloneState, val: &Value) -> Response {
         );
     };
     let snap_before = public_qwen_signup_snapshot(&settings);
-    let mail_provider = snap_before
+    let mail_provider = val
         .get("mailProvider")
         .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "cloudflare" | "temptf" | "tempmail_lol"))
+        .or_else(|| snap_before.get("mailProvider").and_then(Value::as_str))
         .unwrap_or("cloudflare")
         .to_owned();
-    let inbox_url = settings
-        .pointer("/qwenwork/mail/inboxUrl")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let inbox_secret = settings
-        .pointer("/qwenwork/mail/inboxSecret")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let email = val
-        .get("email")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            val.get("domain")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    snap_before
-                        .get("usableDomains")
-                        .and_then(Value::as_array)
-                        .and_then(|a| a.first())
-                        .and_then(Value::as_str)
-                })
-                .map(|d| format!("qw-{}@{d}", &Uuid::new_v4().simple().to_string()[..8]))
-                .unwrap_or_default()
-        });
+    let inbox_url = settings.pointer("/qwenwork/mail/inboxUrl").and_then(Value::as_str).unwrap_or("").to_owned();
+    let inbox_secret = settings.pointer("/qwenwork/mail/inboxSecret").and_then(Value::as_str).unwrap_or("").to_owned();
+    let (exit_label, proxy) = resolve_signup_proxy(state, &settings, val);
+    let mail_exit = proxy
+        .as_deref()
+        .map(|u| super::compatible_exit::Exit::Proxy { url: u.to_owned() })
+        .unwrap_or(super::compatible_exit::Exit::Direct {});
+    let mut tempmail_token = String::new();
+    let mut tempmail_key = String::new();
+    let email = if let Some(explicit) = val.get("email").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        explicit.to_owned()
+    } else if mail_provider == "temptf" {
+        let cfg = settings.pointer("/qwenwork/mail/temptf").cloned().unwrap_or_else(|| json!({}));
+        match super::native_temp_mail::temptf_allocate(&state.backend.client, &mail_exit, &cfg).await {
+            Ok((em, _)) => em,
+            Err(e) => return err_json(StatusCode::BAD_GATEWAY, &e),
+        }
+    } else if mail_provider == "tempmail_lol" {
+        let cfg = settings.pointer("/qwenwork/mail/tempmailLol").cloned().unwrap_or_else(|| json!({}));
+        match super::native_temp_mail::tempmail_lol_allocate(&state.backend.client, &mail_exit, &cfg).await {
+            Ok((em, tok, key)) => {
+                tempmail_token = tok;
+                tempmail_key = key;
+                em
+            }
+            Err(e) => return err_json(StatusCode::BAD_GATEWAY, &e),
+        }
+    } else {
+        val.get("domain").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+            .or_else(|| snap_before.get("usableDomains").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str))
+            .map(|d| format!("qw-{}@{d}", &Uuid::new_v4().simple().to_string()[..8]))
+            .unwrap_or_default()
+    };
     if mail_provider == "cloudflare" && (inbox_url.is_empty() || email.is_empty()) {
-        return err_json(
-            StatusCode::BAD_REQUEST,
-            "Configure QwenWork Email setup (domain + Mail Worker) before starting signup.",
-        );
+        return err_json(StatusCode::BAD_REQUEST, "Configure QwenWork Email setup (domain + Mail Worker) before starting signup.");
     }
-
-    let Some(login_resp) =
-        native_qw_wb_live::handle_async_action(state, "qwenwork", "login", &json!({})).await
-    else {
+    let Some(login_resp) = native_qw_wb_live::handle_async_action(state, "qwenwork", "login", &json!({})).await else {
         return err_json(StatusCode::BAD_GATEWAY, "Failed to initiate QwenWork login.");
     };
     let Ok(bytes) = axum::body::to_bytes(login_resp.into_body(), 64 * 1024).await else {
         return err_json(StatusCode::BAD_GATEWAY, "Invalid QwenWork login response.");
     };
     let login_doc: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
-    let login_url = login_doc
-        .get("url")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let login_state = login_doc
-        .get("state")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
+    let login_url = login_doc.get("url").and_then(Value::as_str).unwrap_or("").to_owned();
+    let login_state = login_doc.get("state").and_then(Value::as_str).unwrap_or("").to_owned();
     if login_url.is_empty() || login_state.is_empty() {
-        return err_json(
-            StatusCode::BAD_GATEWAY,
-            login_doc
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("Failed to start QwenWork login."),
-        );
+        return err_json(StatusCode::BAD_GATEWAY, login_doc.get("error").and_then(Value::as_str).unwrap_or("Failed to start QwenWork login."));
     }
-
-    let (exit_label, proxy) = resolve_signup_proxy(state, &settings, val);
     let id = format!("qw-{}", &Uuid::new_v4().simple().to_string()[..8]);
     let profile_dir = state.backend.state_dir.join("qwenwork-profiles").join(&id);
-    let headless = val
-        .get("headless")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let headless = val.get("headless").and_then(Value::as_bool).unwrap_or(false);
+    let timeout_sec = val.get("timeoutMinutes").and_then(Value::as_u64).unwrap_or(3).clamp(1, 30) * 60;
     let password = format!("Pg!{}", &Uuid::new_v4().simple().to_string()[..12]);
     let args = build_signup_args(
-        &script,
-        &login_url,
-        &email,
-        "PolyGate User",
-        &password,
-        &profile_dir,
-        headless,
-        proxy.as_deref(),
-        &mail_provider,
-        &inbox_url,
-        &inbox_secret,
+        &script, &login_url, &email, "PolyGate User", &password, &profile_dir, headless,
+        proxy.as_deref(), &mail_provider, &inbox_url, &inbox_secret, &tempmail_token, &tempmail_key, timeout_sec,
     );
-
     let mut cmd = Command::new(&python);
-    cmd.args(&args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .stdin(Stdio::null())
-        .env(
-            "PLAYWRIGHT_BROWSERS_PATH",
-            super::native_zai_doctor::writable_playwright_browsers_dir(&state.backend.state_dir),
-        )
+    cmd.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null())
+        .env("PLAYWRIGHT_BROWSERS_PATH", super::native_zai_doctor::writable_playwright_browsers_dir(&state.backend.state_dir))
         .kill_on_drop(true);
     hide_window(&mut cmd);
-
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             state.providers.qwenwork_login.cancel(&login_state);
-            return err_json(
-                StatusCode::BAD_GATEWAY,
-                &format!("Could not start Z.ai Python Playwright runner: {e}"),
-            );
+            return err_json(StatusCode::BAD_GATEWAY, &format!("Could not start Z.ai Python Playwright runner: {e}"));
         }
     };
     let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
     if let Ok(mut rt) = runtime().lock() {
-        rt.workers.insert(
-            id.clone(),
-            QwenWorker {
-                id: id.clone(),
-                state: "starting".to_owned(),
-                message: "Starting shared Z.ai Playwright Chromium…".to_owned(),
-                email: email.clone(),
-                exit_label,
-                started_at: now_ms(),
-                finished_at: 0,
-                uid: None,
-                login_state: login_state.clone(),
-                profile_dir,
-                logs: vec!["Starting shared Z.ai Playwright Chromium…".to_owned()],
-                child: Some(child),
-            },
-        );
+        rt.workers.insert(id.clone(), QwenWorker {
+            id: id.clone(), kind: kind.to_owned(), state: "starting".to_owned(),
+            message: "Starting shared Z.ai Playwright Chromium…".to_owned(),
+            email: email.clone(), exit_label, started_at: now_ms(), finished_at: 0, uid: None,
+            login_state: login_state.clone(), profile_dir,
+            logs: vec!["Starting shared Z.ai Playwright Chromium…".to_owned()], child: Some(child),
+        });
     }
-
+    if let Some(err_io) = stderr {
+        let wid = id.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(err_io).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if !line.trim().is_empty() && let Ok(mut rt) = runtime().lock() {
+                    push_log(&mut rt, &wid, format!("[stderr] {}", line.trim()));
+                }
+            }
+        });
+    }
     if let Some(out) = stdout {
         let wid = id.clone();
         tokio::spawn(async move {
@@ -798,60 +807,38 @@ async fn start_worker(state: &StandaloneState, val: &Value) -> Response {
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Ok(ev) = serde_json::from_str::<Value>(&line) {
                     match ev.get("event").and_then(Value::as_str) {
-                        Some("log") => {
-                            if let Some(msg) = ev.get("message").and_then(Value::as_str)
-                                && let Ok(mut rt) = runtime().lock()
-                            {
-                                push_log(&mut rt, &wid, msg.to_owned());
-                            }
-                        }
-                        Some("state") => {
-                            if let Some(st) = ev.get("state").and_then(Value::as_str)
-                                && let Ok(mut rt) = runtime().lock()
-                                && let Some(w) = rt.workers.get_mut(&wid)
-                                && !is_terminal(&w.state)
-                            {
-                                w.state = st.to_owned();
-                            }
-                        }
-                        Some("error") => {
-                            let msg = ev
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or("Signup browser error.")
-                                .to_owned();
-                            finish_worker(&wid, "failed", msg, None);
-                            return;
-                        }
+                        Some("log") => if let Some(msg) = ev.get("message").and_then(Value::as_str) && let Ok(mut rt) = runtime().lock() { push_log(&mut rt, &wid, msg.to_owned()); },
+                        Some("state") => if let Some(st) = ev.get("state").and_then(Value::as_str) && let Ok(mut rt) = runtime().lock() && let Some(w) = rt.workers.get_mut(&wid) && !is_terminal(&w.state) { w.state = st.to_owned(); },
+                        Some("error") => { finish_worker(&wid, "failed", ev.get("message").and_then(Value::as_str).unwrap_or("Signup browser error.").to_owned(), None); return; }
                         _ => {}
                     }
                 }
             }
         });
     }
-
-    // Poll QwenWork OAuth enrollment in parallel and close the browser as soon as enrolled.
     let st_clone = state.clone();
     let wid = id;
     let ls = login_state;
+    let max_polls = (timeout_sec / 2).max(15);
     tokio::spawn(async move {
-        for _ in 0..90 {
+        for _ in 0..max_polls {
             tokio::time::sleep(Duration::from_secs(2)).await;
-            let active = runtime()
-                .lock()
-                .ok()
-                .is_some_and(|rt| rt.workers.get(&wid).is_some_and(|w| !is_terminal(&w.state)));
-            if !active {
+            let exited_early = runtime().lock().ok().and_then(|mut rt| {
+                let w = rt.workers.get_mut(&wid)?;
+                if is_terminal(&w.state) { return Some(None); }
+                if let Some(ref mut ch) = w.child && let Ok(Some(status)) = ch.try_wait() {
+                    return Some(Some(status.code().unwrap_or(1)));
+                }
+                None
+            });
+            if let Some(early) = exited_early {
                 st_clone.providers.qwenwork_login.cancel(&ls);
+                if let Some(code) = early {
+                    finish_worker(&wid, "failed", format!("Signup runner exited early (code {code})."), None);
+                }
                 return;
             }
-            if let Some(resp) = native_qw_wb_live::handle_async_action(
-                &st_clone,
-                "qwenwork",
-                "poll",
-                &json!({ "state": ls }),
-            )
-            .await
+            if let Some(resp) = native_qw_wb_live::handle_async_action(&st_clone, "qwenwork", "poll", &json!({ "state": ls })).await
                 && let Ok(b) = axum::body::to_bytes(resp.into_body(), 64 * 1024).await
                 && let Ok(doc) = serde_json::from_slice::<Value>(&b)
                 && doc.get("done").and_then(Value::as_bool) == Some(true)
@@ -864,7 +851,6 @@ async fn start_worker(state: &StandaloneState, val: &Value) -> Response {
         st_clone.providers.qwenwork_login.cancel(&ls);
         finish_worker(&wid, "failed", "Signup timed out.".to_owned(), None);
     });
-
     ok_json(snapshot(state, &settings))
 }
 
@@ -891,10 +877,15 @@ mod tests {
             "cloudflare",
             "https://mail.example.test/inbox",
             "sec",
+            "tm-tok",
+            "tm-key",
+            180,
         );
         assert!(args.contains(&"--headless".to_owned()));
         assert!(args.contains(&"socks5://127.0.0.1:47100".to_owned()));
         assert!(args.contains(&"--inbox-url".to_owned()));
         assert!(args.contains(&"--inbox-secret".to_owned()));
+        assert!(args.contains(&"--tempmail-token".to_owned()));
+        assert!(args.contains(&"--tempmail-key".to_owned()));
     }
 }

@@ -41,12 +41,12 @@ impl ProviderRegistry {
         Self {
             opencode: Arc::new(OpenCodeService::new(opencode_config)),
             workbuddy: Arc::new(WorkBuddyService::new(
-                "https://copilot.tencent.com",
-                "www.codebuddy.cn",
+                "https://www.codebuddy.ai",
+                "www.codebuddy.ai",
                 PoolConfig::default(),
             )),
             qwenwork: Arc::new(QwenWorkService::new(
-                "https://api.qwenwork.ai",
+                "https://gateway.qwenwork.ai",
                 PoolConfig::default(),
             )),
             zai: Arc::new(ZaiService::new("https://chat.z.ai", PoolConfig::default())),
@@ -55,7 +55,7 @@ impl ProviderRegistry {
                 PoolConfig::default(),
             )),
             freebuff: Arc::new(FreebuffService::new(
-                "https://codebuff.com",
+                "https://www.codebuff.com",
                 PoolConfig::default(),
             )),
             warp: Arc::new(VpnSupervisor::new(HelperKind::Usque)),

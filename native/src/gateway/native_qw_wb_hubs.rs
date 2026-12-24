@@ -498,6 +498,15 @@ pub(super) fn apply_credit_update(acct: &mut Map<String, Value>, credits: f64, t
     acct.insert("checked".into(), json!(now_ms()));
 }
 
+pub(super) fn with_qwen_client_headers(
+    mut req: reqwest::RequestBuilder,
+) -> reqwest::RequestBuilder {
+    for (k, v) in super::qwenwork_service::CLIENT_HEADERS {
+        req = req.header(*k, *v);
+    }
+    req
+}
+
 pub(super) async fn refresh_qwen_token(
     client: &reqwest::Client,
     exit: &Exit,
@@ -505,11 +514,17 @@ pub(super) async fn refresh_qwen_token(
     refresh_token: &str,
 ) -> Result<(String, String, u64), String> {
     let url = format!("{base}/api/v1/deviceToken/refresh");
-    let req = native_exit_resolver::request_for_exit(client, exit, reqwest::Method::POST, &url)?
-        .header("accept", "application/json")
-        .header("user-agent", "qoderwork/2.1.0")
-        .header("x-qwenwork-client-id", QWEN_CLIENT_ID)
-        .json(&json!({ "client_id": QWEN_CLIENT_ID, "refresh_token": refresh_token }));
+    let req = with_qwen_client_headers(
+        native_exit_resolver::request_for_exit(client, exit, reqwest::Method::POST, &url)?
+            .header("accept", "application/json")
+            .header("x-request-id", Uuid::new_v4().to_string())
+            .header("x-qwenwork-client-id", QWEN_CLIENT_ID),
+    )
+    .json(&json!({
+        "client_id": QWEN_CLIENT_ID,
+        "redirect_uri": "qwenwork://",
+        "refresh_token": refresh_token,
+    }));
     let resp = req
         .send()
         .await
@@ -550,13 +565,18 @@ pub(super) async fn refresh_qwen_token(
 pub(super) async fn refresh_wb_token(
     client: &reqwest::Client,
     exit: &Exit,
-    auth_origin: &str,
+    origin: &str,
     token: &str,
     refresh_token: &str,
 ) -> Result<(String, String, u64), String> {
-    let url = format!("{auth_origin}/v2/plugin/auth/token/refresh");
+    let domain = Url::parse(origin)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    let url = format!("{}/v2/plugin/auth/token/refresh", origin.trim_end_matches('/'));
     let req = native_exit_resolver::request_for_exit(client, exit, reqwest::Method::POST, &url)?
         .header("content-type", "application/json")
+        .header("x-domain", domain)
         .header("x-refresh-token", refresh_token)
         .bearer_auth(token)
         .json(&json!({}));
@@ -599,11 +619,14 @@ pub(super) async fn fetch_qwen_balance(
     token: &str,
 ) -> Result<Value, String> {
     let url = format!("{base}/api/v1/adapter/user/account-context?include=user,plan,quota");
-    let req = native_exit_resolver::request_for_exit(client, exit, reqwest::Method::GET, &url)?
-        .header("accept", "application/json")
-        .header("user-agent", "qoderwork/2.1.0")
-        .header("x-qwenwork-client-id", QWEN_CLIENT_ID)
-        .bearer_auth(token);
+    let req = with_qwen_client_headers(
+        native_exit_resolver::request_for_exit(client, exit, reqwest::Method::GET, &url)?
+            .header("accept", "application/json")
+            .header("x-request-id", Uuid::new_v4().to_string())
+            .header("x-qwenwork-client-id", QWEN_CLIENT_ID),
+    )
+    .header("user-agent", "qoderwork/2.1.0")
+    .bearer_auth(token);
     let resp = req
         .send()
         .await
@@ -626,11 +649,14 @@ pub(super) async fn fetch_qwen_user_balance(
     token: &str,
 ) -> Result<Value, String> {
     let url = format!("{base}/api/v1/adapter/user/balance");
-    let req = native_exit_resolver::request_for_exit(client, exit, reqwest::Method::GET, &url)?
-        .header("accept", "application/json")
-        .header("user-agent", "qoderwork/2.1.0")
-        .header("x-qwenwork-client-id", QWEN_CLIENT_ID)
-        .bearer_auth(token);
+    let req = with_qwen_client_headers(
+        native_exit_resolver::request_for_exit(client, exit, reqwest::Method::GET, &url)?
+            .header("accept", "application/json")
+            .header("x-request-id", Uuid::new_v4().to_string())
+            .header("x-qwenwork-client-id", QWEN_CLIENT_ID),
+    )
+    .header("user-agent", "qoderwork/2.1.0")
+    .bearer_auth(token);
     let resp = req
         .send()
         .await
@@ -651,6 +677,20 @@ pub(super) async fn fetch_qwen_user_balance(
 
 /// Extracts nested `data.quota` and `data.plan` fields from QwenWork `account-context` or `/balance`.
 pub(super) fn apply_qwen_context_update(acct: &mut Map<String, Value>, data: &Value) -> Value {
+    use super::native_deepai_app::parse_json_f64;
+    const PLAN_KEYS: &[&str] = &[
+        "name",
+        "pid",
+        "type",
+        "status",
+        "expires_at",
+        "start_at",
+        "end_at",
+        "renew_at",
+        "billing_cycle",
+        "auto_renew",
+        "tier",
+    ];
     let quota = data.get("quota").filter(|v| v.is_object()).unwrap_or(data);
     let mut fields_map = Map::new();
     for src in [data, quota] {
@@ -663,6 +703,19 @@ pub(super) fn apply_qwen_context_update(acct: &mut Map<String, Value>, data: &Va
     let fields = Value::Object(fields_map);
     acct.insert("balance".into(), fields.clone());
     acct.insert("balanceChecked".into(), json!(now_ms()));
+    if let Some(plan_obj) = data.get("plan").and_then(Value::as_object) {
+        let mut sub = Map::new();
+        for k in PLAN_KEYS {
+            if let Some(v) = plan_obj.get(*k)
+                && (v.is_string() || v.is_boolean() || v.is_number())
+            {
+                sub.insert((*k).to_owned(), v.clone());
+            }
+        }
+        if !sub.is_empty() {
+            acct.insert("subscription".into(), Value::Object(sub));
+        }
+    }
     if let Some(plan) = data.get("plan").and_then(|p| {
         p.as_str()
             .filter(|s| !s.trim().is_empty())
@@ -675,18 +728,13 @@ pub(super) fn apply_qwen_context_update(acct: &mut Map<String, Value>, data: &Va
     }) {
         acct.insert("plan".into(), json!(plan));
     }
-    let rem = quota
-        .get("remaining")
-        .or_else(|| quota.get("available"))
-        .or_else(|| quota.get("credits"))
-        .or_else(|| data.get("credits"))
-        .or_else(|| data.get("remaining"))
-        .or_else(|| data.get("available"))
-        .and_then(Value::as_f64);
-    let total = quota
-        .get("total")
-        .or_else(|| data.get("total"))
-        .and_then(Value::as_f64);
+    let rem = parse_json_f64(quota.get("remaining"))
+        .or_else(|| parse_json_f64(quota.get("available")))
+        .or_else(|| parse_json_f64(quota.get("credits")))
+        .or_else(|| parse_json_f64(data.get("credits")))
+        .or_else(|| parse_json_f64(data.get("remaining")))
+        .or_else(|| parse_json_f64(data.get("available")));
+    let total = parse_json_f64(quota.get("total")).or_else(|| parse_json_f64(data.get("total")));
     if let Some(c) = rem {
         apply_credit_update(acct, c, total);
     }
@@ -781,30 +829,45 @@ pub(super) async fn fetch_wb_balance(
         })
         .and_then(Value::as_array)
     {
+        use super::native_deepai_app::parse_json_f64;
+        let is_cn = site == "cn";
         let mut r_sum = 0.0;
         let mut t_sum = 0.0;
         let mut any = false;
         for p in pkgs {
-            let rv = p
-                .get("CycleCapacityRemain")
-                .or_else(|| p.get("CapacityRemain"))
-                .or_else(|| p.get("CycleRemainCapacity"))
-                .or_else(|| p.get("Remain"))
-                .or_else(|| p.get("remaining"))
-                .and_then(Value::as_f64);
-            if let Some(v) = rv {
-                r_sum += v;
-                any = true;
-            }
-            let tv = p
-                .get("CycleCapacitySize")
-                .or_else(|| p.get("CapacitySize"))
-                .or_else(|| p.get("CycleTotalCapacity"))
-                .or_else(|| p.get("Total"))
-                .or_else(|| p.get("total"))
-                .and_then(Value::as_f64);
-            if let Some(v) = tv {
-                t_sum += v;
+            if is_cn {
+                let cycle_size = parse_json_f64(p.get("CycleCapacitySize"));
+                let cycle_rem = parse_json_f64(p.get("CycleCapacityRemain"));
+                let use_base = !cycle_size.is_some_and(|c| c > 0.0);
+                let limit = if use_base {
+                    parse_json_f64(p.get("CapacitySize"))
+                } else {
+                    cycle_size
+                };
+                let left = if use_base {
+                    parse_json_f64(p.get("CapacityRemain"))
+                } else {
+                    cycle_rem
+                };
+                if let (Some(l), Some(r)) = (limit, left) {
+                    t_sum += l;
+                    r_sum += r;
+                    any = true;
+                }
+            } else {
+                let rv = parse_json_f64(p.get("CycleRemainCapacity"))
+                    .or_else(|| parse_json_f64(p.get("Remain")))
+                    .or_else(|| parse_json_f64(p.get("remaining")));
+                let tv = parse_json_f64(p.get("CycleTotalCapacity"))
+                    .or_else(|| parse_json_f64(p.get("Total")))
+                    .or_else(|| parse_json_f64(p.get("total")));
+                if let Some(v) = rv {
+                    r_sum += v;
+                    any = true;
+                }
+                if let Some(v) = tv {
+                    t_sum += v;
+                }
             }
         }
         if any {
@@ -819,8 +882,12 @@ pub(super) fn numeric_fields(obj: &Value) -> Value {
     let mut out = Map::new();
     if let Some(map) = obj.as_object() {
         for (k, v) in map {
-            if ALLOWED.contains(&k.as_str()) && v.is_number() {
-                out.insert(k.clone(), v.clone());
+            if ALLOWED.contains(&k.as_str()) {
+                if v.is_number() {
+                    out.insert(k.clone(), v.clone());
+                } else if let Some(n) = super::native_deepai_app::parse_json_f64(Some(v)) {
+                    out.insert(k.clone(), json!(n));
+                }
             }
         }
     }

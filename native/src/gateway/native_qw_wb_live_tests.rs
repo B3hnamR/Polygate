@@ -306,4 +306,18 @@ async fn qwenwork_and_workbuddy_oauth_balance_refresh_and_import_work_over_loopb
     assert_eq!(kept["paused"], true);
     assert_eq!(kept["credits"], 50.0);
     assert_eq!(kept["history"].as_array().unwrap().len(), 1);
+
+    // Wave 5E: string-number quota parsing + subscription metadata preservation.
+    let mut acct_str = serde_json::Map::new();
+    super::native_qw_wb_hubs::apply_qwen_context_update(
+        &mut acct_str,
+        &json!({
+            "plan": { "name": "Plus", "tier": "pro", "auto_renew": true },
+            "quota": { "remaining": "77.5", "total": "100", "exceeded": false }
+        }),
+    );
+    assert_eq!(acct_str.get("credits"), Some(&json!(77.5)));
+    assert_eq!(acct_str.get("total"), Some(&json!(100.0)));
+    assert_eq!(acct_str["subscription"]["tier"], json!("pro"));
+    assert_eq!(acct_str["subscription"]["auto_renew"], json!(true));
 }

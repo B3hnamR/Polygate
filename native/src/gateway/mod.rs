@@ -114,6 +114,7 @@ mod native_proxy_routes;
 mod native_qw_signup;
 mod native_qw_wb_accounts;
 mod native_qw_wb_hubs;
+mod native_qw_wb_inspect;
 mod native_qw_wb_live;
 mod native_surfshark;
 mod native_tls_server;

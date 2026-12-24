@@ -943,17 +943,21 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .unwrap();
     assert_eq!(cmpl["object"], "text_completion");
     assert_eq!(cmpl["choices"][0]["text"], "ok");
-    let wb_insp: Value = client
+    let wb_resp = client
         .post(format!("{base}/admin/workbuddy/inspect"))
         .header("authorization", auth)
         .json(&json!({}))
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    assert_eq!(wb_insp["provider"], "workbuddy");
+    assert_eq!(wb_resp.status(), 400);
+    let wb_insp: Value = wb_resp.json().await.unwrap();
+    assert!(
+        wb_insp["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("WorkBuddy")
+    );
     let pool_stop: Value = client
         .post(format!("{base}/admin/pool/stop"))
         .header("authorization", auth)

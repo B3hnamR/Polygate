@@ -730,21 +730,7 @@ pub async fn try_handle(
             } else {
                 "qwenwork"
             };
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let accounts = account_store::list_public(&settings, provider).unwrap_or_default();
-            let pool = if provider == "workbuddy" {
-                &state.providers.workbuddy.pool
-            } else {
-                &state.providers.qwenwork.pool
-            };
-            Some(ok_json(json!({
-                "ok": true,
-                "provider": provider,
-                "ready": pool.ready_count(now),
-                "total": pool.total_count(),
-                "accounts": accounts,
-            })))
+            Some(super::native_qw_wb_inspect::handle_inspect(state, provider, now).await)
         }
         (&Method::POST, "/admin/qwenwork/capacity")
         | (&Method::POST, "/admin/workbuddy/capacity") => {
@@ -758,62 +744,7 @@ pub async fn try_handle(
                 Err(r) => return Some(r),
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let acct = settings
-                .get(provider)
-                .and_then(|p| p.get("accounts"))
-                .and_then(Value::as_array)
-                .and_then(|arr| {
-                    arr.iter()
-                        .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
-                });
-            let Some(acct) = acct else {
-                return Some(super::direct::json_response(
-                    StatusCode::NOT_FOUND,
-                    json!({ "error": "Account not found" }),
-                ));
-            };
-            let token = acct
-                .get("accessToken")
-                .or_else(|| acct.get("token"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if token.is_empty() {
-                return Some(bad_req("Account has no access token"));
-            }
-            let route_id = settings
-                .get(provider)
-                .and_then(|p| p.get("routeId"))
-                .and_then(Value::as_str);
-            let exit = match super::native_exit_resolver::resolve_exit(
-                &settings,
-                route_id,
-                &state.proxies,
-                now,
-            ) {
-                Ok((_, e)) => e,
-                Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
-            };
-            let res = if provider == "workbuddy" {
-                state
-                    .providers
-                    .workbuddy
-                    .fetch_resource_summary_via_exit(&exit, id, token)
-                    .await
-            } else {
-                state
-                    .providers
-                    .qwenwork
-                    .fetch_balance_via_exit(&exit, id, token)
-                    .await
-            };
-            Some(match res {
-                Ok(data) => ok_json(json!({ "ok": true, "id": id, "capacity": data })),
-                Err(e) => {
-                    super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "error": e }))
-                }
-            })
+            Some(super::native_qw_wb_inspect::handle_capacity(state, provider, id, now))
         }
         (&Method::POST, "/admin/qwenwork/mail/delivery") => {
             let val = match read_json(body).await {
