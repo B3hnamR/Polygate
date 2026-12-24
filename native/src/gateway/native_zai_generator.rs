@@ -171,15 +171,23 @@ pub fn find_generator_dir(settings: &Value) -> Option<PathBuf> {
         }
     }
     let mut roots = Vec::new();
+    if let Some(app) = std::env::var_os("POLYGATE_APP_DIR") {
+        roots.push(PathBuf::from(app).join("resources").join("generator"));
+    }
     if let Ok(cwd) = std::env::current_dir() {
         roots.push(cwd.join("resources").join("generator"));
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        for anc in dir.ancestors().take(5) {
+        for anc in dir.ancestors().take(8) {
             roots.push(anc.join("resources").join("generator"));
         }
+    }
+    if cfg!(debug_assertions)
+        && let Some(repo) = Path::new(env!("CARGO_MANIFEST_DIR")).parent()
+    {
+        roots.push(repo.join("resources").join("generator"));
     }
     roots.into_iter().find(|p| p.join("main.py").is_file())
 }

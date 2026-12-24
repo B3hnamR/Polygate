@@ -79,12 +79,26 @@ fn exe_dir() -> Option<PathBuf> {
 }
 
 fn find_resource_path(rel: &str) -> PathBuf {
+    if let Some(app) = std::env::var_os("POLYGATE_APP_DIR") {
+        let p = PathBuf::from(app).join(rel);
+        if p.exists() {
+            return p;
+        }
+    }
     if let Some(d) = exe_dir() {
-        for anc in d.ancestors().take(5) {
+        for anc in d.ancestors().take(8) {
             let p = anc.join(rel);
             if p.exists() {
                 return p;
             }
+        }
+    }
+    if cfg!(debug_assertions)
+        && let Some(repo) = Path::new(env!("CARGO_MANIFEST_DIR")).parent()
+    {
+        let p = repo.join(rel);
+        if p.exists() {
+            return p;
         }
     }
     let cwd_p = PathBuf::from(rel);
