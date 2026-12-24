@@ -79,7 +79,10 @@ pub async fn try_handle(
             if let Err(e) = account_store::upsert_account(&mut settings, "deepai", obj) {
                 return Some(bad_req(e));
             }
-            if obj.get("clearErrors").and_then(Value::as_bool) == Some(true)
+            let assign_machine =
+                obj.get("assignMachine").and_then(Value::as_bool) == Some(true);
+            let clear_errors = obj.get("clearErrors").and_then(Value::as_bool) == Some(true);
+            if (assign_machine || clear_errors)
                 && let Some(arr) = settings
                     .get_mut("deepai")
                     .and_then(|d| d.get_mut("accounts"))
@@ -89,17 +92,37 @@ pub async fn try_handle(
                     .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
                     .and_then(Value::as_object_mut)
             {
-                acct.remove("lastError");
-                acct.remove("error");
-                acct.insert("strikes".into(), json!(0));
-                acct.insert("cooldownUntil".into(), json!(0));
+                if assign_machine {
+                    let mid = uuid::Uuid::new_v4().to_string();
+                    let fp = super::native_deepai_stream::machine_fingerprint(&mid);
+                    acct.insert("machineId".into(), json!(mid));
+                    acct.insert("machineFp".into(), json!(fp));
+                }
+                if clear_errors {
+                    acct.insert("status".into(), json!("ok"));
+                    acct.remove("lastError");
+                    acct.remove("error");
+                    acct.remove("problem");
+                    acct.insert("failures".into(), json!(0));
+                    acct.insert("strikes".into(), json!(0));
+                    acct.insert("cooldownUntil".into(), json!(0));
+                    acct.insert("quotaUntil".into(), json!(0));
+                    acct.insert("lastErrAt".into(), json!(0));
+                    acct.insert("checkInLockedUntil".into(), json!(0));
+                }
             }
             let snap = settings.clone();
-            let resp = save_settings(state, settings);
-            if resp.status() == StatusCode::OK {
-                account_store::sync_into_pool(&snap, "deepai", &state.providers.deepai.pool);
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "save_failed" }),
+                ));
             }
-            Some(resp)
+            account_store::sync_into_pool(&snap, "deepai", &state.providers.deepai.pool);
+            Some(ok_json(super::native_provider_snapshots::merge_snapshot(
+                super::native_provider_snapshots::deepai_snapshot(state, &snap),
+                json!({ "ok": true }),
+            )))
         }
         (&Method::GET, "/admin/deepai/app-status") => {
             Some(super::native_deepai_app::app_status(state))
@@ -157,11 +180,12 @@ pub async fn try_handle(
                 Ok((_, e)) => e,
                 Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
             };
+            let origin_opt = settings.pointer("/deepai/origin").and_then(Value::as_str);
             Some(
                 match state
                     .providers
                     .deepai
-                    .fetch_usage_via_exit(&exit, api_key, lane)
+                    .fetch_usage_via_exit(&exit, api_key, lane, origin_opt)
                     .await
                 {
                     Ok(usage) => ok_json(json!({
@@ -228,24 +252,40 @@ pub async fn try_handle(
                 Ok((_, e)) => e,
                 Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
             };
+            let origin_override = settings
+                .pointer("/deepai/origin")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             match state
                 .providers
                 .deepai
-                .detect_lane_via_exit(&exit, &api_key, &current_lane)
+                .detect_lane_via_exit(&exit, &api_key, &current_lane, origin_override.as_deref())
                 .await
             {
                 Ok(lane) => {
-                    if lane != current_lane
-                        && let Some(obj) = settings.as_object_mut().and_then(|r| {
-                            r.entry("deepai")
-                                .or_insert_with(|| json!({}))
-                                .as_object_mut()
-                        })
-                    {
+                    if let Some(obj) = settings.as_object_mut().and_then(|r| {
+                        r.entry("deepai")
+                            .or_insert_with(|| json!({}))
+                            .as_object_mut()
+                    }) {
                         obj.insert("detectedLane".into(), json!(lane));
                     }
+                    let configured_lane = settings
+                        .pointer("/deepai/lane")
+                        .or_else(|| settings.pointer("/deepai/settings/lane"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&lane)
+                        .to_owned();
                     let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
-                    Some(ok_json(json!({ "ok": true, "lane": lane })))
+                    Some(ok_json(json!({
+                        "ok": true,
+                        "lane": lane,
+                        "settings": {
+                            "detectedLane": lane,
+                            "effectiveLane": configured_lane,
+                        }
+                    })))
                 }
                 Err(e) => Some(super::direct::json_response(
                     StatusCode::BAD_GATEWAY,
@@ -377,29 +417,9 @@ pub async fn try_handle(
         }
         (&Method::GET, "/admin/deepai/routing") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let list = s
-                .get("deepai")
-                .and_then(|d| d.get("routing"))
-                .cloned()
-                .unwrap_or(json!([]));
-            let count = list.as_array().map_or(0, Vec::len);
-            Some(ok_json(json!({
-                "running": false,
-                "phase": "",
-                "sourcesTotal": 0,
-                "sourcesDone": 0,
-                "candidatesTotal": 0,
-                "tested": 0,
-                "clean": count,
-                "chatVerified": 0,
-                "nonProxyErrors": 0,
-                "dirty": 0,
-                "message": "",
-                "routeAttached": false,
-                "cleanCount": count,
-                "proxies": list,
-                "routes": list,
-            })))
+            Some(ok_json(super::native_deepai_app::deepai_routing_status(
+                &s, "",
+            )))
         }
         (&Method::POST, "/admin/deepai/routing/clear") => {
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
@@ -412,7 +432,13 @@ pub async fn try_handle(
             if let Some(obj) = deepai.as_object_mut() {
                 obj.insert("routing".into(), json!([]));
             }
-            Some(save_settings(state, settings))
+            let snap = settings.clone();
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(bad_req("save_failed"));
+            }
+            Some(ok_json(super::native_deepai_app::deepai_routing_status(
+                &snap, "idle",
+            )))
         }
         (&Method::POST, "/admin/deepai/routing/remove") => {
             let val = match read_json(body).await {
@@ -433,10 +459,19 @@ pub async fn try_handle(
                         && item.as_str() != Some(target)
                 });
             }
-            Some(save_settings(state, settings))
+            let snap = settings.clone();
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(bad_req("save_failed"));
+            }
+            Some(ok_json(super::native_deepai_app::deepai_routing_status(
+                &snap, "",
+            )))
         }
         (&Method::POST, "/admin/deepai/routing/stop") => {
-            Some(ok_json(json!({ "ok": true, "running": false })))
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(ok_json(super::native_deepai_app::deepai_routing_status(
+                &s, "stopped",
+            )))
         }
         (&Method::POST, "/admin/deepai/routing/test")
         | (&Method::POST, "/admin/deepai/routing/retest") => {
@@ -444,77 +479,15 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let raw_urls: Vec<String> = if let Some(u) = val.get("url").and_then(Value::as_str) {
-                vec![u.to_owned()]
-            } else {
-                settings
-                    .get("deepai")
-                    .and_then(|d| d.get("routing"))
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|item| {
-                                item.get("url")
-                                    .and_then(Value::as_str)
-                                    .or_else(|| item.as_str())
-                                    .map(str::to_owned)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            };
-            let target = val
-                .get("target")
-                .and_then(Value::as_str)
-                .unwrap_or("https://api.deepai.org");
-            let mut results = Vec::new();
-            let mut clean = 0usize;
-            for proxy_url in &raw_urls {
-                let exit = super::compatible_exit::Exit::Proxy {
-                    url: proxy_url.clone(),
-                };
-                let started = std::time::Instant::now();
-                let res = match super::native_exit_resolver::reqwest_client_for_exit(
-                    &state.backend.client,
-                    &exit,
-                ) {
-                    Ok(c) => c
-                        .head(target)
-                        .timeout(std::time::Duration::from_secs(8))
-                        .send()
-                        .await
-                        .map(|r| r.status().as_u16())
-                        .map_err(|e| e.to_string()),
-                    Err(e) => Err(e),
-                };
-                let ms = started.elapsed().as_millis() as u64;
-                match res {
-                    Ok(st) if st < 500 => {
-                        clean += 1;
-                        results.push(
-                            json!({ "url": proxy_url, "ok": true, "status": st, "latencyMs": ms }),
-                        );
-                    }
-                    Ok(st) => {
-                        results.push(
-                            json!({ "url": proxy_url, "ok": false, "status": st, "latencyMs": ms }),
-                        );
-                    }
-                    Err(e) => {
-                        results.push(
-                            json!({ "url": proxy_url, "ok": false, "error": e, "latencyMs": ms }),
-                        );
-                    }
-                }
-            }
-            Some(ok_json(json!({
-                "ok": true,
-                "tested": raw_urls.len(),
-                "clean": clean,
-                "results": results,
-            })))
+            Some(ok_json(
+                super::native_deepai_app::deepai_routing_test_or_retest(
+                    state,
+                    &val,
+                    path.ends_with("/test"),
+                    now,
+                )
+                .await,
+            ))
         }
         (&Method::POST, "/admin/deepai/routing/fix") => {
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
@@ -536,8 +509,12 @@ pub async fn try_handle(
                 });
                 kept = arr.len();
             }
+            let snap = settings.clone();
             let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
-            Some(ok_json(json!({ "ok": true, "kept": kept })))
+            Some(ok_json(super::native_provider_snapshots::merge_snapshot(
+                super::native_deepai_app::deepai_routing_status(&snap, "done"),
+                json!({ "kept": kept }),
+            )))
         }
         (&Method::POST, "/admin/qwenwork/mail/blocked/clear") => {
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {

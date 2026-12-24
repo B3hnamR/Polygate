@@ -182,7 +182,7 @@ impl DeepAiService {
             if is_lane_error(status, &text) && !lane_probed {
                 lane_probed = true;
                 if let Ok(detected) = self
-                    .detect_lane_via_exit(exit, &token, &active_lane)
+                    .detect_lane_via_exit(exit, &token, &active_lane, Some(base_override))
                     .await
                     && detected != active_lane
                 {
@@ -264,8 +264,13 @@ impl DeepAiService {
         exit: &super::compatible_exit::Exit,
         api_key: &str,
         current_lane: &str,
+        origin_override: Option<&str>,
     ) -> Result<String, String> {
-        let url = deepai_model_url(&self.base_url, "/models");
+        let base = origin_override
+            .map(str::trim)
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            .unwrap_or(&self.base_url);
+        let url = deepai_model_url(base, "/models");
         let mut last_err = "All candidate lanes were rejected (426)".to_owned();
         for candidate in lane_candidates(current_lane) {
             let headers = build_deepai_headers(api_key, &candidate, None, None, None, None);
@@ -293,8 +298,14 @@ impl DeepAiService {
         exit: &super::compatible_exit::Exit,
         api_key: &str,
         lane: &str,
+        origin_override: Option<&str>,
     ) -> Result<Value, String> {
-        let url = format!("{}/get_usage_summary", self.base_url);
+        let base = origin_override
+            .map(str::trim)
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            .unwrap_or(&self.base_url)
+            .trim_end_matches('/');
+        let url = format!("{base}/get_usage_summary");
         let headers = build_deepai_headers(api_key, lane, None, None, None, None);
         let req = super::native_exit_resolver::request_for_exit(
             &self.client,
@@ -427,12 +438,12 @@ mod tests {
         let svc = DeepAiService::new(format!("http://{addr}"), PoolConfig::default());
         let exit = crate::gateway::compatible_exit::Exit::Direct {};
         let lane = svc
-            .detect_lane_via_exit(&exit, "k-usage", "9")
+            .detect_lane_via_exit(&exit, "k-usage", "9", None)
             .await
             .unwrap();
         assert_eq!(lane, "11");
         let usage = svc
-            .fetch_usage_via_exit(&exit, "k-usage", &lane)
+            .fetch_usage_via_exit(&exit, "k-usage", &lane, None)
             .await
             .unwrap();
         assert_eq!(usage["used"], 42);

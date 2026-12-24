@@ -104,6 +104,7 @@ mod native_psiphon;
 mod native_protocol_tests;
 mod native_protocols;
 mod native_provider_import;
+mod native_provider_snapshots;
 mod native_provider_ui_routes;
 mod native_proxy_routes;
 mod native_qw_signup;

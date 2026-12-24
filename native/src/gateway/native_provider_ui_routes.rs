@@ -72,96 +72,7 @@ fn provider_summary(state: &StandaloneState, provider: &str) -> Response {
     }))
 }
 
-fn freebuff_snapshot(state: &StandaloneState, settings: &Value) -> Value {
-    let accounts = account_store::list_public(settings, "freebuff").unwrap_or_default();
-    let cfg = super::native_qw_wb_accounts::public_freebuff_settings(settings);
-    let ready = state.providers.freebuff.pool.ready_count(now_ms());
-    let total = accounts.len();
-    let raw_accounts = settings
-        .get("freebuff")
-        .and_then(|f| f.get("accounts"))
-        .and_then(Value::as_array);
-    let cookie_count = raw_accounts
-        .map(|arr| {
-            arr.iter()
-                .filter(|a| {
-                    a.get("cookie")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.is_empty())
-                        || a.get("kind").and_then(Value::as_str) == Some("cookie")
-                })
-                .count()
-        })
-        .unwrap_or(0);
-    let enabled_count = raw_accounts
-        .map(|arr| {
-            arr.iter()
-                .filter(|a| a.get("enabled").and_then(Value::as_bool).unwrap_or(true))
-                .count()
-        })
-        .unwrap_or(total);
-    let total_freebucks: f64 = raw_accounts
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|a| a.get("freebucks").and_then(Value::as_f64))
-                .sum()
-        })
-        .unwrap_or(0.0);
-    let cached_models = state.providers.freebuff.cached_models();
-    let pending = settings
-        .get("freebuff")
-        .and_then(|f| f.get("pending"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let device_pub = settings
-        .get("freebuff")
-        .and_then(|f| f.get("deviceKey"))
-        .and_then(|d| d.get("publicKey"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let ws_enabled = cfg
-        .get("workspace")
-        .and_then(|w| w.get("enabled"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    json!({
-        "provider": "freebuff",
-        "accounts": accounts,
-        "pool": {
-            "total": total,
-            "enabled": enabled_count,
-            "ready": ready,
-            "cooling": total.saturating_sub(ready),
-            "cookieCount": cookie_count,
-            "bearerCount": total.saturating_sub(cookie_count),
-            "totalFreebucks": total_freebucks,
-            "workspaceEnabled": ws_enabled,
-            "deviceWorkerRunning": false,
-        },
-        "settings": cfg,
-        "models": cached_models,
-        "login": state.providers.freebuff_login.status(),
-        "deviceKey": { "publicKey": device_pub, "configured": !device_pub.is_empty() },
-        "ads": {
-            "requests": 0,
-            "impressionsConfirmed": 0,
-            "lastError": null,
-        },
-        "pending": pending,
-        "deviceWorker": {
-            "running": false,
-            "state": "stopped",
-            "startedAt": 0,
-            "sessionIdMasked": "",
-            "operationsHandled": 0,
-            "lastEventAt": 0,
-            "lastError": "",
-            "cwd": "",
-        },
-        "ready": ready,
-        "total": total,
-    })
-}
+use super::native_provider_snapshots::{deepai_snapshot, freebuff_snapshot, merge_snapshot};
 
 fn save_freebuff_settings(state: &StandaloneState, val: Value) -> Response {
     const MASK: &str = "••••••••";
@@ -276,19 +187,7 @@ fn save_provider_settings(state: &StandaloneState, provider: &str, val: Value) -
             super::native_zai_batch::merge_json(slot, val);
         }
         snap = if provider == "deepai" {
-            let accounts = account_store::list_public(settings, "deepai").unwrap_or_default();
-            let ready = state.providers.deepai.pool.ready_count(now_ms());
-            let cfg = settings
-                .get("deepai")
-                .and_then(|p| p.get("settings"))
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            json!({
-                "ok": true,
-                "accounts": accounts,
-                "pool": { "total": accounts.len(), "ready": ready, "cooling": accounts.len().saturating_sub(ready) },
-                "settings": cfg,
-            })
+            merge_snapshot(deepai_snapshot(state, settings), json!({ "ok": true }))
         } else {
             json!({ "ok": true })
         };
@@ -568,7 +467,11 @@ pub async fn try_handle(
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             Some(ok_json(freebuff_snapshot(state, &settings)))
         }
-        (&Method::GET, "/admin/deepai") => Some(provider_summary(state, "deepai")),
+        (&Method::GET, "/admin/deepai") => {
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(ok_json(deepai_snapshot(state, &settings)))
+        }
         (&Method::GET, "/admin/qwenwork/accounts") => Some(provider_summary(state, "qwenwork")),
         (&Method::GET, "/admin/workbuddy/accounts") => Some(provider_summary(state, "workbuddy")),
         (&Method::POST, "/admin/qwenwork/accounts")
@@ -711,10 +614,7 @@ pub async fn try_handle(
                     if let Some(pool) = pool_for(state, provider) {
                         account_store::sync_into_pool(&snap_for_pool, provider, pool);
                     }
-                    let accounts =
-                        account_store::list_public(&snap_for_pool, provider).unwrap_or_default();
-                    let ready = pool_for(state, provider).map_or(0, |p| p.ready_count(now_ms()));
-                    Some(ok_json(json!({
+                    let extra = json!({
                         "ok": true,
                         "imported": count,
                         "added": count,
@@ -722,9 +622,24 @@ pub async fn try_handle(
                         "skipped": skipped,
                         "duplicates": duplicates,
                         "failed": skipped,
-                        "accounts": accounts,
-                        "pool": { "total": accounts.len(), "ready": ready },
-                    })))
+                    });
+                    if provider == "freebuff" {
+                        Some(ok_json(merge_snapshot(
+                            freebuff_snapshot(state, &snap_for_pool),
+                            extra,
+                        )))
+                    } else {
+                        let accounts =
+                            account_store::list_public(&snap_for_pool, provider).unwrap_or_default();
+                        let ready = pool_for(state, provider).map_or(0, |p| p.ready_count(now_ms()));
+                        Some(ok_json(merge_snapshot(
+                            json!({
+                                "accounts": accounts,
+                                "pool": { "total": accounts.len(), "ready": ready },
+                            }),
+                            extra,
+                        )))
+                    }
                 }
                 Ok(Err(e)) => Some(bad_req(e)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(bad_req("no_settings")),
@@ -789,13 +704,16 @@ pub async fn try_handle(
                     if let Some(pool) = pool_for(state, provider) {
                         account_store::sync_into_pool(&snap_for_pool, provider, pool);
                     }
-                    let accounts =
-                        account_store::list_public(&snap_for_pool, provider).unwrap_or_default();
-                    Some(ok_json(json!({
+                    let extra = json!({
                         "ok": true,
                         "id": saved.get("id").cloned().unwrap_or(json!("")),
-                        "accounts": accounts,
-                    })))
+                    });
+                    let snap = if provider == "freebuff" {
+                        freebuff_snapshot(state, &snap_for_pool)
+                    } else {
+                        deepai_snapshot(state, &snap_for_pool)
+                    };
+                    Some(ok_json(merge_snapshot(snap, extra)))
                 }
                 Ok(Err(e)) => Some(bad_req(e)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(bad_req("no_settings")),

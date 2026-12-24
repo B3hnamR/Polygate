@@ -268,8 +268,10 @@ pub async fn sync_from_settings(
                     }
                 };
                 if resp.status().as_u16() == 426
-                    && let Ok(next_lane) =
-                        providers.deepai.detect_lane_via_exit(&exit, key, &lane).await
+                    && let Ok(next_lane) = providers
+                        .deepai
+                        .detect_lane_via_exit(&exit, key, &lane, None)
+                        .await
                     && next_lane != lane
                 {
                     lane = next_lane;

@@ -236,7 +236,8 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .await
         .unwrap();
     assert_eq!(fb["ok"], true);
-    assert_eq!(fb["models"], json!(["fb-live-1"]));
+    assert_eq!(fb["models"][0]["id"], "fb-live-1");
+    assert_eq!(fb["models"][0]["availableNow"], true);
     assert!(models.get("freebuff/fb-live-1").is_some());
 
     // Real proxy import -> scan -> remove.
@@ -614,8 +615,51 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .await
         .unwrap();
     assert_eq!(fix["ok"], true);
+    assert!(fix["proxies"].is_array());
+    assert!(fix["cleanCount"].is_number());
 
-    // Freebuff Ed25519 device-key rotation never returns privatePkcs8Hex.
+    // Wave 3A: DeepAI GET snapshot exposes full pool + settings lanes, and account actions work.
+    let da_add: Value = client
+        .post(format!("{base}/admin/deepai/add"))
+        .header("authorization", auth)
+        .json(&json!({ "name": "da-test", "apiKey": "da-k-1", "theos": { "remaining": 7.5, "granted": 10.0 } }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(da_add["ok"], true);
+    let da_id = da_add["id"].as_str().unwrap().to_owned();
+    assert_eq!(da_add["pool"]["totalTheos"], 7.5);
+    assert_eq!(da_add["pool"]["knownTheosAccounts"], 1);
+    assert!(da_add["pool"]["lane"].is_string());
+    assert!(da_add["settings"]["effectiveLane"].is_string());
+    let da_act: Value = client
+        .post(format!("{base}/admin/deepai/account"))
+        .header("authorization", auth)
+        .json(&json!({ "id": da_id, "assignMachine": true, "clearErrors": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(da_act["ok"], true);
+    assert!(
+        da_act["accounts"][0]["machineId"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    client
+        .post(format!("{base}/admin/deepai/remove"))
+        .header("authorization", auth)
+        .json(&json!({ "id": da_id }))
+        .send()
+        .await
+        .unwrap();
+
+    // Freebuff Ed25519 device-key rotation never returns privatePkcs8Hex and includes full snapshot.
     let rot: Value = client
         .post(format!("{base}/admin/freebuff/device-key/rotate"))
         .header("authorization", auth)
@@ -629,6 +673,11 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
     assert_eq!(rot["ok"], true);
     assert_eq!(rot["publicKey"].as_str().unwrap().len(), 64);
     assert!(rot.get("privatePkcs8Hex").is_none());
+    assert!(rot["accounts"].is_array());
+    assert_eq!(rot["deviceKey"]["hasKey"], true);
+    assert_eq!(rot["deviceKey"]["available"], true);
+    assert!(rot["deviceKey"]["registrationsCount"].is_number());
+    assert!(rot["pool"]["totalFreebucks"].is_number());
 
     // Z.ai captcha cards full loopback lifecycle (publish -> list -> img -> solve -> wait -> resolve).
     let pub_card: Value = client

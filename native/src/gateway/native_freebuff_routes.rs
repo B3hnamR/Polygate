@@ -2,6 +2,7 @@
 //! Strictly reads/writes `settings.freebuff` and `state.providers.freebuff`.
 #![allow(dead_code)]
 use super::account_store;
+use super::native_provider_snapshots::{freebuff_snapshot, merge_snapshot, probe_freebuff_accounts};
 use super::native_server::StandaloneState;
 use axum::{
     body::Body,
@@ -287,6 +288,17 @@ pub async fn try_handle(
                 return match req.bearer_auth(token).header("x-codebuff-api-key", token).timeout(std::time::Duration::from_secs(12)).send().await {
                     Ok(resp) if resp.status().is_success() => {
                         let policy: Value = resp.json().await.unwrap_or(json!({}));
+                        let pol_copy = policy.clone();
+                        let _ = crate::storage::update_settings(&state.backend.state_dir, |s| {
+                            if let Some(root) = s.as_object_mut() {
+                                let fb = root.entry("freebuff").or_insert_with(|| json!({}));
+                                if let Some(obj) = fb.as_object_mut() {
+                                    obj.insert("adsPolicy".into(), pol_copy);
+                                    obj.insert("adsPolicyAt".into(), json!(now));
+                                }
+                            }
+                            Ok::<_, ()>(())
+                        });
                         Some(ok_json(json!({ "ok": true, "policy": policy })))
                     }
                     Ok(resp) => Some(super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": format!("HTTP {}", resp.status().as_u16()) }))),
@@ -448,16 +460,30 @@ pub async fn try_handle(
                                 ..Default::default()
                             });
                         }
-                        Some(ok_json(json!({ "ok": true, "models": models })))
+                        let settings = crate::storage::load_settings(&state.backend.state_dir)
+                            .unwrap_or(json!({}));
+                        Some(ok_json(merge_snapshot(
+                            freebuff_snapshot(state, &settings),
+                            json!({ "ok": true }),
+                        )))
                     }
                     Err(e) => Some(ok_json(json!({ "ok": false, "error": e }))),
                 };
             }
-            let models = state.providers.freebuff.cached_models();
-            Some(ok_json(json!({ "ok": true, "models": models })))
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(ok_json(merge_snapshot(
+                freebuff_snapshot(state, &settings),
+                json!({ "ok": true }),
+            )))
         }
         (&Method::POST, "/admin/freebuff/device-worker/stop") => {
-            Some(ok_json(json!({ "ok": true, "running": false })))
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(ok_json(merge_snapshot(
+                freebuff_snapshot(state, &settings),
+                json!({ "ok": true, "running": false }),
+            )))
         }
         (&Method::POST, "/admin/freebuff/device-key/rotate") => {
             use ring::signature::{Ed25519KeyPair, KeyPair};
@@ -499,18 +525,22 @@ pub async fn try_handle(
                     }),
                 );
             }
+            let snap = settings.clone();
             if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
                 return Some(super::direct::json_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     json!({ "ok": false, "error": "save_failed" }),
                 ));
             }
-            Some(ok_json(json!({
-                "ok": true,
-                "rotated": true,
-                "publicKey": pub_hex,
-                "rotatedAt": now,
-            })))
+            Some(ok_json(merge_snapshot(
+                freebuff_snapshot(state, &snap),
+                json!({
+                    "ok": true,
+                    "rotated": true,
+                    "publicKey": pub_hex,
+                    "rotatedAt": now,
+                }),
+            )))
         }
         (&Method::POST, "/admin/freebuff/device-worker/derive") => {
             let val = read_json(body).await.unwrap_or(json!({}));
@@ -595,16 +625,25 @@ pub async fn try_handle(
                     "Add an enabled Freebuff Bearer PAT account before starting the device worker",
                 ));
             }
-            Some(ok_json(json!({
-                "ok": true,
-                "status": { "running": false, "configured": true, "cwd": cwd },
-            })))
+            Some(ok_json(merge_snapshot(
+                freebuff_snapshot(state, &settings),
+                json!({
+                    "ok": true,
+                    "status": { "running": false, "configured": true, "cwd": cwd },
+                }),
+            )))
         }
         (&Method::GET, "/admin/freebuff/login/status") => {
             Some(ok_json(json!({ "login": state.providers.freebuff_login.status() })))
         }
         (&Method::POST, "/admin/freebuff/login/cancel") => {
-            Some(ok_json(state.providers.freebuff_login.cancel()))
+            let cancel = state.providers.freebuff_login.cancel();
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(ok_json(merge_snapshot(
+                freebuff_snapshot(state, &settings),
+                cancel,
+            )))
         }
         (&Method::POST, "/admin/freebuff/login/start") => {
             let settings =
@@ -630,26 +669,29 @@ pub async fn try_handle(
                 .get("freebuff")
                 .and_then(|f| f.get("baseUrl"))
                 .and_then(Value::as_str);
-            Some(ok_json(
-                state
-                    .providers
-                    .freebuff_login
-                    .start(
-                        &state.backend.client,
-                        exit,
-                        base,
-                        state.backend.state_dir.clone(),
-                        state.providers.freebuff.pool.clone(),
-                    )
-                    .await,
-            ))
+            let started = state
+                .providers
+                .freebuff_login
+                .start(
+                    &state.backend.client,
+                    exit,
+                    base,
+                    state.backend.state_dir.clone(),
+                    state.providers.freebuff.pool.clone(),
+                )
+                .await;
+            Some(ok_json(merge_snapshot(
+                freebuff_snapshot(state, &settings),
+                started,
+            )))
         }
         (&Method::POST, "/admin/freebuff/probe") | (&Method::POST, "/admin/freebuff/probe-all") => {
-            Some(ok_json(json!({
-                "ok": true,
-                "ready": state.providers.freebuff.pool.ready_count(now),
-                "total": state.providers.freebuff.pool.total_count(),
-            })))
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let target_id = val
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            Some(ok_json(probe_freebuff_accounts(state, target_id, now).await))
         }
         (&Method::GET, "/admin/freebuff/proposals") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -774,7 +816,23 @@ pub async fn try_handle(
             Some(save_settings(state, settings))
         }
         (&Method::POST, "/admin/freebuff/workspace/clear-pending") => {
-            Some(update_freebuff_section(state, "pending", Value::Null))
+            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+                return Some(bad_req("no_settings"));
+            };
+            if let Some(root) = settings.as_object_mut() {
+                let fb = root.entry("freebuff").or_insert_with(|| json!({}));
+                if let Some(obj) = fb.as_object_mut() {
+                    obj.insert("pending".into(), Value::Null);
+                }
+            }
+            let snap = settings.clone();
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(bad_req("save_failed"));
+            }
+            Some(ok_json(merge_snapshot(
+                freebuff_snapshot(state, &snap),
+                json!({ "ok": true }),
+            )))
         }
         (&Method::POST, "/admin/freebuff/tools/run") => {
             let val = match read_json(body).await {
@@ -876,13 +934,16 @@ pub async fn try_handle(
                 .get("freebuff")
                 .and_then(|f| f.get("pending"))
                 .filter(|v| !v.is_null());
-            Some(ok_json(json!({
-                "ok": true,
-                "result": {
-                    "hadPending": pending.is_some(),
-                    "reconciled": 0,
-                }
-            })))
+            Some(ok_json(merge_snapshot(
+                freebuff_snapshot(state, &settings),
+                json!({
+                    "ok": true,
+                    "result": {
+                        "hadPending": pending.is_some(),
+                        "reconciled": 0,
+                    }
+                }),
+            )))
         }
         _ => None,
     }
