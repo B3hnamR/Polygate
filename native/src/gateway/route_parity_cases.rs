@@ -146,3 +146,39 @@ async fn test_route_verifies_chat_and_rejects_disabled_providers() {
         vec!["direct"]
     );
 }
+#[tokio::test]
+async fn catalog_preserves_health_and_advertised_capabilities() {
+    use super::{compatible_exit::Exit, native_catalog_sync::sync_openai_compat_models_via_exit};
+    let app=Router::new().route("/models",axum::routing::get(||async {axum::Json(json!({"data":[{"id":"demo","context_length":7777,"tool_call":true,"input_modalities":["image","text"]}]}))}));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let models = ModelRegistry::default();
+    let client = reqwest::Client::new();
+    for i in 0..2 {
+        sync_openai_compat_models_via_exit(
+            &client,
+            &Exit::Direct {},
+            &models,
+            "a",
+            &base,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let m = models.get("a/demo").unwrap();
+        assert!(m.tools);
+        assert_eq!(m.images, Some(true));
+        assert_eq!(m.context, 7777);
+        if i > 0 {
+            assert_eq!(m.priority, 7);
+            assert_eq!(m.state, super::model_registry::ModelState::Cooldown);
+        }
+        models.set_priority("a/demo", 7);
+        models.pause_provider("a", 9999999999999., "resting");
+    }
+}

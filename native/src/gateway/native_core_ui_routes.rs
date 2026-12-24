@@ -506,11 +506,23 @@ pub async fn try_handle(
             if val.get("resetCooldown").and_then(Value::as_bool) == Some(true) {
                 state.models.reset_cooldowns();
             }
-            if let (Some(id), Some(priority)) = (
-                val.get("id").and_then(Value::as_str),
-                val.get("priority").and_then(Value::as_i64),
-            ) {
-                state.models.set_priority(id, priority);
+            if let Some(id)=val["id"].as_str(){
+                if state.models.get(id).is_none(){return Some(super::direct::json_response(StatusCode::NOT_FOUND,json!({"error":"Model not found"})));}
+                let mut patch=serde_json::Map::new();
+                for (field,max) in [("priority",1000),("score",100)]{
+                    if let Some(value)=val.get(field){
+                        let Some(n)=value.as_u64().filter(|n|*n<=max) else{return Some(bad_req("Invalid model preference"));};
+                        patch.insert(field.into(),json!(n));
+                    }
+                }
+                if !patch.is_empty(){
+                    let root=&state.backend.state_dir;
+                    if crate::storage::update_settings(root,|s|{
+                        for (k,v) in patch{s["modelPreferences"][id][&k]=v;}
+                        Ok::<(),()>(())
+                    }).is_err(){return Some(bad_req("Cannot save model preferences"));}
+                    if let Some(saved)=crate::storage::load_settings(root){state.models.apply_preferences(&saved);}
+                }
             }
             Some(ok_json(json!({ "ok": true })))
         }

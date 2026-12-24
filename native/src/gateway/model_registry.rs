@@ -31,6 +31,12 @@ pub struct ModelRecord {
     pub error: Option<String>,
     #[serde(default)]
     pub tools: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<bool>,
+    #[serde(default)]
+    pub score: i64,
+    #[serde(skip)]
+    pub penalty: i64,
     #[serde(default)]
     pub reasoning: bool,
     #[serde(default)]
@@ -50,6 +56,21 @@ pub struct ModelRecord {
     pub last_status: u16,
 }
 
+fn coding_score(id: &str) -> i64 {
+    static SIZE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"([0-9]+)b(?:\b|-)").unwrap());
+    let id = id.to_ascii_lowercase();
+    let any = |terms: &[&str]| terms.iter().any(|t| id.contains(t));
+    50 + 15 * i64::from(any(&["coder", "code", "deepseek", "qwen", "glm"]))
+        + 8 * i64::from(any(&["reason", "thinking"]))
+        - 4 * i64::from(any(&["flash", "mini", "light"]))
+        + 10 * i64::from(
+            SIZE.captures(&id)
+                .and_then(|c| c[1].parse::<u64>().ok())
+                .is_some_and(|n| n >= 70),
+        )
+}
+
 fn default_priority() -> i64 {
     100
 }
@@ -60,7 +81,54 @@ pub struct ModelRegistry {
 }
 
 impl ModelRegistry {
-    pub fn upsert(&self, record: ModelRecord) {
+    pub fn refresh(&self, mut record: ModelRecord) {
+        if let Ok(mut guard) = self.models.write() {
+            record.score = coding_score(&record.id);
+            record.state = ModelState::Unchecked;
+            if let Some(old) = guard.get(&record.id) {
+                record.priority = old.priority;
+                record.score = old.score;
+                record.penalty = old.penalty;
+                record.state = old.state;
+                record.cooldown_until = old.cooldown_until;
+                record.error.clone_from(&old.error);
+                record.fail_count = old.fail_count;
+                record.latency = old.latency;
+                record.checked_at = old.checked_at;
+                record.ok_at = old.ok_at;
+                record.last_status = old.last_status;
+                if record.context == 0 {
+                    record.context = old.context;
+                }
+                if record.output == 0 {
+                    record.output = old.output;
+                }
+            }
+            guard.insert(record.id.clone(), record);
+        }
+    }
+
+    pub fn apply_preferences(&self, settings: &serde_json::Value) {
+        if let Some(prefs) = settings["modelPreferences"].as_object()
+            && let Ok(mut guard) = self.models.write()
+        {
+            for (id, p) in prefs {
+                if let Some(m) = guard.get_mut(id) {
+                    if let Some(v) = p["priority"].as_i64() {
+                        m.priority = v.clamp(0, 1000);
+                    }
+                    if let Some(v) = p["score"].as_i64() {
+                        m.score = v.clamp(0, 100);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn upsert(&self, mut record: ModelRecord) {
+        if record.score == 0 {
+            record.score = coding_score(&record.id);
+        }
         if let Ok(mut guard) = self.models.write() {
             guard.insert(record.id.clone(), record);
         }

@@ -77,7 +77,7 @@ pub async fn sync_opencode_models(
             .filter(|s| !s.is_empty())
             .unwrap_or(id.as_str())
             .to_owned();
-        models.upsert(ModelRecord {
+        models.refresh(ModelRecord {
             id: format!("opencode/{id}"),
             provider_id: "opencode".to_owned(),
             upstream_id: id.clone(),
@@ -103,7 +103,7 @@ pub(super) async fn sync_kilo_models_via_exit(
 ) -> Result<usize, String> {
     let found = kilo_service::fetch_catalog_via_exit(client, exit, base_url, api_key).await?;
     for m in &found {
-        models.upsert(ModelRecord {
+        models.refresh(ModelRecord {
             id: format!("kilo/{}", m.id),
             provider_id: "kilo".to_owned(),
             upstream_id: m.id.clone(),
@@ -133,7 +133,7 @@ pub(super) async fn sync_openai_compat_models_via_exit(
 ) -> Result<usize, String> {
     let manual = manual_models.unwrap_or(&[]);
     let sel = selected.unwrap_or(&[]);
-    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut entries: Vec<(String, String,Value)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut upstream_err: Option<String> = None;
 
@@ -164,7 +164,7 @@ pub(super) async fn sync_openai_compat_models_via_exit(
                                             .filter(|s| !s.is_empty())
                                             .unwrap_or(id)
                                             .to_owned();
-                                        entries.push((id.to_owned(), name));
+                                        entries.push((id.to_owned(), name,entry.clone()));
                                     }
                                 }
                             } else {
@@ -183,7 +183,7 @@ pub(super) async fn sync_openai_compat_models_via_exit(
 
     for mid in manual {
         if !mid.trim().is_empty() && seen.insert(mid.clone()) {
-            entries.push((mid.clone(), mid.clone()));
+            entries.push((mid.clone(), mid.clone(),Value::Null));
         }
     }
 
@@ -193,17 +193,21 @@ pub(super) async fn sync_openai_compat_models_via_exit(
 
     let mut keep_ids = HashSet::new();
     let mut count = 0usize;
-    for (id, name) in entries {
+    for (id, name,facts) in entries {
         if !is_selected(provider_id, &id, sel) {
             continue;
         }
         let full = format!("{provider_id}/{id}");
-        models.upsert(ModelRecord {
+        models.refresh(ModelRecord {
             id: full.clone(),
             provider_id: provider_id.to_owned(),
             upstream_id: id,
             name,
-            state: ModelState::Available,
+            tools:facts["tool_call"]!=false,
+            context:facts["context_length"].as_u64().unwrap_or_default(),
+            output:facts["maxOutput"].as_u64().unwrap_or_default(),
+            reasoning:facts["reasoning"]==true,
+            images:facts["input_modalities"].as_array().map(|a|a.iter().any(|v|v.as_str().is_some_and(|t|t=="image"||t.starts_with("image/")))),
             priority: 100,
             ..ModelRecord::default()
         });
@@ -347,7 +351,7 @@ pub async fn sync_from_settings(
                         continue;
                     }
                     let full = format!("zai/{mid}");
-                    models.upsert(ModelRecord {
+                    models.refresh(ModelRecord {
                         id: full.clone(),
                         provider_id: "zai".to_owned(),
                         upstream_id: mid.to_owned(),
@@ -403,7 +407,7 @@ pub async fn sync_from_settings(
                             continue;
                         }
                         let full = format!("qwenwork/{mid}");
-                        models.upsert(ModelRecord {
+                        models.refresh(ModelRecord {
                             id: full.clone(),
                             provider_id: "qwenwork".to_owned(),
                             upstream_id: mid.to_owned(),
@@ -424,7 +428,7 @@ pub async fn sync_from_settings(
                             continue;
                         }
                         let full = format!("qwenwork/{mid}");
-                        models.upsert(ModelRecord {
+                        models.refresh(ModelRecord {
                             id: full.clone(),
                             provider_id: "qwenwork".to_owned(),
                             upstream_id: mid.clone(),
@@ -466,7 +470,7 @@ pub async fn sync_from_settings(
                         continue;
                     }
                     let full = format!("workbuddy/{mid}");
-                    models.upsert(ModelRecord {
+                    models.refresh(ModelRecord {
                         id: full.clone(),
                         provider_id: "workbuddy".to_owned(),
                         upstream_id: mid.clone(),
@@ -533,7 +537,7 @@ pub async fn sync_from_settings(
                 };
                 let seed_fallback = |models: &ModelRegistry, total: &mut usize| {
                     if is_selected("deepai", "glm-5.3-flash", &selected) {
-                        models.upsert(ModelRecord {
+                        models.refresh(ModelRecord {
                             id: "deepai/glm-5.3-flash".to_owned(),
                             provider_id: "deepai".to_owned(),
                             upstream_id: "glm-5.3-flash".to_owned(),
@@ -628,7 +632,7 @@ pub async fn sync_from_settings(
                         .and_then(Value::as_u64)
                         .unwrap_or(131_072);
                     let full = format!("deepai/{mid}");
-                    models.upsert(ModelRecord {
+                    models.refresh(ModelRecord {
                         id: full.clone(),
                         provider_id: "deepai".to_owned(),
                         upstream_id: mid.to_owned(),
@@ -664,7 +668,7 @@ pub async fn sync_from_settings(
                             continue;
                         }
                         let full = format!("freebuff/{mid}");
-                        models.upsert(ModelRecord {
+                        models.refresh(ModelRecord {
                             id: full.clone(),
                             provider_id: "freebuff".to_owned(),
                             upstream_id: mid.to_owned(),
@@ -684,7 +688,7 @@ pub async fn sync_from_settings(
                             continue;
                         }
                         let full = format!("freebuff/{mid}");
-                        models.upsert(ModelRecord {
+                        models.refresh(ModelRecord {
                             id: full.clone(),
                             provider_id: "freebuff".to_owned(),
                             upstream_id: mid.clone(),
@@ -704,6 +708,7 @@ pub async fn sync_from_settings(
             _ => {}
         }
     }
+    models.apply_preferences(settings);
     (total, errors)
 }
 
