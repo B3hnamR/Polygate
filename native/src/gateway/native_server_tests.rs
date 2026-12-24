@@ -179,6 +179,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
     assert_eq!(preview["candidates"][0]["id"], "kilo/free-1");
     assert_eq!(preview["sent"], false);
     assert_eq!(preview["steps"][0]["status"], "try");
+    assert_eq!(preview["steps"][0]["via"], "direct");
 
     let models_http = client
         .get(format!("{base}/v1/models"))

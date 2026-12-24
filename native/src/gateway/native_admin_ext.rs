@@ -321,21 +321,31 @@ pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response 
     } else {
         "model"
     };
+    let mut first_model=None;
     let mut steps: Vec<Value> = order
         .iter()
         .take(12)
-        .enumerate()
-        .map(|(i, c)| {
+        .map(|c| {
             let provider = provider_names
                 .get(&c.provider_id)
                 .map(String::as_str)
                 .unwrap_or(&c.provider_id);
-            json!({
-                "model": c.id,
-                "provider": provider,
-                "status": if i == 0 { "try" } else { "backup" },
-                "reason": "Eligible under current strategy",
-            })
+            let cfg=settings["providers"].as_array().into_iter().flatten()
+                .find(|p|p["id"]==c.provider_id).unwrap_or(&Value::Null);
+            let plan=super::native_route_plan::plan(&settings,cfg,
+                cfg["kind"].as_str().unwrap_or(&c.provider_id),now as u64,
+                &super::native_route_plan::SPREAD_CURSOR,&c.id,true);
+            match plan {
+                Err(reason)=>json!({"model":c.id,"provider":provider,"status":"skip","reason":reason}),
+                Ok(ids)=>{
+                    let id=&ids[0];
+                    let name=settings["routes"].as_array().into_iter().flatten()
+                        .find(|r|r["id"]==id.as_str()).and_then(|r|r["name"].as_str()).unwrap_or(id);
+                    let status=if first_model.is_none(){first_model=Some(c);"try"}else{"backup"};
+                    json!({"model":c.id,"provider":provider,"status":status,"via":name,
+                        "reason":"Eligible under current strategy"})
+                }
+            }
         })
         .collect();
     for s in skipped.iter().take(5) {
@@ -349,7 +359,7 @@ pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response 
         }));
         notes.push(format!("Skipped {sid}: {reason}"));
     }
-    let summary = if let Some(first) = order.first() {
+    let summary = if let Some(first) = first_model {
         format!("Would try {} ({}) first.", first.id, first.provider_id)
     } else {
         "No model can take this request right now.".to_owned()
