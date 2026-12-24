@@ -572,3 +572,5 @@ async fn surfshark_reports_clean_error_when_every_connected_location_is_spent() 
     assert_eq!(h1.load(Ordering::SeqCst), 2);
     assert_eq!(h2.load(Ordering::SeqCst), 2);
 }
+
+include!("route_parity_cases.rs");

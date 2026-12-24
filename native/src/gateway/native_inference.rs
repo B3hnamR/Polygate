@@ -598,7 +598,7 @@ pub(super) async fn handle(
                         route_idx -= 1;
                         continue;
                     }
-                    if (exhausted || kilo_addr_limit) && route_idx < route_ids.len() {
+                    if (exhausted || kilo_addr_limit) && route_ids.get(route_idx).is_some_and(|id| super::native_route_plan::may_advance(&settings,config,id,true)) {
                         continue;
                     }
                     skipped_models.push(model.id.clone());
@@ -632,7 +632,7 @@ pub(super) async fn handle(
                         route_idx -= 1;
                         continue;
                     }
-                    if route_idx < route_ids.len() {
+                    if route_ids.get(route_idx).is_some_and(|id| super::native_route_plan::may_advance(&settings,config,id,false)) {
                         continue;
                     }
                     skipped_models.push(model.id.clone());

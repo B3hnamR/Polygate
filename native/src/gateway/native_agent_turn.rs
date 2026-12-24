@@ -511,7 +511,10 @@ async fn run_turn_loop(
                     continue;
                 }
             };
-            for candidate_route in &route_ids {
+            let mut exhausted_previous=false;
+            for (index,candidate_route) in route_ids.iter().enumerate() {
+                if index>0 && !super::native_route_plan::may_advance(settings,config,candidate_route,exhausted_previous){break;}
+                exhausted_previous=false;
                 if canceled.load(Ordering::SeqCst) {
                     return Err(TURN_CANCELED.to_owned());
                 }
@@ -543,6 +546,7 @@ async fn run_turn_loop(
                             return Err(last_err);
                         }
                         if exhausted || kilo_limit {
+                            exhausted_previous=true;
                             continue;
                         }
                         break;

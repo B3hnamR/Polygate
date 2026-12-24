@@ -1,0 +1,96 @@
+#[tokio::test]
+async fn provider_route_policy_controls_real_socks_destinations() {
+    use super::{native_inference as inf, native_keys::ClientKey};
+    for case in [
+        "direct",
+        "proxy",
+        "failOff",
+        "exhaustOff",
+        "chainOff",
+        "chainOn",
+        "unknown",
+        "paused",
+        "spread",
+        "restricted",
+        "missing",
+        "disabled",
+    ] {
+        let hits_a = Arc::new(AtomicUsize::new(0));
+        let hits_b = Arc::new(AtomicUsize::new(0));
+        let a = spawn_mock_opencode(
+            case == "exhaustOff" || case.starts_with("chain"),
+            hits_a.clone(),
+        )
+        .await;
+        let b = spawn_mock_opencode(false, hits_b.clone()).await;
+        let sa = spawn_socks5_forwarder(a).await;
+        let sb = spawn_socks5_forwarder(b).await;
+        let key = json!({"id":"test","name":"test","value":"pg-fixture","enabled":true});
+        let mut p = json!({"id":"a","kind":"openai","enabled":true,"baseUrl":format!("http://127.0.0.1:{a}")});
+        match case {
+            "paused" => p["routes"] = json!({"ids":["pa"],"paused":["pa"],"backups":true}),
+            "spread" => p["routes"] = json!({"ids":["pa","pb"],"spread":true}),
+            "restricted" | "proxy" | "disabled" => p["routeId"] = json!("pb"),
+            "missing" => p["routeId"] = json!("deleted"),
+            _ => {}
+        }
+        let settings = json!({"enabled":true,"retries":0,"timeoutMs":3000,"keys":[key],"routeId":if case=="failOff"||case=="exhaustOff"{"pa"}else{"direct"},"failover":case=="exhaustOff","exhaustedFailover":case=="failOff"||case=="paused","fallback":case=="chainOn",
+         "chains":[{"name":"testchain","enabled":true,"models":["a/m","b/m"]}],
+         "providers":[p,{"id":"b","kind":"openai","enabled":true,"baseUrl":format!("http://127.0.0.1:{b}")}],
+         "routes":[{"id":"direct","kind":"direct","enabled":true},{"id":"pa","kind":"proxy","enabled":true,"url":format!("socks5://127.0.0.1:{}",if case=="failOff"{0}else{sa})},{"id":"pb","kind":"proxy","enabled":case!="disabled","only":if case=="restricted"{"free"}else{"openai"},"url":format!("socks5://127.0.0.1:{sb}")}]});
+        let (st, _tmp) = make_test_state(settings).await;
+        for id in ["a", "b"] {
+            st.models.upsert(ModelRecord {
+                id: format!("{id}/m"),
+                upstream_id: "m".into(),
+                provider_id: id.into(),
+                state: super::model_registry::ModelState::Available,
+                api: "openai/chat".into(),
+                ..Default::default()
+            });
+        }
+        let asked = if case.starts_with("chain") {
+            "testchain"
+        } else if case == "unknown" {
+            "unknown"
+        } else {
+            "a/m"
+        };
+        for i in 0..if case == "spread" { 4 } else { 1 } {
+            let doc = json!({"model":asked,"messages":[{"role":"user","content":"fixture"}],"stream":false});
+            let resp = inf::handle(
+                &st,
+                inf::Protocol::route("/v1/chat/completions").unwrap(),
+                ClientKey::read(&key),
+                &axum::http::HeaderMap::new(),
+                axum::body::Body::from(doc.to_string()),
+            )
+            .await;
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let (code, a, b) = match case {
+                "direct" => (200, 1, 0),
+                "proxy" => (200, 0, 1),
+                "failOff" => (502, 0, 0),
+                "exhaustOff" => (429, 1, 0),
+                "chainOff" => (429, 1, 0),
+                "chainOn" => (200, 1, 1),
+                "unknown" => (503, 0, 0),
+                "spread" => (200, (i + 2) / 2, (i + 1) / 2),
+                _ => (503, 0, 0),
+            };
+            assert_eq!(
+                (
+                    status.as_u16(),
+                    hits_a.load(Ordering::SeqCst),
+                    hits_b.load(Ordering::SeqCst)
+                ),
+                (code, a, b),
+                "{case}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
+        }
+    }
+}

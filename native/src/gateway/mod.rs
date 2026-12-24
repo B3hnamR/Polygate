@@ -147,6 +147,7 @@ mod native_relay_deploy;
 mod native_relay_deploy_tests;
 mod native_relay_platforms;
 mod native_reply;
+mod native_route_plan;
 mod native_route_dispatch;
 #[cfg(test)]
 mod native_route_dispatch_tests;
