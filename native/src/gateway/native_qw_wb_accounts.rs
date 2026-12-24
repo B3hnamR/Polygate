@@ -167,23 +167,24 @@ pub fn public_qwen_signup_snapshot(settings: &Value) -> Value {
             .and_then(|m| m.get("inboxUrl"))
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty());
-    let lol_key = qw
-        .and_then(|q| q.get("tempmailLol"))
+    let lol = mail
+        .and_then(|m| m.get("tempmailLol"))
+        .or_else(|| qw.and_then(|q| q.get("tempmailLol")));
+    let lol_key = lol
         .and_then(|t| t.get("apiKey"))
         .and_then(Value::as_str)
         .is_some_and(|s| !s.trim().is_empty());
-    let lol_domain = qw
-        .and_then(|q| q.get("tempmailLol"))
+    let lol_domain = lol
         .and_then(|t| t.get("domain"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    let lol_community = qw
-        .and_then(|q| q.get("tempmailLol"))
+    let lol_community = lol
         .and_then(|t| t.get("community"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let tf_providers = qw
-        .and_then(|q| q.get("temptf"))
+    let tf_providers = mail
+        .and_then(|m| m.get("temptf"))
+        .or_else(|| qw.and_then(|q| q.get("temptf")))
         .and_then(|t| t.get("providers"))
         .filter(|v| v.is_array())
         .cloned()
@@ -590,12 +591,33 @@ pub fn handle_accounts_action(state: &StandaloneState, provider: &str, val: &Val
             ok_json(json!({ "ok": true }))
         }
         "purgeUnusable" => {
+            let reviewed: Option<std::collections::HashSet<String>> = val
+                .get("reviewed")
+                .and_then(Value::as_array)
+                .filter(|a| !a.is_empty())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                });
             let mut removed = 0usize;
+            let mut unknown_state_kept = 0usize;
             if let Some(sec) = settings.get_mut(provider).and_then(Value::as_object_mut)
                 && let Some(arr) = sec.get_mut("accounts").and_then(Value::as_array_mut)
             {
                 let before = arr.len();
                 arr.retain(|a| {
+                    let uid = a
+                        .get("uid")
+                        .or_else(|| a.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if let Some(ref set) = reviewed
+                        && !set.contains(uid)
+                    {
+                        return true;
+                    }
                     let disabled = a.get("disabled").and_then(Value::as_bool).unwrap_or(false);
                     let exceeded = a.get("exceeded").and_then(Value::as_bool).unwrap_or(false);
                     let zero = a
@@ -605,6 +627,15 @@ pub fn handle_accounts_action(state: &StandaloneState, provider: &str, val: &Val
                     !(disabled || exceeded || zero)
                 });
                 removed = before - arr.len();
+                unknown_state_kept = arr
+                    .iter()
+                    .filter(|a| {
+                        let disabled = a.get("disabled").and_then(Value::as_bool).unwrap_or(false);
+                        let exceeded = a.get("exceeded").and_then(Value::as_bool).unwrap_or(false);
+                        let has_credits = a.get("credits").and_then(Value::as_f64).is_some();
+                        !disabled && !exceeded && !has_credits
+                    })
+                    .count();
                 if removed > 0 {
                     let keep: std::collections::HashSet<String> = arr
                         .iter()
@@ -631,7 +662,7 @@ pub fn handle_accounts_action(state: &StandaloneState, provider: &str, val: &Val
             {
                 return r;
             }
-            ok_json(json!({ "removed": removed, "unknownStateKept": 0 }))
+            ok_json(json!({ "removed": removed, "unknownStateKept": unknown_state_kept }))
         }
         "next" => {
             let list = settings

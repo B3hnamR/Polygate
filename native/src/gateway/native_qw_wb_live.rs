@@ -411,7 +411,7 @@ pub async fn handle_async_action(
                 "site": pend.site,
                 "token": access,
                 "refresh": tok.get("refreshToken").and_then(Value::as_str).unwrap_or(""),
-                "expires": parse_expiry_ms(tok.get("expiresIn"), 86_400_000),
+                "expires": parse_relative_expiry_ms(tok.get("expiresIn"), 86_400_000),
                 "group": "",
                 "remark": "",
                 "paused": false,
@@ -420,7 +420,7 @@ pub async fn handle_async_action(
                 "total": Value::Null,
                 "history": [],
             });
-            upsert_account(&mut settings, "workbuddy", &uid, acct);
+            upsert_account_preserving(&mut settings, "workbuddy", &uid, acct);
             state.providers.workbuddy_login.finish_busy(sid, None, true);
             if let Err(r) = save_and_sync(state, "workbuddy", settings) {
                 return Some(r);
@@ -433,7 +433,7 @@ pub async fn handle_async_action(
                 Ok(e) => e,
                 Err(e) => return Some(err_json(StatusCode::BAD_GATEWAY, &e)),
             };
-            let Some((tok, site)) = settings
+            let Some((mut tok, refresh_tok, expires_at, site)) = settings
                 .get(provider)
                 .and_then(|p| p.get("accounts"))
                 .and_then(Value::as_array)
@@ -449,6 +449,15 @@ pub async fn handle_async_action(
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_owned(),
+                        a.get("refresh")
+                            .or_else(|| a.get("refreshToken"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
+                        a.get("expires")
+                            .or_else(|| a.get("expiresAt"))
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0),
                         a.get("site")
                             .and_then(Value::as_str)
                             .unwrap_or("intl")
@@ -463,11 +472,40 @@ pub async fn handle_async_action(
             }
             if provider == "qwenwork" {
                 let base = base_ov.as_deref().unwrap_or(QWEN_BASE);
-                let data = match fetch_qwen_balance(client, &exit, base, &tok).await {
+                if expires_at > 0
+                    && expires_at <= now_ms().saturating_add(60_000)
+                    && !refresh_tok.is_empty()
+                    && let Ok((nt, nr, ne)) =
+                        refresh_qwen_token(client, &exit, base, &refresh_tok).await
+                {
+                    tok = nt.clone();
+                    if let Some(arr) = settings
+                        .get_mut("qwenwork")
+                        .and_then(|p| p.get_mut("accounts"))
+                        .and_then(Value::as_array_mut)
+                        && let Some(obj) = arr
+                            .iter_mut()
+                            .find(|a| {
+                                a.get("uid").or_else(|| a.get("id")).and_then(Value::as_str)
+                                    == Some(uid)
+                            })
+                            .and_then(Value::as_object_mut)
+                    {
+                        obj.insert("token".into(), json!(nt));
+                        obj.insert("refresh".into(), json!(nr));
+                        obj.insert("expires".into(), json!(ne));
+                    }
+                }
+                let res = if action == "checkBalance" {
+                    fetch_qwen_user_balance(client, &exit, base, &tok).await
+                } else {
+                    fetch_qwen_balance(client, &exit, base, &tok).await
+                };
+                let data = match res {
                     Ok(d) => d,
                     Err(e) => return Some(err_json(StatusCode::BAD_GATEWAY, &e)),
                 };
-                let fields = numeric_fields(&data);
+                let mut fields = numeric_fields(&data);
                 if let Some(arr) = settings
                     .get_mut("qwenwork")
                     .and_then(|p| p.get_mut("accounts"))
@@ -480,15 +518,7 @@ pub async fn handle_async_action(
                         })
                         .and_then(Value::as_object_mut)
                 {
-                    obj.insert("balance".into(), fields.clone());
-                    obj.insert("balanceChecked".into(), json!(now_ms()));
-                    if let Some(c) = data
-                        .get("credits")
-                        .or_else(|| data.get("remaining"))
-                        .and_then(Value::as_f64)
-                    {
-                        apply_credit_update(obj, c, data.get("total").and_then(Value::as_f64));
-                    }
+                    fields = apply_qwen_context_update(obj, &data);
                 }
                 if let Err(r) = save_and_sync(state, "qwenwork", settings) {
                     return Some(r);
@@ -500,6 +530,31 @@ pub async fn handle_async_action(
                 }
             } else {
                 let origin = wb_origin(&site, base_ov.as_deref());
+                let auth_origin = wb_auth_origin(&site, base_ov.as_deref());
+                if expires_at > 0
+                    && expires_at <= now_ms().saturating_add(60_000)
+                    && !refresh_tok.is_empty()
+                    && let Ok((nt, nr, ne)) =
+                        refresh_wb_token(client, &exit, &auth_origin, &tok, &refresh_tok).await
+                {
+                    tok = nt.clone();
+                    if let Some(arr) = settings
+                        .get_mut("workbuddy")
+                        .and_then(|p| p.get_mut("accounts"))
+                        .and_then(Value::as_array_mut)
+                        && let Some(obj) = arr
+                            .iter_mut()
+                            .find(|a| {
+                                a.get("uid").or_else(|| a.get("id")).and_then(Value::as_str)
+                                    == Some(uid)
+                            })
+                            .and_then(Value::as_object_mut)
+                    {
+                        obj.insert("token".into(), json!(nt));
+                        obj.insert("refresh".into(), json!(nr));
+                        obj.insert("expires".into(), json!(ne));
+                    }
+                }
                 let (rem, total) = match fetch_wb_balance(client, &exit, &origin, &site, &tok).await
                 {
                     Ok(v) => v,
@@ -532,7 +587,7 @@ pub async fn handle_async_action(
                 Ok(e) => e,
                 Err(e) => return Some(err_json(StatusCode::BAD_GATEWAY, &e)),
             };
-            let targets: Vec<(String, String, String)> = settings
+            let targets: Vec<(String, String, String, u64, String)> = settings
                 .get(provider)
                 .and_then(|p| p.get("accounts"))
                 .and_then(Value::as_array)
@@ -550,12 +605,23 @@ pub async fn handle_async_action(
                                 .or_else(|| a.get("accessToken"))
                                 .and_then(Value::as_str)?
                                 .to_owned();
+                            let ref_tok = a
+                                .get("refresh")
+                                .or_else(|| a.get("refreshToken"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned();
+                            let exp = a
+                                .get("expires")
+                                .or_else(|| a.get("expiresAt"))
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
                             let site = a
                                 .get("site")
                                 .and_then(Value::as_str)
                                 .unwrap_or("intl")
                                 .to_owned();
-                            Some((uid, tok, site))
+                            Some((uid, tok, ref_tok, exp, site))
                         })
                         .collect()
                 })
@@ -563,9 +629,33 @@ pub async fn handle_async_action(
             let total = targets.len();
             let mut refreshed = 0usize;
             let mut failed = 0usize;
-            for (uid, tok, site) in targets {
+            for (uid, mut tok, ref_tok, exp, site) in targets {
                 if provider == "qwenwork" {
                     let base = base_ov.as_deref().unwrap_or(QWEN_BASE);
+                    if exp > 0
+                        && exp <= now_ms().saturating_add(60_000)
+                        && !ref_tok.is_empty()
+                        && let Ok((nt, nr, ne)) =
+                            refresh_qwen_token(client, &exit, base, &ref_tok).await
+                    {
+                        tok = nt.clone();
+                        if let Some(arr) = settings
+                            .get_mut("qwenwork")
+                            .and_then(|p| p.get_mut("accounts"))
+                            .and_then(Value::as_array_mut)
+                            && let Some(obj) = arr
+                                .iter_mut()
+                                .find(|a| {
+                                    a.get("uid").or_else(|| a.get("id")).and_then(Value::as_str)
+                                        == Some(&uid)
+                                })
+                                .and_then(Value::as_object_mut)
+                        {
+                            obj.insert("token".into(), json!(nt));
+                            obj.insert("refresh".into(), json!(nr));
+                            obj.insert("expires".into(), json!(ne));
+                        }
+                    }
                     match fetch_qwen_balance(client, &exit, base, &tok).await {
                         Ok(data) => {
                             if let Some(arr) = settings
@@ -580,19 +670,7 @@ pub async fn handle_async_action(
                                     })
                                     .and_then(Value::as_object_mut)
                             {
-                                obj.insert("balance".into(), numeric_fields(&data));
-                                obj.insert("balanceChecked".into(), json!(now_ms()));
-                                if let Some(c) = data
-                                    .get("credits")
-                                    .or_else(|| data.get("remaining"))
-                                    .and_then(Value::as_f64)
-                                {
-                                    apply_credit_update(
-                                        obj,
-                                        c,
-                                        data.get("total").and_then(Value::as_f64),
-                                    );
-                                }
+                                apply_qwen_context_update(obj, &data);
                             }
                             refreshed += 1;
                         }
@@ -600,6 +678,31 @@ pub async fn handle_async_action(
                     }
                 } else {
                     let origin = wb_origin(&site, base_ov.as_deref());
+                    let auth_origin = wb_auth_origin(&site, base_ov.as_deref());
+                    if exp > 0
+                        && exp <= now_ms().saturating_add(60_000)
+                        && !ref_tok.is_empty()
+                        && let Ok((nt, nr, ne)) =
+                            refresh_wb_token(client, &exit, &auth_origin, &tok, &ref_tok).await
+                    {
+                        tok = nt.clone();
+                        if let Some(arr) = settings
+                            .get_mut("workbuddy")
+                            .and_then(|p| p.get_mut("accounts"))
+                            .and_then(Value::as_array_mut)
+                            && let Some(obj) = arr
+                                .iter_mut()
+                                .find(|a| {
+                                    a.get("uid").or_else(|| a.get("id")).and_then(Value::as_str)
+                                        == Some(&uid)
+                                })
+                                .and_then(Value::as_object_mut)
+                        {
+                            obj.insert("token".into(), json!(nt));
+                            obj.insert("refresh".into(), json!(nr));
+                            obj.insert("expires".into(), json!(ne));
+                        }
+                    }
                     match fetch_wb_balance(client, &exit, &origin, &site, &tok).await {
                         Ok((rem, tot)) => {
                             if let Some(arr) = settings

@@ -159,6 +159,42 @@ pub(super) fn parse_expiry_ms(val: Option<&Value>, ttl_ms: u64) -> u64 {
     now_ms().saturating_add(ttl_ms)
 }
 
+/// Parses WorkBuddy `expiresIn` where numbers `< 1e9` represent relative seconds from now.
+pub(super) fn parse_relative_expiry_ms(val: Option<&Value>, ttl_ms: u64) -> u64 {
+    if let Some(n) = val.and_then(Value::as_f64)
+        && n.is_finite()
+        && n > 0.0
+        && n < 1e9
+    {
+        return now_ms().saturating_add((n * 1000.0) as u64);
+    }
+    parse_expiry_ms(val, ttl_ms)
+}
+
+/// Formats a UTC epoch ms timestamp shifted to UTC+8 as `"YYYY-MM-DD HH:MM:SS"`.
+fn format_beijing_wall_clock(ms: u64) -> String {
+    let total_secs = (ms.saturating_add(28_800_000)) / 1000;
+    let days = (total_secs / 86_400) as i64;
+    let sod = total_secs % 86_400;
+    let h = sod / 3_600;
+    let m = (sod % 3_600) / 60;
+    let s = sod % 60;
+    // Howard Hinnant's civil_from_days algorithm.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let mut y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+    if mo <= 2 {
+        y += 1;
+    }
+    format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02}:{s:02}")
+}
+
 #[derive(Clone)]
 pub(super) struct QwenPending {
     pub(super) nonce: String,
@@ -370,7 +406,26 @@ pub(super) fn resolve_provider_exit(
     native_exit_resolver::resolve_exit(settings, route_id, &state.proxies, now_ms()).map(|(_, e)| e)
 }
 
-pub(super) fn upsert_account(settings: &mut Value, provider: &str, uid: &str, acct: Value) {
+pub(super) fn upsert_account_preserving(
+    settings: &mut Value,
+    provider: &str,
+    uid: &str,
+    acct: Value,
+) {
+    const PRESERVE_KEYS: &[&str] = &[
+        "group",
+        "remark",
+        "paused",
+        "disabled",
+        "credits",
+        "total",
+        "history",
+        "plan",
+        "balance",
+        "balanceChecked",
+        "checked",
+        "exceeded",
+    ];
     if let Some(root) = settings.as_object_mut() {
         let sec = root.entry(provider).or_insert_with(|| json!({}));
         if let Some(sec_obj) = sec.as_object_mut() {
@@ -381,6 +436,24 @@ pub(super) fn upsert_account(settings: &mut Value, provider: &str, uid: &str, ac
                 }) {
                     if let (Some(dst), Some(src)) = (existing.as_object_mut(), acct.as_object()) {
                         for (k, v) in src {
+                            if PRESERVE_KEYS.contains(&k.as_str())
+                                && let Some(prev) = dst.get(k)
+                            {
+                                let is_empty_fresh = v.is_null()
+                                    || v.as_str() == Some("")
+                                    || v.as_array().is_some_and(Vec::is_empty);
+                                let has_meaningful_prev = !prev.is_null()
+                                    && prev.as_str() != Some("")
+                                    && prev.as_array().is_none_or(|a| !a.is_empty());
+                                if (k == "paused" || k == "disabled" || k == "exceeded")
+                                    && prev.is_boolean()
+                                {
+                                    continue;
+                                }
+                                if is_empty_fresh && has_meaningful_prev {
+                                    continue;
+                                }
+                            }
                             dst.insert(k.clone(), v.clone());
                         }
                     } else {
@@ -392,6 +465,10 @@ pub(super) fn upsert_account(settings: &mut Value, provider: &str, uid: &str, ac
             }
         }
     }
+}
+
+pub(super) fn upsert_account(settings: &mut Value, provider: &str, uid: &str, acct: Value) {
+    upsert_account_preserving(settings, provider, uid, acct);
 }
 
 pub(super) fn apply_credit_update(acct: &mut Map<String, Value>, credits: f64, total: Option<f64>) {
@@ -421,6 +498,100 @@ pub(super) fn apply_credit_update(acct: &mut Map<String, Value>, credits: f64, t
     acct.insert("checked".into(), json!(now_ms()));
 }
 
+pub(super) async fn refresh_qwen_token(
+    client: &reqwest::Client,
+    exit: &Exit,
+    base: &str,
+    refresh_token: &str,
+) -> Result<(String, String, u64), String> {
+    let url = format!("{base}/api/v1/deviceToken/refresh");
+    let req = native_exit_resolver::request_for_exit(client, exit, reqwest::Method::POST, &url)?
+        .header("accept", "application/json")
+        .header("user-agent", "qoderwork/2.1.0")
+        .header("x-qwenwork-client-id", QWEN_CLIENT_ID)
+        .json(&json!({ "client_id": QWEN_CLIENT_ID, "refresh_token": refresh_token }));
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Cannot reach QwenWork refresh: {e}"))?;
+    let status = resp.status();
+    let doc: Value = resp
+        .json()
+        .await
+        .map_err(|_| format!("QwenWork refresh invalid JSON (HTTP {})", status.as_u16()))?;
+    if !status.is_success() {
+        return Err(format!("QwenWork refresh HTTP {}", status.as_u16()));
+    }
+    let d = doc.get("data").unwrap_or(&doc);
+    let tok = d
+        .get("device_token")
+        .or_else(|| d.get("token"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if tok.is_empty() {
+        return Err("QwenWork refresh returned no token.".to_owned());
+    }
+    let next_refresh = d
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(refresh_token)
+        .to_owned();
+    let claims = decode_jwt_payload(&tok).unwrap_or(json!({}));
+    let exp = parse_expiry_ms(
+        d.get("expires_at").or_else(|| claims.get("exp")),
+        604_800_000,
+    );
+    Ok((tok, next_refresh, exp))
+}
+
+pub(super) async fn refresh_wb_token(
+    client: &reqwest::Client,
+    exit: &Exit,
+    auth_origin: &str,
+    token: &str,
+    refresh_token: &str,
+) -> Result<(String, String, u64), String> {
+    let url = format!("{auth_origin}/v2/plugin/auth/token/refresh");
+    let req = native_exit_resolver::request_for_exit(client, exit, reqwest::Method::POST, &url)?
+        .header("content-type", "application/json")
+        .header("x-refresh-token", refresh_token)
+        .bearer_auth(token)
+        .json(&json!({}));
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Cannot reach WorkBuddy refresh: {e}"))?;
+    let status = resp.status();
+    let doc: Value = resp
+        .json()
+        .await
+        .map_err(|_| format!("WorkBuddy refresh invalid JSON (HTTP {})", status.as_u16()))?;
+    if !status.is_success() || doc.get("code").and_then(Value::as_i64).is_some_and(|c| c != 0) {
+        return Err(format!("WorkBuddy refresh HTTP {}", status.as_u16()));
+    }
+    let d = doc.get("data").unwrap_or(&doc);
+    let next_tok = d
+        .get("accessToken")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if next_tok.is_empty() {
+        return Err("WorkBuddy refresh returned no access token.".to_owned());
+    }
+    let next_refresh = d
+        .get("refreshToken")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(refresh_token)
+        .to_owned();
+    let exp = parse_relative_expiry_ms(d.get("expiresIn"), 86_400_000);
+    Ok((next_tok, next_refresh, exp))
+}
+
 pub(super) async fn fetch_qwen_balance(
     client: &reqwest::Client,
     exit: &Exit,
@@ -431,6 +602,7 @@ pub(super) async fn fetch_qwen_balance(
     let req = native_exit_resolver::request_for_exit(client, exit, reqwest::Method::GET, &url)?
         .header("accept", "application/json")
         .header("user-agent", "qoderwork/2.1.0")
+        .header("x-qwenwork-client-id", QWEN_CLIENT_ID)
         .bearer_auth(token);
     let resp = req
         .send()
@@ -445,6 +617,83 @@ pub(super) async fn fetch_qwen_balance(
         return Err(format!("QwenWork balance HTTP {}", status.as_u16()));
     }
     Ok(doc.get("data").cloned().unwrap_or(doc))
+}
+
+pub(super) async fn fetch_qwen_user_balance(
+    client: &reqwest::Client,
+    exit: &Exit,
+    base: &str,
+    token: &str,
+) -> Result<Value, String> {
+    let url = format!("{base}/api/v1/adapter/user/balance");
+    let req = native_exit_resolver::request_for_exit(client, exit, reqwest::Method::GET, &url)?
+        .header("accept", "application/json")
+        .header("user-agent", "qoderwork/2.1.0")
+        .header("x-qwenwork-client-id", QWEN_CLIENT_ID)
+        .bearer_auth(token);
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Cannot reach QwenWork: {e}"))?;
+    let status = resp.status();
+    if status.as_u16() == 404 {
+        return fetch_qwen_balance(client, exit, base, token).await;
+    }
+    let doc: Value = resp
+        .json()
+        .await
+        .map_err(|_| format!("QwenWork returned invalid JSON (HTTP {})", status.as_u16()))?;
+    if !status.is_success() {
+        return Err(format!("QwenWork balance HTTP {}", status.as_u16()));
+    }
+    Ok(doc.get("data").cloned().unwrap_or(doc))
+}
+
+/// Extracts nested `data.quota` and `data.plan` fields from QwenWork `account-context` or `/balance`.
+pub(super) fn apply_qwen_context_update(acct: &mut Map<String, Value>, data: &Value) -> Value {
+    let quota = data.get("quota").filter(|v| v.is_object()).unwrap_or(data);
+    let mut fields_map = Map::new();
+    for src in [data, quota] {
+        if let Value::Object(m) = numeric_fields(src) {
+            for (k, v) in m {
+                fields_map.insert(k, v);
+            }
+        }
+    }
+    let fields = Value::Object(fields_map);
+    acct.insert("balance".into(), fields.clone());
+    acct.insert("balanceChecked".into(), json!(now_ms()));
+    if let Some(plan) = data.get("plan").and_then(|p| {
+        p.as_str()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                p.get("name")
+                    .or_else(|| p.get("tier"))
+                    .or_else(|| p.get("code"))
+                    .and_then(Value::as_str)
+            })
+    }) {
+        acct.insert("plan".into(), json!(plan));
+    }
+    let rem = quota
+        .get("remaining")
+        .or_else(|| quota.get("available"))
+        .or_else(|| quota.get("credits"))
+        .or_else(|| data.get("credits"))
+        .or_else(|| data.get("remaining"))
+        .or_else(|| data.get("available"))
+        .and_then(Value::as_f64);
+    let total = quota
+        .get("total")
+        .or_else(|| data.get("total"))
+        .and_then(Value::as_f64);
+    if let Some(c) = rem {
+        apply_credit_update(acct, c, total);
+    }
+    if quota.get("exceeded").and_then(Value::as_bool) == Some(true) {
+        acct.insert("exceeded".into(), json!(true));
+    }
+    fields
 }
 
 pub(super) async fn fetch_wb_balance(
@@ -464,7 +713,16 @@ pub(super) async fn fetch_wb_balance(
         format!("{origin}/billing/meter/get-user-resource-summary")
     };
     let body = if site == "cn" {
-        json!({ "PageNumber": 1, "PageSize": 100, "ProductCode": "p_tcaca", "Status": [0, 3] })
+        let now = now_ms();
+        let end = now.saturating_add(101 * 365 * 86_400_000);
+        json!({
+            "PageNumber": 1,
+            "PageSize": 100,
+            "ProductCode": "p_tcaca",
+            "Status": [0, 3],
+            "PackageEndTimeRangeBegin": format_beijing_wall_clock(now),
+            "PackageEndTimeRangeEnd": format_beijing_wall_clock(end),
+        })
     } else {
         json!({})
     };

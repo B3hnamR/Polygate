@@ -38,6 +38,16 @@ struct QwenSignupState {
     workers: HashMap<String, QwenWorker>,
     autogen_running: bool,
     autogen_paused: bool,
+    autogen_status: String,
+    autogen_reason: String,
+    autogen_run_id: String,
+    autogen_attempts: u64,
+    autogen_completed: u64,
+    autogen_succeeded: u64,
+    autogen_failed: u64,
+    autogen_consecutive_failures: u64,
+    autogen_started_at: u64,
+    autogen_finished_at: u64,
 }
 
 fn runtime() -> &'static Mutex<QwenSignupState> {
@@ -203,11 +213,12 @@ pub fn snapshot(state: &StandaloneState, settings: &Value) -> Value {
     let warp_ready = super::native_warp::pick_live_port(settings).is_some();
     let pool_count = state.proxies.ready_count(now_ms());
 
-    let (workers, running, paused) = runtime()
+    let (workers, ag_snap) = runtime()
         .lock()
         .map(|rt| {
             let mut list: Vec<&QwenWorker> = rt.workers.values().collect();
             list.sort_by_key(|a| std::cmp::Reverse(a.started_at));
+            let active = list.iter().filter(|w| !is_terminal(&w.state)).count();
             let rows: Vec<Value> = list
                 .into_iter()
                 .map(|w| {
@@ -224,7 +235,37 @@ pub fn snapshot(state: &StandaloneState, settings: &Value) -> Value {
                     })
                 })
                 .collect();
-            (rows, rt.autogen_running, rt.autogen_paused)
+            let status = if rt.autogen_status.is_empty() {
+                if rt.autogen_running {
+                    if rt.autogen_paused {
+                        "paused"
+                    } else {
+                        "running"
+                    }
+                } else {
+                    "idle"
+                }
+            } else {
+                rt.autogen_status.as_str()
+            };
+            let ag = json!({
+                "status": status,
+                "reason": rt.autogen_reason,
+                "runId": rt.autogen_run_id,
+                "running": rt.autogen_running,
+                "paused": rt.autogen_paused,
+                "active": active,
+                "counts": {
+                    "attempts": rt.autogen_attempts,
+                    "completedAttempts": rt.autogen_completed,
+                    "succeeded": rt.autogen_succeeded,
+                    "failed": rt.autogen_failed,
+                    "consecutiveFailures": rt.autogen_consecutive_failures,
+                },
+                "startedAt": rt.autogen_started_at,
+                "finishedAt": rt.autogen_finished_at,
+            });
+            (rows, ag)
         })
         .unwrap_or_default();
 
@@ -241,9 +282,12 @@ pub fn snapshot(state: &StandaloneState, settings: &Value) -> Value {
             ex.insert("poolCount".into(), json!(pool_count));
             ex.insert("warpReady".into(), json!(warp_ready));
         }
-        if let Some(ag) = obj.get_mut("autogen").and_then(Value::as_object_mut) {
-            ag.insert("running".into(), json!(running));
-            ag.insert("paused".into(), json!(paused));
+        if let Some(ag) = obj.get_mut("autogen").and_then(Value::as_object_mut)
+            && let Some(src) = ag_snap.as_object()
+        {
+            for (k, v) in src {
+                ag.insert(k.clone(), v.clone());
+            }
         }
     }
     snap
@@ -369,6 +413,9 @@ pub async fn handle_post(state: &StandaloneState, val: &Value) -> Response {
         "autogen-pause" => {
             if let Ok(mut rt) = runtime().lock() {
                 rt.autogen_paused = true;
+                if rt.autogen_running {
+                    rt.autogen_status = "paused".to_owned();
+                }
             }
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             ok_json(snapshot(state, &s))
@@ -376,6 +423,9 @@ pub async fn handle_post(state: &StandaloneState, val: &Value) -> Response {
         "autogen-resume" => {
             if let Ok(mut rt) = runtime().lock() {
                 rt.autogen_paused = false;
+                if rt.autogen_running {
+                    rt.autogen_status = "running".to_owned();
+                }
             }
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             ok_json(snapshot(state, &s))
@@ -387,6 +437,9 @@ pub async fn handle_post(state: &StandaloneState, val: &Value) -> Response {
                 .map(|mut rt| {
                     rt.autogen_running = false;
                     rt.autogen_paused = false;
+                    rt.autogen_status = "stopped".to_owned();
+                    rt.autogen_reason = "Stopped by user.".to_owned();
+                    rt.autogen_finished_at = now_ms();
                     rt.workers
                         .values()
                         .filter(|w| !is_terminal(&w.state))
@@ -401,9 +454,189 @@ pub async fn handle_post(state: &StandaloneState, val: &Value) -> Response {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             ok_json(snapshot(state, &s))
         }
-        "start" | "autogen-start" => start_worker(state, val).await,
+        "autogen-start" => start_autogen(state, val).await,
+        "start" => start_worker(state, val).await,
         _ => err_json(StatusCode::BAD_REQUEST, "Unsupported signup action."),
     }
+}
+
+async fn start_autogen(state: &StandaloneState, val: &Value) -> Response {
+    if let Some(cfg) = val.get("config").filter(|v| v.is_object()) {
+        let cfg = cfg.clone();
+        let _ = crate::storage::update_settings(&state.backend.state_dir, |s| {
+            if let Some(root) = s.as_object_mut() {
+                let qw = root.entry("qwenwork").or_insert_with(|| json!({}));
+                if let Some(o) = qw.as_object_mut() {
+                    o.insert("autogen".into(), cfg);
+                }
+            }
+            Ok::<_, ()>(())
+        });
+    }
+    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    if find_qwen_signup_script(&settings).is_none() {
+        return err_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "QwenWork signup script (resources/generator/qwenwork_signup.py) is missing.",
+        );
+    }
+    if find_python_for_playwright(&state.backend.state_dir, &settings).is_none() {
+        return err_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "QwenWork signup reuses Z.ai's Python + Playwright Chromium environment (run Z.ai Doctor to install).",
+        );
+    }
+    let snap_before = public_qwen_signup_snapshot(&settings);
+    let ag_cfg = snap_before
+        .pointer("/autogen/config")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let target = ag_cfg.get("target").and_then(Value::as_u64).unwrap_or(5).max(1);
+    let attempt_limit = ag_cfg
+        .get("attemptLimit")
+        .and_then(Value::as_u64)
+        .unwrap_or(20)
+        .max(1);
+    let failure_limit = ag_cfg
+        .get("failureLimit")
+        .and_then(Value::as_u64)
+        .unwrap_or(5)
+        .max(1);
+    let cooldown_secs = ag_cfg
+        .get("cooldownSeconds")
+        .and_then(Value::as_u64)
+        .unwrap_or(15);
+    let run_id = format!("qa-{}", &Uuid::new_v4().simple().to_string()[..8]);
+    if let Ok(mut rt) = runtime().lock() {
+        rt.autogen_running = true;
+        rt.autogen_paused = false;
+        rt.autogen_status = "running".to_owned();
+        rt.autogen_reason.clear();
+        rt.autogen_run_id = run_id.clone();
+        rt.autogen_attempts = 0;
+        rt.autogen_completed = 0;
+        rt.autogen_succeeded = 0;
+        rt.autogen_failed = 0;
+        rt.autogen_consecutive_failures = 0;
+        rt.autogen_started_at = now_ms();
+        rt.autogen_finished_at = 0;
+    }
+
+    let st_clone = state.clone();
+    let base_val = ag_cfg;
+    tokio::spawn(async move {
+        loop {
+            let (keep, paused, attempts, succeeded, consec_fail) = runtime()
+                .lock()
+                .map(|rt| {
+                    (
+                        rt.autogen_running && rt.autogen_run_id == run_id,
+                        rt.autogen_paused,
+                        rt.autogen_attempts,
+                        rt.autogen_succeeded,
+                        rt.autogen_consecutive_failures,
+                    )
+                })
+                .unwrap_or((false, false, 0, 0, 0));
+            if !keep {
+                break;
+            }
+            if succeeded >= target {
+                if let Ok(mut rt) = runtime().lock() {
+                    rt.autogen_running = false;
+                    rt.autogen_status = "done".to_owned();
+                    rt.autogen_reason = format!("Reached target ({succeeded}/{target}).");
+                    rt.autogen_finished_at = now_ms();
+                }
+                break;
+            }
+            if attempts >= attempt_limit {
+                if let Ok(mut rt) = runtime().lock() {
+                    rt.autogen_running = false;
+                    rt.autogen_status = "done".to_owned();
+                    rt.autogen_reason = format!("Reached attempt limit ({attempt_limit}).");
+                    rt.autogen_finished_at = now_ms();
+                }
+                break;
+            }
+            if consec_fail >= failure_limit {
+                if let Ok(mut rt) = runtime().lock() {
+                    rt.autogen_running = false;
+                    rt.autogen_status = "stopped".to_owned();
+                    rt.autogen_reason = format!("Stopped after {failure_limit} consecutive failures.");
+                    rt.autogen_finished_at = now_ms();
+                }
+                break;
+            }
+            if paused {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            if let Ok(mut rt) = runtime().lock() {
+                rt.autogen_attempts += 1;
+            }
+            let resp = start_worker(&st_clone, &base_val).await;
+            let ok_spawn = resp.status().is_success();
+            let wid_opt = if ok_spawn {
+                axum::body::to_bytes(resp.into_body(), 128 * 1024)
+                    .await
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                    .and_then(|v| {
+                        v.pointer("/job/id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+            } else {
+                None
+            };
+            let mut attempt_ok = false;
+            if let Some(wid) = wid_opt {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let (still_ag, w_state) = runtime()
+                        .lock()
+                        .ok()
+                        .map(|rt| {
+                            (
+                                rt.autogen_running && rt.autogen_run_id == run_id,
+                                rt.workers.get(&wid).map(|w| w.state.clone()),
+                            )
+                        })
+                        .unwrap_or((false, None));
+                    if !still_ag {
+                        break;
+                    }
+                    match w_state.as_deref() {
+                        Some("complete") => {
+                            attempt_ok = true;
+                            break;
+                        }
+                        Some("failed" | "cancelled") | None => break,
+                        _ => {}
+                    }
+                }
+            }
+            if let Ok(mut rt) = runtime().lock()
+                && rt.autogen_running
+                && rt.autogen_run_id == run_id
+            {
+                rt.autogen_completed += 1;
+                if attempt_ok {
+                    rt.autogen_succeeded += 1;
+                    rt.autogen_consecutive_failures = 0;
+                } else {
+                    rt.autogen_failed += 1;
+                    rt.autogen_consecutive_failures += 1;
+                }
+            }
+            if cooldown_secs > 0 {
+                tokio::time::sleep(Duration::from_secs(cooldown_secs)).await;
+            }
+        }
+    });
+
+    ok_json(snapshot(state, &settings))
 }
 
 async fn start_worker(state: &StandaloneState, val: &Value) -> Response {
@@ -443,11 +676,17 @@ async fn start_worker(state: &StandaloneState, val: &Value) -> Response {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| {
-            snap_before
-                .get("usableDomains")
-                .and_then(Value::as_array)
-                .and_then(|a| a.first())
+            val.get("domain")
                 .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    snap_before
+                        .get("usableDomains")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .and_then(Value::as_str)
+                })
                 .map(|d| format!("qw-{}@{d}", &Uuid::new_v4().simple().to_string()[..8]))
                 .unwrap_or_default()
         });

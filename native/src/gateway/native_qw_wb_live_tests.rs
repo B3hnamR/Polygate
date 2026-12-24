@@ -227,4 +227,83 @@ async fn qwenwork_and_workbuddy_oauth_balance_refresh_and_import_work_over_loopb
         .await
         .unwrap();
     assert_eq!(wr["refreshed"], 1);
+
+    // Wave 3B: WorkBuddy poll converts relative expiresIn (3600s) to a future ms timestamp (not 1970).
+    let settings_after = crate::storage::load_settings(&dir.path().join("state")).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let wb_exp = settings_after["workbuddy"]["accounts"][0]["expires"]
+        .as_u64()
+        .unwrap_or(0);
+    assert!(
+        wb_exp > now + 1_000_000,
+        "expected WorkBuddy expires ({wb_exp}) to be in future relative to {now}"
+    );
+
+    // Wave 3B: purgeUnusable honors reviewed list and reports unknownStateKept.
+    let purge: Value = c
+        .post(format!("{url}/qwenwork/accounts"))
+        .bearer_auth("adm")
+        .json(&json!({ "action": "purgeUnusable", "reviewed": ["nonexistent"] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(purge["removed"], 0);
+    assert!(purge["unknownStateKept"].as_u64().unwrap_or(0) >= 1);
+
+    // Wave 3B: signup snapshot reads settings.qwenwork.mail.{tempmailLol, temptf}.
+    let snap = super::native_qw_wb_accounts::public_qwen_signup_snapshot(&json!({
+        "qwenwork": {
+            "mail": {
+                "mailProvider": "tempmail_lol",
+                "tempmailLol": { "apiKey": "lol-secret", "domain": "demo.lol", "community": true },
+                "temptf": { "providers": ["gmail"] }
+            }
+        }
+    }));
+    assert_eq!(snap["tempmailLolReady"], true);
+    assert_eq!(snap["tempmailLol"]["domain"], "demo.lol");
+    assert_eq!(snap["tempmailLol"]["community"], true);
+    assert_eq!(snap["temptf"]["providers"], json!(["gmail"]));
+
+    // Wave 3B: nested data.quota + data.plan and re-login preserving group/remark/paused.
+    let mut acct = serde_json::Map::new();
+    super::native_qw_wb_hubs::apply_qwen_context_update(
+        &mut acct,
+        &json!({ "plan": { "name": "Pro" }, "quota": { "remaining": 90, "total": 200, "exceeded": false } }),
+    );
+    assert_eq!(acct.get("plan"), Some(&json!("Pro")));
+    assert_eq!(acct.get("credits"), Some(&json!(90.0)));
+    assert_eq!(acct.get("total"), Some(&json!(200.0)));
+    let mut s_preserve = json!({
+        "qwenwork": {
+            "accounts": [{
+                "id": "u1", "uid": "u1", "token": "old",
+                "group": "vip", "remark": "keep-me", "paused": true,
+                "credits": 50.0, "total": 100.0, "history": [{ "after": 50.0 }]
+            }]
+        }
+    });
+    super::native_qw_wb_hubs::upsert_account_preserving(
+        &mut s_preserve,
+        "qwenwork",
+        "u1",
+        json!({
+            "id": "u1", "uid": "u1", "token": "new",
+            "group": "", "remark": "", "paused": false,
+            "credits": Value::Null, "total": Value::Null, "history": []
+        }),
+    );
+    let kept = &s_preserve["qwenwork"]["accounts"][0];
+    assert_eq!(kept["token"], "new");
+    assert_eq!(kept["group"], "vip");
+    assert_eq!(kept["remark"], "keep-me");
+    assert_eq!(kept["paused"], true);
+    assert_eq!(kept["credits"], 50.0);
+    assert_eq!(kept["history"].as_array().unwrap().len(), 1);
 }
