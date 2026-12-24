@@ -19,7 +19,7 @@ fn now_ms() -> u64 {
 }
 
 async fn read_json(body: Body) -> Result<Value, Response> {
-    let bytes = axum::body::to_bytes(body, 2 * 1024 * 1024)
+    let bytes = axum::body::to_bytes(body, 16 * 1024 * 1024)
         .await
         .map_err(|_| bad_req("too_large"))?;
     if bytes.is_empty() {
@@ -113,6 +113,13 @@ pub(super) fn trust_report_json(state: &StandaloneState, folder: &str) -> Value 
     })
 }
 
+pub fn rules_response(state:&StandaloneState,sid:&str)->Response {
+    let s=crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+    let folder=load_sessions(&s).into_iter().find(|x|x["id"]==sid).map(|x|x["folder"].clone());
+    let rules:Vec<_>=s["agent"]["rules"].as_array().into_iter().flatten().filter(|r|folder.as_ref().is_some_and(|f|f.is_string()&&f==&r["folder"])).collect();
+    ok_json(json!({"rules":rules,"inspections":[]}))
+}
+
 pub async fn try_handle(
     state: &StandaloneState,
     method: &Method,
@@ -124,30 +131,22 @@ pub async fn try_handle(
     }
     let now = now_ms();
     match (method, path) {
-        (&Method::GET, "/admin/agent/engine") => Some(ok_json(json!({
-            "state": "running",
-            "installed": true,
-            "version": env!("CARGO_PKG_VERSION"),
-            "message": "Built-in native Rust Agent engine is running.",
-            "problems": [],
-            "backups": crate::storage::load_settings(&state.backend.state_dir).is_some_and(|s|s["agentBackups"]==true),
-        }))),
-        (&Method::POST, "/admin/agent/engine/install") => Some(ok_json(json!({
-            "ok": true,
-            "installed": true,
-            "state": "running",
-            "version": env!("CARGO_PKG_VERSION"),
-        }))),
-        (&Method::POST, "/admin/agent/engine/start") => Some(ok_json(json!({
-            "ok": true,
-            "state": "running",
-            "installed": true,
-            "version": env!("CARGO_PKG_VERSION"),
-            "message": "Built-in native Rust Agent engine is running."
-        }))),
-        (&Method::POST, "/admin/agent/engine/install/cancel")
-        | (&Method::POST, "/admin/agent/engine/stop") => {
-            Some(ok_json(json!({ "ok": true, "running": false })))
+        (&Method::GET, "/admin/agent/engine")
+        | (&Method::POST, "/admin/agent/engine/install" | "/admin/agent/engine/install/cancel" | "/admin/agent/engine/start" | "/admin/agent/engine/stop") => {
+            let root=&state.backend.state_dir;
+            if path.ends_with("/start") || path.ends_with("/stop") {
+                let stop=path.ends_with("/stop");
+                if !matches!(crate::storage::update_settings(root,|s|{
+                    agent_mut(s).ok_or(())?.insert("engineStopped".into(),json!(stop));
+                    Ok::<(),()>(())
+                }),Ok(Ok(()))){return Some(bad_req("Cannot save engine state"))}
+                if stop {super::native_agent_turn::stop_engine();}
+            }
+            let s=crate::storage::load_settings(root).unwrap_or_default();
+            let running=s["agent"]["engineStopped"]!=true;
+            Some(ok_json(json!({"ok":true,"installed":true,"running":running,
+                "state":if running{"running"}else{"stopped"},"version":env!("CARGO_PKG_VERSION"),
+                "problems":[],"backups":s["agentBackups"]==true})))
         }
         (&Method::GET, "/admin/agent/models") => {
             let models: Vec<Value> = state
@@ -393,22 +392,9 @@ pub async fn try_handle(
         }
         (&Method::GET, "/admin/agent/skills") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let skills = s
-                .get("agent")
-                .and_then(|a| a.get("skills"))
-                .cloned()
-                .unwrap_or_else(|| json!([]));
-            Some(ok_json(json!({ "skills": skills })))
+            Some(ok_json(json!({"running":s["agent"]["engineStopped"]!=true,"skills":super::native_agent_input::skills(&s).iter().map(|k|json!({"id":k["id"],"name":k["name"],"description":k["description"],"auto":k["auto"],"source":"polygate"})).collect::<Vec<_>>(),"templates":[]})))
         }
-        (&Method::GET, "/admin/agent/rules") => {
-            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let rules = s
-                .get("agent")
-                .and_then(|a| a.get("rules"))
-                .cloned()
-                .unwrap_or_else(|| json!([]));
-            Some(ok_json(json!({ "rules": rules })))
-        }
+        (&Method::GET, "/admin/agent/rules") => Some(rules_response(state,"")),
         (&Method::POST, "/admin/agent/rules") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
@@ -642,6 +628,14 @@ pub async fn try_handle(
                 return Some(bad_req("invalid_decision"));
             }
             let req_id = val.get("request").and_then(Value::as_str).unwrap_or("");
+            let sid=val["id"].as_str().unwrap_or_default();
+            if decision=="project" {
+                let Some(folder)=load_sessions(&settings).into_iter().find(|x|x["id"]==sid && !sid.is_empty())
+                    .and_then(|x|x["folder"].as_str().filter(|v|!v.is_empty()).map(str::to_owned)) else{return Some(bad_req("Project folder required"))};
+                let Some(p)=super::native_agent_approvals::list_pending(sid).into_iter().find(|p|p["id"]==req_id) else{return Some(bad_req("Approval expired"))};
+                let rules=agent_mut(&mut settings).and_then(|a|agent_array_mut(a,"rules"))?;
+                rules.push(json!({"folder":folder,"id":req_id,"effect":"allow","action":p["action"],"input":p["input"],"resources":p["resources"],"created":now}));
+            }
             let resumed = if !req_id.is_empty() {
                 super::native_agent_approvals::resolve_approval(req_id, decision)
             } else {
@@ -847,12 +841,15 @@ pub async fn try_handle(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            if prompt.is_empty() {
+            if sid.is_empty(){return Some(bad_req("Missing session"))}
+            if prompt.is_empty() && !["files","skills"].iter().any(|k|val[*k].as_array().is_some_and(|a|!a.is_empty())) {
                 return Some(bad_req("Prompt text is required"));
             }
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
+            if settings["agent"]["engineStopped"]==true {return Some(super::direct::json_response(StatusCode::CONFLICT,json!({"error":"Start the Agent engine first"})))}
+            if let Err(e)=super::native_agent_input::content(&val,&settings){return Some(bad_req(e))}
             let sess_meta = load_sessions(&settings)
                 .into_iter()
                 .find(|x| x.get("id").and_then(Value::as_str) == Some(sid));

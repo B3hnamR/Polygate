@@ -66,7 +66,7 @@ pub fn resolve_approval(request_id: &str, decision: &str) -> bool {
     let Some(entry) = hub().lock().ok().and_then(|mut g| g.pending.remove(request_id)) else {
         return false;
     };
-    if matches!(decision, "session" | "always" | "project")
+    if matches!(decision, "session" | "always")
         && let Ok(mut g) = hub().lock()
     {
         g.session_allows

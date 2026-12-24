@@ -388,6 +388,10 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
     if method == Method::GET && path == "/admin/events" {
         return super::native_admin_ext::events_json(&state, parts.uri.query().unwrap_or(""));
     }
+    if method == Method::GET && path == "/admin/agent/rules" {
+        let sid=super::native_agent_events::parse_query_param(parts.uri.query().unwrap_or(""),"id").unwrap_or_default();
+        return super::native_agent_ui_routes::rules_response(&state,&sid);
+    }
     if method == Method::GET && path == "/admin/agent/events" {
         let sid = super::native_agent_events::parse_query_param(
             parts.uri.query().unwrap_or(""),

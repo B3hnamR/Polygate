@@ -55,6 +55,12 @@ pub fn is_busy(session_id: &str) -> bool {
 }
 
 /// Signals any running turn for `session_id` to stop at its next checkpoint.
+pub fn stop_engine() {
+    if let Ok(map)=active_cancels().lock() {
+        for flag in map.values() { flag.store(true,Ordering::SeqCst); }
+    }
+}
+
 pub fn cancel_session(session_id: &str) -> bool {
     if let Ok(map) = active_cancels().lock()
         && let Some(flag) = map.get(session_id)
@@ -113,6 +119,7 @@ pub fn spawn_turn_with_mode(
         let (mut cur_tid, mut cur_model, mut cur_folder, mut cur_mode) =
             (tid, requested_model, workspace_folder, mode.unwrap_or_else(|| "ask".to_owned()));
         while !flag.load(Ordering::SeqCst) {
+            if crate::storage::load_settings(&state.backend.state_dir).is_some_and(|s|s["agent"]["engineStopped"]==true) { break; }
             execute_turn_with_mode(state.clone(), session_id.clone(), cur_tid, cur_model, cur_folder, cur_mode, flag.clone()).await;
             if flag.load(Ordering::SeqCst) { break; }
             let Some(next) = super::native_agent_inbox::take_next(&session_id) else { break; };
@@ -442,14 +449,17 @@ async fn run_turn_loop(
                 return None;
             }
             let role = m.get("role").and_then(Value::as_str)?;
-            let text = m.get("text").and_then(Value::as_str)?;
-            if text.is_empty() {
+            let text = if role=="user" {super::native_agent_input::content(&m,settings).unwrap_or_else(|_|m["text"].clone())} else {m["text"].clone()};
+            if text.is_null() || text=="" {
                 return None;
             }
             Some(json!({ "role": role, "content": text }))
         })
         .collect();
 
+    if let Some(instructions)=settings["agent"]["library"]["instructions"].as_str().filter(|v|!v.is_empty()){
+        messages.insert(0,json!({"role":"system","content":instructions}));
+    }
     let tools = available_tools(state, settings, workspace_folder.is_some());
     let policy = AgentPolicy::default();
     let timeout = Duration::from_millis(
@@ -644,7 +654,11 @@ async fn run_turn_loop(
             } else {
                 let needs_ask = (is_write && matches!(mode, "ask" | "rules"))
                     || (is_exec && matches!(mode, "ask" | "accept-edits" | "rules"));
-                let allowed = if needs_ask {
+                let saved = if mode=="rules" {
+                    let latest=crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+                    super::native_agent_input::rule(&latest,workspace_folder,&tool_name,&args)
+                } else {None};
+                let allowed = if let Some(effect)=saved {effect} else if needs_ask {
                     let res_list = args
                         .get("path")
                         .and_then(Value::as_str)
