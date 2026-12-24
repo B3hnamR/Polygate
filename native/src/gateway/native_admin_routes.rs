@@ -155,6 +155,65 @@ pub async fn try_handle(
             } else {
                 "linux"
             };
+            let selected_route = public
+                .get("routeId")
+                .and_then(Value::as_str)
+                .unwrap_or("direct");
+            let mut route_info = serde_json::Map::new();
+            let mut backup_routes = Vec::new();
+            let mut spread_routes = Vec::new();
+            let psi_ready = super::native_psiphon::ready_regions_with_info().len();
+            let sf_ready = super::native_surfshark::ready_regions_with_info().len();
+            if let Some(arr) = public.get("routes").and_then(Value::as_array) {
+                for r in arr {
+                    let rid = r.get("id").and_then(Value::as_str).unwrap_or("");
+                    if rid.is_empty() {
+                        continue;
+                    }
+                    let en = r.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                    let eph = r.get("ephemeral").and_then(Value::as_bool).unwrap_or(false);
+                    let st = r.get("status").and_then(Value::as_str).unwrap_or("");
+                    let cd = r.get("cooldownUntil").and_then(Value::as_u64).unwrap_or(0);
+                    let ex = r.get("exhaustedUntil").and_then(Value::as_u64).unwrap_or(0);
+                    let (role, tone, label) = if !en {
+                        ("off", "neutral", "Disabled")
+                    } else if rid == selected_route {
+                        ("primary", "ok", "In use")
+                    } else if ex > now {
+                        ("cooldown", "warn", "Used up")
+                    } else if cd > now {
+                        ("cooldown", "warn", "Cooling")
+                    } else if st == "healthy" {
+                        ("standby", "ok", "Healthy")
+                    } else if st == "unreachable" {
+                        ("standby", "bad", "Unreachable")
+                    } else {
+                        ("standby", "neutral", "Ready")
+                    };
+                    let detail = match rid {
+                        "psiphon" => format!("{psi_ready} region(s) connected"),
+                        "surfshark" => format!("{sf_ready} location(s) connected"),
+                        _ => st.to_owned(),
+                    };
+                    route_info.insert(
+                        rid.to_owned(),
+                        json!({ "role": role, "tone": tone, "label": label, "detail": detail }),
+                    );
+                    if en && !eph {
+                        if rid != selected_route {
+                            backup_routes.push(json!(rid));
+                        }
+                        if rid != "direct" {
+                            spread_routes.push(json!(rid));
+                        }
+                    }
+                }
+            }
+            let live_vpn = json!({
+                "warp": super::native_warp::status(&public),
+                "psiphon": super::native_psiphon::status(&public),
+                "surfshark": super::native_surfshark::status(&public),
+            });
             Some(ok_json(json!({
                 "settings": public,
                 "surfsharkEnabled": surfshark_enabled,
@@ -185,11 +244,11 @@ pub async fn try_handle(
                 "version": env!("CARGO_PKG_VERSION"),
                 "label": "v2-Rust",
                 "runtime": "native-rust",
-                "routeInfo": {},
-                "backup": [],
-                "spread": [],
+                "routeInfo": Value::Object(route_info),
+                "backup": backup_routes,
+                "spread": spread_routes,
                 "checks": {},
-                "vpn": state.providers.vpn_status(),
+                "vpn": live_vpn,
                 "mcp": state.mcp.snapshot(),
                 "uptime": state.backend.started.elapsed().as_secs(),
             })))

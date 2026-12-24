@@ -25,6 +25,17 @@ pub fn resolve_exit(
     }
 
     if matches!(route_id, "psiphon" | "surfshark" | "warp") {
+        let disabled_in_routes = settings
+            .get("routes")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|r| r.get("id").and_then(Value::as_str) == Some(route_id))
+            })
+            .is_some_and(|r| r.get("enabled").and_then(Value::as_bool) == Some(false));
+        if disabled_in_routes {
+            return Err(format!("Selected route '{route_id}' is disabled"));
+        }
         let port = match route_id {
             "psiphon" => super::native_psiphon::pick_live_port(settings),
             "surfshark" => super::native_surfshark::pick_live_port(settings),
@@ -199,6 +210,16 @@ mod tests {
         pool.add("p1", "socks5://127.0.0.1:1080").unwrap();
         let (pid, _) = resolve_exit(&settings, Some("proxy-pool"), &pool, 1000).unwrap();
         assert_eq!(pid, "proxy-pool");
+
+        let disabled_vpn = json!({
+            "routes": [
+                { "id": "surfshark", "kind": "proxy", "enabled": false, "url": "surfshark://local" }
+            ]
+        });
+        assert!(matches!(
+            resolve_exit(&disabled_vpn, Some("surfshark"), &pool, 1000),
+            Err(e) if e.contains("disabled")
+        ));
     }
 
     #[tokio::test]

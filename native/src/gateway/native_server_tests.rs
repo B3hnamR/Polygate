@@ -259,7 +259,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
     assert!(dash["settings"]["providers"].is_array());
     assert_eq!(dash["poolCounts"]["zai"], 1);
     assert_eq!(dash["mcp"]["servers"].as_array().unwrap().len(), 1);
-    assert_eq!(dash["vpn"]["warp"]["state"], "stopped");
+    assert_eq!(dash["vpn"]["warp"]["state"], "disconnected");
 
     let metrics_json: Value = client
         .get(format!("{base}/admin/metrics"))
