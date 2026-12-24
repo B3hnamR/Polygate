@@ -250,6 +250,7 @@ fn presented(headers: &HeaderMap) -> String {
 }
 
 impl KeyGate {
+    pub fn counts(&self)->(usize,usize){lock(&self.0.line).queue.counts()}
     /// Checks the caller's key. `count` is true for requests that reach a
     /// model: those use up one of the key's requests per minute.
     pub fn authorize(

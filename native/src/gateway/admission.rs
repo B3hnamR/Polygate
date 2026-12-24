@@ -35,6 +35,7 @@ pub(super) struct Queue {
 }
 
 impl Queue {
+    pub(super) fn counts(&self)->(usize,usize){(self.active.len(),self.waiting.len())}
     fn available(&self, t: &Ticket) -> bool {
         (self.max == 0 || self.active.len() < self.max as usize)
             && (t.limit == 0 || self.counts.get(&t.key).copied().unwrap_or_default() < t.limit)

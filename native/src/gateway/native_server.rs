@@ -203,7 +203,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             state.backend.started.elapsed().as_secs(),
             enabled,
             models_ready,
-            routes_up,
+            routes_up,state.keys.counts(),
         );
         return Response::builder()
             .status(StatusCode::OK)
@@ -679,12 +679,22 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             .filter(|&d| matches!(d, 7 | 30 | 90 | 365))
             .unwrap_or(30);
         let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-        return super::direct::json_response(
-            StatusCode::OK,
-            state
-                .metrics
-                .usage_json_with_settings(days, now_ms(), Some(&settings)),
-        );
+        let mut labels=json!({"account":{},"key":{}});
+        for key in settings["keys"].as_array().into_iter().flatten(){
+            let name=key["name"].as_str().unwrap_or_default();
+            if let Some(id)=key["id"].as_str(){labels["key"][id]=json!(name);}
+            labels["key"][name]=json!(name);
+        }
+        for kind in ["zai","deepai","qwenwork","freebuff","workbuddy"]{
+            for account in settings[kind]["accounts"].as_array().into_iter().flatten(){
+                if let Some(id)=account["id"].as_str().or_else(||account["uid"].as_str()){
+                    labels["account"][id]=json!(super::native_metrics_db::account_label(Some(&settings),id));
+                }
+            }
+        }
+        let now=now_ms();
+        let data=crate::analytics::usage(&state.backend.db,days as usize,now as i64,&labels).await.unwrap_or_else(|_|state.metrics.usage_json_with_settings(days,now,Some(&settings)));
+        return super::direct::json_response(StatusCode::OK,data);
     }
     if method == Method::GET && path == "/admin/relays/report" {
         let days = parts

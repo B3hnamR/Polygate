@@ -191,6 +191,7 @@ pub async fn try_handle(
             };
             let logs = state.metrics.recent_logs(100);
             let stats = state.metrics.stats_summary();
+            let (active,waiting)=state.keys.counts();
             let identity = state.providers.opencode.snapshot();
             let platform = if cfg!(windows) {
                 "win32"
@@ -384,7 +385,7 @@ pub async fn try_handle(
                 "models": models_list,
                 "logs": logs,
                 "stats": stats,
-                "queue": { "active": 0, "waiting": 0 },
+                "queue": { "active": active, "waiting": waiting },
                 "identity": {
                     "version": identity.version,
                     "userAgent": identity.user_agent,
@@ -399,7 +400,7 @@ pub async fn try_handle(
                     "enabled": enabled,
                     "models": usable_models_count,
                     "routes": routes_count,
-                    "queue": { "active": 0, "waiting": 0 },
+                    "queue": { "active": active, "waiting": waiting },
                 },
                 "notices": unread_notices,
                 "server": { "platform": platform, "mode": "desktop" },

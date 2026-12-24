@@ -50,6 +50,12 @@ async fn connect(path: &Path) -> sqlx::Result<SqlitePool> {
 }
 
 pub async fn load_recent(path: PathBuf, limit: usize) -> Vec<RequestRecord> {
+    load_rows(path,limit,0).await
+}
+pub async fn load_window(path:PathBuf,cutoff:u64)->Vec<RequestRecord>{
+    load_rows(path,i64::MAX as usize,cutoff).await
+}
+async fn load_rows(path:PathBuf,limit:usize,cutoff:u64)->Vec<RequestRecord>{
     if !path.is_file() {
         return Vec::new();
     }
@@ -58,8 +64,9 @@ pub async fn load_recent(path: PathBuf, limit: usize) -> Vec<RequestRecord> {
     };
     let rows = sqlx::query(
         "SELECT id, time, model, provider, protocol, route, status, ms, input, output, error, keyId, accountId, detail \
-         FROM (SELECT * FROM requests ORDER BY time DESC LIMIT ?) ORDER BY time ASC",
+         FROM (SELECT * FROM requests WHERE time>=? ORDER BY time DESC LIMIT ?) ORDER BY time ASC",
     )
+    .bind(cutoff as i64)
     .bind(limit as i64)
     .fetch_all(&pool)
     .await

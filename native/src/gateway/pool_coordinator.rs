@@ -81,6 +81,12 @@ pub struct AccountLease {
     released: bool,
 }
 
+tokio::task_local!{static ACCOUNT:std::cell::RefCell<String>;}
+pub(super) async fn track_account<F:std::future::Future>(f:F)->(F::Output,String){
+ ACCOUNT.scope(Default::default(),async{let out=f.await;(out,ACCOUNT.with(|a|a.take()))}).await
+}
+fn track(id:&str){let _=ACCOUNT.try_with(|a|a.replace(id.to_owned()));}
+
 impl Drop for AccountLease {
     fn drop(&mut self) {
         if !self.released {
@@ -316,6 +322,7 @@ impl PoolCoordinator {
         let a = g.accounts.get_mut(&id)?;
         a.in_flight += 1;
         a.last_used_ms = now;
+        track(&a.id);
         Some(AccountLease {
             account: a.clone(),
             pool: self.clone(),
@@ -334,6 +341,7 @@ impl PoolCoordinator {
         acct.last_used_ms = now_ms;
         let snapshot = acct.clone();
         drop(guard);
+        track(&snapshot.id);
         Some(AccountLease {
             pool: self.clone(),
             account: snapshot,
@@ -427,6 +435,7 @@ impl PoolCoordinator {
             guard.affinity.insert(key.to_owned(), (chosen_id, now_ms));
         }
         drop(guard);
+        track(&snapshot.id);
         Some(AccountLease {
             pool: self.clone(),
             account: snapshot,

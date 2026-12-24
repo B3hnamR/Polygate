@@ -120,6 +120,7 @@ struct Attempt {
     provider: String,
     protocol: &'static str,
     key: String,
+    account_id:String,
     route: String,
     cooldowns: bool,
     began: u64,
@@ -184,7 +185,7 @@ impl Attempt {
             provider: self.provider,
             protocol: self.protocol.to_owned(),
             key: self.key,
-            account_id: String::new(),
+            account_id: self.account_id,
             route: self.route,
             status,
             ms,
@@ -495,6 +496,7 @@ pub(super) async fn handle(
                 model: model.id.clone(),
                 provider: model.provider_id.clone(),
                 protocol: protocol.label,
+                account_id:String::new(),
                 key: if key.name.is_empty() {
                     key.id.clone()
                 } else {
@@ -507,7 +509,7 @@ pub(super) async fn handle(
                 hold,
                 detail,
             };
-            let (upstream, guard, route) = match native_route_dispatch::send_on_route(
+            let (outcome,account_id)=super::pool_coordinator::track_account(native_route_dispatch::send_on_route(
                 state,
                 &settings,
                 model,
@@ -519,9 +521,9 @@ pub(super) async fn handle(
                 now,
                 &incoming_headers,
                 None,
-            )
-            .await
-            {
+            )).await;
+            attempt.account_id=account_id;
+            let (upstream,guard,route)=match outcome {
                 RouteSendOutcome::Stream {
                     route_label,
                     region,

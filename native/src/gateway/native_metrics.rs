@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 const MAX_ROWS: usize = 500;
+const WINDOW:u64=48*3_600_000;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,19 +64,15 @@ impl MetricsStore {
         let Some(ref path) = self.db_path else {
             return;
         };
-        let loaded = super::native_metrics_db::load_recent(path.clone(), MAX_ROWS).await;
+        let loaded = super::native_metrics_db::load_window(path.clone(),super::native_keys::now_ms().saturating_sub(WINDOW)).await;
         if loaded.is_empty() {
             return;
         }
         if let Ok(mut g) = self.inner.lock() {
-            for row in loaded {
-                if !g.iter().any(|existing| existing.id == row.id) {
-                    if g.len() >= MAX_ROWS {
-                        g.pop_front();
-                    }
-                    g.push_back(row);
-                }
-            }
+            let mut ids=std::collections::HashSet::new();
+            let mut rows:Vec<_>=g.drain(..).chain(loaded).filter(|r|ids.insert(r.id.clone())).collect();
+            rows.sort_by_key(|r|r.time);
+            *g=rows.into();
         }
     }
 
@@ -94,10 +91,13 @@ impl MetricsStore {
             });
         }
         if let Ok(mut g) = self.inner.lock() {
-            if g.len() >= MAX_ROWS {
-                g.pop_front();
-            }
+            let cutoff=row.time.saturating_sub(WINDOW);
+            while g.front().is_some_and(|r|r.time<cutoff){g.pop_front();}
             g.push_back(row);
+            if g.len()>MAX_ROWS{
+                let idx=g.len()-MAX_ROWS-1;
+                g[idx].detail=None;
+            }
         }
     }
 
@@ -122,6 +122,7 @@ impl MetricsStore {
         ready: bool,
         models_ready: usize,
         routes_up: usize,
+        (active,waiting):(usize,usize),
     ) -> String {
         let cutoff_24h = now_ms.saturating_sub(24 * 3_600_000);
         let cutoff_1m = now_ms.saturating_sub(60_000);
@@ -164,8 +165,8 @@ impl MetricsStore {
                 "polygate_requests_per_minute {rpm}\n",
                 "# HELP polygate_queue Admission queue state.\n",
                 "# TYPE polygate_queue gauge\n",
-                "polygate_queue{{state=\"active\"}} 0\n",
-                "polygate_queue{{state=\"waiting\"}} 0\n",
+                "polygate_queue{{state=\"active\"}} {active}\n",
+                "polygate_queue{{state=\"waiting\"}} {waiting}\n",
                 "# HELP polygate_ready 1 when the gateway can serve requests.\n",
                 "# TYPE polygate_ready gauge\n",
                 "polygate_ready {ready_num}\n",
@@ -189,6 +190,7 @@ impl MetricsStore {
             rpm = rpm,
             models_ready = models_ready,
             routes_up = routes_up,
+            active=active,waiting=waiting,
             uptime_secs = uptime_secs,
             ready_num = u8::from(ready),
         )
@@ -872,4 +874,13 @@ pub(crate) fn infer_relay_platform_from_url(url: &str) -> &'static str {
     } else {
         ""
     }
+}
+
+#[test]
+fn usage_keeps_more_than_500_records(){
+ let store=MetricsStore::default();
+ for i in 0..650{store.record(RequestRecord{id:i.to_string(),time:1700000000000,status:200,output_tokens:10,..Default::default()});}
+ let report=store.usage_json_at(30,1700000001000);
+ assert_eq!(report["totals"]["requests"],650);
+ assert_eq!(report["totals"]["output"],6500);
 }
