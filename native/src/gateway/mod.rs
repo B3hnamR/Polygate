@@ -319,6 +319,7 @@ impl Gateway {
             native_tls_server::register_router(router.clone());
             if !smoke {
                 let tls_state_dir = profile.join("state");
+                native_vpn_common::reconcile_routes_on_boot(&tls_state_dir);
                 tokio::spawn(async move {
                     let _ = native_tls_server::reload_registered(&tls_state_dir).await;
                 });

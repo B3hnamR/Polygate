@@ -686,6 +686,12 @@ pub async fn update_nodes(state: &StandaloneState) -> (u16, Value) {
         Ok(regions) => {
             save_available_regions(&state.backend.state_dir, &regions, true);
             let fresh = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            for r in cfg_regions(&fresh) {
+                let running = runtime().lock().ok().is_some_and(|rt| rt.instances.contains_key(&r));
+                if !running {
+                    let _ = std::fs::remove_dir_all(store_dir(&region_dir(&state.backend.state_dir, &r)));
+                }
+            }
             let mut doc = status(&fresh);
             if let Some(o) = doc.as_object_mut() {
                 o.insert("ok".into(), json!(true));
@@ -822,6 +828,9 @@ pub fn apply_settings(state: &StandaloneState, patch: Value) -> (u16, Value) {
                             let _ = start_region(&state.backend.state_dir, r, false);
                         }
                     }
+                    if next_regions.is_empty() {
+                        ensure_managed_route(&state.backend.state_dir, ROUTE_ID, "Psiphon", "psiphon://local", false, true);
+                    }
                 }
             }
             let fresh = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -876,7 +885,7 @@ pub fn status(settings: &Value) -> Value {
                             "exitIp": i.exit_ip,
                             "location": i.location,
                             "since": i.ready_at,
-                            "usedUpUntil": 0,
+                            "usedUpUntil": super::native_vpn_common::spent_until_for(settings, "psiphon", &i.exit_ip, now_ms()),
                             "kiloUntil": 0,
                             "checking": "",
                             "error": if i.state == "failed" { i.error.as_str() } else { "" },
@@ -943,7 +952,7 @@ pub fn status(settings: &Value) -> Value {
         "available": available,
         "updatedAt": cfg.and_then(|c| c.get("updatedAt")).and_then(Value::as_u64).unwrap_or(0),
         "regions": region_rows,
-        "spent": 0,
+        "spent": super::native_vpn_common::spent_count_for(settings, "psiphon", now_ms()),
         "route": {
             "exists": route.is_some(),
             "enabled": route.is_some_and(|r| r.get("enabled").and_then(Value::as_bool).unwrap_or(false)),

@@ -252,7 +252,7 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            Some(update_section(state, "warp", v))
+            Some(vpn_resp(super::native_warp::apply_settings(state, v)))
         }
         (&Method::POST, "/admin/psiphon/settings") => {
             let v = match read_json(body).await {

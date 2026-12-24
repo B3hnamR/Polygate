@@ -377,7 +377,7 @@ pub async fn connect(state: &StandaloneState, fresh: bool) -> (u16, Value) {
     let pool = settings
         .pointer("/warp/pool")
         .and_then(Value::as_u64)
-        .unwrap_or(1)
+        .unwrap_or(2)
         .clamp(1, 4) as usize;
     let base = base_port(&settings);
     let preferred_ep = settings
@@ -506,11 +506,109 @@ pub fn disconnect(state: &StandaloneState) -> Value {
     stop_all_sync();
     set_progress(0, "idle", "WARP is disconnected");
     let fresh = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    ensure_managed_route(
+        &state.backend.state_dir,
+        ROUTE_ID,
+        "Cloudflare WARP",
+        &format!("socks5://127.0.0.1:{}", base_port(&fresh)),
+        false,
+        true,
+    );
+    let fresh = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let mut doc = status(&fresh);
     if let Some(o) = doc.as_object_mut() {
         o.insert("ok".into(), json!(true));
     }
     doc
+}
+
+pub fn apply_settings(state: &StandaloneState, patch: Value) -> (u16, Value) {
+    let Some(obj) = patch.as_object() else {
+        return (400, json!({ "error": "bad_json" }));
+    };
+    let running = runtime()
+        .lock()
+        .ok()
+        .is_some_and(|rt| !rt.tunnels.is_empty());
+    let mut disabled = false;
+    let res = crate::storage::update_settings(&state.backend.state_dir, |s| {
+        let root = s.as_object_mut().ok_or("corrupt_settings")?;
+        if let Some(p) = obj.get("port").and_then(Value::as_u64) {
+            let cur = root
+                .get("warpProxyPort")
+                .and_then(Value::as_u64)
+                .or_else(|| root.get("warp").and_then(|w| w.get("port")).and_then(Value::as_u64))
+                .unwrap_or(40000);
+            if p != cur && running {
+                return Err("Stop WARP before changing its local proxy port.");
+            }
+            if !(1024..=65535).contains(&p) {
+                return Err("Port must be between 1024 and 65535.");
+            }
+            root.insert("warpProxyPort".into(), json!(p));
+        }
+        let warp = root.entry("warp").or_insert_with(|| json!({}));
+        let dst = warp.as_object_mut().ok_or("corrupt_settings")?;
+        for (k, v) in obj {
+            match k.as_str() {
+                "engine" => {
+                    let e = v.as_str().unwrap_or("embedded");
+                    if !matches!(e, "embedded" | "disabled") {
+                        return Err("Invalid WARP engine");
+                    }
+                    if e == "disabled" {
+                        disabled = true;
+                    }
+                    dst.insert("engine".into(), json!(e));
+                }
+                "port" => {
+                    if let Some(p) = v.as_u64() {
+                        dst.insert("port".into(), json!(p));
+                    }
+                }
+                "pool" => {
+                    if let Some(n) = v.as_u64() {
+                        dst.insert("pool".into(), json!(n.clamp(1, 4)));
+                    }
+                }
+                "rotateMinutes" => {
+                    if let Some(n) = v.as_u64() {
+                        dst.insert("rotateMinutes".into(), json!(n.min(1440)));
+                    }
+                }
+                "autoStart" => {
+                    dst.insert("autoStart".into(), json!(v.as_bool().unwrap_or(false)));
+                }
+                "helperPath" | "endpoint" | "split" => {
+                    dst.insert(k.clone(), v.clone());
+                }
+                _ => {}
+            }
+        }
+        Ok::<_, &'static str>(())
+    });
+    match res {
+        Ok(Ok(())) => {
+            if disabled {
+                let mut doc = disconnect(state);
+                if let Some(o) = doc.as_object_mut() {
+                    o.insert("ok".into(), json!(true));
+                }
+                return (200, doc);
+            }
+            let fresh = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let mut doc = status(&fresh);
+            if let Some(o) = doc.as_object_mut() {
+                o.insert("ok".into(), json!(true));
+            }
+            (200, doc)
+        }
+        Ok(Err(msg)) => {
+            let code = if msg.contains("Stop WARP") { 409 } else { 400 };
+            (code, json!({ "error": msg }))
+        }
+        Err(_) => (500, json!({ "error": "save_failed" })),
+    }
 }
 
 pub async fn rotate(state: &StandaloneState) -> (u16, Value) {
@@ -598,7 +696,7 @@ pub fn status(settings: &Value) -> Value {
         "progress": { "percent": pct, "stage": stage, "message": msg },
         "lastError": last_err,
         "autoStart": cfg.and_then(|c| c.get("autoStart")).and_then(Value::as_bool).unwrap_or(false),
-        "pool": cfg.and_then(|c| c.get("pool")).and_then(Value::as_u64).unwrap_or(1),
+        "pool": cfg.and_then(|c| c.get("pool")).and_then(Value::as_u64).unwrap_or(2),
         "rotateMinutes": cfg.and_then(|c| c.get("rotateMinutes")).and_then(Value::as_u64).unwrap_or(0),
         "platform": std::env::consts::OS,
         "canRotate": engine == "embedded" && installed,

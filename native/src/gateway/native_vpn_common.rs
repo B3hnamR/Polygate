@@ -137,12 +137,16 @@ pub fn ensure_managed_route(
         {
             if let Some(obj) = routes[pos].as_object_mut() {
                 obj.insert("url".into(), json!(url));
+                if route_id == "warp" {
+                    obj.insert("kind".into(), json!("warp"));
+                }
                 if obj.get("enabled").and_then(Value::as_bool) != Some(enabled) {
                     obj.insert("enabled".into(), json!(enabled));
                     if enabled {
                         obj.insert("cooldownUntil".into(), json!(0));
                         obj.insert("failures".into(), json!(0));
                         obj.insert("opened".into(), json!(0));
+                        obj.remove("exhaustedUntil");
                     }
                 }
             }
@@ -150,7 +154,7 @@ pub fn ensure_managed_route(
             routes.push(json!({
                 "id": route_id,
                 "name": name,
-                "kind": "proxy",
+                "kind": if route_id == "warp" { "warp" } else { "proxy" },
                 "url": url,
                 "enabled": true,
                 "models": [],
@@ -619,4 +623,49 @@ pub fn derive_x25519_public_key(private_b64: &str) -> Result<String, &'static st
     cswap(swap, &mut z2, &mut z3);
     let pub_fe = fe_mul(&x2, &fe_inv(&z2));
     Ok(b64_encode_32(&fe_to_bytes(&pub_fe)))
+}
+
+/// Returns active spent-until timestamp (ms) for an exit IP from `settings[section].spent`.
+pub fn spent_until_for(settings: &Value, section: &str, ip: &str, now_ms: u64) -> u64 {
+    if ip.is_empty() {
+        return 0;
+    }
+    settings
+        .get(section)
+        .and_then(|s| s.get("spent"))
+        .and_then(|m| m.get(ip))
+        .and_then(Value::as_u64)
+        .filter(|&t| t > now_ms)
+        .unwrap_or(0)
+}
+
+/// Counts active (unexpired) spent exit IPs under `settings[section].spent`.
+pub fn spent_count_for(settings: &Value, section: &str, now_ms: u64) -> usize {
+    settings
+        .get(section)
+        .and_then(|s| s.get("spent"))
+        .and_then(Value::as_object)
+        .map_or(0, |m| {
+            m.values()
+                .filter(|v| v.as_u64().is_some_and(|t| t > now_ms))
+                .count()
+        })
+}
+
+/// Reconciles stale managed VPN routes on boot (disabling any whose tunnels are not running).
+pub fn reconcile_routes_on_boot(state_dir: &Path) {
+    for (id, name, url) in [
+        ("psiphon", "Psiphon", "psiphon://local"),
+        ("surfshark", "Surfshark", "surfshark://local"),
+        ("warp", "Cloudflare WARP", "socks5://127.0.0.1:40000"),
+    ] {
+        let running = match id {
+            "psiphon" => !super::native_psiphon::ready_regions_with_info().is_empty(),
+            "surfshark" => !super::native_surfshark::ready_regions_with_info().is_empty(),
+            _ => false,
+        };
+        if !running {
+            ensure_managed_route(state_dir, id, name, url, false, false);
+        }
+    }
 }

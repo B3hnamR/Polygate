@@ -343,7 +343,17 @@ pub async fn try_handle(
                 Ok::<_, &'static str>(())
             });
             match res {
-                Ok(Ok(())) => Some(ok_json(status_doc)),
+                Ok(Ok(())) => {
+                    if derived_pub.is_some()
+                        && !super::native_surfshark::ready_regions_with_info().is_empty()
+                    {
+                        let st = state.clone();
+                        tokio::spawn(async move {
+                            let _ = super::native_surfshark::connect(&st).await;
+                        });
+                    }
+                    Some(ok_json(status_doc))
+                }
                 Ok(Err(e)) => Some(bad_req(e)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(bad_req("no_settings")),
                 Err(_) => Some(super::direct::json_response(

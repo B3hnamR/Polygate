@@ -394,6 +394,24 @@ fn start_region(state_dir: &Path, settings: &Value, region: &str) -> Result<(), 
     if let Some(err) = child.stderr.take() {
         spawn_log_reader(err, state_dir.to_path_buf(), region.to_owned(), port, epoch);
     }
+    let sd_t = state_dir.to_path_buf();
+    let rg_t = region.to_owned();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(45)).await;
+        if let Ok(mut rt) = runtime().lock()
+            && rt.epoch == epoch
+            && let Some(inst) = rt.instances.get_mut(&rg_t)
+            && inst.state == "starting"
+            && !inst.handshake
+        {
+            inst.state = "failed".to_owned();
+            inst.error = "No WireGuard handshake in 45s (check UDP 51820 or key pair).".to_owned();
+            if let Some(mut c) = inst.child.take() {
+                let _ = c.start_kill();
+            }
+            drop_conf(&sd_t, &rg_t);
+        }
+    });
 
     let mut rt = runtime().lock().map_err(|_| "lock_failed".to_owned())?;
     rt.instances.insert(
@@ -817,14 +835,24 @@ pub fn apply_settings(state: &StandaloneState, patch: Value) -> (u16, Value) {
         Ok(Ok(())) => {
             if !next_enabled {
                 stop_all_sync(&state.backend.state_dir);
-                ensure_managed_route(
-                    &state.backend.state_dir,
-                    ROUTE_ID,
-                    "Surfshark",
-                    "surfshark://local",
-                    false,
-                    true,
-                );
+                ensure_managed_route(&state.backend.state_dir, ROUTE_ID, "Surfshark", "surfshark://local", false, true);
+            } else {
+                let running_any = runtime().lock().ok().is_some_and(|rt| !rt.instances.is_empty());
+                if running_any {
+                    let unwanted: Vec<String> = runtime().lock().ok()
+                        .map(|rt| rt.instances.keys().filter(|k| !next_regions.contains(k)).cloned().collect())
+                        .unwrap_or_default();
+                    for k in unwanted {
+                        if let Ok(mut rt) = runtime().lock()
+                            && let Some(mut inst) = rt.instances.remove(&k)
+                            && let Some(mut c) = inst.child.take()
+                        { let _ = c.start_kill(); }
+                        drop_conf(&state.backend.state_dir, &k);
+                    }
+                    if next_regions.is_empty() {
+                        ensure_managed_route(&state.backend.state_dir, ROUTE_ID, "Surfshark", "surfshark://local", false, true);
+                    }
+                }
             }
             let fresh = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let mut doc = status(&fresh);
@@ -880,7 +908,7 @@ pub fn status(settings: &Value) -> Value {
                             "port": i.port,
                             "exitIp": i.exit_ip,
                             "since": i.ready_at,
-                            "usedUpUntil": 0,
+                            "usedUpUntil": super::native_vpn_common::spent_until_for(settings, "surfshark", &i.exit_ip, now_ms()),
                             "kiloUntil": 0,
                             "checking": "",
                             "error": if i.state == "failed" { i.error.as_str() } else { "" },
@@ -962,7 +990,7 @@ pub fn status(settings: &Value) -> Value {
         "servers": public_servers,
         "updatedAt": cfg.and_then(|c| c.get("updatedAt")).and_then(Value::as_u64).unwrap_or(0),
         "regions": region_rows,
-        "spent": 0,
+        "spent": super::native_vpn_common::spent_count_for(settings, "surfshark", now_ms()),
         "route": {
             "exists": route.is_some(),
             "enabled": route.is_some_and(|r| r.get("enabled").and_then(Value::as_bool).unwrap_or(false)),
