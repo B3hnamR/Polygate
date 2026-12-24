@@ -19,13 +19,25 @@ pub struct ProxyEntry {
 pub fn validate_proxy_url(raw: &str) -> Result<(), &'static str> {
     let parsed = Url::parse(raw).map_err(|_| "invalid_url")?;
     match parsed.scheme() {
-        "http" | "https" | "socks5" | "socks5h" => {}
+        "http" | "https" | "socks4" | "socks5" | "socks5h" => {}
         _ => return Err("unsupported_scheme"),
     }
     if parsed.host_str().is_none() || parsed.port().is_none() {
         return Err("missing_host_or_port");
     }
     Ok(())
+}
+
+/// Masks embedded userinfo credentials before returning a proxy URL to the UI.
+pub fn mask_proxy_url(raw: &str) -> String {
+    let Ok(mut parsed) = Url::parse(raw) else {
+        return raw.to_owned();
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        let _ = parsed.set_username("***");
+        let _ = parsed.set_password(Some("***"));
+    }
+    parsed.to_string()
 }
 
 #[derive(Clone, Default)]

@@ -27,6 +27,33 @@ fn ok_json(v: Value) -> Response {
     super::direct::json_response(StatusCode::OK, v)
 }
 
+fn is_private_host(host: &str) -> bool {
+    let h = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    if h.is_empty() {
+        return true;
+    }
+    #[cfg(test)]
+    if h == "127.0.0.1" || h == "::1" || h == "localhost" {
+        return false;
+    }
+    if h == "localhost" || h.ends_with(".local") {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_multicast()
+            }
+            std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || v6.is_multicast(),
+        };
+    }
+    false
+}
+
 fn normalize_proxy_candidate(raw: &str, default_proto: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.contains("://") {
@@ -86,6 +113,39 @@ pub async fn try_handle(
                     }
                 }
             }
+            if let Some(list_url) = val.get("url").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                let Ok(parsed) = url::Url::parse(list_url) else {
+                    return Some(bad_req("invalid_url"));
+                };
+                if !matches!(parsed.scheme(), "http" | "https") {
+                    return Some(bad_req("invalid_url"));
+                }
+                if is_private_host(parsed.host_str().unwrap_or("")) {
+                    return Some(bad_req("blocked_private_host"));
+                }
+                if let Ok(resp) = state
+                    .backend
+                    .client
+                    .get(parsed)
+                    .timeout(std::time::Duration::from_secs(12))
+                    .send()
+                    .await
+                    && resp.status().is_success()
+                {
+                    let fetched = resp.text().await.unwrap_or_default();
+                    let fetched = if fetched.len() > 4 * 1024 * 1024 {
+                        &fetched[..fetched.floor_char_boundary(4 * 1024 * 1024)]
+                    } else {
+                        &fetched
+                    };
+                    for line in fetched.lines() {
+                        let t = line.trim();
+                        if !t.is_empty() && !t.starts_with('#') {
+                            candidates.push(normalize_proxy_candidate(t, &proto));
+                        }
+                    }
+                }
+            }
             let existing: std::collections::HashSet<String> = state
                 .proxies
                 .list()
@@ -126,7 +186,7 @@ pub async fn try_handle(
                 .unwrap_or_else(|| json!([]));
             Some(ok_json(json!({
                 "builtin": builtin,
-                "builtinCount": 0,
+                "builtinCount": super::proxy_sources::PROXY_SOURCES.len(),
                 "sources": sources,
             })))
         }
@@ -218,7 +278,7 @@ pub async fn try_handle(
             }
             Some(ok_json(json!({
                 "builtin": builtin,
-                "builtinCount": 0,
+                "builtinCount": super::proxy_sources::PROXY_SOURCES.len(),
                 "sources": sources,
             })))
         }
@@ -228,10 +288,19 @@ pub async fn try_handle(
                 Err(r) => return Some(r),
             };
             let target = val.get("url").and_then(Value::as_str).unwrap_or("");
+            let proto_hint = val
+                .get("proto")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| matches!(s.as_str(), "http" | "https" | "socks4" | "socks5" | "socks5h"))
+                .unwrap_or_else(|| "http".to_owned());
             let parsed = match url::Url::parse(target) {
                 Ok(u) if matches!(u.scheme(), "http" | "https") => u,
                 _ => return Some(bad_req("invalid_url")),
             };
+            if is_private_host(parsed.host_str().unwrap_or("")) {
+                return Some(bad_req("blocked_private_host"));
+            }
             match state
                 .backend
                 .client
@@ -243,6 +312,11 @@ pub async fn try_handle(
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     let text = resp.text().await.unwrap_or_default();
+                    let text = if text.len() > 4 * 1024 * 1024 {
+                        &text[..text.floor_char_boundary(4 * 1024 * 1024)]
+                    } else {
+                        &text
+                    };
                     let mut by_proto = serde_json::Map::new();
                     let mut sample = Vec::new();
                     let mut count = 0usize;
@@ -251,12 +325,13 @@ pub async fn try_handle(
                         if line.is_empty() || line.starts_with('#') {
                             continue;
                         }
-                        if proxy_pool::validate_proxy_url(line).is_ok() {
+                        let cand = normalize_proxy_candidate(line, &proto_hint);
+                        if proxy_pool::validate_proxy_url(&cand).is_ok() {
                             count += 1;
                             if sample.len() < 5 {
-                                sample.push(json!(line));
+                                sample.push(json!(cand));
                             }
-                            let proto = line
+                            let proto = cand
                                 .split("://")
                                 .next()
                                 .unwrap_or("http")
@@ -393,7 +468,7 @@ pub async fn try_handle(
                     {
                         let st = state.clone();
                         tokio::spawn(async move {
-                            let _ = super::native_surfshark::connect(&st).await;
+                            super::native_surfshark::reconnect_all_running(&st);
                         });
                     }
                     Some(ok_json(status_doc))

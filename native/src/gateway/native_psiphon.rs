@@ -314,6 +314,7 @@ fn start_region(state_dir: &Path, region: &str, fresh: bool) -> Result<(), Strin
     let cfg = build_merged_psiphon_config(&bundle_dir, &dir, port, Some(region))?;
     let cfg_path = dir.join("polygate.config");
     std::fs::write(&cfg_path, cfg.to_string()).map_err(|e| e.to_string())?;
+    super::native_vpn_common::restrict_file_perms(&cfg_path);
 
     let mut cmd = Command::new(&core);
     cmd.arg("-config")
@@ -389,11 +390,25 @@ pub fn pick_live_port(settings: &Value) -> Option<u16> {
     } else {
         regions
     };
+    let skip_spent = settings
+        .pointer("/psiphon/skip")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let now = now_ms();
     let ready: Vec<u16> = wanted
         .iter()
         .filter_map(|r| {
             let i = rt.instances.get(r)?;
-            (i.state == "ready").then_some(i.port)
+            if i.state != "ready" {
+                return None;
+            }
+            if skip_spent
+                && super::native_vpn_common::spent_until_for(settings, "psiphon", &i.exit_ip, now)
+                    > 0
+            {
+                return None;
+            }
+            Some(i.port)
         })
         .collect();
     if ready.is_empty() {
@@ -594,6 +609,7 @@ pub async fn update_nodes(state: &StandaloneState) -> (u16, Value) {
         let cfg = build_merged_psiphon_config(&bundle_dir, &nodes_dir, port, None)?;
         let cfg_path = nodes_dir.join("polygate.config");
         std::fs::write(&cfg_path, cfg.to_string()).map_err(|e| e.to_string())?;
+        super::native_vpn_common::restrict_file_perms(&cfg_path);
         let mut cmd = Command::new(&core);
         cmd.arg("-config")
             .arg(&cfg_path)
@@ -886,7 +902,7 @@ pub fn status(settings: &Value) -> Value {
                             "location": i.location,
                             "since": i.ready_at,
                             "usedUpUntil": super::native_vpn_common::spent_until_for(settings, "psiphon", &i.exit_ip, now_ms()),
-                            "kiloUntil": 0,
+                            "kiloUntil": super::native_vpn_common::kilo_until_for(settings, "psiphon", &i.exit_ip, now_ms()),
                             "checking": "",
                             "error": if i.state == "failed" { i.error.as_str() } else { "" },
                         })

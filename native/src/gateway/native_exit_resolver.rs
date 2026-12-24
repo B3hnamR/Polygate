@@ -18,9 +18,33 @@ pub fn resolve_exit(
         .unwrap_or("direct");
 
     if route_id == "proxy-pool" {
-        let entry = proxies
-            .select_fastest(now_ms)
-            .ok_or_else(|| "No healthy proxy available in proxy-pool".to_owned())?;
+        let mode = settings
+            .pointer("/proxyPool/mode")
+            .and_then(Value::as_str)
+            .unwrap_or("auto");
+        let selected_urls: Vec<String> = settings
+            .pointer("/proxyPool/poolUrls")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let entry = if mode == "selected" && !selected_urls.is_empty() {
+            proxies
+                .list()
+                .into_iter()
+                .filter(|p| {
+                    p.enabled && p.cooldown_until_ms <= now_ms && selected_urls.contains(&p.url)
+                })
+                .min_by_key(|p| p.latency_ms.unwrap_or(u64::MAX))
+        } else {
+            proxies.select_fastest(now_ms)
+        };
+        let entry =
+            entry.ok_or_else(|| "No healthy proxy available in proxy-pool".to_owned())?;
         return Ok((route_id.to_owned(), Exit::Proxy { url: entry.url }));
     }
 

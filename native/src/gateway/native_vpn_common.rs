@@ -652,6 +652,88 @@ pub fn spent_count_for(settings: &Value, section: &str, now_ms: u64) -> usize {
         })
 }
 
+/// Returns active Kilo-limited-until timestamp (ms) for an exit IP from `settings[section].kiloSpent`.
+pub fn kilo_until_for(settings: &Value, section: &str, ip: &str, now_ms: u64) -> u64 {
+    if ip.is_empty() {
+        return 0;
+    }
+    settings
+        .get(section)
+        .and_then(|s| s.get("kiloSpent"))
+        .and_then(|m| m.get(ip))
+        .and_then(Value::as_u64)
+        .filter(|&t| t > now_ms)
+        .unwrap_or(0)
+}
+
+/// Marks an exit IP as spent (OpenCode Free daily limit) for `ttl_ms` (default 6h).
+pub fn mark_spent(state_dir: &Path, section: &str, ip: &str, ttl_ms: u64, now_ms: u64) {
+    if ip.is_empty() {
+        return;
+    }
+    let until = now_ms.saturating_add(ttl_ms);
+    let _ = crate::storage::update_settings(state_dir, |s| {
+        if let Some(root) = s.as_object_mut()
+            && let Some(sec) = root.entry(section).or_insert_with(|| json!({})).as_object_mut()
+            && let Some(map) = sec.entry("spent").or_insert_with(|| json!({})).as_object_mut()
+        {
+            map.retain(|_, v| v.as_u64().is_some_and(|t| t > now_ms));
+            map.insert(ip.to_owned(), json!(until));
+        }
+        Ok::<_, ()>(())
+    });
+}
+
+/// Marks an exit IP as Kilo-limited for `ttl_ms` (default 1h).
+pub fn mark_kilo_limited(state_dir: &Path, section: &str, ip: &str, ttl_ms: u64, now_ms: u64) {
+    if ip.is_empty() {
+        return;
+    }
+    let until = now_ms.saturating_add(ttl_ms);
+    let _ = crate::storage::update_settings(state_dir, |s| {
+        if let Some(root) = s.as_object_mut()
+            && let Some(sec) = root.entry(section).or_insert_with(|| json!({})).as_object_mut()
+            && let Some(map) = sec
+                .entry("kiloSpent")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+        {
+            map.retain(|_, v| v.as_u64().is_some_and(|t| t > now_ms));
+            map.insert(ip.to_owned(), json!(until));
+        }
+        Ok::<_, ()>(())
+    });
+}
+
+/// Clears spent / Kilo-limited marks for an exit IP after a verified healthy reply.
+pub fn clear_ip_marks(state_dir: &Path, section: &str, ip: &str) {
+    if ip.is_empty() {
+        return;
+    }
+    let _ = crate::storage::update_settings(state_dir, |s| {
+        if let Some(sec) = s.get_mut(section).and_then(Value::as_object_mut) {
+            if let Some(m) = sec.get_mut("spent").and_then(Value::as_object_mut) {
+                m.remove(ip);
+            }
+            if let Some(m) = sec.get_mut("kiloSpent").and_then(Value::as_object_mut) {
+                m.remove(ip);
+            }
+        }
+        Ok::<_, ()>(())
+    });
+}
+
+/// Restricts file permissions to owner read/write (`0o600`) on Unix.
+pub fn restrict_file_perms(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 /// Reconciles stale managed VPN routes on boot (disabling any whose tunnels are not running).
 pub fn reconcile_routes_on_boot(state_dir: &Path) {
     for (id, name, url) in [
@@ -662,7 +744,7 @@ pub fn reconcile_routes_on_boot(state_dir: &Path) {
         let running = match id {
             "psiphon" => !super::native_psiphon::ready_regions_with_info().is_empty(),
             "surfshark" => !super::native_surfshark::ready_regions_with_info().is_empty(),
-            _ => false,
+            _ => super::native_warp::is_running(),
         };
         if !running {
             ensure_managed_route(state_dir, id, name, url, false, false);

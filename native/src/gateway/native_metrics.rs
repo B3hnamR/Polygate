@@ -641,7 +641,7 @@ impl MetricsStore {
             }
         }
         for r in &rows {
-            if r.route.is_empty() || r.route == "direct" {
+            if r.route.is_empty() || r.route == "direct" || !route_meta.contains_key(&r.route) {
                 continue;
             }
             let day = (r.time / 86_400_000) * 86_400_000;

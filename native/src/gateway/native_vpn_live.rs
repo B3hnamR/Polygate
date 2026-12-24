@@ -708,6 +708,15 @@ pub async fn handle_relay_update(
                     if reachable {
                         obj.insert("status".into(), json!("healthy"));
                     }
+                    let dep = obj.entry("deployed").or_insert_with(|| json!({}));
+                    if let Some(dobj) = dep.as_object_mut() {
+                        if let Some(sid) = r.site_id.as_deref().filter(|x| !x.is_empty()) {
+                            dobj.insert("siteId".into(), json!(sid));
+                        }
+                        if let Some(acct) = r.account.as_deref().filter(|x| !x.is_empty()) {
+                            dobj.insert("account".into(), json!(acct));
+                        }
+                    }
                 }
                 Ok::<_, ()>(())
             });
@@ -772,64 +781,85 @@ pub async fn handle_relay_remove(
                 .trim()
                 .to_owned()
         };
-        if !token.is_empty() {
-            let acct = val
-                .get("accountId")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| {
-                    deployed
-                        .and_then(|d| d.get("account"))
-                        .and_then(Value::as_str)
-                });
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64);
-            let (_, exit) = match super::native_exit_resolver::resolve_exit(
-                &settings,
-                None,
-                &state.proxies,
-                now,
-            ) {
-                Ok(pair) => pair,
-                Err(msg) => {
-                    return (
-                        axum::http::StatusCode::BAD_GATEWAY,
-                        json!({ "ok": false, "error": msg }),
-                    );
-                }
-            };
-            if let Err((st, msg)) = native_relay_deploy::remove_from_platform(
-                &state.backend.client,
-                exit,
-                &Endpoints::default(),
-                &platform,
-                &token,
-                &name,
-                deployed
-                    .and_then(|d| d.get("siteId"))
-                    .and_then(Value::as_str),
-                acct,
-                deployed
-                    .and_then(|d| d.get("team"))
-                    .and_then(Value::as_str),
-            )
-            .await
-            {
+        if token.is_empty() {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                json!({ "ok": false, "error": format!("Enter a {platform} token to remove this deployed relay from the cloud.") }),
+            );
+        }
+        let saved_acct = deployed
+            .and_then(|d| d.get("account"))
+            .and_then(Value::as_str);
+        let req_acct = val
+            .get("accountId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty());
+        if let (Some(expected), Some(got)) = (saved_acct, req_acct)
+            && !expected.is_empty()
+            && expected != got
+        {
+            return (
+                axum::http::StatusCode::CONFLICT,
+                json!({
+                    "ok": false,
+                    "error": "wrong_account",
+                    "detail": format!("This relay belongs to account {expected}, not {got}."),
+                }),
+            );
+        }
+        let acct = req_acct.or(saved_acct);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let (_, exit) = match super::native_exit_resolver::resolve_exit(
+            &settings,
+            None,
+            &state.proxies,
+            now,
+        ) {
+            Ok(pair) => pair,
+            Err(msg) => {
                 return (
-                    axum::http::StatusCode::from_u16(st)
-                        .unwrap_or(axum::http::StatusCode::BAD_GATEWAY),
+                    axum::http::StatusCode::BAD_GATEWAY,
                     json!({ "ok": false, "error": msg }),
                 );
             }
-            if remember {
-                persist_deploy_token(&state.backend.state_dir, &platform, &token, acct);
-            }
+        };
+        if let Err((st, msg)) = native_relay_deploy::remove_from_platform(
+            &state.backend.client,
+            exit,
+            &Endpoints::default(),
+            &platform,
+            &token,
+            &name,
+            deployed
+                .and_then(|d| d.get("siteId"))
+                .and_then(Value::as_str),
+            acct,
+            deployed
+                .and_then(|d| d.get("team"))
+                .and_then(Value::as_str),
+        )
+        .await
+        {
+            return (
+                axum::http::StatusCode::from_u16(st)
+                    .unwrap_or(axum::http::StatusCode::BAD_GATEWAY),
+                json!({ "ok": false, "error": msg }),
+            );
+        }
+        if remember {
+            persist_deploy_token(&state.backend.state_dir, &platform, &token, acct);
         }
     }
     if crate::storage::update_settings(&state.backend.state_dir, |s| {
         if let Some(arr) = s.get_mut("routes").and_then(Value::as_array_mut) {
             arr.retain(|r| r.get("id").and_then(Value::as_str) != Some(id));
+        }
+        if s.get("routeId").and_then(Value::as_str) == Some(id)
+            && let Some(root) = s.as_object_mut()
+        {
+            root.insert("routeId".into(), json!("direct"));
         }
         Ok::<_, ()>(())
     })

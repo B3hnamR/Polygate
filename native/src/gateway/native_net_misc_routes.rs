@@ -300,14 +300,7 @@ pub async fn try_handle(
             super::native_proxy_routes::try_handle(state, method, path, body).await
         }
         (&Method::POST, "/admin/proxies/scan") => {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64);
-            Some(ok_json(json!({
-                "ok": true,
-                "ready": state.proxies.ready_count(now),
-                "total": state.proxies.total_count(),
-            })))
+            Some(ok_json(super::native_proxy_scan::start_scan(state, "scan")))
         }
         (&Method::POST, "/admin/relays/remove") => {
             let val = match read_json(body).await {
@@ -336,17 +329,10 @@ pub async fn try_handle(
         }
 
         (&Method::POST, "/admin/proxies/stop") => {
-            Some(ok_json(json!({ "ok": true, "running": false })))
+            Some(ok_json(super::native_proxy_scan::stop_scan()))
         }
         (&Method::POST, "/admin/pool/find") => {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64);
-            Some(ok_json(json!({
-                "ok": true,
-                "ready": state.proxies.ready_count(now),
-                "total": state.proxies.total_count(),
-            })))
+            Some(ok_json(super::native_proxy_scan::start_scan(state, "find")))
         }
         (&Method::POST, "/admin/pool/role") => {
             let val = match read_json(body).await {
@@ -404,11 +390,42 @@ pub async fn try_handle(
                     added += 1;
                 }
             }
-            if val.get("select").and_then(Value::as_bool) == Some(true)
-                && let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir)
+            let select = val.get("select").and_then(Value::as_bool) == Some(true);
+            if let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir)
                 && let Some(root) = settings.as_object_mut()
             {
-                root.insert("routeId".into(), json!("proxy-pool"));
+                let routes = root.entry("routes").or_insert_with(|| json!([]));
+                if let Some(arr) = routes.as_array_mut() {
+                    if !arr
+                        .iter()
+                        .any(|r| r.get("id").and_then(Value::as_str) == Some("proxy-pool"))
+                    {
+                        arr.push(json!({
+                            "id": "proxy-pool",
+                            "name": "Proxy pool",
+                            "kind": "proxy",
+                            "url": "pool://local",
+                            "enabled": true,
+                            "models": [],
+                            "managed": true,
+                        }));
+                    } else if let Some(obj) = arr
+                        .iter_mut()
+                        .find(|r| r.get("id").and_then(Value::as_str) == Some("proxy-pool"))
+                        .and_then(Value::as_object_mut)
+                    {
+                        obj.insert("enabled".into(), json!(true));
+                    }
+                }
+                if !urls.is_empty() {
+                    let pool_cfg = root.entry("proxyPool").or_insert_with(|| json!({}));
+                    if let Some(po) = pool_cfg.as_object_mut() {
+                        po.insert("poolUrls".into(), json!(urls));
+                    }
+                }
+                if select {
+                    root.insert("routeId".into(), json!("proxy-pool"));
+                }
                 let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
             }
             if added > 0 {

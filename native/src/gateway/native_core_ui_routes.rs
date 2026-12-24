@@ -59,6 +59,8 @@ pub fn pool_json(state: &StandaloneState, query: &str) -> Response {
     let all_count = raw_list.len();
     let mut untested_count = 0usize;
     let mut exhausted_count = 0usize;
+    let mut ready_count = 0usize;
+    let mut failed_count = 0usize;
     let mut all_entries: Vec<Value> = raw_list
         .iter()
         .map(|p| {
@@ -75,16 +77,24 @@ pub fn pool_json(state: &StandaloneState, query: &str) -> Response {
             let port = parsed.as_ref().and_then(url::Url::port).unwrap_or(0);
             let healthy = p.enabled && p.cooldown_until_ms <= now;
             let status = if !healthy {
-                exhausted_count += 1;
-                "limited"
+                if p.fail_count > 0 {
+                    failed_count += 1;
+                    "failed"
+                } else {
+                    exhausted_count += 1;
+                    "limited"
+                }
             } else if p.latency_ms.is_some() {
+                ready_count += 1;
                 "ready"
             } else {
                 untested_count += 1;
                 "untested"
             };
+            let masked = super::proxy_pool::mask_proxy_url(&p.url);
             json!({
-                "url": p.url,
+                "id": p.id,
+                "url": masked,
                 "proto": proto,
                 "host": host,
                 "port": port,
@@ -135,9 +145,15 @@ pub fn pool_json(state: &StandaloneState, query: &str) -> Response {
         });
     }
     match param("sort").as_deref() {
-        Some("latency") => all_entries.sort_by_key(|e| {
+        Some("latency" | "best") => all_entries.sort_by_key(|e| {
+            let st_rank = match e.pointer("/health/status").and_then(Value::as_str).unwrap_or("") {
+                "ready" => 0u8,
+                "untested" => 1,
+                "limited" => 2,
+                _ => 3,
+            };
             let l = e.get("latencyMs").and_then(Value::as_u64).unwrap_or(0);
-            if l == 0 { u64::MAX } else { l }
+            (st_rank, if l == 0 { u64::MAX } else { l })
         }),
         Some("host") => all_entries.sort_by(|a, b| {
             a.get("host")
@@ -167,33 +183,15 @@ pub fn pool_json(state: &StandaloneState, query: &str) -> Response {
         "pageSize": page_size,
         "counts": {
             "all": all_count,
-            "ready": ready,
-            "api": 0,
+            "ready": ready_count,
+            "standby": untested_count,
+            "api": ready_count,
             "exhausted": exhausted_count,
-            "failed": 0,
+            "failed": failed_count,
             "untested": untested_count,
         },
-        "job": {
-            "running": false,
-            "phase": "",
-            "total": 0,
-            "done": 0,
-            "ready": ready,
-            "failed": 0,
-            "message": "",
-            "finishedAt": 0,
-            "deep": false,
-        },
-        "list": {
-            "running": false,
-            "kind": "",
-            "phase": "",
-            "total": 0,
-            "done": 0,
-            "passed": 0,
-            "message": "",
-            "finishedAt": 0,
-        },
+        "job": super::native_proxy_scan::job_snapshot(ready),
+        "list": super::native_proxy_scan::list_snapshot(),
         "config": super::native_vpn_status::pool_config(&settings),
         "ready": ready,
         "enabled": true,
@@ -895,9 +893,20 @@ pub async fn try_handle(
                 .unwrap_or("https://cloudflare.com/cdn-cgi/trace");
             let entries: Vec<(String, String)> =
                 if let Some(arr) = val.get("urls").and_then(Value::as_array) {
+                    let pool_list = state.proxies.list();
                     arr.iter()
                         .enumerate()
-                        .filter_map(|(i, v)| v.as_str().map(|u| (format!("url-{i}"), u.to_owned())))
+                        .filter_map(|(i, v)| {
+                            let u = v.as_str()?;
+                            if let Some(e) = pool_list
+                                .iter()
+                                .find(|e| e.url == u || super::proxy_pool::mask_proxy_url(&e.url) == u)
+                            {
+                                Some((e.id.clone(), e.url.clone()))
+                            } else {
+                                Some((format!("url-{i}"), u.to_owned()))
+                            }
+                        })
                         .collect()
                 } else {
                     state

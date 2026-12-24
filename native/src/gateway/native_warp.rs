@@ -242,7 +242,7 @@ async fn start_one_tunnel(
             let mut cmd = Command::new(helper);
             cmd.args(&args)
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .stdin(Stdio::null())
                 .kill_on_drop(true);
             if split.is_empty() {
@@ -254,6 +254,23 @@ async fn start_one_tunnel(
             let mut child = cmd
                 .spawn()
                 .map_err(|e| format!("WARP helper could not be started: {e}"))?;
+            let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+            if let Some(err) = child.stderr.take() {
+                let buf = std::sync::Arc::clone(&stderr_buf);
+                tokio::spawn(async move {
+                    use tokio::io::AsyncBufReadExt;
+                    let mut lines = tokio::io::BufReader::new(err).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if let Ok(mut g) = buf.lock() {
+                            if g.len() > 2000 {
+                                g.clear();
+                            }
+                            g.push_str(line.trim());
+                            g.push('\n');
+                        }
+                    }
+                });
+            }
             let mut alive = false;
             for _ in 0..40 {
                 if let Ok(Some(_)) = child.try_wait() {
@@ -289,12 +306,22 @@ async fn start_one_tunnel(
                 }
             }
             let _ = child.start_kill();
+            let err_tail = stderr_buf
+                .lock()
+                .ok()
+                .map(|g| g.trim().chars().take(160).collect::<String>())
+                .unwrap_or_default();
             tried.push(format!(
-                "{label}: {}",
+                "{label}: {}{}",
                 if alive {
                     "no answer in time"
                 } else {
                     "no SOCKS port opened"
+                },
+                if err_tail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({err_tail})")
                 }
             ));
         }
@@ -316,6 +343,13 @@ fn stop_all_sync() {
         rt.egress = None;
         rt.state = "disconnected".to_owned();
     }
+}
+
+pub fn is_running() -> bool {
+    runtime()
+        .lock()
+        .ok()
+        .is_some_and(|rt| !rt.tunnels.is_empty())
 }
 
 pub fn pick_live_port(settings: &Value) -> Option<u16> {
@@ -579,8 +613,15 @@ pub fn apply_settings(state: &StandaloneState, patch: Value) -> (u16, Value) {
                 "autoStart" => {
                     dst.insert("autoStart".into(), json!(v.as_bool().unwrap_or(false)));
                 }
-                "helperPath" | "endpoint" | "split" => {
+                "endpoint" | "split" => {
                     dst.insert(k.clone(), v.clone());
+                }
+                "helperPath" => {
+                    let p = v.as_str().unwrap_or("").trim();
+                    if !p.is_empty() && !Path::new(p).is_file() {
+                        return Err("WARP helper path does not exist.");
+                    }
+                    dst.insert(k.clone(), json!(p));
                 }
                 _ => {}
             }

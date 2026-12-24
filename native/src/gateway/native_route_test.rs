@@ -55,7 +55,14 @@ fn route_display_name(settings: &Value, route_id: &str) -> String {
         .to_owned()
 }
 
-fn persist_route_result(state_dir: &std::path::Path, route_id: &str, ok: bool, status: u16, latency_ms: u64) {
+fn persist_route_result(
+    state_dir: &std::path::Path,
+    route_id: &str,
+    ok: bool,
+    status: u16,
+    chat: &str,
+    latency_ms: u64,
+) {
     let _ = crate::storage::update_settings(state_dir, |s| {
         if let Some(r) = s
             .get_mut("routes")
@@ -66,18 +73,23 @@ fn persist_route_result(state_dir: &std::path::Path, route_id: &str, ok: bool, s
             })
             .and_then(Value::as_object_mut)
         {
-            r.insert(
-                "status".into(),
-                json!(if ok {
-                    "healthy".to_owned()
-                } else if status == 0 || status == 502 {
-                    "unreachable".to_owned()
-                } else {
-                    format!("HTTP {status}")
-                }),
-            );
+            let healthy = ok && status < 400 && chat == "ok";
+            let label = if healthy {
+                "healthy".to_owned()
+            } else if chat == "used-up" {
+                "used-up".to_owned()
+            } else if chat == "limited" {
+                "limited".to_owned()
+            } else if chat == "refused" {
+                "refused".to_owned()
+            } else if status == 0 || status == 502 {
+                "unreachable".to_owned()
+            } else {
+                format!("HTTP {status}")
+            };
+            r.insert("status".into(), json!(label));
             r.insert("latency".into(), json!(latency_ms));
-            if ok && status < 500 {
+            if healthy {
                 r.insert("failures".into(), json!(0));
                 r.insert("opened".into(), json!(0));
                 r.remove("cooldownUntil");
@@ -465,6 +477,39 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
                 }
             });
             let regions = join_all(futs).await;
+            for reg in &regions {
+                let ip = reg.get("exitIp").and_then(Value::as_str).unwrap_or("");
+                if !ip.is_empty() {
+                    match reg.get("chat").and_then(Value::as_str).unwrap_or("") {
+                        "ok" => {
+                            super::native_vpn_common::clear_ip_marks(
+                                &state.backend.state_dir,
+                                vk,
+                                ip,
+                            );
+                        }
+                        "used-up" => {
+                            super::native_vpn_common::mark_spent(
+                                &state.backend.state_dir,
+                                vk,
+                                ip,
+                                6 * 3_600_000,
+                                now,
+                            );
+                        }
+                        "limited" => {
+                            super::native_vpn_common::mark_kilo_limited(
+                                &state.backend.state_dir,
+                                vk,
+                                ip,
+                                3_600_000,
+                                now,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
             let total = regions.len();
             let ok_cnt = regions.iter().filter(|r| r["chat"] == "ok").count();
             let used_cnt = regions.iter().filter(|r| r["chat"] == "used-up").count();
@@ -501,7 +546,14 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
             } else {
                 format!("{route_name}: tested {total} location(s); none answered.")
             };
-            persist_route_result(&state.backend.state_dir, route_id, any_ok, agg_status, best_ms);
+            persist_route_result(
+                &state.backend.state_dir,
+                route_id,
+                any_ok,
+                agg_status,
+                agg_chat,
+                best_ms,
+            );
             return (
                 StatusCode::OK,
                 json!({
@@ -526,7 +578,7 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
     ) {
         Ok((_, e)) => e,
         Err(e) => {
-            persist_route_result(&state.backend.state_dir, route_id, false, 502, 0);
+            persist_route_result(&state.backend.state_dir, route_id, false, 502, "unknown", 0);
             return (
                 StatusCode::OK,
                 json!({
@@ -549,6 +601,7 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
         route_id,
         res["ok"].as_bool().unwrap_or(false),
         res["status"].as_u64().unwrap_or(0) as u16,
+        res["chat"].as_str().unwrap_or("unknown"),
         res["latency"].as_u64().unwrap_or(0),
     );
     (StatusCode::OK, res)
