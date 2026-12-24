@@ -115,6 +115,8 @@ mod native_protocols;
 mod native_provider_import;
 mod native_provider_snapshots;
 mod native_provider_ui_routes;
+mod native_pool_funnel;
+mod native_proxy_parser;
 mod native_proxy_routes;
 mod native_proxy_scan;
 mod native_qw_signup;

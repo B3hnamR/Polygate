@@ -531,7 +531,11 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .json()
         .await
         .unwrap();
-    assert_eq!(imp["imported"], 2);
+    assert_eq!(imp["ok"], true);
+    assert_eq!(imp["running"], true);
+    let (parsed, _) = super::native_proxy_parser::parse_proxy_text("127.0.0.1:1081\n127.0.0.1:1082:u:p", "socks5", false);
+    assert_eq!(parsed.len(), 2);
+    assert!(parsed.iter().any(|c| c.proxy == "socks5://u:p@127.0.0.1:1082"));
     let srcs: Value = client
         .post(format!("{base}/admin/proxies/sources"))
         .header("authorization", auth)

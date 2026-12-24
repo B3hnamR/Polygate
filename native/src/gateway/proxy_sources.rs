@@ -47,7 +47,7 @@ pub const PROXY_SOURCES: &[(&str, &str)] = &[
 pub const DEEPAI_PROXY_SOURCES: &[(&str, &str)] = &[
     ("http", "https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/http.txt"),
     ("https", "https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/https.txt"),
-    ("socks5", "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt"),
+    ("socks5", "https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/socks5.txt"),
     ("http", "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt"),
     ("socks5", "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt"),
     ("socks5", "https://raw.githubusercontent.com/hookzof/socks5_list/master/proxy.txt"),

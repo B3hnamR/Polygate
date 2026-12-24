@@ -40,26 +40,65 @@ pub fn pool_json(state: &StandaloneState, query: &str) -> Response {
         })
     };
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let cfg = super::native_vpn_status::pool_config(&settings);
+    let gate_ms = cfg
+        .get("apiMaxLatencyMs")
+        .and_then(Value::as_u64)
+        .unwrap_or(2_500);
+    let deep_test = cfg
+        .get("deepTest")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let standby_target = cfg
+        .get("standbyTarget")
+        .and_then(Value::as_u64)
+        .unwrap_or(5);
+    let standby_enabled = cfg
+        .get("standby")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let fresh_ms = settings
+        .pointer("/pool/standbyFreshMinutes")
+        .and_then(Value::as_u64)
+        .unwrap_or(20)
+        .saturating_mul(60_000);
     let route_id = settings
         .get("routeId")
         .and_then(Value::as_str)
         .unwrap_or("direct");
-    let prev_route = settings
+    let pool_route = settings
+        .get("routes")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some("proxy-pool"))
+        });
+    let route_attached = pool_route
+        .and_then(|r| r.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let prev_id = settings
         .get("previousRouteId")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty() && *s != "proxy-pool")
-        .unwrap_or(if route_id == "proxy-pool" {
-            "direct"
-        } else {
-            route_id
-        });
-    let ready = state.proxies.ready_count(now);
+        .unwrap_or("direct");
+    let prev_name = settings
+        .get("routes")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(prev_id))
+        })
+        .and_then(|r| r.get("name").and_then(Value::as_str))
+        .unwrap_or("Direct connection");
     let raw_list = state.proxies.list();
     let all_count = raw_list.len();
     let mut untested_count = 0usize;
+    let mut api_count = 0usize;
     let mut exhausted_count = 0usize;
     let mut ready_count = 0usize;
     let mut failed_count = 0usize;
+    let mut clean_exits = std::collections::HashSet::<String>::new();
     let mut all_entries: Vec<Value> = raw_list
         .iter()
         .map(|p| {
@@ -68,24 +107,40 @@ pub fn pool_json(state: &StandaloneState, query: &str) -> Response {
                 .as_ref()
                 .map_or("http", url::Url::scheme)
                 .to_ascii_lowercase();
+            let proto = if proto == "socks5h" { "socks5".to_owned() } else { proto };
             let host = parsed
                 .as_ref()
                 .and_then(url::Url::host_str)
                 .unwrap_or("")
                 .to_owned();
             let port = parsed.as_ref().and_then(url::Url::port).unwrap_or(0);
-            let healthy = p.enabled && p.cooldown_until_ms <= now;
-            let status = if !healthy {
-                if p.fail_count > 0 {
-                    failed_count += 1;
-                    "failed"
-                } else {
-                    exhausted_count += 1;
-                    "limited"
-                }
-            } else if p.latency_ms.is_some() {
+            let api_ok = p.api_ok == Some(true) && p.api_latency_ms <= gate_ms;
+            let usable = super::proxy_pool::is_entry_usable(p, deep_test, now);
+            let st_name = if !p.status.is_empty() {
+                p.status.as_str()
+            } else if p.fail_count > 0 && p.cooldown_until_ms > now {
+                "unreachable"
+            } else {
+                "untested"
+            };
+            let stage = if usable {
                 ready_count += 1;
+                if p.checked_at + fresh_ms > now {
+                    clean_exits.insert(p.exit_key());
+                }
                 "ready"
+            } else if p.exhausted_until_ms > now {
+                exhausted_count += 1;
+                "exhausted"
+            } else if matches!(st_name, "unreachable" | "blocked" | "bad" | "limited")
+                || p.api_ok == Some(false)
+                || (p.api_ok == Some(true) && !api_ok)
+            {
+                failed_count += 1;
+                "failed"
+            } else if api_ok {
+                api_count += 1;
+                "api"
             } else {
                 untested_count += 1;
                 "untested"
@@ -97,31 +152,29 @@ pub fn pool_json(state: &StandaloneState, query: &str) -> Response {
                 "proto": proto,
                 "host": host,
                 "port": port,
+                "exitIp": p.exit_ip,
                 "latencyMs": p.latency_ms.unwrap_or(0),
-                "stage": if p.latency_ms.is_some() { "api" } else { "untested" },
+                "stage": stage,
                 "health": {
-                    "status": status,
+                    "status": st_name,
                     "latency": p.latency_ms.unwrap_or(0),
-                    "checkedAt": 0,
-                    "deep": false,
-                    "error": "",
+                    "checkedAt": p.checked_at,
+                    "deep": p.deep,
+                    "error": p.error,
                     "coolUntil": p.cooldown_until_ms,
+                    "exhaustedUntil": p.exhausted_until_ms,
+                    "api": p.api_ok.map(|ok| json!({
+                        "ok": ok,
+                        "latency": p.api_latency_ms,
+                        "at": p.api_checked_at,
+                    })),
                 },
             })
         })
         .collect();
     let tab = param("tab").unwrap_or_default().to_ascii_lowercase();
     if !tab.is_empty() && tab != "all" {
-        all_entries.retain(|e| {
-            let st = e.pointer("/health/status").and_then(Value::as_str).unwrap_or("");
-            match tab.as_str() {
-                "ready" | "api" => st == "ready",
-                "exhausted" | "limited" => st == "limited",
-                "untested" => st == "untested",
-                "failed" => st == "failed",
-                _ => true,
-            }
-        });
+        all_entries.retain(|e| e.get("stage").and_then(Value::as_str) == Some(tab.as_str()));
     }
     if let Some(proto_f) = param("proto").map(|s| s.to_ascii_lowercase()).filter(|s| !s.is_empty() && s != "all") {
         all_entries.retain(|e| {
@@ -141,18 +194,24 @@ pub fn pool_json(state: &StandaloneState, query: &str) -> Response {
                 || e.get("host")
                     .and_then(Value::as_str)
                     .is_some_and(|h| h.to_ascii_lowercase().contains(&q))
+                || e.get("exitIp")
+                    .and_then(Value::as_str)
+                    .is_some_and(|ip| ip.to_ascii_lowercase().contains(&q))
         });
     }
     match param("sort").as_deref() {
-        Some("latency" | "best") => all_entries.sort_by_key(|e| {
-            let st_rank = match e.pointer("/health/status").and_then(Value::as_str).unwrap_or("") {
-                "ready" => 0u8,
-                "untested" => 1,
-                "limited" => 2,
-                _ => 3,
-            };
+        Some("api") => all_entries.sort_by_key(|e| {
+            let ok = e.pointer("/health/api/ok").and_then(Value::as_bool).unwrap_or(false);
+            let l = e.pointer("/health/api/latency").and_then(Value::as_u64).unwrap_or(0);
+            if ok && l > 0 { l } else { u64::MAX }
+        }),
+        Some("model") => all_entries.sort_by_key(|e| {
+            let l = e.pointer("/health/latency").and_then(Value::as_u64).unwrap_or(0);
+            if l == 0 { u64::MAX } else { l }
+        }),
+        Some("latency") => all_entries.sort_by_key(|e| {
             let l = e.get("latencyMs").and_then(Value::as_u64).unwrap_or(0);
-            (st_rank, if l == 0 { u64::MAX } else { l })
+            if l == 0 { u64::MAX } else { l }
         }),
         Some("host") => all_entries.sort_by(|a, b| {
             a.get("host")
@@ -160,13 +219,28 @@ pub fn pool_json(state: &StandaloneState, query: &str) -> Response {
                 .unwrap_or("")
                 .cmp(b.get("host").and_then(Value::as_str).unwrap_or(""))
         }),
-        _ => {}
+        _ => all_entries.sort_by_key(|e| {
+            let st_rank = match e.get("stage").and_then(Value::as_str).unwrap_or("") {
+                "ready" => 0u8,
+                "api" => 1,
+                "untested" => 2,
+                "exhausted" => 3,
+                _ => 4,
+            };
+            let api_l = e
+                .pointer("/health/api")
+                .filter(|v| v.get("ok").and_then(Value::as_bool) == Some(true))
+                .and_then(|v| v.get("latency").and_then(Value::as_u64))
+                .unwrap_or(u64::MAX);
+            let l = e.get("latencyMs").and_then(Value::as_u64).unwrap_or(0);
+            (st_rank, api_l, if l == 0 { u64::MAX } else { l })
+        }),
     }
     let filtered_total = all_entries.len();
     let page_size = param("pageSize")
         .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(25)
-        .clamp(1, 200);
+        .unwrap_or(50)
+        .clamp(10, 500);
     let pages = filtered_total.div_ceil(page_size).max(1);
     let page = param("page")
         .and_then(|s| s.parse::<usize>().ok())
@@ -183,31 +257,32 @@ pub fn pool_json(state: &StandaloneState, query: &str) -> Response {
         "counts": {
             "all": all_count,
             "ready": ready_count,
-            "standby": untested_count,
-            "api": ready_count,
+            "api": api_count,
             "exhausted": exhausted_count,
             "failed": failed_count,
             "untested": untested_count,
         },
-        "job": super::native_proxy_scan::job_snapshot(ready),
+        "job": super::native_proxy_scan::job_snapshot(ready_count),
         "list": super::native_proxy_scan::list_snapshot(),
-        "config": super::native_vpn_status::pool_config(&settings),
-        "ready": ready,
+        "config": cfg,
+        "ready": ready_count,
         "enabled": true,
+        "standby": {
+            "clean": clean_exits.len(),
+            "ready": ready_count,
+            "exhausted": exhausted_count,
+            "target": standby_target,
+            "enabled": standby_enabled,
+            "testing": false,
+            "total": all_count,
+            "warm": 0,
+        },
         "route": {
-            "attached": all_count > 0,
-            "active": route_id == "proxy-pool",
-            "previous": prev_route,
+            "attached": route_attached,
+            "active": route_attached && route_id == "proxy-pool",
+            "previous": prev_name,
         },
-        "api": {
-            "running": false,
-            "at": 0,
-            "checked": 0,
-            "passed": 0,
-            "message": "",
-            "gate": 2500,
-            "url": "",
-        },
+        "api": super::native_proxy_scan::api_snapshot(gate_ms),
     }))
 }
 
@@ -719,6 +794,20 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
+            if val.get("target").is_none() {
+                let deep = val.get("deep").and_then(Value::as_bool).unwrap_or(true);
+                let urls: Option<Vec<String>> = val.get("urls").and_then(Value::as_array).map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .take(1_000)
+                        .collect()
+                });
+                let api_stage = urls.is_none();
+                return Some(ok_json(super::native_proxy_scan::start_opencode_test(
+                    state, deep, api_stage, None, urls,
+                )));
+            }
             let target = val
                 .get("target")
                 .and_then(Value::as_str)
@@ -800,7 +889,9 @@ pub async fn try_handle(
                 "results": results,
             })))
         }
-        (&Method::POST, "/admin/pool/stop") => Some(ok_json(json!({ "ok": true }))),
+        (&Method::POST, "/admin/pool/stop") => {
+            Some(ok_json(super::native_proxy_scan::stop_scan()))
+        }
         _ => super::native_net_misc_routes::try_handle(state, method, path, body).await,
     }
 }

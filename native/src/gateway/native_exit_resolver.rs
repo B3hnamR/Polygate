@@ -19,12 +19,21 @@ pub fn resolve_exit(
 
     if route_id == "proxy-pool" {
         let mode = settings
-            .pointer("/proxyPool/mode")
+            .pointer("/pool/mode")
+            .or_else(|| settings.pointer("/proxyPool/mode"))
             .and_then(Value::as_str)
-            .unwrap_or("auto");
-        let selected_urls: Vec<String> = settings
-            .pointer("/proxyPool/poolUrls")
+            .unwrap_or("ready");
+        let route_urls = settings
+            .get("routes")
             .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|r| r.get("id").and_then(Value::as_str) == Some("proxy-pool"))
+            })
+            .and_then(|r| r.get("poolUrls"))
+            .and_then(Value::as_array);
+        let selected_urls: Vec<String> = route_urls
+            .or_else(|| settings.pointer("/proxyPool/poolUrls").and_then(Value::as_array))
             .map(|a| {
                 a.iter()
                     .filter_map(Value::as_str)
@@ -37,7 +46,14 @@ pub fn resolve_exit(
                 .list()
                 .into_iter()
                 .filter(|p| {
-                    p.enabled && p.cooldown_until_ms <= now_ms && selected_urls.contains(&p.url)
+                    p.enabled
+                        && p.cooldown_until_ms <= now_ms
+                        && p.exhausted_until_ms <= now_ms
+                        && selected_urls.iter().any(|u| {
+                            u == &p.url
+                                || u == &super::proxy_pool::mask_proxy_url(&p.url)
+                                || u == &super::proxy_pool::bare_proxy_key(&p.url)
+                        })
                 })
                 .min_by_key(|p| p.latency_ms.unwrap_or(u64::MAX))
         } else {

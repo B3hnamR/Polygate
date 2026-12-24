@@ -307,7 +307,15 @@ pub async fn try_handle(
             super::native_proxy_routes::try_handle(state, method, path, body).await
         }
         (&Method::POST, "/admin/proxies/scan") => {
-            Some(ok_json(super::native_proxy_scan::start_scan(state, "scan")))
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let provider = val
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("none");
+            let select = val.get("select").and_then(Value::as_bool).unwrap_or(false);
+            Some(ok_json(super::native_proxy_scan::start_alive_scan(
+                state, provider, select,
+            )))
         }
         (&Method::POST, "/admin/relays/remove") => {
             let val = match read_json(body).await {
@@ -339,7 +347,15 @@ pub async fn try_handle(
             Some(ok_json(super::native_proxy_scan::stop_scan()))
         }
         (&Method::POST, "/admin/pool/find") => {
-            Some(ok_json(super::native_proxy_scan::start_scan(state, "find")))
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let select = val.get("select").and_then(Value::as_bool).unwrap_or(false);
+            Some(ok_json(super::native_proxy_scan::start_opencode_test(
+                state,
+                true,
+                true,
+                Some(select),
+                None,
+            )))
         }
         (&Method::POST, "/admin/pool/role") => {
             let val = match read_json(body).await {
@@ -398,43 +414,15 @@ pub async fn try_handle(
                 }
             }
             let select = val.get("select").and_then(Value::as_bool) == Some(true);
-            if let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir)
-                && let Some(root) = settings.as_object_mut()
-            {
-                let routes = root.entry("routes").or_insert_with(|| json!([]));
-                if let Some(arr) = routes.as_array_mut() {
-                    if !arr
-                        .iter()
-                        .any(|r| r.get("id").and_then(Value::as_str) == Some("proxy-pool"))
-                    {
-                        arr.push(json!({
-                            "id": "proxy-pool",
-                            "name": "Proxy pool",
-                            "kind": "proxy",
-                            "url": "pool://local",
-                            "enabled": true,
-                            "models": [],
-                            "managed": true,
-                        }));
-                    } else if let Some(obj) = arr
-                        .iter_mut()
-                        .find(|r| r.get("id").and_then(Value::as_str) == Some("proxy-pool"))
-                        .and_then(Value::as_object_mut)
-                    {
-                        obj.insert("enabled".into(), json!(true));
-                    }
-                }
-                if !urls.is_empty() {
-                    let pool_cfg = root.entry("proxyPool").or_insert_with(|| json!({}));
-                    if let Some(po) = pool_cfg.as_object_mut() {
-                        po.insert("poolUrls".into(), json!(urls));
-                    }
-                }
-                if select {
-                    root.insert("routeId".into(), json!("proxy-pool"));
-                }
-                let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
-            }
+            let mode = match super::native_proxy_scan::attach_pool_route(
+                &state.backend.state_dir,
+                (!urls.is_empty()).then_some(urls.as_slice()),
+                state.proxies.total_count(),
+                select,
+            ) {
+                Ok(m) => m,
+                Err(e) => return Some(bad_req(e)),
+            };
             if added > 0 {
                 let _ = state
                     .proxies
@@ -444,6 +432,8 @@ pub async fn try_handle(
                 "ok": true,
                 "attached": true,
                 "added": added,
+                "selected": if mode == "selected" { urls.len() } else { state.proxies.total_count() },
+                "mode": mode,
                 "total": state.proxies.total_count(),
             })))
         }

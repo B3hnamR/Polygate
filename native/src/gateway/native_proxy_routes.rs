@@ -91,8 +91,27 @@ pub async fn try_handle(
                 .get("proto")
                 .and_then(Value::as_str)
                 .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| matches!(s.as_str(), "http" | "https" | "socks4" | "socks5" | "socks5h"))
-                .unwrap_or_else(|| "http".to_owned());
+                .filter(|s| matches!(s.as_str(), "all" | "http" | "https" | "socks4" | "socks5" | "socks5h"))
+                .unwrap_or_else(|| "all".to_owned());
+            if let Some(text) = val.get("text").and_then(Value::as_str).filter(|t| !t.trim().is_empty())
+                && val.get("proxies").is_none()
+                && val.get("url").is_none()
+            {
+                let provider = val
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none")
+                    .to_owned();
+                let select = val.get("select").and_then(Value::as_bool).unwrap_or(false);
+                return Some(ok_json(super::native_proxy_scan::start_import_scan(
+                    state,
+                    text.to_owned(),
+                    proto,
+                    provider,
+                    select,
+                )));
+            }
+            let proto = if proto == "all" { "http".to_owned() } else { proto };
             let mut added = 0usize;
             let mut candidates: Vec<String> = Vec::new();
             if let Some(text) = val.get("text").and_then(Value::as_str) {
@@ -205,11 +224,7 @@ pub async fn try_handle(
             } else if let Some(urls) = val.get("urls").and_then(Value::as_array) {
                 let set: std::collections::HashSet<&str> =
                     urls.iter().filter_map(Value::as_str).collect();
-                for p in state.proxies.list() {
-                    if set.contains(p.url.as_str()) && state.proxies.remove(&p.id) {
-                        removed_count += 1;
-                    }
-                }
+                removed_count = state.proxies.remove_by_url_or_masked(&set);
             } else if let Some(id) = val.get("id").and_then(Value::as_str)
                 && state.proxies.remove(id)
             {
@@ -292,8 +307,8 @@ pub async fn try_handle(
                 .get("proto")
                 .and_then(Value::as_str)
                 .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| matches!(s.as_str(), "http" | "https" | "socks4" | "socks5" | "socks5h"))
-                .unwrap_or_else(|| "http".to_owned());
+                .filter(|s| matches!(s.as_str(), "all" | "http" | "https" | "socks4" | "socks5" | "socks5h"))
+                .unwrap_or_else(|| "all".to_owned());
             let parsed = match url::Url::parse(target) {
                 Ok(u) if matches!(u.scheme(), "http" | "https") => u,
                 _ => return Some(bad_req("invalid_url")),
@@ -301,59 +316,24 @@ pub async fn try_handle(
             if is_private_host(parsed.host_str().unwrap_or("")) {
                 return Some(bad_req("blocked_private_host"));
             }
-            match state
-                .backend
-                .client
-                .get(parsed)
-                .timeout(std::time::Duration::from_secs(10))
-                .send()
-                .await
-            {
-                Ok(resp) => {
-                    let status = resp.status().as_u16();
-                    let text = resp.text().await.unwrap_or_default();
-                    let text = if text.len() > 4 * 1024 * 1024 {
-                        &text[..text.floor_char_boundary(4 * 1024 * 1024)]
-                    } else {
-                        &text
-                    };
-                    let mut by_proto = serde_json::Map::new();
-                    let mut sample = Vec::new();
-                    let mut count = 0usize;
-                    for raw in text.lines() {
-                        let line = raw.trim();
-                        if line.is_empty() || line.starts_with('#') {
-                            continue;
-                        }
-                        let cand = normalize_proxy_candidate(line, &proto_hint);
-                        if proxy_pool::validate_proxy_url(&cand).is_ok() {
-                            count += 1;
-                            if sample.len() < 5 {
-                                sample.push(json!(cand));
-                            }
-                            let proto = cand
-                                .split("://")
-                                .next()
-                                .unwrap_or("http")
-                                .to_ascii_lowercase();
-                            let prev = by_proto.get(&proto).and_then(Value::as_u64).unwrap_or(0);
-                            by_proto.insert(proto, json!(prev + 1));
-                        }
-                    }
-                    Some(ok_json(json!({
-                        "count": count,
-                        "byProtocol": Value::Object(by_proto),
-                        "error": if (200..300).contains(&status) { "" } else { "HTTP error" },
-                        "sample": sample,
-                    })))
+            let (found, err) =
+                super::native_proxy_parser::fetch_list(&state.backend.client, target, &proto_hint)
+                    .await;
+            let mut by_proto = serde_json::Map::new();
+            let mut sample = Vec::new();
+            for c in &found {
+                if sample.len() < 5 {
+                    sample.push(json!(c.url));
                 }
-                Err(e) => Some(ok_json(json!({
-                    "count": 0,
-                    "byProtocol": {},
-                    "error": e.to_string(),
-                    "sample": [],
-                }))),
+                let prev = by_proto.get(&c.proto).and_then(Value::as_u64).unwrap_or(0);
+                by_proto.insert(c.proto.clone(), json!(prev + 1));
             }
+            Some(ok_json(json!({
+                "count": found.len(),
+                "byProtocol": Value::Object(by_proto),
+                "error": err.unwrap_or_default(),
+                "sample": sample,
+            })))
         }
         (&Method::GET, "/admin/surfshark/keys") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));

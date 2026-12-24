@@ -77,16 +77,16 @@ pub fn surfshark_status(_state: &StandaloneState, settings: &Value) -> Value {
 pub fn pool_config(settings: &Value) -> Value {
     let p = settings.get("pool");
     json!({
-        "mode": str_or(p, "mode", "standby"),
-        "deepTest": bool_or(p, "deepTest", false),
-        "recheckMinutes": u64_or(p, "recheckMinutes", 15),
-        "maxTested": u64_or(p, "maxTested", 50),
-        "concurrency": u64_or(p, "concurrency", 8),
+        "mode": str_or(p, "mode", "ready"),
+        "deepTest": bool_or(p, "deepTest", true),
+        "recheckMinutes": u64_or(p, "recheckMinutes", 30),
+        "maxTested": u64_or(p, "maxTested", 60),
+        "concurrency": u64_or(p, "concurrency", 6),
         "retries": u64_or(p, "retries", 3),
-        "standby": bool_or(p, "standby", false),
+        "standby": bool_or(p, "standby", true),
         "standbyTarget": u64_or(p, "standbyTarget", 5),
         "apiMaxLatencyMs": u64_or(p, "apiMaxLatencyMs", 2500),
         "apiTimeoutSec": u64_or(p, "apiTimeoutSec", 8),
-        "keepWarm": bool_or(p, "keepWarm", false),
+        "keepWarm": bool_or(p, "keepWarm", true),
     })
 }
