@@ -401,6 +401,7 @@ pub(super) fn start_region(state_dir: &Path, settings: &Value, region: &str) -> 
             return Err(format!("The WireGuard client could not start: {e}"));
         }
     };
+    super::native_vpn_common::bind_child_to_job(&child);
     if let Some(out) = child.stdout.take() {
         spawn_log_reader(out, state_dir.to_path_buf(), region.to_owned(), port, epoch);
     }

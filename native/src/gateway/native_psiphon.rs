@@ -219,6 +219,10 @@ fn spawn_notice_reader<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
         let mut lines = BufReader::new(reader).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             let Ok(notice) = serde_json::from_str::<Value>(&line) else {
+                let msg = line.trim();
+                if !msg.is_empty() && let Ok(mut rt) = runtime().lock() && rt.epoch == epoch && let Some(inst) = rt.instances.get_mut(&region) && inst.error.is_empty() {
+                    inst.error = msg.chars().take(300).collect();
+                }
                 continue;
             };
             let ntype = notice
@@ -330,6 +334,7 @@ fn start_region(state_dir: &Path, region: &str, fresh: bool) -> Result<(), Strin
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("The Psiphon client could not start: {e}"))?;
+    super::native_vpn_common::bind_child_to_job(&child);
     if let Some(out) = child.stdout.take() {
         spawn_notice_reader(out, state_dir.to_path_buf(), region.to_owned(), port, epoch);
     }
@@ -354,7 +359,7 @@ fn start_region(state_dir: &Path, region: &str, fresh: bool) -> Result<(), Strin
     Ok(())
 }
 
-fn stop_all_sync() {
+pub(super) fn stop_all_sync() {
     if let Ok(mut rt) = runtime().lock() {
         rt.epoch = rt.epoch.wrapping_add(1);
         for (_, mut inst) in rt.instances.drain() {
@@ -621,6 +626,7 @@ pub async fn update_nodes(state: &StandaloneState) -> (u16, Value) {
             .kill_on_drop(true);
         hide_window(&mut cmd);
         let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        super::native_vpn_common::bind_child_to_job(&child);
         let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(256);
         if let Some(out) = child.stdout.take() {
             let tx_out = tx.clone();
@@ -884,7 +890,16 @@ pub fn status(settings: &Value) -> Value {
 
     let (running, live, busy, last_error, region_rows) = runtime()
         .lock()
-        .map(|rt| {
+        .map(|mut rt| {
+            for inst in rt.instances.values_mut() {
+                if let Some(ref mut c) = inst.child && let Ok(Some(exit)) = c.try_wait() {
+                    inst.child = None;
+                    inst.state = "failed".to_owned();
+                    if inst.error.is_empty() {
+                        inst.error = format!("The Psiphon client stopped (code {})", exit.code().map_or_else(|| "?".to_owned(), |n| n.to_string()));
+                    }
+                }
+            }
             let live = rt
                 .instances
                 .values()

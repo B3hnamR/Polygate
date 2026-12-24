@@ -242,6 +242,7 @@ pub struct Gateway {
 }
 impl Drop for Gateway {
     fn drop(&mut self) {
+        self.stop_vpns();
         native_tls_server::stop();
         self.server.abort();
         self.save_usage();
@@ -254,6 +255,13 @@ impl Drop for Gateway {
     }
 }
 impl Gateway {
+    fn stop_vpns(&self) {
+        native_psiphon::stop_all_sync();
+        native_warp::stop_all_sync();
+        if let Some((_, state_dir)) = &self.usage {
+            native_surfshark::stop_all_sync(state_dir);
+        }
+    }
     /// Key usage is saved a few seconds late, so the last of it goes out here.
     fn save_usage(&self) {
         if let Some((keys, state_dir)) = &self.usage {
@@ -261,6 +269,7 @@ impl Gateway {
         }
     }
     pub async fn stop(&mut self) {
+        self.stop_vpns();
         native_tls_server::stop();
         self.server.abort();
         // Keep the pipe serving outstanding SQLite and ledger replies until exit.

@@ -751,3 +751,70 @@ pub fn reconcile_routes_on_boot(state_dir: &Path) {
         }
     }
 }
+
+#[cfg(windows)]
+fn vpn_job_handle() -> Option<usize> {
+    use windows_sys::Win32::System::JobObjects::{
+        CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+    static JOB: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *JOB.get_or_init(|| {
+        // SAFETY: null attributes create an unnamed, non-inheritable job handle kept open for the
+        // process lifetime so Windows terminates bound VPN children on any exit or crash.
+        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if raw.is_null() {
+            return None;
+        }
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: raw is a valid job handle and limits matches the documented struct layout/size.
+        let ok = unsafe {
+            SetInformationJobObject(
+                raw,
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&limits).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            ) != 0
+        };
+        if ok {
+            Some(raw as usize)
+        } else {
+            None
+        }
+    })
+}
+
+/// Assigns a spawned VPN helper process to a process-lifetime Windows Job Object configured with
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so it cannot survive after `polygate-v2.exe` exits.
+pub fn bind_child_to_job(child: &tokio::process::Child) {
+    #[cfg(windows)]
+    {
+        if let (Some(job_raw), Some(child_raw)) = (vpn_job_handle(), child.raw_handle()) {
+            // SAFETY: both handles are valid and owned by this process / child respectively.
+            unsafe {
+                let _ = windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(
+                    job_raw as _,
+                    child_raw as _,
+                );
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vpn_job_handle_initializes_cleanly() {
+        #[cfg(windows)]
+        assert!(vpn_job_handle().is_some());
+        #[cfg(not(windows))]
+        let _ = bind_child_to_job;
+    }
+}

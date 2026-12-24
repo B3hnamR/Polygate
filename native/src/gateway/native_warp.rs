@@ -254,6 +254,7 @@ async fn start_one_tunnel(
             let mut child = cmd
                 .spawn()
                 .map_err(|e| format!("WARP helper could not be started: {e}"))?;
+            super::native_vpn_common::bind_child_to_job(&child);
             let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
             if let Some(err) = child.stderr.take() {
                 let buf = std::sync::Arc::clone(&stderr_buf);
@@ -332,7 +333,7 @@ async fn start_one_tunnel(
     ))
 }
 
-fn stop_all_sync() {
+pub(super) fn stop_all_sync() {
     if let Ok(mut rt) = runtime().lock() {
         rt.epoch = rt.epoch.wrapping_add(1);
         for (_, mut t) in rt.tunnels.drain() {
