@@ -252,6 +252,26 @@ fn save_provider_settings(state: &StandaloneState, provider: &str, val: Value) -
                     }
                 }
             }
+            if provider == "zai"
+                && let Some(src) = val.as_object()
+            {
+                for k in [
+                    "poolMode",
+                    "strategy",
+                    "active",
+                    "glm54Reasoning",
+                    "glm54Guidance",
+                    "allowTokenRefresh",
+                    "refreshLeadSec",
+                    "balancePollSec",
+                    "pacingMs",
+                    "clientVersion",
+                ] {
+                    if let Some(v) = src.get(k) {
+                        obj.insert(k.to_owned(), v.clone());
+                    }
+                }
+            }
             let slot = obj.entry("settings").or_insert_with(|| json!({}));
             super::native_zai_batch::merge_json(slot, val);
         }
@@ -275,7 +295,17 @@ fn save_provider_settings(state: &StandaloneState, provider: &str, val: Value) -
         Ok::<_, &'static str>(())
     });
     match res {
-        Ok(Ok(())) => ok_json(snap),
+        Ok(Ok(())) => {
+            if provider == "zai" {
+                let mut sum = super::native_zai_balance::zai_summary(state);
+                if let Some(o) = sum.as_object_mut() {
+                    o.insert("ok".into(), json!(true));
+                }
+                ok_json(sum)
+            } else {
+                ok_json(snap)
+            }
+        }
         Ok(Err(e)) => bad_req(e),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => bad_req("no_settings"),
         Err(_) => super::direct::json_response(
@@ -795,7 +825,14 @@ pub async fn try_handle(
             ))
         }
         (&Method::POST, "/admin/zai/purge-drained") => {
+            let val = read_json(body).await.unwrap_or(json!({}));
+            let include_dead = val.get("includeDead").and_then(Value::as_bool).unwrap_or(false);
+            let reviewed: Option<std::collections::HashSet<String>> = val
+                .get("reviewed")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
             let mut removed = 0usize;
+            let mut unknown_kept = 0usize;
             let mut snap_for_pool = Value::Null;
             let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
                 if let Some(arr) = settings
@@ -803,8 +840,32 @@ pub async fn try_handle(
                     .and_then(|z| z.get_mut("accounts"))
                     .and_then(Value::as_array_mut)
                 {
+                    let now = now_ms();
                     let before = arr.len();
-                    arr.retain(|a| !a.get("exceeded").and_then(Value::as_bool).unwrap_or(false));
+                    arr.retain(|a| {
+                        let id = a.get("id").and_then(Value::as_str).unwrap_or("");
+                        let checked = a.get("checkedAt").and_then(Value::as_u64).unwrap_or(0) > 0;
+                        let exceeded = a.get("exceeded").and_then(Value::as_bool).unwrap_or(false);
+                        let dead = a.get("suspended").and_then(Value::as_bool).unwrap_or(false)
+                            || a.get("deathReason").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+                        let q = super::native_zai_balance::ensure_account_quotas(a, now);
+                        let zero_quota = q.as_object().is_some_and(|m| {
+                            !m.is_empty()
+                                && m.values().all(|v| {
+                                    v.get("total").and_then(Value::as_i64).unwrap_or(0) > 0
+                                        && v.get("remaining").and_then(Value::as_i64).unwrap_or(0) <= 0
+                                })
+                        });
+                        let candidate = exceeded || zero_quota || (include_dead && dead);
+                        let drop_it = match &reviewed {
+                            Some(set) => candidate && set.contains(id),
+                            None => candidate,
+                        };
+                        if !drop_it && !checked && a.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+                            unknown_kept += 1;
+                        }
+                        !drop_it
+                    });
                     removed = before - arr.len();
                 }
                 snap_for_pool = settings.clone();
@@ -813,7 +874,12 @@ pub async fn try_handle(
             match res {
                 Ok(Ok(())) => {
                     account_store::sync_into_pool(&snap_for_pool, "zai", &state.providers.zai.pool);
-                    Some(ok_json(json!({ "ok": true, "removed": removed })))
+                    Some(ok_json(json!({
+                        "ok": true,
+                        "removed": removed,
+                        "count": removed,
+                        "unknownStateKept": unknown_kept,
+                    })))
                 }
                 Ok(Err(e)) => Some(bad_req(e)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(bad_req("no_settings")),

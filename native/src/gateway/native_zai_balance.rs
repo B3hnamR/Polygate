@@ -678,6 +678,155 @@ pub fn zai_summary(state: &StandaloneState) -> Value {
     })
 }
 
+/// Persists a successful claim result (token refresh, claimed plan, timestamp, and balance).
+pub fn persist_claim_result(
+    state_dir: &std::path::Path,
+    target_id: &str,
+    active_tok: &str,
+    orig_tok: &str,
+    plan_id: &str,
+    fresh_bal: Option<&Value>,
+    now: u64,
+) {
+    let _ = crate::storage::update_settings(state_dir, |s| {
+        if let Some(obj) = s
+            .get_mut("zai")
+            .and_then(|z| z.get_mut("accounts"))
+            .and_then(Value::as_array_mut)
+            .and_then(|arr| {
+                arr.iter_mut()
+                    .find(|a| a.get("id").and_then(Value::as_str) == Some(target_id))
+            })
+            .and_then(Value::as_object_mut)
+        {
+            if active_tok != orig_tok {
+                obj.insert("token".into(), json!(active_tok));
+            }
+            obj.insert("startPlanClaimedAt".into(), json!(now));
+            if !plan_id.is_empty() {
+                let arr = obj.entry("claimedPlans").or_insert_with(|| json!([]));
+                if let Some(list) = arr.as_array_mut()
+                    && !list.iter().any(|x| x.as_str() == Some(plan_id))
+                {
+                    list.push(json!(plan_id));
+                }
+            }
+            if let Some(b) = fresh_bal {
+                let (plans, quotas) = parse_balance(b, now);
+                if !plans.is_empty() {
+                    obj.insert("plans".into(), Value::Array(plans));
+                }
+                if !quotas.is_empty() {
+                    obj.insert("quotas".into(), Value::Object(quotas));
+                }
+                if let Some(raw_b) = b.get("balances") {
+                    obj.insert("balances".into(), raw_b.clone());
+                }
+                obj.insert("checkedAt".into(), json!(now));
+            }
+        }
+        Ok::<_, ()>(())
+    });
+}
+
+/// Handles `POST /admin/zai/account` updates (`enabled`, `name`, `active`, `clearProblem`, `clearBlock`).
+pub fn update_zai_account(
+    state: &StandaloneState,
+    obj: &Map<String, Value>,
+) -> Result<Value, &'static str> {
+    let id = obj
+        .get("id")
+        .or_else(|| obj.get("uid"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or("missing_id")?;
+    let mut found = false;
+    let mut snap = Value::Null;
+    crate::storage::update_settings(&state.backend.state_dir, |s| {
+        let z = s
+            .as_object_mut()
+            .ok_or("corrupt_settings")?
+            .entry("zai")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or("corrupt_settings")?;
+        let mut set_active: Option<String> = None;
+        let mut clear_active = false;
+        let arr = z
+            .entry("accounts")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or("corrupt_settings")?;
+        if let Some(acct) = arr
+            .iter_mut()
+            .find(|a| {
+                a.get("id")
+                    .or_else(|| a.get("uid"))
+                    .and_then(Value::as_str)
+                    == Some(id)
+            })
+            .and_then(Value::as_object_mut)
+        {
+            found = true;
+            if let Some(name) = obj.get("name").and_then(Value::as_str) {
+                acct.insert("name".into(), json!(name.trim()));
+            }
+            if let Some(en) = obj.get("enabled").and_then(Value::as_bool) {
+                acct.insert("enabled".into(), json!(en));
+                if !en {
+                    clear_active = true;
+                }
+            }
+            if obj.get("clearProblem").and_then(Value::as_bool) == Some(true) {
+                for k in [
+                    "problem",
+                    "quotaCheckError",
+                    "deathReason",
+                    "errorCount",
+                    "authStrikes",
+                    "quotaStrikes",
+                ] {
+                    acct.remove(k);
+                }
+            }
+            if obj.get("clearBlock").and_then(Value::as_bool) == Some(true) {
+                for k in [
+                    "blocked",
+                    "suspended",
+                    "suspendedUntil",
+                    "cooldownUntil",
+                    "exceeded",
+                    "modelCaps",
+                ] {
+                    acct.remove(k);
+                }
+            }
+            if obj.get("active").and_then(Value::as_bool) == Some(true) {
+                acct.insert("enabled".into(), json!(true));
+                set_active = Some(id.to_owned());
+            }
+        }
+        if clear_active && z.get("active").and_then(Value::as_str) == Some(id) {
+            z.insert("active".into(), json!(""));
+        }
+        if let Some(aid) = set_active {
+            z.insert("active".into(), json!(aid));
+        }
+        snap = s.clone();
+        Ok::<_, &'static str>(())
+    })
+    .map_err(|_| "save_failed")??;
+    if !found {
+        return Err("not_found");
+    }
+    super::account_store::sync_into_pool(&snap, "zai", &state.providers.zai.pool);
+    let mut sum = zai_summary(state);
+    if let Some(o) = sum.as_object_mut() {
+        o.insert("ok".into(), json!(true));
+    }
+    Ok(sum)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

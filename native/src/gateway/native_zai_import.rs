@@ -634,11 +634,18 @@ pub async fn claim_account(state: &StandaloneState, val: &Value) -> Response {
             ),
         };
     }
-    let plan_id = val
+    let mut plan_id = val
         .get("planId")
         .and_then(Value::as_str)
         .map(str::trim)
-        .unwrap_or("");
+        .unwrap_or("")
+        .to_owned();
+    if plan_id.is_empty() {
+        let offers = fetch_marketing_offers(&state.backend.client, &exit, &base, &headers).await;
+        if let Some(pid) = offers.first().and_then(|o| o.get("planId")).and_then(Value::as_str) {
+            plan_id = pid.to_owned();
+        }
+    }
     let claim_url = format!("{base}/zcode-plan/billing/claim");
     let mut req = match super::native_exit_resolver::request_for_exit(
         &state.backend.client,
@@ -690,6 +697,17 @@ pub async fn claim_account(state: &StandaloneState, val: &Value) -> Response {
             let needs_captcha = code == 3007;
             let unavailable = code == 1005;
             let claimed = st < 400 && (code == 0 || already);
+            if claimed {
+                let fresh_bal = super::native_zai_client::fetch_balance(
+                    &state.backend.client, &exit, &base, &ver, &active_tok, device_mid,
+                )
+                .await
+                .ok();
+                let target_id = acct.get("id").and_then(Value::as_str).unwrap_or("");
+                super::native_zai_balance::persist_claim_result(
+                    &state.backend.state_dir, target_id, &active_tok, token, &plan_id, fresh_bal.as_ref(), now,
+                );
+            }
             let error = if claimed {
                 Value::Null
             } else if needs_captcha {

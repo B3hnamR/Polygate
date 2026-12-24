@@ -320,7 +320,12 @@ pub async fn tick_claim_scheduler(state: &StandaloneState, now: u64, force: bool
         }
     }
     LAST_ATTEMPT_MS.store(now, Ordering::Relaxed);
-    let resp = super::native_zai_batch::handle_claims_action(state, "start").await;
+    let resp = super::native_zai_batch::handle_claims_action(
+        state,
+        "start",
+        &json!({ "forceDirect": true }),
+    )
+    .await;
     if !resp.status().is_success() {
         return false;
     }

@@ -71,22 +71,40 @@ pub async fn try_handle(
     }
     let now = now_ms();
     match (method, path) {
-        (&Method::POST, "/admin/zai/account") | (&Method::POST, "/admin/zai/account/password") => {
-            let val = match read_json(body).await {
-                Ok(v) => v,
-                Err(r) => return Some(r),
+        (&Method::POST, "/admin/zai/account/password") => {
+            let val = match read_json(body).await { Ok(v) => v, Err(r) => return Some(r) };
+            let id = val.get("id").or_else(|| val.get("uid")).and_then(Value::as_str).unwrap_or("");
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let pw = s.pointer("/zai/accounts").and_then(Value::as_array)
+                .and_then(|arr| arr.iter().find(|a| a.get("id").or_else(|| a.get("uid")).and_then(Value::as_str) == Some(id)))
+                .and_then(|a| a.get("password").and_then(Value::as_str))
+                .filter(|p| !p.is_empty());
+            let mut resp = match pw {
+                Some(p) => ok_json(json!({ "password": p })),
+                None => super::direct::json_response(StatusCode::NOT_FOUND, json!({ "error": "No signup password was saved for this account" })),
             };
-            let Some(obj) = val.as_object() else {
-                return Some(bad_req("bad_json"));
-            };
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            if let Err(e) = account_store::upsert_account(&mut settings, "zai", obj) {
-                return Some(bad_req(e));
+            resp.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+            Some(resp)
+        }
+        (&Method::POST, "/admin/zai/account") => {
+            let val = match read_json(body).await { Ok(v) => v, Err(r) => return Some(r) };
+            let Some(obj) = val.as_object() else { return Some(bad_req("bad_json")); };
+            match super::native_zai_balance::update_zai_account(state, obj) {
+                Ok(sum) => Some(ok_json(sum)),
+                Err("not_found") => {
+                    let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else { return Some(bad_req("no_settings")); };
+                    if let Err(e) = account_store::upsert_account(&mut settings, "zai", obj) { return Some(bad_req(e)); }
+                    account_store::sync_into_pool(&settings, "zai", &state.providers.zai.pool);
+                    Some(save_settings(state, settings))
+                }
+                Err(e) => Some(bad_req(e)),
             }
-            account_store::sync_into_pool(&settings, "zai", &state.providers.zai.pool);
-            Some(save_settings(state, settings))
+        }
+        (&Method::POST, p) if p.starts_with("/admin/zai/accounts/") && p.ends_with("/claim-start") => {
+            let id = p.trim_start_matches("/admin/zai/accounts/").trim_end_matches("/claim-start");
+            let mut val = read_json(body).await.unwrap_or(json!({}));
+            if let Some(o) = val.as_object_mut() { o.insert("id".into(), json!(id)); }
+            Some(super::native_zai_import::claim_account(state, &val).await)
         }
         (&Method::POST, "/admin/zai/breaker/reset") => {
             state.providers.zai.reset_edge_breaker();
@@ -112,17 +130,18 @@ pub async fn try_handle(
             )))
         }
         (&Method::POST, "/admin/zai/claims/schedule") => {
-            let v = match read_json(body).await {
-                Ok(v) => v,
-                Err(r) => return Some(r),
-            };
+            let v = match read_json(body).await { Ok(v) => v, Err(r) => return Some(r) };
+            if v.get("runNow").and_then(Value::as_bool) == Some(true) {
+                return Some(super::native_zai_batch::handle_claims_action(state, "start", &json!({ "forceDirect": true })).await);
+            }
             Some(update_zai_section(state, "claimSchedule", v))
         }
         (&Method::POST, "/admin/zai/claims/start") => {
-            Some(super::native_zai_batch::handle_claims_action(state, "start").await)
+            let v = read_json(body).await.unwrap_or(json!({}));
+            Some(super::native_zai_batch::handle_claims_action(state, "start", &v).await)
         }
         (&Method::POST, "/admin/zai/claims/stop") => {
-            Some(super::native_zai_batch::handle_claims_action(state, "stop").await)
+            Some(super::native_zai_batch::handle_claims_action(state, "stop", &json!({})).await)
         }
         (&Method::POST, "/admin/zai/captcha/config") => {
             let v = match read_json(body).await {
@@ -164,11 +183,15 @@ pub async fn try_handle(
         | (&Method::POST, "/admin/zai/autogen/resume")
         | (&Method::POST, "/admin/zai/autogen/start")
         | (&Method::POST, "/admin/zai/autogen/stop") => {
-            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let action = path.rsplit('/').next().unwrap_or("stop");
-            Some(super::native_zai_batch::handle_autogen_action(
-                state, action, &s,
-            ))
+            if action == "start"
+                && let Ok(v) = read_json(body).await
+                && v.as_object().is_some_and(|m| !m.is_empty())
+            {
+                let _ = update_zai_section(state, "autogen", v);
+            }
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(super::native_zai_batch::handle_autogen_action(state, action, &s))
         }
         (&Method::GET, "/admin/zai/generator") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -536,19 +559,14 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+            let Some(settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            if let Some(preset) = val
+            let preset_opt = val
                 .get("preset")
                 .and_then(Value::as_str)
                 .filter(|p| matches!(*p, "balanced" | "thorough" | "fast"))
-                && let Some(obj) = settings
-                    .as_object_mut()
-                    .and_then(|r| r.entry("zai").or_insert_with(|| json!({})).as_object_mut())
-            {
-                obj.insert("proxyPreset".into(), json!(preset));
-            }
+                .map(str::to_owned);
             let target = val
                 .get("target")
                 .and_then(Value::as_str)
@@ -588,6 +606,7 @@ pub async fn try_handle(
             let mut dead = 0usize;
             let mut results = Vec::new();
             let mut outcomes = serde_json::Map::new();
+            let mut verified_rows: Vec<Value> = Vec::new();
             for proxy_url in &urls {
                 if super::proxy_pool::validate_proxy_url(proxy_url).is_err() {
                     bad += 1;
@@ -595,32 +614,28 @@ pub async fn try_handle(
                     results.push(json!({ "url": proxy_url, "ok": false, "outcome": "bad", "error": "invalid_proxy_url" }));
                     continue;
                 }
-                let exit = super::compatible_exit::Exit::Proxy {
-                    url: proxy_url.clone(),
-                };
+                let exit = super::compatible_exit::Exit::Proxy { url: proxy_url.clone() };
                 let started = std::time::Instant::now();
-                let res = match super::native_exit_resolver::reqwest_client_for_exit(
-                    &state.backend.client,
-                    &exit,
-                ) {
-                    Ok(c) => c
-                        .head(target)
-                        .timeout(std::time::Duration::from_millis(timeout_ms))
-                        .send()
-                        .await
-                        .map(|r| r.status().as_u16())
-                        .map_err(|e| e.to_string()),
+                let res = match super::native_exit_resolver::reqwest_client_for_exit(&state.backend.client, &exit) {
+                    Ok(c) => match c.get(target).timeout(std::time::Duration::from_millis(timeout_ms)).send().await {
+                        Ok(r) => {
+                            let st = r.status().as_u16();
+                            let txt = r.text().await.unwrap_or_default();
+                            Ok((st, txt))
+                        }
+                        Err(e) => Err(e.to_string()),
+                    },
                     Err(e) => Err(e),
                 };
                 let ms = started.elapsed().as_millis() as u64;
                 match res {
-                    Ok(st) if st < 500 => {
+                    Ok((st, txt)) if st < 500 => {
+                        let cc = txt.lines().find_map(|l| l.strip_prefix("loc=")).map(|c| c.trim().to_ascii_uppercase()).unwrap_or_default();
                         verified += 1;
-                        results.push(
-                            json!({ "url": proxy_url, "ok": true, "status": st, "latencyMs": ms }),
-                        );
+                        verified_rows.push(json!({ "url": proxy_url, "country": cc, "latencyMs": ms, "verifiedAt": now }));
+                        results.push(json!({ "url": proxy_url, "ok": true, "status": st, "country": cc, "latencyMs": ms }));
                     }
-                    Ok(st) => {
+                    Ok((st, _)) => {
                         bad += 1;
                         outcomes.insert(proxy_url.clone(), json!("bad"));
                         results.push(json!({ "url": proxy_url, "ok": false, "outcome": "bad", "status": st, "latencyMs": ms }));
@@ -632,22 +647,30 @@ pub async fn try_handle(
                     }
                 }
             }
-            if !outcomes.is_empty()
-                && let Some(zai) = settings
-                    .as_object_mut()
-                    .and_then(|r| r.entry("zai").or_insert_with(|| json!({})).as_object_mut())
-            {
-                let entry = zai.entry("proxyOutcomes").or_insert_with(|| json!({}));
-                if !entry.is_object() {
-                    *entry = json!({});
-                }
-                if let Some(map) = entry.as_object_mut() {
-                    for (k, v) in outcomes {
-                        map.insert(k, v);
+            if !outcomes.is_empty() || !verified_rows.is_empty() || preset_opt.is_some() {
+                let _ = crate::storage::update_settings(&state.backend.state_dir, |s| {
+                    if let Some(zai) = s.as_object_mut().and_then(|r| r.entry("zai").or_insert_with(|| json!({})).as_object_mut()) {
+                        if let Some(ref p) = preset_opt { zai.insert("proxyPreset".into(), json!(p)); }
+                        let entry = zai.entry("proxyOutcomes").or_insert_with(|| json!({}));
+                        if !entry.is_object() { *entry = json!({}); }
+                        if let Some(map) = entry.as_object_mut() { for (k, v) in &outcomes { map.insert(k.clone(), v.clone()); } }
+                        if !verified_rows.is_empty() {
+                            let list = zai.entry("proxies").or_insert_with(|| json!([]));
+                            if !list.is_array() { *list = json!([]); }
+                            if let Some(arr) = list.as_array_mut() {
+                                for vr in &verified_rows {
+                                    let u = vr.get("url").and_then(Value::as_str).unwrap_or("");
+                                    if let Some(pos) = arr.iter().position(|x| x.get("url").and_then(Value::as_str).or_else(|| x.as_str()) == Some(u)) {
+                                        arr[pos] = vr.clone();
+                                    } else { arr.push(vr.clone()); }
+                                }
+                            }
+                        }
                     }
-                }
+                    Ok::<_, ()>(())
+                });
             }
-            let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+            drop(settings);
             Some(ok_json(json!({
                 "ok": true,
                 "running": false,

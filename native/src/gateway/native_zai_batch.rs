@@ -75,6 +75,120 @@ fn push_event(rt: &mut AutogenRuntime, level: &str, message: String) {
     }
 }
 
+fn spawn_autogen_monitor(
+    state: StandaloneState,
+    cfg: Value,
+    hub_url: String,
+    opts: Value,
+    mut current_ids: Vec<String>,
+) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let workers = state.zai_generator.list_workers();
+            let any_running = current_ids.iter().any(|wid| {
+                workers.iter().any(|w| {
+                    w.get("id").and_then(Value::as_str) == Some(wid.as_str())
+                        && w.get("status").and_then(Value::as_str) == Some("running")
+                })
+            });
+            if any_running {
+                continue;
+            }
+            let keep_going = super::native_zai_autogen::with_controller(
+                &state.backend.state_dir,
+                &cfg,
+                |c| {
+                    for wid in &current_ids {
+                        let w = workers
+                            .iter()
+                            .find(|x| x.get("id").and_then(Value::as_str) == Some(wid.as_str()));
+                        let cat = w
+                            .and_then(|x| x.get("category"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("failed");
+                        let aid = w
+                            .and_then(|x| x.get("accountId"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty());
+                        c.record_attempt_finished(wid, cat, aid);
+                    }
+                    c.status == "running" && c.budget_remaining() && !c.target_reached()
+                },
+            );
+            if !keep_going {
+                break;
+            }
+            let cooldown_s = cfg
+                .get("cooldownSeconds")
+                .and_then(Value::as_u64)
+                .unwrap_or(60)
+                .min(600);
+            tokio::time::sleep(std::time::Duration::from_secs(cooldown_s)).await;
+            let still_active = super::native_zai_autogen::with_controller(
+                &state.backend.state_dir,
+                &cfg,
+                |c| c.status == "running" && c.budget_remaining() && !c.target_reached(),
+            );
+            if !still_active {
+                break;
+            }
+            let latest = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            match state.zai_generator.start_worker_inner(
+                &state.backend.state_dir,
+                &latest,
+                &opts,
+                &hub_url,
+                &state.backend.admin_token,
+                Some(state.providers.zai.pool.clone()),
+                Some(state.backend.client.clone()),
+                "autogen",
+            ) {
+                Ok(next_ids) => {
+                    super::native_zai_autogen::with_controller(
+                        &state.backend.state_dir,
+                        &cfg,
+                        |c| {
+                            c.counts.attempts =
+                                c.counts.attempts.saturating_add(next_ids.len() as u64);
+                            let _ = c.save_journal();
+                        },
+                    );
+                    current_ids = next_ids;
+                }
+                Err(e) => {
+                    super::native_zai_autogen::with_controller(
+                        &state.backend.state_dir,
+                        &cfg,
+                        |c| c.fail(e),
+                    );
+                    break;
+                }
+            }
+        }
+    });
+}
+
+fn autogen_hub_url(state: &StandaloneState) -> String {
+    if !state.backend.address.is_empty() && !state.backend.address.ends_with(":0") {
+        format!("http://{}", state.backend.address)
+    } else {
+        state.backend.url.clone()
+    }
+}
+
+fn autogen_worker_opts(cfg: &Value) -> Value {
+    json!({
+        "count": cfg.get("concurrency").and_then(Value::as_u64).unwrap_or(1).clamp(1, 8),
+        "captcha": cfg.get("captcha").and_then(Value::as_str).unwrap_or("ai"),
+        "ipSources": cfg.get("ipSources").cloned().unwrap_or_else(|| json!(["direct"])),
+        "vpnMode": cfg.get("ipMode").and_then(Value::as_str).unwrap_or("spread"),
+        "vpnPick": cfg.get("ipPick").and_then(Value::as_str).unwrap_or(""),
+        "browserDisplay": if cfg.get("browserDisplay").and_then(Value::as_str) == Some("background") { "headless" } else { "auto" },
+        "claimStart": true,
+    })
+}
+
 pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &Value) -> Response {
     let key = &state.backend.state_dir;
     let cfg = super::native_zai_import::public_autogen_config(settings);
@@ -85,20 +199,8 @@ pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &V
                     ctrl.fail("resources/generator/main.py not found.".into());
                     return ctrl.snapshot(&cfg);
                 }
-                let hub_url = if !state.backend.address.is_empty()
-                    && !state.backend.address.ends_with(":0")
-                {
-                    format!("http://{}", state.backend.address)
-                } else {
-                    state.backend.url.clone()
-                };
-                let opts = json!({
-                    "count": cfg.get("concurrency").and_then(Value::as_u64).unwrap_or(1).clamp(1, 8),
-                    "captcha": cfg.get("captcha").and_then(Value::as_str).unwrap_or("ai"),
-                    "ipSources": cfg.get("ipSources").cloned().unwrap_or_else(|| json!(["direct"])),
-                    "browserDisplay": if cfg.get("browserDisplay").and_then(Value::as_str) == Some("background") { "headless" } else { "auto" },
-                    "claimStart": true,
-                });
+                let hub_url = autogen_hub_url(state);
+                let opts = autogen_worker_opts(&cfg);
                 if let Err(e) = ctrl.start(cfg.clone()) {
                     ctrl.push_event("warn", e.1, None);
                     return ctrl.snapshot(&cfg);
@@ -122,104 +224,7 @@ pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &V
                             (!first_id.is_empty()).then_some(first_id.as_str()),
                         );
                         let _ = ctrl.save_journal();
-                        // Monitor spawned worker(s), record outcomes, and loop until goal/limit/stop.
-                        let watch_state = state.clone();
-                        let watch_cfg = cfg.clone();
-                        let watch_hub_url = hub_url.clone();
-                        let watch_opts = opts.clone();
-                        let mut current_ids = ids;
-                        tokio::spawn(async move {
-                            loop {
-                                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                                let workers = watch_state.zai_generator.list_workers();
-                                let any_running = current_ids.iter().any(|wid| {
-                                    workers.iter().any(|w| {
-                                        w.get("id").and_then(Value::as_str) == Some(wid.as_str())
-                                            && w.get("status").and_then(Value::as_str)
-                                                == Some("running")
-                                    })
-                                });
-                                if any_running {
-                                    continue;
-                                }
-                                let keep_going = super::native_zai_autogen::with_controller(
-                                    &watch_state.backend.state_dir,
-                                    &watch_cfg,
-                                    |c| {
-                                        for wid in &current_ids {
-                                            let w = workers.iter().find(|x| {
-                                                x.get("id").and_then(Value::as_str)
-                                                    == Some(wid.as_str())
-                                            });
-                                            let cat = w
-                                                .and_then(|x| x.get("category"))
-                                                .and_then(Value::as_str)
-                                                .unwrap_or("failed");
-                                            let aid = w
-                                                .and_then(|x| x.get("accountId"))
-                                                .and_then(Value::as_str)
-                                                .filter(|s| !s.is_empty());
-                                            c.record_attempt_finished(wid, cat, aid);
-                                        }
-                                        c.status == "running"
-                                            && c.budget_remaining()
-                                            && !c.target_reached()
-                                    },
-                                );
-                                if !keep_going {
-                                    break;
-                                }
-                                let cooldown_s = watch_cfg
-                                    .get("cooldownSeconds")
-                                    .and_then(Value::as_u64)
-                                    .unwrap_or(60)
-                                    .min(600);
-                                tokio::time::sleep(std::time::Duration::from_secs(cooldown_s)).await;
-                                let still_active = super::native_zai_autogen::with_controller(
-                                    &watch_state.backend.state_dir,
-                                    &watch_cfg,
-                                    |c| c.status == "running" && c.budget_remaining() && !c.target_reached(),
-                                );
-                                if !still_active {
-                                    break;
-                                }
-                                let latest = crate::storage::load_settings(&watch_state.backend.state_dir)
-                                    .unwrap_or(json!({}));
-                                match watch_state.zai_generator.start_worker_inner(
-                                    &watch_state.backend.state_dir,
-                                    &latest,
-                                    &watch_opts,
-                                    &watch_hub_url,
-                                    &watch_state.backend.admin_token,
-                                    Some(watch_state.providers.zai.pool.clone()),
-                                    Some(watch_state.backend.client.clone()),
-                                    "autogen",
-                                ) {
-                                    Ok(next_ids) => {
-                                        super::native_zai_autogen::with_controller(
-                                            &watch_state.backend.state_dir,
-                                            &watch_cfg,
-                                            |c| {
-                                                c.counts.attempts = c
-                                                    .counts
-                                                    .attempts
-                                                    .saturating_add(next_ids.len() as u64);
-                                                let _ = c.save_journal();
-                                            },
-                                        );
-                                        current_ids = next_ids;
-                                    }
-                                    Err(e) => {
-                                        super::native_zai_autogen::with_controller(
-                                            &watch_state.backend.state_dir,
-                                            &watch_cfg,
-                                            |c| c.fail(e),
-                                        );
-                                        break;
-                                    }
-                                }
-                            }
-                        });
+                        spawn_autogen_monitor(state.clone(), cfg.clone(), hub_url, opts, ids);
                     }
                     Err(e) => {
                         ctrl.fail(e);
@@ -231,6 +236,28 @@ pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &V
             }
             "resume" => {
                 let _ = ctrl.resume();
+                if ctrl.status == "running" && !state.zai_generator.is_running() {
+                    let hub_url = autogen_hub_url(state);
+                    let opts = autogen_worker_opts(&cfg);
+                    match state.zai_generator.start_worker_inner(
+                        &state.backend.state_dir,
+                        settings,
+                        &opts,
+                        &hub_url,
+                        &state.backend.admin_token,
+                        Some(state.providers.zai.pool.clone()),
+                        Some(state.backend.client.clone()),
+                        "autogen",
+                    ) {
+                        Ok(ids) => {
+                            ctrl.counts.attempts =
+                                ctrl.counts.attempts.saturating_add(ids.len() as u64);
+                            let _ = ctrl.save_journal();
+                            spawn_autogen_monitor(state.clone(), cfg.clone(), hub_url, opts, ids);
+                        }
+                        Err(e) => ctrl.fail(e),
+                    }
+                }
             }
             "stop" => {
                 let _ = state.zai_generator.stop(None);
@@ -295,7 +322,7 @@ pub fn claims_status_overlay(state: &StandaloneState, mut base: Value) -> Value 
     base
 }
 
-pub async fn handle_claims_action(state: &StandaloneState, action: &str) -> Response {
+pub async fn handle_claims_action(state: &StandaloneState, action: &str, opts: &Value) -> Response {
     let key = state.backend.state_dir.clone();
     if action == "stop" {
         if let Ok(mut guard) = registry().lock()
@@ -310,6 +337,19 @@ pub async fn handle_claims_action(state: &StandaloneState, action: &str) -> Resp
             json!({ "ok": true, "running": false }),
         );
     }
+    let dry_run = opts.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+    let force_direct = opts.get("forceDirect").and_then(Value::as_bool).unwrap_or(true);
+    let include_claimed = opts
+        .get("includeAlreadyClaimed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let daily_only = opts.get("dailyOnly").and_then(Value::as_bool).unwrap_or(false);
+    let plan_id = opts
+        .get("planId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let ids: Vec<String> = settings
         .get("zai")
@@ -318,6 +358,15 @@ pub async fn handle_claims_action(state: &StandaloneState, action: &str) -> Resp
         .map(|arr| {
             arr.iter()
                 .filter(|a| a.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+                .filter(|a| {
+                    include_claimed
+                        || daily_only
+                        || !plan_id.is_empty()
+                        || a.get("startPlanClaimedAt")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0)
+                            == 0
+                })
                 .filter_map(|a| {
                     a.get("id")
                         .or_else(|| a.get("uid"))
@@ -367,9 +416,17 @@ pub async fn handle_claims_action(state: &StandaloneState, action: &str) -> Resp
             if cancel.load(Ordering::SeqCst) {
                 break;
             }
-            let resp =
-                super::native_zai_import::claim_account(&st, &json!({ "id": id, "dryRun": false }))
-                    .await;
+            let resp = super::native_zai_import::claim_account(
+                &st,
+                &json!({
+                    "id": id,
+                    "dryRun": dry_run,
+                    "forceDirect": force_direct,
+                    "planId": plan_id,
+                    "dailyOnly": daily_only,
+                }),
+            )
+            .await;
             let status_code = resp.status().as_u16();
             let bytes = axum::body::to_bytes(resp.into_body(), 128 * 1024)
                 .await
