@@ -65,6 +65,7 @@ impl Default for PoolConfig {
 struct Inner {
     accounts: BTreeMap<String, PoolAccount>,
     affinity: HashMap<String, (String, u64)>,
+    cursors: HashMap<String, String>,
 }
 
 /// Thread-safe, per-provider account pool. Each provider instance owns its own `PoolCoordinator`.
@@ -108,6 +109,7 @@ impl PoolCoordinator {
             inner: Arc::new(Mutex::new(Inner {
                 accounts: BTreeMap::new(),
                 affinity: HashMap::new(),
+                cursors: HashMap::new(),
             })),
         }
     }
@@ -192,6 +194,135 @@ impl PoolCoordinator {
             .map_or(0, |g| g.accounts.values().map(|a| a.in_flight).sum())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn scheduled(
+        &self,
+        provider: &str,
+        settings: &serde_json::Value,
+        model: &str,
+        affinity: Option<&str>,
+        exclude: &[String],
+        now: u64,
+    ) -> Option<AccountLease> {
+        let cfg = &settings[provider];
+        let strategy = cfg["strategy"].as_str().unwrap_or(match provider {
+            "workbuddy" => "weighted",
+            "qwenwork" => "failover",
+            _ => "round_robin",
+        });
+        let mut g = self.inner.lock().ok()?;
+        let rows = cfg["accounts"].as_array();
+        let meta = |id: &str| {
+            rows.and_then(|rows| {
+                rows.iter()
+                    .enumerate()
+                    .find(|(_, v)| v["id"] == id || v["uid"] == id)
+            })
+        };
+        let cursor = match provider {
+            "workbuddy" => model,
+            _ => provider,
+        };
+        let prev = g
+            .cursors
+            .get(cursor)
+            .map(String::as_str)
+            .or_else(|| cfg["selected"].as_str());
+        let mut all: Vec<_> = g.accounts.values().collect();
+        all.sort_by_key(|a| meta(&a.id).map_or(usize::MAX, |(i, _)| i));
+        if provider == "qwenwork" && !all.is_empty() {
+            let manual = cfg["next"]
+                .as_str()
+                .and_then(|id| all.iter().position(|a| a.id == id));
+            let start = manual
+                .or_else(|| {
+                    prev.and_then(|id| all.iter().position(|a| a.id == id))
+                        .map(|i| i + usize::from(strategy == "round_robin"))
+                })
+                .unwrap_or_default()
+                % all.len();
+            all.rotate_left(start);
+        }
+        let eligible: Vec<_> = all
+            .into_iter()
+            .filter(|a| {
+                !exclude.contains(&a.id)
+                    && a.is_eligible(now, self.config.max_in_flight_per_account)
+            })
+            .collect();
+        let first = *eligible.first()?;
+        let sticky = affinity
+            .and_then(|k| g.affinity.get(k))
+            .filter(|(_, t)| t.saturating_add(self.config.affinity_ttl_ms) > now)
+            .and_then(|(id, _)| eligible.iter().find(|a| a.id == *id).copied());
+        let quota = |a: &PoolAccount| {
+            meta(&a.id)
+                .and_then(|(_, v)| v["quotas"][model]["remaining"].as_u64())
+                .unwrap_or(u64::MAX)
+        };
+        let selected = match strategy {
+            _ if provider == "qwenwork" => first,
+            _ if provider == "zai" && sticky.is_some() => sticky?,
+            "round_robin" => {
+                let at = prev
+                    .and_then(|id| eligible.iter().position(|a| a.id == id))
+                    .map_or(0, |i| (i + 1) % eligible.len());
+                eligible[at]
+            }
+            "weighted" => {
+                let weight = |a: &PoolAccount| {
+                    a.credits.unwrap_or(1.).max(1.).sqrt() / (1. + a.in_flight as f64)
+                };
+                let mut draw = (uuid::Uuid::new_v4().as_u128() >> 75) as f64
+                    / ((1u64 << 53) as f64)
+                    * eligible.iter().map(|a| weight(a)).sum::<f64>();
+                eligible
+                    .iter()
+                    .copied()
+                    .find(|a| {
+                        draw -= weight(a);
+                        draw <= 0.
+                    })
+                    .unwrap_or(first)
+            }
+            "least_in_flight" => *eligible
+                .iter()
+                .min_by_key(|a| (a.in_flight, a.last_used_ms))?,
+            "lru" => *eligible
+                .iter()
+                .min_by_key(|a| (a.last_used_ms, a.in_flight))?,
+            "drain_first" => *eligible.iter().min_by_key(|a| {
+                (
+                    quota(a),
+                    meta(&a.id)
+                        .and_then(|(_, v)| v["quotas"][model]["resetsAt"].as_u64())
+                        .unwrap_or(u64::MAX),
+                    a.in_flight,
+                    a.last_used_ms,
+                )
+            })?,
+            "quota_aware" => *eligible
+                .iter()
+                .min_by_key(|a| (std::cmp::Reverse(quota(a)), a.in_flight, a.last_used_ms))?,
+            _ => first,
+        };
+        let id = selected.id.clone();
+        g.cursors.insert(cursor.into(), id.clone());
+        if let Some(k) = affinity.filter(|_| provider == "zai") {
+            g.affinity
+                .retain(|_, (_, t)| t.saturating_add(self.config.affinity_ttl_ms) > now);
+            g.affinity.insert(k.into(), (id.clone(), now));
+        }
+        let a = g.accounts.get_mut(&id)?;
+        a.in_flight += 1;
+        a.last_used_ms = now;
+        Some(AccountLease {
+            account: a.clone(),
+            pool: self.clone(),
+            released: false,
+        })
+    }
+
     pub fn acquire_only(&self, target_id: &str, now_ms: u64) -> Option<AccountLease> {
         let mut guard = self.inner.lock().ok()?;
         let max_in_flight = self.config.max_in_flight_per_account;
@@ -246,10 +377,16 @@ impl PoolCoordinator {
         exclude: &[String],
         now_ms: u64,
     ) -> Option<AccountLease> {
-        self.acquire_matching(affinity_key,exclude,now_ms,|_|true)
+        self.acquire_matching(affinity_key, exclude, now_ms, |_| true)
     }
 
-    pub fn acquire_matching(&self,affinity_key:Option<&str>,exclude:&[String],now_ms:u64,accept:impl Fn(&str)->bool)->Option<AccountLease>{
+    pub fn acquire_matching(
+        &self,
+        affinity_key: Option<&str>,
+        exclude: &[String],
+        now_ms: u64,
+        accept: impl Fn(&str) -> bool,
+    ) -> Option<AccountLease> {
         let mut guard = self.inner.lock().ok()?;
         let max_in_flight = self.config.max_in_flight_per_account;
         let ttl = self.config.affinity_ttl_ms;
@@ -261,7 +398,8 @@ impl PoolCoordinator {
             .and_then(|k| guard.affinity.get(k))
             .map(|(id, _)| id.clone())
             .filter(|id| {
-                accept(id) && !exclude.contains(id)
+                accept(id)
+                    && !exclude.contains(id)
                     && guard
                         .accounts
                         .get(id)
@@ -272,7 +410,11 @@ impl PoolCoordinator {
             guard
                 .accounts
                 .values()
-                .filter(|a| accept(&a.id) && !exclude.contains(&a.id) && a.is_eligible(now_ms, max_in_flight))
+                .filter(|a| {
+                    accept(&a.id)
+                        && !exclude.contains(&a.id)
+                        && a.is_eligible(now_ms, max_in_flight)
+                })
                 .min_by_key(|a| (a.in_flight, a.last_used_ms))
                 .map(|a| a.id.clone())
         })?;
@@ -344,6 +486,32 @@ impl PoolCoordinator {
 mod tests {
     use super::*;
 
+    #[test]
+    fn provider_selection_respects_policy_and_exhaustion() {
+        for (provider, strategy, expected) in [
+            ("workbuddy", "sequential", "b"),
+            ("workbuddy", "round_robin", "a"),
+            ("qwenwork", "round_robin", "a"),
+            ("qwenwork", "failover", "b"),
+        ] {
+            let pool = PoolCoordinator::new(Default::default());
+            pool.upsert(mk("a", 10.));
+            pool.upsert(mk("b", 5.));
+            let settings = serde_json::json!({(provider):{"strategy":strategy,"accounts":[{"id":"b"},{"id":"a"}]}});
+            let pick = |now| {
+                pool.scheduled(provider, &settings, "demo", None, &[], now)
+                    .unwrap()
+                    .account
+                    .id
+                    .clone()
+            };
+            assert_eq!(pick(100), "b");
+            assert_eq!(pick(200), expected);
+            pool.update_credits("b", 0.);
+            assert_eq!(pick(300), "a");
+        }
+    }
+
     fn mk(id: &str, credits: f64) -> PoolAccount {
         PoolAccount {
             id: id.into(),
@@ -401,7 +569,12 @@ mod tests {
         let lease = pool.acquire(None, &[], 1_000).unwrap();
         lease.finish_fail(429, false, 9_000, 1_000);
         let held = pool.acquire(None, &[], 11_000).unwrap();
-        pool.update_tokens("a1", "newer-tok".into(), Some("newer-ref".into()), Some(99_000));
+        pool.update_tokens(
+            "a1",
+            "newer-tok".into(),
+            Some("newer-ref".into()),
+            Some(99_000),
+        );
 
         let mut stale = mk("a1", 8.0);
         stale.access_token = "older-tok".into();
@@ -409,7 +582,14 @@ mod tests {
         stale.cooldown_until_ms = 2_000;
         pool.sync_upsert(stale);
 
-        let snap = pool.inner.lock().unwrap().accounts.get("a1").cloned().unwrap();
+        let snap = pool
+            .inner
+            .lock()
+            .unwrap()
+            .accounts
+            .get("a1")
+            .cloned()
+            .unwrap();
         assert_eq!(snap.in_flight, 1);
         assert_eq!(snap.fail_count, 1);
         assert_eq!(snap.cooldown_until_ms, 10_000);

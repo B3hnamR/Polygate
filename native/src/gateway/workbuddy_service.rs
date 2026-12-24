@@ -217,7 +217,7 @@ impl WorkBuddyService {
         let mut attempts_used = 0usize;
 
         while attempts_used < max_attempts {
-            let Some(lease) = self.pool.acquire(affinity_key, &tried, now_ms) else {
+            let Some(lease) = self.pool.scheduled("workbuddy",settings,upstream_model,affinity_key,&tried,now_ms) else {
                 break;
             };
             let acct_id = lease.account.id.clone();

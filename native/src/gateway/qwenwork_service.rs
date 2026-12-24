@@ -384,10 +384,19 @@ impl QwenWorkService {
         let mut last_refusal: Option<(u16, String)> = None;
 
         for _ in 0..self.pool.config().max_attempts.max(1) {
-            let Some(lease) = self.pool.acquire(affinity_key, &tried, now_ms) else {
+            let Some(lease) = self.pool.scheduled("qwenwork",settings,upstream_model,affinity_key,&tried,now_ms) else {
                 break;
             };
             let acct_id = lease.account.id.clone();
+            if let Some(dir)=state_dir && (settings.pointer("/qwenwork/selected").and_then(Value::as_str)!=Some(&acct_id)||settings.pointer("/qwenwork/next").is_some()){
+                let _=crate::storage::update_settings(dir,|s|{
+                    if let Some(obj)=s["qwenwork"].as_object_mut(){
+                        if obj.get("next")==Some(&serde_json::Value::String(acct_id.clone())){obj.remove("next");}
+                        obj.insert("selected".into(),serde_json::Value::String(acct_id.clone()));
+                    }
+                    Ok::<(),()>(())
+                });
+            }
             let acct_meta = accts_json.and_then(|arr| {
                 arr.iter().find(|a| {
                     a.get("id").or_else(|| a.get("uid")).and_then(Value::as_str)

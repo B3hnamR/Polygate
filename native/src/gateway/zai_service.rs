@@ -305,7 +305,7 @@ impl ZaiService {
             {
                 self.pool.acquire_only(aid, now_ms)
             } else {
-                self.pool.acquire(affinity_key, &tried, now_ms)
+                self.pool.scheduled("zai",settings,upstream_model,affinity_key,&tried,now_ms)
             };
             let Some(lease) = lease_opt else {
                 break;
