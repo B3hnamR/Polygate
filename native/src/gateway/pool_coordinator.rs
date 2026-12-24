@@ -81,11 +81,18 @@ pub struct AccountLease {
     released: bool,
 }
 
-tokio::task_local!{static ACCOUNT:std::cell::RefCell<String>;}
-pub(super) async fn track_account<F:std::future::Future>(f:F)->(F::Output,String){
- ACCOUNT.scope(Default::default(),async{let out=f.await;(out,ACCOUNT.with(|a|a.take()))}).await
+tokio::task_local! {static ACCOUNT:std::cell::RefCell<String>;}
+pub(super) async fn track_account<F: std::future::Future>(f: F) -> (F::Output, String) {
+    ACCOUNT
+        .scope(Default::default(), async {
+            let out = f.await;
+            (out, ACCOUNT.with(|a| a.take()))
+        })
+        .await
 }
-fn track(id:&str){let _=ACCOUNT.try_with(|a|a.replace(id.to_owned()));}
+fn track(id: &str) {
+    let _ = ACCOUNT.try_with(|a| a.replace(id.to_owned()));
+}
 
 impl Drop for AccountLease {
     fn drop(&mut self) {
@@ -237,9 +244,13 @@ impl PoolCoordinator {
         let mut all: Vec<_> = g.accounts.values().collect();
         all.sort_by_key(|a| meta(&a.id).map_or(usize::MAX, |(i, _)| i));
         if provider == "qwenwork" && !all.is_empty() {
-            let manual = cfg["next"]
-                .as_str()
-                .and_then(|id| all.iter().position(|a| a.id == id));
+            let manual = cfg["next"].as_str().and_then(|id| {
+                all.iter().position(|a| {
+                    a.id == id
+                        && a.is_eligible(now, self.config.max_in_flight_per_account)
+                        && !exclude.contains(&a.id)
+                })
+            });
             let start = manual
                 .or_else(|| {
                     prev.and_then(|id| all.iter().position(|a| a.id == id))
@@ -313,7 +324,9 @@ impl PoolCoordinator {
             _ => first,
         };
         let id = selected.id.clone();
-        g.cursors.insert(cursor.into(), id.clone());
+        if provider != "qwenwork" || (strategy == "round_robin" && exclude.is_empty()) {
+            g.cursors.insert(cursor.into(), id.clone());
+        }
         if let Some(k) = affinity.filter(|_| provider == "zai") {
             g.affinity
                 .retain(|_, (_, t)| t.saturating_add(self.config.affinity_ttl_ms) > now);
@@ -328,6 +341,12 @@ impl PoolCoordinator {
             pool: self.clone(),
             released: false,
         })
+    }
+
+    pub fn select_qwen_after_success(&self, id: &str) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.cursors.insert("qwenwork".to_owned(), id.to_owned());
+        }
     }
 
     pub fn acquire_only(&self, target_id: &str, now_ms: u64) -> Option<AccountLease> {
@@ -518,6 +537,31 @@ mod tests {
             assert_eq!(pick(200), expected);
             pool.update_credits("b", 0.);
             assert_eq!(pick(300), "a");
+        }
+    }
+
+    #[test]
+    fn failover_only_remembers_success_and_rotating_retries_do_not_advance() {
+        for strategy in ["failover", "round_robin"] {
+            let pool = PoolCoordinator::new(Default::default());
+            for id in ["a", "b", "c"] {
+                pool.upsert(mk(id, 5.));
+            }
+            let s = serde_json::json!({"qwenwork":{"strategy":strategy,"accounts":[{"id":"a"},{"id":"b"},{"id":"c"}]}});
+            let pick = |exclude: &[String]| {
+                pool.scheduled("qwenwork", &s, "m", None, exclude, 100)
+                    .unwrap()
+                    .account
+                    .id
+                    .clone()
+            };
+            assert_eq!(pick(&[]), "a");
+            assert_eq!(pick(&["a".into()]), "b");
+            if strategy == "failover" {
+                assert_eq!(pick(&[]), "a");
+                pool.select_qwen_after_success("b");
+            }
+            assert_eq!(pick(&[]), "b");
         }
     }
 

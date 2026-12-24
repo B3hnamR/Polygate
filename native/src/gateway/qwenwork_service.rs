@@ -388,11 +388,12 @@ impl QwenWorkService {
                 break;
             };
             let acct_id = lease.account.id.clone();
-            if let Some(dir)=state_dir && (settings.pointer("/qwenwork/selected").and_then(Value::as_str)!=Some(&acct_id)||settings.pointer("/qwenwork/next").is_some()){
+            let rotating=settings.pointer("/qwenwork/strategy").and_then(Value::as_str)==Some("round_robin");
+            if let Some(dir)=state_dir && tried.is_empty() && (rotating || settings["qwenwork"]["next"]==acct_id){
                 let _=crate::storage::update_settings(dir,|s|{
                     if let Some(obj)=s["qwenwork"].as_object_mut(){
                         if obj.get("next")==Some(&serde_json::Value::String(acct_id.clone())){obj.remove("next");}
-                        obj.insert("selected".into(),serde_json::Value::String(acct_id.clone()));
+                        if rotating {obj.insert("selected".into(),serde_json::Value::String(acct_id.clone()));}
                     }
                     Ok::<(),()>(())
                 });
@@ -540,7 +541,20 @@ impl QwenWorkService {
                     )
                     .await
                     {
-                        Ok(stream_body) => return Ok(Sent::Stream(stream_body, None)),
+                        Ok(stream_body) => {
+                            if !rotating {
+                                self.pool.select_qwen_after_success(&acct_id);
+                                if let Some(dir)=state_dir && settings["qwenwork"]["selected"]!=acct_id {
+                                    let _=crate::storage::update_settings(dir,|s|{
+                                        if let Some(obj)=s["qwenwork"].as_object_mut(){
+                                            obj.insert("selected".into(),json!(acct_id));
+                                        }
+                                        Ok::<(),()>(())
+                                    });
+                                }
+                            }
+                            return Ok(Sent::Stream(stream_body, None));
+                        }
                         Err(reject) => {
                             let (st, text, lease) = *reject;
                             let exhausted = is_empty_balance(st, &text);
