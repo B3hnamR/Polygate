@@ -26,8 +26,6 @@ fn now_ms() -> u64 {
 pub struct AutogenWorkerMeta {
     pub run_id: String,
     pub attempt_id: String,
-    pub route_policy: String,
-    pub route_file: String,
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +67,9 @@ fn apply_worker_line(w: &mut WorkerRecord, line: &str) {
         if let Some(em) = v.get("email").and_then(Value::as_str).filter(|s| !s.is_empty()) {
             w.email = Some(em.to_ascii_lowercase());
         }
+        if let Some(cat) = v.get("category").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            w.category = Some(cat.to_owned());
+        }
         if v.get("startPlan").and_then(Value::as_bool) == Some(true) {
             w.start_plan = true;
         }
@@ -82,6 +83,7 @@ fn apply_worker_line(w: &mut WorkerRecord, line: &str) {
             w.giveaway500 = true;
         }
     }
+    if line.contains("EMAIL_DOMAIN_BLOCKED") { w.category = Some("email_domain_blocked".to_owned()); }
     let lower = line.to_ascii_lowercase();
     if w.email.is_none()
         && (lower.contains("email:") || lower.contains("registering "))
@@ -613,19 +615,16 @@ impl ZaiGeneratorHub {
             if let Some(pw_dir) = super::native_zai_doctor::playwright_browsers_dir(state_dir) {
                 cmd.env("PLAYWRIGHT_BROWSERS_PATH", pw_dir);
             }
-            if let Some(ref am) = autogen_meta {
-                if !am.route_policy.is_empty() {
-                    cmd.env("ZAI_ROUTE_POLICY", &am.route_policy);
+            let auto_route_file = if is_autogen {
+                cmd.env("ZAI_ROUTE_POLICY", super::native_zai_gen_results::auto_route_policy(use_pool, &zai_proxy_env));
+                if let Some(ref am) = autogen_meta {
+                    if !am.run_id.is_empty() { cmd.env("ZAI_AUTO_RUN_ID", &am.run_id); }
+                    cmd.env("ZAI_AUTO_ATTEMPT_ID", if am.attempt_id.is_empty() { &id } else { &am.attempt_id });
                 }
-                if !am.run_id.is_empty() {
-                    cmd.env("ZAI_AUTO_RUN_ID", &am.run_id);
-                }
-                let att_id = if am.attempt_id.is_empty() { &id } else { &am.attempt_id };
-                cmd.env("ZAI_AUTO_ATTEMPT_ID", att_id);
-                if !am.route_file.is_empty() {
-                    cmd.env("ZAI_AUTO_ROUTE_FILE", &am.route_file);
-                }
-            }
+                let rf = super::native_zai_gen_results::prepare_auto_route_file(&out_dir, &id);
+                if let Some(ref p) = rf { cmd.env("ZAI_AUTO_ROUTE_FILE", p); }
+                rf
+            } else { None };
             if !judge_url.is_empty() {
                 cmd.env("ZAI_CUSTOM_AI", "1")
                     .env("ZAI_AI_URL", judge_url)
@@ -807,6 +806,7 @@ impl ZaiGeneratorHub {
                     cc.clear_worker(&wid);
                 }
                 remove_worker_profiles(&out_dir_c, &wid);
+                if let Some(rf) = auto_route_file { let _ = std::fs::remove_file(rf); }
                 if let Ok(mut g) = workers_arc.lock()
                     && let Some(w) = g.get_mut(&wid)
                 {
@@ -851,7 +851,7 @@ impl ZaiGeneratorHub {
                         w.category = Some("stopped".to_owned());
                     } else if inbox_rejected.load(Ordering::SeqCst) {
                         w.category = Some("mail_error".to_owned());
-                    } else {
+                    } else if w.category.is_none() || matches!(w.category.as_deref(), Some("qualified" | "generated")) {
                         w.category = Some("failed".to_owned());
                     }
                 }

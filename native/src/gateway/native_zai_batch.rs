@@ -163,18 +163,6 @@ fn spawn_autogen_monitor(
             let meta = super::native_zai_generator::AutogenWorkerMeta {
                 run_id,
                 attempt_id: String::new(),
-                route_policy: cfg
-                    .get("ipMode")
-                    .and_then(Value::as_str)
-                    .unwrap_or("spread")
-                    .to_owned(),
-                route_file: state
-                    .backend
-                    .state_dir
-                    .join("zai")
-                    .join("zai-autogen.json")
-                    .to_string_lossy()
-                    .into_owned(),
             };
             match state.zai_generator.start_worker_inner(
                 &state.backend.state_dir,
@@ -222,7 +210,7 @@ fn autogen_worker_opts(cfg: &Value) -> Value {
         "ipSources": cfg.get("ipSources").cloned().unwrap_or_else(|| json!(["direct"])),
         "vpnMode": cfg.get("ipMode").and_then(Value::as_str).unwrap_or("spread"),
         "vpnPick": cfg.get("ipPick").and_then(Value::as_str).unwrap_or(""),
-        "browserDisplay": if cfg.get("browserDisplay").and_then(Value::as_str) == Some("background") { "headless" } else { "auto" },
+        "browserDisplay": if cfg.get("browserDisplay").and_then(Value::as_str) == Some("desktop") { "desktop" } else { "headless" },
         "claimStart": true,
     })
 }
@@ -246,18 +234,6 @@ pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &V
                 let meta = super::native_zai_generator::AutogenWorkerMeta {
                     run_id: ctrl.run_id.clone(),
                     attempt_id: String::new(),
-                    route_policy: cfg
-                        .get("ipMode")
-                        .and_then(Value::as_str)
-                        .unwrap_or("spread")
-                        .to_owned(),
-                    route_file: state
-                        .backend
-                        .state_dir
-                        .join("zai")
-                        .join("zai-autogen.json")
-                        .to_string_lossy()
-                        .into_owned(),
                 };
                 match state.zai_generator.start_worker_inner(
                     &state.backend.state_dir,
@@ -298,18 +274,6 @@ pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &V
                     let meta = super::native_zai_generator::AutogenWorkerMeta {
                         run_id: ctrl.run_id.clone(),
                         attempt_id: String::new(),
-                        route_policy: cfg
-                            .get("ipMode")
-                            .and_then(Value::as_str)
-                            .unwrap_or("spread")
-                            .to_owned(),
-                        route_file: state
-                            .backend
-                            .state_dir
-                            .join("zai")
-                            .join("zai-autogen.json")
-                            .to_string_lossy()
-                            .into_owned(),
                     };
                     match state.zai_generator.start_worker_inner(
                         &state.backend.state_dir,

@@ -517,3 +517,54 @@ pub fn usable_mail_domains(settings: &Value) -> (String, String, Vec<String>) {
     }
     (inbox_url, inbox_secret, domains)
 }
+
+/// Computes `ZAI_ROUTE_POLICY` for Auto Generate workers (`"proxy"` or `"direct"`),
+/// matching `backend/providers/zai/generator.ts:769`.
+pub fn auto_route_policy(use_pool: bool, proxy: &str) -> &'static str {
+    if use_pool || !proxy.trim().is_empty() {
+        "proxy"
+    } else {
+        "direct"
+    }
+}
+
+/// Creates `<out_dir>/auto-private` and returns the absolute per-worker JSON route handoff path
+/// expected by `resources/generator/main.py:_save_auto_route_metadata`.
+/// Uses `std::path::absolute` rather than `canonicalize` to avoid `\\?\` verbatim prefixes on Windows.
+pub fn prepare_auto_route_file(out_dir: &Path, worker_id: &str) -> Option<PathBuf> {
+    let private_dir = out_dir.join("auto-private");
+    std::fs::create_dir_all(&private_dir).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&private_dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let abs_dir = std::path::absolute(&private_dir).unwrap_or(private_dir);
+    Some(abs_dir.join(format!("{worker_id}.json")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_auto_route_policy_and_prepares_auto_private_file() {
+        assert_eq!(auto_route_policy(false, ""), "direct");
+        assert_eq!(auto_route_policy(false, "   "), "direct");
+        assert_eq!(auto_route_policy(true, ""), "proxy");
+        assert_eq!(auto_route_policy(false, "http://127.0.0.1:12345"), "proxy");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let route_file = prepare_auto_route_file(tmp.path(), "w-1-abc").unwrap();
+        assert!(route_file.is_absolute());
+        assert_eq!(
+            route_file.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()),
+            Some("auto-private")
+        );
+        assert!(route_file.parent().unwrap().is_dir());
+        assert_eq!(
+            route_file.file_name().and_then(|s| s.to_str()),
+            Some("w-1-abc.json")
+        );
+    }
+}
