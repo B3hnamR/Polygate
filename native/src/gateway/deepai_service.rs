@@ -353,6 +353,10 @@ pub fn lane_candidates(current_lane: &str) -> Vec<String> {
     out
 }
 
+pub(super) fn in_group(account:&Value,group:&str)->bool{
+ group.is_empty()||account["group"].as_str().filter(|v|!v.is_empty()).unwrap_or("default").eq_ignore_ascii_case(group)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -571,8 +575,4 @@ mod tests {
         assert!(text2.contains("direct-sse"));
         assert!(text2.contains("[DONE]"));
     }
-}
-
-pub(super) fn in_group(account:&Value,group:&str)->bool{
- group.is_empty()||account["group"].as_str().filter(|v|!v.is_empty()).unwrap_or("default").eq_ignore_ascii_case(group)
 }

@@ -56,7 +56,7 @@ async fn provider_route_policy_controls_real_socks_destinations() {
         } else {
             "a/m"
         };
-        for i in 0..if case == "spread" { 4 } else { 1 } {
+        for i in 0usize..if case == "spread" { 4 } else { 1 } {
             let doc = json!({"model":asked,"messages":[{"role":"user","content":"fixture"}],"stream":false});
             let resp = inf::handle(
                 &st,
@@ -78,7 +78,7 @@ async fn provider_route_policy_controls_real_socks_destinations() {
                 "chainOff" => (200, 1, 1),
                 "chainOn" => (200, 1, 1),
                 "unknown" => (404, 0, 0),
-                "spread" => (200, (i + 2) / 2, (i + 1) / 2),
+                "spread" => (200, (i + 2) / 2, i.div_ceil(2)),
                 _ => (503, 0, 0),
             };
             assert_eq!(
