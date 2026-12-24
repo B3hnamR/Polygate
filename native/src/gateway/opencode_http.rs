@@ -108,7 +108,10 @@ fn client_for_exit(exit: &Exit) -> Result<Client, StatusCode> {
         Exit::Direct {} | Exit::Relay { .. } => Ok(direct_client()?.clone()),
         Exit::Proxy { url } => {
             let address = Url::parse(url).map_err(|_| StatusCode::BAD_REQUEST)?;
-            if !matches!(address.scheme(), "http" | "https")
+            if !matches!(
+                address.scheme(),
+                "http" | "https" | "socks5" | "socks5h" | "socks4" | "socks4a"
+            )
                 || !address.has_host()
                 || address.port() == Some(0)
                 || address.fragment().is_some()
@@ -221,4 +224,25 @@ pub(super) async fn send(
     *response.status_mut() = status;
     *response.headers_mut() = headers;
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_for_exit_accepts_socks5h_and_rejects_ftp() {
+        assert!(
+            client_for_exit(&Exit::Proxy {
+                url: "socks5h://127.0.0.1:47400".into()
+            })
+            .is_ok()
+        );
+        assert!(matches!(
+            client_for_exit(&Exit::Proxy {
+                url: "ftp://127.0.0.1:21".into()
+            }),
+            Err(StatusCode::BAD_REQUEST)
+        ));
+    }
 }

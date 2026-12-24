@@ -66,7 +66,10 @@ impl Exit {
             Self::Direct {} | Self::Relay { .. } => Ok(direct.clone()),
             Self::Proxy { url } => {
                 let address = Url::parse(&url).map_err(|_| StatusCode::BAD_REQUEST)?;
-                if !matches!(address.scheme(), "http" | "https")
+                if !matches!(
+                    address.scheme(),
+                    "http" | "https" | "socks5" | "socks5h" | "socks4" | "socks4a"
+                )
                     || !address.has_host()
                     || address.port() == Some(0)
                     || address.fragment().is_some()
@@ -104,11 +107,19 @@ mod tests {
             "",
             "example.invalid",
             "ftp://example.invalid",
+            "ftp://127.0.0.1:21",
             "http://localhost:0",
             "http://localhost/#test",
         ] {
             let exit = Exit::Proxy { url: url.into() };
             assert!(matches!(exit.client(&direct), Err(StatusCode::BAD_REQUEST)));
         }
+        assert!(
+            Exit::Proxy {
+                url: "socks5h://127.0.0.1:47400".into()
+            }
+            .client(&direct)
+            .is_ok()
+        );
     }
 }

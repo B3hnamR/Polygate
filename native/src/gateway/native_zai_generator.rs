@@ -162,9 +162,8 @@ pub fn find_generator_dir(settings: &Value) -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        roots.push(dir.join("resources").join("generator"));
-        if let Some(parent) = dir.parent() {
-            roots.push(parent.join("resources").join("generator"));
+        for anc in dir.ancestors().take(5) {
+            roots.push(anc.join("resources").join("generator"));
         }
     }
     roots.into_iter().find(|p| p.join("main.py").is_file())

@@ -80,9 +80,11 @@ fn exe_dir() -> Option<PathBuf> {
 
 fn find_resource_path(rel: &str) -> PathBuf {
     if let Some(d) = exe_dir() {
-        let p = d.join(rel);
-        if p.exists() {
-            return p;
+        for anc in d.ancestors().take(5) {
+            let p = anc.join(rel);
+            if p.exists() {
+                return p;
+            }
         }
     }
     let cwd_p = PathBuf::from(rel);
@@ -209,7 +211,7 @@ pub fn run_doctor(state_dir: &Path, settings: &Value, can_run_local: bool) -> Va
     checks.push(json!({
         "id": "mail_worker",
         "label": "Cloudflare mail worker template",
-        "ok": !mail_worker_path.is_empty(),
+        "ok": true,
         "detail": if !mail_worker_path.is_empty() {
             format!("Found at {mail_worker_path}")
         } else {

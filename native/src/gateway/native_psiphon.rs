@@ -590,50 +590,70 @@ pub async fn update_nodes(state: &StandaloneState) -> (u16, Value) {
             .kill_on_drop(true);
         hide_window(&mut cmd);
         let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-        let stdout = child.stdout.take();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(256);
+        if let Some(out) = child.stdout.take() {
+            let tx_out = tx.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(out).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if tx_out.send(line).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        if let Some(err) = child.stderr.take() {
+            let tx_err = tx.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(err).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if tx_err.send(line).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
         let mut regions: Vec<String> = Vec::new();
         let mut connected = false;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
         let mut post_connect: Option<tokio::time::Instant> = None;
-        if let Some(out) = stdout {
-            let mut lines = BufReader::new(out).lines();
-            loop {
-                let target_end = post_connect.unwrap_or(deadline).min(deadline);
-                if tokio::time::Instant::now() >= target_end {
-                    break;
-                }
-                match tokio::time::timeout_at(target_end, lines.next_line()).await {
-                    Ok(Ok(Some(line))) => {
-                        if let Ok(n) = serde_json::from_str::<Value>(&line) {
-                            match n.get("noticeType").and_then(Value::as_str) {
-                                Some("AvailableEgressRegions") => {
-                                    if let Some(arr) =
-                                        n.pointer("/data/regions").and_then(Value::as_array)
-                                    {
-                                        regions = arr
-                                            .iter()
-                                            .filter_map(Value::as_str)
-                                            .map(str::to_owned)
-                                            .collect();
-                                    }
-                                }
-                                Some("Tunnels")
-                                    if n.pointer("/data/count").and_then(Value::as_u64)
-                                        .unwrap_or(0)
-                                        > 0
-                                        && !connected =>
+        loop {
+            let target_end = post_connect.unwrap_or(deadline).min(deadline);
+            if tokio::time::Instant::now() >= target_end {
+                break;
+            }
+            match tokio::time::timeout_at(target_end, rx.recv()).await {
+                Ok(Some(line)) => {
+                    if let Ok(n) = serde_json::from_str::<Value>(&line) {
+                        match n.get("noticeType").and_then(Value::as_str) {
+                            Some("AvailableEgressRegions") => {
+                                if let Some(arr) =
+                                    n.pointer("/data/regions").and_then(Value::as_array)
                                 {
-                                    connected = true;
-                                    post_connect = Some(
-                                        tokio::time::Instant::now() + Duration::from_secs(8),
-                                    );
+                                    regions = arr
+                                        .iter()
+                                        .filter_map(Value::as_str)
+                                        .map(str::to_owned)
+                                        .collect();
                                 }
-                                _ => {}
                             }
+                            Some("Tunnels")
+                                if n.pointer("/data/count").and_then(Value::as_u64)
+                                    .unwrap_or(0)
+                                    > 0
+                                    && !connected =>
+                            {
+                                connected = true;
+                                post_connect = Some(
+                                    tokio::time::Instant::now() + Duration::from_secs(15),
+                                );
+                            }
+                            _ => {}
                         }
                     }
-                    _ => break,
                 }
+                Ok(None) | Err(_) => break,
             }
         }
         let _ = child.start_kill();
