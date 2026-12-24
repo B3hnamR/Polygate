@@ -253,3 +253,104 @@ fn managed_route_lifecycle_and_strict_vpn_exit_isolation() {
     assert!(matches!(ex, Exit::Proxy { url } if url == "socks5h://127.0.0.1:47105"));
     native_psiphon::set_test_port(None);
 }
+
+#[test]
+fn extra_vpn_managers_match_infinite_core_contracts() {
+    use super::{native_lantern, native_tor, native_urnetwork, native_vpn_clients};
+    use std::collections::VecDeque;
+
+    // --- Tor ---
+    let dir = tempfile::tempdir().unwrap();
+    let tor_bin_dir = dir.path().join("Tor");
+    let data_dir = dir.path().join("data");
+    std::fs::create_dir_all(&tor_bin_dir).unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let tor_exe = tor_bin_dir.join("tor.exe");
+    std::fs::write(&tor_exe, b"").unwrap();
+    let rc_no_geo = native_tor::build_torrc(dir.path(), 19050, 19051, &tor_exe, "DE");
+    assert!(rc_no_geo.contains("SocksPort 127.0.0.1:19050"));
+    assert!(rc_no_geo.contains("ControlPort 127.0.0.1:19051"));
+    assert!(rc_no_geo.contains("CookieAuthentication 1"));
+    assert!(!rc_no_geo.contains("ExitNodes"));
+
+    std::fs::write(data_dir.join("geoip"), b"").unwrap();
+    let rc_geo = native_tor::build_torrc(dir.path(), 19050, 19051, &tor_exe, "DE");
+    assert!(rc_geo.contains("GeoIPFile "));
+    assert!(rc_geo.contains("ExitNodes {de}"));
+    assert!(rc_geo.contains("StrictNodes 1"));
+
+    let mut burned = VecDeque::new();
+    burned.push_back("1.2.3.4".to_owned());
+    burned.push_back("5.6.7.8".to_owned());
+    assert_eq!(native_tor::format_excluded_nodes(&burned), "1.2.3.4,5.6.7.8");
+
+    let tor_url = native_tor::build_socks_url(19050, 3);
+    assert_eq!(tor_url, "socks5h://pg3:x@127.0.0.1:19050");
+    assert!(
+        super::compatible_exit::Exit::Proxy {
+            url: tor_url.clone()
+        }
+        .client(&reqwest::Client::new())
+        .is_ok()
+    );
+    assert!(super::opencode_http::build_client(Some(&tor_url)).is_ok());
+
+    // --- Lantern ---
+    let parsed = native_lantern::parse_servers_output(
+        "noise\nRADIANCE_SERVERS_JSON [{\"name\":\"us-1\",\"country_code\":\"us\"},{\"name\":\"de-1\",\"country_code\":\"DE\"}]\n",
+    );
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(
+        native_lantern::pick_server_tag(&parsed, "DE", "us-1"),
+        "de-1"
+    );
+    assert_eq!(
+        native_lantern::pick_server_tag(&parsed, "de", "de-1"),
+        ""
+    );
+
+    // --- URnetwork ---
+    assert!(native_urnetwork::checked(json!({ "ok": true })).is_ok());
+    assert_eq!(
+        native_urnetwork::checked(json!({ "error": { "message": "quota" } })).unwrap_err(),
+        "quota"
+    );
+    let urn_url =
+        native_urnetwork::build_authenticated_proxy_url("http://proxy.example:8080/", "tok123")
+            .unwrap();
+    assert_eq!(urn_url, "http://tok123:x@proxy.example:8080");
+    assert!(super::opencode_http::build_client(Some(&urn_url)).is_ok());
+    let pub_s = super::admin_read::public_settings(&json!({
+        "urnetwork": { "jwt": "secret", "seedphrase": "words", "proxyUrl": urn_url }
+    }));
+    assert!(pub_s.get("urnetwork").is_none());
+    let st = native_urnetwork::status(&json!({
+        "urnetwork": { "jwt": "secret", "seedphrase": "words", "proxyUrl": urn_url }
+    }));
+    assert_eq!(st["hasAccount"], true);
+    assert!(st.get("jwt").is_none());
+    assert!(st.get("seedphrase").is_none());
+    assert!(st.get("proxyUrl").is_none());
+
+    // --- Mullvad & Windscribe ---
+    assert!(native_vpn_clients::status_says_connected("Connected to se-got-wg-001"));
+    assert!(native_vpn_clients::status_says_connected("Connect state: Connected"));
+    assert!(!native_vpn_clients::status_says_connected("Disconnected"));
+    assert!(!native_vpn_clients::status_says_connected("Connect state: Disconnected"));
+    assert_eq!(
+        native_vpn_clients::pick_location(
+            "mullvad",
+            &["se".to_owned(), "de".to_owned()],
+            Some("se")
+        )
+        .as_deref(),
+        Some("de")
+    );
+    assert!(native_vpn_clients::pick_location("mullvad", &[], Some("se")).is_some());
+    assert_eq!(native_vpn_clients::pick_location("windscribe", &[], None), None);
+    assert!(!native_vpn_clients::is_owned(dir.path(), "mullvad"));
+    native_vpn_clients::mark_owned(dir.path(), "mullvad", true);
+    assert!(native_vpn_clients::is_owned(dir.path(), "mullvad"));
+    native_vpn_clients::mark_owned(dir.path(), "mullvad", false);
+    assert!(!native_vpn_clients::is_owned(dir.path(), "mullvad"));
+}

@@ -70,22 +70,48 @@ pub async fn socks5_alive(port: u16, timeout_ms: u64) -> bool {
     )
 }
 
-/// Sends a trace request through `socks5h://127.0.0.1:{port}` to learn the real exit IP.
-pub async fn trace_via_socks(port: u16, timeout_ms: u64) -> Option<EgressInfo> {
-    let proxy_url = format!("socks5h://127.0.0.1:{port}");
-    let proxy = reqwest::Proxy::all(&proxy_url).ok()?;
-    let client = reqwest::Client::builder()
+/// Sends a trace request directly (`None`) or through `proxy_url` (`Some(...)`) to learn the real exit IP.
+/// Falls back once to `api.ipify.org` if Cloudflare trace fails or omits `ip`.
+pub async fn trace_via_proxy_url(proxy_url: Option<&str>, timeout_ms: u64) -> Option<EgressInfo> {
+    let mut builder = reqwest::Client::builder()
         .no_proxy()
-        .proxy(proxy)
-        .timeout(Duration::from_millis(timeout_ms))
-        .build()
-        .ok()?;
+        .timeout(Duration::from_millis(timeout_ms));
+    if let Some(url) = proxy_url.filter(|s| !s.trim().is_empty()) {
+        let proxy = reqwest::Proxy::all(url).ok()?;
+        builder = builder.proxy(proxy);
+    }
+    let client = builder.build().ok()?;
     let url = std::env::var("POLYGATE_WARP_TRACE_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "https://1.1.1.1/cdn-cgi/trace".to_owned());
-    let resp = client
+    if let Ok(resp) = client
         .get(&url)
+        .header("user-agent", "curl/8.0")
+        .send()
+        .await
+        && resp.status().is_success()
+        && let Ok(text) = resp.text().await
+    {
+        let mut info = EgressInfo::default();
+        for line in text.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                let val = v.trim();
+                match k.trim() {
+                    "ip" => info.ip = val.to_owned(),
+                    "colo" => info.colo = val.to_owned(),
+                    "warp" => info.warp = val.to_owned(),
+                    "loc" => info.loc = val.to_owned(),
+                    _ => {}
+                }
+            }
+        }
+        if !info.ip.is_empty() {
+            return Some(info);
+        }
+    }
+    let resp = client
+        .get("https://api.ipify.org")
         .header("user-agent", "curl/8.0")
         .send()
         .await
@@ -93,25 +119,40 @@ pub async fn trace_via_socks(port: u16, timeout_ms: u64) -> Option<EgressInfo> {
     if !resp.status().is_success() {
         return None;
     }
-    let text = resp.text().await.ok()?;
-    let mut info = EgressInfo::default();
-    for line in text.lines() {
-        if let Some((k, v)) = line.split_once('=') {
-            let val = v.trim();
-            match k.trim() {
-                "ip" => info.ip = val.to_owned(),
-                "colo" => info.colo = val.to_owned(),
-                "warp" => info.warp = val.to_owned(),
-                "loc" => info.loc = val.to_owned(),
-                _ => {}
+    let ip = resp.text().await.ok()?.trim().to_owned();
+    if ip.parse::<std::net::IpAddr>().is_ok() {
+        Some(EgressInfo {
+            ip,
+            ..Default::default()
+        })
+    } else {
+        None
+    }
+}
+
+/// Sends a trace request through `socks5h://127.0.0.1:{port}` to learn the real exit IP.
+pub async fn trace_via_socks(port: u16, timeout_ms: u64) -> Option<EgressInfo> {
+    let proxy_url = format!("socks5h://127.0.0.1:{port}");
+    trace_via_proxy_url(Some(&proxy_url), timeout_ms).await
+}
+
+/// Resolves an executable file by name from `PATH`.
+pub fn find_on_path(name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let cand = dir.join(name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+        #[cfg(windows)]
+        if !name.to_ascii_lowercase().ends_with(".exe") {
+            let exe = dir.join(format!("{name}.exe"));
+            if exe.is_file() {
+                return Some(exe);
             }
         }
     }
-    if info.ip.is_empty() {
-        None
-    } else {
-        Some(info)
-    }
+    None
 }
 
 /// Keeps a managed VPN route (`warp`, `psiphon`, `surfshark`) synchronized in vault settings.
@@ -810,11 +851,21 @@ pub fn reconcile_routes_on_boot(state_dir: &Path) {
         ("psiphon", "Psiphon", "psiphon://local"),
         ("surfshark", "Surfshark", "surfshark://local"),
         ("warp", "Cloudflare WARP", "socks5://127.0.0.1:40000"),
+        ("tor", "Tor", "tor://local"),
+        ("lantern", "Lantern", "lantern://local"),
+        ("urnetwork", "URnetwork", "urnetwork://local"),
+        ("mullvad", "Mullvad VPN", "mullvad://local"),
+        ("windscribe", "Windscribe", "windscribe://local"),
     ] {
         let running = match id {
             "psiphon" => !super::native_psiphon::ready_regions_with_info().is_empty(),
             "surfshark" => !super::native_surfshark::ready_regions_with_info().is_empty(),
-            _ => super::native_warp::is_running(),
+            "warp" => super::native_warp::is_running(),
+            "tor" => super::native_tor::is_running(),
+            "lantern" => super::native_lantern::is_running(),
+            "urnetwork" => super::native_urnetwork::is_running(),
+            "mullvad" | "windscribe" => super::native_vpn_clients::is_connected(id),
+            _ => false,
         };
         if !running {
             ensure_managed_route(state_dir, id, name, url, false, false);

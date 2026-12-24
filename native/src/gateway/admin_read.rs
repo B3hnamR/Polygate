@@ -14,6 +14,7 @@ const STRIPPED_KEYS: &[&str] = &[
     "deepai",
     "freebuff",
     "surfshark",
+    "urnetwork",
 ];
 
 fn is_secret_param(key: &str) -> bool {

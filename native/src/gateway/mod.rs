@@ -107,6 +107,7 @@ mod native_mail_worker;
 #[cfg(test)]
 mod native_mail_worker_tests;
 mod native_mcp_builtin;
+mod native_lantern;
 mod native_mcp_client;
 mod native_mcp_http;
 mod native_metrics;
@@ -139,6 +140,9 @@ mod native_surfshark_ops;
 mod native_tls_server;
 #[cfg(test)]
 mod native_tls_tests;
+mod native_tor;
+mod native_urnetwork;
+mod native_vpn_clients;
 mod native_vpn_common;
 #[cfg(test)]
 mod native_vpn_tests;
@@ -274,8 +278,11 @@ impl Gateway {
     fn stop_vpns(&self) {
         native_psiphon::stop_all_sync();
         native_warp::stop_all_sync();
+        native_tor::stop_all_sync();
+        native_lantern::stop_all_sync();
         if let Some((_, state_dir)) = &self.usage {
             native_surfshark::stop_all_sync(state_dir);
+            native_vpn_clients::stop_owned_sync(state_dir);
         }
     }
     /// Key usage is saved a few seconds late, so the last of it goes out here.
