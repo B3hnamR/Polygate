@@ -181,6 +181,26 @@ impl CaptchaCardHub {
         );
     }
 
+    pub fn clear_worker(&self, worker_id: &str) {
+        let id = worker_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.worker_meta.remove(id);
+        let card_ids: Vec<String> = inner
+            .cards
+            .iter()
+            .filter(|(_, c)| c.worker_id == id)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for cid in card_ids {
+            if let Some(mut card) = inner.cards.remove(&cid) {
+                dispatch_action(&mut card, json!({ "action": "abandon" }));
+            }
+        }
+    }
+
     pub fn publish(&self, input: &Value) -> Result<String, (u16, String)> {
         self.publish_at(input, now_ms())
     }
@@ -382,24 +402,39 @@ impl CaptchaCardHub {
     }
 
     async fn wait_duration(&self, id: &str, wait_dur: Duration) -> Value {
-        let notify = {
+        let (notify, already) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let Some(card) = inner.cards.get_mut(id) else {
                 return json!({ "action": "abandon" });
             };
-            if let Some(action) = card.pending_action.take() {
-                return action;
-            }
-            card.notify.clone()
+            (card.notify.clone(), card.pending_action.take())
         };
-        let _ = tokio::time::timeout(wait_dur, notify.notified()).await;
+        if let Some(action) = already {
+            return action;
+        }
+        // Register the waiter before checking state again to eliminate lost wakeups.
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            match inner.cards.get_mut(id) {
+                Some(card) => {
+                    if let Some(action) = card.pending_action.take() {
+                        return action;
+                    }
+                }
+                None => return json!({ "action": "superseded" }),
+            }
+        }
+        let _ = tokio::time::timeout(wait_dur, notified).await;
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         match inner.cards.get_mut(id) {
             Some(card) => card
                 .pending_action
                 .take()
                 .unwrap_or_else(|| json!({ "pending": true })),
-            None => json!({ "action": "abandon" }),
+            None => json!({ "action": "superseded" }),
         }
     }
 
@@ -476,12 +511,27 @@ mod tests {
         hub.refresh(&id).unwrap();
         assert_eq!(waiter.await.unwrap(), json!({ "action": "refresh" }));
 
-        // Superseding old card replaces it.
+        // Superseding old card replaces it and returns "superseded" to waiters.
+        let hub3 = hub.clone();
+        let old_id = id.clone();
+        let old_id_wait = hub.publish_at(&sample_publish("w1"), 1_500).unwrap();
+        let wait_old = tokio::spawn({
+            let h = hub3.clone();
+            let oid = old_id_wait.clone();
+            async move { h.wait_duration(&oid, Duration::from_secs(2)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(15)).await;
         let new_id = hub.publish_at(&sample_publish("w1"), 2_000).unwrap();
-        assert_ne!(id, new_id);
-        assert!(hub.image(&id, "bg").is_err());
+        assert_ne!(old_id, new_id);
+        assert_eq!(wait_old.await.unwrap(), json!({ "action": "superseded" }));
+        assert!(hub.image(&old_id_wait, "bg").is_err());
+
+        // clear_worker removes cards and metadata for that worker.
+        hub.clear_worker("w1");
+        assert_eq!(hub.list_at(None, 2_000)["count"], 0);
 
         // Stale pruning drops expired cards.
+        let _ = hub.publish_at(&sample_publish("w1"), 2_000).unwrap();
         let after = hub.list_at(None, 2_000 + STALE_CARD_MS + 1);
         assert_eq!(after["count"], 0);
 

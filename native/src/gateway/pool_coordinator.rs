@@ -145,6 +145,38 @@ impl PoolCoordinator {
         self.inner.lock().map_or(0, |g| g.accounts.len())
     }
 
+    pub fn in_flight_for(&self, id: &str) -> usize {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.accounts.get(id).map(|a| a.in_flight))
+            .unwrap_or(0)
+    }
+
+    pub fn in_flight_total(&self) -> usize {
+        self.inner
+            .lock()
+            .map_or(0, |g| g.accounts.values().map(|a| a.in_flight).sum())
+    }
+
+    pub fn acquire_only(&self, target_id: &str, now_ms: u64) -> Option<AccountLease> {
+        let mut guard = self.inner.lock().ok()?;
+        let max_in_flight = self.config.max_in_flight_per_account;
+        let acct = guard.accounts.get_mut(target_id)?;
+        if !acct.is_eligible(now_ms, max_in_flight) {
+            return None;
+        }
+        acct.in_flight += 1;
+        acct.last_used_ms = now_ms;
+        let snapshot = acct.clone();
+        drop(guard);
+        Some(AccountLease {
+            pool: self.clone(),
+            account: snapshot,
+            released: false,
+        })
+    }
+
     pub fn update_tokens(
         &self,
         id: &str,

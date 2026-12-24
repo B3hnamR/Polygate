@@ -645,7 +645,7 @@ pub fn zai_summary(state: &StandaloneState) -> Value {
                 "hasPassword": a.get("password").and_then(Value::as_str).is_some_and(|s| !s.is_empty()),
                 "lastUsed": a.get("lastUsed").and_then(Value::as_u64).unwrap_or(0),
                 "errorCount": a.get("errorCount").and_then(Value::as_u64).unwrap_or(0),
-                "inFlight": 0,
+                "inFlight": state.providers.zai.pool.in_flight_for(id),
                 "state": account_pool_state(a, now),
                 "suspended": a.get("suspended").and_then(Value::as_bool).unwrap_or(false),
                 "deathReason": a.get("deathReason").and_then(Value::as_str).unwrap_or(""),
@@ -653,6 +653,17 @@ pub fn zai_summary(state: &StandaloneState) -> Value {
                 "quotaCheckError": a.get("quotaCheckError").and_then(Value::as_str).unwrap_or(""),
                 "cooldownUntil": a.get("cooldownUntil").and_then(Value::as_u64).filter(|&t| t > now).unwrap_or(0),
                 "suspendedUntil": a.get("suspendedUntil").and_then(Value::as_u64).filter(|&t| t > now).unwrap_or(0),
+                "errorHistory": a.get("errorHistory").and_then(Value::as_array).map(|arr| {
+                    let start = arr.len().saturating_sub(10);
+                    Value::Array(arr[start..].to_vec())
+                }).unwrap_or_else(|| json!([])),
+                "exhausted": a.get("exhausted").and_then(Value::as_object).map(|m| {
+                    m.iter().filter(|(_, v)| v.as_u64().unwrap_or(0) > now).map(|(k, v)| (k.clone(), v.clone())).collect::<serde_json::Map<String, Value>>()
+                }).map(Value::Object).unwrap_or_else(|| json!({})),
+                "blocked": a.get("blocked").cloned().unwrap_or_else(|| json!({})),
+                "modelCaps": a.get("modelCaps").and_then(Value::as_object).map(|m| {
+                    m.iter().filter(|(_, v)| v.get("releaseAt").and_then(Value::as_u64).unwrap_or(0) > now).map(|(k, v)| (k.clone(), v.clone())).collect::<serde_json::Map<String, Value>>()
+                }).map(Value::Object).unwrap_or_else(|| json!({})),
                 "plans": plans_out,
                 "quotas": ensure_account_quotas(a, now),
                 "problem": a.get("problem").and_then(Value::as_str).unwrap_or(""),
@@ -661,7 +672,11 @@ pub fn zai_summary(state: &StandaloneState) -> Value {
         })
         .collect();
 
-    let avail = zai_availability(&settings, &state.providers.zai.pool, now);
+    let mut avail = zai_availability(&settings, &state.providers.zai.pool, now);
+    if let Some(o) = avail.as_object_mut() {
+        o.insert("inFlightTotal".into(), json!(state.providers.zai.pool.in_flight_total()));
+        o.insert("breaker".into(), state.providers.zai.breaker_snapshot(now));
+    }
     let ready = avail.get("ready").and_then(Value::as_u64).unwrap_or(0) as usize;
     let total = public_accounts.len();
 
@@ -678,7 +693,9 @@ pub fn zai_summary(state: &StandaloneState) -> Value {
     })
 }
 
-/// Persists a successful claim result (token refresh, claimed plan, timestamp, and balance).
+/// Persists a successful claim result (token refresh, claimed plan, timestamp, and balance),
+/// clears stale plan-loss errors, sets `hasPlan`, and syncs into the live pool.
+#[allow(clippy::too_many_arguments)]
 pub fn persist_claim_result(
     state_dir: &std::path::Path,
     target_id: &str,
@@ -687,8 +704,10 @@ pub fn persist_claim_result(
     plan_id: &str,
     fresh_bal: Option<&Value>,
     now: u64,
+    pool: Option<&PoolCoordinator>,
 ) {
-    let _ = crate::storage::update_settings(state_dir, |s| {
+    let mut updated_snap = None;
+    let saved = crate::storage::update_settings(state_dir, |s| {
         if let Some(obj) = s
             .get_mut("zai")
             .and_then(|z| z.get_mut("accounts"))
@@ -703,6 +722,24 @@ pub fn persist_claim_result(
                 obj.insert("token".into(), json!(active_tok));
             }
             obj.insert("startPlanClaimedAt".into(), json!(now));
+            obj.insert("hasPlan".into(), json!(true));
+            obj.insert("planCheckedAt".into(), json!(now));
+            obj.remove("quotaCheckError");
+            if obj.get("deathReason").and_then(Value::as_str) == Some("plan_lost") {
+                obj.remove("deathReason");
+            }
+            if obj
+                .get("problem")
+                .and_then(Value::as_str)
+                .is_some_and(|p| {
+                    let low = p.to_ascii_lowercase();
+                    low.contains("plan lost")
+                        || low.contains("no active plan")
+                        || low.starts_with("exhausted:")
+                })
+            {
+                obj.remove("problem");
+            }
             if !plan_id.is_empty() {
                 let arr = obj.entry("claimedPlans").or_insert_with(|| json!([]));
                 if let Some(list) = arr.as_array_mut()
@@ -725,8 +762,12 @@ pub fn persist_claim_result(
                 obj.insert("checkedAt".into(), json!(now));
             }
         }
+        updated_snap = Some(s.clone());
         Ok::<_, ()>(())
     });
+    if let (Ok(Ok(())), Some(snap), Some(p)) = (saved, updated_snap, pool) {
+        super::account_store::sync_into_pool(&snap, "zai", p);
+    }
 }
 
 /// Handles `POST /admin/zai/account` updates (`enabled`, `name`, `active`, `clearProblem`, `clearBlock`).

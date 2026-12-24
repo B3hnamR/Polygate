@@ -369,7 +369,9 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
     if method == Method::POST
         && matches!(
             path.as_str(),
-            "/admin/zai/generator/workers/password" | "/admin/zai/generator/workers/open-log"
+            "/admin/zai/account/password"
+                | "/admin/zai/generator/workers/password"
+                | "/admin/zai/generator/workers/open-log"
         )
         && (headers.contains_key("x-forwarded-for")
             || headers.contains_key("forwarded")

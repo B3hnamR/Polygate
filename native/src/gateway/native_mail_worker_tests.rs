@@ -159,4 +159,27 @@ async fn preflights_deploys_with_kv_routes_and_probes_inbox_over_loopback() {
     .unwrap();
     assert_eq!(fail["ok"], false);
     assert!(fail["error"].as_str().unwrap().contains("404"));
+
+    // Empty token must NOT insert "***" between every character.
+    let err_empty = super::native_mail_worker::extract_cf_error(None, "Bad request", "");
+    assert_eq!(err_empty, "Bad request");
+    let err_redacted =
+        super::native_mail_worker::extract_cf_error(None, "Bad tok-xyz", "tok-xyz");
+    assert_eq!(err_redacted, "Bad ***");
+
+    // qualifies_start honors available_units (including string numbers).
+    let raw_bal = json!({
+        "plans": [{
+            "user_plan_id": "up1",
+            "plan_id": "zcode-v3-start-plan-free",
+            "status": "active",
+            "starts_at": 1,
+            "ends_at": 2_000_000_000
+        }],
+        "balances": [{
+            "user_plan_id": "up1",
+            "available_units": "42"
+        }]
+    });
+    assert!(super::native_zai_client::qualifies_start(&raw_bal, 1_700_000_000_000));
 }

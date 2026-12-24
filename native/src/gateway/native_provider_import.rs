@@ -57,6 +57,7 @@ pub fn parse_bulk_accounts(raw: &str, id_prefix: &str) -> ImportResult {
             };
             let token = obj
                 .get("accessToken")
+                .or_else(|| obj.get("access_token"))
                 .or_else(|| obj.get("token"))
                 .or_else(|| obj.get("apiKey"))
                 .or_else(|| obj.get("cookie"))

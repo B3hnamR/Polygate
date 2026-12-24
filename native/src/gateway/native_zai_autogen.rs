@@ -532,6 +532,19 @@ impl Controller {
         let _ = self.save_journal();
     }
 
+    pub fn record_attempts_started(&mut self, ids: &[String]) {
+        for (slot_index, id) in ids.iter().enumerate() {
+            if !self.active.iter().any(|a| a.id == *id) {
+                self.active.push(ActiveAttempt {
+                    id: id.clone(),
+                    slot_index,
+                });
+            }
+        }
+        self.counts.attempts = self.counts.attempts.saturating_add(ids.len() as u64);
+        let _ = self.save_journal();
+    }
+
     pub fn snapshot(&self, latest_config: &Value) -> Value {
         let events: Vec<Value> = self
             .events

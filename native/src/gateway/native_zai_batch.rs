@@ -46,6 +46,9 @@ struct ClaimsRuntime {
     finished_at: u64,
     total: usize,
     done: usize,
+    current_email: String,
+    last_error: String,
+    batch_error: String,
     results: Vec<Value>,
     cancel: Arc<AtomicBool>,
 }
@@ -83,8 +86,28 @@ fn spawn_autogen_monitor(
     mut current_ids: Vec<String>,
 ) {
     tokio::spawn(async move {
+        let timeout_ms = cfg
+            .get("timeoutSeconds")
+            .and_then(Value::as_u64)
+            .unwrap_or(900)
+            .max(60)
+            .saturating_mul(1000);
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let now = now_ms();
+            let workers = state.zai_generator.list_workers();
+            for wid in &current_ids {
+                if let Some(w) = workers
+                    .iter()
+                    .find(|x| x.get("id").and_then(Value::as_str) == Some(wid.as_str()))
+                    && w.get("status").and_then(Value::as_str) == Some("running")
+                    && let Some(started) = w.get("startedAt").and_then(Value::as_u64)
+                    && now.saturating_sub(started) > timeout_ms
+                {
+                    let _ = state.zai_generator.stop(Some(wid));
+                    state.captcha_cards.clear_worker(wid);
+                }
+            }
             let workers = state.zai_generator.list_workers();
             let any_running = current_ids.iter().any(|wid| {
                 workers.iter().any(|w| {
@@ -95,7 +118,7 @@ fn spawn_autogen_monitor(
             if any_running {
                 continue;
             }
-            let keep_going = super::native_zai_autogen::with_controller(
+            let (keep_going, run_id) = super::native_zai_autogen::with_controller(
                 &state.backend.state_dir,
                 &cfg,
                 |c| {
@@ -113,7 +136,10 @@ fn spawn_autogen_monitor(
                             .filter(|s| !s.is_empty());
                         c.record_attempt_finished(wid, cat, aid);
                     }
-                    c.status == "running" && c.budget_remaining() && !c.target_reached()
+                    (
+                        c.status == "running" && c.budget_remaining() && !c.target_reached(),
+                        c.run_id.clone(),
+                    )
                 },
             );
             if !keep_going {
@@ -134,6 +160,22 @@ fn spawn_autogen_monitor(
                 break;
             }
             let latest = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let meta = super::native_zai_generator::AutogenWorkerMeta {
+                run_id,
+                attempt_id: String::new(),
+                route_policy: cfg
+                    .get("ipMode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("spread")
+                    .to_owned(),
+                route_file: state
+                    .backend
+                    .state_dir
+                    .join("zai")
+                    .join("zai-autogen.json")
+                    .to_string_lossy()
+                    .into_owned(),
+            };
             match state.zai_generator.start_worker_inner(
                 &state.backend.state_dir,
                 &latest,
@@ -143,15 +185,15 @@ fn spawn_autogen_monitor(
                 Some(state.providers.zai.pool.clone()),
                 Some(state.backend.client.clone()),
                 "autogen",
+                Some(state.captcha_cards.clone()),
+                Some(meta),
             ) {
                 Ok(next_ids) => {
                     super::native_zai_autogen::with_controller(
                         &state.backend.state_dir,
                         &cfg,
                         |c| {
-                            c.counts.attempts =
-                                c.counts.attempts.saturating_add(next_ids.len() as u64);
-                            let _ = c.save_journal();
+                            c.record_attempts_started(&next_ids);
                         },
                     );
                     current_ids = next_ids;
@@ -170,11 +212,7 @@ fn spawn_autogen_monitor(
 }
 
 fn autogen_hub_url(state: &StandaloneState) -> String {
-    if !state.backend.address.is_empty() && !state.backend.address.ends_with(":0") {
-        format!("http://{}", state.backend.address)
-    } else {
-        state.backend.url.clone()
-    }
+    super::native_zai_generator::normalize_hub_url(&state.backend.address, &state.backend.url)
 }
 
 fn autogen_worker_opts(cfg: &Value) -> Value {
@@ -205,6 +243,22 @@ pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &V
                     ctrl.push_event("warn", e.1, None);
                     return ctrl.snapshot(&cfg);
                 }
+                let meta = super::native_zai_generator::AutogenWorkerMeta {
+                    run_id: ctrl.run_id.clone(),
+                    attempt_id: String::new(),
+                    route_policy: cfg
+                        .get("ipMode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("spread")
+                        .to_owned(),
+                    route_file: state
+                        .backend
+                        .state_dir
+                        .join("zai")
+                        .join("zai-autogen.json")
+                        .to_string_lossy()
+                        .into_owned(),
+                };
                 match state.zai_generator.start_worker_inner(
                     &state.backend.state_dir,
                     settings,
@@ -214,10 +268,12 @@ pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &V
                     Some(state.providers.zai.pool.clone()),
                     Some(state.backend.client.clone()),
                     "autogen",
+                    Some(state.captcha_cards.clone()),
+                    Some(meta),
                 ) {
                     Ok(ids) => {
                         let first_id = ids.first().cloned().unwrap_or_default();
-                        ctrl.counts.attempts = ctrl.counts.attempts.saturating_add(ids.len() as u64);
+                        ctrl.record_attempts_started(&ids);
                         ctrl.push_event(
                             "info",
                             format!("Spawned {} autogen worker(s).", ids.len()),
@@ -239,6 +295,22 @@ pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &V
                 if ctrl.status == "running" && !state.zai_generator.is_running() {
                     let hub_url = autogen_hub_url(state);
                     let opts = autogen_worker_opts(&cfg);
+                    let meta = super::native_zai_generator::AutogenWorkerMeta {
+                        run_id: ctrl.run_id.clone(),
+                        attempt_id: String::new(),
+                        route_policy: cfg
+                            .get("ipMode")
+                            .and_then(Value::as_str)
+                            .unwrap_or("spread")
+                            .to_owned(),
+                        route_file: state
+                            .backend
+                            .state_dir
+                            .join("zai")
+                            .join("zai-autogen.json")
+                            .to_string_lossy()
+                            .into_owned(),
+                    };
                     match state.zai_generator.start_worker_inner(
                         &state.backend.state_dir,
                         settings,
@@ -248,11 +320,11 @@ pub fn handle_autogen_action(state: &StandaloneState, action: &str, settings: &V
                         Some(state.providers.zai.pool.clone()),
                         Some(state.backend.client.clone()),
                         "autogen",
+                        Some(state.captcha_cards.clone()),
+                        Some(meta),
                     ) {
                         Ok(ids) => {
-                            ctrl.counts.attempts =
-                                ctrl.counts.attempts.saturating_add(ids.len() as u64);
-                            let _ = ctrl.save_journal();
+                            ctrl.record_attempts_started(&ids);
                             spawn_autogen_monitor(state.clone(), cfg.clone(), hub_url, opts, ids);
                         }
                         Err(e) => ctrl.fail(e),
@@ -316,6 +388,9 @@ pub fn claims_status_overlay(state: &StandaloneState, mut base: Value) -> Value 
             batch.insert("alreadyClaimed".into(), json!(already_claimed));
             batch.insert("needsCaptcha".into(), json!(needs_captcha));
             batch.insert("failed".into(), json!(failed));
+            batch.insert("currentEmail".into(), json!(rt.current_email));
+            batch.insert("lastError".into(), json!(rt.last_error));
+            batch.insert("batchError".into(), json!(rt.batch_error));
             batch.insert("results".into(), json!(rt.results));
         }
     }
@@ -398,6 +473,9 @@ pub async fn handle_claims_action(state: &StandaloneState, action: &str, opts: &
                 finished_at: if ids.is_empty() { now_ms() } else { 0 },
                 total: ids.len(),
                 done: 0,
+                current_email: String::new(),
+                last_error: String::new(),
+                batch_error: String::new(),
                 results: Vec::new(),
                 cancel: cancel.clone(),
             },
@@ -416,7 +494,28 @@ pub async fn handle_claims_action(state: &StandaloneState, action: &str, opts: &
             if cancel.load(Ordering::SeqCst) {
                 break;
             }
-            let resp = super::native_zai_import::claim_account(
+            let email_hint = crate::storage::load_settings(&st.backend.state_dir)
+                .and_then(|s| {
+                    s.pointer("/zai/accounts")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| {
+                            arr.iter()
+                                .find(|a| a.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                        })
+                        .and_then(|a| {
+                            a.get("email")
+                                .or_else(|| a.get("name"))
+                                .and_then(Value::as_str)
+                        })
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| id.clone());
+            if let Ok(mut guard) = registry().lock()
+                && let Some(rt) = guard.claims.get_mut(&key)
+            {
+                rt.current_email = email_hint.clone();
+            }
+            let resp = super::native_zai_claims::claim_account(
                 &st,
                 &json!({
                     "id": id,
@@ -433,20 +532,38 @@ pub async fn handle_claims_action(state: &StandaloneState, action: &str, opts: &
                 .unwrap_or_default();
             let doc: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
             let ok = status_code < 400 && doc.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            let claimed = doc.get("claimed").and_then(Value::as_bool).unwrap_or(ok);
             let already = doc.get("alreadyClaimed").and_then(Value::as_bool).unwrap_or(false);
             let needs_cap = doc.get("needsCaptcha").and_then(Value::as_bool).unwrap_or(false);
-            let err = doc.get("error").cloned().unwrap_or(Value::Null);
+            let route_prob = doc.get("routeProblem").and_then(Value::as_bool).unwrap_or(false);
+            let err_str = doc
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
             if let Ok(mut guard) = registry().lock()
                 && let Some(rt) = guard.claims.get_mut(&key)
             {
                 rt.done += 1;
+                if !ok && !err_str.is_empty() {
+                    rt.last_error = err_str.clone();
+                }
                 rt.results.push(json!({
                     "id": id,
+                    "accountId": doc.get("accountId").and_then(Value::as_str).unwrap_or(&id),
+                    "email": doc.get("email").and_then(Value::as_str).unwrap_or(&email_hint),
                     "ok": ok,
+                    "claimed": claimed,
                     "alreadyClaimed": already,
                     "needsCaptcha": needs_cap,
+                    "routeProblem": route_prob,
+                    "plans": doc.get("plans").cloned().unwrap_or_else(|| json!([])),
+                    "granted": doc.get("granted").cloned().unwrap_or_else(|| json!([])),
+                    "offers": doc.get("offers").cloned().unwrap_or_else(|| json!([])),
+                    "route": doc.get("route").cloned().unwrap_or_else(|| json!("")),
+                    "code": doc.get("code").cloned().unwrap_or(Value::Null),
                     "status": status_code,
-                    "error": err,
+                    "error": if err_str.is_empty() { Value::Null } else { json!(err_str) },
                     "at": now_ms(),
                 }));
             }
@@ -454,6 +571,7 @@ pub async fn handle_claims_action(state: &StandaloneState, action: &str, opts: &
         if let Ok(mut guard) = registry().lock()
             && let Some(rt) = guard.claims.get_mut(&key)
         {
+            rt.current_email.clear();
             rt.running = false;
             rt.finished_at = now_ms();
         }

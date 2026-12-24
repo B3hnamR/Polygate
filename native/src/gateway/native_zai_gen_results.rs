@@ -180,12 +180,18 @@ pub async fn register_disk_results_live(
     let mut imported = 0usize;
     let mut seen = HashSet::new();
     // Deduplicate against previously registered accounts when scanning all disk results.
+    // Accept both `{ "emails": [...] }` (current writer) and legacy `[...]` array formats.
     if worker_id.is_none()
         && let Ok(txt) = std::fs::read_to_string(gen_dir.join("registered.json"))
-        && let Ok(arr) = serde_json::from_str::<Vec<String>>(&txt)
+        && let Ok(doc) = serde_json::from_str::<Value>(&txt)
     {
-        for em in arr {
-            seen.insert(em.trim().to_ascii_lowercase());
+        let arr = doc
+            .as_array()
+            .or_else(|| doc.get("emails").and_then(Value::as_array));
+        if let Some(items) = arr {
+            for em in items.iter().filter_map(Value::as_str) {
+                seen.insert(em.trim().to_ascii_lowercase());
+            }
         }
     }
     for path in files {
@@ -401,4 +407,113 @@ pub fn resolve_worker_exit(
         );
     }
     Ok(("direct".to_owned(), None, String::new(), false, false))
+}
+
+/// Normalizes wildcard bind addresses (`0.0.0.0`, `::`, `[::]`) to `127.0.0.1` for local workers.
+pub fn normalize_hub_url(address: &str, fallback_url: &str) -> String {
+    let raw = if !address.is_empty() && !address.ends_with(":0") {
+        format!("http://{address}")
+    } else {
+        fallback_url.to_owned()
+    };
+    raw.replace("://0.0.0.0:", "://127.0.0.1:")
+        .replace("://[::]:", "://127.0.0.1:")
+        .replace("://:::", "://127.0.0.1:")
+}
+
+/// Strips ANSI CSI escape sequences from worker logs before Copy Log / UI display.
+pub fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for next in chars.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Resolves usable mail domains honoring `blockedDomains`, `rotateDomains`, and `activeDomain`.
+pub fn usable_mail_domains(settings: &Value) -> (String, String, Vec<String>) {
+    let mail = settings
+        .get("zai")
+        .and_then(|z| z.get("mail"))
+        .cloned()
+        .unwrap_or(json!({}));
+    let inbox_url = mail
+        .get("inboxUrl")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let inbox_secret = mail
+        .get("inboxSecret")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let blocked: Vec<String> = mail
+        .get("blockedDomains")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut domains = Vec::new();
+    if let Some(arr) = mail.get("domains").and_then(Value::as_array) {
+        for item in arr {
+            let (raw, enabled) = if let Some(s) = item.as_str() {
+                (s, true)
+            } else if let Some(obj) = item.as_object() {
+                (
+                    obj.get("domain").and_then(Value::as_str).unwrap_or(""),
+                    obj.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                )
+            } else {
+                continue;
+            };
+            let clean = raw.trim().to_ascii_lowercase();
+            if enabled
+                && !clean.is_empty()
+                && !blocked.contains(&clean)
+                && !domains.contains(&clean)
+            {
+                domains.push(clean);
+            }
+        }
+    } else if let Some(d) = mail
+        .get("domain")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && !blocked.contains(s))
+    {
+        domains.push(d);
+    }
+    let rotate = mail
+        .get("rotateDomains")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let active = mail
+        .get("activeDomain")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !active.is_empty() && let Some(pos) = domains.iter().position(|d| d == &active) {
+        let chosen = domains.remove(pos);
+        if rotate {
+            domains.insert(0, chosen);
+        } else {
+            domains = vec![chosen];
+        }
+    }
+    (inbox_url, inbox_secret, domains)
 }

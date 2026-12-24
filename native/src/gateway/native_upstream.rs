@@ -242,6 +242,7 @@ pub(super) async fn send(
                     &settings,
                     target.timeout,
                     now,
+                    Some(&state.backend.state_dir),
                 )
                 .await
         }

@@ -16,6 +16,17 @@ pub struct ZaiService {
     next_send_ms: Mutex<HashMap<String, u64>>,
 }
 
+const DEFAULT_WORKOS_ISSUER: &str = "https://api.workos.com/user_management";
+
+fn looks_like_html_body(content_type: &str, body: &str) -> bool {
+    if content_type.to_ascii_lowercase().contains("text/html") {
+        return true;
+    }
+    let lead = body.trim_start();
+    let lower_prefix: String = lead.chars().take(64).collect::<String>().to_ascii_lowercase();
+    lower_prefix.starts_with("<!doctype html") || lower_prefix.starts_with("<html")
+}
+
 impl ZaiService {
     pub fn new(base_url: impl Into<String>, config: PoolConfig) -> Self {
         Self {
@@ -26,6 +37,15 @@ impl ZaiService {
             edge_open_until_ms: AtomicU64::new(0),
             next_send_ms: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn breaker_snapshot(&self, now_ms: u64) -> Value {
+        let open_until = self.edge_open_until_ms.load(Ordering::Relaxed);
+        json!({
+            "open": open_until > now_ms,
+            "failures": self.edge_failures.load(Ordering::Relaxed),
+            "openUntil": if open_until > now_ms { open_until } else { 0 },
+        })
     }
 
     async fn pace_account(&self, acct_id: &str, gap_ms: u64) {
@@ -49,13 +69,15 @@ impl ZaiService {
         }
     }
 
-    async fn refresh_workos_token(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn refresh_workos_token_with_persist(
         &self,
         exit: &super::compatible_exit::Exit,
         acct_id: &str,
         acct_meta: Option<&Value>,
         current_token: &str,
         refresh_token: &str,
+        state_dir: Option<&std::path::Path>,
     ) -> Option<String> {
         let refresh = refresh_token
             .trim()
@@ -77,47 +99,130 @@ impl ZaiService {
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .or_else(|| claims.get("iss").and_then(Value::as_str))
-            .unwrap_or("https://auth.zcode-ai.com")
+            .unwrap_or("")
             .trim()
             .trim_end_matches('/');
-        let root = issuer
-            .rfind("/client_")
-            .map_or(issuer, |idx| &issuer[..idx]);
-        let url = format!("{root}/authenticate");
-        let req = super::native_exit_resolver::request_for_exit(
-            &self.client,
-            exit,
-            reqwest::Method::POST,
-            &url,
-        )
-        .ok()?;
-        let resp = req
-            .header("content-type", "application/json")
-            .json(&json!({
-                "client_id": client_id,
-                "grant_type": "refresh_token",
-                "refresh_token": refresh,
-            }))
-            .timeout(std::time::Duration::from_secs(20))
-            .send()
-            .await
-            .ok()?;
+        let mut roots: Vec<String> = Vec::new();
+        if !issuer.is_empty() {
+            let stripped = issuer
+                .rfind("/client_")
+                .map_or(issuer, |idx| &issuer[..idx]);
+            roots.push(stripped.to_owned());
+            if stripped != issuer {
+                roots.push(issuer.to_owned());
+            }
+        }
+        if !roots.iter().any(|r| r == DEFAULT_WORKOS_ISSUER) {
+            roots.push(DEFAULT_WORKOS_ISSUER.to_owned());
+        }
+        let mut resp_opt = None;
+        for root in &roots {
+            let url = format!("{root}/authenticate");
+            let Ok(req) = super::native_exit_resolver::request_for_exit(
+                &self.client,
+                exit,
+                reqwest::Method::POST,
+                &url,
+            ) else {
+                continue;
+            };
+            let Ok(r) = req
+                .header("content-type", "application/json")
+                .json(&json!({
+                    "client_id": client_id,
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh,
+                }))
+                .timeout(std::time::Duration::from_secs(20))
+                .send()
+                .await
+            else {
+                return None;
+            };
+            if r.status().as_u16() != 404 {
+                resp_opt = Some(r);
+                break;
+            }
+        }
+        let resp = resp_opt?;
+        let st = resp.status().as_u16();
+        if matches!(st, 400 | 401 | 403) {
+            if let Some(dir) = state_dir {
+                let _ = crate::storage::update_settings(dir, |s| {
+                    if let Some(obj) = s
+                        .get_mut("zai")
+                        .and_then(|z| z.get_mut("accounts"))
+                        .and_then(Value::as_array_mut)
+                        .and_then(|arr| {
+                            arr.iter_mut()
+                                .find(|a| a.get("id").and_then(Value::as_str) == Some(acct_id))
+                        })
+                        .and_then(Value::as_object_mut)
+                    {
+                        obj.remove("refreshToken");
+                    }
+                    Ok::<_, ()>(())
+                });
+            }
+            return None;
+        }
         if !resp.status().is_success() {
             return None;
         }
         let doc: Value = resp.json().await.ok()?;
-        let fresh = doc
+        let raw_tok = doc
             .get("access_token")
             .or_else(|| doc.get("accessToken"))
-            .and_then(Value::as_str)?
-            .to_owned();
-        let next_refresh = doc
+            .and_then(Value::as_str)?;
+        let fresh = if raw_tok.starts_with("workos:") {
+            raw_tok.to_owned()
+        } else {
+            format!("workos:{raw_tok}")
+        };
+        let fresh_claims = super::native_zai_client::decode_jwt_claims(raw_tok);
+        let exp_ms = fresh_claims
+            .get("exp")
+            .and_then(Value::as_u64)
+            .map(|e| e.saturating_mul(1000));
+        let next_refresh_raw = doc
             .get("refresh_token")
             .or_else(|| doc.get("refreshToken"))
             .and_then(Value::as_str)
-            .map(|r| format!("workos:{r}"));
+            .filter(|s| !s.is_empty())
+            .unwrap_or(refresh)
+            .to_owned();
+        let next_refresh = Some(format!("workos:{next_refresh_raw}"));
         self.pool
-            .update_tokens(acct_id, fresh.clone(), next_refresh, None);
+            .update_tokens(acct_id, fresh.clone(), next_refresh, exp_ms);
+        if let Some(dir) = state_dir {
+            let fresh_c = fresh.clone();
+            let rt_c = next_refresh_raw.clone();
+            let cid_c = client_id.to_owned();
+            let _ = crate::storage::update_settings(dir, |s| {
+                if let Some(obj) = s
+                    .get_mut("zai")
+                    .and_then(|z| z.get_mut("accounts"))
+                    .and_then(Value::as_array_mut)
+                    .and_then(|arr| {
+                        arr.iter_mut()
+                            .find(|a| a.get("id").and_then(Value::as_str) == Some(acct_id))
+                    })
+                    .and_then(Value::as_object_mut)
+                {
+                    obj.insert("token".into(), json!(fresh_c));
+                    obj.insert("refreshToken".into(), json!(rt_c));
+                    obj.insert("clientId".into(), json!(cid_c));
+                    if let Some(em) = exp_ms {
+                        obj.insert("expiresAt".into(), json!(em));
+                    }
+                    obj.remove("problem");
+                    obj.remove("authStrikes");
+                    obj.remove("quotaStrikes");
+                    obj.insert("cooldownUntil".into(), json!(0));
+                }
+                Ok::<_, ()>(())
+            });
+        }
         Some(fresh)
     }
 
@@ -130,11 +235,13 @@ impl ZaiService {
         self.edge_open_until_ms.store(0, Ordering::Relaxed);
     }
 
-    fn record_edge_result(&self, status: u16, now_ms: u64) {
+    fn record_edge_result(&self, status: u16, content_type: &str, body: &str, now_ms: u64) {
         if status <= 400 || status == 404 {
             self.edge_failures.store(0, Ordering::Relaxed);
             self.edge_open_until_ms.store(0, Ordering::Relaxed);
-        } else if status == 403 || status == 503 || status == 520 || status == 522 {
+        } else if matches!(status, 403 | 503 | 520 | 522)
+            && looks_like_html_body(content_type, body)
+        {
             let n = self.edge_failures.fetch_add(1, Ordering::Relaxed) + 1;
             if n >= 3 {
                 self.edge_open_until_ms
@@ -170,16 +277,37 @@ impl ZaiService {
         settings: &Value,
         timeout: std::time::Duration,
         now_ms: u64,
+        state_dir: Option<&std::path::Path>,
     ) -> Result<super::native_upstream::Sent, String> {
         if self.edge_is_open(now_ms) {
             return Err("Z.ai edge circuit breaker is open".to_owned());
         }
         let ver = super::native_zai_client::zai_client_version(settings);
         let url = format!("{}{}", self.base_url, super::native_zai_stream::MESSAGES_PATH);
+        let pool_mode = settings
+            .pointer("/zai/poolMode")
+            .and_then(Value::as_str)
+            .unwrap_or("pool");
+        let active_id = settings
+            .pointer("/zai/active")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let max_tries = if pool_mode == "single" && active_id.is_some() {
+            1
+        } else {
+            self.pool.config().max_attempts
+        };
         let mut tried = Vec::new();
         let mut last_refusal: Option<(u16, String)> = None;
-        for _ in 0..self.pool.config().max_attempts {
-            let Some(lease) = self.pool.acquire(affinity_key, &tried, now_ms) else {
+        for _ in 0..max_tries {
+            let lease_opt = if pool_mode == "single"
+                && let Some(aid) = active_id
+            {
+                self.pool.acquire_only(aid, now_ms)
+            } else {
+                self.pool.acquire(affinity_key, &tried, now_ms)
+            };
+            let Some(lease) = lease_opt else {
                 break;
             };
             let acct_id = lease.account.id.clone();
@@ -245,18 +373,29 @@ impl ZaiService {
                 };
                 let status = response.status().as_u16();
                 let retry_ms = super::native_zai_stream::retry_after_ms(response.headers());
-                let is_sse = response
+                let ctype = response
                     .headers()
                     .get(axum::http::header::CONTENT_TYPE)
                     .and_then(|v| v.to_str().ok())
-                    .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
-                self.record_edge_result(status, now_ms);
+                    .unwrap_or("")
+                    .to_owned();
+                let is_sse = ctype.to_ascii_lowercase().contains("text/event-stream");
+                if status < 400 {
+                    self.record_edge_result(status, &ctype, "", now_ms);
+                }
                 if status == 401
                     && !retried_auth
                     && allow_refresh
                     && let Some(ref rt) = lease.account.refresh_token
                     && let Some(fresh) = self
-                        .refresh_workos_token(exit, &acct_id, acct_meta, &token, rt)
+                        .refresh_workos_token_with_persist(
+                            exit,
+                            &acct_id,
+                            acct_meta,
+                            &token,
+                            rt,
+                            state_dir,
+                        )
                         .await
                 {
                     token = fresh;
@@ -303,6 +442,7 @@ impl ZaiService {
                     .ok()
                     .and_then(Result::ok)
                     .unwrap_or_default();
+                self.record_edge_result(status, &ctype, &text, now_ms);
                 if status < 400 {
                     lease.finish_ok(now_ms);
                     return Ok(super::native_upstream::Sent::Stream(
@@ -369,8 +509,14 @@ impl ZaiService {
             match req.bearer_auth(&token).json(&payload).send().await {
                 Ok(r) => {
                     let status = r.status().as_u16();
+                    let ctype = r
+                        .headers()
+                        .get(axum::http::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
                     let text = r.text().await.unwrap_or_default();
-                    self.record_edge_result(status, now_ms);
+                    self.record_edge_result(status, &ctype, &text, now_ms);
                     if status < 400 {
                         lease.finish_ok(now_ms);
                         return Ok((status, text, acct_id));
@@ -448,8 +594,14 @@ mod tests {
         assert_eq!(text, "zai-ok");
         assert_eq!(acct, "z2");
 
+        // JSON 403 must NOT trip the HTML edge circuit breaker.
         for _ in 0..3 {
-            svc.record_edge_result(403, 2000);
+            svc.record_edge_result(403, "application/json", r#"{"error":"denied"}"#, 2000);
+        }
+        assert!(!svc.edge_is_open(2000));
+        // Repeated HTML 403 edge blocks DO trip the breaker.
+        for _ in 0..3 {
+            svc.record_edge_result(403, "text/html", "<html>cf block</html>", 2000);
         }
         assert!(svc.edge_is_open(2000));
         assert!(!svc.edge_is_open(70_000));
@@ -518,6 +670,7 @@ mod tests {
                 &json!({ "zai": { "accounts": [{ "id": "z2", "deviceMid": "mid-test" }] } }),
                 std::time::Duration::from_secs(5),
                 10_000,
+                None,
             )
             .await
             .unwrap();
@@ -594,6 +747,7 @@ mod tests {
                 &settings,
                 std::time::Duration::from_secs(5),
                 1000,
+                None,
             )
             .await
             .unwrap();

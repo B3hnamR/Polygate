@@ -305,9 +305,14 @@ pub fn qualifies_start(raw: &Value, now: u64) -> bool {
             return true;
         }
         if matching.iter().any(|b| {
-            b.get("remaining")
+            b.get("available_units")
+                .or_else(|| b.get("remaining_units"))
+                .or_else(|| b.get("remaining"))
                 .or_else(|| b.get("left"))
-                .and_then(Value::as_f64)
+                .and_then(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+                })
                 .unwrap_or(0.0)
                 > 0.0
         }) {
@@ -677,16 +682,29 @@ pub fn decrypt_zcode_secret(raw: &str) -> Option<String> {
 }
 
 pub fn read_zcode_device_mid() -> Option<String> {
-    let p = zcode_home_dir().join("telemetry-state.json");
-    let raw = std::fs::read_to_string(p).ok()?;
-    let clean = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-    let doc: Value = serde_json::from_str(clean).ok()?;
-    doc.get("deviceMid")
-        .or_else(|| doc.get("device_mid"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+    let home = zcode_home_dir();
+    for p in [
+        home.join("v2").join("telemetry-state.json"),
+        home.join("telemetry-state.json"),
+    ] {
+        let Ok(raw) = std::fs::read_to_string(p) else {
+            continue;
+        };
+        let clean = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+        let Ok(doc) = serde_json::from_str::<Value>(clean) else {
+            continue;
+        };
+        if let Some(mid) = doc
+            .get("deviceMid")
+            .or_else(|| doc.get("device_mid"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(mid.to_owned());
+        }
+    }
+    None
 }
 
 /// Reads ZCode desktop accounts from `~/.zcode/v2/credentials.json` (decrypting `enc:v1:`).
@@ -748,8 +766,19 @@ pub fn read_zcode_desktop_accounts(custom_path: Option<&Path>) -> Result<Vec<Map
         out.push(obj);
     };
     if let Some(obj) = doc.as_object() {
-        let email_hint = obj
+        let user_info = obj
             .get("oauth:zai:user_info")
+            .and_then(|v| {
+                if let Some(s) = v.as_str() {
+                    let dec = decrypt_zcode_secret(s)?;
+                    serde_json::from_str::<Value>(&dec).ok()
+                } else {
+                    Some(v.clone())
+                }
+            })
+            .or_else(|| obj.get("user").cloned());
+        let email_hint = user_info
+            .as_ref()
             .and_then(|u| u.get("email"))
             .and_then(Value::as_str);
         let refresh = obj

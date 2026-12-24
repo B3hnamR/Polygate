@@ -56,9 +56,13 @@ pub fn public_generator_settings(settings: &Value) -> Value {
 pub fn public_autogen_config(settings: &Value) -> Value {
     let raw = settings
         .get("zai")
-        .and_then(|z| z.get("generator"))
-        .and_then(|g| g.get("autoGenerate"))
-        .or_else(|| settings.get("zai").and_then(|z| z.get("autogen")))
+        .and_then(|z| z.get("autogen"))
+        .or_else(|| {
+            settings
+                .get("zai")
+                .and_then(|z| z.get("generator"))
+                .and_then(|g| g.get("autoGenerate"))
+        })
         .and_then(Value::as_object);
     let ip_source = raw
         .and_then(|m| m.get("ipSource"))
@@ -138,11 +142,7 @@ pub fn public_generator_snapshot(state: &StandaloneState, settings: &Value) -> V
                 .trim()
                 .to_ascii_lowercase();
             let enabled = item.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-            let verified = if item.get("deliveryFingerprint").is_some() {
-                super::native_mail_probe::delivery_verified(mail_val, item)
-            } else {
-                true
-            };
+            let verified = super::native_mail_probe::delivery_verified(mail_val, item);
             if enabled
                 && !dom.is_empty()
                 && !blocked.contains(&dom)
@@ -378,10 +378,25 @@ pub async fn refresh_accounts(
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let base = super::native_zai_client::zai_base_url(&settings);
     let ver = super::native_zai_client::zai_client_version(&settings);
-    let exit = super::native_exit_resolver::resolve_exit(&settings, None, &state.proxies, now)
-        .map(|(_, e)| e)
-        .unwrap_or(super::compatible_exit::Exit::Direct {});
-    let targets: Vec<(String, String, String)> = settings
+    let prov_route = settings
+        .get("providers")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|p| p.get("id").and_then(Value::as_str) == Some("zai"))
+        })
+        .and_then(|p| p.get("routeId"))
+        .and_then(Value::as_str);
+    let exit =
+        super::native_exit_resolver::resolve_exit(&settings, prov_route, &state.proxies, now)
+            .map(|(_, e)| e)
+            .unwrap_or(super::compatible_exit::Exit::Direct {});
+    let allow_refresh = settings
+        .pointer("/zai/allowTokenRefresh")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    type RefreshTarget = (String, String, String, Option<String>, Option<Value>);
+    let targets: Vec<RefreshTarget> = settings
         .pointer("/zai/accounts")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -402,30 +417,66 @@ pub async fn refresh_accounts(
                         .filter(|s| !s.is_empty())
                         .unwrap_or("polygate")
                         .to_owned();
-                    Some((id, tok, mid))
+                    let rt = acct
+                        .get("refreshToken")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    Some((id, tok, mid, rt, Some(acct.clone())))
                 })
                 .collect()
         })
         .unwrap_or_default();
-    let mut updates: Vec<(String, Result<Value, String>)> = Vec::new();
+    let mut updates: Vec<(String, Result<Value, String>, Option<String>)> = Vec::new();
     let mut refreshed = 0usize;
     let mut failed = 0usize;
-    for (id, tok, mid) in targets {
-        let res = super::native_zai_client::fetch_balance(
+    for (id, tok, mid, rt, meta) in targets {
+        let mut active_tok = tok.clone();
+        let mut refreshed_tok = None;
+        let mut res = super::native_zai_client::fetch_balance(
             &state.backend.client,
             &exit,
             &base,
             &ver,
-            &tok,
+            &active_tok,
             &mid,
         )
         .await;
+        if let Err(ref msg) = res
+            && allow_refresh
+            && (msg.contains("401") || msg.contains("403"))
+            && let Some(ref refresh) = rt
+            && let Some(fresh) = state
+                .providers
+                .zai
+                .refresh_workos_token_with_persist(
+                    &exit,
+                    &id,
+                    meta.as_ref(),
+                    &active_tok,
+                    refresh,
+                    Some(&state.backend.state_dir),
+                )
+                .await
+        {
+            active_tok = fresh.clone();
+            refreshed_tok = Some(fresh);
+            res = super::native_zai_client::fetch_balance(
+                &state.backend.client,
+                &exit,
+                &base,
+                &ver,
+                &active_tok,
+                &mid,
+            )
+            .await;
+        }
         if res.is_ok() {
             refreshed += 1;
         } else {
             failed += 1;
         }
-        updates.push((id, res));
+        updates.push((id, res, refreshed_tok));
     }
     if !updates.is_empty() {
         let mut updated_snap = None;
@@ -435,27 +486,59 @@ pub async fn refresh_accounts(
                 .and_then(|z| z.get_mut("accounts"))
                 .and_then(Value::as_array_mut)
             {
-                for (id, res) in &updates {
+                for (id, res, new_tok) in &updates {
                     if let Some(obj) = arr
                         .iter_mut()
                         .find(|a| a.get("id").and_then(Value::as_str) == Some(id.as_str()))
                         .and_then(Value::as_object_mut)
                     {
+                        if let Some(nt) = new_tok {
+                            obj.insert("token".into(), json!(nt));
+                        }
                         match res {
                             Ok(bal) => {
                                 let (plans, quotas) =
                                     super::native_zai_balance::parse_balance(bal, now);
-                                if !plans.is_empty() || bal.get("plans").is_some() {
-                                    obj.insert("plans".into(), Value::Array(plans));
-                                }
-                                if !quotas.is_empty() {
-                                    obj.insert("quotas".into(), Value::Object(quotas));
-                                }
+                                obj.insert("plans".into(), Value::Array(plans));
+                                obj.insert("quotas".into(), Value::Object(quotas));
                                 if let Some(balances) = bal.get("balances") {
                                     obj.insert("balances".into(), balances.clone());
+                                } else {
+                                    obj.remove("balances");
                                 }
+                                let active_plan = obj
+                                    .get("plans")
+                                    .and_then(Value::as_array)
+                                    .is_some_and(|ps| {
+                                        ps.iter()
+                                            .any(|p| p.get("status").and_then(Value::as_str) == Some("active"))
+                                    });
+                                obj.insert("hasPlan".into(), json!(active_plan));
                                 obj.insert("checkedAt".into(), json!(now));
+                                obj.insert("planCheckedAt".into(), json!(now));
                                 obj.remove("quotaCheckError");
+                                obj.remove("authStrikes");
+                                obj.remove("quotaStrikes");
+                                if active_plan {
+                                    if obj.get("deathReason").and_then(Value::as_str)
+                                        == Some("plan_lost")
+                                    {
+                                        obj.remove("deathReason");
+                                    }
+                                    if obj
+                                        .get("problem")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|p| {
+                                            let low = p.to_ascii_lowercase();
+                                            low.contains("plan lost")
+                                                || low.contains("no active plan")
+                                                || low.contains("z.ai rejected")
+                                                || low.starts_with("exhausted:")
+                                        })
+                                    {
+                                        obj.remove("problem");
+                                    }
+                                }
                             }
                             Err(e) => {
                                 obj.insert("quotaCheckError".into(), json!(e));
@@ -471,495 +554,359 @@ pub async fn refresh_accounts(
             account_store::sync_into_pool(&snap, "zai", &state.providers.zai.pool);
         }
     }
-    super::direct::json_response(
+    let mut out = super::native_zai_balance::zai_summary(state);
+    if let Some(o) = out.as_object_mut() {
+        o.insert("ok".into(), json!(refreshed));
+        o.insert("refreshed".into(), json!(refreshed));
+        o.insert("failed".into(), json!(failed));
+    }
+    super::direct::json_response(StatusCode::OK, out)
+}
+
+fn export_entry(a: &Value) -> Value {
+    let id = a.get("id").and_then(Value::as_str).unwrap_or("");
+    let mut out = json!({
+        "format": "autozcoder-account",
+        "version": 1,
+        "account_id": id,
+        "email": a.get("email").and_then(Value::as_str).unwrap_or(""),
+        "name": a.get("name").and_then(Value::as_str).unwrap_or(""),
+        "device_mid": a.get("deviceMid").and_then(Value::as_str).unwrap_or(""),
+        "access_token": a.get("token").or_else(|| a.get("accessToken")).and_then(Value::as_str).unwrap_or(""),
+        "expires_at_ms": a.get("expiresAt").and_then(Value::as_u64).unwrap_or(0),
+    });
+    if let Some(o) = out.as_object_mut() {
+        for (src, dst) in [
+            ("refreshToken", "refresh_token"),
+            ("refreshCookie", "refresh_cookie"),
+            ("password", "password"),
+            ("clientId", "client_id"),
+            ("issuer", "issuer"),
+        ] {
+            if let Some(v) = a.get(src).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                o.insert(dst.to_owned(), json!(v));
+            }
+        }
+    }
+    out
+}
+
+/// Exports one Z.ai account (`autozcoder-account` v1) or all (`autozcoder-accounts` v1).
+pub fn export_zai_account(state: &StandaloneState, target_id: Option<&str>) -> Response {
+    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let list = settings
+        .pointer("/zai/accounts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(id) = target_id.filter(|s| !s.is_empty()) {
+        let Some(found) = list
+            .iter()
+            .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+        else {
+            return super::direct::json_response(
+                StatusCode::NOT_FOUND,
+                json!({ "error": "Z.ai account not found" }),
+            );
+        };
+        return account_store::no_store_json(StatusCode::OK, export_entry(found));
+    }
+    let exported: Vec<Value> = list.iter().map(export_entry).collect();
+    account_store::no_store_json(
         StatusCode::OK,
         json!({
-            "ok": true,
-            "refreshed": refreshed,
-            "failed": failed,
-            "ready": state.providers.zai.pool.ready_count(now),
-            "total": state.providers.zai.pool.total_count(),
+            "format": "autozcoder-accounts",
+            "version": 1,
+            "accounts": exported,
         }),
     )
 }
 
-/// Runs Z.ai Start Plan billing preview or claim strictly through the configured `Exit`.
-pub async fn claim_account(state: &StandaloneState, val: &Value) -> Response {
-    let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-    let Some(acct) = settings
-        .get("zai")
-        .and_then(|z| z.get("accounts"))
-        .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter()
-                .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
-        })
-        .cloned()
-    else {
-        return super::direct::json_response(
-            StatusCode::NOT_FOUND,
-            json!({ "error": "That Z.ai account is not in the list" }),
-        );
-    };
-    let token = acct
-        .get("token")
-        .or_else(|| acct.get("accessToken"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if token.is_empty() {
-        return super::direct::json_response(
-            StatusCode::BAD_REQUEST,
-            json!({ "error": "Selected Z.ai account has no token" }),
-        );
+fn parse_single_zai_entry(raw: &str) -> Option<serde_json::Map<String, Value>> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return None;
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0u64, |d| d.as_millis() as u64);
-    let prov_route = settings
-        .get("providers")
-        .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter()
-                .find(|p| p.get("id").and_then(Value::as_str) == Some("zai"))
-        })
-        .and_then(|p| p.get("routeId"))
-        .and_then(Value::as_str);
-    let force_direct = val
-        .get("forceDirect")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let route_pick = if force_direct {
-        Some("direct")
-    } else {
-        prov_route
-    };
-    let exit =
-        match super::native_exit_resolver::resolve_exit(&settings, route_pick, &state.proxies, now)
-        {
-            Ok((_, e)) => e,
-            Err(e) => {
-                return super::direct::json_response(
-                    StatusCode::BAD_GATEWAY,
-                    json!({ "ok": false, "error": e }),
-                );
-            }
-        };
-    let ver = super::native_zai_client::zai_client_version(&settings);
-    let base = super::native_zai_client::zai_base_url(&settings);
-    let dry_run = val.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
-    let device_mid = acct
-        .get("deviceMid")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("polygate");
-    let platform = super::native_zai_client::claim_platform();
-    let email = acct.get("email").and_then(Value::as_str).unwrap_or("");
-    let refresh_cookie = acct.get("refreshCookie").and_then(Value::as_str);
-    // Use ZCode JWT directly if balance accepts it; otherwise exchange chat.z.ai token via OAuth CLI.
-    let active_tok = if super::native_zai_client::fetch_balance(
-        &state.backend.client,
-        &exit,
-        &base,
-        &ver,
-        token,
-        device_mid,
-    )
-    .await
-    .is_ok()
+    let mut bundle: Option<serde_json::Map<String, Value>> = None;
+    let tok_raw = if text.starts_with('{') {
+        let v: Value = serde_json::from_str(text).ok()?;
+        let obj = v.as_object()?.clone();
+        let t = obj
+            .get("access_token")
+            .or_else(|| obj.get("accessToken"))
+            .or_else(|| obj.get("token"))
+            .and_then(Value::as_str)?
+            .to_owned();
+        bundle = Some(obj);
+        t
+    } else if text.contains("access_token:") || text.contains("account_id:") || text.starts_with('#')
     {
-        token.to_owned()
-    } else if let Ok((minted, _, _)) = super::native_zai_client::exchange_chat_for_zcode_jwt(
-        &state.backend.client,
-        &exit,
-        &base,
-        &ver,
-        email,
-        token,
-        refresh_cookie,
-        device_mid,
-    )
-    .await
+        let mut fields = serde_json::Map::new();
+        for line in text.lines() {
+            let l = line.trim();
+            if l.is_empty() || l.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = l.split_once(':') {
+                fields.insert(k.trim().to_ascii_lowercase(), json!(v.trim()));
+            }
+        }
+        let t = fields
+            .get("access_token")
+            .or_else(|| fields.get("token"))
+            .and_then(Value::as_str)?
+            .to_owned();
+        bundle = Some(fields);
+        t
+    } else if let Some((email, pw, cookie, tok)) =
+        super::native_zai_gen_results::parse_account_line(text)
     {
-        minted
+        let mut fields = serde_json::Map::new();
+        fields.insert("email".into(), json!(email));
+        if !pw.is_empty() {
+            fields.insert("password".into(), json!(pw));
+        }
+        if let Some(rc) = cookie {
+            fields.insert("refresh_cookie".into(), json!(rc));
+        }
+        bundle = Some(fields);
+        tok
     } else {
-        token.to_owned()
+        text.to_owned()
     };
-    let headers = super::native_zai_client::zai_client_headers(&active_tok, device_mid, true, &ver);
-    report_app_activity(&state.backend.client, &exit, &base, &headers, &active_tok, device_mid, &ver).await;
-    if dry_run {
-        let preview_url = format!(
-            "{base}/zcode-plan/billing/preview?platform={}&app_version={}",
-            super::native_relay_deploy::pct_encode(&platform),
-            super::native_relay_deploy::pct_encode(&ver)
-        );
-        let req = match super::native_exit_resolver::request_for_exit(
-            &state.backend.client,
-            &exit,
-            reqwest::Method::GET,
-            &preview_url,
-        ) {
-            Ok(r) => r,
-            Err(e) => {
-                return super::direct::json_response(
-                    StatusCode::BAD_GATEWAY,
-                    json!({ "ok": false, "error": e }),
-                );
-            }
-        };
-        let marketing = fetch_marketing_offers(&state.backend.client, &exit, &base, &headers).await;
-        return match req
-            .headers(headers)
-            .timeout(std::time::Duration::from_secs(20))
-            .send()
-            .await
-        {
-            Ok(resp) => {
-                let st = resp.status().as_u16();
-                let data: Value = resp.json().await.unwrap_or(json!({}));
-                super::direct::json_response(
-                    StatusCode::OK,
-                    json!({
-                        "ok": st < 400,
-                        "status": st,
-                        "dryRun": true,
-                        "preview": data,
-                        "marketingOffers": marketing,
-                    }),
-                )
-            }
-            Err(e) => super::direct::json_response(
-                StatusCode::BAD_GATEWAY,
-                json!({ "ok": false, "error": e.to_string() }),
-            ),
-        };
-    }
-    let mut plan_id = val
-        .get("planId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
+    let clean_tok = tok_raw
+        .trim()
+        .strip_prefix("Bearer ")
+        .or_else(|| tok_raw.trim().strip_prefix("bearer "))
+        .unwrap_or(tok_raw.trim())
         .to_owned();
-    if plan_id.is_empty() {
-        let offers = fetch_marketing_offers(&state.backend.client, &exit, &base, &headers).await;
-        if let Some(pid) = offers.first().and_then(|o| o.get("planId")).and_then(Value::as_str) {
-            plan_id = pid.to_owned();
-        }
+    if clean_tok.is_empty() || clean_tok.split('.').count() < 3 {
+        return None;
     }
-    let claim_url = format!("{base}/zcode-plan/billing/claim");
-    let mut req = match super::native_exit_resolver::request_for_exit(
-        &state.backend.client,
-        &exit,
-        reqwest::Method::POST,
-        &claim_url,
-    ) {
-        Ok(r) => r
-            .headers(headers)
-            .timeout(std::time::Duration::from_secs(25)),
-        Err(e) => {
-            return super::direct::json_response(
-                StatusCode::BAD_GATEWAY,
-                json!({ "ok": false, "error": e }),
-            );
-        }
-    };
-    if let Some(ticket) = val
-        .get("captchaParam")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        req = req.header("x-aliyun-captcha-verify-param", ticket);
-        if let Some(region) = val
-            .get("captchaRegion")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            req = req.header("x-aliyun-captcha-verify-region", region);
-        }
-    }
-    let body = if plan_id.is_empty() {
-        json!({})
-    } else {
-        json!({ "plan_id": plan_id })
-    };
-    match req.json(&body).send().await {
-        Ok(resp) => {
-            let st = resp.status().as_u16();
-            let data: Value = resp.json().await.unwrap_or(json!({}));
-            let code = data.get("code").and_then(Value::as_i64).unwrap_or(if st < 400 { 0 } else { -1 });
-            let msg = data
-                .get("msg")
-                .or_else(|| data.get("message"))
+    let claims = super::native_zai_client::decode_jwt_claims(&clean_tok);
+    let b = bundle.as_ref();
+    let id = b
+        .and_then(|m| {
+            m.get("account_id")
+                .or_else(|| m.get("zcode_user_id"))
+                .or_else(|| m.get("id"))
                 .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let already = code == 1003 || msg.to_ascii_lowercase().contains("already");
-            let needs_captcha = code == 3007;
-            let unavailable = code == 1005;
-            let claimed = st < 400 && (code == 0 || already);
-            if claimed {
-                let fresh_bal = super::native_zai_client::fetch_balance(
-                    &state.backend.client, &exit, &base, &ver, &active_tok, device_mid,
-                )
-                .await
-                .ok();
-                let target_id = acct.get("id").and_then(Value::as_str).unwrap_or("");
-                super::native_zai_balance::persist_claim_result(
-                    &state.backend.state_dir, target_id, &active_tok, token, &plan_id, fresh_bal.as_ref(), now,
-                );
-            }
-            let error = if claimed {
-                Value::Null
-            } else if needs_captcha {
-                json!("The claim endpoint asked for an Aliyun captcha ticket (3007).")
-            } else if unavailable {
-                json!("Server answered 1005 (quota/limit reached) for the requested plan.")
-            } else {
-                json!(if msg.is_empty() { format!("HTTP {st} (code {code})") } else { format!("{code}: {msg}") })
-            };
-            super::direct::json_response(
-                StatusCode::OK,
-                json!({
-                    "ok": claimed,
-                    "claimed": claimed,
-                    "alreadyClaimed": already,
-                    "needsCaptcha": needs_captcha,
-                    "unavailable": unavailable,
-                    "code": code,
-                    "status": st,
-                    "result": data,
-                    "error": error,
-                }),
-            )
-        }
-        Err(e) => super::direct::json_response(
-            StatusCode::BAD_GATEWAY,
-            json!({ "ok": false, "error": e.to_string() }),
-        ),
-    }
-}
-
-/// Best-effort ZCode desktop activity report (`app_launch`, `app_daily_active`).
-pub(super) async fn report_app_activity(
-    client: &reqwest::Client,
-    exit: &super::compatible_exit::Exit,
-    base: &str,
-    headers: &reqwest::header::HeaderMap,
-    jwt: &str,
-    device_mid: &str,
-    ver: &str,
-) {
-    let claims = super::native_zai_client::decode_jwt_claims(jwt);
-    let user_id = claims
-        .get("user_id")
-        .or_else(|| claims.get("sub"))
-        .and_then(Value::as_str)
+        })
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            claims
+                .get("user_id")
+                .or_else(|| claims.get("sub"))
+                .or_else(|| claims.get("id"))
+                .and_then(Value::as_str)
+        })
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())?;
+    let mut out = serde_json::Map::new();
+    out.insert("id".into(), json!(id));
+    out.insert("token".into(), json!(clean_tok));
+    out.insert("enabled".into(), json!(true));
+    out.insert("source".into(), json!("import"));
+    let email = b
+        .and_then(|m| m.get("email").and_then(Value::as_str))
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| claims.get("email").and_then(Value::as_str))
         .unwrap_or("");
-    let url = format!("{base}/event/report");
-    let os_cat = if cfg!(windows) { "windows" } else { "linux" };
-    let os_ver = if cfg!(windows) {
-        "Windows 11 Pro"
-    } else {
-        "Linux"
-    };
-    for element_name in ["app_launch", "app_daily_active"] {
-        let Ok(req) = super::native_exit_resolver::request_for_exit(
-            client,
-            exit,
-            reqwest::Method::POST,
-            &url,
-        ) else {
-            return;
-        };
-        let body = json!({
-            "client_timezone": "UTC",
-            "client_language": "en-US",
-            "event_text": "",
-            "user_id": user_id,
-            "screen_resolution": "1920x1080",
-            "app_version": ver,
-            "device_os_category": os_cat,
-            "device_os_version": os_ver,
-            "device_mid": device_mid,
-            "mac_id": "",
-            "marketing_params": "{\"utm_source\":\"z.ai\"}",
-            "event_id": uuid::Uuid::new_v4().to_string(),
-            "element_name": element_name,
-            "event_region": "app",
-            "event_type": "view",
-            "event_extra_detail": {},
-        });
-        let _ = req
-            .headers(headers.clone())
-            .timeout(std::time::Duration::from_secs(15))
-            .json(&body)
-            .send()
-            .await;
+    if !email.is_empty() {
+        out.insert("email".into(), json!(email.trim().to_ascii_lowercase()));
     }
+    if let Some(name) = b
+        .and_then(|m| m.get("name").and_then(Value::as_str))
+        .filter(|s| !s.trim().is_empty())
+    {
+        out.insert("name".into(), json!(name.trim()));
+    }
+    let mid = b
+        .and_then(|m| {
+            m.get("device_mid")
+                .or_else(|| m.get("deviceMid"))
+                .and_then(Value::as_str)
+        })
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    out.insert("deviceMid".into(), json!(mid));
+    if let Some(exp) = claims.get("exp").and_then(Value::as_u64) {
+        out.insert("expiresAt".into(), json!(exp.saturating_mul(1000)));
+    }
+    for (src_snake, src_camel, dst) in [
+        ("refresh_token", "refreshToken", "refreshToken"),
+        ("refresh_cookie", "refreshCookie", "refreshCookie"),
+        ("password", "password", "password"),
+        ("client_id", "clientId", "clientId"),
+        ("issuer", "issuer", "issuer"),
+    ] {
+        if let Some(v) = b
+            .and_then(|m| {
+                m.get(src_snake)
+                    .or_else(|| m.get(src_camel))
+                    .and_then(Value::as_str)
+            })
+            .filter(|s| !s.trim().is_empty())
+        {
+            out.insert(dst.to_owned(), json!(v.trim()));
+        }
+    }
+    Some(out)
 }
 
-/// Parses claimable `zcode-*` offers from `GET /marketing/touch?seq=0`.
-pub(super) async fn fetch_marketing_offers(
-    client: &reqwest::Client,
-    exit: &super::compatible_exit::Exit,
-    base: &str,
-    headers: &reqwest::header::HeaderMap,
-) -> Vec<Value> {
-    let url = format!("{base}/marketing/touch?seq=0");
-    let Ok(req) =
-        super::native_exit_resolver::request_for_exit(client, exit, reqwest::Method::GET, &url)
-    else {
-        return Vec::new();
-    };
-    let Ok(resp) = req
-        .headers(headers.clone())
-        .timeout(std::time::Duration::from_secs(20))
-        .send()
-        .await
-    else {
-        return Vec::new();
-    };
-    if !resp.status().is_success() {
-        return Vec::new();
+fn split_snapshot_blocks(text: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if (t.len() >= 3 && t.bytes().all(|b| b == b'-' || b == b'='))
+            || t.to_ascii_lowercase().starts_with("# zcode account snapshot")
+        {
+            if cur.iter().any(|l| {
+                let s = l.trim();
+                !s.is_empty() && !s.starts_with('#')
+            }) {
+                blocks.push(cur.join("\n"));
+            }
+            cur.clear();
+            if t.starts_with('#') {
+                cur.push(line);
+            }
+            continue;
+        }
+        cur.push(line);
     }
-    let Ok(doc) = resp.json::<Value>().await else {
-        return Vec::new();
-    };
-    let Some(deliveries) = doc.pointer("/data/deliveries").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut offers = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for delivery in deliveries {
-        let campaign_id = delivery
-            .get("campaign_id")
+    if cur.iter().any(|l| {
+        let s = l.trim();
+        !s.is_empty() && !s.starts_with('#')
+    }) {
+        blocks.push(cur.join("\n"));
+    }
+    blocks
+}
+
+/// Imports Z.ai accounts from `autozcoder-account(s)` v1 JSON, snapshot blocks, JWTs, or lines.
+pub fn import_zai_accounts(state: &StandaloneState, val: &Value) -> Response {
+    let mut entries: Vec<String> = Vec::new();
+    if let Some(arr) = val
+        .get("accounts")
+        .or_else(|| val.get("tokens"))
+        .and_then(Value::as_array)
+    {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                entries.push(s.to_owned());
+            } else {
+                entries.push(item.to_string());
+            }
+        }
+    } else {
+        let raw = val
+            .get("raw")
+            .or_else(|| val.get("text"))
             .and_then(Value::as_str)
-            .unwrap_or("");
-        for slot in ["banner", "popup"] {
-            let Some(content) = delivery.get(slot) else {
+            .unwrap_or("")
+            .trim();
+        if raw.starts_with('{') {
+            if let Ok(doc) = serde_json::from_str::<Value>(raw)
+                && doc.get("format").and_then(Value::as_str) == Some("autozcoder-accounts")
+                && let Some(arr) = doc.get("accounts").and_then(Value::as_array)
+            {
+                for item in arr {
+                    entries.push(item.to_string());
+                }
+            } else {
+                entries.push(raw.to_owned());
+            }
+        } else if raw.starts_with('[') {
+            if let Ok(arr) = serde_json::from_str::<Vec<Value>>(raw) {
+                for item in arr {
+                    entries.push(item.to_string());
+                }
+            }
+        } else if raw.contains("access_token:") || raw.contains("account_id:") {
+            entries = split_snapshot_blocks(raw);
+        } else {
+            entries = raw
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.starts_with('#'))
+                .map(str::to_owned)
+                .collect();
+        }
+    }
+
+    let mut imported = 0usize;
+    let mut updated = 0usize;
+    let mut failed: Vec<Value> = Vec::new();
+    let mut snap_for_pool = Value::Null;
+    let saved = crate::storage::update_settings(&state.backend.state_dir, |settings| {
+        for (idx, item) in entries.iter().enumerate() {
+            let Some(acct) = parse_single_zai_entry(item) else {
+                failed.push(json!({ "index": idx, "error": "Invalid Z.ai account copy or JWT token." }));
                 continue;
             };
-            let Some(buttons) = content.get("buttons").and_then(Value::as_array) else {
-                continue;
-            };
-            for button in buttons {
-                let Some(action) = button.get("action") else {
-                    continue;
-                };
-                if action.get("type").and_then(Value::as_str) != Some("claim_zcode_plan") {
-                    continue;
-                }
-                let pid = action
-                    .pointer("/args/plan_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                if pid.is_empty() || !seen.insert(pid.to_owned()) {
-                    continue;
-                }
-                let mut name = pid;
-                for k in ["background", "hero"] {
-                    if content.pointer(&format!("/{k}/args/zcode_plan/plan_id")).and_then(Value::as_str)
-                        == Some(pid)
-                        && let Some(n) = content
-                            .pointer(&format!("/{k}/args/zcode_plan/name"))
-                            .and_then(Value::as_str)
-                    {
-                        name = n;
-                        break;
+            let id = acct.get("id").and_then(Value::as_str).unwrap_or("");
+            let existed = settings
+                .get("zai")
+                .and_then(|z| z.get("accounts"))
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .any(|a| a.get("id").and_then(Value::as_str) == Some(id))
+                });
+            match account_store::upsert_account_auto_id(settings, "zai", &acct) {
+                Ok(_) => {
+                    if existed {
+                        updated += 1;
+                    } else {
+                        imported += 1;
                     }
                 }
-                let mut offer = json!({
-                    "planId": pid,
-                    "name": name,
-                    "source": "marketing",
-                });
-                if !campaign_id.is_empty() {
-                    offer["campaignId"] = json!(campaign_id);
-                }
-                offers.push(offer);
+                Err(e) => failed.push(json!({ "index": idx, "error": e })),
             }
         }
+        snap_for_pool = settings.clone();
+        Ok::<_, ()>(())
+    });
+    if saved.is_err() {
+        return super::direct::json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": "save_failed" }),
+        );
     }
-    offers
+    account_store::sync_into_pool(&snap_for_pool, "zai", &state.providers.zai.pool);
+    let mut out = super::native_zai_balance::zai_summary(state);
+    if let Some(o) = out.as_object_mut() {
+        o.insert("ok".into(), json!(true));
+        o.insert("imported".into(), json!(imported));
+        o.insert("added".into(), json!(imported));
+        o.insert("updated".into(), json!(updated));
+        o.insert("skipped".into(), json!(failed.len()));
+        o.insert("failed".into(), json!(failed));
+    }
+    super::direct::json_response(StatusCode::OK, out)
 }
-
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
 
-    #[tokio::test]
-    async fn reports_activity_and_parses_marketing_offers() {
-        use axum::{Json, Router, routing::{get, post}};
-        use tokio::net::TcpListener;
-
-        let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let ev = events.clone();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let base = format!("http://{addr}");
-
-        let app = Router::new()
-            .route(
-                "/event/report",
-                post(move |Json(body): Json<Value>| {
-                    let ev = ev.clone();
-                    async move {
-                        if let Some(name) = body.get("element_name").and_then(Value::as_str) {
-                            ev.lock().unwrap().push(name.to_owned());
-                        }
-                        Json(json!({ "code": 0 }))
-                    }
-                }),
-            )
-            .route(
-                "/marketing/touch",
-                get(|| async {
-                    Json(json!({
-                        "code": 0,
-                        "data": {
-                            "deliveries": [
-                                {
-                                    "campaign_id": "camp-1",
-                                    "banner": {
-                                        "hero": { "args": { "zcode_plan": { "plan_id": "zcode-start", "name": "Start Plan" } } },
-                                        "buttons": [
-                                            { "action": { "type": "claim_zcode_plan", "args": { "plan_id": "zcode-start" } } },
-                                            { "action": { "type": "open_url", "args": { "url": "https://example.test" } } }
-                                        ]
-                                    },
-                                    "popup": {
-                                        "buttons": [
-                                            { "action": { "type": "claim_zcode_plan", "args": { "plan_id": "zcode-start" } } },
-                                            { "action": { "type": "claim_zcode_plan", "args": { "plan_id": "zcode-weekend" } } }
-                                        ]
-                                    }
-                                }
-                            ]
-                        }
-                    }))
-                }),
-            );
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let client = reqwest::Client::new();
-        let exit = super::super::compatible_exit::Exit::Direct {};
-        let headers = reqwest::header::HeaderMap::new();
-
-        report_app_activity(&client, &exit, &base, &headers, "", "mid-1", "1.0.0").await;
-        let recorded = events.lock().unwrap().clone();
-        assert_eq!(recorded, vec!["app_launch", "app_daily_active"]);
-
-        let offers = fetch_marketing_offers(&client, &exit, &base, &headers).await;
-        assert_eq!(offers.len(), 2);
-        assert_eq!(offers[0]["planId"], "zcode-start");
-        assert_eq!(offers[0]["name"], "Start Plan");
-        assert_eq!(offers[0]["campaignId"], "camp-1");
-        assert_eq!(offers[1]["planId"], "zcode-weekend");
-        assert_eq!(offers[1]["name"], "zcode-weekend");
+    #[test]
+    fn parses_autozcoder_bundle_snapshot_and_exports_v1_format() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyX2lkIjoiMTExMTExMTEtMTExMS0xMTExLTExMTEtMTExMTExMTExMTExIiwiZW1haWwiOiJ1c2VyQGV4YW1wbGUudGVzdCIsImV4cCI6MTg5MzQ1NjAwMH0.sig";
+        let snap = format!(
+            "# zcode account snapshot\naccount_id: 11111111-1111-1111-1111-111111111111\nemail: user@example.test\naccess_token: {jwt}\nrefresh_token: rt-1\n"
+        );
+        let parsed = parse_single_zai_entry(&snap).unwrap();
+        assert_eq!(parsed["id"], "11111111-1111-1111-1111-111111111111");
+        assert_eq!(parsed["email"], "user@example.test");
+        assert_eq!(parsed["refreshToken"], "rt-1");
+        let exp = export_entry(&Value::Object(parsed));
+        assert_eq!(exp["format"], "autozcoder-account");
+        assert_eq!(exp["version"], 1);
+        assert_eq!(exp["access_token"], jwt);
+        assert_eq!(exp["refresh_token"], "rt-1");
     }
 }

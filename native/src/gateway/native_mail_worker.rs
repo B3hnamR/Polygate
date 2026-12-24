@@ -56,7 +56,7 @@ pub(super) fn cf_headers(
     h
 }
 
-fn extract_cf_error(doc: Option<&Value>, text: &str, token: &str) -> String {
+pub(super) fn extract_cf_error(doc: Option<&Value>, text: &str, token: &str) -> String {
     let raw = doc
         .and_then(|d| {
             d.pointer("/errors/0/message")
@@ -64,7 +64,12 @@ fn extract_cf_error(doc: Option<&Value>, text: &str, token: &str) -> String {
                 .and_then(Value::as_str)
         })
         .unwrap_or(text);
-    raw.replace(token, "***")
+    let redacted = if !token.is_empty() {
+        raw.replace(token, "***")
+    } else {
+        raw.to_owned()
+    };
+    redacted
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -839,11 +844,22 @@ pub async fn handle_route(
                         .unwrap_or(false);
                     let mut mail_pub = Value::Null;
                     let _ = crate::storage::update_settings(&state.backend.state_dir, |s| {
+                        persist_account_id(s, scope, &resolved_acct);
                         if let Some(m) = s
                             .get_mut(scope)
                             .and_then(|sc| sc.get_mut("mail"))
                             .and_then(Value::as_object_mut)
                         {
+                            for k in ["cfAuthMode", "cfEmail", "cfApiToken", "cfGlobalKey"] {
+                                if let Some(v) = val
+                                    .get(k)
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|x| !x.is_empty() && *x != "••••••••")
+                                {
+                                    m.insert(k.into(), json!(v));
+                                }
+                            }
                             m.insert("inboxOk".into(), json!(probe_ok));
                         }
                         mail_pub = super::native_provider_ui_routes::public_mail_snapshot(scope, s);
@@ -851,6 +867,7 @@ pub async fn handle_route(
                     });
                     if let Some(obj) = doc.as_object_mut() {
                         obj.remove("inboxSecret");
+                        obj.insert("ok".into(), json!(probe_ok));
                         obj.insert("probe".into(), probe.unwrap_or(Value::Null));
                         obj.insert("mail".into(), mail_pub);
                     }
@@ -874,7 +891,7 @@ pub async fn handle_route(
             let secret = val
                 .get("inboxSecret")
                 .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.is_empty() && *s != "••••••••")
                 .or_else(|| {
                     saved_mail
                         .and_then(|m| m.get("inboxSecret"))

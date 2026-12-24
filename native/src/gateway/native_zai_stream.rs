@@ -72,7 +72,7 @@ pub fn build_zai_headers(token: &str, device_mid: &str, ver: &str, session_id: &
     } else {
         "linux"
     };
-    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let platform = super::native_zai_client::claim_platform();
     let pairs = [
         ("accept", "*/*".to_owned()),
         ("accept-language", "*".to_owned()),

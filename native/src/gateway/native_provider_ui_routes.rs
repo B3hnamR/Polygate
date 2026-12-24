@@ -323,11 +323,7 @@ pub(super) fn public_mail_snapshot(provider: &str, settings: &Value) -> Value {
                 continue;
             }
             domains.push(obj.clone());
-            let verified = if item.get("deliveryFingerprint").is_some() {
-                super::native_mail_probe::delivery_verified(mail_val, item)
-            } else {
-                true
-            };
+            let verified = super::native_mail_probe::delivery_verified(mail_val, item);
             if enabled && !blocked.contains(&dom) && verified && !usable.contains(&dom) {
                 usable.push(dom);
             }
@@ -434,6 +430,58 @@ fn save_mail_patch(state: &StandaloneState, provider: &str, patch: Value) -> Res
                         }
                         continue;
                     }
+                    if k == "domains"
+                        && let Some(new_arr) = v.as_array()
+                    {
+                        let old_domains = mail_obj
+                            .get("domains")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        let merged: Vec<Value> = new_arr
+                            .iter()
+                            .map(|item| {
+                                let Some(mut obj) = item.as_object().cloned() else {
+                                    return item.clone();
+                                };
+                                let dom = obj
+                                    .get("domain")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_ascii_lowercase();
+                                if let Some(prev) = old_domains
+                                    .iter()
+                                    .find(|p| {
+                                        p.get("domain")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_ascii_lowercase)
+                                            .as_deref()
+                                            == Some(dom.as_str())
+                                    })
+                                    .and_then(Value::as_object)
+                                {
+                                    for pk in [
+                                        "delivery",
+                                        "deliveryFingerprint",
+                                        "routingStatus",
+                                        "zoneId",
+                                        "catchAllTag",
+                                        "lastCheckedAt",
+                                    ] {
+                                        if !obj.contains_key(pk)
+                                            && let Some(pv) = prev.get(pk)
+                                        {
+                                            obj.insert(pk.to_owned(), pv.clone());
+                                        }
+                                    }
+                                }
+                                Value::Object(obj)
+                            })
+                            .collect();
+                        mail_obj.insert("domains".into(), Value::Array(merged));
+                        continue;
+                    }
                     mail_obj.insert(k.clone(), v.clone());
                 }
             }
@@ -523,19 +571,7 @@ pub async fn try_handle(
             } else {
                 None
             };
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            Some(match account_store::export_accounts(&settings, "zai") {
-                Ok(mut out) => {
-                    if let Some(id) = want_id
-                        && let Some(arr) = out.get_mut("accounts").and_then(Value::as_array_mut)
-                    {
-                        arr.retain(|a| a.get("id").and_then(Value::as_str) == Some(id));
-                    }
-                    account_store::no_store_json(StatusCode::OK, out)
-                }
-                Err(e) => bad_req(e),
-            })
+            Some(super::native_zai_import::export_zai_account(state, want_id))
         }
         (&Method::POST, "/admin/freebuff/export") => {
             let settings =
@@ -547,14 +583,15 @@ pub async fn try_handle(
                 },
             )
         }
-        (&Method::POST, "/admin/zai/import")
-        | (&Method::POST, "/admin/zai/import-bulk")
-        | (&Method::POST, "/admin/freebuff/import") => {
-            let provider = if path.contains("freebuff") {
-                "freebuff"
-            } else {
-                "zai"
+        (&Method::POST, "/admin/zai/import") | (&Method::POST, "/admin/zai/import-bulk") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
             };
+            Some(super::native_zai_import::import_zai_accounts(state, &val))
+        }
+        (&Method::POST, "/admin/freebuff/import") => {
+            let provider = "freebuff";
             let val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),

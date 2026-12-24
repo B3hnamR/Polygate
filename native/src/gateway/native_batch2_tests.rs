@@ -372,7 +372,8 @@ async fn batch1_and_batch2_routes_enforce_auth_guards_and_persist_state() {
     assert_eq!(mail_saved["cfApiToken"], "••••••••");
     assert_eq!(mail_saved["cfApiTokenSet"], true);
     assert_eq!(mail_saved["ready"], false);
-    assert_eq!(mail_saved["usableDomains"][0], "example.test");
+    assert_eq!(mail_saved["domains"][0]["domain"], "example.test");
+    assert_eq!(mail_saved["usableDomains"], json!([]));
 
     // Masked re-save preserves secret without clearing it.
     let mail_keep: Value = client

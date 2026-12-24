@@ -22,11 +22,21 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct AutogenWorkerMeta {
+    pub run_id: String,
+    pub attempt_id: String,
+    pub route_policy: String,
+    pub route_file: String,
+}
+
 #[derive(Clone, Debug)]
 struct WorkerRecord {
     id: String,
     kind: String,
     status: String,
+    category: Option<String>,
+    account_id: Option<String>,
     started_at: u64,
     finished_at: u64,
     exit_code: Option<i32>,
@@ -47,7 +57,8 @@ struct WorkerRecord {
 
 pub use super::native_zai_gen_results::{
     generator_output_dir, import_disk_results, invalidate_inbox, kill_process_tree,
-    mark_domain_blocked, register_disk_results_live, remove_worker_profiles,
+    mark_domain_blocked, normalize_hub_url, register_disk_results_live, remove_worker_profiles,
+    strip_ansi, usable_mail_domains,
 };
 
 /// Parses known `resources/generator/main.py` outcome markers into `WorkerRecord` fields.
@@ -115,6 +126,8 @@ impl WorkerRecord {
             "id": self.id,
             "kind": self.kind,
             "status": self.status,
+            "category": self.category,
+            "accountId": self.account_id,
             "startedAt": self.started_at,
             "finishedAt": self.finished_at,
             "exitCode": self.exit_code,
@@ -191,6 +204,15 @@ pub fn resolve_python_exe(state_dir: &Path, settings: &Value) -> Option<PathBuf>
     } else {
         PathBuf::from("bin").join("python3")
     };
+    // Check Doctor's install path (`state_dir/zai/genenv`) FIRST before legacy fallbacks.
+    let zai_genenv = state_dir.join("zai").join("genenv").join(&rel);
+    if zai_genenv.is_file() {
+        return Some(zai_genenv);
+    }
+    let zai_genenv_bin = state_dir.join("zai").join("genenv").join("bin").join("python");
+    if zai_genenv_bin.is_file() {
+        return Some(zai_genenv_bin);
+    }
     let genenv = state_dir.join("genenv").join(&rel);
     if genenv.is_file() {
         return Some(genenv);
@@ -218,66 +240,6 @@ pub fn resolve_python_exe(state_dir: &Path, settings: &Value) -> Option<PathBuf>
         }
     }
     None
-}
-
-fn usable_mail_domains(settings: &Value) -> (String, String, Vec<String>) {
-    let mail = settings
-        .get("zai")
-        .and_then(|z| z.get("mail"))
-        .cloned()
-        .unwrap_or(json!({}));
-    let inbox_url = mail
-        .get("inboxUrl")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_owned();
-    let inbox_secret = mail
-        .get("inboxSecret")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let blocked: Vec<String> = mail
-        .get("blockedDomains")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut domains = Vec::new();
-    if let Some(arr) = mail.get("domains").and_then(Value::as_array) {
-        for item in arr {
-            let (raw, enabled) = if let Some(s) = item.as_str() {
-                (s, true)
-            } else if let Some(obj) = item.as_object() {
-                (
-                    obj.get("domain").and_then(Value::as_str).unwrap_or(""),
-                    obj.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-                )
-            } else {
-                continue;
-            };
-            let clean = raw.trim().to_ascii_lowercase();
-            if enabled
-                && !clean.is_empty()
-                && !blocked.contains(&clean)
-                && !domains.contains(&clean)
-            {
-                domains.push(clean);
-            }
-        }
-    } else if let Some(d) = mail
-        .get("domain")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty() && !blocked.contains(s))
-    {
-        domains.push(d);
-    }
-    (inbox_url, inbox_secret, domains)
 }
 
 impl ZaiGeneratorHub {
@@ -414,10 +376,11 @@ impl ZaiGeneratorHub {
         hub_url: &str,
         hub_token: &str,
     ) -> Result<Vec<String>, String> {
-        self.start_manual_with_pool(state_dir, settings, opts, hub_url, hub_token, None)
+        self.start_manual_with_pool_and_cards(state_dir, settings, opts, hub_url, hub_token, None, None)
     }
 
-    pub fn start_manual_with_pool(
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_manual_with_pool_and_cards(
         &self,
         state_dir: &Path,
         settings: &Value,
@@ -425,13 +388,25 @@ impl ZaiGeneratorHub {
         hub_url: &str,
         hub_token: &str,
         pool: Option<super::pool_coordinator::PoolCoordinator>,
+        captcha_cards: Option<super::native_captcha_cards::CaptchaCardHub>,
     ) -> Result<Vec<String>, String> {
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .ok();
-        self.start_worker_inner(state_dir, settings, opts, hub_url, hub_token, pool, client, "manual")
+        self.start_worker_inner(
+            state_dir,
+            settings,
+            opts,
+            hub_url,
+            hub_token,
+            pool,
+            client,
+            "manual",
+            captcha_cards,
+            None,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -445,6 +420,8 @@ impl ZaiGeneratorHub {
         pool: Option<super::pool_coordinator::PoolCoordinator>,
         http_client: Option<reqwest::Client>,
         kind: &str,
+        captcha_cards: Option<super::native_captcha_cards::CaptchaCardHub>,
+        autogen_meta: Option<AutogenWorkerMeta>,
     ) -> Result<Vec<String>, String> {
         let (inbox_url, inbox_secret, domains) = usable_mail_domains(settings);
         if inbox_url.is_empty() {
@@ -624,6 +601,25 @@ impl ZaiGeneratorHub {
                     if require_proxy { "1" } else { "0" },
                 )
                 .env("ZAI_HEADLESS", if headless { "1" } else { "0" });
+            if std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").is_none() {
+                cmd.env(
+                    "PLAYWRIGHT_BROWSERS_PATH",
+                    super::native_zai_doctor::writable_playwright_browsers_dir(state_dir),
+                );
+            }
+            if let Some(ref am) = autogen_meta {
+                if !am.route_policy.is_empty() {
+                    cmd.env("ZAI_ROUTE_POLICY", &am.route_policy);
+                }
+                if !am.run_id.is_empty() {
+                    cmd.env("ZAI_AUTO_RUN_ID", &am.run_id);
+                }
+                let att_id = if am.attempt_id.is_empty() { &id } else { &am.attempt_id };
+                cmd.env("ZAI_AUTO_ATTEMPT_ID", att_id);
+                if !am.route_file.is_empty() {
+                    cmd.env("ZAI_AUTO_ROUTE_FILE", &am.route_file);
+                }
+            }
             if !judge_url.is_empty() {
                 cmd.env("ZAI_CUSTOM_AI", "1")
                     .env("ZAI_AI_URL", judge_url)
@@ -639,15 +635,21 @@ impl ZaiGeneratorHub {
                 cmd.env("ZAI_CAPTCHA_STRATEGY", "cards")
                     .env("ZAI_CAPTCHA_HUB_URL", hub_url)
                     .env("ZAI_CAPTCHA_HUB_TOKEN", hub_token);
-            } else if captcha == "mint" {
-                cmd.env("ZAI_CAPTCHA_STRATEGY", "auto");
             } else if captcha != "manual" {
                 cmd.env("ZAI_CAPTCHA_STRATEGY", captcha);
             }
 
+            if let Some(ref cc) = captcha_cards {
+                cc.register_worker(&id, kind, &worker_ip_source, &worker_proxy);
+            }
             let mut child = cmd
                 .spawn()
-                .map_err(|e| format!("Failed to spawn Python worker: {e}"))?;
+                .map_err(|e| {
+                    if let Some(ref cc) = captcha_cards {
+                        cc.clear_worker(&id);
+                    }
+                    format!("Failed to spawn Python worker: {e}")
+                })?;
             let child_pid = child.id();
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
@@ -666,6 +668,8 @@ impl ZaiGeneratorHub {
                         id: id.clone(),
                         kind: kind.to_owned(),
                         status: "running".to_owned(),
+                        category: None,
+                        account_id: None,
                         started_at: now,
                         finished_at: 0,
                         exit_code: None,
@@ -695,6 +699,7 @@ impl ZaiGeneratorHub {
             let sd = state_dir.to_path_buf();
             let out_dir_c = out_dir.clone();
             let pool_for_worker = pool.clone();
+            let cards_for_worker = captcha_cards.clone();
             let client_for_worker = http_client.clone();
             let base_c = zai_base.clone();
             let ver_c = ver.clone();
@@ -784,7 +789,7 @@ impl ZaiGeneratorHub {
                         }
                     }
                 }
-                let (imported, _emails, last_cred, plan_rec) = if let Some(ref c) = client_for_worker
+                let (imported, emails, last_cred, plan_rec) = if let Some(ref c) = client_for_worker
                     && exit_code == Some(0)
                     && !inbox_rejected.load(Ordering::SeqCst)
                 {
@@ -792,6 +797,9 @@ impl ZaiGeneratorHub {
                 } else {
                     import_disk_results(&sd, Some(&wid), pool_for_worker.as_ref())
                 };
+                if let Some(ref cc) = cards_for_worker {
+                    cc.clear_worker(&wid);
+                }
                 remove_worker_profiles(&out_dir_c, &wid);
                 if let Ok(mut g) = workers_arc.lock()
                     && let Some(w) = g.get_mut(&wid)
@@ -825,6 +833,20 @@ impl ZaiGeneratorHub {
                         } else {
                             "failed".to_owned()
                         };
+                    }
+                    if imported > 0 {
+                        w.account_id = emails.first().cloned().or_else(|| w.email.clone());
+                        w.category = Some(if w.start_plan || w.starter == Some(true) {
+                            "qualified".to_owned()
+                        } else {
+                            "no_plan".to_owned()
+                        });
+                    } else if w.status == "stopped" {
+                        w.category = Some("stopped".to_owned());
+                    } else if inbox_rejected.load(Ordering::SeqCst) {
+                        w.category = Some("mail_error".to_owned());
+                    } else {
+                        w.category = Some("failed".to_owned());
                     }
                 }
             });
@@ -886,6 +908,8 @@ mod tests {
             id: "w-test".to_owned(),
             kind: "manual".to_owned(),
             status: "finished".to_owned(),
+            category: None,
+            account_id: None,
             started_at: 1,
             finished_at: 2,
             exit_code: Some(0),
