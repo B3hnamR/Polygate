@@ -122,6 +122,7 @@ pub fn build_native_router(
             }
         }
     }
+    let events=if spawn_bg {EventLogbook::open(&backend.state_dir)} else {EventLogbook::default()};
     let state = StandaloneState {
         backend,
         session_key,
@@ -131,7 +132,7 @@ pub fn build_native_router(
         providers,
         mcp: Arc::new(mcp),
         agent: Arc::new(Mutex::new(journal)),
-        events: EventLogbook::default(),
+        events,
         metrics,
         notifier: Notifier::default(),
         proxies,
