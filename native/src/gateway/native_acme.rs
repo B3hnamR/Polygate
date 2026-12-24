@@ -277,10 +277,25 @@ pub fn read_pem_pair(state_dir: &Path, id: &str) -> (Option<String>, Option<Stri
             doc.get("key").and_then(Value::as_str).map(str::to_owned),
         );
     }
-    (
-        fs::read_to_string(cert_path(state_dir, id)).ok(),
-        fs::read_to_string(key_path(state_dir, id)).ok(),
-    )
+    let fallback_id = match id {
+        "acme" => Some("domain"),
+        "manual" => Some("custom"),
+        _ => None,
+    };
+    let read_pair = |key: &str| {
+        (
+            fs::read_to_string(cert_path(state_dir, key)).ok(),
+            fs::read_to_string(key_path(state_dir, key)).ok(),
+        )
+    };
+    let (c, k) = read_pair(id);
+    if c.is_some() || k.is_some() {
+        return (c, k);
+    }
+    if let Some(fb) = fallback_id {
+        return read_pair(fb);
+    }
+    (None, None)
 }
 
 /// Validates and atomically writes a PEM pair using a rollback journal.
@@ -517,7 +532,14 @@ pub async fn issue_certificate(
             let token = ch["token"].as_str().ok_or("Missing challenge token")?;
             let ch_url = ch["url"].as_str().ok_or("Missing challenge URL")?;
             set_http01_challenge(token, &format!("{token}.{thumb}")).map_err(str::to_owned)?;
-            let trigger_res = acme_post(
+            struct ChallengeGuard(String);
+            impl Drop for ChallengeGuard {
+                fn drop(&mut self) {
+                    clear_http01_challenge(&self.0);
+                }
+            }
+            let _ch_guard = ChallengeGuard(token.to_owned());
+            acme_post(
                 client,
                 acct_pkcs8,
                 ch_url,
@@ -526,11 +548,7 @@ pub async fn issue_certificate(
                 Some(&kid),
                 Some(&json!({})),
             )
-            .await;
-            if let Err(e) = trigger_res {
-                clear_http01_challenge(token);
-                return Err(e);
-            }
+            .await?;
             let mut validated = false;
             for i in 0..45 {
                 let (_, st_text) = acme_post(
@@ -549,7 +567,6 @@ pub async fn issue_certificate(
                     break;
                 }
                 if st_doc["status"] == "invalid" {
-                    clear_http01_challenge(token);
                     return Err("ACME http-01 validation failed".to_owned());
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(if i < 3 {
@@ -559,7 +576,7 @@ pub async fn issue_certificate(
                 }))
                 .await;
             }
-            clear_http01_challenge(token);
+            drop(_ch_guard);
             if !validated {
                 return Err("ACME validation timed out".to_owned());
             }
@@ -582,9 +599,14 @@ pub async fn issue_certificate(
     )
     .await?;
     order = serde_json::from_str(&fin_text).unwrap_or(order);
+    let poll_ms = if directory_url.contains("127.0.0.1") || directory_url.contains("localhost") {
+        50
+    } else {
+        1500
+    };
     let mut tries = 0;
     while order["status"] != "valid" && !order_url.is_empty() && tries < 40 {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(poll_ms)).await;
         let (_, pol_text) = acme_post(
             client,
             acct_pkcs8,
@@ -750,6 +772,26 @@ pub async fn renew_from_settings(
             return (
                 500,
                 json!({ "ok": false, "mode": mode, "domain": domain, "error": e }),
+            );
+        }
+    };
+
+    let http_port = https
+        .get("httpPort")
+        .and_then(Value::as_u64)
+        .filter(|&p| (1..=65535).contains(&p))
+        .unwrap_or(80) as u16;
+    let is_loopback_dir = directory_url.contains("127.0.0.1") || directory_url.contains("localhost");
+    let _http01_guard = match super::native_https_ops::spawn_http01_listener(http_port).await {
+        Ok(g) => Some(g),
+        Err(e) if is_loopback_dir => {
+            let _ = e;
+            None
+        }
+        Err(e) => {
+            return (
+                502,
+                json!({ "ok": false, "mode": mode, "domain": domain, "ip": ip_str, "error": e }),
             );
         }
     };

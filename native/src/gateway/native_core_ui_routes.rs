@@ -3,7 +3,6 @@
 //! pool settings, VPN status/disconnect/settings, and MCP server actions).
 #![allow(dead_code)]
 use super::dashboard_auth;
-use super::native_https::{self, HttpsConfig};
 use super::native_mcp_client;
 use super::native_server::StandaloneState;
 use axum::{
@@ -496,209 +495,15 @@ pub async fn try_handle(
                 "install": { "running": false, "ok": shared_ok, "error": "" },
             })))
         }
-        (&Method::GET, "/admin/https") => {
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let raw = settings.get("https").cloned().unwrap_or_else(|| json!({}));
-            let mode = raw.get("mode").and_then(Value::as_str).unwrap_or("off");
-            let domain = raw.get("domain").and_then(Value::as_str).unwrap_or("");
-            let ip = raw.get("ip").and_then(Value::as_str).unwrap_or("");
-            let port = raw.get("port").and_then(Value::as_u64).unwrap_or(443);
-            let http_port = raw.get("httpPort").and_then(Value::as_u64).unwrap_or(80);
-            let redirect = raw
-                .get("redirect")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let staging = raw.get("staging").and_then(Value::as_bool).unwrap_or(false);
-            let issued_at = raw.get("issuedAt").cloned().unwrap_or(json!(0));
-            let expires_at = raw.get("expiresAt").and_then(Value::as_u64).unwrap_or(0);
-            let now = now_ms();
-            let days_left = if expires_at > now {
-                ((expires_at - now) / 86_400_000) as i64
-            } else {
-                raw.get("daysLeft").and_then(Value::as_i64).unwrap_or(0)
-            };
-            let has_cert = raw
-                .get("certPem")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty());
-            let has_key = raw
-                .get("keyPem")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty());
-            let host = if !domain.is_empty() { domain } else { ip };
-            let raw_url = raw.get("url").and_then(Value::as_str).unwrap_or("");
-            let url = if !raw_url.is_empty() {
-                raw_url.to_owned()
-            } else if mode != "off" && !host.is_empty() {
-                if port == 443 {
-                    format!("https://{host}")
-                } else {
-                    format!("https://{host}:{port}")
-                }
-            } else {
-                String::new()
-            };
-            let raw_http_url = raw.get("httpUrl").and_then(Value::as_str).unwrap_or("");
-            let http_url = if !raw_http_url.is_empty() {
-                raw_http_url.to_owned()
-            } else if !host.is_empty() {
-                if http_port == 80 {
-                    format!("http://{host}")
-                } else {
-                    format!("http://{host}:{http_port}")
-                }
-            } else {
-                String::new()
-            };
-            let (rt_active, rt_addr, rt_err) = super::native_tls_server::runtime_status();
-            let last_error = if !rt_err.is_empty() {
-                rt_err
-            } else {
-                raw.get("lastError")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned()
-            };
-            Some(ok_json(json!({
-                "mode": mode,
-                "active": rt_active || (mode != "off" && has_cert),
-                "boundAddr": rt_addr.unwrap_or_default(),
-                "domain": domain,
-                "ip": ip,
-                "email": raw.get("email").and_then(Value::as_str).unwrap_or(""),
-                "port": port,
-                "httpPort": http_port,
-                "redirect": redirect,
-                "staging": staging,
-                "hsts": raw.get("hsts").and_then(Value::as_bool).unwrap_or(false),
-                "certSet": has_cert,
-                "keySet": has_key,
-                "certPem": if has_cert { "••••••••" } else { "" },
-                "keyPem": if has_key { "••••••••" } else { "" },
-                "issuedAt": issued_at,
-                "expiresAt": expires_at,
-                "daysLeft": days_left,
-                "issuer": raw.get("issuer").and_then(Value::as_str).unwrap_or(""),
-                "lastError": last_error,
-                "publicIp": raw.get("publicIp").and_then(Value::as_str).unwrap_or(""),
-                "url": url,
-                "httpUrl": http_url,
-                "job": {
-                    "running": false,
-                    "steps": [],
-                    "error": "",
-                    "url": url,
-                    "finishedAt": 0,
-                },
-            })))
-        }
+        (&Method::GET, "/admin/https") => Some(super::native_https_ops::handle_status(state)),
         (&Method::POST, "/admin/https/apply") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let state_dir = state.backend.state_dir.clone();
-            let mut pem_to_write: Option<(String, String)> = None;
-            let mut applied_mode = String::from("off");
-            let res = crate::storage::update_settings(&state_dir, |settings| {
-                let root = settings.as_object_mut().ok_or("corrupt_settings")?;
-                let slot = root.entry("https").or_insert_with(|| json!({}));
-                if let (Some(dst), Some(src)) = (slot.as_object_mut(), val.as_object()) {
-                    for (k, v) in src {
-                        if matches!(k.as_str(), "keyPem" | "certPem")
-                            && v.as_str() == Some("••••••••")
-                        {
-                            continue;
-                        }
-                        dst.insert(k.clone(), v.clone());
-                    }
-                } else {
-                    *slot = val;
-                }
-                let mode = slot.get("mode").and_then(Value::as_str).unwrap_or("off");
-                applied_mode = mode.to_owned();
-                if mode == "ip" {
-                    let ip_val = slot.get("ip").and_then(Value::as_str).unwrap_or("").trim();
-                    if ip_val.parse::<std::net::Ipv4Addr>().is_err() {
-                        return Err("invalid_ip");
-                    }
-                } else if matches!(mode, "manual" | "custom" | "acme" | "domain") {
-                    let mut check = slot.clone();
-                    if let Some(co) = check.as_object_mut() {
-                        co.entry("hsts").or_insert(json!(false));
-                        if mode == "custom" {
-                            co.insert("mode".into(), json!("manual"));
-                        } else if mode == "domain" {
-                            co.insert("mode".into(), json!("acme"));
-                        }
-                    }
-                    if let Ok(cfg) = serde_json::from_value::<HttpsConfig>(check) {
-                        native_https::validate_https_config(&cfg)?;
-                    }
-                }
-                if matches!(mode, "manual" | "custom")
-                    && let (Some(cert), Some(key)) = (
-                        slot.get("certPem").and_then(Value::as_str),
-                        slot.get("keyPem").and_then(Value::as_str),
-                    )
-                    && !cert.is_empty()
-                    && !key.is_empty()
-                {
-                    pem_to_write = Some((cert.to_owned(), key.to_owned()));
-                }
-                Ok::<_, &'static str>(())
-            });
-            match res {
-                Ok(Ok(())) => {
-                    if let Some((cert, key)) = pem_to_write
-                        && let Err(e) =
-                            super::native_acme::write_pem_pair(&state_dir, "manual", &cert, &key)
-                    {
-                        return Some(bad_req(e));
-                    }
-                    if matches!(applied_mode.as_str(), "domain" | "ip" | "acme") {
-                        let (code, acme_body) = super::native_acme::renew_from_settings(
-                            &state.backend.client,
-                            &state_dir,
-                        )
-                        .await;
-                        if code >= 400
-                            || acme_body.get("ok").and_then(Value::as_bool) != Some(true)
-                        {
-                            let status =
-                                StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
-                            return Some(super::direct::json_response(status, acme_body));
-                        }
-                    }
-                    if let Err(e) = super::native_tls_server::reload_registered(&state_dir).await
-                        && applied_mode != "off"
-                    {
-                        return Some(super::direct::json_response(
-                            StatusCode::BAD_REQUEST,
-                            json!({ "ok": false, "error": e }),
-                        ));
-                    }
-                    Some(ok_json(json!({ "ok": true })))
-                }
-                Ok(Err(e)) => Some(bad_req(e)),
-                Err(_) => Some(bad_req("save_failed")),
-            }
+            Some(super::native_https_ops::handle_apply(state, val).await)
         }
-        (&Method::POST, "/admin/https/disable") => {
-            super::native_tls_server::stop();
-            let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
-                let root = settings.as_object_mut().ok_or("corrupt_settings")?;
-                let slot = root.entry("https").or_insert_with(|| json!({}));
-                super::native_zai_batch::merge_json(slot, json!({ "mode": "off", "active": false }));
-                Ok::<_, &'static str>(())
-            });
-            match res {
-                Ok(Ok(())) => Some(ok_json(json!({ "ok": true }))),
-                Ok(Err(e)) => Some(bad_req(e)),
-                Err(_) => Some(bad_req("save_failed")),
-            }
-        }
+        (&Method::POST, "/admin/https/disable") => Some(super::native_https_ops::handle_disable(state)),
         (&Method::GET, "/admin/notifications") => Some(ok_json(
             super::native_notifications::list_notices(&state.backend.state_dir),
         )),
@@ -842,22 +647,49 @@ pub async fn try_handle(
             let args = val.get("arguments").cloned().unwrap_or_else(|| json!({}));
             let (resolved_server, resolved_tool) = if !server_id.is_empty() {
                 (server_id.to_owned(), tool_name.to_owned())
+            } else if let Some(bn) = tool_name.strip_prefix("polygate__") {
+                ("polygate".to_owned(), bn.to_owned())
             } else if let Some(spec) = state.mcp.resolve_tool(tool_name) {
                 (spec.server_id, spec.name)
             } else {
                 return Some(bad_req("tool_not_found"));
             };
-            let Some(url) = state.mcp.server_url(&resolved_server) else {
-                return Some(bad_req("missing_server_url"));
+            if resolved_server == "polygate" {
+                return Some(
+                    match super::native_mcp_builtin::call_builtin_tool(
+                        state,
+                        &resolved_tool,
+                        args,
+                    )
+                    .await
+                    {
+                        Ok(res) => ok_json(res),
+                        Err(e) => bad_req(&e),
+                    },
+                );
+            }
+            let Some(entry) = state.mcp.server_entry(&resolved_server) else {
+                return Some(bad_req("server_not_found"));
             };
-            match native_mcp_client::call_http_tool(
-                &state.backend.client,
-                &url,
-                &resolved_tool,
-                args,
-            )
-            .await
-            {
+            let call_res = if entry.url.as_deref().is_some_and(|u| !u.is_empty()) {
+                native_mcp_client::call_http_entry_tool(
+                    &state.backend.client,
+                    &entry,
+                    &resolved_tool,
+                    args,
+                )
+                .await
+            } else if entry.command.as_deref().is_some_and(|c| !c.is_empty()) {
+                native_mcp_client::stdio_rpc_entry(
+                    &entry,
+                    "tools/call",
+                    json!({ "name": resolved_tool, "arguments": args }),
+                )
+                .await
+            } else {
+                Err("missing_server_url".to_owned())
+            };
+            match call_res {
                 Ok(res) => Some(ok_json(res)),
                 Err(e) => Some(bad_req(&e)),
             }

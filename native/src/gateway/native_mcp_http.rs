@@ -98,125 +98,248 @@ pub(super) async fn handle_mcp_post(
     headers: &HeaderMap,
     body: Body,
 ) -> Response {
-    let Ok(bytes) = axum::body::to_bytes(body, 1024 * 1024).await else {
+    handle_mcp_scoped_post(state, key, headers, "", body).await
+}
+
+pub(super) async fn handle_mcp_delete(
+    state: &StandaloneState,
+    headers: &HeaderMap,
+) -> Response {
+    let _ = (state, headers);
+    let mut resp = Response::new(Body::empty());
+    *resp.status_mut() = StatusCode::NO_CONTENT;
+    resp
+}
+
+pub(super) async fn handle_mcp_scoped_post(
+    state: &StandaloneState,
+    key: &ClientKey,
+    headers: &HeaderMap,
+    scope: &str,
+    body: Body,
+) -> Response {
+    let Ok(bytes) = axum::body::to_bytes(body, 4 * 1024 * 1024).await else {
         return rpc_error(Value::Null, -32700, "Payload too large");
     };
-    let Ok(req) = serde_json::from_slice::<Value>(&bytes) else {
+    let Ok(raw) = serde_json::from_slice::<Value>(&bytes) else {
         return rpc_error(Value::Null, -32700, "Invalid JSON");
     };
-    let id = req.get("id").cloned().unwrap_or(Value::Null);
-    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     if settings.pointer("/mcp/enabled").and_then(Value::as_bool) == Some(false) {
+        let id = raw.get("id").cloned().unwrap_or(Value::Null);
         return rpc_error(id, -32001, "MCP Hub is disabled");
     }
-    let permitted = permitted_servers(&settings, key);
+    if let Value::Array(batch) = raw {
+        if batch.is_empty() || batch.len() > 100 {
+            return rpc_error(Value::Null, -32600, "A batch must contain 1-100 requests");
+        }
+        let mut results = Vec::with_capacity(batch.len());
+        let mut out_sid: Option<String> = None;
+        for item in batch {
+            let (resp_val, sid) =
+                dispatch_single_rpc(state, key, &settings, headers, scope, item).await;
+            if sid.is_some() {
+                out_sid = sid;
+            }
+            if let Some(v) = resp_val {
+                results.push(v);
+            }
+        }
+        if results.is_empty() {
+            let mut resp = Response::new(Body::empty());
+            *resp.status_mut() = StatusCode::ACCEPTED;
+            return resp;
+        }
+        let mut resp = super::direct::json_response(StatusCode::OK, Value::Array(results));
+        if let Some(sid) = out_sid
+            && let Ok(hv) = HeaderValue::from_str(&sid)
+        {
+            resp.headers_mut().insert("mcp-session-id", hv);
+        }
+        return resp;
+    }
+    let (resp_val, out_sid) =
+        dispatch_single_rpc(state, key, &settings, headers, scope, raw).await;
+    match resp_val {
+        Some(v) => {
+            let mut resp = super::direct::json_response(StatusCode::OK, v);
+            if let Some(sid) = out_sid
+                && let Ok(hv) = HeaderValue::from_str(&sid)
+            {
+                resp.headers_mut().insert("mcp-session-id", hv);
+            }
+            resp
+        }
+        None => {
+            let mut resp = Response::new(Body::empty());
+            *resp.status_mut() = StatusCode::ACCEPTED;
+            resp
+        }
+    }
+}
+
+async fn dispatch_single_rpc(
+    state: &StandaloneState,
+    key: &ClientKey,
+    settings: &Value,
+    headers: &HeaderMap,
+    scope: &str,
+    req: Value,
+) -> (Option<Value>, Option<String>) {
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let permitted = permitted_servers(settings, key);
     let now = now_ms();
     let incoming_sid = headers
         .get("mcp-session-id")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
+    let ok = |res: Value, sid: Option<String>| {
+        (Some(json!({ "jsonrpc": "2.0", "id": id, "result": res })), sid)
+    };
+    let err = |code: i64, msg: &str| {
+        (
+            Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } })),
+            None,
+        )
+    };
 
     match method {
         "initialize" => {
             let sid = Uuid::new_v4().simple().to_string();
             state.mcp.touch_session(&sid, now);
-            rpc_result(
-                id,
+            ok(
                 json!({
                     "protocolVersion": "2025-03-26",
                     "capabilities": { "tools": { "listChanged": true } },
                     "serverInfo": { "name": "polygate", "version": env!("CARGO_PKG_VERSION") },
                 }),
-                Some(&sid),
+                Some(sid),
             )
         }
         "notifications/initialized" => {
             if let Some(sid) = incoming_sid.as_deref() {
                 state.mcp.touch_session(sid, now);
             }
-            let mut resp = Response::new(Body::empty());
-            *resp.status_mut() = StatusCode::ACCEPTED;
-            resp
+            (None, incoming_sid)
         }
-        "ping" => rpc_result(id, json!({}), incoming_sid.as_deref()),
+        "ping" => ok(json!({}), incoming_sid),
         "tools/list" => {
             if let Some(sid) = incoming_sid.as_deref() {
                 state.mcp.touch_session(sid, now);
             }
-            let tools: Vec<Value> = state
-                .mcp
-                .visible_tools()
-                .into_iter()
-                .filter(|t| tool_visible_to_key(&settings, key, &t.server_id, &t.name, &permitted))
-                .map(|t| {
-                    json!({
-                        "name": t.exposed_name,
+            let mut tools: Vec<Value> = Vec::new();
+            if scope.is_empty() || scope == "polygate" {
+                for spec in super::native_mcp_builtin::builtin_tool_specs() {
+                    if super::native_mcp_builtin::builtin_enabled_for_tool(
+                        settings,
+                        Some(&key.id),
+                        &spec.name,
+                    ) && (!key.agent || agent_tool_allowed(settings, "polygate", &spec.name))
+                    {
+                        tools.push(json!({
+                            "name": if scope.is_empty() { spec.exposed_name } else { spec.name },
+                            "description": spec.description,
+                            "inputSchema": spec.input_schema,
+                        }));
+                    }
+                }
+            }
+            for t in state.mcp.visible_tools() {
+                if !scope.is_empty() && t.server_id != scope {
+                    continue;
+                }
+                if tool_visible_to_key(settings, key, &t.server_id, &t.name, &permitted) {
+                    tools.push(json!({
+                        "name": if scope.is_empty() { t.exposed_name } else { t.name },
                         "description": t.description,
                         "inputSchema": t.input_schema,
-                    })
-                })
-                .collect();
-            rpc_result(id, json!({ "tools": tools }), incoming_sid.as_deref())
+                    }));
+                }
+            }
+            ok(json!({ "tools": tools }), incoming_sid)
         }
         "tools/call" => {
             let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
             let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params
-                .get("arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let builtin_name = if scope == "polygate" {
+                Some(tool_name)
+            } else {
+                tool_name.strip_prefix("polygate__")
+            };
+            if let Some(bn) = builtin_name
+                && super::native_mcp_builtin::builtin_tool_specs()
+                    .iter()
+                    .any(|s| s.name == bn)
+                && super::native_mcp_builtin::builtin_enabled_for_tool(
+                    settings,
+                    Some(&key.id),
+                    bn,
+                )
+                && (!key.agent || agent_tool_allowed(settings, "polygate", bn))
+            {
+                let res = super::native_mcp_builtin::call_builtin_tool(state, bn, args).await;
+                state.mcp.record_call(super::mcp_hub::McpCallLog {
+                    ts_ms: now,
+                    server_id: "polygate".to_owned(),
+                    tool: bn.to_owned(),
+                    ok: res.is_ok(),
+                    duration_ms: now_ms().saturating_sub(now),
+                });
+                return match res {
+                    Ok(v) => ok(v, incoming_sid),
+                    Err(e) => err(-32000, &e),
+                };
+            }
+            let target_exposed = if scope.is_empty() {
+                tool_name.to_owned()
+            } else {
+                format!("{scope}__{tool_name}")
+            };
             let Some(spec) = state
                 .mcp
-                .resolve_tool(tool_name)
-                .filter(|t| tool_visible_to_key(&settings, key, &t.server_id, &t.name, &permitted))
+                .resolve_tool(&target_exposed)
+                .filter(|t| tool_visible_to_key(settings, key, &t.server_id, &t.name, &permitted))
             else {
-                return rpc_error(id, -32602, "Tool not found or disabled");
+                return err(-32602, "Tool not found or disabled");
             };
-            let result = if let Some(url) = state.mcp.server_url(&spec.server_id) {
-                super::native_mcp_client::call_http_tool(
-                    &state.backend.client,
-                    &url,
-                    &spec.name,
-                    args,
-                )
-                .await
-            } else if let Some(entry) = state
-                .mcp
-                .server_entry(&spec.server_id)
-                .filter(|e| e.command.as_deref().is_some_and(|c| !c.is_empty()))
-            {
-                let cmd = entry.command.unwrap_or_default();
-                super::native_mcp_client::stdio_rpc(
-                    &cmd,
-                    &entry.args,
-                    "tools/call",
-                    json!({ "name": spec.name, "arguments": args }),
-                )
-                .await
+            let result = if let Some(entry) = state.mcp.server_entry(&spec.server_id) {
+                if entry.url.as_deref().is_some_and(|u| !u.is_empty()) {
+                    super::native_mcp_client::call_http_entry_tool(
+                        &state.backend.client,
+                        &entry,
+                        &spec.name,
+                        args,
+                    )
+                    .await
+                } else if entry.command.as_deref().is_some_and(|c| !c.is_empty()) {
+                    super::native_mcp_client::stdio_rpc_entry(
+                        &entry,
+                        "tools/call",
+                        json!({ "name": spec.name, "arguments": args }),
+                    )
+                    .await
+                } else {
+                    Err("MCP server has no endpoint".to_owned())
+                }
             } else {
-                Ok(json!({
-                    "content": [{
-                        "type": "text",
-                        "text": format!("Dispatched native MCP tool {}", spec.exposed_name)
-                    }],
-                    "isError": false,
-                }))
+                Err("MCP server not found".to_owned())
             };
-            let ok = result.is_ok();
+            let ok_flag = result.is_ok();
             state.mcp.record_call(super::mcp_hub::McpCallLog {
                 ts_ms: now,
                 server_id: spec.server_id.clone(),
                 tool: spec.name.clone(),
-                ok,
+                ok: ok_flag,
                 duration_ms: now_ms().saturating_sub(now),
             });
             match result {
-                Ok(val) => rpc_result(id, val, incoming_sid.as_deref()),
-                Err(err) => rpc_error(id, -32000, &err),
+                Ok(val) => ok(val, incoming_sid),
+                Err(e) => err(-32000, &e),
             }
         }
-        _ => rpc_error(id, -32601, "Method not found"),
+        _ => err(-32601, "Method not found"),
     }
 }
 

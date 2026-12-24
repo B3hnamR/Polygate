@@ -82,6 +82,7 @@ mod native_freebuff_login;
 mod native_freebuff_routes;
 mod native_freebuff_stream;
 mod native_https;
+mod native_https_ops;
 mod native_inference;
 #[cfg(test)]
 mod native_live_tests;
@@ -94,6 +95,7 @@ mod native_mail_probe;
 mod native_mail_worker;
 #[cfg(test)]
 mod native_mail_worker_tests;
+mod native_mcp_builtin;
 mod native_mcp_client;
 mod native_mcp_http;
 mod native_metrics;

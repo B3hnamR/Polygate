@@ -61,12 +61,19 @@ fn update_section(state: &StandaloneState, key: &str, val: Value) -> Response {
 
 pub(super) fn persist_mcp_servers(state: &StandaloneState) {
     if let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) {
-        let servers = state
+        let mut servers = state
             .mcp
             .snapshot()
             .get("servers")
             .cloned()
             .unwrap_or_else(|| json!([]));
+        if let Some(arr) = servers.as_array_mut() {
+            for item in arr.iter_mut() {
+                if let Some(o) = item.as_object_mut() {
+                    o.remove("status");
+                }
+            }
+        }
         if let Some(root) = settings.as_object_mut() {
             let mcp = root.entry("mcp").or_insert_with(|| json!({}));
             if let Some(mo) = mcp.as_object_mut() {

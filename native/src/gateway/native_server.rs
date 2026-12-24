@@ -835,15 +835,27 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         let req_val: Value = serde_json::from_slice(&req_bytes).unwrap_or(json!({}));
         return super::native_admin_ext::route_preview_json(&state, &req_val);
     }
-    if method == Method::POST && path == "/mcp" {
-        let key = match state
-            .keys
-            .authorize(&state.backend.state_dir, &headers, false)
-        {
-            Ok(key) => key,
-            Err(refusal) => return super::native_inference::refusal_response(None, &refusal),
-        };
-        return super::native_mcp_http::handle_mcp_post(&state, &key, &headers, body).await;
+    if path == "/mcp" || path.starts_with("/mcp/") {
+        if method == Method::DELETE {
+            return super::native_mcp_http::handle_mcp_delete(&state, &headers).await;
+        }
+        if method == Method::POST {
+            let key = match state
+                .keys
+                .authorize(&state.backend.state_dir, &headers, false)
+            {
+                Ok(key) => key,
+                Err(refusal) => return super::native_inference::refusal_response(None, &refusal),
+            };
+            let scope = path
+                .strip_prefix("/mcp/")
+                .unwrap_or("")
+                .trim_end_matches('/');
+            return super::native_mcp_http::handle_mcp_scoped_post(
+                &state, &key, &headers, scope, body,
+            )
+            .await;
+        }
     }
     let mut client = None;
     if path.starts_with("/v1/") {

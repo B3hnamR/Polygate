@@ -70,6 +70,7 @@ pub struct McpCallLog {
 struct HubInner {
     servers: BTreeMap<String, McpServerEntry>,
     tools: BTreeMap<String, Vec<McpToolSpec>>,
+    errors: BTreeMap<String, String>,
     sessions: HashMap<String, u64>,
     logs: VecDeque<McpCallLog>,
 }
@@ -92,10 +93,23 @@ impl McpHub {
             inner: Arc::new(Mutex::new(HubInner {
                 servers: BTreeMap::new(),
                 tools: BTreeMap::new(),
+                errors: BTreeMap::new(),
                 sessions: HashMap::new(),
                 logs: VecDeque::new(),
             })),
             session_ttl_ms,
+        }
+    }
+
+    pub fn set_server_error(&self, server_id: &str, err: String) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.errors.insert(server_id.to_owned(), err);
+        }
+    }
+
+    pub fn clear_server_error(&self, server_id: &str) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.errors.remove(server_id);
         }
     }
 
@@ -208,7 +222,10 @@ impl McpHub {
                         json!({
                             "name": t.name,
                             "exposedName": t.exposed_name,
+                            "hubName": t.exposed_name,
+                            "title": t.name,
                             "description": t.description,
+                            "inputSchema": t.input_schema,
                             "disabled": srv.disabled_tools.contains(&t.name),
                         })
                     })
@@ -222,8 +239,11 @@ impl McpHub {
             .fold((0u64, 0u64, 0u64), |(c, f, ms), l| {
                 (c + 1, f + u64::from(!l.ok), ms + l.duration_ms)
             });
+        let err_opt = g.errors.get(&srv.id).filter(|s| !s.is_empty()).cloned();
         let state_str = if !srv.enabled {
             "off"
+        } else if err_opt.is_some() {
+            "error"
         } else if !tools.is_empty() {
             "ready"
         } else {
@@ -231,16 +251,17 @@ impl McpHub {
         };
         if let Some(map) = obj.as_object_mut() {
             map.insert("transport".into(), json!(transport));
-            map.insert(
-                "status".into(),
-                json!({
-                    "state": state_str,
-                    "calls": calls,
-                    "failures": failures,
-                    "avgMs": ms_sum / calls.max(1),
-                    "tools": tools,
-                }),
-            );
+            let mut st = json!({
+                "state": state_str,
+                "calls": calls,
+                "failures": failures,
+                "avgMs": ms_sum / calls.max(1),
+                "tools": tools,
+            });
+            if let Some(e) = err_opt {
+                st["error"] = json!(e);
+            }
+            map.insert("status".into(), st);
         }
         obj
     }
@@ -278,7 +299,23 @@ impl McpHub {
 
     pub fn snapshot_with_settings(&self, settings: &Value) -> Value {
         let mut snap = self.snapshot();
+        if let Some(arr) = snap.get_mut("servers").and_then(Value::as_array_mut) {
+            for s in arr.iter_mut() {
+                for field in ["headers", "env"] {
+                    if let Some(map) = s.get_mut(field).and_then(Value::as_object_mut) {
+                        for (_, v) in map.iter_mut() {
+                            if v.as_str().is_some_and(|x| !x.is_empty()) {
+                                *v = json!("••••••••");
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let mcp = settings.get("mcp");
+        let can_add_local = std::env::var("POLYGATE_ALLOW_LOCAL_MCP")
+            .ok()
+            .is_none_or(|v| v != "0");
         if let Some(obj) = snap.as_object_mut() {
             obj.insert(
                 "enabled".into(),
@@ -296,12 +333,13 @@ impl McpHub {
             );
             obj.insert(
                 "builtinTools".into(),
-                mcp.and_then(|m| m.get("builtinTools"))
-                    .cloned()
-                    .unwrap_or_else(|| json!([])),
+                Value::Array(super::native_mcp_builtin::builtin_tool_views()),
             );
-            obj.insert("canAddLocal".into(), json!(true));
-            obj.insert("mode".into(), json!("desktop"));
+            obj.insert("canAddLocal".into(), json!(can_add_local));
+            obj.insert(
+                "mode".into(),
+                json!(if can_add_local { "desktop" } else { "server" }),
+            );
         }
         snap
     }
