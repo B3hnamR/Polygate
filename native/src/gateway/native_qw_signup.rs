@@ -768,8 +768,10 @@ async fn start_worker(state: &StandaloneState, val: &Value, kind: &str) -> Respo
     );
     let mut cmd = Command::new(&python);
     cmd.args(&args).stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null())
-        .env("PLAYWRIGHT_BROWSERS_PATH", super::native_zai_doctor::writable_playwright_browsers_dir(&state.backend.state_dir))
         .kill_on_drop(true);
+    if let Some(pw_dir) = super::native_zai_doctor::playwright_browsers_dir(&state.backend.state_dir) {
+        cmd.env("PLAYWRIGHT_BROWSERS_PATH", pw_dir);
+    }
     hide_window(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,

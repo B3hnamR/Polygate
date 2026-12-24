@@ -609,11 +609,8 @@ impl ZaiGeneratorHub {
                     if require_proxy { "1" } else { "0" },
                 )
                 .env("ZAI_HEADLESS", if headless { "1" } else { "0" });
-            if std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").is_none() {
-                cmd.env(
-                    "PLAYWRIGHT_BROWSERS_PATH",
-                    super::native_zai_doctor::writable_playwright_browsers_dir(state_dir),
-                );
+            if let Some(pw_dir) = super::native_zai_doctor::playwright_browsers_dir(state_dir) {
+                cmd.env("PLAYWRIGHT_BROWSERS_PATH", pw_dir);
             }
             if let Some(ref am) = autogen_meta {
                 if !am.route_policy.is_empty() {

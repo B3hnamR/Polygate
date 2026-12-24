@@ -72,6 +72,113 @@ pub fn writable_playwright_browsers_dir(state_dir: &Path) -> PathBuf {
     state_dir.join("zai").join("ms-playwright")
 }
 
+const PLAYWRIGHT_CHROME_EXES: &[&str] = &[
+    "chrome.exe",
+    "chrome",
+    "headless_shell.exe",
+    "headless_shell",
+    "chrome-headless-shell.exe",
+    "chrome-headless-shell",
+    "chromium",
+];
+
+fn contains_chromium_exe(dir: &Path, depth: usize) -> bool {
+    if depth > 3 {
+        return false;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if PLAYWRIGHT_CHROME_EXES.contains(&name.as_str()) {
+                return true;
+            }
+        } else if path.is_dir() && contains_chromium_exe(&path, depth + 1) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn has_runnable_playwright_chromium(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    rd.flatten().any(|entry| {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        name.starts_with("chromium") && contains_chromium_exe(&entry.path(), 0)
+    })
+}
+
+fn default_playwright_browsers_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("AppData").join("Local")))?;
+        Some(base.join("ms-playwright"))
+    } else if cfg!(target_os = "macos") {
+        let home = std::env::var_os("HOME").map(PathBuf::from)?;
+        Some(home.join("Library").join("Caches").join("ms-playwright"))
+    } else {
+        let cache = std::env::var_os("XDG_CACHE_HOME")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+        Some(cache.join("ms-playwright"))
+    }
+}
+
+fn find_bundled_playwright_browsers_dir() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(app) = std::env::var_os("POLYGATE_APP_DIR") {
+        candidates.push(PathBuf::from(app).join("ms-playwright"));
+    }
+    if let Some(d) = exe_dir() {
+        for anc in d.ancestors().take(8) {
+            candidates.push(anc.join("ms-playwright"));
+        }
+    }
+    if cfg!(debug_assertions)
+        && let Some(repo) = Path::new(env!("CARGO_MANIFEST_DIR")).parent()
+    {
+        candidates.push(repo.join("ms-playwright"));
+    }
+    candidates.push(PathBuf::from("ms-playwright"));
+    candidates
+        .into_iter()
+        .find(|p| has_runnable_playwright_chromium(p))
+}
+
+/// Resolves `PLAYWRIGHT_BROWSERS_PATH` matching `backend/providers/zai/doctor.ts:172-182`.
+/// Returns `None` on Windows/macOS when no writable/bundled Chromium exists so Playwright
+/// falls back to its OS default (`%LOCALAPPDATA%\ms-playwright`).
+pub fn playwright_browsers_dir(state_dir: &Path) -> Option<PathBuf> {
+    if let Ok(custom) = std::env::var("PLAYWRIGHT_BROWSERS_PATH")
+        && !custom.trim().is_empty()
+    {
+        return Some(PathBuf::from(custom.trim()));
+    }
+    let writable = writable_playwright_browsers_dir(state_dir);
+    if has_runnable_playwright_chromium(&writable) {
+        return Some(writable);
+    }
+    if let Some(bundled) = find_bundled_playwright_browsers_dir() {
+        return Some(bundled);
+    }
+    if cfg!(target_os = "linux") {
+        if let Some(os_def) = default_playwright_browsers_dir()
+            && has_runnable_playwright_chromium(&os_def)
+        {
+            return Some(os_def);
+        }
+        return Some(writable);
+    }
+    None
+}
+
 fn exe_dir() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()
@@ -267,17 +374,9 @@ pub fn run_doctor(state_dir: &Path, settings: &Value, can_run_local: bool) -> Va
             deps_ok = missing_pkgs.is_empty();
         }
         if !missing_pkgs.iter().any(|m| m == "playwright") && mok {
-            let bw_dir = std::env::var("PLAYWRIGHT_BROWSERS_PATH")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| {
-                    let w = writable_playwright_browsers_dir(state_dir);
-                    if w.is_dir() {
-                        w.to_string_lossy().into_owned()
-                    } else {
-                        String::new()
-                    }
-                });
+            let bw_dir = playwright_browsers_dir(state_dir)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
             let envs: Vec<(&str, &str)> = if bw_dir.is_empty() {
                 Vec::new()
             } else {
@@ -617,5 +716,28 @@ mod tests {
         assert!(!version_supported("3.8.10"));
         assert!(!version_supported("3.15.0"));
         assert!(!version_supported("2.7.18"));
+    }
+
+    #[test]
+    fn playwright_browsers_dir_falls_back_when_state_dir_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        if std::env::var("PLAYWRIGHT_BROWSERS_PATH").ok().is_none_or(|v| v.trim().is_empty())
+            && !cfg!(target_os = "linux")
+            && find_bundled_playwright_browsers_dir().is_none()
+        {
+            assert_eq!(playwright_browsers_dir(dir.path()), None);
+        }
+        let exe_dir = writable_playwright_browsers_dir(dir.path())
+            .join("chromium_headless_shell-1234")
+            .join("chrome-headless-shell-win64");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::write(exe_dir.join("chrome-headless-shell.exe"), b"").unwrap();
+        assert!(has_runnable_playwright_chromium(&writable_playwright_browsers_dir(dir.path())));
+        if std::env::var("PLAYWRIGHT_BROWSERS_PATH").ok().is_none_or(|v| v.trim().is_empty()) {
+            assert_eq!(
+                playwright_browsers_dir(dir.path()),
+                Some(writable_playwright_browsers_dir(dir.path()))
+            );
+        }
     }
 }
