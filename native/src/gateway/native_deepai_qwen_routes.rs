@@ -35,6 +35,46 @@ fn ok_json(v: Value) -> Response {
     super::direct::json_response(StatusCode::OK, v)
 }
 
+fn deepai_route_id(settings: &Value) -> Option<&str> {
+    settings
+        .get("providers")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter().find(|p| {
+                p.get("id").and_then(Value::as_str) == Some("deepai")
+                    || p.get("kind").and_then(Value::as_str) == Some("deepai")
+            })
+        })
+        .and_then(|p| p.get("routeId").and_then(Value::as_str))
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            settings
+                .pointer("/deepai/routeId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+        })
+}
+
+fn deepai_origin(settings: &Value) -> Option<&str> {
+    settings
+        .pointer("/deepai/origin")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            settings
+                .get("providers")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter().find(|p| {
+                        p.get("id").and_then(Value::as_str) == Some("deepai")
+                            || p.get("kind").and_then(Value::as_str) == Some("deepai")
+                    })
+                })
+                .and_then(|p| p.get("baseUrl").and_then(Value::as_str))
+                .filter(|s| !s.trim().is_empty())
+        })
+}
+
 fn save_settings(state: &StandaloneState, settings: Value) -> Response {
     if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
         return super::direct::json_response(
@@ -297,10 +337,7 @@ pub async fn try_handle(
         (&Method::POST, "/admin/deepai/login/start") => {
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let prov_route = settings
-                .get("deepai")
-                .and_then(|d| d.get("routeId"))
-                .and_then(Value::as_str);
+            let prov_route = deepai_route_id(&settings);
             let exit = match super::native_exit_resolver::resolve_exit(
                 &settings,
                 prov_route,
@@ -314,11 +351,7 @@ pub async fn try_handle(
                     ));
                 }
             };
-            let origin = settings
-                .get("deepai")
-                .and_then(|d| d.get("origin"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            let origin = deepai_origin(&settings).map(str::to_owned);
             Some(ok_json(
                 state
                     .providers
@@ -358,10 +391,7 @@ pub async fn try_handle(
             let cb_state = cb_state.as_str();
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let prov_route = settings
-                .get("deepai")
-                .and_then(|d| d.get("routeId"))
-                .and_then(Value::as_str);
+            let prov_route = deepai_route_id(&settings);
             let exit = match super::native_exit_resolver::resolve_exit(
                 &settings,
                 prov_route,
@@ -376,10 +406,7 @@ pub async fn try_handle(
                     ));
                 }
             };
-            let origin = settings
-                .get("deepai")
-                .and_then(|d| d.get("origin"))
-                .and_then(Value::as_str);
+            let origin = deepai_origin(&settings);
             match state
                 .providers
                 .deepai_login

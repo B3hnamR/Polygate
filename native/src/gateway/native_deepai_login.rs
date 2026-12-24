@@ -68,6 +68,7 @@ struct DeepaiSession {
     expires_at: u64,
     status: String,
     error: String,
+    account: Option<Value>,
     stop_tx: Option<Arc<Mutex<Option<oneshot::Sender<()>>>>>,
 }
 
@@ -81,9 +82,9 @@ impl DeepaiSession {
         } else {
             self.status.as_str()
         };
-        json!({
+        let mut out = json!({
             "id": self.id,
-            "running": status == "pending",
+            "running": matches!(status, "pending" | "exchanging"),
             "status": status,
             "authUrl": self.auth_url,
             "redirectUri": self.redirect_uri,
@@ -91,8 +92,25 @@ impl DeepaiSession {
             "callbackListening": self.callback_listening,
             "expiresAt": self.expires_at,
             "error": self.error,
-        })
+        });
+        if let (Some(acct), Some(obj)) = (self.account.as_ref(), out.as_object_mut()) {
+            obj.insert("account".into(), acct.clone());
+        }
+        out
     }
+}
+
+fn retryable_exchange_status(status: u16) -> bool {
+    matches!(status, 409 | 500 | 502 | 503 | 504)
+}
+
+fn clip_err(raw: &str, max_chars: usize) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max_chars)
+        .collect()
 }
 
 #[derive(Clone, Default)]
@@ -101,6 +119,23 @@ pub struct DeepaiLoginHub {
 }
 
 impl DeepaiLoginHub {
+    fn fail_session(&self, sid: &str, msg: String) {
+        if let Ok(mut g) = self.active.lock()
+            && let Some(ref mut s) = *g
+            && s.id == sid
+            && s.status != "cancelled"
+        {
+            s.status = "failed".to_owned();
+            s.error = clip_err(&msg, 300);
+            if let Some(slot) = s.stop_tx.take()
+                && let Ok(mut tx) = slot.lock()
+                && let Some(sender) = tx.take()
+            {
+                let _ = sender.send(());
+            }
+        }
+    }
+
     pub fn status(&self) -> Value {
         self.active.lock().ok().and_then(|g| g.clone()).map_or_else(
             || json!({ "id": "", "running": false, "status": "idle" }),
@@ -176,7 +211,7 @@ impl DeepaiLoginHub {
                         let code = q.get("code").map(String::as_str).unwrap_or("");
                         let cb_state = q.get("state").map(String::as_str).unwrap_or("");
                         match hub
-                            .redeem(&sid, code, cb_state, &client, &exit, &origin, &state_dir, &pool)
+                            .redeem(&sid, code, cb_state, true, &client, &exit, &origin, &state_dir, &pool)
                             .await
                         {
                             Ok(()) => (
@@ -185,7 +220,7 @@ impl DeepaiLoginHub {
                             ),
                             Err((code, _)) => (
                                 StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST),
-                                Html("<!doctype html><html><body><p>DeepAI sign-in failed. Return to Polygate and try again.</p></body></html>"),
+                                Html("<!doctype html><html><body><p>DeepAI sign-in failed. Return to Polygate to see the error details and try again.</p></body></html>"),
                             ),
                         }
                     }
@@ -219,6 +254,7 @@ impl DeepaiLoginHub {
                 expires_at,
                 status: "pending".to_owned(),
                 error: String::new(),
+                account: None,
                 stop_tx: stop_slot,
             });
         }
@@ -254,7 +290,7 @@ impl DeepaiLoginHub {
         } else {
             raw_origin
         };
-        self.redeem(&id, code, cb_state, client, exit, origin, state_dir, pool)
+        self.redeem(&id, code, cb_state, false, client, exit, origin, state_dir, pool)
             .await?;
         Ok(self.status())
     }
@@ -265,6 +301,7 @@ impl DeepaiLoginHub {
         sid: &str,
         code: &str,
         cb_state: &str,
+        require_state: bool,
         client: &reqwest::Client,
         exit: &Exit,
         origin: &str,
@@ -286,6 +323,8 @@ impl DeepaiLoginHub {
                 ));
             }
             if code.trim().is_empty()
+                || code.len() > 4096
+                || (require_state && cb_state.is_empty())
                 || (!cb_state.is_empty()
                     && (cb_state.len() != s.state.len()
                         || !bool::from(cb_state.as_bytes().ct_eq(s.state.as_bytes()))))
@@ -295,45 +334,94 @@ impl DeepaiLoginHub {
             s.status = "exchanging".to_owned();
             s.verifier.clone()
         };
+        let clean_code = code.trim();
+        let payload = if verifier.is_empty() {
+            json!({ "code": clean_code })
+        } else {
+            json!({ "code": clean_code, "code_verifier": verifier })
+        };
         let v2_url = format!("{origin}{DEEPAI_PATH_PREFIX}/desktop_auth/exchange/v2/");
         let v1_url = format!("{origin}{DEEPAI_PATH_PREFIX}/desktop_auth/exchange/");
-        let mut resp =
-            native_exit_resolver::request_for_exit(client, exit, reqwest::Method::POST, &v2_url)
-                .map_err(|e| (502, e))?
-                .timeout(Duration::from_secs(25))
-                .json(&json!({ "code": code.trim(), "code_verifier": verifier }))
-                .send()
-                .await
-                .map_err(|e| (502, e.to_string()))?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            resp = native_exit_resolver::request_for_exit(
+        let mut recoverable = !verifier.is_empty();
+        let mut status: u16 = 500;
+        let mut resp_body = String::new();
+
+        for attempt in 0..=4u64 {
+            let cancelled = self
+                .active
+                .lock()
+                .ok()
+                .is_some_and(|g| g.as_ref().is_some_and(|s| s.id == sid && s.status == "cancelled"));
+            if cancelled {
+                return Err((499, "Sign-in cancelled".to_owned()));
+            }
+            let target_url = if recoverable { &v2_url } else { &v1_url };
+            let req = match native_exit_resolver::request_for_exit(
                 client,
                 exit,
                 reqwest::Method::POST,
-                &v1_url,
-            )
-            .map_err(|e| (502, e))?
-            .timeout(Duration::from_secs(25))
-            .json(&json!({ "code": code.trim() }))
-            .send()
-            .await
-            .map_err(|e| (502, e.to_string()))?;
-        }
-        if !resp.status().is_success() {
+                target_url,
+            ) {
+                Ok(r) => r,
+                Err(e) => {
+                    let msg = format!("DeepAI login exchange failed: {e}");
+                    self.fail_session(sid, msg.clone());
+                    return Err((502, msg));
+                }
+            };
+            let sent = req
+                .timeout(Duration::from_secs(25))
+                .header(reqwest::header::USER_AGENT, "node")
+                .header(reqwest::header::ACCEPT, "*/*")
+                .json(&payload)
+                .send()
+                .await;
+            let resp = match sent {
+                Ok(r) => r,
+                Err(e) => {
+                    if recoverable && attempt < 2 {
+                        let wait_ms = (500 * (attempt + 1)).min(2_000);
+                        tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                        continue;
+                    }
+                    let msg = format!("DeepAI login exchange failed: {}", clip_err(&e.to_string(), 200));
+                    self.fail_session(sid, msg.clone());
+                    return Err((502, msg));
+                }
+            };
             let st = resp.status().as_u16();
-            if let Ok(mut g) = self.active.lock()
-                && let Some(ref mut s) = *g
-                && s.id == sid
-            {
-                s.status = "failed".to_owned();
-                s.error = format!("DeepAI login exchange failed (HTTP {st})");
+            if recoverable && attempt == 0 && st == 404 {
+                recoverable = false;
+                continue;
             }
-            return Err((502, format!("HTTP {st}")));
+            if recoverable && attempt < 2 && retryable_exchange_status(st) {
+                let wait_ms = (500 * (attempt + 1)).min(2_000);
+                tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                continue;
+            }
+            status = st;
+            resp_body = resp.text().await.unwrap_or_default();
+            break;
         }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|_| (502, "bad_json".to_owned()))?;
+        if !(200..300).contains(&status) {
+            let snippet = clip_err(&resp_body, 200);
+            let msg = if snippet.is_empty() {
+                format!("DeepAI login exchange failed (HTTP {status})")
+            } else {
+                format!("DeepAI login exchange failed (HTTP {status}): {snippet}")
+            };
+            self.fail_session(sid, msg.clone());
+            let out_code = if (400..500).contains(&status) { status } else { 502 };
+            return Err((out_code, msg));
+        }
+        let body: Value = match serde_json::from_str(&resp_body) {
+            Ok(v) => v,
+            Err(_) => {
+                let msg = "Failed to parse DeepAI login exchange response".to_owned();
+                self.fail_session(sid, msg.clone());
+                return Err((502, msg));
+            }
+        };
         let api_key = body
             .get("api_key")
             .or_else(|| body.get("apiKey"))
@@ -341,59 +429,76 @@ impl DeepaiLoginHub {
             .unwrap_or("")
             .trim()
             .to_owned();
-        if api_key.is_empty() {
-            return Err((502, "DeepAI returned no API key.".to_owned()));
+        if api_key.is_empty() || api_key.bytes().any(|b| b.is_ascii_whitespace()) {
+            let msg = "DeepAI login exchange response did not contain a valid API key".to_owned();
+            self.fail_session(sid, msg.clone());
+            return Err((502, msg));
         }
-        let username = body
+        let raw_user = body
             .get("username")
             .and_then(Value::as_str)
-            .unwrap_or("DeepAI")
+            .unwrap_or("")
             .trim();
+        let username = if raw_user.is_empty() {
+            let tail: String = api_key.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+            format!("DeepAI …{tail}")
+        } else {
+            raw_user.to_owned()
+        };
         let is_pro = body
             .get("is_pro")
             .or_else(|| body.get("isPro"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let acct_id = uuid::Uuid::new_v4().simple().to_string();
         let mut acct = serde_json::Map::new();
-        acct.insert(
-            "id".into(),
-            json!(uuid::Uuid::new_v4().simple().to_string()),
-        );
+        acct.insert("id".into(), json!(acct_id));
         acct.insert("name".into(), json!(username));
         acct.insert("apiKey".into(), json!(api_key));
         acct.insert("isPro".into(), json!(is_pro));
         acct.insert("enabled".into(), json!(true));
+        acct.insert("group".into(), json!("default"));
+        acct.insert("status".into(), json!("unknown"));
+        acct.insert("addedAt".into(), json!(now_ms()));
+        acct.insert("machineId".into(), json!(uuid::Uuid::new_v4().to_string()));
+        acct.insert("source".into(), json!("oauth"));
         let mut saved_ok = false;
+        let mut public_acct: Option<Value> = None;
         if let Some(mut settings) = crate::storage::load_settings(state_dir) {
-            let existing_id = settings
+            if let Some(existing) = settings
                 .get("deepai")
                 .and_then(|d| d.get("accounts"))
                 .and_then(Value::as_array)
                 .and_then(|arr| {
                     arr.iter()
                         .find(|a| a.get("apiKey").and_then(Value::as_str) == Some(api_key.as_str()))
-                        .and_then(|a| a.get("id").and_then(Value::as_str))
-                        .map(str::to_owned)
-                });
-            if let Some(eid) = existing_id {
-                acct.insert("id".into(), json!(eid));
+                })
+            {
+                for field in ["id", "group", "addedAt", "machineId"] {
+                    if let Some(v) = existing.get(field)
+                        && !v.is_null()
+                        && v.as_str().is_none_or(|s| !s.is_empty())
+                    {
+                        acct.insert(field.into(), v.clone());
+                    }
+                }
+                if let Some(src) = existing.get("source").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    acct.insert("source".into(), json!(src));
+                }
             }
             if account_store::upsert_account(&mut settings, "deepai", &acct).is_ok() {
                 let snap = settings.clone();
                 if crate::storage::save_settings(state_dir, settings).is_ok() {
                     account_store::sync_into_pool(&snap, "deepai", pool);
+                    let mut pub_map = acct.clone();
+                    pub_map.remove("apiKey");
+                    public_acct = Some(Value::Object(pub_map));
                     saved_ok = true;
                 }
             }
         }
         if !saved_ok {
-            if let Ok(mut g) = self.active.lock()
-                && let Some(ref mut s) = *g
-                && s.id == sid
-            {
-                s.status = "failed".to_owned();
-                s.error = "Failed to save DeepAI account to vault.".to_owned();
-            }
+            self.fail_session(sid, "Failed to save DeepAI account to vault.".to_owned());
             return Err((500, "save_failed".to_owned()));
         }
         if let Ok(mut g) = self.active.lock()
@@ -401,6 +506,8 @@ impl DeepaiLoginHub {
             && s.id == sid
         {
             s.status = "succeeded".to_owned();
+            s.error.clear();
+            s.account = public_acct;
             if let Some(slot) = s.stop_tx.take()
                 && let Ok(mut tx) = slot.lock()
                 && let Some(sender) = tx.take()
@@ -474,5 +581,113 @@ mod tests {
         assert_eq!(cb.status(), reqwest::StatusCode::OK);
         assert_eq!(hub.status()["status"], "succeeded");
         assert_eq!(pool.total_count(), 1);
+        assert!(hub.status()["account"]["machineId"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(hub.status()["account"]["source"], "oauth");
+        assert_eq!(hub.status()["account"]["group"], "default");
+    }
+
+    #[tokio::test]
+    async fn deepai_login_v2_404_falls_back_to_v1_with_code_verifier_and_records_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::write(state_dir.join("vault.key"), [0x78u8; 32]).unwrap();
+        crate::storage::save_settings(
+            &state_dir,
+            json!({
+                "enabled": true,
+                "routeId": "direct",
+                "providers": [],
+                "routes": [{ "id": "direct", "enabled": true, "kind": "direct" }],
+                "keys": [],
+                "deepai": { "accounts": [] }
+            }),
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let origin = format!("http://{addr}");
+        let app = Router::new()
+            .route(
+                "/deepai_code/desktop_auth/exchange/v2/",
+                post(|| async { (StatusCode::NOT_FOUND, "not found") }),
+            )
+            .route(
+                "/deepai_code/desktop_auth/exchange/",
+                post(|axum::Json(body): axum::Json<Value>| async move {
+                    let has_verifier = body
+                        .get("code_verifier")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty());
+                    if !has_verifier {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(json!({ "error": "missing code_verifier" })),
+                        );
+                    }
+                    if body.get("code").and_then(Value::as_str) == Some("bad") {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            axum::Json(json!({ "error": "invalid code" })),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        axum::Json(
+                            json!({ "api_key": "da-v1-key", "username": "bob", "is_pro": true }),
+                        ),
+                    )
+                }),
+            );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let hub = DeepaiLoginHub::default();
+        let pool = PoolCoordinator::new(super::super::pool_coordinator::PoolConfig::default());
+        let st = hub
+            .start(
+                reqwest::Client::new(),
+                Exit::Direct {},
+                Some(origin.clone()),
+                state_dir.clone(),
+                pool.clone(),
+            )
+            .await;
+        let state = st["authUrl"].as_str().unwrap().split("state=").nth(1).unwrap();
+        let port = st["port"].as_u64().unwrap();
+        let cb = reqwest::get(format!(
+            "http://127.0.0.1:{port}/auth-callback?code=ok&state={state}"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(cb.status(), reqwest::StatusCode::OK);
+        assert_eq!(hub.status()["status"], "succeeded");
+        assert_eq!(hub.status()["account"]["isPro"], true);
+        assert_eq!(pool.total_count(), 1);
+
+        // Second login returning HTTP 400 records failed status + upstream message.
+        let st2 = hub
+            .start(
+                reqwest::Client::new(),
+                Exit::Direct {},
+                Some(origin),
+                state_dir,
+                pool,
+            )
+            .await;
+        let state2 = st2["authUrl"].as_str().unwrap().split("state=").nth(1).unwrap();
+        let port2 = st2["port"].as_u64().unwrap();
+        let cb2 = reqwest::get(format!(
+            "http://127.0.0.1:{port2}/auth-callback?code=bad&state={state2}"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(cb2.status(), reqwest::StatusCode::BAD_REQUEST);
+        let status2 = hub.status();
+        assert_eq!(status2["status"], "failed");
+        assert_eq!(status2["running"], false);
+        let err = status2["error"].as_str().unwrap_or("");
+        assert!(err.contains("HTTP 400") && err.contains("invalid code"), "unexpected err: {err}");
     }
 }
