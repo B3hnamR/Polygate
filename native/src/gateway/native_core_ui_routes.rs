@@ -563,12 +563,7 @@ pub async fn try_handle(
             Some(ok_json(json!({ "ok": true })))
         }
         (&Method::GET, "/admin/updates") | (&Method::POST, "/admin/updates/check") => {
-            Some(ok_json(json!({
-                "current": env!("CARGO_PKG_VERSION"),
-                "latest": env!("CARGO_PKG_VERSION"),
-                "available": false,
-                "label": "v2-Rust",
-            })))
+            Some(ok_json(super::native_updates::check(method==Method::POST).await))
         }
         (&Method::GET, "/admin/browser") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
