@@ -536,6 +536,7 @@ impl ZaiGeneratorHub {
                     vpn_pick,
                     n,
                 )?;
+            let zai_proxy_env = super::native_socks_bridge::bridge_socks_url(&worker_proxy);
             let now = now_ms();
             let id = format!("w-{n}-{now}");
             let log_file = log_dir.join(format!("{id}.log"));
@@ -598,10 +599,10 @@ impl ZaiGeneratorHub {
                 .env("ZAI_PROXY_COUNTRY", country)
                 .env(
                     "ZAI_PROXY",
-                    if worker_proxy.is_empty() {
+                    if zai_proxy_env.is_empty() {
                         "0"
                     } else {
-                        &worker_proxy
+                        &zai_proxy_env
                     },
                 )
                 .env(
@@ -645,7 +646,7 @@ impl ZaiGeneratorHub {
             }
 
             if let Some(ref cc) = captcha_cards {
-                cc.register_worker(&id, kind, &worker_ip_source, &worker_proxy);
+                cc.register_worker(&id, kind, worker_exit_label.as_deref().unwrap_or(&worker_ip_source), &worker_proxy);
             }
             let mut child = cmd
                 .spawn()

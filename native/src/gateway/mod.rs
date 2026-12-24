@@ -122,6 +122,7 @@ mod native_qw_wb_accounts;
 mod native_qw_wb_hubs;
 mod native_qw_wb_inspect;
 mod native_qw_wb_live;
+mod native_socks_bridge;
 mod native_surfshark;
 mod native_surfshark_ops;
 mod native_tls_server;
