@@ -111,6 +111,7 @@ mod native_notifications;
 mod native_oauth;
 mod native_probe_routes;
 mod native_psiphon;
+mod native_psiphon_group;
 #[cfg(test)]
 mod native_protocol_tests;
 mod native_protocols;
@@ -145,6 +146,9 @@ mod native_relay_deploy;
 mod native_relay_deploy_tests;
 mod native_relay_platforms;
 mod native_reply;
+mod native_route_dispatch;
+#[cfg(test)]
+mod native_route_dispatch_tests;
 mod native_route_test;
 mod native_routing;
 mod native_server;

@@ -3,6 +3,7 @@
 //! JSON notice parsing (`AvailableEgressRegions`, `Tunnels`, `Error`/`Alert`),
 //! exit IP tracing, node-list refresh, managed route sync, and round-robin exit selection.
 #![allow(dead_code)]
+pub(super) use super::native_psiphon_group::*;
 use super::native_server::StandaloneState;
 use super::native_vpn_common::{
     ensure_managed_route, find_psiphon_bundle, free_port, hide_window, now_ms, trace_via_socks,
@@ -17,36 +18,38 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
 const BASE_PORT: u16 = 47100;
-const ROUTE_ID: &str = "psiphon";
-const PSIPHON_KNOWN: &[&str] = &[
+pub(super) const ROUTE_ID: &str = "psiphon";
+pub(super) const PSIPHON_KNOWN: &[&str] = &[
     "BE", "CA", "CH", "DE", "DK", "ES", "FR", "GB", "IE", "IN", "IT", "JP", "NL", "NO", "PL", "SE",
     "SG", "US",
 ];
 
-struct PsiphonInst {
-    region: String,
-    port: u16,
-    state: String,
-    exit_ip: String,
-    location: String,
-    started_at: u64,
-    ready_at: u64,
-    error: String,
-    child: Option<Child>,
+pub(super) struct PsiphonInst {
+    pub(super) region: String,
+    pub(super) port: u16,
+    pub(super) state: String,
+    pub(super) exit_ip: String,
+    pub(super) location: String,
+    pub(super) started_at: u64,
+    pub(super) ready_at: u64,
+    pub(super) failures: u32,
+    pub(super) renewed_at: Vec<u64>,
+    pub(super) error: String,
+    pub(super) child: Option<Child>,
 }
 
 #[derive(Default)]
-struct PsiphonState {
-    instances: HashMap<String, PsiphonInst>,
-    rr: usize,
-    busy: String,
-    last_error: String,
-    epoch: u64,
+pub(super) struct PsiphonState {
+    pub(super) instances: HashMap<String, PsiphonInst>,
+    pub(super) rr: usize,
+    pub(super) busy: String,
+    pub(super) last_error: String,
+    pub(super) epoch: u64,
     #[cfg(test)]
-    test_port: Option<u16>,
+    pub(super) test_port: Option<u16>,
 }
 
-fn runtime() -> &'static Mutex<PsiphonState> {
+pub(super) fn runtime() -> &'static Mutex<PsiphonState> {
     static RT: OnceLock<Mutex<PsiphonState>> = OnceLock::new();
     RT.get_or_init(|| Mutex::new(PsiphonState::default()))
 }
@@ -58,7 +61,7 @@ pub fn set_test_port(port: Option<u16>) {
     }
 }
 
-fn is_valid_region(r: &str) -> bool {
+pub(super) fn is_valid_region(r: &str) -> bool {
     r.len() == 2 && r.bytes().all(|b| b.is_ascii_uppercase())
 }
 
@@ -86,7 +89,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
     }
 }
 
-fn cfg_regions(settings: &Value) -> Vec<String> {
+pub(super) fn cfg_regions(settings: &Value) -> Vec<String> {
     settings
         .pointer("/psiphon/regions")
         .and_then(Value::as_array)
@@ -106,14 +109,14 @@ fn cfg_regions(settings: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn cfg_enabled(settings: &Value) -> bool {
+pub(super) fn cfg_enabled(settings: &Value) -> bool {
     settings
         .pointer("/psiphon/enabled")
         .and_then(Value::as_bool)
         .unwrap_or(true)
 }
 
-fn cfg_mode(settings: &Value) -> &'static str {
+pub(super) fn cfg_mode(settings: &Value) -> &'static str {
     if settings.pointer("/psiphon/mode").and_then(Value::as_str) == Some("single") {
         "single"
     } else {
@@ -121,7 +124,7 @@ fn cfg_mode(settings: &Value) -> &'static str {
     }
 }
 
-fn cfg_pinned(settings: &Value) -> String {
+pub(super) fn cfg_pinned(settings: &Value) -> String {
     settings
         .pointer("/psiphon/pinned")
         .and_then(Value::as_str)
@@ -289,7 +292,7 @@ fn spawn_notice_reader<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
     });
 }
 
-fn start_region(state_dir: &Path, region: &str, fresh: bool) -> Result<(), String> {
+pub(super) fn start_region(state_dir: &Path, region: &str, fresh: bool) -> Result<(), String> {
     let (core, bundle_dir) = find_psiphon_bundle().ok_or_else(|| {
         "The Psiphon client is not installed in resources/psiphon (needs psiphon-tunnel-core, psiphon.json, and server-list.dat).".to_owned()
     })?;
@@ -303,16 +306,18 @@ fn start_region(state_dir: &Path, region: &str, fresh: bool) -> Result<(), Strin
     }
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
-    let (port, epoch) = {
+    let (port, epoch, prev_renewed_at) = {
         let mut rt = runtime().lock().map_err(|_| "lock_failed".to_owned())?;
-        if let Some(mut old) = rt.instances.remove(region)
-            && let Some(mut c) = old.child.take()
-        {
-            let _ = c.start_kill();
+        let mut prev_renewed = Vec::new();
+        if let Some(mut old) = rt.instances.remove(region) {
+            prev_renewed = old.renewed_at;
+            if let Some(mut c) = old.child.take() {
+                let _ = c.start_kill();
+            }
         }
         let avoid: HashSet<u16> = rt.instances.values().map(|i| i.port).collect();
         let port = free_port(BASE_PORT, &avoid)?;
-        (port, rt.epoch)
+        (port, rt.epoch, prev_renewed)
     };
 
     let cfg = build_merged_psiphon_config(&bundle_dir, &dir, port, Some(region))?;
@@ -352,6 +357,8 @@ fn start_region(state_dir: &Path, region: &str, fresh: bool) -> Result<(), Strin
             location: String::new(),
             started_at: now_ms(),
             ready_at: 0,
+            failures: 0,
+            renewed_at: prev_renewed_at,
             error: String::new(),
             child: Some(child),
         },
@@ -368,81 +375,6 @@ pub(super) fn stop_all_sync() {
             }
         }
     }
-}
-
-pub fn pick_live_port(settings: &Value) -> Option<u16> {
-    let rt = runtime().lock().ok()?;
-    #[cfg(test)]
-    if let Some(p) = rt.test_port {
-        return Some(p);
-    }
-    if !cfg_enabled(settings) {
-        return None;
-    }
-    let regions = cfg_regions(settings);
-    let wanted: Vec<String> = if cfg_mode(settings) == "single" {
-        let p = cfg_pinned(settings);
-        let target = if !p.is_empty() {
-            p
-        } else {
-            regions.first().cloned().unwrap_or_default()
-        };
-        if target.is_empty() {
-            Vec::new()
-        } else {
-            vec![target]
-        }
-    } else {
-        regions
-    };
-    let skip_spent = settings
-        .pointer("/psiphon/skip")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let now = now_ms();
-    let ready: Vec<u16> = wanted
-        .iter()
-        .filter_map(|r| {
-            let i = rt.instances.get(r)?;
-            if i.state != "ready" {
-                return None;
-            }
-            if skip_spent
-                && super::native_vpn_common::spent_until_for(settings, "psiphon", &i.exit_ip, now)
-                    > 0
-            {
-                return None;
-            }
-            Some(i.port)
-        })
-        .collect();
-    if ready.is_empty() {
-        return None;
-    }
-    if cfg_mode(settings) == "single" {
-        return Some(ready[0]);
-    }
-    let idx = rt.rr;
-    drop(rt);
-    if let Ok(mut rt_mut) = runtime().lock() {
-        rt_mut.rr = rt_mut.rr.wrapping_add(1);
-    }
-    Some(ready[idx % ready.len()])
-}
-
-/// Returns sorted `(region, port, exit_ip)` for all ready Psiphon instances.
-pub fn ready_regions_with_info() -> Vec<(String, u16, String)> {
-    let Ok(rt) = runtime().lock() else {
-        return Vec::new();
-    };
-    let mut rows: Vec<(String, u16, String)> = rt
-        .instances
-        .values()
-        .filter(|i| i.state == "ready" && i.port > 0)
-        .map(|i| (i.region.clone(), i.port, i.exit_ip.clone()))
-        .collect();
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
-    rows
 }
 
 pub async fn connect(state: &StandaloneState) -> (u16, Value) {
@@ -865,129 +797,4 @@ pub fn apply_settings(state: &StandaloneState, patch: Value) -> (u16, Value) {
         Ok(Err(e)) => (400, json!({ "error": e })),
         Err(_) => (500, json!({ "error": "save_failed" })),
     }
-}
-
-pub fn status(settings: &Value) -> Value {
-    let installed = find_psiphon_bundle().is_some();
-    let cfg = settings.get("psiphon");
-    let regions = cfg_regions(settings);
-    let mut avail_set: BTreeSet<String> = cfg
-        .and_then(|c| c.get("available"))
-        .and_then(Value::as_array)
-        .filter(|a| !a.is_empty())
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_ascii_uppercase)
-                .filter(|s| is_valid_region(s))
-                .collect()
-        })
-        .unwrap_or_else(|| PSIPHON_KNOWN.iter().map(|s| (*s).to_owned()).collect());
-    for r in &regions {
-        avail_set.insert(r.clone());
-    }
-    let available: Vec<String> = avail_set.into_iter().collect();
-
-    let (running, live, busy, last_error, region_rows) = runtime()
-        .lock()
-        .map(|mut rt| {
-            for inst in rt.instances.values_mut() {
-                if let Some(ref mut c) = inst.child && let Ok(Some(exit)) = c.try_wait() {
-                    inst.child = None;
-                    inst.state = "failed".to_owned();
-                    if inst.error.is_empty() {
-                        inst.error = format!("The Psiphon client stopped (code {})", exit.code().map_or_else(|| "?".to_owned(), |n| n.to_string()));
-                    }
-                }
-            }
-            let live = rt
-                .instances
-                .values()
-                .filter(|i| i.state == "ready")
-                .count();
-            let rows: Vec<Value> = regions
-                .iter()
-                .map(|r| {
-                    if let Some(i) = rt.instances.get(r) {
-                        json!({
-                            "region": r,
-                            "state": i.state,
-                            "port": i.port,
-                            "exitIp": i.exit_ip,
-                            "location": i.location,
-                            "since": i.ready_at,
-                            "usedUpUntil": super::native_vpn_common::spent_until_for(settings, "psiphon", &i.exit_ip, now_ms()),
-                            "kiloUntil": super::native_vpn_common::kilo_until_for(settings, "psiphon", &i.exit_ip, now_ms()),
-                            "checking": "",
-                            "error": if i.state == "failed" { i.error.as_str() } else { "" },
-                        })
-                    } else {
-                        json!({
-                            "region": r,
-                            "state": "stopped",
-                            "port": 0,
-                            "exitIp": "",
-                            "location": "",
-                            "since": 0,
-                            "usedUpUntil": 0,
-                            "kiloUntil": 0,
-                            "checking": "",
-                            "error": "",
-                        })
-                    }
-                })
-                .collect();
-            (
-                !rt.instances.is_empty(),
-                live,
-                rt.busy.clone(),
-                rt.last_error.clone(),
-                rows,
-            )
-        })
-        .unwrap_or_default();
-
-    let route = settings
-        .get("routes")
-        .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter()
-                .find(|r| r.get("id").and_then(Value::as_str) == Some(ROUTE_ID))
-        });
-    let active_route = settings
-        .get("routeId")
-        .and_then(Value::as_str)
-        .unwrap_or("direct");
-
-    json!({
-        "installed": installed,
-        "problem": if installed {
-            ""
-        } else {
-            "The Psiphon client is not installed in resources/psiphon (needs psiphon-tunnel-core, psiphon.json, and server-list.dat)."
-        },
-        "platform": format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
-        "busy": busy,
-        "lastError": last_error,
-        "running": running,
-        "live": live,
-        "config": {
-            "enabled": cfg_enabled(settings),
-            "autoStart": cfg.and_then(|c| c.get("autoStart")).and_then(Value::as_bool).unwrap_or(false),
-            "regions": regions,
-            "mode": cfg_mode(settings),
-            "pinned": cfg_pinned(settings),
-            "skip": cfg.and_then(|c| c.get("skip")).and_then(Value::as_bool).unwrap_or(true),
-            "renew": cfg.and_then(|c| c.get("renew")).and_then(Value::as_bool).unwrap_or(true),
-        },
-        "available": available,
-        "updatedAt": cfg.and_then(|c| c.get("updatedAt")).and_then(Value::as_u64).unwrap_or(0),
-        "regions": region_rows,
-        "spent": super::native_vpn_common::spent_count_for(settings, "psiphon", now_ms()),
-        "route": {
-            "exists": route.is_some(),
-            "enabled": route.is_some_and(|r| r.get("enabled").and_then(Value::as_bool).unwrap_or(false)),
-            "inUse": active_route == ROUTE_ID,
-        },
-    })
 }

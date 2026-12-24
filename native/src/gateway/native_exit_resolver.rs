@@ -4,6 +4,85 @@
 use super::compatible_exit::Exit;
 use super::proxy_pool::ProxyPool;
 use serde_json::Value;
+use std::collections::HashSet;
+
+/// Returns `"surfshark"` or `"psiphon"` when `route_id` represents an exit-group route.
+pub fn exit_group_of(settings: &Value, route_id: &str) -> Option<&'static str> {
+    if route_id == "surfshark" {
+        return Some("surfshark");
+    }
+    if route_id == "psiphon" {
+        return Some("psiphon");
+    }
+    let url = settings
+        .get("routes")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(route_id))
+        })
+        .and_then(|r| r.get("url").and_then(Value::as_str))
+        .unwrap_or("");
+    if url.starts_with("surfshark://") {
+        Some("surfshark")
+    } else if url.starts_with("psiphon://") {
+        Some("psiphon")
+    } else {
+        None
+    }
+}
+
+/// Picks the fastest healthy proxy from `proxy-pool`, skipping any URL in `tried`.
+pub fn resolve_proxy_pool_exit(
+    settings: &Value,
+    proxies: &ProxyPool,
+    now_ms: u64,
+    tried: &HashSet<String>,
+) -> Result<(String, Exit), String> {
+    let mode = settings
+        .pointer("/pool/mode")
+        .or_else(|| settings.pointer("/proxyPool/mode"))
+        .and_then(Value::as_str)
+        .unwrap_or("ready");
+    let route_urls = settings
+        .get("routes")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some("proxy-pool"))
+        })
+        .and_then(|r| r.get("poolUrls"))
+        .and_then(Value::as_array);
+    let selected_urls: Vec<String> = route_urls
+        .or_else(|| settings.pointer("/proxyPool/poolUrls").and_then(Value::as_array))
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let entry = proxies
+        .list()
+        .into_iter()
+        .filter(|p| {
+            p.enabled
+                && p.cooldown_until_ms <= now_ms
+                && p.exhausted_until_ms <= now_ms
+                && !tried.contains(&p.url)
+                && (mode != "selected"
+                    || selected_urls.is_empty()
+                    || selected_urls.iter().any(|u| {
+                        u == &p.url
+                            || u == &super::proxy_pool::mask_proxy_url(&p.url)
+                            || u == &super::proxy_pool::bare_proxy_key(&p.url)
+                    }))
+        })
+        .min_by_key(|p| p.latency_ms.unwrap_or(u64::MAX));
+    let entry = entry.ok_or_else(|| "No healthy proxy available in proxy-pool".to_owned())?;
+    let url = entry.url;
+    Ok((url.clone(), Exit::Proxy { url }))
+}
 
 pub fn resolve_exit(
     settings: &Value,

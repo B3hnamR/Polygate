@@ -478,33 +478,67 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
             });
             let regions = join_all(futs).await;
             for reg in &regions {
+                let region_id = reg.get("region").and_then(Value::as_str).unwrap_or("");
                 let ip = reg.get("exitIp").and_then(Value::as_str).unwrap_or("");
-                if !ip.is_empty() {
-                    match reg.get("chat").and_then(Value::as_str).unwrap_or("") {
+                if !ip.is_empty() || !region_id.is_empty() {
+                    let chat = reg.get("chat").and_then(Value::as_str).unwrap_or("");
+                    match chat {
                         "ok" => {
-                            super::native_vpn_common::clear_ip_marks(
-                                &state.backend.state_dir,
-                                vk,
-                                ip,
-                            );
+                            let scope = super::native_vpn_common::ExitScope::from_provider_kind(prov_kind);
+                            if vk == "surfshark" {
+                                super::native_surfshark::record_ok(&state.backend.state_dir, region_id, scope);
+                            } else {
+                                super::native_psiphon::record_ok(&state.backend.state_dir, region_id, scope);
+                            }
+                            if !ip.is_empty() {
+                                super::native_vpn_common::clear_ip_marks(
+                                    &state.backend.state_dir,
+                                    vk,
+                                    ip,
+                                );
+                            }
                         }
                         "used-up" => {
-                            super::native_vpn_common::mark_spent(
-                                &state.backend.state_dir,
-                                vk,
-                                ip,
-                                6 * 3_600_000,
-                                now,
-                            );
+                            if vk == "surfshark" {
+                                super::native_surfshark::record_spent(
+                                    &state.backend.state_dir,
+                                    &settings,
+                                    region_id,
+                                    super::native_vpn_common::ExitScope::OpenCode,
+                                    6 * 3_600_000,
+                                    now,
+                                );
+                            } else {
+                                super::native_psiphon::record_spent(
+                                    &state.backend.state_dir,
+                                    &settings,
+                                    region_id,
+                                    super::native_vpn_common::ExitScope::OpenCode,
+                                    6 * 3_600_000,
+                                    now,
+                                );
+                            }
                         }
                         "limited" => {
-                            super::native_vpn_common::mark_kilo_limited(
-                                &state.backend.state_dir,
-                                vk,
-                                ip,
-                                3_600_000,
-                                now,
-                            );
+                            if vk == "surfshark" {
+                                super::native_surfshark::record_spent(
+                                    &state.backend.state_dir,
+                                    &settings,
+                                    region_id,
+                                    super::native_vpn_common::ExitScope::Kilo,
+                                    3_600_000,
+                                    now,
+                                );
+                            } else {
+                                super::native_psiphon::record_spent(
+                                    &state.backend.state_dir,
+                                    &settings,
+                                    region_id,
+                                    super::native_vpn_common::ExitScope::Kilo,
+                                    3_600_000,
+                                    now,
+                                );
+                            }
                         }
                         _ => {}
                     }

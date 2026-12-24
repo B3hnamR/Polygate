@@ -6,8 +6,9 @@
 #![allow(dead_code)]
 pub(super) use super::native_surfshark_ops::*;
 use super::native_vpn_common::{
-    find_wireproxy, free_port, hide_window, is_valid_wg_key, now_ms, restrict_file_perms,
-    spent_until_for, trace_via_socks,
+    ExitScope, GroupExitPick, clear_scope_mark, find_wireproxy, free_port, hide_window,
+    is_ip_blocked, is_valid_wg_key, mark_kilo_limited, mark_spent, now_ms, restrict_file_perms,
+    trace_via_socks,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -37,6 +38,8 @@ pub(super) struct SurfsharkInst {
     pub(super) location: String,
     pub(super) started_at: u64,
     pub(super) ready_at: u64,
+    pub(super) failures: u32,
+    pub(super) renewed_at: Vec<u64>,
     pub(super) error: String,
     pub(super) handshake: bool,
     pub(super) child: Option<Child>,
@@ -367,15 +370,17 @@ pub(super) fn start_region(state_dir: &Path, settings: &Value, region: &str) -> 
         .and_then(Value::as_str)
         .unwrap_or(DEFAULT_ADDRESS);
 
-    let (port, epoch) = {
+    let (port, epoch, prev_renewed_at) = {
         let mut rt = runtime().lock().map_err(|_| "lock_failed".to_owned())?;
-        if let Some(mut old) = rt.instances.remove(region)
-            && let Some(mut c) = old.child.take()
-        {
-            let _ = c.start_kill();
+        let mut prev_renewed = Vec::new();
+        if let Some(mut old) = rt.instances.remove(region) {
+            prev_renewed = old.renewed_at;
+            if let Some(mut c) = old.child.take() {
+                let _ = c.start_kill();
+            }
         }
         let avoid: HashSet<u16> = rt.instances.values().map(|i| i.port).collect();
-        (free_port(BASE_PORT, &avoid)?, rt.epoch)
+        (free_port(BASE_PORT, &avoid)?, rt.epoch, prev_renewed)
     };
 
     let ini = build_surfshark_wireproxy_conf(priv_key, address, pub_key, host, port)?;
@@ -438,6 +443,8 @@ pub(super) fn start_region(state_dir: &Path, settings: &Value, region: &str) -> 
             location: String::new(),
             started_at: now_ms(),
             ready_at: 0,
+            failures: 0,
+            renewed_at: prev_renewed_at,
             error: String::new(),
             handshake: false,
             child: Some(child),
@@ -461,17 +468,16 @@ pub(super) fn stop_all_sync(state_dir: &Path) {
     }
 }
 
-pub fn pick_live_port(settings: &Value) -> Option<u16> {
-    let rt = runtime().lock().ok()?;
-    #[cfg(test)]
-    if let Some(p) = rt.test_port {
-        return Some(p);
-    }
-    if !cfg_enabled(settings) {
-        return None;
-    }
+pub fn skips(settings: &Value) -> bool {
+    settings
+        .pointer("/surfshark/skip")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+fn wanted_regions(settings: &Value) -> Vec<String> {
     let regions = cfg_regions(settings);
-    let wanted: Vec<String> = if cfg_mode(settings) == "single" {
+    if cfg_mode(settings) == "single" {
         let p = cfg_pinned(settings);
         let target = if !p.is_empty() {
             p
@@ -485,37 +491,264 @@ pub fn pick_live_port(settings: &Value) -> Option<u16> {
         }
     } else {
         regions
-    };
-    let skip_spent = settings
-        .pointer("/surfshark/skip")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    }
+}
+
+pub fn pick_exit(
+    settings: &Value,
+    tried: &HashSet<String>,
+    scope: ExitScope,
+) -> Option<GroupExitPick> {
+    let mut rt = runtime().lock().ok()?;
+    #[cfg(test)]
+    if let Some(p) = rt.test_port {
+        return (!tried.contains("test")).then(|| GroupExitPick {
+            region: "test".to_owned(),
+            port: p,
+            exit_ip: String::new(),
+        });
+    }
+    if !cfg_enabled(settings) {
+        return None;
+    }
+    let wanted = wanted_regions(settings);
+    let skip_spent = skips(settings);
     let now = now_ms();
-    let ready: Vec<u16> = wanted
+    let ready: Vec<GroupExitPick> = wanted
         .iter()
+        .filter(|r| !tried.contains(*r))
         .filter_map(|r| {
             let i = rt.instances.get(r)?;
-            if i.state != "ready" {
+            if i.state != "ready" || i.port == 0 {
                 return None;
             }
-            if skip_spent && spent_until_for(settings, "surfshark", &i.exit_ip, now) > 0 {
+            if is_ip_blocked(settings, ROUTE_ID, &i.exit_ip, scope, skip_spent, now) {
                 return None;
             }
-            Some(i.port)
+            Some(GroupExitPick {
+                region: i.region.clone(),
+                port: i.port,
+                exit_ip: i.exit_ip.clone(),
+            })
         })
         .collect();
     if ready.is_empty() {
         return None;
     }
     if cfg_mode(settings) == "single" {
-        return Some(ready[0]);
+        return Some(ready[0].clone());
     }
     let idx = rt.rr;
-    drop(rt);
-    if let Ok(mut rt_mut) = runtime().lock() {
-        rt_mut.rr = rt_mut.rr.wrapping_add(1);
+    rt.rr = rt.rr.wrapping_add(1);
+    Some(ready[idx % ready.len()].clone())
+}
+
+pub fn pick_live_port(settings: &Value) -> Option<u16> {
+    pick_exit(settings, &HashSet::new(), ExitScope::OpenCode).map(|p| p.port)
+}
+
+pub fn live_count() -> usize {
+    runtime()
+        .lock()
+        .ok()
+        .map_or(0, |rt| {
+            rt.instances
+                .values()
+                .filter(|i| i.state == "ready" && i.port > 0)
+                .count()
+        })
+}
+
+pub fn ready_count(settings: &Value, scope: ExitScope) -> usize {
+    let Ok(rt) = runtime().lock() else {
+        return 0;
+    };
+    #[cfg(test)]
+    if rt.test_port.is_some() {
+        return 1;
     }
-    Some(ready[idx % ready.len()])
+    if !cfg_enabled(settings) {
+        return 0;
+    }
+    let wanted = wanted_regions(settings);
+    let skip_spent = skips(settings);
+    let now = now_ms();
+    wanted
+        .iter()
+        .filter(|r| {
+            rt.instances.get(*r).is_some_and(|i| {
+                i.state == "ready"
+                    && i.port > 0
+                    && !is_ip_blocked(settings, ROUTE_ID, &i.exit_ip, scope, skip_spent, now)
+            })
+        })
+        .count()
+}
+
+fn location_label(settings: &Value, region: &str) -> String {
+    let servers = cfg_servers(settings);
+    if let Some(s) = find_server(&servers, region) {
+        let country = s.get("country").and_then(Value::as_str).unwrap_or(region);
+        let loc = s.get("location").and_then(Value::as_str).unwrap_or("");
+        if !loc.is_empty() && loc != country {
+            return format!("{country} · {loc}");
+        }
+        return country.to_owned();
+    }
+    region.to_owned()
+}
+
+pub fn unavailable_reason(settings: &Value, scope: ExitScope) -> String {
+    if !cfg_enabled(settings) {
+        return "Surfshark is turned off. Turn it on under Routing → Surfshark.".to_owned();
+    }
+    let Ok(rt) = runtime().lock() else {
+        return "Surfshark is unavailable right now.".to_owned();
+    };
+    if rt.instances.is_empty() {
+        return "Surfshark is not connected. Connect it under Routing → Surfshark.".to_owned();
+    }
+    let wanted = wanted_regions(settings);
+    let limit = if scope == ExitScope::Kilo {
+        "Kilo's free limit"
+    } else {
+        "its OpenCode Free allowance"
+    };
+    if cfg_mode(settings) == "single" {
+        let id = wanted.first().map(String::as_str).unwrap_or("");
+        let connected = rt.instances.get(id).is_some_and(|i| i.state == "ready");
+        let why = if connected {
+            format!("its exit has reached {limit}")
+        } else {
+            "it is not connected".to_owned()
+        };
+        return format!(
+            "Surfshark {} can't take this request: {why}. Choose another location, or let Surfshark take turns.",
+            location_label(settings, id)
+        );
+    }
+    let ready_any = wanted
+        .iter()
+        .any(|r| rt.instances.get(r).is_some_and(|i| i.state == "ready"));
+    if !ready_any {
+        let mut states: Vec<String> = rt
+            .instances
+            .values()
+            .map(|i| format!("{}: {}", i.region, i.state))
+            .collect();
+        states.sort();
+        return format!("No Surfshark location is connected yet ({}).", states.join(", "));
+    }
+    let renew_on = settings
+        .pointer("/surfshark/renew")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let tail = if renew_on {
+        "Polygate is getting new addresses for them."
+    } else {
+        "Turn on \"Get a new address when one is used up\" to have Polygate try others."
+    };
+    format!("Every connected Surfshark exit has reached {limit}. {tail}")
+}
+
+pub fn record_ok(state_dir: &Path, region: &str, scope: ExitScope) {
+    let ip = runtime()
+        .lock()
+        .ok()
+        .and_then(|mut rt| {
+            let inst = rt.instances.get_mut(region)?;
+            inst.failures = 0;
+            Some(inst.exit_ip.clone())
+        })
+        .unwrap_or_default();
+    if !ip.is_empty() {
+        clear_scope_mark(state_dir, ROUTE_ID, &ip, scope);
+    }
+}
+
+pub fn record_spent(
+    state_dir: &Path,
+    settings: &Value,
+    region: &str,
+    scope: ExitScope,
+    ttl_ms: u64,
+    now: u64,
+) {
+    let (ip, epoch, should_renew) = {
+        let Ok(mut rt) = runtime().lock() else {
+            return;
+        };
+        let epoch = rt.epoch;
+        let Some(inst) = rt.instances.get_mut(region) else {
+            return;
+        };
+        let ip = inst.exit_ip.clone();
+        let renew_on = settings
+            .pointer("/surfshark/renew")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let mut should_renew = false;
+        if renew_on {
+            inst.renewed_at.retain(|t| now.saturating_sub(*t) < 3_600_000);
+            if inst.renewed_at.len() < 3 {
+                inst.renewed_at.push(now);
+                should_renew = true;
+            }
+        }
+        (ip, epoch, should_renew)
+    };
+    if !ip.is_empty() {
+        match scope {
+            ExitScope::OpenCode => mark_spent(state_dir, ROUTE_ID, &ip, ttl_ms, now),
+            ExitScope::Kilo => mark_kilo_limited(state_dir, ROUTE_ID, &ip, ttl_ms, now),
+            ExitScope::Zai | ExitScope::Other => {}
+        }
+    }
+    if should_renew && find_wireproxy().is_some() {
+        let sd = state_dir.to_path_buf();
+        let reg = region.to_owned();
+        let cfg = settings.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let same_epoch = runtime()
+                .lock()
+                .ok()
+                .is_some_and(|rt| rt.epoch == epoch && rt.instances.contains_key(&reg));
+            if same_epoch {
+                let _ = start_region(&sd, &cfg, &reg);
+            }
+        });
+    }
+}
+
+pub fn record_failed(state_dir: &Path, settings: &Value, region: &str) {
+    let should_restart = runtime().lock().ok().and_then(|mut rt| {
+        let epoch = rt.epoch;
+        let inst = rt.instances.get_mut(region)?;
+        inst.failures = inst.failures.saturating_add(1);
+        if inst.failures >= 3 && inst.state == "ready" {
+            inst.failures = 0;
+            Some(epoch)
+        } else {
+            None
+        }
+    });
+    if let Some(epoch) = should_restart
+        && find_wireproxy().is_some()
+    {
+        let sd = state_dir.to_path_buf();
+        let reg = region.to_owned();
+        let cfg = settings.clone();
+        tokio::spawn(async move {
+            let same_epoch = runtime()
+                .lock()
+                .ok()
+                .is_some_and(|rt| rt.epoch == epoch && rt.instances.contains_key(&reg));
+            if same_epoch {
+                let _ = start_region(&sd, &cfg, &reg);
+            }
+        });
+    }
 }
 
 /// Returns sorted `(region, port, exit_ip)` for all ready Surfshark instances.
@@ -531,5 +764,44 @@ pub fn ready_regions_with_info() -> Vec<(String, u16, String)> {
         .collect();
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     rows
+}
+
+#[cfg(test)]
+pub fn set_test_instances(rows: Vec<(String, u16, String)>) {
+    if let Ok(mut rt) = runtime().lock() {
+        rt.epoch = rt.epoch.wrapping_add(1);
+        rt.test_port = None;
+        rt.rr = 0;
+        rt.instances.clear();
+        for (region, port, exit_ip) in rows {
+            rt.instances.insert(
+                region.clone(),
+                SurfsharkInst {
+                    region,
+                    port,
+                    state: "ready".to_owned(),
+                    exit_ip,
+                    location: String::new(),
+                    started_at: 0,
+                    ready_at: 1,
+                    failures: 0,
+                    renewed_at: Vec::new(),
+                    error: String::new(),
+                    handshake: true,
+                    child: None,
+                },
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+pub fn clear_test_instances() {
+    if let Ok(mut rt) = runtime().lock() {
+        rt.epoch = rt.epoch.wrapping_add(1);
+        rt.test_port = None;
+        rt.rr = 0;
+        rt.instances.clear();
+    }
 }
 

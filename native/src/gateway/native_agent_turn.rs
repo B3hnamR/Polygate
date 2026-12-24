@@ -7,18 +7,20 @@ use super::native_agent_exec;
 use super::native_agent_loop::AgentPolicy;
 use super::native_mcp_http::agent_tool_allowed;
 use super::native_reply::{self, Observer};
+use super::native_route_dispatch::{self, RouteSendOutcome};
 use super::native_server::StandaloneState;
-use super::native_upstream::{self, Sent, Target};
 use super::route_selector::Strategy;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{
     Arc, Mutex, OnceLock,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+static AGENT_SPREAD_CURSOR: AtomicUsize = AtomicUsize::new(0);
 
 const TURN_CANCELED: &str = "__PG_AGENT_TURN_CANCELED__";
 
@@ -484,56 +486,87 @@ async fn run_turn_loop(
 
         let mut last_err = "All candidates failed".to_owned();
         let mut step_reply: Option<(Value, String)> = None;
+        let incoming_headers = BTreeMap::new();
         for model in &candidates {
             let config = providers
                 .iter()
                 .find(|p| p.get("id").and_then(Value::as_str) == Some(&model.provider_id))
                 .unwrap_or(&Value::Null);
-            let (_, exit) = match super::native_exit_resolver::resolve_exit(
+            let kind = config
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or(&model.provider_id);
+            let route_ids = match native_route_dispatch::plan_routes_for_provider(
                 settings,
-                config.get("routeId").and_then(Value::as_str),
-                &state.proxies,
-                now,
-            ) {
-                Ok(pair) => pair,
-                Err(e) => {
-                    last_err = e;
-                    continue;
-                }
-            };
-            let target = Target {
-                model,
                 config,
-                exit,
-                timeout,
+                kind,
                 now,
-                incoming_headers: std::collections::BTreeMap::new(),
-            };
-            let (stream, guard) = match native_upstream::send(state, target, chat.clone()).await {
-                Ok(Sent::Stream(body, guard)) => (body, guard),
-                Ok(Sent::Refused(st, text)) => {
-                    last_err = format!(
-                        "{} HTTP {st}: {}",
-                        model.id,
-                        text.chars().take(200).collect::<String>()
-                    );
-                    continue;
-                }
+                &AGENT_SPREAD_CURSOR,
+            ) {
+                Ok(ids) => ids,
                 Err(e) => {
                     last_err = e;
                     continue;
                 }
             };
-            let observer = Observer::new(1, guard).metered(needs.tokens, None);
-            match native_reply::collect(stream, observer, timeout).await.0 {
-                Ok(mut data) => {
-                    super::native_routing::repair_completion_tool_args(&mut data, chat.get("tools"));
-                    step_reply = Some((data, model.id.clone()));
-                    break;
+            for candidate_route in &route_ids {
+                if canceled.load(Ordering::SeqCst) {
+                    return Err(TURN_CANCELED.to_owned());
                 }
-                Err(e) => {
-                    last_err = e;
+                let (stream, guard) = match native_route_dispatch::send_on_route(
+                    state,
+                    settings,
+                    model,
+                    config,
+                    kind,
+                    candidate_route,
+                    &chat,
+                    timeout,
+                    now,
+                    &incoming_headers,
+                    Some(canceled),
+                )
+                .await
+                {
+                    RouteSendOutcome::Stream { body, guard, .. } => (body, guard),
+                    RouteSendOutcome::Refused {
+                        status,
+                        message,
+                        exhausted,
+                        kilo_limit,
+                        ..
+                    } => {
+                        last_err = message;
+                        if matches!(status, 400 | 422) {
+                            return Err(last_err);
+                        }
+                        if exhausted || kilo_limit {
+                            continue;
+                        }
+                        break;
+                    }
+                    RouteSendOutcome::Failed { message, .. } => {
+                        last_err = message;
+                        continue;
+                    }
+                };
+                let observer = Observer::new(1, guard).metered(needs.tokens, None);
+                match native_reply::collect(stream, observer, timeout).await.0 {
+                    Ok(mut data) => {
+                        super::native_routing::repair_completion_tool_args(
+                            &mut data,
+                            chat.get("tools"),
+                        );
+                        step_reply = Some((data, model.id.clone()));
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = e;
+                    }
                 }
+            }
+            if step_reply.is_some() {
+                break;
             }
         }
         let Some((data, used_model)) = step_reply else {

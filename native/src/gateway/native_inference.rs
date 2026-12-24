@@ -6,8 +6,8 @@ use super::native_diagnostics::LogEvent;
 use super::native_keys::{ClientKey, Hold, Refusal, forbidden};
 use super::native_metrics::RequestRecord;
 use super::native_reply::{self, EXCEEDED, Ending, Observer, Usage};
+use super::native_route_dispatch::{self, RouteSendOutcome};
 use super::native_server::StandaloneState;
-use super::native_upstream::{self, Sent, Target};
 use super::route_selector::Strategy;
 use crate::protocol::{
     Format,
@@ -20,7 +20,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static SPREAD_CURSOR: AtomicUsize = AtomicUsize::new(0);
@@ -110,23 +110,6 @@ fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
-}
-
-fn upstream_error(model: &str, status: u16, raw: &str) -> String {
-    let raw = raw.trim();
-    let parsed = serde_json::from_str::<Value>(raw).unwrap_or_default();
-    let error = &parsed["error"];
-    let text = error["message"]
-        .as_str()
-        .or_else(|| error.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(raw);
-    if text.is_empty() {
-        return format!("{model} HTTP {status}");
-    }
-    let snippet: String = text.chars().take(240).collect();
-    format!("{model} HTTP {status}: {snippet}")
 }
 
 /// One attempt's bookkeeping, applied once when its answer has ended.
@@ -422,11 +405,6 @@ pub(super) async fn handle(
 
     let estimate = needs.tokens;
     let trim_enabled = settings["trimTools"].as_bool().unwrap_or(true);
-    let failover_enabled = settings["failover"].as_bool().unwrap_or(true);
-    let exhausted_failover = settings["exhaustedFailover"].as_bool().unwrap_or(true);
-    let allow_direct = settings["allowDirect"].as_bool().unwrap_or(false);
-    let rotate_on = settings["rotate"].as_bool().unwrap_or(false);
-    let spread_direct = settings["spreadDirect"].as_bool().unwrap_or(false);
     let chain_header = chain_members.as_ref().map(|_| asked_for.to_owned());
     let mut skipped_models: Vec<String> = Vec::new();
     let mut prior_attempts: Vec<Value> = Vec::new();
@@ -453,145 +431,18 @@ pub(super) async fn handle(
         } else {
             None
         };
-        let routes_arr = settings.get("routes").and_then(Value::as_array);
-        let paused_set: Vec<String> = config
-            .pointer("/routes/paused")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let route_usable = |rid: &str| -> bool {
-            if paused_set.iter().any(|p| p == rid) {
-                return false;
-            }
-            if let Some(m) = routes_arr.and_then(|arr| {
-                arr.iter()
-                    .find(|r| r.get("id").and_then(Value::as_str) == Some(rid))
-            }) {
-                if m.get("enabled").and_then(Value::as_bool) == Some(false)
-                    || m.get("paused").and_then(Value::as_bool) == Some(true)
-                {
-                    return false;
-                }
-                if m.get("cooldownUntil")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|u| u > now)
-                {
-                    return false;
-                }
-                if (kind == "free" || kind.is_empty())
-                    && m.get("exhaustedUntil")
-                        .and_then(Value::as_u64)
-                        .is_some_and(|u| u > now)
-                {
-                    return false;
-                }
-            }
-            true
-        };
-        let explicit_ids: Option<Vec<String>> = config
-            .pointer("/routes/ids")
-            .and_then(Value::as_array)
-            .filter(|a| !a.is_empty())
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .or_else(|| {
-                config["routeId"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(|s| vec![s.to_owned()])
-            });
-        let allow_backups = config
-            .pointer("/routes/backups")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            && exhausted_failover;
-        let append_global_backups = |ids: &mut Vec<String>| {
-            if let Some(arr) = routes_arr {
-                for r in arr {
-                    let rid = r.get("id").and_then(Value::as_str).unwrap_or("");
-                    if rid.is_empty()
-                        || r.get("ephemeral").and_then(Value::as_bool).unwrap_or(false)
-                        || ids.iter().any(|x| x == rid)
-                    {
-                        continue;
-                    }
-                    let rkind = r.get("kind").and_then(Value::as_str).unwrap_or("");
-                    if rkind == "direct" && !allow_direct {
-                        continue;
-                    }
-                    if route_usable(rid) {
-                        ids.push(rid.to_owned());
-                    }
-                }
+        let route_ids = match native_route_dispatch::plan_routes_for_provider(
+            &settings,
+            config,
+            kind,
+            now,
+            &SPREAD_CURSOR,
+        ) {
+            Ok(ids) => ids,
+            Err(message) => {
+                return refuse(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable", &message);
             }
         };
-        let mut route_ids: Vec<String> = Vec::new();
-        if let Some(exp) = explicit_ids {
-            for rid in exp {
-                if route_usable(&rid) && !route_ids.iter().any(|x| x == &rid) {
-                    route_ids.push(rid);
-                }
-            }
-            if allow_backups {
-                append_global_backups(&mut route_ids);
-            }
-            if route_ids.is_empty() {
-                return refuse(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "route_unavailable",
-                    "None of the routes chosen for this provider can take this request right now.",
-                );
-            }
-        } else {
-            if rotate_on
-                && let Some(arr) = routes_arr
-            {
-                let mut pool: Vec<String> = arr
-                    .iter()
-                    .filter(|r| !r.get("ephemeral").and_then(Value::as_bool).unwrap_or(false))
-                    .filter(|r| {
-                        r.get("kind").and_then(Value::as_str) != Some("direct") || spread_direct
-                    })
-                    .filter_map(|r| r.get("id").and_then(Value::as_str))
-                    .filter(|rid| route_usable(rid))
-                    .map(str::to_owned)
-                    .collect();
-                if pool.len() > 1 {
-                    let off = SPREAD_CURSOR.fetch_add(1, Ordering::Relaxed) % pool.len();
-                    pool.rotate_left(off);
-                }
-                route_ids.extend(pool);
-            }
-            if route_ids.is_empty()
-                && let Some(active) = settings["routeId"].as_str().filter(|s| !s.is_empty())
-                && route_usable(active)
-            {
-                route_ids.push(active.to_owned());
-            }
-            if failover_enabled || exhausted_failover {
-                append_global_backups(&mut route_ids);
-            }
-            if route_ids.is_empty() && routes_arr.is_none() {
-                route_ids.push("direct".to_owned());
-            }
-            if route_ids.is_empty() {
-                return refuse(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "route_unavailable",
-                    "All configured routes are unavailable or cooling down.",
-                );
-            }
-        }
 
         let mut model_chat = chat.clone();
         let mut trimmed_once = false;
@@ -601,19 +452,7 @@ pub(super) async fn handle(
         while route_idx < route_ids.len() {
             let candidate_route = &route_ids[route_idx];
             route_idx += 1;
-            let resolved = super::native_exit_resolver::resolve_exit(
-                &settings,
-                Some(candidate_route.as_str()),
-                &state.proxies,
-                now,
-            );
-            let (route, exit) = match resolved {
-                Ok(pair) => pair,
-                Err(message) => {
-                    last = upstream_refusal(502, message);
-                    continue;
-                }
-            };
+            let route = candidate_route.clone();
             // A key changed or removed during an earlier attempt stops here.
             let reserved = state.keys.renew(root, &key).and_then(|key| {
                 let names = (model.id.as_str(), model.upstream_id.as_str());
@@ -637,7 +476,7 @@ pub(super) async fn handle(
                 "route": { "id": route, "name": route, "kind": route },
                 "attempts": prior_attempts,
             });
-            let attempt = Attempt {
+            let mut attempt = Attempt {
                 state: state.clone(),
                 id: uuid::Uuid::new_v4().simple().to_string(),
                 model: model.id.clone(),
@@ -655,113 +494,151 @@ pub(super) async fn handle(
                 hold,
                 detail,
             };
-            let target = Target {
+            let (upstream, guard, route) = match native_route_dispatch::send_on_route(
+                state,
+                &settings,
                 model,
                 config,
-                exit,
+                kind,
+                candidate_route,
+                &model_chat,
                 timeout,
                 now,
-                incoming_headers: incoming_headers.clone(),
+                &incoming_headers,
+                None,
+            )
+            .await
+            {
+                RouteSendOutcome::Stream {
+                    route_label,
+                    region,
+                    body,
+                    guard,
+                } => {
+                    attempt.route = route_label.clone();
+                    if let Some(ref reg) = region
+                        && let Some(rt) = attempt.detail.get_mut("route").and_then(Value::as_object_mut)
+                    {
+                        rt.insert("region".into(), json!(reg));
+                    }
+                    (body, guard, route_label)
+                }
+                RouteSendOutcome::Refused {
+                    status,
+                    message,
+                    raw: text,
+                    exhausted,
+                    kilo_limit: kilo_addr_limit,
+                    route_label,
+                    region,
+                } => {
+                    attempt.route = route_label.clone();
+                    if let Some(ref reg) = region
+                        && let Some(rt) = attempt.detail.get_mut("route").and_then(Value::as_object_mut)
+                    {
+                        rt.insert("region".into(), json!(reg));
+                    }
+                    last = upstream_refusal(status, message);
+                    prior_attempts.push(json!({
+                        "model": model.id,
+                        "route": route_label,
+                        "error": last.message,
+                        "response": { "status": status },
+                    }));
+                    attempt.refused(status, &last.message, &text, exhausted || kilo_addr_limit);
+                    if kilo_addr_limit && route_idx >= route_ids.len() {
+                        state.models.pause_provider(
+                            "kilo",
+                            (now + super::kilo_service::KILO_LIMIT_PAUSE_MS) as f64,
+                            "Kilo free address limit reached",
+                        );
+                    }
+                    if exhausted && !matches!(candidate_route.as_str(), "psiphon" | "surfshark" | "warp" | "proxy-pool") {
+                        let _ = crate::storage::update_settings(root, |s| {
+                            if let Some(arr) = s.get_mut("routes").and_then(Value::as_array_mut)
+                                && let Some(rt) = arr.iter_mut().find(|r| {
+                                    r.get("id").and_then(Value::as_str) == Some(candidate_route.as_str())
+                                })
+                                && let Some(obj) = rt.as_object_mut()
+                            {
+                                obj.insert("exhaustedUntil".into(), json!(now + 15 * 60_000));
+                            }
+                            Ok::<_, std::convert::Infallible>(())
+                        });
+                    }
+                    // If the model rejects images, retry once with image parts replaced by a note.
+                    if needs.images
+                        && !images_dropped
+                        && super::native_routing::refuses_images(status, &text)
+                        && let Some(no_img) = super::native_routing::without_images(&model_chat)
+                    {
+                        images_dropped = true;
+                        model_chat = no_img;
+                        route_idx -= 1;
+                        continue;
+                    }
+                    // On FreeUsageLimit with non-core tools, retry once trimmed.
+                    if exhausted
+                        && trim_enabled
+                        && !key.agent
+                        && !trimmed_once
+                        && let Some(trimmed) =
+                            super::native_routing::core_only_chat(&model_chat)
+                    {
+                        trimmed_once = true;
+                        model_chat = trimmed;
+                        route_idx -= 1;
+                        continue;
+                    }
+                    if matches!(status, 400 | 422) {
+                        return refusal_response(Some(protocol), &last);
+                    }
+                    if matches!(status, 502..=504) && retries_left > 0 {
+                        retries_left -= 1;
+                        route_idx -= 1;
+                        continue;
+                    }
+                    if (exhausted || kilo_addr_limit) && route_idx < route_ids.len() {
+                        continue;
+                    }
+                    skipped_models.push(model.id.clone());
+                    break;
+                }
+                RouteSendOutcome::Failed {
+                    message,
+                    route_label,
+                    region,
+                } => {
+                    attempt.route = route_label.clone();
+                    if let Some(ref reg) = region
+                        && let Some(rt) = attempt.detail.get_mut("route").and_then(Value::as_object_mut)
+                    {
+                        rt.insert("region".into(), json!(reg));
+                    }
+                    prior_attempts.push(json!({
+                        "model": model.id,
+                        "route": route_label,
+                        "error": message,
+                        "response": { "status": 502 },
+                    }));
+                    if message.starts_with("No eligible") {
+                        attempt.hold.settle(0);
+                    } else {
+                        attempt.record(502, &message, Usage::default());
+                    }
+                    last = upstream_refusal(502, message);
+                    if retries_left > 0 && route_idx == route_ids.len() {
+                        retries_left -= 1;
+                        route_idx -= 1;
+                        continue;
+                    }
+                    if route_idx < route_ids.len() {
+                        continue;
+                    }
+                    skipped_models.push(model.id.clone());
+                    break;
+                }
             };
-            let (upstream, guard) =
-                match native_upstream::send(state, target, model_chat.clone()).await {
-                    Ok(Sent::Stream(body, guard)) => (body, guard),
-                    Ok(Sent::Refused(status, text)) => {
-                        let exhausted =
-                            super::native_routing::is_exhausted_refusal(status, &text);
-                        let kilo_addr_limit = kind == "kilo"
-                            && super::kilo_service::is_address_limit(status, &text);
-                        last = upstream_refusal(status, upstream_error(&model.id, status, &text));
-                        prior_attempts.push(json!({
-                            "model": model.id,
-                            "route": route,
-                            "error": last.message,
-                            "response": { "status": status },
-                        }));
-                        attempt.refused(status, &last.message, &text, exhausted || kilo_addr_limit);
-                        if kilo_addr_limit && route_idx >= route_ids.len() {
-                            state.models.pause_provider(
-                                "kilo",
-                                (now + super::kilo_service::KILO_LIMIT_PAUSE_MS) as f64,
-                                "Kilo free address limit reached",
-                            );
-                        }
-                        if exhausted && !matches!(route.as_str(), "psiphon" | "surfshark" | "warp") {
-                            let _ = crate::storage::update_settings(root, |s| {
-                                if let Some(arr) = s.get_mut("routes").and_then(Value::as_array_mut)
-                                    && let Some(rt) = arr.iter_mut().find(|r| {
-                                        r.get("id").and_then(Value::as_str) == Some(route.as_str())
-                                    })
-                                    && let Some(obj) = rt.as_object_mut()
-                                {
-                                    obj.insert("exhaustedUntil".into(), json!(now + 15 * 60_000));
-                                }
-                                Ok::<_, std::convert::Infallible>(())
-                            });
-                        }
-                        // If the model rejects images, retry once with image parts replaced by a note.
-                        if needs.images
-                            && !images_dropped
-                            && super::native_routing::refuses_images(status, &text)
-                            && let Some(no_img) = super::native_routing::without_images(&model_chat)
-                        {
-                            images_dropped = true;
-                            model_chat = no_img;
-                            route_idx -= 1;
-                            continue;
-                        }
-                        // On FreeUsageLimit with non-core tools, retry once trimmed.
-                        if exhausted
-                            && trim_enabled
-                            && !key.agent
-                            && !trimmed_once
-                            && let Some(trimmed) =
-                                super::native_routing::core_only_chat(&model_chat)
-                        {
-                            trimmed_once = true;
-                            model_chat = trimmed;
-                            route_idx -= 1;
-                            continue;
-                        }
-                        if matches!(status, 400 | 422) {
-                            return refusal_response(Some(protocol), &last);
-                        }
-                        if matches!(status, 502..=504) && retries_left > 0 {
-                            retries_left -= 1;
-                            route_idx -= 1;
-                            continue;
-                        }
-                        if (exhausted || kilo_addr_limit) && route_idx < route_ids.len() {
-                            continue;
-                        }
-                        skipped_models.push(model.id.clone());
-                        break;
-                    }
-                    Err(message) => {
-                        prior_attempts.push(json!({
-                            "model": model.id,
-                            "route": route,
-                            "error": message,
-                            "response": { "status": 502 },
-                        }));
-                        if message.starts_with("No eligible") {
-                            attempt.hold.settle(0);
-                        } else {
-                            attempt.record(502, &message, Usage::default());
-                        }
-                        last = upstream_refusal(502, message);
-                        if retries_left > 0 && route_idx == route_ids.len() {
-                            retries_left -= 1;
-                            route_idx -= 1;
-                            continue;
-                        }
-                        if route_idx < route_ids.len() {
-                            continue;
-                        }
-                        skipped_models.push(model.id.clone());
-                        break;
-                    }
-                };
             let observer = Observer::new(asked, guard).metered(estimate, allowance);
             if streaming {
                 let permit = permit.take();

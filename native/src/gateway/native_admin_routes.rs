@@ -222,8 +222,16 @@ pub async fn try_handle(
             let mut route_info = serde_json::Map::new();
             let mut backup_routes = Vec::new();
             let mut spread_routes = Vec::new();
-            let psi_ready = super::native_psiphon::ready_regions_with_info().len();
-            let sf_ready = super::native_surfshark::ready_regions_with_info().len();
+            let psi_live = super::native_psiphon::live_count();
+            let psi_ready = super::native_psiphon::ready_count(
+                &public,
+                super::native_vpn_common::ExitScope::OpenCode,
+            );
+            let sf_live = super::native_surfshark::live_count();
+            let sf_ready = super::native_surfshark::ready_count(
+                &public,
+                super::native_vpn_common::ExitScope::OpenCode,
+            );
             if let Some(arr) = public.get("routes").and_then(Value::as_array) {
                 let mut backup_pool: Option<Value> = None;
                 let mut backup_warp: Vec<Value> = Vec::new();
@@ -275,8 +283,16 @@ pub async fn try_handle(
                         ("neutral", "Not tested")
                     };
                     let detail = match rid {
-                        "psiphon" => format!("{psi_ready} region(s) connected"),
-                        "surfshark" => format!("{sf_ready} location(s) connected"),
+                        "psiphon" if psi_live > psi_ready => {
+                            let used = psi_live - psi_ready;
+                            format!("{psi_ready}/{psi_live} region(s) ready ({used} used up for OpenCode Free)")
+                        }
+                        "psiphon" => format!("{psi_live} region(s) connected"),
+                        "surfshark" if sf_live > sf_ready => {
+                            let used = sf_live - sf_ready;
+                            format!("{sf_ready}/{sf_live} location(s) ready ({used} used up for OpenCode Free)")
+                        }
+                        "surfshark" => format!("{sf_live} location(s) connected"),
                         _ => st.to_owned(),
                     };
                     route_info.insert(
@@ -304,12 +320,16 @@ pub async fn try_handle(
                         } else if rid == "psiphon" {
                             if psi_ready > 0 {
                                 format!("{psi_ready} region(s) ready")
+                            } else if psi_live > 0 {
+                                "every region used up".to_owned()
                             } else {
                                 "not connected".to_owned()
                             }
                         } else if rid == "surfshark" {
                             if sf_ready > 0 {
                                 format!("{sf_ready} location(s) ready")
+                            } else if sf_live > 0 {
+                                "every location used up".to_owned()
                             } else {
                                 "not connected".to_owned()
                             }

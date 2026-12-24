@@ -723,6 +723,76 @@ pub fn clear_ip_marks(state_dir: &Path, section: &str, ip: &str) {
     });
 }
 
+/// Which upstream service's per-IP allowance applies to an exit-group pick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitScope {
+    OpenCode,
+    Kilo,
+    Zai,
+    Other,
+}
+
+impl ExitScope {
+    pub fn from_provider_kind(kind: &str) -> Self {
+        match kind.trim().to_ascii_lowercase().as_str() {
+            "free" | "opencode" | "" => Self::OpenCode,
+            "kilo" => Self::Kilo,
+            "zai" => Self::Zai,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// One chosen exit inside a multi-region VPN exit group (`surfshark` or `psiphon`).
+#[derive(Debug, Clone)]
+pub struct GroupExitPick {
+    pub region: String,
+    pub port: u16,
+    pub exit_ip: String,
+}
+
+/// Returns true when `ip` is marked blocked for `scope` under `settings[section]`.
+pub fn is_ip_blocked(
+    settings: &Value,
+    section: &str,
+    ip: &str,
+    scope: ExitScope,
+    skip: bool,
+    now_ms: u64,
+) -> bool {
+    if !skip || matches!(scope, ExitScope::Other | ExitScope::Zai) {
+        return false;
+    }
+    match scope {
+        ExitScope::OpenCode => spent_until_for(settings, section, ip, now_ms) > 0,
+        ExitScope::Kilo => kilo_until_for(settings, section, ip, now_ms) > 0,
+        ExitScope::Zai | ExitScope::Other => false,
+    }
+}
+
+/// Clears only the mark for `scope` on `ip`, leaving the other scope's marks intact.
+pub fn clear_scope_mark(state_dir: &Path, section: &str, ip: &str, scope: ExitScope) {
+    if ip.is_empty() {
+        return;
+    }
+    let key = match scope {
+        ExitScope::OpenCode => "spent",
+        ExitScope::Kilo => "kiloSpent",
+        ExitScope::Zai | ExitScope::Other => return,
+    };
+    let _ = crate::storage::update_settings(state_dir, |s| {
+        if let Some(m) = s
+            .get_mut(section)
+            .and_then(Value::as_object_mut)
+            .and_then(|sec| sec.get_mut(key))
+            .and_then(Value::as_object_mut)
+        {
+            m.remove(ip);
+        }
+        Ok::<_, ()>(())
+    });
+}
+
 /// Restricts file permissions to owner read/write (`0o600`) on Unix.
 pub fn restrict_file_perms(path: &Path) {
     #[cfg(unix)]
