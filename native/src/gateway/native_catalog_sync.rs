@@ -313,7 +313,18 @@ pub async fn sync_from_settings(
                     Err(e) => errors.push(format!("{id}: {e}")),
                 }
             }
-            ("openai", _) | ("opencode", _) if !base_url.is_empty() || !manual_models.is_empty() => {
+            ("opencode",_)=>{
+                let mut keep=HashSet::new();
+                for mid in manual_models.iter().filter(|v|v.contains('/')){
+                    let full=format!("{id}/{mid}");
+                    models.refresh(ModelRecord{id:full.clone(),provider_id:id.into(),upstream_id:mid.clone(),name:mid.clone(),priority:100,..Default::default()});
+                    keep.insert(full);
+                }
+                if keep.is_empty(){errors.push(format!("{id}: List provider/model IDs for this OpenCode server"));}else{
+                    total+=keep.len(); models.retain_provider_models(id,&keep);
+                }
+            }
+            ("openai", _) if !base_url.is_empty() || !manual_models.is_empty() => {
                 let exit = match super::native_route_plan::provider_exit(
                     settings, &p, kind,proxies, now_ms,
                 ) {

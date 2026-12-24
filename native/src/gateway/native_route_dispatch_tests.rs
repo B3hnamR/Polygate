@@ -303,7 +303,8 @@ async fn surfshark_clean_canary_does_not_mark_locations_spent_and_caps_retries()
         api: "openai/chat".into(),
         ..ModelRecord::default()
     };
-    let config = json!({ "id": "opencode", "kind": "opencode", "baseUrl": "http://127.0.0.1:9" });
+    // The loopback server speaks OpenAI chat. Keep OpenCode exit scope in send_on_route.
+    let config = json!({ "id": "opencode", "kind": "openai", "baseUrl": "http://127.0.0.1:9" });
     let chat = json!({ "model": model.id, "messages": [{ "role": "user", "content": "big prompt" }], "stream": true });
     let now = now_ms();
     let outcome = send_on_route(
@@ -459,7 +460,8 @@ async fn surfshark_live_request_tries_all_connected_locations_and_marks_spent_un
         api: "openai/chat".into(),
         ..ModelRecord::default()
     };
-    let config = json!({ "id": "opencode", "kind": "opencode", "baseUrl": "http://127.0.0.1:9" });
+    // The loopback server speaks OpenAI chat. Keep OpenCode exit scope in send_on_route.
+    let config = json!({ "id": "opencode", "kind": "openai", "baseUrl": "http://127.0.0.1:9" });
     let chat = json!({ "model": model.id, "messages": [{ "role": "user", "content": "hi" }], "stream": true });
     let now = now_ms();
     let outcome = send_on_route(
@@ -536,7 +538,8 @@ async fn surfshark_reports_clean_error_when_every_connected_location_is_spent() 
         api: "openai/chat".into(),
         ..ModelRecord::default()
     };
-    let config = json!({ "id": "opencode", "kind": "opencode", "baseUrl": "http://127.0.0.1:9" });
+    // The loopback server speaks OpenAI chat. Keep OpenCode exit scope in send_on_route.
+    let config = json!({ "id": "opencode", "kind": "openai", "baseUrl": "http://127.0.0.1:9" });
     let chat = json!({ "model": model.id, "messages": [{ "role": "user", "content": "hi" }], "stream": true });
     let now = now_ms();
     let outcome = send_on_route(

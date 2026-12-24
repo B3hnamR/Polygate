@@ -158,6 +158,7 @@ mod native_server;
 mod native_server_tests;
 mod native_temp_mail;
 mod native_tool_guard;
+mod native_opencode_server;
 mod native_upstream;
 mod native_v1_ext;
 mod native_vpn_live;

@@ -39,7 +39,7 @@ fn looks_like_sse(text: &str) -> bool {
         .any(|p| start.starts_with(p))
 }
 
-fn from_text(status: u16, text: String) -> Result<Sent, String> {
+pub(super) fn from_text(status: u16, text: String) -> Result<Sent, String> {
     if status >= 400 {
         return Ok(Sent::Refused(status, text));
     }
@@ -191,7 +191,7 @@ pub(super) async fn send(
     let freebuff_ws = header_val("x-freebuff-workspace-id").or(affinity);
     match kind {
         "free" => opencode(state, &target, body).await,
-        "opencode" if !base.is_empty() => compatible(state, &target, base, &body).await,
+        "opencode" if !base.is_empty() => super::native_opencode_server::complete(state, &target, base, &body).await,
         "opencode" => opencode(state, &target, body).await,
         "kilo" => kilo(state, &target, base, body).await,
         "openai" if !base.is_empty() => compatible(state, &target, base, &body).await,

@@ -182,3 +182,60 @@ async fn catalog_preserves_health_and_advertised_capabilities() {
         models.pause_provider("a", 9999999999999., "resting");
     }
 }
+
+#[tokio::test]
+async fn custom_server_session_round_trip() {
+    let deleted = Arc::new(AtomicUsize::new(0));
+    let counter = deleted.clone();
+    let app = Router::new()
+        .route(
+            "/session",
+            post(|headers: axum::http::HeaderMap| async move {
+                assert!(
+                    headers["authorization"]
+                        .to_str()
+                        .unwrap()
+                        .starts_with("Basic ")
+                );
+                axum::Json(json!({"id":"ses_1"}))
+            }),
+        )
+        .route(
+            "/session/ses_1/message",
+            post(
+                |axum::Json(body): axum::Json<serde_json::Value>| async move {
+                    assert_eq!(
+                        body["model"],
+                        json!({"providerID":"vendor","modelID":"demo"})
+                    );
+                    axum::Json(json!({"parts":[{"type":"text","text":"ok"}]}))
+                },
+            ),
+        )
+        .route(
+            "/session/ses_1",
+            axum::routing::delete(move || async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                StatusCode::NO_CONTENT
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let (state, _dir) = make_test_state(json!({"enabled":true,"providers":[],"keys":[],"routes":[]})).await;
+    let result = super::native_route_test::probe_chat(
+        &state,
+        super::compatible_exit::Exit::Direct {},
+        &ModelRecord {
+            upstream_id: "vendor/demo".into(),
+            ..Default::default()
+        },
+        &json!({"kind":"opencode","baseUrl":base,"apiKey":"fixture"}),
+        now_ms(),
+    )
+    .await;
+    assert_eq!(result.1, "ok");
+    assert_eq!(deleted.load(Ordering::SeqCst), 1);
+}
