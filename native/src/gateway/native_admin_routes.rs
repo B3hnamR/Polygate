@@ -168,25 +168,18 @@ pub async fn try_handle(
                         })
                         .count()
                 });
-            let providers_count = enabled_provider_ids.len();
             let unread_notices =
                 super::native_notifications::list_notices(&state.backend.state_dir)
                     .get("unread")
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
-            let mut issues = Vec::new();
-            if providers_count == 0 {
-                issues.push(json!({
-                    "code": "no_provider",
-                    "message": "No enabled providers",
-                    "page": "Providers",
-                }));
-            }
+            let report=super::native_readiness::evaluate(&raw,&models_list,now,state.backend.started.elapsed().as_secs()<30);
+            let issues=&report["issues"];
             let ready_state = if !enabled {
                 "paused"
-            } else if !issues.is_empty() {
+            } else if issues.as_array().is_some_and(|a|!a.is_empty()) {
                 "attention"
-            } else {
+            } else if report["starting"]==true { "starting" } else {
                 "ready"
             };
             let logs = state.metrics.recent_logs(100);
@@ -380,7 +373,7 @@ pub async fn try_handle(
             Some(ok_json(json!({
                 "settings": public,
                 "surfsharkEnabled": surfshark_enabled,
-                "inboxWarnings": [],
+                "inboxWarnings": super::native_readiness::inbox(&raw),
                 "poolCounts": state.providers.pool_counts(now),
                 "models": models_list,
                 "logs": logs,
@@ -395,8 +388,8 @@ pub async fn try_handle(
                     "ready": ready_state == "ready",
                     "state": ready_state,
                     "issues": issues,
-                    "checklist": [],
-                    "acknowledged": 0,
+                    "checklist": report["checklist"],
+                    "acknowledged": report["acknowledged"],
                     "enabled": enabled,
                     "models": usable_models_count,
                     "routes": routes_count,

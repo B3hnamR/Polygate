@@ -141,7 +141,7 @@ fn severity_rank(item: &Value) -> u8 {
     }
 }
 
-fn convert(input: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn convert(input: &[u8]) -> Option<Vec<u8>> {
     let result = match serde_json::from_slice::<Request>(input).ok()? {
         Request::AgentRecovery { input } => {
             let mut items = Vec::new();
@@ -320,19 +320,6 @@ fn convert(input: &[u8]) -> Option<Vec<u8>> {
         }
     };
     serde_json::to_vec(&result).ok()
-}
-
-/// # Safety
-/// Caller keeps readable input and separate writable output live during the call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn pg_checklist_policy_v1(
-    input: *const u8,
-    len: u64,
-    out: *mut u8,
-    capacity: u64,
-) -> i32 {
-    // SAFETY: disjoint buffers as required by the caller contract.
-    unsafe { crate::provider_bridge::transform(convert, input, len, out, capacity) }
 }
 
 #[cfg(test)]

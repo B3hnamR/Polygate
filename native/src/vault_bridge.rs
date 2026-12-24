@@ -11,6 +11,20 @@ mod browser_policy;
 mod catalog_bridge;
 #[path = "gateway/checklist_policy.rs"]
 mod checklist_policy;
+/// # Safety
+/// Caller keeps readable input and separate writable output live during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pg_checklist_policy_v1(
+    input: *const u8,
+    len: u64,
+    out: *mut u8,
+    capacity: u64,
+) -> i32 {
+    // SAFETY: disjoint buffers as required by the caller contract.
+    unsafe { crate::provider_bridge::transform(checklist_policy::convert, input, len, out, capacity) }
+}
+
+
 #[path = "gateway/checks_policy.rs"]
 mod checks_policy;
 #[path = "providers/openai/chat.rs"]
