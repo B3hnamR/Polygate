@@ -518,30 +518,10 @@ pub(super) async fn threads_delete(state: &StandaloneState, val: &Value, now: u6
     ok_json(json!({ "ok": true }))
 }
 
-pub(super) fn workspace_reconcile(state: &StandaloneState) -> Response {
-    let mut settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-    let had_pending = settings
-        .pointer("/freebuff/pending")
-        .is_some_and(|v| !v.is_null());
-    let reconciled = if had_pending { 1usize } else { 0usize };
-    if had_pending
-        && let Some(root) = settings.as_object_mut()
-        && let Some(fb) = root.entry("freebuff").or_insert_with(|| json!({})).as_object_mut()
-    {
-        fb.insert("pending".into(), Value::Null);
+pub(super) async fn workspace_reconcile(state:&StandaloneState,clear:bool)->Response{
+    let settings=crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+    match super::native_workspace::reconcile(state,&settings,clear).await{
+        Ok(result)=>ok_json(merge_snapshot(freebuff_snapshot(state,&settings),json!({"ok":true,"result":result}))),
+        Err((code,message))=>super::direct::json_response(StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY),json!({"error":message})),
     }
-    let snap = settings.clone();
-    if had_pending {
-        let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
-    }
-    ok_json(merge_snapshot(
-        freebuff_snapshot(state, &snap),
-        json!({
-            "ok": true,
-            "result": {
-                "hadPending": had_pending,
-                "reconciled": reconciled,
-            }
-        }),
-    ))
 }

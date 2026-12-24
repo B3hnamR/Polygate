@@ -258,10 +258,7 @@ pub(super) fn freebuff_snapshot(state: &StandaloneState, settings: &Value) -> Va
         .and_then(|d| d.get("registrations"))
         .and_then(Value::as_object)
         .map_or(0, |m| m.len());
-    let pending = fb
-        .and_then(|f| f.get("pending"))
-        .cloned()
-        .unwrap_or(Value::Null);
+    let pending=super::native_workspace::pending(&state.backend.state_dir,settings);
     let device_pub = fb
         .and_then(|f| f.get("deviceKey"))
         .and_then(|d| d.get("publicKey"))

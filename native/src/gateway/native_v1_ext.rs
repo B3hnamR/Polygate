@@ -29,7 +29,7 @@ fn err_resp(status: StatusCode, kind: &str, message: &str) -> Response {
     )
 }
 
-fn provider_exit(state:&StandaloneState,settings:&Value,kind:&str)->Result<(String,super::compatible_exit::Exit),String>{
+pub(super) fn provider_exit(state:&StandaloneState,settings:&Value,kind:&str)->Result<(String,super::compatible_exit::Exit),String>{
     let p=settings["providers"].as_array().into_iter().flatten().find(|p|p["enabled"]==true&&(p["kind"]==kind||p["id"]==kind)).ok_or("No enabled provider")?;
     let mut config=p.clone();
     if config["routeId"].is_null()&&config["routes"].is_null(){config["routeId"]=settings[kind]["routeId"].clone();}
@@ -427,7 +427,7 @@ async fn handle_freebuff_tool(state: &StandaloneState, sub_path: &str, body: Bod
 }
 
 async fn handle_agent_turn(state: &StandaloneState, key: &ClientKey, body: Body) -> Response {
-    let (settings, base, token) = match freebuff_config(state) {
+    let (settings, _, _) = match freebuff_config(state) {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -479,6 +479,7 @@ async fn handle_agent_turn(state: &StandaloneState, key: &ClientKey, body: Body)
     if obj
         .keys()
         .any(|k| !matches!(k.as_str(), "workspace_id" | "prompt" | "stream"))
+        || obj.get("stream").is_some_and(|v|!v.is_boolean())
         || obj.get("workspace_id").and_then(Value::as_str) != Some(expected_ws)
     {
         return err_resp(
@@ -499,41 +500,22 @@ async fn handle_agent_turn(state: &StandaloneState, key: &ClientKey, body: Body)
             "prompt must be a non-empty string",
         );
     };
-    if token.is_empty() {
-        return err_resp(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "models_unavailable",
-            "No enabled Freebuff bearer account available",
-        );
-    }
-    let Ok((_,exit))=provider_exit(state,&settings,"freebuff")
-    else {
-        return err_resp(StatusCode::BAD_GATEWAY, "route_unavailable", "Route unavailable");
+    let Ok((_,exit))=provider_exit(state,&settings,"freebuff") else {
+        return err_resp(StatusCode::BAD_GATEWAY,"route_unavailable","Route unavailable");
     };
-    let url = format!("{base}/api/v1/agent-runs");
-    let Ok(req) = super::native_exit_resolver::request_for_exit(
-        &state.backend.client,
-        &exit,
-        reqwest::Method::POST,
-        &url,
-    ) else {
-        return err_resp(StatusCode::BAD_GATEWAY, "upstream_error", "Request build failed");
-    };
-    match req
-        .bearer_auth(&token)
-        .header("x-codebuff-api-key", &token)
-        .timeout(Duration::from_secs(60))
-        .json(&json!({ "workspaceId": expected_ws, "prompt": prompt, "model": model }))
-        .send()
-        .await
-    {
-        Ok(r) => {
-            let st = StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-            let txt = r.text().await.unwrap_or_default();
-            let val: Value = serde_json::from_str(&txt).unwrap_or_else(|_| json!({ "raw": txt }));
-            super::direct::json_response(st, val)
+    let failed=|(status,message)|err_resp(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),"workspace_error",message);
+    match super::native_workspace::start(&state.backend.state_dir,&exit,&settings,prompt).await {
+        Err(e)=>failed(e),
+        Ok(turn) if doc["stream"]==false=>match turn.collect().await {
+            Ok(v)=>super::direct::json_response(StatusCode::OK,v),
+            Err(e)=>failed(e)
+        },
+        Ok(turn)=>{
+            let mut r=Response::new(turn.stream(false));
+            r.headers_mut().insert(header::CONTENT_TYPE,axum::http::HeaderValue::from_static("text/event-stream"));
+            r.headers_mut().insert(header::CACHE_CONTROL,axum::http::HeaderValue::from_static("no-cache"));
+            r
         }
-        Err(e) => err_resp(StatusCode::BAD_GATEWAY, "upstream_error", &e.to_string()),
     }
 }
 

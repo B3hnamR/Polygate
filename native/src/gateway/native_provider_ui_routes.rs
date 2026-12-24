@@ -75,6 +75,12 @@ fn provider_summary(state: &StandaloneState, provider: &str) -> Response {
 use super::native_provider_snapshots::{deepai_snapshot, freebuff_snapshot, merge_snapshot};
 
 fn save_freebuff_settings(state: &StandaloneState, val: Value) -> Response {
+    if val["workspace"].get("pendingPath").is_some(){
+        let root=&state.backend.state_dir;
+        let old=crate::storage::load_settings(root).unwrap_or_default();
+        let Ok(next)=super::native_workspace::journal_path(root,&json!({"freebuff":val})) else{return bad_req("Use a JSON filename for the workspace journal")};
+        if super::native_workspace::journal_path(root,&old).is_ok_and(|p|p!=next&&p.exists()){return bad_req("Reconcile pending workspace run before changing journal")}
+    }
     const MASK: &str = "••••••••";
     let mut snapshot = Value::Null;
     let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {

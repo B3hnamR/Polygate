@@ -573,23 +573,7 @@ pub async fn try_handle(
             Some(super::native_freebuff_actions::threads_delete(state, &val, now).await)
         }
         (&Method::POST, "/admin/freebuff/workspace/clear-pending") => {
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            if let Some(root) = settings.as_object_mut() {
-                let fb = root.entry("freebuff").or_insert_with(|| json!({}));
-                if let Some(obj) = fb.as_object_mut() {
-                    obj.insert("pending".into(), Value::Null);
-                }
-            }
-            let snap = settings.clone();
-            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-                return Some(bad_req("save_failed"));
-            }
-            Some(ok_json(merge_snapshot(
-                freebuff_snapshot(state, &snap),
-                json!({ "ok": true }),
-            )))
+            Some(super::native_freebuff_actions::workspace_reconcile(state,true).await)
         }
         (&Method::POST, "/admin/freebuff/tools/run") => {
             let val = match read_json(body).await {
@@ -685,7 +669,7 @@ pub async fn try_handle(
             }
         }
         (&Method::POST, "/admin/freebuff/workspace/reconcile") => {
-            Some(super::native_freebuff_actions::workspace_reconcile(state))
+            Some(super::native_freebuff_actions::workspace_reconcile(state,false).await)
         }
         _ => None,
     }

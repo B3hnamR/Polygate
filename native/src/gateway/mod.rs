@@ -68,6 +68,7 @@ mod native_agent_terminal;
 mod native_agent_tools;
 mod checklist_policy;
 mod native_readiness;
+mod native_workspace;
 mod native_agent_input;
 mod native_agent_turn;
 mod native_agent_ui_routes;
