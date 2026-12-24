@@ -398,42 +398,136 @@ impl MetricsStore {
     }
 
     pub fn relay_report_json(&self, days: u64, now_ms: u64) -> Value {
-        let cutoff = now_ms.saturating_sub(days.max(1) * 86_400_000);
+        self.relay_report_with_settings(days, now_ms, None)
+    }
+
+    pub fn relay_report_with_settings(
+        &self,
+        days: u64,
+        now_ms: u64,
+        settings: Option<&Value>,
+    ) -> Value {
+        let days = days.clamp(1, 90);
+        let cutoff = now_ms.saturating_sub(days * 86_400_000);
         let rows = self.inner.lock().map_or_else(
             |_| Vec::new(),
             |g| g.iter().filter(|r| r.time >= cutoff).cloned().collect(),
         );
-        type RouteAgg = (u64, u64, u64, BTreeMap<u64, (u64, u64)>);
-        let mut by_route: BTreeMap<String, RouteAgg> = BTreeMap::new();
+        #[derive(Default)]
+        struct RelayAgg {
+            requests: u64,
+            errors: u64,
+            ok: u64,
+            refused: u64,
+            used_up: u64,
+            redirected: u64,
+            failed: u64,
+            ms_sum: u64,
+            daily: BTreeMap<u64, (u64, u64)>,
+        }
+        let mut by_route: BTreeMap<String, RelayAgg> = BTreeMap::new();
+        let mut route_meta: BTreeMap<String, (String, String, String, bool)> = BTreeMap::new();
+        if let Some(arr) = settings
+            .and_then(|s| s.get("routes"))
+            .and_then(Value::as_array)
+        {
+            for r in arr {
+                let Some(id) = r.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                if r.get("kind").and_then(Value::as_str) == Some("relay") {
+                    let name = r
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(id)
+                        .to_owned();
+                    let region = r
+                        .pointer("/deployed/region")
+                        .or_else(|| r.get("region"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let url = r.get("url").and_then(Value::as_str).unwrap_or("");
+                    let platform = r
+                        .pointer("/deployed/platform")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| infer_relay_platform_from_url(url))
+                        .to_owned();
+                    let enabled = r.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                    route_meta.insert(id.to_owned(), (name, region, platform, enabled));
+                    by_route.entry(id.to_owned()).or_default();
+                }
+            }
+        }
         for r in &rows {
             if r.route.is_empty() || r.route == "direct" {
                 continue;
             }
             let day = (r.time / 86_400_000) * 86_400_000;
             let entry = by_route.entry(r.route.clone()).or_default();
-            entry.0 += 1;
-            if r.status >= 400 {
-                entry.1 += 1;
+            entry.requests += 1;
+            entry.ms_sum += r.ms;
+            match r.status {
+                200..=299 => entry.ok += 1,
+                300..=399 => entry.redirected += 1,
+                401 | 403 => entry.refused += 1,
+                429 => entry.used_up += 1,
+                _ => entry.failed += 1,
             }
-            entry.2 += r.ms;
-            let d = entry.3.entry(day).or_default();
+            if r.status >= 400 || r.status == 0 {
+                entry.errors += 1;
+            }
+            let d = entry.daily.entry(day).or_default();
             d.0 += 1;
-            if r.status >= 400 {
+            if r.status >= 400 || r.status == 0 {
                 d.1 += 1;
             }
         }
         let relays: Vec<Value> = by_route
             .into_iter()
-            .map(|(id, (requests, errors, ms_sum, daily_map))| {
-                let daily: Vec<Value> = daily_map
+            .map(|(id, agg)| {
+                let (name, region, platform, enabled) =
+                    route_meta.remove(&id).unwrap_or_else(|| {
+                        (id.clone(), String::new(), String::new(), true)
+                    });
+                let active_days = agg.daily.len() as u64;
+                let (tone, advice) = if agg.requests == 0 {
+                    ("neutral", "No traffic in this window")
+                } else if agg.ok == 0 && (agg.failed > 0 || agg.refused > 0 || agg.redirected > 0) {
+                    (
+                        "bad",
+                        "Has not worked in this window — consider removing and deploying another region",
+                    )
+                } else if agg.ok > 0
+                    && (agg.failed + agg.refused + agg.redirected) * 2 >= agg.requests
+                {
+                    ("warn", "Mixed results lately")
+                } else {
+                    ("good", "Working normally")
+                };
+                let daily: Vec<Value> = agg
+                    .daily
                     .into_iter()
                     .map(|(day, (req, err))| json!({ "day": day, "requests": req, "errors": err }))
                     .collect();
                 json!({
                     "id": id,
-                    "requests": requests,
-                    "errors": errors,
-                    "avgMs": ms_sum / requests.max(1),
+                    "name": name,
+                    "region": region,
+                    "platform": platform,
+                    "enabled": enabled,
+                    "ok": agg.ok,
+                    "refused": agg.refused,
+                    "usedUp": agg.used_up,
+                    "redirected": agg.redirected,
+                    "failed": agg.failed,
+                    "activeDays": active_days,
+                    "tone": tone,
+                    "advice": advice,
+                    "requests": agg.requests,
+                    "errors": agg.errors,
+                    "avgMs": agg.ms_sum / agg.requests.max(1),
                     "daily": daily,
                 })
             })
@@ -536,6 +630,25 @@ impl MetricsStore {
     }
 }
 
+pub(crate) fn infer_relay_platform_from_url(url: &str) -> &'static str {
+    let lower = url.to_ascii_lowercase();
+    if lower.contains("workers.dev") {
+        "cloudflare"
+    } else if lower.contains("vercel.app") {
+        "vercel"
+    } else if lower.contains("deno.dev") {
+        "deno"
+    } else if lower.contains("netlify.app") {
+        "netlify"
+    } else if lower.contains("render.com") {
+        "render"
+    } else if lower.contains("fly.dev") {
+        "fly"
+    } else {
+        ""
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -585,6 +698,64 @@ mod tests {
         assert_eq!(u["totals"]["requests"], 2);
         assert_eq!(u["totals"]["errors"], 1);
         assert_eq!(store.find("r2").unwrap().status, 502);
+        store.record(RequestRecord {
+            id: "rel1".into(),
+            time: 1_700_000_005_000,
+            model: "m1".into(),
+            provider: "opencode".into(),
+            protocol: "openai".into(),
+            key: "dev-key".into(),
+            route: "cf-eu".into(),
+            status: 200,
+            ms: 120,
+            input_tokens: 1,
+            output_tokens: 1,
+            error: String::new(),
+            has_detail: false,
+        });
+        store.record(RequestRecord {
+            id: "rel2".into(),
+            time: 1_700_000_006_000,
+            model: "m1".into(),
+            provider: "opencode".into(),
+            protocol: "openai".into(),
+            key: "dev-key".into(),
+            route: "cf-eu".into(),
+            status: 429,
+            ms: 90,
+            input_tokens: 1,
+            output_tokens: 0,
+            error: "rate".into(),
+            has_detail: false,
+        });
+        let settings = json!({
+            "routes": [
+                {
+                    "id": "cf-eu",
+                    "name": "EU Relay",
+                    "kind": "relay",
+                    "url": "https://eu-relay.example.workers.dev",
+                    "enabled": true,
+                    "deployed": { "region": "fra", "platform": "cloudflare" }
+                }
+            ]
+        });
+        let rep = store.relay_report_with_settings(30, 1_700_000_010_000, Some(&settings));
+        assert_eq!(rep["days"], 30);
+        let r0 = &rep["relays"][0];
+        assert_eq!(r0["id"], "cf-eu");
+        assert_eq!(r0["name"], "EU Relay");
+        assert_eq!(r0["region"], "fra");
+        assert_eq!(r0["platform"], "cloudflare");
+        assert_eq!(r0["enabled"], true);
+        assert_eq!(r0["ok"], 1);
+        assert_eq!(r0["usedUp"], 1);
+        assert_eq!(r0["refused"], 0);
+        assert_eq!(r0["redirected"], 0);
+        assert_eq!(r0["failed"], 0);
+        assert_eq!(r0["activeDays"], 1);
+        assert_eq!(r0["tone"], "good");
+        assert!(r0["advice"].as_str().is_some_and(|s| !s.is_empty()));
         store.clear();
         assert_eq!(store.recent_logs(10).len(), 0);
     }

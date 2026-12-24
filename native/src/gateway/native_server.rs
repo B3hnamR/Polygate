@@ -657,6 +657,22 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             .unwrap_or(30);
         return super::direct::json_response(StatusCode::OK, state.metrics.usage_json(days));
     }
+    if method == Method::GET && path == "/admin/relays/report" {
+        let days = parts
+            .uri
+            .query()
+            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("days=")))
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(7)
+            .clamp(1, 90);
+        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        return super::direct::json_response(
+            StatusCode::OK,
+            state
+                .metrics
+                .relay_report_with_settings(days, now_ms(), Some(&settings)),
+        );
+    }
     if method == Method::GET && path == "/admin/request" {
         let id = parts
             .uri

@@ -505,6 +505,21 @@ pub async fn try_handle(
             let mode = raw.get("mode").and_then(Value::as_str).unwrap_or("off");
             let domain = raw.get("domain").and_then(Value::as_str).unwrap_or("");
             let ip = raw.get("ip").and_then(Value::as_str).unwrap_or("");
+            let port = raw.get("port").and_then(Value::as_u64).unwrap_or(443);
+            let http_port = raw.get("httpPort").and_then(Value::as_u64).unwrap_or(80);
+            let redirect = raw
+                .get("redirect")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let staging = raw.get("staging").and_then(Value::as_bool).unwrap_or(false);
+            let issued_at = raw.get("issuedAt").cloned().unwrap_or(json!(0));
+            let expires_at = raw.get("expiresAt").and_then(Value::as_u64).unwrap_or(0);
+            let now = now_ms();
+            let days_left = if expires_at > now {
+                ((expires_at - now) / 86_400_000) as i64
+            } else {
+                raw.get("daysLeft").and_then(Value::as_i64).unwrap_or(0)
+            };
             let has_cert = raw
                 .get("certPem")
                 .and_then(Value::as_str)
@@ -513,7 +528,31 @@ pub async fn try_handle(
                 .get("keyPem")
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.is_empty());
-            let url = raw.get("url").and_then(Value::as_str).unwrap_or("");
+            let host = if !domain.is_empty() { domain } else { ip };
+            let raw_url = raw.get("url").and_then(Value::as_str).unwrap_or("");
+            let url = if !raw_url.is_empty() {
+                raw_url.to_owned()
+            } else if mode != "off" && !host.is_empty() {
+                if port == 443 {
+                    format!("https://{host}")
+                } else {
+                    format!("https://{host}:{port}")
+                }
+            } else {
+                String::new()
+            };
+            let raw_http_url = raw.get("httpUrl").and_then(Value::as_str).unwrap_or("");
+            let http_url = if !raw_http_url.is_empty() {
+                raw_http_url.to_owned()
+            } else if !host.is_empty() {
+                if http_port == 80 {
+                    format!("http://{host}")
+                } else {
+                    format!("http://{host}:{http_port}")
+                }
+            } else {
+                String::new()
+            };
             let (rt_active, rt_addr, rt_err) = super::native_tls_server::runtime_status();
             let last_error = if !rt_err.is_empty() {
                 rt_err
@@ -530,18 +569,23 @@ pub async fn try_handle(
                 "domain": domain,
                 "ip": ip,
                 "email": raw.get("email").and_then(Value::as_str).unwrap_or(""),
-                "port": raw.get("port").and_then(Value::as_u64).unwrap_or(443),
-                "httpPort": raw.get("httpPort").and_then(Value::as_u64).unwrap_or(80),
+                "port": port,
+                "httpPort": http_port,
+                "redirect": redirect,
+                "staging": staging,
                 "hsts": raw.get("hsts").and_then(Value::as_bool).unwrap_or(false),
                 "certSet": has_cert,
                 "keySet": has_key,
                 "certPem": if has_cert { "••••••••" } else { "" },
                 "keyPem": if has_key { "••••••••" } else { "" },
-                "daysLeft": raw.get("daysLeft").and_then(Value::as_i64).unwrap_or(0),
+                "issuedAt": issued_at,
+                "expiresAt": expires_at,
+                "daysLeft": days_left,
                 "issuer": raw.get("issuer").and_then(Value::as_str).unwrap_or(""),
                 "lastError": last_error,
                 "publicIp": raw.get("publicIp").and_then(Value::as_str).unwrap_or(""),
                 "url": url,
+                "httpUrl": http_url,
                 "job": {
                     "running": false,
                     "steps": [],
@@ -558,6 +602,7 @@ pub async fn try_handle(
             };
             let state_dir = state.backend.state_dir.clone();
             let mut pem_to_write: Option<(String, String)> = None;
+            let mut applied_mode = String::from("off");
             let res = crate::storage::update_settings(&state_dir, |settings| {
                 let root = settings.as_object_mut().ok_or("corrupt_settings")?;
                 let slot = root.entry("https").or_insert_with(|| json!({}));
@@ -574,16 +619,27 @@ pub async fn try_handle(
                     *slot = val;
                 }
                 let mode = slot.get("mode").and_then(Value::as_str).unwrap_or("off");
-                if matches!(mode, "manual" | "acme") {
+                applied_mode = mode.to_owned();
+                if mode == "ip" {
+                    let ip_val = slot.get("ip").and_then(Value::as_str).unwrap_or("").trim();
+                    if ip_val.parse::<std::net::Ipv4Addr>().is_err() {
+                        return Err("invalid_ip");
+                    }
+                } else if matches!(mode, "manual" | "custom" | "acme" | "domain") {
                     let mut check = slot.clone();
                     if let Some(co) = check.as_object_mut() {
                         co.entry("hsts").or_insert(json!(false));
+                        if mode == "custom" {
+                            co.insert("mode".into(), json!("manual"));
+                        } else if mode == "domain" {
+                            co.insert("mode".into(), json!("acme"));
+                        }
                     }
                     if let Ok(cfg) = serde_json::from_value::<HttpsConfig>(check) {
                         native_https::validate_https_config(&cfg)?;
                     }
                 }
-                if mode == "manual"
+                if matches!(mode, "manual" | "custom")
                     && let (Some(cert), Some(key)) = (
                         slot.get("certPem").and_then(Value::as_str),
                         slot.get("keyPem").and_then(Value::as_str),
@@ -603,7 +659,28 @@ pub async fn try_handle(
                     {
                         return Some(bad_req(e));
                     }
-                    let _ = super::native_tls_server::reload_registered(&state_dir).await;
+                    if matches!(applied_mode.as_str(), "domain" | "ip" | "acme") {
+                        let (code, acme_body) = super::native_acme::renew_from_settings(
+                            &state.backend.client,
+                            &state_dir,
+                        )
+                        .await;
+                        if code >= 400
+                            || acme_body.get("ok").and_then(Value::as_bool) != Some(true)
+                        {
+                            let status =
+                                StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
+                            return Some(super::direct::json_response(status, acme_body));
+                        }
+                    }
+                    if let Err(e) = super::native_tls_server::reload_registered(&state_dir).await
+                        && applied_mode != "off"
+                    {
+                        return Some(super::direct::json_response(
+                            StatusCode::BAD_REQUEST,
+                            json!({ "ok": false, "error": e }),
+                        ));
+                    }
                     Some(ok_json(json!({ "ok": true })))
                 }
                 Ok(Err(e)) => Some(bad_req(e)),

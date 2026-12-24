@@ -505,6 +505,104 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .unwrap();
     assert_eq!(rep["days"], 7);
     assert!(rep["relays"].is_array());
+    let rep30: Value = client
+        .get(format!("{base}/admin/relays/report?days=30"))
+        .header("authorization", auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(rep30["days"], 30);
+
+    // Wave 2C: proxy import honors proto + ip:port:user:pass, and sources get generated IDs.
+    let imp: Value = client
+        .post(format!("{base}/admin/proxies/import"))
+        .header("authorization", auth)
+        .json(&json!({
+            "proto": "socks5",
+            "text": "127.0.0.1:1081\n127.0.0.1:1082:u:p"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(imp["imported"], 2);
+    let srcs: Value = client
+        .post(format!("{base}/admin/proxies/sources"))
+        .header("authorization", auth)
+        .json(&json!({ "sources": [{ "name": "List A", "url": "https://example.com/p.txt" }] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        srcs["sources"][0]["id"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("src-"))
+    );
+    client
+        .post(format!("{base}/admin/proxies/remove"))
+        .header("authorization", auth)
+        .json(&json!({ "all": true }))
+        .send()
+        .await
+        .unwrap();
+
+    // Wave 2C: HTTPS GET returns computed url/httpUrl/daysLeft/redirect/staging and custom mode persists.
+    let future_exp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 10 * 86_400_000;
+    let apply_https: Value = client
+        .post(format!("{base}/admin/https/apply"))
+        .header("authorization", auth)
+        .json(&json!({
+            "mode": "custom",
+            "domain": "gw.example.com",
+            "port": 8443,
+            "httpPort": 8080,
+            "redirect": true,
+            "staging": true,
+            "expiresAt": future_exp,
+            "certPem": "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n",
+            "keyPem": "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----\n"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(apply_https["ok"], true);
+    let https_get: Value = client
+        .get(format!("{base}/admin/https"))
+        .header("authorization", auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(https_get["mode"], "custom");
+    assert_eq!(https_get["redirect"], true);
+    assert_eq!(https_get["staging"], true);
+    assert_eq!(https_get["url"], "https://gw.example.com:8443");
+    assert_eq!(https_get["httpUrl"], "http://gw.example.com:8080");
+    assert!(https_get["daysLeft"].as_i64().unwrap_or(0) >= 9);
+    client
+        .post(format!("{base}/admin/https/disable"))
+        .header("authorization", auth)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
     let fix: Value = client
         .post(format!("{base}/admin/deepai/routing/fix"))
         .header("authorization", auth)

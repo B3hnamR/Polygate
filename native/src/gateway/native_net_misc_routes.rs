@@ -340,12 +340,6 @@ pub async fn try_handle(
                 "total": state.proxies.total_count(),
             })))
         }
-        (&Method::GET, "/admin/relays/report") => {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64);
-            Some(ok_json(state.metrics.relay_report_json(7, now)))
-        }
         (&Method::POST, "/admin/relays/remove") => {
             let val = match read_json(body).await {
                 Ok(v) => v,

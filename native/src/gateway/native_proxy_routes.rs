@@ -27,6 +27,27 @@ fn ok_json(v: Value) -> Response {
     super::direct::json_response(StatusCode::OK, v)
 }
 
+fn normalize_proxy_candidate(raw: &str, default_proto: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains("://") {
+        return trimmed.to_owned();
+    }
+    if !trimmed.contains('@') {
+        let parts: Vec<&str> = trimmed.split(':').collect();
+        if parts.len() == 4
+            && !parts[0].is_empty()
+            && parts[1].parse::<u16>().is_ok()
+            && !parts[2].is_empty()
+        {
+            return format!(
+                "{default_proto}://{}:{}@{}:{}",
+                parts[2], parts[3], parts[0], parts[1]
+            );
+        }
+    }
+    format!("{default_proto}://{trimmed}")
+}
+
 pub async fn try_handle(
     state: &StandaloneState,
     method: &Method,
@@ -39,20 +60,29 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
+            let proto = val
+                .get("proto")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| matches!(s.as_str(), "http" | "https" | "socks4" | "socks5" | "socks5h"))
+                .unwrap_or_else(|| "http".to_owned());
             let mut added = 0usize;
             let mut candidates: Vec<String> = Vec::new();
             if let Some(text) = val.get("text").and_then(Value::as_str) {
                 for line in text.lines() {
                     let t = line.trim();
                     if !t.is_empty() && !t.starts_with('#') {
-                        candidates.push(t.to_owned());
+                        candidates.push(normalize_proxy_candidate(t, &proto));
                     }
                 }
             }
             if let Some(arr) = val.get("proxies").and_then(Value::as_array) {
                 for item in arr {
                     if let Some(u) = item.as_str() {
-                        candidates.push(u.trim().to_owned());
+                        let t = u.trim();
+                        if !t.is_empty() {
+                            candidates.push(normalize_proxy_candidate(t, &proto));
+                        }
                     }
                 }
             }
@@ -150,7 +180,7 @@ pub async fn try_handle(
                         .and_then(Value::as_bool)
                 })
                 .unwrap_or(true);
-            let sources = val
+            let mut sources = val
                 .get("sources")
                 .cloned()
                 .or_else(|| {
@@ -160,6 +190,20 @@ pub async fn try_handle(
                         .cloned()
                 })
                 .unwrap_or_else(|| json!([]));
+            if let Some(arr) = sources.as_array_mut() {
+                for item in arr.iter_mut() {
+                    if let Some(obj) = item.as_object_mut() {
+                        let missing = obj
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .is_none_or(|s| s.trim().is_empty());
+                        if missing {
+                            let short = uuid::Uuid::new_v4().simple().to_string();
+                            obj.insert("id".into(), json!(format!("src-{}", &short[..8])));
+                        }
+                    }
+                }
+            }
             if let Some(root) = settings.as_object_mut() {
                 root.insert(
                     "proxyLists".into(),

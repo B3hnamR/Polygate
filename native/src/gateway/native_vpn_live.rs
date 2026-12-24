@@ -507,6 +507,63 @@ pub async fn handle_relay_deploy(
 }
 
 /// Shared handler for `POST /admin/relays/update`.
+fn infer_relay_platform_and_name(route: &Value, val: &Value) -> (String, String) {
+    let url = route.get("url").and_then(Value::as_str).unwrap_or("");
+    let host = url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .unwrap_or_default();
+    let platform = route
+        .pointer("/deployed/platform")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            val.get("platform")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| super::native_metrics::infer_relay_platform_from_url(url))
+        .to_owned();
+    let name = route
+        .pointer("/deployed/name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            val.get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_owned)
+        .unwrap_or_else(|| host.split('.').next().unwrap_or("").to_owned());
+    (platform, name)
+}
+
+fn persist_deploy_token(
+    state_dir: &std::path::Path,
+    platform: &str,
+    token: &str,
+    account_id: Option<&str>,
+) {
+    if platform.is_empty() || token.is_empty() {
+        return;
+    }
+    let _ = crate::storage::update_settings(state_dir, |s| {
+        if let Some(root) = s.as_object_mut() {
+            let tokens = root.entry("deployTokens").or_insert_with(|| json!({}));
+            if let Some(map) = tokens.as_object_mut() {
+                map.insert(platform.to_owned(), json!(token));
+            }
+            if let Some(acct) = account_id.filter(|a| !a.trim().is_empty()) {
+                let accts = root.entry("deployAccounts").or_insert_with(|| json!({}));
+                if let Some(map) = accts.as_object_mut() {
+                    map.insert(platform.to_owned(), json!(acct));
+                }
+            }
+        }
+        Ok::<_, ()>(())
+    });
+}
+
 pub async fn handle_relay_update(
     state: &StandaloneState,
     val: Value,
@@ -532,12 +589,14 @@ pub async fn handle_relay_update(
             json!({ "error": "not_found" }),
         );
     };
-    let Some(deployed) = route.get("deployed") else {
+    let deployed = route.get("deployed");
+    let (platform, inferred_name) = infer_relay_platform_and_name(&route, &val);
+    if platform.is_empty() {
         return (
             axum::http::StatusCode::BAD_REQUEST,
             json!({ "error": "Polygate did not deploy this relay, so it cannot update it." }),
         );
-    };
+    }
     let Some(access) = route
         .get("token")
         .and_then(Value::as_str)
@@ -548,12 +607,8 @@ pub async fn handle_relay_update(
             json!({ "error": "This relay has no access token saved, so it cannot be updated." }),
         );
     };
-    let platform = deployed
-        .get("platform")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
     let use_saved = val.get("useSaved").and_then(Value::as_bool) == Some(true);
+    let remember = val.get("remember").and_then(Value::as_bool) == Some(true);
     let token = if use_saved {
         settings
             .get("deployTokens")
@@ -575,34 +630,31 @@ pub async fn handle_relay_update(
         .map(str::to_owned)
         .or_else(|| {
             deployed
-                .get("account")
+                .and_then(|d| d.get("account"))
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         });
     let input = DeployInput {
-        platform,
-        token,
-        name: deployed
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        platform: platform.clone(),
+        token: token.clone(),
+        name: (!inferred_name.is_empty()).then_some(inferred_name),
         region: deployed
-            .get("region")
+            .and_then(|d| d.get("region"))
             .and_then(Value::as_str)
             .map(str::to_owned),
         team_id: deployed
-            .get("team")
+            .and_then(|d| d.get("team"))
             .and_then(Value::as_str)
             .map(str::to_owned),
         runtime: deployed
-            .get("runtime")
+            .and_then(|d| d.get("runtime"))
             .and_then(Value::as_str)
             .map(str::to_owned),
-        account_id,
+        account_id: account_id.clone(),
         update: Some(DeployUpdate {
             access: access.to_owned(),
             site_id: deployed
-                .get("siteId")
+                .and_then(|d| d.get("siteId"))
                 .and_then(Value::as_str)
                 .map(str::to_owned),
         }),
@@ -629,6 +681,14 @@ pub async fn handle_relay_update(
     .await
     {
         Ok(r) => {
+            if remember && !token.is_empty() {
+                persist_deploy_token(
+                    &state.backend.state_dir,
+                    &platform,
+                    &token,
+                    account_id.as_deref(),
+                );
+            }
             let next_url = r.url.clone();
             let buffered = r.buffered;
             let reachable = r.reachable;
@@ -667,7 +727,7 @@ pub async fn handle_relay_update(
 }
 
 /// Shared handler for `POST /admin/relays/remove`.
-/// Removes from the cloud platform before deleting the local route when `deployed` metadata exists.
+/// Removes from the cloud platform before deleting the local route when platform+name can be determined.
 pub async fn handle_relay_remove(
     state: &StandaloneState,
     val: Value,
@@ -693,17 +753,15 @@ pub async fn handle_relay_remove(
             json!({ "error": "not_found" }),
         );
     };
-    if let Some(deployed) = route.get("deployed") {
-        let platform = deployed
-            .get("platform")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let name = deployed.get("name").and_then(Value::as_str).unwrap_or("");
-        let use_saved = val.get("useSaved").and_then(Value::as_bool) == Some(true);
+    let deployed = route.get("deployed");
+    let (platform, name) = infer_relay_platform_and_name(&route, &val);
+    let use_saved = val.get("useSaved").and_then(Value::as_bool) == Some(true);
+    let remember = val.get("remember").and_then(Value::as_bool) == Some(true);
+    if !platform.is_empty() && !name.is_empty() {
         let token = if use_saved {
             settings
                 .get("deployTokens")
-                .and_then(|m| m.get(platform))
+                .and_then(|m| m.get(&platform))
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned()
@@ -719,7 +777,11 @@ pub async fn handle_relay_remove(
                 .get("accountId")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
-                .or_else(|| deployed.get("account").and_then(Value::as_str));
+                .or_else(|| {
+                    deployed
+                        .and_then(|d| d.get("account"))
+                        .and_then(Value::as_str)
+                });
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
@@ -741,12 +803,16 @@ pub async fn handle_relay_remove(
                 &state.backend.client,
                 exit,
                 &Endpoints::default(),
-                platform,
+                &platform,
                 &token,
-                name,
-                deployed.get("siteId").and_then(Value::as_str),
+                &name,
+                deployed
+                    .and_then(|d| d.get("siteId"))
+                    .and_then(Value::as_str),
                 acct,
-                deployed.get("team").and_then(Value::as_str),
+                deployed
+                    .and_then(|d| d.get("team"))
+                    .and_then(Value::as_str),
             )
             .await
             {
@@ -755,6 +821,9 @@ pub async fn handle_relay_remove(
                         .unwrap_or(axum::http::StatusCode::BAD_GATEWAY),
                     json!({ "ok": false, "error": msg }),
                 );
+            }
+            if remember {
+                persist_deploy_token(&state.backend.state_dir, &platform, &token, acct);
             }
         }
     }

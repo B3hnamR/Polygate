@@ -621,6 +621,16 @@ pub async fn issue_certificate(
 }
 
 const LETSENCRYPT_DIRECTORY: &str = "https://acme-v02.api.letsencrypt.org/directory";
+const LETSENCRYPT_STAGING_DIRECTORY: &str =
+    "https://acme-staging-v02.api.letsencrypt.org/directory";
+
+pub fn default_directory_url(staging: bool) -> &'static str {
+    if staging {
+        LETSENCRYPT_STAGING_DIRECTORY
+    } else {
+        LETSENCRYPT_DIRECTORY
+    }
+}
 
 fn load_or_create_account_key(state_dir: &Path, directory_url: &str) -> Result<Vec<u8>, String> {
     let dir = tls_dir(state_dir);
@@ -670,12 +680,16 @@ pub async fn renew_from_settings(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    let staging = https
+        .get("staging")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let directory_url = https
         .get("directoryUrl")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(LETSENCRYPT_DIRECTORY)
+        .unwrap_or_else(|| default_directory_url(staging))
         .to_owned();
 
     let (store_id, parsed_ip) = match mode.as_str() {
@@ -809,5 +823,22 @@ pub async fn renew_from_settings(
                 }),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod staging_tests {
+    use super::*;
+
+    #[test]
+    fn default_directory_honors_staging_flag() {
+        assert_eq!(
+            default_directory_url(false),
+            "https://acme-v02.api.letsencrypt.org/directory"
+        );
+        assert_eq!(
+            default_directory_url(true),
+            "https://acme-staging-v02.api.letsencrypt.org/directory"
+        );
     }
 }
