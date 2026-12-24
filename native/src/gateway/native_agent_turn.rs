@@ -55,12 +55,6 @@ pub fn is_busy(session_id: &str) -> bool {
 }
 
 /// Signals any running turn for `session_id` to stop at its next checkpoint.
-pub fn stop_engine() {
-    if let Ok(map)=active_cancels().lock() {
-        for flag in map.values() { flag.store(true,Ordering::SeqCst); }
-    }
-}
-
 pub fn cancel_session(session_id: &str) -> bool {
     if let Ok(map) = active_cancels().lock()
         && let Some(flag) = map.get(session_id)

@@ -140,10 +140,15 @@ pub async fn try_handle(
                     agent_mut(s).ok_or(())?.insert("engineStopped".into(),json!(stop));
                     Ok::<(),()>(())
                 }),Ok(Ok(()))){return Some(bad_req("Cannot save engine state"))}
-                if stop {super::native_agent_turn::stop_engine();}
+
             }
             let s=crate::storage::load_settings(root).unwrap_or_default();
             let running=s["agent"]["engineStopped"]!=true;
+            if !running && path.ends_with("/stop") {
+                for session in load_sessions(&s) {
+                    if let Some(id)=session["id"].as_str(){super::native_agent_turn::cancel_session(id);}
+                }
+            }
             Some(ok_json(json!({"ok":true,"installed":true,"running":running,
                 "state":if running{"running"}else{"stopped"},"version":env!("CARGO_PKG_VERSION"),
                 "problems":[],"backups":s["agentBackups"]==true})))

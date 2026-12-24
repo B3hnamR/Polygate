@@ -651,6 +651,19 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         .unwrap();
     assert_eq!(eng["state"], "running");
     assert_eq!(eng["installed"], true);
+    for (action,expected) in [("stop","stopped"),("start","running")] {
+        let response=client.post(format!("{base}/admin/agent/engine/{action}"))
+            .header("cookie",&cookie_pair).json(&json!({})).send().await.unwrap();
+        assert_eq!(response.status(),200);
+        let status:Value=client.get(format!("{base}/admin/agent/engine"))
+            .header("cookie",&cookie_pair).send().await.unwrap().json().await.unwrap();
+        assert_eq!(status["state"],expected);
+        if action=="stop" {
+            let refused=client.post(format!("{base}/admin/agent/session/prompt"))
+                .header("cookie",&cookie_pair).json(&json!({"id":"fixture","prompt":"hi"})).send().await.unwrap();
+            assert_eq!(refused.status(),409);
+        }
+    }
     let created: Value = client
         .post(format!("{base}/admin/agent/session/create"))
         .header("cookie", &cookie_pair)
