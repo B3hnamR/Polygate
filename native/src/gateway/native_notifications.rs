@@ -240,7 +240,7 @@ mod tests {
         std::fs::write(d.path().join("vault.key"),[0x11u8;32]).unwrap();
         let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url=format!("http://{}/hook",listener.local_addr().unwrap());
-        crate::storage::save_settings(d.path(),json!({"notify":{"webhookUrl":url,"minLevel":"warning"}})).unwrap();
+        crate::storage::save_settings(d.path(),json!({"providers":[],"keys":[],"notify":{"webhookUrl":url,"minLevel":"warning"}})).unwrap();
         let (tx,mut rx)=tokio::sync::mpsc::channel(4);
         let app=Router::new().route("/hook",post(move |axum::Json(v):axum::Json<Value>|async move{
             tx.send(v).await.unwrap();
