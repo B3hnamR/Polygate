@@ -70,7 +70,7 @@ pub fn needs_of(chat: &Value) -> Needs {
 }
 
 fn fits_needs(m: &ModelRecord, needs: Needs) -> bool {
-    if needs.tools && !m.tools {
+    if (needs.images && m.images==Some(false)) || needs.tools && !m.tools {
         return false;
     }
     if needs.tokens > 0 && m.context > 0 && needs.tokens > m.context {
@@ -84,12 +84,24 @@ fn rank_auto(usable: &[ModelRecord], mode: &str, needs: Needs) -> Vec<ModelRecor
     if list.is_empty() {
         list = usable.to_vec();
     }
-    match mode {
-        "auto:fast" => list.sort_by_key(|m| (m.latency == 0, m.latency, m.priority)),
-        "auto:smart" => list.sort_by_key(|m| (!m.reasoning, m.priority, m.latency == 0, m.latency)),
-        _ => list.sort_by_key(|m| (m.priority, m.latency == 0, m.latency)),
-    }
+    if mode=="auto:smart"{list.retain(|m|m.reasoning || m.score>=65);}
+    list.sort_by_key(|m|(m.priority,std::cmp::Reverse(m.score-m.penalty),m.latency==0,m.latency));
+    if mode=="auto:fast"{list.sort_by_key(|m|(m.latency==0,m.latency));}
     list
+}
+
+pub fn resolve_alias<'a>(requested:&'a str,settings:&Value,all:&'a [ModelRecord])->&'a str{
+    if all.iter().any(|m|m.id==requested||m.upstream_id==requested){return requested;}
+    let Some((id,key))=requested.split_once(['/',':']) else{return requested;};
+    if !settings["providers"].as_array().into_iter().flatten().any(|p|p["enabled"]==true&&p["kind"]=="qwenwork"&&p["id"].as_str().is_some_and(|s|s.eq_ignore_ascii_case(id))){return requested;}
+    let lower=key.to_ascii_lowercase();
+    let alias=match lower.as_str(){
+    "flash"|"standard"=>"qwen3.8-flash","pro"=>"glm-5.3","flagship"=>"gpt-6.1-sol",
+    "deepseek-v4.1-flash"=>"deepseek-flash","qwen-3.8-flash"=>"qwen3.8-flash",
+    "qwen-3.8-max"=>"qwen3.8-max","qwen-4-max"=>"qwen4-max","minimax-m3.1"=>"minimax-m3.1-flash","kimi-k3.1"=>"kimi-k3.1-pro",_=>key};
+    let eligible=all.iter().filter(|m|m.provider_id.eq_ignore_ascii_case(id));
+    eligible.clone().find(|m|m.upstream_id.eq_ignore_ascii_case(key)||m.name.eq_ignore_ascii_case(key))
+      .or_else(||eligible.into_iter().find(|m|m.upstream_id==alias)).map_or(requested,|m|m.id.as_str())
 }
 
 /// Expands a requested model string (explicit model, enabled chain, or `"auto"`)
@@ -103,7 +115,7 @@ pub fn expand_candidates(
     selector: &RouteSelector,
     now_ms: f64,
 ) -> (Vec<ModelRecord>, bool) {
-    let req = requested.unwrap_or("").trim();
+    let req = resolve_alias(requested.unwrap_or("").trim(),settings,usable);
     if let Some(chain) = settings
         .get("chains")
         .and_then(Value::as_array)
@@ -130,6 +142,7 @@ pub fn expand_candidates(
                 }
                 continue;
             }
+            let step=resolve_alias(step,settings,usable);
             if let Some(m) = usable
                 .iter()
                 .find(|m| m.id == step || m.upstream_id == step)
@@ -142,19 +155,12 @@ pub fn expand_candidates(
     }
 
     if req.is_empty() || matches!(req, "auto" | "auto:smart" | "auto:fast") {
-        let filtered: Vec<ModelRecord> = {
-            let mut f: Vec<ModelRecord> =
-                usable.iter().filter(|m| fits_needs(m, needs)).cloned().collect();
-            if f.is_empty() {
-                f = usable.to_vec();
-            }
-            f
-        };
-        if matches!(req, "auto:smart" | "auto:fast") {
-            return (rank_auto(&filtered, req, needs), false);
+        let mut picks=rank_auto(usable,req,needs);
+        if matches!(req,""|"auto"){
+            picks=selector.select_candidates(&picks,strategy,Some("auto"),now_ms).0;
         }
-        let (picks, _) = selector.select_candidates(&filtered, strategy, Some("auto"), now_ms);
-        return (picks, false);
+        picks.truncate(if settings["fallback"]==false{1}else{3});
+        return (picks,false);
     }
 
     let (picks, _) = selector.select_candidates(usable, strategy, Some(req), now_ms);

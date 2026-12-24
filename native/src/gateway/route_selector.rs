@@ -32,6 +32,8 @@ pub struct RouteSelector {
 }
 
 impl RouteSelector {
+    pub fn preview(&self)->Self{Self{cursor:AtomicUsize::new(self.cursor.load(Ordering::Relaxed))}}
+
     /// Returns ordered candidate models eligible right now plus reasons for skipped models.
     pub fn select_candidates(
         &self,
@@ -70,7 +72,7 @@ impl RouteSelector {
         if eligible.len() > 1 {
             match strategy {
                 Strategy::Single => {
-                    eligible.sort_by_key(|m| (m.priority, m.latency == 0, m.latency, m.id.clone()));
+                    eligible.sort_by_key(|m| (m.priority, std::cmp::Reverse(m.score-m.penalty),m.latency == 0, m.latency, m.id.clone()));
                 }
                 Strategy::Fastest => {
                     eligible.sort_by_key(|m| (m.latency == 0, m.latency, m.priority));

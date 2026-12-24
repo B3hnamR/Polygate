@@ -340,7 +340,8 @@ pub(super) async fn handle(
 
     let now = now_ms();
     let mut usable = state.models.usable_for_providers(&enabled, now as f64);
-    let asked_for = chat["model"].as_str().unwrap_or_default();
+    let all=state.models.all();
+    let asked_for=super::native_routing::resolve_alias(chat["model"].as_str().unwrap_or_default().trim(),&settings,&all);
     let chain_members: Option<Vec<String>> = settings
         .get("chains")
         .and_then(Value::as_array)
@@ -358,6 +359,22 @@ pub(super) async fn handle(
                         .collect()
                 })
         });
+    if !matches!(asked_for,""|"auto"|"auto:smart"|"auto:fast"){
+        let chain=settings["chains"].as_array().into_iter().flatten().find(|c|c["name"]==asked_for);
+        if chain.is_some_and(|c|c["enabled"]==false){return refuse(StatusCode::NOT_FOUND,"model_not_found","This chain is disabled");}
+        if chain.is_none(){
+            let Some(m)=all.iter().find(|m|m.id==asked_for).or_else(||all.iter().find(|m|m.upstream_id==asked_for)) else{
+                return refuse(StatusCode::NOT_FOUND,"model_not_found","Unknown model. Use a model from /v1/models.");
+            };
+            if !enabled.contains(&m.provider_id.as_str()){return refuse(StatusCode::NOT_FOUND,"model_not_found","Model belongs to a disabled provider");}
+            if !key.may_use(&m.id,&m.upstream_id){return refusal_response(Some(protocol),&forbidden());}
+            if m.cooldown_until>now as f64{
+                let mut err=Refusal::new(StatusCode::TOO_MANY_REQUESTS,"model_paused","Model is cooling down");
+                err.retry_after=(m.cooldown_until as u64).saturating_sub(now).div_ceil(1000).max(1);
+                return refusal_response(Some(protocol),&err);
+            }
+        }
+    }
     let known = if let Some(ref members) = chain_members {
         usable
             .iter()
@@ -381,7 +398,7 @@ pub(super) async fn handle(
         return refusal_response(Some(protocol), &forbidden());
     }
     let needs = super::native_routing::needs_of(&chat);
-    let (mut candidates, _) = super::native_routing::expand_candidates(
+    let (candidates, _) = super::native_routing::expand_candidates(
         &settings,
         &usable,
         chat["model"].as_str(),
@@ -390,11 +407,7 @@ pub(super) async fn handle(
         &state.selector,
         now as f64,
     );
-    let fallback_enabled = settings["fallback"].as_bool().unwrap_or(true);
     let max_retries = settings["retries"].as_u64().unwrap_or(1).clamp(0, 5) as usize;
-    if !fallback_enabled && candidates.len() > 1 {
-        candidates.truncate(1);
-    }
     if candidates.is_empty() {
         return refuse(
             StatusCode::SERVICE_UNAVAILABLE,

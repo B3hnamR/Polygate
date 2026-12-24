@@ -75,9 +75,9 @@ async fn provider_route_policy_controls_real_socks_destinations() {
                 "proxy" => (200, 0, 1),
                 "failOff" => (502, 0, 0),
                 "exhaustOff" => (429, 1, 0),
-                "chainOff" => (429, 1, 0),
+                "chainOff" => (200, 1, 1),
                 "chainOn" => (200, 1, 1),
-                "unknown" => (503, 0, 0),
+                "unknown" => (404, 0, 0),
                 "spread" => (200, (i + 2) / 2, (i + 1) / 2),
                 _ => (503, 0, 0),
             };

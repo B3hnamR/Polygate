@@ -311,7 +311,7 @@ pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response 
         Some(&asked),
         needs,
         strategy,
-        &state.selector,
+        &state.selector.preview(),
         now,
     );
     let kind = if is_chain {
