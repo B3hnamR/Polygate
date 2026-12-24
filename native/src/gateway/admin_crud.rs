@@ -51,10 +51,10 @@ fn normalize_provider_routes(obj: &mut Map<String, Value>) {
             obj.remove("routeId");
         }
         Some(Value::Object(rmap)) => {
-            let first = rmap
-                .get("ids")
-                .and_then(Value::as_array)
-                .and_then(|arr| arr.iter().find_map(|v| v.as_str().filter(|s| !s.is_empty())));
+            let first = rmap.get("ids").and_then(Value::as_array).and_then(|arr| {
+                arr.iter()
+                    .find_map(|v| v.as_str().filter(|s| !s.is_empty()))
+            });
             if let Some(first_id) = first {
                 obj.insert("routeId".into(), Value::String(first_id.to_owned()));
             } else if rmap.contains_key("ids") {
@@ -109,7 +109,10 @@ pub fn upsert_provider(
         .position(|p| p.get("id").and_then(Value::as_str) == Some(id))
     {
         let mut next = list[pos].as_object().cloned().unwrap_or_default();
-        let old_url = next.get("baseUrl").and_then(Value::as_str).map(str::to_owned);
+        let old_url = next
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let new_url = input.get("baseUrl").and_then(Value::as_str);
         let url_changed = new_url.is_some() && !same_server(new_url, old_url.as_deref());
         for (k, v) in input {
@@ -151,7 +154,14 @@ pub fn upsert_provider(
 pub fn delete_provider(settings: &mut Value, id: &str) -> Result<(), &'static str> {
     if matches!(
         id,
-        "opencode" | "kilo" | "zai" | "deepai" | "nexamodel" | "freebuff" | "workbuddy" | "qwenwork"
+        "opencode"
+            | "kilo"
+            | "zai"
+            | "deepai"
+            | "nexamodel"
+            | "freebuff"
+            | "workbuddy"
+            | "qwenwork"
     ) {
         return Err("protected_provider");
     }
@@ -251,6 +261,23 @@ pub fn delete_route(settings: &mut Value, id: &str) -> Result<(), &'static str> 
     }) {
         return Err("protected_route");
     }
+    if settings["providers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|p| {
+            let r = &p["routes"];
+            r["ids"]
+                .as_array()
+                .is_some_and(|ids| ids.len() == 1 && ids[0] == id)
+                && r["paused"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|x| x == id))
+        })
+    {
+        return Err("only_paused_route");
+    }
+    let list = ensure_array(settings, "routes")?;
     let before = list.len();
     list.retain(|r| r.get("id").and_then(Value::as_str) != Some(id));
     if list.len() == before {
@@ -259,12 +286,25 @@ pub fn delete_route(settings: &mut Value, id: &str) -> Result<(), &'static str> 
     // Strip deleted route ID from provider route lists.
     if let Some(providers) = settings.get_mut("providers").and_then(Value::as_array_mut) {
         for p in providers {
+            if p["routeId"] == id {
+                p.as_object_mut().unwrap().remove("routeId");
+            }
             if let Some(ids) = p
                 .get_mut("routes")
                 .and_then(|r| r.get_mut("ids"))
                 .and_then(Value::as_array_mut)
             {
                 ids.retain(|x| x.as_str() != Some(id));
+                if let Some(obj) = p.as_object_mut() {
+                    if let Some(paused) = obj
+                        .get_mut("routes")
+                        .and_then(|v| v.get_mut("paused"))
+                        .and_then(Value::as_array_mut)
+                    {
+                        paused.retain(|v| v != id);
+                    }
+                    normalize_provider_routes(obj);
+                }
             }
         }
     }
@@ -273,7 +313,11 @@ pub fn delete_route(settings: &mut Value, id: &str) -> Result<(), &'static str> 
 
 pub fn delete_key(settings: &mut Value, id: &str) -> Result<(), &'static str> {
     let list = ensure_array(settings, "keys")?;
-    if list.len() <= 1 && list.iter().any(|k| k.get("id").and_then(Value::as_str) == Some(id)) {
+    if list.len() <= 1
+        && list
+            .iter()
+            .any(|k| k.get("id").and_then(Value::as_str) == Some(id))
+    {
         return Err("last_key");
     }
     let before = list.len();
