@@ -36,7 +36,7 @@ fn ok_json(v: Value) -> Response {
 }
 
 fn deepai_route_id(settings: &Value) -> Option<&str> {
-    settings
+    let prov = settings
         .get("providers")
         .and_then(Value::as_array)
         .and_then(|arr| {
@@ -44,15 +44,32 @@ fn deepai_route_id(settings: &Value) -> Option<&str> {
                 p.get("id").and_then(Value::as_str) == Some("deepai")
                     || p.get("kind").and_then(Value::as_str) == Some("deepai")
             })
-        })
-        .and_then(|p| p.get("routeId").and_then(Value::as_str))
+        });
+    if let Some(p) = prov {
+        let paused: std::collections::HashSet<&str> = p
+            .pointer("/routes/paused")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if let Some(first_active) = p
+            .pointer("/routes/ids")
+            .and_then(Value::as_array)
+            .and_then(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .find(|id| !id.trim().is_empty() && !paused.contains(id))
+            })
+        {
+            return Some(first_active);
+        }
+        if let Some(r) = p.get("routeId").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            return Some(r);
+        }
+    }
+    settings
+        .pointer("/deepai/routeId")
+        .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            settings
-                .pointer("/deepai/routeId")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-        })
 }
 
 fn deepai_origin(settings: &Value) -> Option<&str> {
@@ -434,29 +451,10 @@ pub async fn try_handle(
             Some(super::native_deepai_app::probe_accounts(state, target_id, now).await)
         }
         (&Method::GET, "/admin/deepai/routing") => {
-            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            Some(ok_json(super::native_deepai_app::deepai_routing_status(
-                &s, "",
-            )))
+            Some(ok_json(super::native_deepai_proxies::status(state)))
         }
         (&Method::POST, "/admin/deepai/routing/clear") => {
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            let Some(root) = settings.as_object_mut() else {
-                return Some(bad_req("corrupt_settings"));
-            };
-            let deepai = root.entry("deepai").or_insert_with(|| json!({}));
-            if let Some(obj) = deepai.as_object_mut() {
-                obj.insert("routing".into(), json!([]));
-            }
-            let snap = settings.clone();
-            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-                return Some(bad_req("save_failed"));
-            }
-            Some(ok_json(super::native_deepai_app::deepai_routing_status(
-                &snap, "idle",
-            )))
+            Some(ok_json(super::native_deepai_proxies::clear(state)))
         }
         (&Method::POST, "/admin/deepai/routing/remove") => {
             let val = match read_json(body).await {
@@ -464,53 +462,37 @@ pub async fn try_handle(
                 Err(r) => return Some(r),
             };
             let target = val.get("url").and_then(Value::as_str).unwrap_or("");
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            if let Some(arr) = settings
-                .get_mut("deepai")
-                .and_then(|d| d.get_mut("routing"))
-                .and_then(Value::as_array_mut)
-            {
-                arr.retain(|item| {
-                    item.get("url").and_then(Value::as_str) != Some(target)
-                        && item.as_str() != Some(target)
-                });
-            }
-            let snap = settings.clone();
-            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-                return Some(bad_req("save_failed"));
-            }
-            Some(ok_json(super::native_deepai_app::deepai_routing_status(
-                &snap, "",
-            )))
+            Some(ok_json(super::native_deepai_proxies::remove(state, target)))
         }
         (&Method::POST, "/admin/deepai/routing/stop") => {
-            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            Some(ok_json(super::native_deepai_app::deepai_routing_status(
-                &s, "stopped",
-            )))
+            Some(ok_json(super::native_deepai_proxies::stop(state)))
         }
-        (&Method::POST, "/admin/deepai/routing/test")
-        | (&Method::POST, "/admin/deepai/routing/retest") => {
+        (&Method::POST, "/admin/deepai/routing/test") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            Some(ok_json(
-                super::native_deepai_app::deepai_routing_test_or_retest(
-                    state,
-                    &val,
-                    path.ends_with("/test"),
-                    now,
-                )
-                .await,
-            ))
+            Some(match super::native_deepai_proxies::test_model(state, &val).await {
+                Ok(v) => ok_json(v),
+                Err(e) => bad_req(&e),
+            })
+        }
+        (&Method::POST, "/admin/deepai/routing/retest") => {
+            let val = match read_json(body).await {
+                Ok(v) => v,
+                Err(r) => return Some(r),
+            };
+            Some(match super::native_deepai_proxies::retest(state, &val).await {
+                Ok(v) => ok_json(v),
+                Err(e) => bad_req(&e),
+            })
         }
         (&Method::POST, "/admin/deepai/routing/fix") => {
-            Some(ok_json(
-                super::native_deepai_app::deepai_routing_fix(state, now).await,
-            ))
+            let val = read_json(body).await.unwrap_or(json!({}));
+            Some(match super::native_deepai_proxies::start_fix(state, &val) {
+                Ok(v) => ok_json(v),
+                Err(e) => bad_req(&e),
+            })
         }
         (&Method::POST, "/admin/qwenwork/mail/blocked/clear") => {
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {

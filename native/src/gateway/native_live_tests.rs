@@ -608,32 +608,19 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .send()
         .await
         .unwrap();
-    let fix: Value = client
-        .post(format!("{base}/admin/deepai/routing/fix"))
-        .header("authorization", auth)
-        .json(&json!({}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(fix["ok"], true);
-    assert!(fix["proxies"].is_array());
-    assert!(fix["cleanCount"].is_number());
-
+    let fix_err = client.post(format!("{base}/admin/deepai/routing/fix")).header("authorization", auth).json(&json!({})).send().await.unwrap();
+    assert_eq!(fix_err.status(), 400);
     // Wave 3A: DeepAI GET snapshot exposes full pool + settings lanes, and account actions work.
     let da_add: Value = client
         .post(format!("{base}/admin/deepai/add"))
         .header("authorization", auth)
         .json(&json!({ "name": "da-test", "apiKey": "da-k-1", "theos": { "remaining": 7.5, "granted": 10.0 } }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+        .send().await.unwrap().json().await.unwrap();
     assert_eq!(da_add["ok"], true);
+    let fix: Value = client.post(format!("{base}/admin/deepai/routing/fix")).header("authorization", auth).json(&json!({})).send().await.unwrap().json().await.unwrap();
+    assert_eq!(fix["ok"], true);
+    assert!(fix["proxies"].is_array() && fix["cleanCount"].is_number());
+    let _ = client.post(format!("{base}/admin/deepai/routing/stop")).header("authorization", auth).json(&json!({})).send().await;
     let da_id = da_add["id"].as_str().unwrap().to_owned();
     assert_eq!(da_add["pool"]["totalTheos"], 7.5);
     assert_eq!(da_add["pool"]["knownTheosAccounts"], 1);

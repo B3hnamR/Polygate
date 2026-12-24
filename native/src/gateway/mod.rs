@@ -75,6 +75,8 @@ mod native_client_sync;
 mod native_core_ui_routes;
 mod native_deepai_app;
 mod native_deepai_login;
+mod native_deepai_proxies;
+mod native_deepai_proxy_probe;
 mod native_deepai_qwen_routes;
 mod native_deepai_stream;
 mod native_diagnostics;

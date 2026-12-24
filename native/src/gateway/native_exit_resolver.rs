@@ -64,6 +64,23 @@ pub fn resolve_exit(
         return Ok((route_id.to_owned(), Exit::Proxy { url: entry.url }));
     }
 
+    if route_id == "deepai-proxy-pool" {
+        let pool_url = settings
+            .get("routes")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|r| r.get("id").and_then(Value::as_str) == Some("deepai-proxy-pool"))
+            })
+            .filter(|r| r.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+            .and_then(|r| r.get("poolUrls").and_then(Value::as_array))
+            .and_then(|a| a.iter().filter_map(Value::as_str).find(|s| !s.is_empty()))
+            .map(str::to_owned);
+        let url = pool_url
+            .ok_or_else(|| "No clean DeepAI proxy available in deepai-proxy-pool".to_owned())?;
+        return Ok((route_id.to_owned(), Exit::Proxy { url }));
+    }
+
     if matches!(route_id, "psiphon" | "surfshark" | "warp") {
         let disabled_in_routes = settings
             .get("routes")
