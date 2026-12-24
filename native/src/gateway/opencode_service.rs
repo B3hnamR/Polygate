@@ -69,8 +69,8 @@ impl OpenCodeService {
             .as_deref()
             .and_then(|p| IdentityState::load(p).ok())
             .unwrap_or_else(|| IdentityState {
-                version: "2.6.6".to_owned(),
-                user_agent: "opencode/latest/2.6.6/cli".to_owned(),
+                version: "2.6.7".to_owned(),
+                user_agent: "opencode/latest/2.6.7/cli".to_owned(),
                 chat_url: Some(DEFAULT_CHAT_URL.to_owned()),
                 responses_url: Some(DEFAULT_RESPONSES_URL.to_owned()),
                 models_url: Some(DEFAULT_MODELS_URL.to_owned()),
@@ -511,7 +511,7 @@ mod tests {
                             .unwrap();
                         assert!(plain.contains("\"name\":\"read\""));
                         if n == 0 {
-                            assert!(ua.contains("2.6.6"));
+                            assert!(ua.contains("2.6.7"));
                             (
                                 StatusCode::UPGRADE_REQUIRED,
                                 r#"{"error":{"type":"UpgradeRequired"}}"#,

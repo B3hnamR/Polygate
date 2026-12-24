@@ -22,7 +22,7 @@ pub fn default_read_tool_def() -> Value {
             "properties": {
                 "path": { "type": "string", "description": "File or directory to read" },
                 "offset": { "type": "integer", "description": "The line or directory entry to start reading from (1-based)" },
-                "limit": { "type": "integer", "minimum": 0, "description": "The maximum number of lines or directory entries to read (defaults to and capped at 2000)" }
+                "limit": { "type": "integer", "exclusiveMinimum": 0, "description": "The maximum number of lines or directory entries to read (defaults to and capped at 2000)" }
             },
             "required": ["path"],
             "additionalProperties": false
@@ -99,7 +99,8 @@ fn format_tool(flat: bool, name: &str, description: &str, parameters: &Value) ->
             "function": {
                 "name": name,
                 "description": description,
-                "parameters": parameters
+                "parameters": parameters,
+                "strict": false
             }
         })
     }
@@ -285,6 +286,11 @@ mod tests {
                 .contains("`read` tool; it is a placeholder")
         );
         assert_eq!(empty.tools[0]["name"], "read");
+        assert_eq!(empty.tools[0]["strict"], false);
+        assert_eq!(
+            default_read_tool_def()["parameters"]["properties"]["limit"]["exclusiveMinimum"],
+            0
+        );
 
         let client = vec![
             json!({ "type": "function", "name": "read", "description": "custom", "parameters": {"type":"object","properties":{}} }),
@@ -300,5 +306,6 @@ mod tests {
         assert_eq!(prep.appended, vec!["read"]);
         assert_eq!(prep.tools.len(), 4);
         assert_eq!(prep.tools[3]["function"]["name"], "read");
+        assert_eq!(prep.tools[3]["function"]["strict"], false);
     }
 }

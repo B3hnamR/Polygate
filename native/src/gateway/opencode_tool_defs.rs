@@ -1,5 +1,5 @@
-//! OpenCode 2.6.6 default tool schemas and privacy-safe environment tail.
-//! Tool definitions synced from the captured OpenCode 2.6.6 request shape
+//! OpenCode 2.6.7 default tool schemas and privacy-safe environment tail.
+//! Tool definitions synced from the captured OpenCode 2.6.7 request shape
 //! (with `{{OS_SHELL}}` swapped per host OS); no personal paths or usernames.
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -17,7 +17,7 @@ fn os_shell_phrase() -> &'static str {
     }
 }
 
-/// Returns all 12 OpenCode 2.6.6 tool definitions keyed by tool name.
+/// Returns all 12 OpenCode 2.6.7 tool definitions keyed by tool name.
 pub fn default_tools() -> BTreeMap<String, Value> {
     let raw: BTreeMap<String, Value> =
         serde_json::from_str(RAW_TOOL_DEFS).expect("valid embedded opencode_tool_defs.json");
@@ -62,7 +62,7 @@ fn format_utc_date(now_secs: i64) -> String {
     format!("{dow} {mon} {d:02} {y}")
 }
 
-/// Returns the generic, OS-matched OpenCode 2.6.6 `<env>` harness tail required by
+/// Returns the generic, OS-matched OpenCode 2.6.7 `<env>` harness tail required by
 /// the upstream gate, using neutral paths so no local username or folder path leaks.
 pub fn default_env_tail() -> String {
     let secs = SystemTime::now()
@@ -116,6 +116,13 @@ mod tests {
         }
         let shell_desc = tools["shell"]["description"].as_str().unwrap();
         assert!(!shell_desc.contains("{{OS_SHELL}}"));
+        let read_limit = &tools["read"]["parameters"]["properties"]["limit"];
+        assert_eq!(read_limit["exclusiveMinimum"], 0);
+        assert!(read_limit.get("minimum").is_none());
+        let exec_desc = tools["execute"]["description"].as_str().unwrap();
+        assert!(exec_desc.contains(
+            "Use `fetch` for HTTP requests. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
+        ));
         assert_eq!(format_utc_date(0), "Thu Jan 01 1970");
         assert_eq!(format_utc_date(1_797_811_200), "Mon Dec 21 2026");
         let tail = default_env_tail();

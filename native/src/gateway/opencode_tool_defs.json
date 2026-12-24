@@ -172,7 +172,7 @@
         },
         "limit": {
           "type": "integer",
-          "minimum": 0,
+          "exclusiveMinimum": 0,
           "description": "The maximum number of lines or directory entries to read (defaults to and capped at 2000)"
         }
       },
@@ -331,7 +331,7 @@
     }
   },
   "execute": {
-    "description": "Run JavaScript in a confined Code Mode runtime to script tool calls and HTTP requests and compose their results.\nSend plain JavaScript exactly as written: no code fence, JSON or other wrapper.\nThe `sessionID` global is the calling session's ID.\nEach call is a fresh program; nothing carries over from earlier calls.\n`fetch` does HTTP. No imports, direct filesystem access or timers (no `setTimeout` or sleep). All other external access is via `tools`.\nInside `execute`, call only tools listed in the Code Mode catalog instructions or returned by `search`, via `tools` with their exact paths and signatures; ignore tools shown outside that catalog, which this runtime lacks. Don't infer or normalize names; keep bracket notation like `tools.<namespace>[\"tool-name\"](input)`.\nPrefer an explicit `return`; if omitted, the final top-level expression becomes the result.\nAwait every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
+    "description": "Run JavaScript in a confined Code Mode runtime to script tool calls and HTTP requests and compose their results.\nSend plain JavaScript exactly as written: no code fence, JSON or other wrapper.\nThe `sessionID` global is the calling session's ID.\nEach call is a fresh program; nothing carries over from earlier calls.\nUse `fetch` for HTTP requests. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`.\nInside `execute`, call only tools listed in the Code Mode catalog instructions or returned by `search`, via `tools` with their exact paths and signatures; ignore tools shown outside that catalog, which this runtime lacks. Don't infer or normalize names; keep bracket notation like `tools.<namespace>[\"tool-name\"](input)`.\nPrefer an explicit `return`; if omitted, the final top-level expression becomes the result.\nAwait every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
     "parameters": {
       "type": "object",
       "properties": {
