@@ -111,210 +111,112 @@ async fn probe_single_exit(
     prov_key: Option<&str>,
     now: u64,
 ) -> Value {
-    let started = Instant::now();
-    if matches!(prov_kind, "free" | "opencode") {
-        let model = state
-            .models
-            .usable_for_providers(&[prov_id], now as f64)
-            .into_iter()
-            .next()
-            .map(|m| m.upstream_id)
-            .or_else(|| state.providers.opencode.active_free_models().into_iter().next())
-            .unwrap_or_else(|| "big-pickle".to_owned());
-        let probe_body = json!({
-            "model": model,
-            "messages": [{ "role": "user", "content": "ping" }],
-            "max_tokens": 8,
-            "stream": false,
-        });
-        return match state
-            .providers
-            .opencode
-            .send_chat(exit, "cli", "polygate", BTreeMap::new(), probe_body, now)
-            .await
-        {
-            Ok((resp, _, _)) => {
-                let status = resp.status().as_u16();
-                let ms = started.elapsed().as_millis() as u64;
-                let (ok, chat, summary) = match status {
-                    200..=299 => (
-                        true,
-                        "ok",
-                        format!("{route_name}: connected, and {model} answered a small OpenCode Free chat request."),
-                    ),
-                    429 => (
-                        true,
-                        "used-up",
-                        format!("{route_name}: connected, but OpenCode returned a limit/access error (daily allowance reached on this exit; reset not guaranteed)."),
-                    ),
-                    401 | 403 | 426 => (
-                        true,
-                        "refused",
-                        format!("{route_name}: connected, but OpenCode Free refused a chat request to {model} through it."),
-                    ),
-                    _ => (
-                        status < 500,
-                        "unknown",
-                        format!("{route_name}: connected, but {model} returned HTTP {status}."),
-                    ),
-                };
-                json!({
-                    "ok": ok,
-                    "status": status,
-                    "latency": ms,
-                    "latencyMs": ms,
-                    "chat": chat,
-                    "provider": prov_name,
-                    "model": model,
-                    "summary": summary,
-                })
-            }
-            Err(st) => {
-                let ms = started.elapsed().as_millis() as u64;
-                let code = st.as_u16();
-                json!({
-                    "ok": false,
-                    "status": code,
-                    "latency": ms,
-                    "latencyMs": ms,
-                    "chat": "unknown",
-                    "provider": prov_name,
-                    "model": model,
-                    "summary": format!("{route_name}: could not reach OpenCode Free (HTTP {code})."),
-                })
-            }
-        };
-    }
-
-    let base = if prov_kind == "kilo" && prov_base.is_empty() {
-        super::kilo_service::KILO_BASE
-    } else {
-        prov_base
+    use super::{
+        model_registry::ModelRecord,
+        native_reply,
+        native_upstream::{self, Sent, Target},
     };
-    if base.is_empty() {
-        return json!({
-            "ok": false,
-            "status": 400,
-            "latency": 0,
-            "latencyMs": 0,
-            "chat": "unknown",
-            "provider": prov_name,
-            "summary": format!("{route_name}: {prov_name} has no base URL configured."),
-        });
-    }
-    let url = format!("{}/models", base.trim_end_matches('/'));
-    let req = match super::native_exit_resolver::request_for_exit(
-        &state.backend.client,
-        &exit,
-        reqwest::Method::GET,
-        &url,
-    ) {
-        Ok(mut b) => {
-            if let Some(k) = prov_key.filter(|s| !s.is_empty()) {
-                b = b.bearer_auth(k);
+    let started = Instant::now();
+    let timeout = std::time::Duration::from_secs(30);
+    let config = json!({"id":prov_id,"kind":prov_kind,"baseUrl":prov_base,"apiKey":prov_key});
+    let mut models = state.models.usable_for_providers(&[prov_id], now as f64);
+    models.sort_by_key(|m| {
+        (
+            m.state != super::model_registry::ModelState::Available,
+            m.latency == 0,
+            m.latency,
+        )
+    });
+    let mut chosen = models.into_iter().next();
+    if matches!(prov_kind, "openai" | "kilo") {
+        let base = if prov_kind == "kilo" && prov_base.is_empty() {
+            super::kilo_service::KILO_BASE
+        } else {
+            prov_base
+        };
+        let url = format!("{}/models", base.trim_end_matches('/'));
+        let result = async {
+            let mut req = super::native_exit_resolver::request_for_exit(
+                &state.backend.client,
+                &exit,
+                reqwest::Method::GET,
+                &url,
+            )
+            .ok()?;
+            if let Some(key) = prov_key.filter(|s| !s.is_empty()) {
+                req = req.bearer_auth(key);
             }
-            b.timeout(std::time::Duration::from_secs(12))
+            let resp = req.timeout(timeout).send().await.ok()?;
+            Some((
+                resp.status().as_u16(),
+                resp.json::<Value>().await.unwrap_or_default(),
+            ))
         }
-        Err(e) => {
-            return json!({
-                "ok": false,
-                "status": 502,
-                "latency": 0,
-                "latencyMs": 0,
-                "chat": "unknown",
-                "provider": prov_name,
-                "summary": format!("{route_name}: could not connect ({e})."),
+        .await;
+        let (status, doc) = result.unwrap_or((502, Value::Null));
+        if !(200..300).contains(&status) {
+            return json!({"ok":false,"status":status,"chat":"unknown","provider":prov_name,"summary":format!("{route_name}: model listing failed (HTTP {status}).")});
+        }
+        if chosen.is_none()
+            && !state.models.all().iter().any(|m| m.provider_id == prov_id)
+            && let Some(id) = doc["data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m["id"].as_str())
+                .find(|id| !id.is_empty() && (prov_kind != "kilo" || id.ends_with(":free")))
+        {
+            chosen = Some(ModelRecord {
+                id: format!("{prov_id}/{id}"),
+                upstream_id: id.into(),
+                provider_id: prov_id.into(),
+                ..Default::default()
             });
         }
+    }
+    let Some(model) = chosen else {
+        return json!({"ok":false,"status":503,"chat":"unknown","provider":prov_name,"summary":format!("{route_name}: no ready {prov_name} model to test.")});
     };
-    match req.send().await {
-        Ok(resp) => {
-            let st = resp.status().as_u16();
-            let ok = st < 400;
-            let body: Value = resp.json().await.unwrap_or(json!({}));
-            if ok && prov_kind == "kilo" {
-                let model = body
-                    .get("data")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| {
-                        arr.iter()
-                            .filter_map(|m| m.get("id").and_then(Value::as_str))
-                            .find(|id| id.contains(":free"))
-                            .or_else(|| arr.first().and_then(|m| m.get("id").and_then(Value::as_str)))
-                    })
-                    .unwrap_or("openrouter/free")
-                    .to_owned();
-                let chat_url = format!("{}/chat/completions", base.trim_end_matches('/'));
-                if let Ok(mut creq) = super::native_exit_resolver::request_for_exit(
-                    &state.backend.client,
-                    &exit,
-                    reqwest::Method::POST,
-                    &chat_url,
-                ) {
-                    if let Some(k) = prov_key.filter(|s| !s.is_empty()) {
-                        creq = creq.bearer_auth(k);
+    let target = Target {
+        model: &model,
+        config: &config,
+        exit,
+        timeout,
+        now,
+        incoming_headers: BTreeMap::new(),
+    };
+    let request = json!({"model":model.upstream_id,"messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":8,"stream":true});
+    let attempt = async {
+        match native_upstream::send(state, target, request).await {
+            Ok(Sent::Stream(body, guard)) => {
+                match native_reply::collect(body, native_reply::Observer::new(1, guard), timeout)
+                    .await
+                    .0
+                {
+                    Ok(data) if data["choices"][0]["finish_reason"].is_string() => {
+                        (200, "ok", "answered a small chat request")
                     }
-                    let payload = json!({
-                        "model": model,
-                        "messages": [{ "role": "user", "content": "hi" }],
-                        "max_tokens": 4,
-                        "stream": false,
-                    });
-                    if let Ok(cresp) = creq
-                        .json(&payload)
-                        .timeout(std::time::Duration::from_secs(15))
-                        .send()
-                        .await
-                    {
-                        let cst = cresp.status().as_u16();
-                        let ms = started.elapsed().as_millis() as u64;
-                        let (chat, summary) = match cst {
-                            200..=299 => ("ok", format!("{route_name}: connected, and {model} answered a small Kilo Free chat request.")),
-                            429 => ("limited", format!("{route_name}: connected, but Kilo Free reached its limit for this address.")),
-                            401 | 403 => ("refused", format!("{route_name}: connected, but Kilo Free refused a chat request through it (HTTP {cst}).")),
-                            _ => ("unknown", format!("{route_name}: connected, but {model} answered HTTP {cst}.")),
-                        };
-                        return json!({
-                            "ok": true,
-                            "status": cst,
-                            "latency": ms,
-                            "latencyMs": ms,
-                            "chat": chat,
-                            "provider": prov_name,
-                            "model": model,
-                            "summary": summary,
-                        });
-                    }
+                    _ => (502, "incomplete", "did not complete the chat response"),
                 }
             }
-            let ms = started.elapsed().as_millis() as u64;
-            json!({
-                "ok": ok,
-                "status": st,
-                "latency": ms,
-                "latencyMs": ms,
-                "chat": if ok { "ok" } else { "unknown" },
-                "provider": prov_name,
-                "summary": if ok {
-                    format!("{route_name}: connected, and {prov_name} answered HTTP {st}.")
-                } else {
-                    format!("{route_name}: reached, but {prov_name} answered HTTP {st}.")
-                },
-            })
+            Ok(Sent::Refused(st, text))
+                if prov_kind == "kilo" && super::kilo_service::is_address_limit(st, &text) =>
+            {
+                (st, "limited", "reached the free limit on this address")
+            }
+            Ok(Sent::Refused(429, _)) if prov_kind == "free" => {
+                (429, "used-up", "reached the OpenCode Free limit")
+            }
+            Ok(Sent::Refused(st, _)) => (st, "refused", "refused the chat request"),
+            Err(_) => (502, "unknown", "could not complete the chat request"),
         }
-        Err(e) => {
-            let ms = started.elapsed().as_millis() as u64;
-            json!({
-                "ok": false,
-                "status": 502,
-                "latency": ms,
-                "latencyMs": ms,
-                "chat": "unknown",
-                "provider": prov_name,
-                "summary": format!("{route_name}: could not connect to {prov_name} ({e})."),
-            })
-        }
-    }
+    };
+    let (status, chat, note) =
+        tokio::time::timeout(timeout, attempt)
+            .await
+            .unwrap_or((504, "unknown", "timed out"));
+    let ms = started.elapsed().as_millis() as u64;
+    json!({"ok":status<500,"status":status,"latency":ms,"latencyMs":ms,"chat":chat,"model":model.upstream_id,"provider":prov_name,"summary":format!("{route_name}: {prov_name} {} {note} (HTTP {status}).",model.upstream_id)})
 }
 
 pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value) {
@@ -381,14 +283,13 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
     let route_obj = settings
         .get("routes")
         .and_then(Value::as_array)
-        .and_then(|arr| arr.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(route_id)));
+        .and_then(|arr| {
+            arr.iter()
+                .find(|r| r.get("id").and_then(Value::as_str) == Some(route_id))
+        });
     let route_url = route_obj
         .and_then(|r| r.get("url").and_then(Value::as_str))
         .unwrap_or("");
-    let route_only = route_obj
-        .and_then(|r| r.get("only").and_then(Value::as_str))
-        .filter(|s| !s.is_empty());
-
     let req_pid = val
         .get("providerId")
         .and_then(Value::as_str)
@@ -404,7 +305,10 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
                 arr.iter()
                     .find(|p| {
                         p.get("enabled").and_then(Value::as_bool).unwrap_or(false)
-                            && matches!(p.get("kind").and_then(Value::as_str), Some("free" | "opencode"))
+                            && matches!(
+                                p.get("kind").and_then(Value::as_str),
+                                Some("free" | "opencode")
+                            )
                     })
                     .or_else(|| {
                         arr.iter()
@@ -412,6 +316,12 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
                     })
             }
         });
+    if !prov_cfg.is_some_and(|p| p["enabled"] == true) {
+        return (
+            StatusCode::BAD_REQUEST,
+            json!({"ok":false,"error":"That provider is not enabled"}),
+        );
+    }
     let prov_id = prov_cfg
         .and_then(|p| p.get("id").and_then(Value::as_str))
         .or(req_pid)
@@ -419,9 +329,7 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
     let prov_kind = prov_cfg
         .and_then(|p| p.get("kind").and_then(Value::as_str))
         .unwrap_or(prov_id);
-    if let Some(only) = route_only
-        && only != prov_kind
-    {
+    if route_obj.is_some_and(|r| !super::native_route_plan::carries(r, prov_kind)) {
         return (
             StatusCode::BAD_REQUEST,
             json!({ "ok": false, "error": "route_provider_mismatch" }),
@@ -484,11 +392,20 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
                     let chat = reg.get("chat").and_then(Value::as_str).unwrap_or("");
                     match chat {
                         "ok" => {
-                            let scope = super::native_vpn_common::ExitScope::from_provider_kind(prov_kind);
+                            let scope =
+                                super::native_vpn_common::ExitScope::from_provider_kind(prov_kind);
                             if vk == "surfshark" {
-                                super::native_surfshark::record_ok(&state.backend.state_dir, region_id, scope);
+                                super::native_surfshark::record_ok(
+                                    &state.backend.state_dir,
+                                    region_id,
+                                    scope,
+                                );
                             } else {
-                                super::native_psiphon::record_ok(&state.backend.state_dir, region_id, scope);
+                                super::native_psiphon::record_ok(
+                                    &state.backend.state_dir,
+                                    region_id,
+                                    scope,
+                                );
                             }
                             if !ip.is_empty() {
                                 super::native_vpn_common::clear_ip_marks(
@@ -627,7 +544,15 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
         }
     };
     let res = probe_single_exit(
-        state, exit, &route_name, prov_id, prov_kind, prov_name, prov_base, prov_key, now,
+        state,
+        exit,
+        &route_name,
+        prov_id,
+        prov_kind,
+        prov_name,
+        prov_base,
+        prov_key,
+        now,
     )
     .await;
     persist_route_result(

@@ -94,3 +94,55 @@ async fn provider_route_policy_controls_real_socks_destinations() {
         }
     }
 }
+#[tokio::test]
+async fn test_route_verifies_chat_and_rejects_disabled_providers() {
+    let catalog = Arc::new(AtomicUsize::new(0));
+    let chats = Arc::new(AtomicUsize::new(0));
+    let c = catalog.clone();
+    let h = chats.clone();
+    let app = Router::new()
+        .route(
+            "/models",
+            axum::routing::get(move || async move {
+                c.fetch_add(1, Ordering::SeqCst);
+                axum::Json(json!({"data":[{"id":"demo:free"}]}))
+            }),
+        )
+        .route(
+            "/chat/completions",
+            post(move || async move {
+                h.fetch_add(1, Ordering::SeqCst);
+                StatusCode::SERVICE_UNAVAILABLE
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let mut settings = json!({"enabled":true,"routeId":"direct","routes":[{"id":"direct","kind":"direct","enabled":true},{"id":"p","kind":"proxy","enabled":true,"url":"http://127.0.0.1:0"}],
+    "providers":[{"id":"a","kind":"openai","enabled":true,"baseUrl":base},{"id":"b","kind":"openai","enabled":false,"baseUrl":base},{"id":"k","kind":"kilo","enabled":true,"baseUrl":base}]});
+    let (state, _dir) = make_test_state(settings.clone()).await;
+    for id in ["a", "b", "k"] {
+        let (status, res) =
+            super::native_route_test::handle(&state, &json!({"id":"direct","providerId":id})).await;
+        if id == "b" {
+            assert_eq!(status, 400);
+            assert_eq!(catalog.load(Ordering::SeqCst), 1);
+        } else {
+            assert_eq!(res["status"], 503);
+            assert_ne!(res["chat"], "ok");
+        }
+        assert_eq!(chats.load(Ordering::SeqCst), if id == "k" { 2 } else { 1 });
+    }
+    settings["providers"][0]["routes"] = json!({"ids":["p"],"paused":["p"]});
+    settings["providers"][0]["routeId"] = json!("p");
+    let deleted = super::admin_crud::delete_route(&mut settings, "p");
+    assert!(deleted.is_err());
+    let settings = json!({"routeId":"r","zai":{"poolMode":"single"},"routes":[{"id":"r","kind":"relay","enabled":true},{"id":"direct","kind":"direct","enabled":true}]});
+    assert_eq!(
+        plan_routes_for_provider(&settings, &json!({}), "zai", now_ms(), &AtomicUsize::new(0))
+            .unwrap(),
+        vec!["direct"]
+    );
+}
