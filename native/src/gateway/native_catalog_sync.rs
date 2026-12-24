@@ -494,11 +494,14 @@ pub async fn sync_from_settings(
                         continue;
                     }
                 };
-                let url_base = if !base_url.is_empty() {
-                    base_url
-                } else {
-                    providers.deepai.base_url.as_str()
-                };
+                let url_base = settings
+                    .pointer("/deepai/origin")
+                    .or_else(|| settings.pointer("/deepai/settings/origin"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+                    .or_else(|| (!base_url.trim().is_empty()).then_some(base_url.trim()))
+                    .unwrap_or(providers.deepai.base_url.as_str());
                 let key = settings
                     .pointer("/deepai/accounts")
                     .and_then(Value::as_array)
@@ -514,16 +517,11 @@ pub async fn sync_from_settings(
                 let Some(key) = key.filter(|s| !s.is_empty()) else {
                     continue;
                 };
-                let mut lane = settings
-                    .pointer("/deepai/lane")
-                    .or_else(|| settings.pointer("/deepai/detectedLane"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("9")
-                    .to_owned();
+                let mut lane = super::native_deepai_app::effective_deepai_lane(settings);
                 let models_url = super::native_deepai_stream::deepai_model_url(url_base, "/models");
                 let fetch = |l: &str| {
                     let hdrs = super::native_deepai_stream::build_deepai_headers(
-                        key, l, None, None, None, None,
+                        key, l, None, None, None, None, false,
                     );
                     super::native_exit_resolver::request_for_exit(
                         client,
@@ -533,23 +531,44 @@ pub async fn sync_from_settings(
                     )
                     .map(|r| r.headers(hdrs))
                 };
+                let seed_fallback = |models: &ModelRegistry, total: &mut usize| {
+                    if is_selected("deepai", "glm-5.3-flash", &selected) {
+                        models.upsert(ModelRecord {
+                            id: "deepai/glm-5.3-flash".to_owned(),
+                            provider_id: "deepai".to_owned(),
+                            upstream_id: "glm-5.3-flash".to_owned(),
+                            name: "GLM 5.3 Flash".to_owned(),
+                            api: "openai-completions".to_owned(),
+                            state: ModelState::Available,
+                            tools: true,
+                            reasoning: true,
+                            context: 320_000,
+                            output: 131_072,
+                            priority: 100,
+                            ..ModelRecord::default()
+                        });
+                        *total += 1;
+                    }
+                };
                 let mut resp = match fetch(&lane) {
                     Ok(r) => match r.send().await {
                         Ok(res) => res,
                         Err(e) => {
                             errors.push(format!("{id}: {e}"));
+                            seed_fallback(models, &mut total);
                             continue;
                         }
                     },
                     Err(e) => {
                         errors.push(format!("{id}: {e}"));
+                        seed_fallback(models, &mut total);
                         continue;
                     }
                 };
                 if resp.status().as_u16() == 426
                     && let Ok(next_lane) = providers
                         .deepai
-                        .detect_lane_via_exit(&exit, key, &lane, None)
+                        .detect_lane_via_exit(&exit, key, &lane, Some(url_base))
                         .await
                     && next_lane != lane
                 {
@@ -562,10 +581,12 @@ pub async fn sync_from_settings(
                 }
                 if !resp.status().is_success() {
                     errors.push(format!("{id}: HTTP {}", resp.status().as_u16()));
+                    seed_fallback(models, &mut total);
                     continue;
                 }
                 let Ok(doc) = resp.json::<Value>().await else {
                     errors.push(format!("{id}: invalid catalog JSON"));
+                    seed_fallback(models, &mut total);
                     continue;
                 };
                 let list = doc
@@ -626,27 +647,55 @@ pub async fn sync_from_settings(
                 }
                 if !keep.is_empty() {
                     models.retain_provider_models("deepai", &keep);
+                } else {
+                    seed_fallback(models, &mut total);
                 }
             }
             ("freebuff", _) | (_, "freebuff") => {
                 let cached = providers.freebuff.cached_models();
                 let mut keep = HashSet::new();
-                for mid in &cached {
-                    if !is_selected("freebuff", mid, &selected) {
-                        continue;
+                if cached.is_empty() {
+                    for m in super::native_freebuff_catalog::compiled_default_models(now_ms) {
+                        let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
+                        if mid.is_empty()
+                            || !m.get("availableNow").and_then(Value::as_bool).unwrap_or(true)
+                            || !is_selected("freebuff", mid, &selected)
+                        {
+                            continue;
+                        }
+                        let full = format!("freebuff/{mid}");
+                        models.upsert(ModelRecord {
+                            id: full.clone(),
+                            provider_id: "freebuff".to_owned(),
+                            upstream_id: mid.to_owned(),
+                            name: m.get("displayName").and_then(Value::as_str).unwrap_or(mid).to_owned(),
+                            state: ModelState::Available,
+                            reasoning: m.get("efforts").is_some_and(Value::is_array),
+                            context: m.get("contextWindow").and_then(Value::as_u64).unwrap_or(128_000),
+                            priority: 100,
+                            ..ModelRecord::default()
+                        });
+                        keep.insert(full);
+                        total += 1;
                     }
-                    let full = format!("freebuff/{mid}");
-                    models.upsert(ModelRecord {
-                        id: full.clone(),
-                        provider_id: "freebuff".to_owned(),
-                        upstream_id: mid.clone(),
-                        name: mid.clone(),
-                        state: ModelState::Available,
-                        priority: 100,
-                        ..ModelRecord::default()
-                    });
-                    keep.insert(full);
-                    total += 1;
+                } else {
+                    for mid in &cached {
+                        if !is_selected("freebuff", mid, &selected) {
+                            continue;
+                        }
+                        let full = format!("freebuff/{mid}");
+                        models.upsert(ModelRecord {
+                            id: full.clone(),
+                            provider_id: "freebuff".to_owned(),
+                            upstream_id: mid.clone(),
+                            name: mid.clone(),
+                            state: ModelState::Available,
+                            priority: 100,
+                            ..ModelRecord::default()
+                        });
+                        keep.insert(full);
+                        total += 1;
+                    }
                 }
                 if !keep.is_empty() {
                     models.retain_provider_models("freebuff", &keep);

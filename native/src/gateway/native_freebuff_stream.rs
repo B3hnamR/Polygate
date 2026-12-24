@@ -106,6 +106,110 @@ fn b64url_encode(input: &[u8]) -> String {
     out
 }
 
+pub const WEB_HOST: &str = "https://freebuff.com";
+pub const DESKTOP_UA: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36";
+
+fn fnv1a64(input: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in input.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn cookie_session_seed(cookie: &str) -> &str {
+    for part in cookie.split(';') {
+        let t = part.trim();
+        if let Some(rest) = t.strip_prefix("__Secure-next-auth.session-token=") {
+            return rest;
+        }
+    }
+    cookie
+}
+
+pub fn instance_id_for_cookie(cookie: &str) -> String {
+    let seed = cookie_session_seed(cookie);
+    let hex = format!(
+        "{:016x}{:016x}",
+        fnv1a64(seed),
+        fnv1a64(&format!("{seed}#instance"))
+    );
+    format!(
+        "{}-{}-4{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[13..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+pub fn gravity_context_for_cookie(cookie: &str) -> Value {
+    let seed = cookie_session_seed(cookie);
+    let v = fnv1a64(seed);
+    let v2 = fnv1a64(&format!("{seed}#client-ctx"));
+    let pick = |salt: u32, lo: u64, hi: u64| -> u64 {
+        lo + (fnv1a64(&format!("{seed}#{salt}")) % (hi - lo + 1))
+    };
+    let dpr = [1.0, 1.25, 1.5, 2.0][(v2 % 4) as usize];
+    let mem = [8, 16, 16, 32, 32][(v % 5) as usize];
+    let hw = [4, 8, 12, 16, 24][(v2 % 5) as usize];
+    json!({
+        "user_data": {
+            "visitor_id": format!("gruid_{:016x}{}", v, &format!("{:016x}", v.rotate_left(21))[..8]),
+            "session_id": format!("gr_sess_{:016x}{}", v.rotate_right(13), &format!("{:016x}", v ^ 0x9e37_79b9_7f4a_7c15)[..8]),
+            "client_user_agent": DESKTOP_UA,
+        },
+        "event_source_url": "https://freebuff.com/chat",
+        "client_context": {
+            "timezone": "Asia/Shanghai",
+            "screen": { "width": pick(1, 1366, 2560), "height": pick(2, 768, 1440), "color_depth": 24, "pixel_depth": 24 },
+            "viewport": { "width": pick(3, 1024, 1600), "height": pick(4, 720, 1000) },
+            "device_pixel_ratio": dpr,
+            "platform": "Windows",
+            "device_memory": mem,
+            "hardware_concurrency": hw,
+            "max_touch_points": Value::Null,
+            "connection": { "effective_type": "4g", "downlink": 8.3, "rtt": 250, "save_data": false },
+            "font": "Arial",
+            "webgl": Value::Null,
+            "fonts": ["Arial", "Segoe UI", "Consolas"],
+            "audio_fingerprint": "0",
+            "navigator_ext": { "languages": ["zh-CN", "zh"], "webdriver": false, "pdf_viewer": true, "cookies_enabled": true },
+            "math_fingerprint": "0",
+        },
+    })
+}
+
+pub fn build_web_headers(cookie: &str, json_ct: bool) -> HeaderMap {
+    let mut h = HeaderMap::new();
+    let inst = instance_id_for_cookie(cookie);
+    for (k, v) in [
+        ("cookie", cookie.trim()),
+        ("origin", WEB_HOST),
+        ("referer", "https://freebuff.com/chat"),
+        ("accept", "*/*"),
+        ("user-agent", DESKTOP_UA),
+        ("x-freebuff-instance-id", inst.as_str()),
+    ] {
+        if let (Ok(name), Ok(val)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(v),
+        ) {
+            h.insert(name, val);
+        }
+    }
+    if json_ct {
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+    }
+    h
+}
+
 pub fn device_signature_headers(
     settings: &Value,
     method: &str,
@@ -117,18 +221,37 @@ pub fn device_signature_headers(
     let Some(key_cfg) = settings.pointer("/freebuff/deviceKey") else {
         return Vec::new();
     };
-    let Some(priv_hex) = key_cfg.get("privatePkcs8Hex").and_then(Value::as_str) else {
+    let pkcs8 = if let Some(priv_b64) = key_cfg
+        .get("privateKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        super::native_zai_client::b64_decode(priv_b64)
+    } else if let Some(priv_hex) = key_cfg.get("privatePkcs8Hex").and_then(Value::as_str) {
+        hex_decode(priv_hex)
+    } else {
+        None
+    };
+    let Some(pkcs8) = pkcs8 else {
         return Vec::new();
     };
+    let reg_key_id = key_cfg
+        .get("registrations")
+        .and_then(Value::as_object)
+        .and_then(|m| m.values().find_map(|v| v.as_str()).filter(|s| !s.is_empty()));
     let key_id = key_cfg
         .get("keyId")
-        .or_else(|| key_cfg.get("publicKey"))
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .or(reg_key_id)
+        .or_else(|| {
+            key_cfg
+                .get("publicKey")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        });
     let Some(key_id) = key_id else {
-        return Vec::new();
-    };
-    let Some(pkcs8) = hex_decode(priv_hex) else {
         return Vec::new();
     };
     let Ok(pair) = Ed25519KeyPair::from_pkcs8(&pkcs8) else {

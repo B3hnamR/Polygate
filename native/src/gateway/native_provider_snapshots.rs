@@ -26,9 +26,53 @@ pub(super) fn merge_snapshot(mut snapshot: Value, extra: Value) -> Value {
 
 pub(super) fn deepai_snapshot(state: &StandaloneState, settings: &Value) -> Value {
     let now = now_ms();
-    let accounts = account_store::list_public(settings, "deepai").unwrap_or_default();
+    let mut accounts = account_store::list_public(settings, "deepai").unwrap_or_default();
     let deepai = settings.get("deepai");
     let raw_accounts = deepai.and_then(|d| d.get("accounts")).and_then(Value::as_array);
+    if let Some(arr) = raw_accounts {
+        for pub_a in &mut accounts {
+            let id = pub_a
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if let (Some(dst), Some(src)) = (
+                pub_a.as_object_mut(),
+                arr.iter()
+                    .find(|a| a.get("id").and_then(Value::as_str) == Some(id.as_str())),
+            ) {
+                let raw_key = src
+                    .get("apiKey")
+                    .or_else(|| src.get("accessToken"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let hint = if raw_key.len() >= 12 {
+                    format!("{}…{}", &raw_key[..4], &raw_key[raw_key.len() - 4..])
+                } else if !raw_key.is_empty() {
+                    "••••".to_owned()
+                } else {
+                    String::new()
+                };
+                let is_en = src.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                let st = src.get("status").and_then(Value::as_str).unwrap_or("");
+                let quota_until = src.get("quotaUntil").and_then(Value::as_u64).unwrap_or(0);
+                let ready_flag = is_en && st != "blocked" && quota_until <= now;
+                dst.insert("ready".into(), json!(ready_flag));
+                dst.insert("keyHint".into(), json!(hint));
+                if let Some(v) = src.get("machineFp") {
+                    dst.insert("machineFp".into(), v.clone());
+                }
+                if let Some(v) = src.get("machineId") {
+                    dst.insert("machineId".into(), v.clone());
+                }
+                dst.insert(
+                    "source".into(),
+                    src.get("source").cloned().unwrap_or_else(|| json!("manual")),
+                );
+            }
+        }
+    }
     let mut cfg = deepai
         .and_then(|d| d.get("settings"))
         .cloned()
@@ -98,12 +142,12 @@ pub(super) fn deepai_snapshot(state: &StandaloneState, settings: &Value) -> Valu
             let mut zero_rem = false;
             if let Some(theos) = a.get("theos").and_then(Value::as_object) {
                 known_theos += 1;
-                let rem = theos
-                    .get("remaining")
-                    .or_else(|| theos.get("balance"))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
-                let granted = theos.get("granted").and_then(Value::as_f64).unwrap_or(0.0);
+                let rem = super::native_deepai_app::parse_json_f64(
+                    theos.get("balance").or_else(|| theos.get("remaining")),
+                )
+                .unwrap_or(0.0);
+                let granted =
+                    super::native_deepai_app::parse_json_f64(theos.get("granted")).unwrap_or(0.0);
                 total_theos += rem;
                 total_granted += granted;
                 if rem > 0.0 {
@@ -111,11 +155,12 @@ pub(super) fn deepai_snapshot(state: &StandaloneState, settings: &Value) -> Valu
                 } else {
                     zero_rem = true;
                 }
-                let refresh = theos
-                    .get("refreshAt")
-                    .or_else(|| theos.get("refresh_at"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
+                let refresh = super::native_deepai_app::parse_refresh_at_ms(
+                    theos
+                        .get("refreshAtMs")
+                        .or_else(|| theos.get("refreshAt"))
+                        .or_else(|| theos.get("refresh_at")),
+                );
                 if refresh > now && (next_refresh_at == 0 || refresh < next_refresh_at) {
                     next_refresh_at = refresh;
                 }
@@ -126,6 +171,7 @@ pub(super) fn deepai_snapshot(state: &StandaloneState, settings: &Value) -> Valu
         }
     }
 
+    let in_flight_total = state.providers.deepai.pool.in_flight_total();
     json!({
         "provider": "deepai",
         "accounts": accounts,
@@ -143,7 +189,7 @@ pub(super) fn deepai_snapshot(state: &StandaloneState, settings: &Value) -> Valu
             "knownTheosAccounts": known_theos,
             "withTheosAccounts": with_theos,
             "nextRefreshAt": next_refresh_at,
-            "inFlightTotal": 0,
+            "inFlightTotal": in_flight_total,
             "lane": effective_lane,
         },
         "settings": cfg,
@@ -198,23 +244,20 @@ pub(super) fn freebuff_snapshot(state: &StandaloneState, settings: &Value) -> Va
         enabled_count = total;
     }
 
-    let cached_models: Vec<Value> = state
-        .providers
-        .freebuff
-        .cached_models()
-        .into_iter()
-        .map(|mid| {
-            json!({
-                "id": mid,
-                "name": mid,
-                "displayName": mid,
-                "catalogKey": mid,
-                "availableNow": true,
-                "multimodal": false,
-                "source": "live",
-            })
-        })
-        .collect();
+    let live_catalog = state.providers.freebuff.cached_catalog();
+    let fallback_ids = state.providers.freebuff.cached_models();
+    let cached_models = super::native_freebuff_catalog::merged_freebuff_models(
+        live_catalog.as_ref(),
+        &fallback_ids,
+        now,
+    );
+    let ads_rt = state.providers.freebuff.ads_runtime();
+    let dw_rt = state.providers.freebuff.device_worker_runtime();
+    let regs_count = fb
+        .and_then(|f| f.get("deviceKey"))
+        .and_then(|d| d.get("registrations"))
+        .and_then(Value::as_object)
+        .map_or(0, |m| m.len());
     let pending = fb
         .and_then(|f| f.get("pending"))
         .cloned()
@@ -261,9 +304,10 @@ pub(super) fn freebuff_snapshot(state: &StandaloneState, settings: &Value) -> Va
             "totalDailyRemaining": total_daily_remaining,
             "activeStreaks": active_streaks,
             "workspaceEnabled": ws_enabled,
-            "deviceWorkerRunning": false,
+            "deviceWorkerRunning": dw_rt.running,
         },
         "settings": cfg,
+        "catalog": live_catalog.unwrap_or(Value::Null),
         "models": cached_models,
         "login": state.providers.freebuff_login.status(),
         "deviceKey": {
@@ -272,25 +316,25 @@ pub(super) fn freebuff_snapshot(state: &StandaloneState, settings: &Value) -> Va
             "publicKeyHint": pub_hint,
             "publicKey": device_pub,
             "configured": !device_pub.is_empty(),
-            "registrationsCount": 0,
+            "registrationsCount": regs_count,
         },
         "ads": {
-            "requests": 0,
-            "impressionsConfirmed": 0,
-            "lastError": Value::Null,
+            "requests": ads_rt.requests,
+            "impressionsConfirmed": ads_rt.impressions_confirmed,
+            "lastError": ads_rt.last_error,
             "policy": ads_policy,
             "lastPolicyAt": ads_policy_at,
         },
         "pending": pending,
         "deviceWorker": {
-            "running": false,
-            "state": "stopped",
-            "startedAt": 0,
-            "sessionIdMasked": "",
-            "operationsHandled": 0,
-            "lastEventAt": 0,
-            "lastError": "",
-            "cwd": "",
+            "running": dw_rt.running,
+            "state": if dw_rt.state.is_empty() { "stopped" } else { &dw_rt.state },
+            "startedAt": dw_rt.started_at,
+            "sessionIdMasked": dw_rt.session_id_masked,
+            "operationsHandled": dw_rt.operations_handled,
+            "lastEventAt": dw_rt.last_event_at,
+            "lastError": dw_rt.last_error,
+            "cwd": dw_rt.cwd,
         },
         "ready": ready,
         "total": total,
@@ -303,10 +347,18 @@ pub(super) async fn probe_freebuff_accounts(
     now: u64,
 ) -> Value {
     let mut settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-    let base = settings
-        .pointer("/freebuff/baseUrl")
+    let base = super::native_freebuff_stream::normalize_codebuff_base(
+        settings
+            .pointer("/freebuff/baseUrl")
+            .and_then(Value::as_str)
+            .unwrap_or("https://www.codebuff.com"),
+    );
+    let web_base = settings
+        .pointer("/freebuff/webHost")
         .and_then(Value::as_str)
-        .unwrap_or("https://www.codebuff.com")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(super::native_freebuff_stream::WEB_HOST)
         .trim_end_matches('/')
         .to_owned();
     let route_id = settings
@@ -338,14 +390,19 @@ pub(super) async fn probe_freebuff_accounts(
                 .unwrap_or("bearer")
                 .to_owned();
             let token = acct.get("token").and_then(Value::as_str).unwrap_or("").to_owned();
-            let cookie = acct.get("cookie").and_then(Value::as_str).unwrap_or("").to_owned();
-            let is_cookie = kind == "cookie";
+            let cookie = acct
+                .get("cookie")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| if kind == "cookie" { &token } else { "" })
+                .to_owned();
+            let is_cookie = kind == "cookie" || (!cookie.is_empty() && token.is_empty());
             if (is_cookie && cookie.is_empty()) || (!is_cookie && token.is_empty()) {
                 continue;
             }
             probed += 1;
             let me_url = if is_cookie {
-                format!("{base}/api/v1/me?fields=id,email")
+                format!("{web_base}/api/web/freebuff-session")
             } else {
                 format!("{base}/api/v1/me?fields=id,email,discord_id")
             };
@@ -359,7 +416,7 @@ pub(super) async fn probe_freebuff_accounts(
                 continue;
             };
             req = if is_cookie {
-                req.header("cookie", &cookie)
+                req.headers(super::native_freebuff_stream::build_web_headers(&cookie, false))
             } else {
                 req.bearer_auth(&token).header("x-codebuff-api-key", &token)
             };
@@ -368,53 +425,109 @@ pub(super) async fn probe_freebuff_accounts(
                     succeeded += 1;
                     let me: Value = resp.json().await.unwrap_or(json!({}));
                     if let Some(obj) = acct.as_object_mut() {
-                        if let Some(uid) = me.get("id").and_then(Value::as_str) {
+                        if let Some(uid) = me
+                            .get("id")
+                            .or_else(|| me.pointer("/user/id"))
+                            .and_then(Value::as_str)
+                        {
                             obj.insert("userId".into(), json!(uid));
                         }
-                        if let Some(em) = me.get("email").and_then(Value::as_str) {
+                        if let Some(em) = me
+                            .get("email")
+                            .or_else(|| me.pointer("/user/email"))
+                            .and_then(Value::as_str)
+                        {
                             obj.insert("email".into(), json!(em));
                         }
                         obj.insert("status".into(), json!("ok"));
                         obj.insert("checkedAt".into(), json!(now));
                         obj.remove("lastError");
                     }
-                    if !is_cookie {
-                        for ep in ["/api/v1/freebuff/streak", "/api/v1/freebuff/balance"] {
-                            if let Ok(r) = super::native_exit_resolver::request_for_exit(
+                    if is_cookie {
+                        if let Ok(r) = super::native_exit_resolver::request_for_exit(
+                            &state.backend.client,
+                            &exit,
+                            reqwest::Method::GET,
+                            &format!("{web_base}/api/auth/session"),
+                        ) && let Ok(resp2) = r
+                            .headers(super::native_freebuff_stream::build_web_headers(&cookie, false))
+                            .timeout(std::time::Duration::from_secs(8))
+                            .send()
+                            .await
+                            && resp2.status().is_success()
+                            && let Ok(auth_doc) = resp2.json::<Value>().await
+                            && let Some(obj) = acct.as_object_mut()
+                        {
+                            if let Some(em) = auth_doc.pointer("/user/email").and_then(Value::as_str) {
+                                obj.insert("email".into(), json!(em));
+                            }
+                            if let Some(name) = auth_doc.pointer("/user/name").and_then(Value::as_str) {
+                                obj.insert("name".into(), json!(name));
+                            }
+                        }
+                    } else {
+                        for ep in [
+                            "/api/v1/freebuff/streak",
+                            "/api/v1/freebuff/balance",
+                            "/api/v1/freebuff/session",
+                            "/api/v1/freebuff/cloud-turns",
+                        ] {
+                            let method = if ep.ends_with("/cloud-turns") {
+                                reqwest::Method::POST
+                            } else {
+                                reqwest::Method::GET
+                            };
+                            if let Ok(mut r) = super::native_exit_resolver::request_for_exit(
                                 &state.backend.client,
                                 &exit,
-                                reqwest::Method::GET,
+                                method,
                                 &format!("{base}{ep}"),
-                            ) && let Ok(resp2) = r
-                                .bearer_auth(&token)
-                                .header("x-codebuff-api-key", &token)
-                                .timeout(std::time::Duration::from_secs(8))
-                                .send()
-                                .await
-                                && resp2.status().is_success()
-                                && let Ok(extra) = resp2.json::<Value>().await
-                                && let Some(obj) = acct.as_object_mut()
-                            {
-                                if ep.ends_with("/streak") && extra.is_object() {
-                                    obj.insert("streak".into(), extra);
-                                } else {
-                                    if let Some(bal) = extra
-                                        .get("freebucksBalance")
-                                        .or_else(|| extra.get("balance"))
-                                        .or_else(|| extra.pointer("/wallet/balance"))
-                                        .and_then(Value::as_f64)
-                                    {
-                                        obj.insert("freebucksBalance".into(), json!(bal));
-                                    }
-                                    if let Some(rem) = extra
-                                        .get("dailyRemaining")
-                                        .or_else(|| extra.pointer("/daily/remaining"))
-                                        .and_then(Value::as_f64)
-                                    {
-                                        obj.insert("dailyRemaining".into(), json!(rem));
-                                    }
-                                    if extra.is_object() {
-                                        obj.insert("freebucks".into(), extra);
+                            ) {
+                                r = r
+                                    .bearer_auth(&token)
+                                    .header("x-codebuff-api-key", &token)
+                                    .timeout(std::time::Duration::from_secs(8));
+                                if ep.ends_with("/cloud-turns") {
+                                    r = r.json(&json!({}));
+                                }
+                                if let Ok(resp2) = r.send().await
+                                    && resp2.status().is_success()
+                                    && let Ok(extra) = resp2.json::<Value>().await
+                                    && let Some(obj) = acct.as_object_mut()
+                                {
+                                    if ep.ends_with("/streak") && extra.is_object() {
+                                        obj.insert("streak".into(), extra);
+                                    } else if ep.ends_with("/session") && extra.is_object() {
+                                        if let Some(st) = extra.get("status") {
+                                            obj.insert("sessionStatus".into(), st.clone());
+                                        }
+                                        if let Some(inst) = extra.get("instanceId") {
+                                            obj.insert("instanceId".into(), inst.clone());
+                                        }
+                                        if let Some(exp) = extra.get("expiresAt") {
+                                            obj.insert("sessionExpiresAt".into(), exp.clone());
+                                        }
+                                    } else if ep.ends_with("/cloud-turns") && extra.is_object() {
+                                        obj.insert("cloudTurns".into(), extra);
+                                    } else {
+                                        if let Some(bal) = extra
+                                            .get("freebucksBalance")
+                                            .or_else(|| extra.get("balance"))
+                                            .or_else(|| extra.pointer("/wallet/balance"))
+                                            .and_then(Value::as_f64)
+                                        {
+                                            obj.insert("freebucksBalance".into(), json!(bal));
+                                        }
+                                        if let Some(rem) = extra
+                                            .get("dailyRemaining")
+                                            .or_else(|| extra.pointer("/daily/remaining"))
+                                            .and_then(Value::as_f64)
+                                        {
+                                            obj.insert("dailyRemaining".into(), json!(rem));
+                                        }
+                                        if extra.is_object() {
+                                            obj.insert("freebucks".into(), extra);
+                                        }
                                     }
                                 }
                             }
@@ -459,6 +572,11 @@ pub(super) async fn probe_freebuff_accounts(
             "probed": probed,
             "succeeded": succeeded,
             "failed": failed,
+            "summary": {
+                "probed": probed,
+                "succeeded": succeeded,
+                "failed": failed,
+            },
         }),
     )
 }

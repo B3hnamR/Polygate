@@ -2,34 +2,94 @@
 //! catalog caching, wallet balance updates, and bearer chat failover without Bun.
 #![allow(dead_code)]
 use super::native_freebuff_stream::{
-    CHAT_PATH, build_bearer_chat_headers, build_chat_payload, inspect_and_stream, is_gzip_refusal,
+    CHAT_PATH, WEB_HOST, build_bearer_chat_headers, build_chat_payload, build_web_headers,
+    device_signature_headers, gravity_context_for_cookie, inspect_and_stream, is_gzip_refusal,
     is_quota_error, maybe_gzip, normalize_codebuff_base, now_epoch_ms,
 };
 use super::native_upstream::Sent;
 use super::pool_coordinator::{PoolConfig, PoolCoordinator};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::sync::RwLock;
 use std::time::Duration;
+
+#[derive(Default, Clone)]
+pub struct AdsRuntime {
+    pub requests: u64,
+    pub impressions_confirmed: u64,
+    pub last_error: Option<String>,
+}
+
+#[derive(Default, Clone)]
+pub struct DeviceWorkerRuntime {
+    pub running: bool,
+    pub state: String,
+    pub started_at: u64,
+    pub cwd: String,
+    pub session_id_masked: String,
+    pub operations_handled: u64,
+    pub last_event_at: u64,
+    pub last_error: String,
+}
 
 pub struct FreebuffService {
     pub pool: PoolCoordinator,
     pub base_url: String,
     client: reqwest::Client,
     cached_models: RwLock<Vec<String>>,
+    cached_catalog: RwLock<Option<Value>>,
+    ads: RwLock<AdsRuntime>,
+    device_worker: RwLock<DeviceWorkerRuntime>,
 }
 
 impl FreebuffService {
     pub fn new(base_url: impl Into<String>, config: PoolConfig) -> Self {
         Self {
             pool: PoolCoordinator::new(config),
-            base_url: base_url.into().trim_end_matches('/').to_owned(),
+            base_url: normalize_codebuff_base(&base_url.into()),
             client: reqwest::Client::new(),
             cached_models: RwLock::new(Vec::new()),
+            cached_catalog: RwLock::new(None),
+            ads: RwLock::new(AdsRuntime::default()),
+            device_worker: RwLock::new(DeviceWorkerRuntime {
+                state: "stopped".to_owned(),
+                ..Default::default()
+            }),
         }
     }
 
     pub fn cached_models(&self) -> Vec<String> {
         self.cached_models
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn cached_catalog(&self) -> Option<Value> {
+        self.cached_catalog.read().ok().and_then(|g| g.clone())
+    }
+
+    pub fn record_ad_result(&self, confirmed: bool, error: Option<String>) {
+        if let Ok(mut g) = self.ads.write() {
+            g.requests = g.requests.saturating_add(1);
+            if confirmed {
+                g.impressions_confirmed = g.impressions_confirmed.saturating_add(1);
+            }
+            g.last_error = error;
+        }
+    }
+
+    pub fn ads_runtime(&self) -> AdsRuntime {
+        self.ads.read().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    pub fn set_device_worker(&self, next: DeviceWorkerRuntime) {
+        if let Ok(mut g) = self.device_worker.write() {
+            *g = next;
+        }
+    }
+
+    pub fn device_worker_runtime(&self) -> DeviceWorkerRuntime {
+        self.device_worker
             .read()
             .map(|g| g.clone())
             .unwrap_or_default()
@@ -45,32 +105,60 @@ impl FreebuffService {
         exit: &super::compatible_exit::Exit,
         access_token: &str,
     ) -> Result<Vec<String>, String> {
-        let url = format!("{}/api/v1/freebuff/models", self.base_url);
-        let req = super::native_exit_resolver::request_for_exit(
+        self.refresh_catalog_with_settings(exit, access_token, &json!({}))
+            .await
+    }
+
+    pub(super) async fn refresh_catalog_with_settings(
+        &self,
+        exit: &super::compatible_exit::Exit,
+        access_token: &str,
+        settings: &Value,
+    ) -> Result<Vec<String>, String> {
+        let base = settings
+            .pointer("/freebuff/baseUrl")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(normalize_codebuff_base)
+            .unwrap_or_else(|| self.base_url.clone());
+        let path = "/api/v1/freebuff/models";
+        let url = format!("{base}{path}");
+        let mut req = super::native_exit_resolver::request_for_exit(
             &self.client,
             exit,
             reqwest::Method::GET,
             &url,
-        )?;
-        let resp = req
-            .bearer_auth(access_token)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
+        )?
+        .bearer_auth(access_token)
+        .header("x-codebuff-api-key", access_token)
+        .header("x-freebuff-catalog-protocol", "1")
+        .header("x-freebuff-client", "cli");
+        for (k, v) in device_signature_headers(settings, "GET", path, b"", now_epoch_ms(), None) {
+            req = req.header(k, v);
+        }
+        let resp = req.send().await.map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             return Err(format!("Catalog HTTP {}", resp.status().as_u16()));
         }
         let doc: Value = resp.json().await.map_err(|e| e.to_string())?;
-        let ids: Vec<String> = doc
-            .get("data")
-            .or_else(|| doc.get("models"))
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let now = now_epoch_ms();
+        let ids = if let Some(cat) = super::native_freebuff_catalog::parse_v1_catalog(&doc) {
+            let ids = super::native_freebuff_catalog::extract_catalog_model_ids(&cat, now);
+            if let Ok(mut g) = self.cached_catalog.write() {
+                *g = Some(cat);
+            }
+            ids
+        } else {
+            doc.get("data")
+                .or_else(|| doc.get("models"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
         if let Ok(mut g) = self.cached_models.write() {
             *g = ids.clone();
         }
@@ -128,6 +216,95 @@ impl FreebuffService {
                 arr.iter()
                     .find(|a| a.get("id").and_then(Value::as_str) == Some(acct_id.as_str()))
             });
+            let is_cookie = acct_meta
+                .and_then(|a| a.get("kind"))
+                .and_then(Value::as_str)
+                == Some("cookie")
+                || acct_meta
+                    .and_then(|a| a.get("cookie"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                    && acct_meta
+                        .and_then(|a| a.get("token"))
+                        .and_then(Value::as_str)
+                        .is_none_or(|s| s.trim().is_empty());
+            if is_cookie {
+                let cookie = acct_meta
+                    .and_then(|a| a.get("cookie"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&token);
+                let web_base = settings
+                    .pointer("/freebuff/webHost")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(WEB_HOST)
+                    .trim_end_matches('/');
+                let web_url = format!("{web_base}/api/chat/stream");
+                let content = body
+                    .get("messages")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter().rev().find_map(|m| {
+                            if m.get("role").and_then(Value::as_str) == Some("user") {
+                                m.get("content").and_then(Value::as_str)
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .unwrap_or("");
+                let web_payload = json!({
+                    "threadId": body.get("threadId").cloned().unwrap_or(Value::Null),
+                    "content": content,
+                    "model": upstream_model,
+                    "reasoningEffort": body.get("reasoning_effort").cloned().unwrap_or(Value::Null),
+                    "gravity": gravity_context_for_cookie(cookie),
+                    "images": [],
+                    "attachments": [],
+                });
+                let web_req = super::native_exit_resolver::request_for_exit(
+                    &self.client,
+                    exit,
+                    reqwest::Method::POST,
+                    &web_url,
+                )?
+                .headers(build_web_headers(cookie, true))
+                .json(&web_payload);
+                match tokio::time::timeout(timeout, web_req.send()).await {
+                    Ok(Ok(r)) if r.status().is_success() => {
+                        match inspect_and_stream(r, lease, now_ms).await {
+                            Ok(stream_body) => return Ok(Sent::Stream(stream_body, None)),
+                            Err(reject) => {
+                                let (st, text, lease) = *reject;
+                                let exhausted = is_quota_error(st, &text);
+                                lease.finish_fail(st, exhausted, 0, now_ms);
+                                last_refusal = Some((st, text));
+                                tried.push(acct_id);
+                                continue;
+                            }
+                        }
+                    }
+                    Ok(Ok(r)) => {
+                        let status = r.status().as_u16();
+                        let text = r.text().await.unwrap_or_default();
+                        let exhausted = is_quota_error(status, &text);
+                        lease.finish_fail(status, exhausted, 0, now_ms);
+                        last_refusal = Some((status, text));
+                        tried.push(acct_id);
+                        if !matches!(status, 401 | 402 | 403 | 429 | 500..=599) && !exhausted {
+                            return Ok(Sent::Refused(status, last_refusal.unwrap().1));
+                        }
+                        continue;
+                    }
+                    Ok(Err(_)) | Err(_) => {
+                        lease.finish_fail(502, false, 0, now_ms);
+                        tried.push(acct_id);
+                        continue;
+                    }
+                }
+            }
             let user_id = acct_meta
                 .and_then(|a| a.get("userId").or_else(|| a.get("uid")))
                 .and_then(Value::as_str);

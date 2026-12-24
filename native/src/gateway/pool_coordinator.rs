@@ -122,6 +122,39 @@ impl PoolCoordinator {
         }
     }
 
+    /// Upserts from vault settings while preserving live `in_flight`, `fail_count`,
+    /// `last_used_ms`, active cooldowns, and newer in-memory refreshed tokens.
+    pub fn sync_upsert(&self, mut incoming: PoolAccount) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(prev) = guard.accounts.get(&incoming.id) {
+                incoming.in_flight = prev.in_flight;
+                incoming.fail_count = prev.fail_count;
+                incoming.last_used_ms = prev.last_used_ms;
+                incoming.cooldown_until_ms = incoming.cooldown_until_ms.max(prev.cooldown_until_ms);
+                let prev_newer = match (prev.expires_at_ms, incoming.expires_at_ms) {
+                    (Some(p), Some(i)) => p > i,
+                    _ => false,
+                };
+                if prev_newer && prev.access_token != incoming.access_token {
+                    incoming.access_token = prev.access_token.clone();
+                    incoming.refresh_token = prev.refresh_token.clone();
+                    incoming.expires_at_ms = prev.expires_at_ms;
+                }
+            }
+            guard.accounts.insert(incoming.id.clone(), incoming);
+        }
+    }
+
+    pub fn reset_account(&self, id: &str) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(acct) = guard.accounts.get_mut(id)
+        {
+            acct.fail_count = 0;
+            acct.cooldown_until_ms = 0;
+            acct.exceeded = false;
+        }
+    }
+
     pub fn retain_ids(&self, keep: &std::collections::HashSet<String>) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.accounts.retain(|id, _| keep.contains(id));
@@ -351,5 +384,33 @@ mod tests {
         lease3.finish_fail(402, true, 0, 1500);
         assert_eq!(pool.ready_count(1500), 0);
         assert_eq!(pool.ready_count(7000), 1);
+    }
+
+    #[test]
+    fn sync_upsert_preserves_live_state_and_newer_tokens() {
+        let pool = PoolCoordinator::new(PoolConfig {
+            max_in_flight_per_account: 2,
+            cooldown_ms: 5_000,
+            ..Default::default()
+        });
+        pool.upsert(mk("a1", 10.0));
+        let lease = pool.acquire(None, &[], 1_000).unwrap();
+        lease.finish_fail(429, false, 9_000, 1_000);
+        let held = pool.acquire(None, &[], 11_000).unwrap();
+        pool.update_tokens("a1", "newer-tok".into(), Some("newer-ref".into()), Some(99_000));
+
+        let mut stale = mk("a1", 8.0);
+        stale.access_token = "older-tok".into();
+        stale.expires_at_ms = Some(50_000);
+        stale.cooldown_until_ms = 2_000;
+        pool.sync_upsert(stale);
+
+        let snap = pool.inner.lock().unwrap().accounts.get("a1").cloned().unwrap();
+        assert_eq!(snap.in_flight, 1);
+        assert_eq!(snap.fail_count, 1);
+        assert_eq!(snap.cooldown_until_ms, 10_000);
+        assert_eq!(snap.access_token, "newer-tok");
+        assert_eq!(snap.expires_at_ms, Some(99_000));
+        drop(held);
     }
 }

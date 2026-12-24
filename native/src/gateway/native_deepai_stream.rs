@@ -59,6 +59,7 @@ pub fn machine_fingerprint(raw: &str) -> String {
     hex
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_deepai_headers(
     api_key: &str,
     lane: &str,
@@ -66,6 +67,7 @@ pub fn build_deepai_headers(
     affinity: Option<&str>,
     proof: Option<&str>,
     check_in_nonce: Option<&str>,
+    include_check_in: bool,
 ) -> HeaderMap {
     let mut h = HeaderMap::new();
     let lane_val = if lane.trim().is_empty() {
@@ -94,10 +96,12 @@ pub fn build_deepai_headers(
     if let Some(p) = proof.filter(|s| !s.trim().is_empty()) {
         pairs.push(("x-deepai-code-proof", p.trim().to_owned()));
     }
-    if let Some(nonce) = check_in_nonce.filter(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit())) {
-        pairs.push(("x-deepai-code-check-in", nonce.to_owned()));
+    if include_check_in {
+        if let Some(nonce) = check_in_nonce.filter(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit())) {
+            pairs.push(("x-deepai-code-check-in", nonce.to_owned()));
+        }
         let up = process_uptime_secs();
-        pairs.push(("x-deepai-code-beacon", format!("v={DEEPAI_APP_VERSION};up={up};pi=1")));
+        pairs.push(("x-deepai-code-beacon", format!("v={DEEPAI_APP_VERSION};up={up};pi=0")));
     }
     for (k, v) in pairs {
         if let (Ok(name), Ok(val)) = (

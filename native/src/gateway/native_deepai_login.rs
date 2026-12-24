@@ -132,12 +132,16 @@ impl DeepaiLoginHub {
         pool: PoolCoordinator,
     ) -> Value {
         let _ = self.cancel();
-        let origin = origin_override
+        let raw_origin = origin_override
             .as_deref()
             .map(|s| s.trim().trim_end_matches('/'))
             .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_DEEPAI_ORIGIN)
-            .to_owned();
+            .unwrap_or(DEFAULT_DEEPAI_ORIGIN);
+        let origin = if raw_origin.eq_ignore_ascii_case("https://api2.deepai.org") {
+            DEFAULT_DEEPAI_ORIGIN.to_owned()
+        } else {
+            raw_origin.to_owned()
+        };
         let (verifier, challenge) = generate_pkce();
         let id = uuid::Uuid::new_v4().simple().to_string();
         let state = uuid::Uuid::new_v4().simple().to_string();
@@ -282,8 +286,9 @@ impl DeepaiLoginHub {
                 ));
             }
             if code.trim().is_empty()
-                || cb_state.len() != s.state.len()
-                || !bool::from(cb_state.as_bytes().ct_eq(s.state.as_bytes()))
+                || (!cb_state.is_empty()
+                    && (cb_state.len() != s.state.len()
+                        || !bool::from(cb_state.as_bytes().ct_eq(s.state.as_bytes()))))
             {
                 return Err((400, "Invalid DeepAI sign-in callback.".to_owned()));
             }

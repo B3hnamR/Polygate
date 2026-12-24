@@ -76,6 +76,8 @@ mod native_deepai_qwen_routes;
 mod native_deepai_stream;
 mod native_diagnostics;
 mod native_exit_resolver;
+mod native_freebuff_actions;
+mod native_freebuff_catalog;
 mod native_freebuff_login;
 mod native_freebuff_routes;
 mod native_freebuff_stream;

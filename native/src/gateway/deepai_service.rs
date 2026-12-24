@@ -62,6 +62,7 @@ impl DeepAiService {
     ) -> Result<Sent, String> {
         let base_override = settings
             .pointer("/deepai/origin")
+            .or_else(|| settings.pointer("/deepai/settings/origin"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
@@ -74,8 +75,20 @@ impl DeepAiService {
         let url = deepai_model_url(base_override, endpoint);
         let mut active_lane = settings
             .pointer("/deepai/lane")
-            .or_else(|| settings.pointer("/deepai/detectedLane"))
             .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                settings
+                    .pointer("/deepai/settings/lane")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                settings
+                    .pointer("/deepai/detectedLane")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+            })
             .unwrap_or("9")
             .to_owned();
         let client_model = body
@@ -106,16 +119,14 @@ impl DeepAiService {
             let machine_id = acct_meta
                 .and_then(|a| a.get("machineId"))
                 .and_then(Value::as_str);
-            let check_in_nonce = acct_meta
-                .and_then(|a| a.get("checkInNonce"))
-                .and_then(Value::as_str);
             let headers = build_deepai_headers(
                 &token,
                 &active_lane,
                 machine_id,
                 affinity_key,
                 proof_token,
-                check_in_nonce,
+                None,
+                false,
             );
             let req = super::native_exit_resolver::request_for_exit(
                 &self.client,
@@ -225,7 +236,7 @@ impl DeepAiService {
             let token = lease.account.access_token.clone();
             let payload = build_outbound_body(upstream_model, body, false);
             let headers =
-                build_deepai_headers(&token, "9", None, affinity_key, proof_token, None);
+                build_deepai_headers(&token, "9", None, affinity_key, proof_token, None, false);
             let req = super::native_exit_resolver::request_for_exit(
                 &self.client,
                 exit,
@@ -273,7 +284,7 @@ impl DeepAiService {
         let url = deepai_model_url(base, "/models");
         let mut last_err = "All candidate lanes were rejected (426)".to_owned();
         for candidate in lane_candidates(current_lane) {
-            let headers = build_deepai_headers(api_key, &candidate, None, None, None, None);
+            let headers = build_deepai_headers(api_key, &candidate, None, None, None, None, false);
             let req = super::native_exit_resolver::request_for_exit(
                 &self.client,
                 exit,
@@ -306,7 +317,7 @@ impl DeepAiService {
             .unwrap_or(&self.base_url)
             .trim_end_matches('/');
         let url = format!("{base}/get_usage_summary");
-        let headers = build_deepai_headers(api_key, lane, None, None, None, None);
+        let headers = build_deepai_headers(api_key, lane, None, None, None, None, false);
         let req = super::native_exit_resolver::request_for_exit(
             &self.client,
             exit,

@@ -97,12 +97,35 @@ pub async fn try_handle(
             if let Err(e) = account_store::upsert_account(&mut settings, "freebuff", obj) {
                 return Some(bad_req(e));
             }
-            let snap = settings.clone();
-            let resp = save_settings(state, settings);
-            if resp.status() == StatusCode::OK {
-                account_store::sync_into_pool(&snap, "freebuff", &state.providers.freebuff.pool);
+            let reset_breaker = obj.get("resetBreaker").and_then(Value::as_bool) == Some(true);
+            if reset_breaker {
+                state.providers.freebuff.pool.reset_account(id);
+                if let Some(arr) = settings
+                    .get_mut("freebuff")
+                    .and_then(|f| f.get_mut("accounts"))
+                    .and_then(Value::as_array_mut)
+                    && let Some(acct) = arr
+                        .iter_mut()
+                        .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+                        .and_then(Value::as_object_mut)
+                {
+                    acct.insert("status".into(), json!("ok"));
+                    acct.remove("lastError");
+                    acct.insert("cooldownUntil".into(), json!(0));
+                }
             }
-            Some(resp)
+            let snap = settings.clone();
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "save_failed" }),
+                ));
+            }
+            account_store::sync_into_pool(&snap, "freebuff", &state.providers.freebuff.pool);
+            Some(ok_json(merge_snapshot(
+                freebuff_snapshot(state, &snap),
+                json!({ "ok": true }),
+            )))
         }
         (&Method::POST, "/admin/freebuff/account/logout") => {
             let val = match read_json(body).await {
@@ -114,6 +137,7 @@ pub async fn try_handle(
                 return Some(bad_req("no_settings"));
             };
             let mut found = false;
+            let mut bearer_tok = String::new();
             if let Some(arr) = settings
                 .get_mut("freebuff")
                 .and_then(|f| f.get_mut("accounts"))
@@ -124,6 +148,14 @@ pub async fn try_handle(
                     .and_then(Value::as_object_mut)
             {
                 found = true;
+                if acct.get("kind").and_then(Value::as_str) != Some("cookie") {
+                    bearer_tok = acct
+                        .get("token")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                }
+                acct.insert("hasOauthSession".into(), json!(false));
                 acct.insert("sessionStatus".into(), json!("ended"));
                 acct.remove("sessionId");
                 acct.remove("sessionExpiresAt");
@@ -134,12 +166,36 @@ pub async fn try_handle(
                     json!({ "error": "account_not_found" }),
                 ));
             }
-            let snap = settings.clone();
-            let resp = save_settings(state, settings);
-            if resp.status() == StatusCode::OK {
-                account_store::sync_into_pool(&snap, "freebuff", &state.providers.freebuff.pool);
+            if !bearer_tok.is_empty() {
+                let base = settings
+                    .pointer("/freebuff/baseUrl")
+                    .and_then(Value::as_str)
+                    .unwrap_or("https://www.codebuff.com");
+                let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
+                if let Ok((_, exit)) =
+                    super::native_exit_resolver::resolve_exit(&settings, route_id, &state.proxies, now)
+                {
+                    super::native_freebuff_catalog::logout_cli_via_exit(
+                        &state.backend.client,
+                        &exit,
+                        base,
+                        &bearer_tok,
+                    )
+                    .await;
+                }
             }
-            Some(resp)
+            let snap = settings.clone();
+            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+                return Some(super::direct::json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": "save_failed" }),
+                ));
+            }
+            account_store::sync_into_pool(&snap, "freebuff", &state.providers.freebuff.pool);
+            Some(ok_json(merge_snapshot(
+                freebuff_snapshot(state, &snap),
+                json!({ "ok": true }),
+            )))
         }
         (&Method::GET, "/admin/freebuff/account/session") => Some(ok_json(json!({
             "ready": state.providers.freebuff.pool.ready_count(now),
@@ -224,9 +280,18 @@ pub async fn try_handle(
             ) else {
                 return Some(super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": "request_build_failed" })));
             };
+            let inst_id = acct
+                .get("instanceId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("cli:{}", uuid::Uuid::new_v4()));
             req = req
                 .bearer_auth(token)
                 .header("x-codebuff-api-key", token)
+                .header("x-freebuff-client", "cli")
+                .header("x-freebuff-cli-version", super::native_freebuff_stream::DEFAULT_CLI_VERSION)
+                .header("x-freebuff-instance-id", &inst_id)
                 .timeout(std::time::Duration::from_secs(20));
             if let Some(p) = payload {
                 req = req.json(&p);
@@ -235,6 +300,32 @@ pub async fn try_handle(
                 Ok(resp) => {
                     let st = resp.status().as_u16();
                     let data: Value = resp.json().await.unwrap_or(json!({}));
+                    if st < 400
+                        && let Some(mut s) = crate::storage::load_settings(&state.backend.state_dir)
+                        && let Some(arr) = s
+                            .get_mut("freebuff")
+                            .and_then(|f| f.get_mut("accounts"))
+                            .and_then(Value::as_array_mut)
+                        && let Some(o) = arr
+                            .iter_mut()
+                            .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+                            .and_then(Value::as_object_mut)
+                    {
+                        o.insert(
+                            "instanceId".into(),
+                            data.get("instanceId").cloned().unwrap_or_else(|| json!(inst_id)),
+                        );
+                        if let Some(sid) = data.get("sessionId").or_else(|| data.get("id")) {
+                            o.insert("sessionId".into(), sid.clone());
+                        }
+                        if let Some(sst) = data.get("status") {
+                            o.insert("sessionStatus".into(), sst.clone());
+                        }
+                        if let Some(exp) = data.get("expiresAt") {
+                            o.insert("sessionExpiresAt".into(), exp.clone());
+                        }
+                        let _ = crate::storage::save_settings(&state.backend.state_dir, s);
+                    }
                     Some(super::direct::json_response(
                         if st < 400 { StatusCode::OK } else { StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_GATEWAY) },
                         json!({
@@ -309,329 +400,27 @@ pub async fn try_handle(
         }
         (&Method::POST, "/admin/freebuff/ad-refresh") => {
             let val = read_json(body).await.unwrap_or(json!({}));
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let acct = settings
-                .get("freebuff")
-                .and_then(|f| f.get("accounts"))
-                .and_then(Value::as_array)
-                .and_then(|arr| {
-                    arr.iter().find(|a| {
-                        if id.is_empty() {
-                            a.get("kind").and_then(Value::as_str) == Some("bearer")
-                                && a.get("enabled").and_then(Value::as_bool).unwrap_or(true)
-                        } else {
-                            a.get("id").and_then(Value::as_str) == Some(id)
-                        }
-                    })
-                });
-            let Some(acct) = acct else {
-                return Some(bad_req("No matching Freebuff bearer account found"));
-            };
-            if acct.get("kind").and_then(Value::as_str) != Some("bearer") {
-                return Some(bad_req("Ad refresh applies only to Bearer PAT accounts"));
-            }
-            let token = acct.get("token").and_then(Value::as_str).unwrap_or("");
-            let base = settings
-                .get("freebuff")
-                .and_then(|f| f.get("baseUrl"))
-                .and_then(Value::as_str)
-                .unwrap_or("https://www.codebuff.com")
-                .trim_end_matches('/');
-            let route_id = settings
-                .get("freebuff")
-                .and_then(|f| f.get("routeId"))
-                .and_then(Value::as_str);
-            let exit = match super::native_exit_resolver::resolve_exit(
-                &settings,
-                route_id,
-                &state.proxies,
-                now,
-            ) {
-                Ok((_, e)) => e,
-                Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
-            };
-            let ad_url = format!("{base}/api/v1/ads");
-            let req = match super::native_exit_resolver::request_for_exit(
-                &state.backend.client,
-                &exit,
-                reqwest::Method::POST,
-                &ad_url,
-            ) {
-                Ok(r) => r,
-                Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
-            };
-            let payload = json!({
-                "messages": [
-                    { "role": "user", "content": "build me a web app from this prompt: hi" },
-                    { "role": "user", "content": "continue" }
-                ],
-                "sessionId": format!("gateway-ad-{}", uuid::Uuid::new_v4()),
-                "surface": "cli_chat",
-                "placementIds": ["Desktop-Below-Chat"],
-                "adSequenceId": format!("agent:{}", uuid::Uuid::new_v4().simple()),
-            });
-            let Ok(resp) = req
-                .bearer_auth(token)
-                .timeout(std::time::Duration::from_secs(10))
-                .json(&payload)
-                .send()
-                .await
-            else {
-                return Some(ok_json(
-                    json!({ "ok": false, "error": "ad_auction_failed" }),
-                ));
-            };
-            if !resp.status().is_success() {
-                return Some(ok_json(json!({
-                    "ok": false,
-                    "error": format!("ad auction HTTP {}", resp.status().as_u16()),
-                })));
-            }
-            let doc: Value = resp.json().await.unwrap_or(json!({}));
-            let imp_url = doc
-                .get("ads")
-                .and_then(Value::as_array)
-                .and_then(|a| a.first())
-                .and_then(|ad| ad.get("imp_url").or_else(|| ad.get("impUrl")))
-                .and_then(Value::as_str);
-            let Some(imp_url) = imp_url else {
-                return Some(ok_json(json!({ "ok": false })));
-            };
-            let imp_endpoint = format!("{base}/api/v1/ads/impression");
-            let ok = match super::native_exit_resolver::request_for_exit(
-                &state.backend.client,
-                &exit,
-                reqwest::Method::POST,
-                &imp_endpoint,
-            ) {
-                Ok(r) => r
-                    .bearer_auth(token)
-                    .timeout(std::time::Duration::from_secs(10))
-                    .json(&json!({ "impUrl": imp_url, "mode": "desktop" }))
-                    .send()
-                    .await
-                    .is_ok_and(|res| res.status().is_success()),
-                Err(_) => false,
-            };
-            Some(ok_json(json!({ "ok": ok })))
+            Some(super::native_freebuff_actions::ad_refresh(state, &val, now).await)
         }
         (&Method::POST, "/admin/freebuff/catalog/refresh") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            if let Some(token) = val
-                .get("accessToken")
-                .and_then(Value::as_str)
-                .filter(|t| !t.is_empty())
-            {
-                let settings =
-                    crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-                let route_id = settings
-                    .get("freebuff")
-                    .and_then(|f| f.get("routeId"))
-                    .and_then(Value::as_str);
-                let exit = match super::native_exit_resolver::resolve_exit(
-                    &settings,
-                    route_id,
-                    &state.proxies,
-                    now,
-                ) {
-                    Ok((_, e)) => e,
-                    Err(e) => return Some(ok_json(json!({ "ok": false, "error": e }))),
-                };
-                return match state
-                    .providers
-                    .freebuff
-                    .refresh_catalog_via_exit(&exit, token)
-                    .await
-                {
-                    Ok(models) => {
-                        for mid in &models {
-                            state.models.upsert(super::model_registry::ModelRecord {
-                                id: format!("freebuff/{mid}"),
-                                provider_id: "freebuff".to_owned(),
-                                upstream_id: mid.clone(),
-                                name: mid.clone(),
-                                state: super::model_registry::ModelState::Available,
-                                priority: 100,
-                                ..Default::default()
-                            });
-                        }
-                        let settings = crate::storage::load_settings(&state.backend.state_dir)
-                            .unwrap_or(json!({}));
-                        Some(ok_json(merge_snapshot(
-                            freebuff_snapshot(state, &settings),
-                            json!({ "ok": true }),
-                        )))
-                    }
-                    Err(e) => Some(ok_json(json!({ "ok": false, "error": e }))),
-                };
-            }
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            Some(ok_json(merge_snapshot(
-                freebuff_snapshot(state, &settings),
-                json!({ "ok": true }),
-            )))
+            Some(super::native_freebuff_actions::catalog_refresh(state, &val, now).await)
         }
         (&Method::POST, "/admin/freebuff/device-worker/stop") => {
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            Some(ok_json(merge_snapshot(
-                freebuff_snapshot(state, &settings),
-                json!({ "ok": true, "running": false }),
-            )))
+            Some(super::native_freebuff_actions::device_worker_stop(state, now))
         }
         (&Method::POST, "/admin/freebuff/device-key/rotate") => {
-            use ring::signature::{Ed25519KeyPair, KeyPair};
-            let rng = ring::rand::SystemRandom::new();
-            let Ok(pkcs8) = Ed25519KeyPair::generate_pkcs8(&rng) else {
-                return Some(super::direct::json_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "ok": false, "error": "keygen_failed" }),
-                ));
-            };
-            let Ok(pair) = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()) else {
-                return Some(super::direct::json_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "ok": false, "error": "keyparse_failed" }),
-                ));
-            };
-            let pub_hex: String = pair
-                .public_key()
-                .as_ref()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            let priv_hex: String = pkcs8.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            let Some(root) = settings.as_object_mut() else {
-                return Some(bad_req("corrupt_settings"));
-            };
-            let fb = root.entry("freebuff").or_insert_with(|| json!({}));
-            if let Some(obj) = fb.as_object_mut() {
-                obj.insert(
-                    "deviceKey".into(),
-                    json!({
-                        "algorithm": "ed25519",
-                        "publicKey": pub_hex,
-                        "privatePkcs8Hex": priv_hex,
-                        "rotatedAt": now,
-                    }),
-                );
-            }
-            let snap = settings.clone();
-            if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-                return Some(super::direct::json_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "ok": false, "error": "save_failed" }),
-                ));
-            }
-            Some(ok_json(merge_snapshot(
-                freebuff_snapshot(state, &snap),
-                json!({
-                    "ok": true,
-                    "rotated": true,
-                    "publicKey": pub_hex,
-                    "rotatedAt": now,
-                }),
-            )))
+            Some(super::native_freebuff_actions::device_key_rotate(state, now).await)
         }
         (&Method::POST, "/admin/freebuff/device-worker/derive") => {
             let val = read_json(body).await.unwrap_or(json!({}));
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let raw_cwd = val
-                .get("cwd")
-                .and_then(Value::as_str)
-                .or_else(|| {
-                    settings
-                        .get("freebuff")
-                        .and_then(|f| f.get("deviceWorker"))
-                        .and_then(|d| d.get("cwd"))
-                        .and_then(Value::as_str)
-                })
-                .unwrap_or("")
-                .trim();
-            let path = std::path::Path::new(raw_cwd);
-            if raw_cwd.is_empty() || !path.is_absolute() || !path.is_dir() {
-                return Some(bad_req(
-                    "Sandbox Folder (cwd) must be an existing absolute directory path",
-                ));
-            }
-            let canon = std::fs::canonicalize(path)
-                .unwrap_or_else(|_| path.to_path_buf())
-                .to_string_lossy()
-                .into_owned();
-            let install_id = val
-                .get("installId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            let api_host = val
-                .get("apiBase")
-                .and_then(Value::as_str)
-                .or_else(|| {
-                    settings
-                        .get("freebuff")
-                        .and_then(|f| f.get("baseUrl"))
-                        .and_then(Value::as_str)
-                })
-                .unwrap_or("https://www.codebuff.com")
-                .trim_end_matches('/');
-            let acct_key = val
-                .get("bearerAccountId")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("polygate-default");
-            let sum = ring::digest::digest(
-                &ring::digest::SHA256,
-                format!("{api_host}|{acct_key}|{install_id}|{canon}").as_bytes(),
-            );
-            let binding_id: String = sum.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-            Some(ok_json(json!({
-                "ok": true,
-                "derived": {
-                    "cwd": canon,
-                    "deviceId": install_id,
-                    "installId": install_id,
-                    "bindingId": binding_id,
-                }
-            })))
+            Some(super::native_freebuff_actions::device_worker_derive(state, &val))
         }
         (&Method::POST, "/admin/freebuff/device-worker/start") => {
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let cfg = settings
-                .get("freebuff")
-                .and_then(|f| f.get("deviceWorker"))
-                .cloned()
-                .unwrap_or(json!({}));
-            let cwd = cfg.get("cwd").and_then(Value::as_str).unwrap_or("").trim();
-            if cwd.is_empty() || !std::path::Path::new(cwd).is_dir() {
-                return Some(bad_req(
-                    "Configure an existing absolute Sandbox Folder (cwd) before starting the device worker",
-                ));
-            }
-            if state.providers.freebuff.pool.total_count() == 0 {
-                return Some(bad_req(
-                    "Add an enabled Freebuff Bearer PAT account before starting the device worker",
-                ));
-            }
-            Some(ok_json(merge_snapshot(
-                freebuff_snapshot(state, &settings),
-                json!({
-                    "ok": true,
-                    "status": { "running": false, "configured": true, "cwd": cwd },
-                }),
-            )))
+            Some(super::native_freebuff_actions::device_worker_start(state, now))
         }
         (&Method::GET, "/admin/freebuff/login/status") => {
             Some(ok_json(json!({ "login": state.providers.freebuff_login.status() })))
@@ -774,46 +563,14 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let acct = s
-                .pointer("/freebuff/accounts")
-                .and_then(Value::as_array)
-                .and_then(|arr| arr.iter().find(|a| a.get("id").and_then(Value::as_str) == Some(id)));
-            let Some(acct) = acct else {
-                return Some(super::direct::json_response(StatusCode::NOT_FOUND, json!({ "error": "account_not_found" })));
-            };
-            if acct.get("kind").and_then(Value::as_str) != Some("cookie") {
-                return Some(bad_req("Threads belong to Web Cookie accounts"));
-            }
-            let threads = s.pointer("/freebuff/threads").cloned().unwrap_or(json!([]));
-            Some(ok_json(json!({ "accountId": id, "threads": threads })))
+            Some(super::native_freebuff_actions::threads_list(state, &val, now).await)
         }
         (&Method::POST, "/admin/freebuff/threads/delete") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let tid = val
-                .get("threadId")
-                .or_else(|| val.get("id"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if tid.is_empty() {
-                return Some(bad_req("threadId is required"));
-            }
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            if let Some(arr) = settings
-                .get_mut("freebuff")
-                .and_then(|f| f.get_mut("threads"))
-                .and_then(Value::as_array_mut)
-            {
-                arr.retain(|t| t.get("id").and_then(Value::as_str) != Some(tid));
-            }
-            Some(save_settings(state, settings))
+            Some(super::native_freebuff_actions::threads_delete(state, &val, now).await)
         }
         (&Method::POST, "/admin/freebuff/workspace/clear-pending") => {
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
@@ -928,22 +685,7 @@ pub async fn try_handle(
             }
         }
         (&Method::POST, "/admin/freebuff/workspace/reconcile") => {
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let pending = settings
-                .get("freebuff")
-                .and_then(|f| f.get("pending"))
-                .filter(|v| !v.is_null());
-            Some(ok_json(merge_snapshot(
-                freebuff_snapshot(state, &settings),
-                json!({
-                    "ok": true,
-                    "result": {
-                        "hadPending": pending.is_some(),
-                        "reconciled": 0,
-                    }
-                }),
-            )))
+            Some(super::native_freebuff_actions::workspace_reconcile(state))
         }
         _ => None,
     }

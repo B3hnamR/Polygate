@@ -235,7 +235,7 @@ pub fn sync_into_pool(settings: &Value, provider: &str, pool: &PoolCoordinator) 
                     .unwrap_or(0),
             );
         keep.insert(id.to_owned());
-        pool.upsert(PoolAccount {
+        pool.sync_upsert(PoolAccount {
             id: id.to_owned(),
             access_token,
             refresh_token: item

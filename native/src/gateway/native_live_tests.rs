@@ -671,7 +671,8 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .await
         .unwrap();
     assert_eq!(rot["ok"], true);
-    assert_eq!(rot["publicKey"].as_str().unwrap().len(), 64);
+    assert_eq!(rot["publicKey"].as_str().unwrap().len(), 43);
+    assert!(rot.get("privateKey").is_none());
     assert!(rot.get("privatePkcs8Hex").is_none());
     assert!(rot["accounts"].is_array());
     assert_eq!(rot["deviceKey"]["hasKey"], true);

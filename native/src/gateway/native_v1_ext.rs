@@ -297,7 +297,7 @@ async fn handle_deepai_json(state: &StandaloneState, sub_path: &str, body: Body)
     };
     let url = deepai_model_url(&base, sub_path);
     let api_key = &keys[0];
-    let hdrs = build_deepai_headers(api_key, &lane, None, None, None, None);
+    let hdrs = build_deepai_headers(api_key, &lane, None, None, None, None, false);
     let Ok(req) = super::native_exit_resolver::request_for_exit(
         &state.backend.client,
         &exit,
@@ -339,7 +339,7 @@ async fn handle_deepai_get(state: &StandaloneState, is_theos: bool) -> Response 
     } else {
         format!("{base}/get_usage_summary")
     };
-    let hdrs = build_deepai_headers(&keys[0], &lane, None, None, None, None);
+    let hdrs = build_deepai_headers(&keys[0], &lane, None, None, None, None, false);
     let Ok(req) = super::native_exit_resolver::request_for_exit(
         &state.backend.client,
         &exit,
