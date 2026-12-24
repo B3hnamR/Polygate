@@ -91,6 +91,8 @@ pub fn record_notice(
     cooldown_ms: u64,
     now_ms: u64,
 ) {
+    static WRITE:Mutex<()>=Mutex::new(());
+    let _guard=WRITE.lock().unwrap_or_else(|e|e.into_inner());
     let mut items = load_items(state_dir);
     if !dedupe_key.is_empty()
         && items.iter().any(|n| {
@@ -231,6 +233,30 @@ mod tests {
     use super::*;
     use axum::{Router, http::StatusCode, routing::post};
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn recording_a_warning_delivers_one_redacted_notification() {
+        let d=tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("vault.key"),[0x11u8;32]).unwrap();
+        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url=format!("http://{}/hook",listener.local_addr().unwrap());
+        crate::storage::save_settings(d.path(),json!({"notify":{"webhookUrl":url,"minLevel":"warning"}})).unwrap();
+        let (tx,mut rx)=tokio::sync::mpsc::channel(4);
+        let app=Router::new().route("/hook",post(move |axum::Json(v):axum::Json<Value>|async move{
+            tx.send(v).await.unwrap();
+            StatusCode::OK
+        }));
+        let server=tokio::spawn(async move{axum::serve(listener,app).await.unwrap()});
+        for (lvl,key) in [("info","skip"),("warning","send"),("warning","send")]{
+            record_notice(d.path(),"Test","Bearer secret",lvl,key,60000,100);
+        }
+        let v=tokio::time::timeout(Duration::from_secs(5),rx.recv()).await.unwrap().unwrap();
+        assert_eq!(v["type"],"warning");
+        assert_eq!(v["message"],"[redacted]");
+        assert_eq!(list_notices(d.path())["unread"],2);
+        assert!(tokio::time::timeout(Duration::from_millis(100),rx.recv()).await.is_err());
+        server.abort();
+    }
 
     #[tokio::test]
     async fn delivers_webhook_once_per_cooldown_window() {

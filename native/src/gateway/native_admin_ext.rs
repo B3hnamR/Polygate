@@ -99,7 +99,7 @@ fn filter_events(
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(200)
         .clamp(1, 500);
-    let raw = state.events.query(None, None, 1000);
+    let raw = state.events.query(None, None, usize::MAX);
     let mut levels = serde_json::Map::new();
     let mut source_counts = std::collections::BTreeMap::<String, u64>::new();
     let mut entries = Vec::new();
