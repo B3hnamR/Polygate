@@ -43,7 +43,11 @@ fn clear_stop_flag(provider_id: &str) {
     }
 }
 
-async fn probe_single_model(state: &StandaloneState, model: &ModelRecord, settings: &Value) -> Value {
+async fn probe_single_model(
+    state: &StandaloneState,
+    model: &ModelRecord,
+    settings: &Value,
+) -> Value {
     let prov_cfg = settings
         .get("providers")
         .and_then(Value::as_array)
@@ -51,232 +55,114 @@ async fn probe_single_model(state: &StandaloneState, model: &ModelRecord, settin
             arr.iter()
                 .find(|p| p.get("id").and_then(Value::as_str) == Some(model.provider_id.as_str()))
         });
-    let prov_kind = prov_cfg
-        .and_then(|p| p.get("kind"))
-        .and_then(Value::as_str)
-        .unwrap_or(model.provider_id.as_str());
-    let prov_base = prov_cfg
-        .and_then(|p| p.get("baseUrl"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let prov_key = prov_cfg
-        .and_then(|p| p.get("apiKey"))
-        .and_then(Value::as_str);
-    let prov_route = prov_cfg
-        .and_then(|p| p.get("routeId"))
-        .and_then(Value::as_str);
-    let probe_body = json!({
-        "model": model.upstream_id,
-        "messages": [{ "role": "user", "content": "ping" }],
-        "max_tokens": 8,
-        "stream": false,
-    });
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
-    let exit = match super::native_exit_resolver::resolve_exit(
+    let Some(provider) = prov_cfg.filter(|p| p["enabled"] == true && settings["enabled"] != false)
+    else {
+        return json!({"ok":false,"summary":"Provider or gateway disabled"});
+    };
+    let now = super::native_keys::now_ms();
+    let kind = provider["kind"].as_str().unwrap_or(&model.provider_id);
+    let exit = match super::native_route_plan::provider_exit(
         settings,
-        prov_route,
+        provider,
+        kind,
         &state.proxies,
         now,
     ) {
-        Ok((_, e)) => e,
+        Ok((_, exit)) => exit,
         Err(e) => {
-            return json!({
-                "id": model.id,
-                "ok": false,
-                "state": "unchecked",
-                "latencyMs": 0,
-                "summary": e,
-            });
+            return json!({"id":model.id,"ok":false,"status":503,"routeError":true,"summary":e});
         }
     };
-    let started = std::time::Instant::now();
-    let clip = |st: u16, text: String| {
-        (
-            st,
-            if st >= 400 {
-                super::native_route_test::extract_error_detail(&text)
-            } else {
-                String::new()
-            },
-        )
-    };
-    let res: Result<(u16, String), String> = match prov_kind {
-        "free" => match state
-            .providers
-            .opencode
-            .send_chat(
-                exit,
-                "cli",
-                "polygate",
-                std::collections::BTreeMap::new(),
-                probe_body,
-                now,
-            )
-            .await
-        {
-            Ok((resp, _, _)) => {
-                let st = resp.status().as_u16();
-                let detail = if st >= 400 {
-                    let b = axum::body::to_bytes(resp.into_body(), 8 * 1024)
-                        .await
-                        .unwrap_or_default();
-                    super::native_route_test::extract_error_detail(&String::from_utf8_lossy(&b))
-                } else {
-                    String::new()
-                };
-                Ok((st, detail))
-            }
-            Err(s) => Err(format!("HTTP {s}")),
-        },
-        "opencode" if prov_base.is_empty() => match state
-            .providers
-            .opencode
-            .send_chat(
-                exit,
-                "cli",
-                "polygate",
-                std::collections::BTreeMap::new(),
-                probe_body,
-                now,
-            )
-            .await
-        {
-            Ok((resp, _, _)) => {
-                let st = resp.status().as_u16();
-                let detail = if st >= 400 {
-                    let b = axum::body::to_bytes(resp.into_body(), 8 * 1024)
-                        .await
-                        .unwrap_or_default();
-                    super::native_route_test::extract_error_detail(&String::from_utf8_lossy(&b))
-                } else {
-                    String::new()
-                };
-                Ok((st, detail))
-            }
-            Err(s) => Err(format!("HTTP {s}")),
-        },
-        "kilo" => {
-            let base = if prov_base.is_empty() {
-                super::kilo_service::KILO_BASE
-            } else {
-                prov_base
-            };
-            super::kilo_service::send_chat_via_exit(
-                &state.backend.client,
-                &exit,
-                base,
-                prov_key,
-                &model.upstream_id,
-                &probe_body,
-            )
-            .await
-            .map(|(st, t, _)| clip(st, t))
+    let start = std::time::Instant::now();
+    let (status, chat, note) =
+        super::native_route_test::probe_chat(state, exit, model, provider, now).await;
+    let ms = start.elapsed().as_millis() as u64;
+    let ok = chat == "ok";
+    state.models.record_probe(
+        &model.id,
+        status,
+        ms,
+        ok,
+        (!ok).then(|| note.to_owned()),
+        now,
+    );
+    json!({"id":model.id,"ok":ok,"status":status,"state":if ok{"available"}else if matches!(status,404|410){"unavailable"}else{"unchecked"},"latencyMs":ms,"summary":format!("{} {note} (HTTP {status})",model.id)})
+}
+
+static PROGRESS: std::sync::LazyLock<Mutex<HashMap<String, Value>>> =
+    std::sync::LazyLock::new(Default::default);
+pub fn progress() -> Value {
+    let now = super::native_keys::now_ms();
+    let mut runs = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+    runs.retain(|_, r| {
+        r["running"] == true
+            || now.saturating_sub(r["finishedAt"].as_u64().unwrap_or_default()) < 600_000
+    });
+    json!(*runs)
+}
+
+fn due(
+    p: &Value,
+    settings: &Value,
+    models: Vec<ModelRecord>,
+    now: u64,
+    attempted: &HashMap<String, u64>,
+) -> Option<ModelRecord> {
+    let minutes = p["autoCheckMinutes"].as_u64().unwrap_or_else(|| {
+        if settings["autoProbe"] == true && p["kind"] != "kilo" {
+            settings["refreshMinutes"].as_u64().unwrap_or(60)
+        } else {
+            0
         }
-        "openai" | "opencode" if !prov_base.is_empty() => {
-            let url = format!("{}/chat/completions", prov_base.trim_end_matches('/'));
-            match super::native_exit_resolver::request_for_exit(
-                &state.backend.client,
-                &exit,
-                reqwest::Method::POST,
-                &url,
-            ) {
-                Ok(req_builder) => {
-                    let mut req = req_builder.json(&probe_body);
-                    if let Some(k) = prov_key.filter(|s| !s.is_empty()) {
-                        req = req.bearer_auth(k);
-                    }
-                    match req.send().await {
-                        Ok(r) => {
-                            let st = r.status().as_u16();
-                            let raw = if st >= 400 {
-                                r.text().await.unwrap_or_default()
-                            } else {
-                                String::new()
-                            };
-                            Ok(clip(st, raw))
-                        }
-                        Err(e) => Err(e.to_string()),
-                    }
+    });
+    if minutes == 0 {
+        return None;
+    }
+    let cutoff = now.saturating_sub(minutes.saturating_mul(60000));
+    models
+        .into_iter()
+        .filter(|m| {
+            p["id"] == m.provider_id
+                && m.cooldown_until <= now as f64
+                && m.checked_at.max(*attempted.get(&m.id).unwrap_or(&0)) < cutoff
+        })
+        .min_by_key(|m| m.checked_at)
+}
+
+pub async fn schedule(state: StandaloneState) {
+    let mut attempted = HashMap::new();
+    let mut backoff = HashMap::<String, u64>::new();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        let Some(settings) = crate::storage::load_settings(&state.backend.state_dir) else {
+            continue;
+        };
+        if settings["enabled"] != true {
+            continue;
+        }
+        for p in settings["providers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["enabled"] == true)
+        {
+            let Some(id) = p["id"].as_str() else { continue };
+            let now = super::native_keys::now_ms();
+            if progress()[id]["running"] == true || backoff.get(id).is_some_and(|t| *t > now) {
+                continue;
+            }
+            if let Some(model) = due(p, &settings, state.models.all(), now, &attempted) {
+                attempted.insert(model.id.clone(), now);
+                let fresh =
+                    crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+                if fresh["enabled"] != true {
+                    break;
                 }
-                Err(e) => Err(e),
+                let result = probe_single_model(&state, &model, &fresh).await;
+                if result["status"] == 429 || result["routeError"] == true {
+                    backoff.insert(id.into(), now + 900_000);
+                }
             }
-        }
-        "zai" => state
-            .providers
-            .zai
-            .send_chat_via_exit(&exit, None, &model.upstream_id, &probe_body, now)
-            .await
-            .map(|(st, t, _)| clip(st, t)),
-        "deepai" => state
-            .providers
-            .deepai
-            .send_chat_via_exit(&exit, None, &model.upstream_id, None, &probe_body, now)
-            .await
-            .map(|(st, t, _)| clip(st, t)),
-        "qwenwork" => state
-            .providers
-            .qwenwork
-            .send_chat_via_exit(&exit, None, &model.upstream_id, &probe_body, now)
-            .await
-            .map(|(st, t, _)| clip(st, t)),
-        "workbuddy" => state
-            .providers
-            .workbuddy
-            .send_chat_via_exit(&exit, None, &model.upstream_id, &probe_body, now)
-            .await
-            .map(|(st, t, _)| clip(st, t)),
-        "freebuff" => state
-            .providers
-            .freebuff
-            .send_bearer_chat_via_exit(&exit, None, &model.upstream_id, &probe_body, now)
-            .await
-            .map(|(st, t, _)| clip(st, t)),
-        _ => Err("Unsupported native probe provider".to_owned()),
-    };
-    let latency_ms = started.elapsed().as_millis() as u64;
-    match res {
-        Ok((status, _)) if status < 400 => {
-            state
-                .models
-                .record_probe(&model.id, status, latency_ms, true, None, now);
-            json!({
-                "id": model.id,
-                "ok": true,
-                "state": "available",
-                "latencyMs": latency_ms,
-                "summary": format!("{} answered in {latency_ms} ms", model.id),
-            })
-        }
-        Ok((status, detail)) => {
-            let err = if detail.is_empty() {
-                format!("HTTP {status}")
-            } else {
-                format!("HTTP {status}: {detail}")
-            };
-            state
-                .models
-                .record_probe(&model.id, status, latency_ms, false, Some(err.clone()), now);
-            json!({
-                "id": model.id,
-                "ok": false,
-                "state": if matches!(status, 404 | 410) { "unavailable" } else { "unchecked" },
-                "latencyMs": latency_ms,
-                "summary": format!("{} returned {err}", model.id),
-            })
-        }
-        Err(e) => {
-            state
-                .models
-                .record_probe(&model.id, 0, latency_ms, false, Some(e.clone()), now);
-            json!({
-                "id": model.id,
-                "ok": false,
-                "state": "unchecked",
-                "latencyMs": latency_ms,
-                "summary": e,
-            })
         }
     }
 }
@@ -368,32 +254,96 @@ pub async fn handle(state: &StandaloneState, path: &str, val: &Value) -> Respons
         .into_iter()
         .filter(|m| m.provider_id == provider_id)
         .collect();
-    let flag = register_stop_flag(provider_id);
-    let mut results = Vec::new();
-    let mut ok_count = 0usize;
-    let mut failed_count = 0usize;
-    let mut stopped = false;
-    for model in &models {
-        if flag.load(Ordering::SeqCst) {
-            stopped = true;
-            break;
-        }
-        let r = probe_single_model(state, model, &settings).await;
-        if r.get("ok").and_then(Value::as_bool) == Some(true) {
-            ok_count += 1;
-        } else {
-            failed_count += 1;
-        }
-        results.push(r);
+    let models: Vec<_> = models
+        .into_iter()
+        .filter(|m| m.cooldown_until <= super::native_keys::now_ms() as f64)
+        .collect();
+    if models.is_empty() {
+        return super::direct::json_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            json!({"error":"No models ready for checking"}),
+        );
     }
-    clear_stop_flag(provider_id);
-    ok_json(json!({
-        "ok": true,
-        "providerId": provider_id,
-        "checked": results.len(),
-        "okCount": ok_count,
-        "failedCount": failed_count,
-        "stopped": stopped,
-        "results": results,
-    }))
+    let id = provider_id.to_owned();
+    let mut run = json!({"providerId":id,"startedAt":super::native_keys::now_ms(),"running":true,"total":models.len(),"done":0,"ok":0,"failed":0,"limited":0});
+    let flag = {
+        let mut runs = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = runs.get(&id)
+            && r["running"] == true
+        {
+            return ok_json(r.clone());
+        }
+        runs.insert(id.clone(), run.clone());
+        register_stop_flag(&id)
+    };
+    let reply = run.clone();
+    let state = state.clone();
+    tokio::spawn(async move {
+        for (i, m) in models.iter().enumerate() {
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+            if flag.load(Ordering::SeqCst) || settings["enabled"] == false {
+                run["note"] = json!("Stopped");
+                break;
+            }
+            let result = probe_single_model(&state, m, &settings).await;
+            let field = if result["ok"] == true {
+                "ok"
+            } else if result["status"] == 429 {
+                "limited"
+            } else {
+                "failed"
+            };
+            run[field] = json!(run[field].as_u64().unwrap_or(0) + 1);
+            run["done"] = json!(i + 1);
+            PROGRESS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.clone(), run.clone());
+            if result["routeError"] == true || result["status"] == 429 {
+                run["note"] = result["summary"].clone();
+                break;
+            }
+        }
+        run["running"] = json!(false);
+        run["finishedAt"] = json!(super::native_keys::now_ms());
+        clear_stop_flag(&id);
+        PROGRESS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, run);
+    });
+    ok_json(reply)
+}
+#[test]
+fn scheduled_check_skips_recent_and_disabled() {
+    let m = ModelRecord {
+        provider_id: "p".into(),
+        id: "p/m".into(),
+        ..Default::default()
+    };
+    let p = json!({"id":"p","autoCheckMinutes":60});
+    let now = 7_200_000;
+    let attempted = HashMap::new();
+    assert!(due(&p, &json!({}), vec![m.clone()], now, &attempted).is_some());
+    assert!(
+        due(
+            &json!({"id":"p","autoCheckMinutes":0}),
+            &json!({"autoProbe":true}),
+            vec![m.clone()],
+            now,
+            &attempted
+        )
+        .is_none()
+    );
+    assert!(
+        due(
+            &p,
+            &json!({}),
+            vec![m],
+            now,
+            &HashMap::from([("p/m".into(), now)])
+        )
+        .is_none()
+    );
 }

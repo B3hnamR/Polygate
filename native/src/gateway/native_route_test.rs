@@ -111,11 +111,7 @@ async fn probe_single_exit(
     prov_key: Option<&str>,
     now: u64,
 ) -> Value {
-    use super::{
-        model_registry::ModelRecord,
-        native_reply,
-        native_upstream::{self, Sent, Target},
-    };
+    use super::model_registry::ModelRecord;
     let started = Instant::now();
     let timeout = std::time::Duration::from_secs(30);
     let config = json!({"id":prov_id,"kind":prov_kind,"baseUrl":prov_base,"apiKey":prov_key});
@@ -177,44 +173,7 @@ async fn probe_single_exit(
     let Some(model) = chosen else {
         return json!({"ok":false,"status":503,"chat":"unknown","provider":prov_name,"summary":format!("{route_name}: no ready {prov_name} model to test.")});
     };
-    let target = Target {
-        model: &model,
-        config: &config,
-        exit,
-        timeout,
-        now,
-        incoming_headers: BTreeMap::new(),
-    };
-    let request = json!({"model":model.upstream_id,"messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":8,"stream":true});
-    let attempt = async {
-        match native_upstream::send(state, target, request).await {
-            Ok(Sent::Stream(body, guard)) => {
-                match native_reply::collect(body, native_reply::Observer::new(1, guard), timeout)
-                    .await
-                    .0
-                {
-                    Ok(data) if data["choices"][0]["finish_reason"].is_string() => {
-                        (200, "ok", "answered a small chat request")
-                    }
-                    _ => (502, "incomplete", "did not complete the chat response"),
-                }
-            }
-            Ok(Sent::Refused(st, text))
-                if prov_kind == "kilo" && super::kilo_service::is_address_limit(st, &text) =>
-            {
-                (st, "limited", "reached the free limit on this address")
-            }
-            Ok(Sent::Refused(429, _)) if prov_kind == "free" => {
-                (429, "used-up", "reached the OpenCode Free limit")
-            }
-            Ok(Sent::Refused(st, _)) => (st, "refused", "refused the chat request"),
-            Err(_) => (502, "unknown", "could not complete the chat request"),
-        }
-    };
-    let (status, chat, note) =
-        tokio::time::timeout(timeout, attempt)
-            .await
-            .unwrap_or((504, "unknown", "timed out"));
+    let (status, chat, note) = probe_chat(state, exit, &model, &config, now).await;
     let ms = started.elapsed().as_millis() as u64;
     json!({"ok":status<500,"status":status,"latency":ms,"latencyMs":ms,"chat":chat,"model":model.upstream_id,"provider":prov_name,"summary":format!("{route_name}: {prov_name} {} {note} (HTTP {status}).",model.upstream_id)})
 }
@@ -287,6 +246,9 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
             arr.iter()
                 .find(|r| r.get("id").and_then(Value::as_str) == Some(route_id))
         });
+    if route_obj.is_none() && !matches!(route_id,"direct"|"psiphon"|"surfshark"|"warp"|"proxy-pool"){
+        return (StatusCode::BAD_REQUEST,json!({"ok":false,"chat":"unknown","summary":format!("Unknown route {route_id}")}));
+    }
     let route_url = route_obj
         .and_then(|r| r.get("url").and_then(Value::as_str))
         .unwrap_or("");
@@ -564,4 +526,58 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
         res["latency"].as_u64().unwrap_or(0),
     );
     (StatusCode::OK, res)
+}
+
+pub(super) async fn probe_chat(
+    state: &StandaloneState,
+    exit: Exit,
+    model: &super::model_registry::ModelRecord,
+    config: &Value,
+    now: u64,
+) -> (u16, &'static str, &'static str) {
+    use super::{
+        native_reply,
+        native_upstream::{self, Sent, Target},
+    };
+    let prov_kind = config["kind"].as_str().unwrap_or(&model.provider_id);
+    let timeout = std::time::Duration::from_secs(30);
+    let target = Target {
+        model,
+        config,
+        exit,
+        timeout,
+        now,
+        incoming_headers: BTreeMap::new(),
+    };
+    let request = json!({"model":model.upstream_id,"messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":8,"stream":true});
+    let attempt = async {
+        match native_upstream::send(state, target, request).await {
+            Ok(Sent::Stream(body, guard)) => {
+                match native_reply::collect(body, native_reply::Observer::new(1, guard), timeout)
+                    .await
+                    .0
+                {
+                    Ok(data) if data["choices"][0]["finish_reason"].is_string() => {
+                        (200, "ok", "answered a small chat request")
+                    }
+                    _ => (502, "incomplete", "did not complete the chat response"),
+                }
+            }
+            Ok(Sent::Refused(st, text))
+                if prov_kind == "kilo" && super::kilo_service::is_address_limit(st, &text) =>
+            {
+                (st, "limited", "reached the free limit on this address")
+            }
+            Ok(Sent::Refused(429, _)) if prov_kind == "free" => {
+                (429, "used-up", "reached the OpenCode Free limit")
+            }
+            Ok(Sent::Refused(st, _)) => (st, "refused", "refused the chat request"),
+            Err(_) => (502, "unknown", "could not complete the chat request"),
+        }
+    };
+    let (status, chat, note) =
+        tokio::time::timeout(timeout, attempt)
+            .await
+            .unwrap_or((504, "unknown", "timed out"));
+    (status, chat, note)
 }

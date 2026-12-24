@@ -112,7 +112,7 @@ pub async fn try_handle(
                 obj.entry("fallback").or_insert(json!(true));
                 obj.entry("rotate").or_insert(json!(false));
                 obj.entry("cooldowns").or_insert(json!(true));
-                obj.entry("autoProbe").or_insert(json!(true));
+                obj.entry("autoProbe").or_insert(json!(false));
                 obj.entry("failover").or_insert(json!(true));
                 obj.entry("allowDirect").or_insert(json!(true));
                 obj.entry("maxConcurrent").or_insert(json!(0));
@@ -409,7 +409,7 @@ pub async fn try_handle(
                 "routeInfo": Value::Object(route_info),
                 "backup": backup_routes,
                 "spread": spread_routes,
-                "checks": {},
+                "checks": super::native_probe_routes::progress(),
                 "vpn": live_vpn,
                 "mcp": state.mcp.snapshot(),
                 "uptime": state.backend.started.elapsed().as_secs(),

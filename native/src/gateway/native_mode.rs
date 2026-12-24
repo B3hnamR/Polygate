@@ -142,6 +142,7 @@ pub fn build_native_router(
     };
     let bg_state = state.clone();
     if spawn_bg && tokio::runtime::Handle::try_current().is_ok() {
+        tokio::spawn(super::native_probe_routes::schedule(state.clone()));
         let hydrate_metrics = state.metrics.clone();
         tokio::spawn(async move {
             hydrate_metrics.hydrate_from_sqlite().await;
