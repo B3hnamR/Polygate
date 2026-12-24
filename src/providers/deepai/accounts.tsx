@@ -17,6 +17,7 @@ import {
   Square,
   Terminal,
   Trash2,
+  X,
 } from 'lucide-react';
 import { api } from '../../api';
 import { useConfirm } from '../../confirm';
@@ -150,6 +151,8 @@ export function DeepaiAccounts({
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [cbOpen, setCbOpen] = useState(false);
   const [cbUserToggled, setCbUserToggled] = useState(false);
+  const [dismissedLoginKey, setDismissedLoginKey] = useState('');
+  const lastNotifiedLoginId = useRef('');
   const [usageInfo, setUsageInfo] = useState<Record<string, any>>({});
   const [routing, setRouting] = useState<DeepaiRoutingStatus | null>(null);
   const [proxyTest, setProxyTest] = useState<{ ok: boolean; status: number; latencyMs: number; model: string; proxy: string; reply?: string; error?: string } | null>(null);
@@ -244,8 +247,20 @@ export function DeepaiAccounts({
     }
   }
 
+  useEffect(() => {
+    if (!login || login.running || login.status !== 'succeeded') return;
+    const key = `${login.id || 'ok'}:${login.status}`;
+    if (lastNotifiedLoginId.current !== key) {
+      lastNotifiedLoginId.current = key;
+      notice?.('Signed in and imported DeepAI account.');
+    }
+    const timer = setTimeout(() => setDismissedLoginKey(key), 6000);
+    return () => clearTimeout(timer);
+  }, [login?.id, login?.running, login?.status, notice]);
+
   async function startLogin() {
     setError('');
+    setDismissedLoginKey('');
     setBusy('login');
     try {
       const res = (await api('/admin/deepai/login/start', {})) as LoginStatus;
@@ -654,7 +669,7 @@ export function DeepaiAccounts({
             </div>
           )}
 
-          {login && (login.running || login.error || login.status === 'succeeded') && (
+          {login && (login.running || ((login.error || login.status === 'succeeded') && dismissedLoginKey !== `${login.id || 'ok'}:${login.status}`)) && (
             <div
               className={`dialog-note ${login.error ? 'error' : login.status === 'succeeded' ? 'good' : 'info'}`}
             >
@@ -734,6 +749,16 @@ export function DeepaiAccounts({
                   <p>{login.error || (login.status === 'succeeded' ? 'Signed in and imported DeepAI account.' : 'Processing…')}</p>
                 )}
               </div>
+              {!login.running && (
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Dismiss"
+                  onClick={() => setDismissedLoginKey(`${login.id || 'ok'}:${login.status}`)}
+                >
+                  <X size={14} />
+                </button>
+              )}
             </div>
           )}
 
