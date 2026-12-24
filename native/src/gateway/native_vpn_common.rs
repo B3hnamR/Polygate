@@ -155,6 +155,27 @@ pub fn find_on_path(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Clears stale cooldown/limit markers on a managed route after a successful connect or IP rotation.
+pub fn clear_route_limits(state_dir: &Path, route_id: &str) {
+    let _ = crate::storage::update_settings(state_dir, |settings| {
+        if let Some(obj) = settings
+            .get_mut("routes")
+            .and_then(Value::as_array_mut)
+            .and_then(|arr| arr.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(route_id)))
+            .and_then(Value::as_object_mut)
+        {
+            obj.insert("cooldownUntil".into(), json!(0));
+            obj.insert("failures".into(), json!(0));
+            obj.insert("opened".into(), json!(0));
+            obj.remove("exhaustedUntil");
+            if matches!(obj.get("status").and_then(Value::as_str), Some("used-up" | "limited")) {
+                obj.remove("status");
+            }
+        }
+        Ok::<_, ()>(())
+    });
+}
+
 /// Keeps a managed VPN route (`warp`, `psiphon`, `surfshark`) synchronized in vault settings.
 pub fn ensure_managed_route(
     state_dir: &Path,

@@ -287,6 +287,9 @@ pub(super) async fn send_on_route(
         },
         Ok(Sent::Refused(status, raw)) => {
             let exhausted = is_exhausted_refusal(status, &raw);
+            if exhausted && route == "tor" {
+                super::native_tor::record_burned_current();
+            }
             let kilo_limit = kind == "kilo" && kilo_service::is_address_limit(status, &raw);
             RouteSendOutcome::Refused {
                 status,

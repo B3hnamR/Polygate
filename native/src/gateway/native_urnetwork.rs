@@ -4,7 +4,7 @@
 //! (stripped from public settings), and rotates by removing the active client and provisioning a new one.
 #![allow(dead_code)]
 use super::native_server::StandaloneState;
-use super::native_vpn_common::{EgressInfo, ensure_managed_route, trace_via_proxy_url};
+use super::native_vpn_common::{EgressInfo, clear_route_limits, ensure_managed_route, trace_via_proxy_url};
 use serde_json::{Value, json};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -40,6 +40,19 @@ fn state_lock() -> &'static Mutex<UrnState> {
     })
 }
 
+fn op_lock() -> &'static tokio::sync::Mutex<()> {
+    static OP: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    OP.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+pub fn current_ip() -> Option<String> {
+    state_lock()
+        .lock()
+        .ok()
+        .and_then(|g| g.egress.as_ref().map(|e| e.ip.clone()))
+        .filter(|s| !s.is_empty())
+}
+
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(TIMEOUT_SECS))
@@ -52,6 +65,7 @@ pub fn checked(value: Value) -> Result<Value, String> {
     match value.get("error") {
         Some(err) => Err(err["message"]
             .as_str()
+            .or_else(|| err.as_str())
             .unwrap_or("URnetwork refused the request.")
             .to_owned()),
         None => Ok(value),
@@ -291,6 +305,7 @@ pub fn apply_settings(state: &StandaloneState, val: Value) -> (u16, Value) {
 }
 
 pub async fn connect(state: &StandaloneState, reuse: bool) -> (u16, Value) {
+    let _op = op_lock().lock().await;
     let dir = state.backend.state_dir.clone();
     if let Ok(mut g) = state_lock().lock() {
         g.busy = true;
@@ -313,6 +328,7 @@ pub async fn connect(state: &StandaloneState, reuse: bool) -> (u16, Value) {
             g.last_error.clear();
         }
         ensure_managed_route(&dir, ROUTE_ID, "URnetwork", "urnetwork://local", true, false);
+        clear_route_limits(&dir, ROUTE_ID);
         let s = crate::storage::load_settings(&dir).unwrap_or(json!({}));
         return (200, status(&s));
     }
@@ -378,6 +394,7 @@ pub async fn connect(state: &StandaloneState, reuse: bool) -> (u16, Value) {
         g.last_error.clear();
     }
     ensure_managed_route(&dir, ROUTE_ID, "URnetwork", "urnetwork://local", true, false);
+    clear_route_limits(&dir, ROUTE_ID);
     let s = crate::storage::load_settings(&dir).unwrap_or(json!({}));
     (200, status(&s))
 }
@@ -396,9 +413,9 @@ pub async fn rotate(state: &StandaloneState) -> (u16, Value) {
     connect(state, false).await
 }
 
-pub async fn disconnect(state: &StandaloneState, remove_proxy: bool) -> Value {
+pub async fn disconnect(state: &StandaloneState, remove_proxy: bool, reset_account: bool) -> Value {
     let dir = &state.backend.state_dir;
-    if remove_proxy {
+    if remove_proxy || reset_account {
         let settings = crate::storage::load_settings(dir).unwrap_or(json!({}));
         if let Some(acc) = read_account(&settings)
             && let Some(cid) = settings
@@ -408,14 +425,18 @@ pub async fn disconnect(state: &StandaloneState, remove_proxy: bool) -> Value {
             && let Ok(cli) = client()
         {
             remove_client(&cli, &acc.jwt, cid).await;
-            let _ = crate::storage::update_settings(dir, |s| {
-                if let Some(obj) = s.get_mut("urnetwork").and_then(Value::as_object_mut) {
-                    obj.remove("proxyUrl");
-                    obj.remove("clientId");
-                }
-                Ok::<_, ()>(())
-            });
         }
+        let _ = crate::storage::update_settings(dir, |s| {
+            if let Some(obj) = s.get_mut("urnetwork").and_then(Value::as_object_mut) {
+                obj.remove("proxyUrl");
+                obj.remove("clientId");
+                if reset_account {
+                    obj.remove("jwt");
+                    obj.remove("seedphrase");
+                }
+            }
+            Ok::<_, ()>(())
+        });
     }
     if let Ok(mut g) = state_lock().lock() {
         g.busy = false;

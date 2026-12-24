@@ -36,6 +36,34 @@ pub fn stop_all_on_shutdown(state: &StandaloneState) {
     super::native_vpn_clients::stop_owned_sync(&state.backend.state_dir);
 }
 
+pub fn spawn_auto_start(state: StandaloneState) {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        let auto = |id: &str| s.pointer(&format!("/{id}/autoStart")).and_then(Value::as_bool) == Some(true);
+        if auto("tor") {
+            let st = state.clone();
+            tokio::spawn(async move { let _ = super::native_tor::connect(&st).await; });
+        }
+        if auto("lantern") {
+            let st = state.clone();
+            tokio::spawn(async move { let _ = super::native_lantern::connect(&st).await; });
+        }
+        if auto("urnetwork") {
+            let st = state.clone();
+            tokio::spawn(async move { let _ = super::native_urnetwork::connect(&st, true).await; });
+        }
+        if auto("mullvad") {
+            let st = state.clone();
+            tokio::spawn(async move { let _ = super::native_vpn_clients::connect(&st, "mullvad", None).await; });
+        }
+        if auto("windscribe") {
+            let st = state.clone();
+            tokio::spawn(async move { let _ = super::native_vpn_clients::connect(&st, "windscribe", None).await; });
+        }
+    });
+}
+
 pub async fn try_handle(
     state: &StandaloneState,
     method: &Method,
@@ -99,7 +127,10 @@ pub async fn try_handle(
         (&Method::POST, "/admin/urnetwork/disconnect") => {
             let v = read_json(body).await;
             let remove = v.get("removeProxy").and_then(Value::as_bool).unwrap_or(false);
-            Some(ok_json(super::native_urnetwork::disconnect(state, remove).await))
+            let reset = v.get("resetAccount").and_then(Value::as_bool).unwrap_or(false);
+            Some(ok_json(
+                super::native_urnetwork::disconnect(state, remove, reset).await,
+            ))
         }
         (&Method::POST, "/admin/urnetwork/rotate") => {
             Some(vpn_resp(super::native_urnetwork::rotate(state).await))
@@ -112,7 +143,9 @@ pub async fn try_handle(
         // --- Mullvad VPN ---
         (&Method::GET, "/admin/mullvad/status") => {
             let s = crate::storage::load_settings(dir).unwrap_or(json!({}));
-            Some(ok_json(super::native_vpn_clients::status(dir, &s, "mullvad")))
+            Some(ok_json(
+                super::native_vpn_clients::probe_status(dir, &s, "mullvad").await,
+            ))
         }
         (&Method::POST, "/admin/mullvad/connect") => {
             let v = read_json(body).await;
@@ -133,7 +166,9 @@ pub async fn try_handle(
         // --- Windscribe ---
         (&Method::GET, "/admin/windscribe/status") => {
             let s = crate::storage::load_settings(dir).unwrap_or(json!({}));
-            Some(ok_json(super::native_vpn_clients::status(dir, &s, "windscribe")))
+            Some(ok_json(
+                super::native_vpn_clients::probe_status(dir, &s, "windscribe").await,
+            ))
         }
         (&Method::POST, "/admin/windscribe/connect") => {
             let v = read_json(body).await;

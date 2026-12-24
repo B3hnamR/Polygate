@@ -57,7 +57,7 @@ export function TorPanel({notice,onChanged}:{notice:Notice;onChanged:()=>void}){
       {s.lastError&&!connected&&!working&&<div className="error-banner" role="alert"><AlertCircle size={16}/><span>{s.lastError}</span></div>}
       <div className="button-row">
         <Button variant="primary" disabled={working||needsInstall} onClick={()=>run('connect','/admin/tor/connect',{},'Tor is connected')}>{busy==='connect'?<Loader2 size={15} className="spin"/>:<Power size={15}/>}{connected?'Reconnect':'Connect'}</Button>
-        {busy==='connect'&&<Button onClick={cancel}><X size={15}/>Cancel</Button>}
+        {busy==='connect'&&<Button onClick={()=>{cancel();void api('/admin/tor/disconnect',{});}}><X size={15}/>Cancel</Button>}
         <Button disabled={working||!connected} onClick={()=>run('disconnect','/admin/tor/disconnect',{},'Tor disconnected')}>Disconnect</Button>
         <Button disabled={working||!connected} onClick={()=>run('rotate','/admin/tor/rotate',{},'Tor switched to a new circuit')}>{busy==='rotate'?<Loader2 size={15} className="spin"/>:<RefreshCw size={15}/>}New circuit</Button>
         {needsInstall&&<Button variant="primary" disabled={working} onClick={()=>run('install','/admin/tor/install',{},'Tor Expert Bundle installed')}>{busy==='install'?<Loader2 size={15} className="spin"/>:<Download size={15}/>}Download Tor Expert Bundle</Button>}
@@ -122,7 +122,7 @@ export function LanternPanel({notice,onChanged}:{notice:Notice;onChanged:()=>voi
       {s.lastError&&!connected&&!working&&<div className="error-banner" role="alert"><AlertCircle size={16}/><span>{s.lastError}</span></div>}
       <div className="button-row">
         <Button variant="primary" disabled={working||needsInstall} onClick={()=>run('connect','/admin/lantern/connect',{},'Lantern is connected')}>{busy==='connect'?<Loader2 size={15} className="spin"/>:<Power size={15}/>}{connected?'Reconnect':'Connect'}</Button>
-        {busy==='connect'&&<Button onClick={cancel}><X size={15}/>Cancel</Button>}
+        {busy==='connect'&&<Button onClick={()=>{cancel();void api('/admin/lantern/disconnect',{});}}><X size={15}/>Cancel</Button>}
         <Button disabled={working||!connected} onClick={()=>run('disconnect','/admin/lantern/disconnect',{},'Lantern disconnected')}>Disconnect</Button>
         <Button disabled={working||!connected||s.usingApp} onClick={()=>run('rotate','/admin/lantern/rotate',{},'Lantern switched server')}>{busy==='rotate'?<Loader2 size={15} className="spin"/>:<RefreshCw size={15}/>}Rotate server</Button>
         <Button disabled={working||!s.coreInstalled} onClick={()=>run('servers','/admin/lantern/servers',{},'Lantern server list refreshed')}>Refresh servers</Button>

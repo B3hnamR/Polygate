@@ -60,6 +60,40 @@ pub(super) fn plan_routes_for_provider(
     plan(settings, config, kind, now, cursor, "", false)
 }
 
+pub(super) fn disconnected_managed_vpn(settings: &Value, rid: &str) -> Option<&'static str> {
+    let url = settings
+        .get("routes")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().find(|r| r["id"] == rid))
+        .and_then(|r| r["url"].as_str())
+        .unwrap_or("");
+    let kind = settings
+        .get("routes")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().find(|r| r["id"] == rid))
+        .and_then(|r| r["kind"].as_str())
+        .unwrap_or("");
+    if rid == "warp" || kind == "warp" || url.starts_with("warp://") {
+        return super::native_warp::pick_live_port(settings).is_none().then_some("warp");
+    }
+    if rid == "tor" || url.starts_with("tor://") {
+        return (!super::native_tor::is_running()).then_some("tor");
+    }
+    if rid == "lantern" || url.starts_with("lantern://") {
+        return (!super::native_lantern::is_running()).then_some("lantern");
+    }
+    if rid == "urnetwork" || url.starts_with("urnetwork://") {
+        return (!super::native_urnetwork::is_running()).then_some("urnetwork");
+    }
+    if rid == "mullvad" || url.starts_with("mullvad://") {
+        return (!super::native_vpn_clients::is_connected("mullvad")).then_some("mullvad");
+    }
+    if rid == "windscribe" || url.starts_with("windscribe://") {
+        return (!super::native_vpn_clients::is_connected("windscribe")).then_some("windscribe");
+    }
+    None
+}
+
 pub(super) fn plan(
     settings: &Value,
     config: &Value,
@@ -257,20 +291,26 @@ pub(super) fn plan(
                 route_ids.push(rid.clone());
             }
         }
-        // If explicit exit-group route(s) are strictly disconnected (not merely used up),
+        // If explicit exit-group or managed VPN route(s) are strictly disconnected (not merely used up),
         // never leak to backup routes even when `backups: true`.
         let all_groups_disconnected = route_ids.is_empty()
             && !exp.is_empty()
             && exp.iter().all(|rid| {
                 native_exit_resolver::exit_group_of(settings, rid)
                     .is_some_and(|g| group_live_count(g) == 0)
+                    || disconnected_managed_vpn(settings, rid).is_some()
             });
-        if all_groups_disconnected
-            && let Some(group) = exp
+        if all_groups_disconnected {
+            if let Some(group) = exp
                 .iter()
                 .find_map(|rid| native_exit_resolver::exit_group_of(settings, rid))
-        {
-            return Err(group_unavailable_reason(settings, group, scope));
+            {
+                return Err(group_unavailable_reason(settings, group, scope));
+            }
+            if let Some(label) = exp.iter().find_map(|rid| disconnected_managed_vpn(settings, rid))
+            {
+                return Err(format!("Selected VPN route '{label}' is not connected"));
+            }
         }
         if config.pointer("/routes/spread") == Some(&Value::Bool(true)) && route_ids.len() > 1 {
             let n = route_ids.len();
@@ -353,6 +393,9 @@ pub(super) fn plan(
     } else if let Some(r) =
         current.filter(|r| r["enabled"] != false && r["paused"] != true && carries(r, kind))
     {
+        if let Some(label) = disconnected_managed_vpn(settings, selected) {
+            return Err(format!("Selected VPN route '{label}' is not connected"));
+        }
         let transport = r["cooldownUntil"].as_u64().is_some_and(|u| u > now);
         let can_switch = if transport || !spent(r) {
             failover_enabled

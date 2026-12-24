@@ -4,8 +4,8 @@
 #![allow(dead_code)]
 use super::native_server::StandaloneState;
 use super::native_vpn_common::{
-    EgressInfo, bind_child_to_job, ensure_managed_route, find_on_path, free_port, hide_window,
-    trace_via_proxy_url,
+    EgressInfo, bind_child_to_job, clear_route_limits, ensure_managed_route, find_on_path,
+    free_port, hide_window, trace_via_proxy_url,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
@@ -61,6 +61,35 @@ impl Default for LanternState {
 fn state_lock() -> &'static Mutex<LanternState> {
     static STATE: OnceLock<Mutex<LanternState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(LanternState::default()))
+}
+
+fn op_lock() -> &'static tokio::sync::Mutex<()> {
+    static OP: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    OP.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn refresh_liveness(g: &mut LanternState) {
+    if g.state == "connected" {
+        let alive = if g.using_app {
+            app_connected()
+        } else {
+            g.child
+                .as_mut()
+                .is_some_and(|c| c.try_wait().ok().flatten().is_none())
+        };
+        if !alive {
+            g.child = None;
+            g.using_app = false;
+            g.state = "disconnected".to_owned();
+            g.egress = None;
+        }
+    }
+}
+
+pub fn current_ip() -> Option<String> {
+    let mut g = state_lock().lock().ok()?;
+    refresh_liveness(&mut g);
+    g.egress.as_ref().map(|e| e.ip.clone()).filter(|s| !s.is_empty())
 }
 
 fn lantern_data_dir(state_dir: &Path) -> PathBuf {
@@ -171,14 +200,21 @@ pub fn pick_server_tag(servers: &[(String, String)], filter: &str, previous: &st
 }
 
 fn list_servers_blocking(exe: &Path, data_dir: &Path, refresh: bool) -> Vec<(String, String)> {
+    use std::io::{Read, Seek, SeekFrom};
     let _ = std::fs::create_dir_all(data_dir);
+    let Ok(mut out_file) = tempfile::tempfile() else {
+        return Vec::new();
+    };
+    let Ok(stdout_handle) = out_file.try_clone() else {
+        return Vec::new();
+    };
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("-data-path").arg(data_dir).arg("-list-servers");
     if refresh {
         cmd.arg("-refresh");
     }
     cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(Stdio::from(stdout_handle))
         .stderr(Stdio::null());
     #[cfg(windows)]
     {
@@ -200,10 +236,10 @@ fn list_servers_blocking(exe: &Path, data_dir: &Path, refresh: bool) -> Vec<(Str
         let _ = child.wait();
         return Vec::new();
     }
-    let Ok(out) = child.wait_with_output() else {
-        return Vec::new();
-    };
-    parse_servers_output(&String::from_utf8_lossy(&out.stdout))
+    let _ = out_file.seek(SeekFrom::Start(0));
+    let mut text = String::new();
+    let _ = out_file.read_to_string(&mut text);
+    parse_servers_output(&text)
 }
 
 fn listening(port: u16) -> bool {
@@ -222,13 +258,14 @@ pub fn set_test_url(url: Option<String>) {
 }
 
 pub fn live_proxy_url() -> Option<String> {
-    let Ok(g) = state_lock().lock() else {
+    let Ok(mut g) = state_lock().lock() else {
         return None;
     };
     #[cfg(test)]
     if let Some(u) = &g.test_url {
         return Some(u.clone());
     }
+    refresh_liveness(&mut g);
     if g.state == "connected" {
         let port = if g.using_app { APP_HTTP } else { g.http_port };
         Some(format!("http://127.0.0.1:{port}"))
@@ -273,7 +310,8 @@ pub fn status(state_dir: &Path, settings: &Value) -> Value {
         state_lock()
             .lock()
             .ok()
-            .map(|g| {
+            .map(|mut g| {
+                refresh_liveness(&mut g);
                 (
                     g.state.clone(),
                     g.busy,
@@ -339,6 +377,12 @@ pub fn status(state_dir: &Path, settings: &Value) -> Value {
     })
 }
 
+pub fn parse_port_pair_valid(http_port: u64, socks_port: u64) -> bool {
+    (1024..=65535).contains(&http_port)
+        && (1024..=65535).contains(&socks_port)
+        && http_port != socks_port
+}
+
 pub fn apply_settings(state: &StandaloneState, val: Value) -> (u16, Value) {
     let dir = &state.backend.state_dir;
     let res = crate::storage::update_settings(dir, |settings| {
@@ -369,6 +413,17 @@ pub fn apply_settings(state: &StandaloneState, val: Value) -> (u16, Value) {
             }
             if let Some(a) = obj.get("autoStart").and_then(Value::as_bool) {
                 dst.insert("autoStart".into(), json!(a));
+            }
+            let hp = dst
+                .get("httpPort")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_HTTP_PORT as u64);
+            let sp = dst
+                .get("socksPort")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_SOCKS_PORT as u64);
+            if !parse_port_pair_valid(hp, sp) {
+                return Err("HTTP port and SOCKS port must be different");
             }
         }
         Ok(())
@@ -450,6 +505,7 @@ async fn connect_with_server(state: &StandaloneState, forced_server: Option<Stri
                 g.last_error.clear();
             }
             ensure_managed_route(&dir, ROUTE_ID, "Lantern", "lantern://local", true, false);
+            clear_route_limits(&dir, ROUTE_ID);
             return (200, status(&dir, &settings));
         }
     }
@@ -578,6 +634,7 @@ async fn connect_with_server(state: &StandaloneState, forced_server: Option<Stri
                     g.last_error.clear();
                 }
                 ensure_managed_route(&dir, ROUTE_ID, "Lantern", "lantern://local", true, false);
+                clear_route_limits(&dir, ROUTE_ID);
                 return (200, status(&dir, &settings));
             }
         }
@@ -586,10 +643,12 @@ async fn connect_with_server(state: &StandaloneState, forced_server: Option<Stri
 }
 
 pub async fn connect(state: &StandaloneState) -> (u16, Value) {
+    let _op = op_lock().lock().await;
     connect_with_server(state, None).await
 }
 
 pub async fn rotate(state: &StandaloneState) -> (u16, Value) {
+    let _op = op_lock().lock().await;
     if app_connected() {
         return (
             409,

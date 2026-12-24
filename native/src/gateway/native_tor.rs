@@ -5,8 +5,8 @@
 #![allow(dead_code)]
 use super::native_server::StandaloneState;
 use super::native_vpn_common::{
-    EgressInfo, bind_child_to_job, ensure_managed_route, find_on_path, free_port, hide_window,
-    trace_via_proxy_url,
+    EgressInfo, bind_child_to_job, clear_route_limits, ensure_managed_route, find_on_path,
+    free_port, hide_window, trace_via_proxy_url,
 };
 use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
@@ -59,6 +59,39 @@ impl Default for TorState {
 fn state_lock() -> &'static Mutex<TorState> {
     static STATE: OnceLock<Mutex<TorState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(TorState::default()))
+}
+
+fn op_lock() -> &'static tokio::sync::Mutex<()> {
+    static OP: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    OP.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn refresh_child_liveness(g: &mut TorState) {
+    if g.state == "connected" {
+        let alive = g
+            .child
+            .as_mut()
+            .is_some_and(|c| c.try_wait().ok().flatten().is_none());
+        if !alive {
+            g.child = None;
+            g.state = "disconnected".to_owned();
+            g.egress = None;
+        }
+    }
+}
+
+pub fn current_ip() -> Option<String> {
+    let mut g = state_lock().lock().ok()?;
+    refresh_child_liveness(&mut g);
+    g.egress.as_ref().map(|e| e.ip.clone()).filter(|s| !s.is_empty())
+}
+
+pub fn record_burned_current() {
+    if let Ok(mut g) = state_lock().lock()
+        && let Some(ip) = g.egress.as_ref().map(|e| e.ip.clone())
+    {
+        push_burned(&mut g.burned, &ip);
+    }
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -132,6 +165,7 @@ pub fn find_tor(configured: Option<&str>, state_dir: &Path) -> Option<PathBuf> {
     let base = tor_dir(state_dir);
     if cfg!(windows) {
         candidates.push(base.join("Tor").join("tor.exe"));
+        candidates.push(base.join("tor").join("tor.exe"));
         candidates.push(base.join("tor.exe"));
         if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
             candidates.push(
@@ -150,6 +184,7 @@ pub fn find_tor(configured: Option<&str>, state_dir: &Path) -> Option<PathBuf> {
         }
     } else {
         candidates.push(base.join("tor"));
+        candidates.push(base.join("tor").join("tor"));
         candidates.push(base.join("Tor").join("tor"));
         for p in [
             "/usr/bin/tor",
@@ -232,13 +267,14 @@ pub fn set_test_url(url: Option<String>) {
 }
 
 pub fn live_proxy_url() -> Option<String> {
-    let Ok(g) = state_lock().lock() else {
+    let Ok(mut g) = state_lock().lock() else {
         return None;
     };
     #[cfg(test)]
     if let Some(u) = &g.test_url {
         return Some(u.clone());
     }
+    refresh_child_liveness(&mut g);
     if g.state == "connected" && g.child.is_some() {
         Some(build_socks_url(g.socks_port, g.circuit))
     } else {
@@ -281,7 +317,8 @@ pub fn status(state_dir: &Path, settings: &Value) -> Value {
     let (state, busy, egress, socks_port, control_port, burned_count, last_error) = state_lock()
         .lock()
         .ok()
-        .map(|g| {
+        .map(|mut g| {
+            refresh_child_liveness(&mut g);
             (
                 g.state.clone(),
                 g.busy,
@@ -340,6 +377,12 @@ pub fn status(state_dir: &Path, settings: &Value) -> Value {
     })
 }
 
+pub fn parse_port_pair_valid(socks_port: u64, control_port: u64) -> bool {
+    (1024..=65535).contains(&socks_port)
+        && (1024..=65535).contains(&control_port)
+        && socks_port != control_port
+}
+
 pub fn apply_settings(state: &StandaloneState, val: Value) -> (u16, Value) {
     let dir = &state.backend.state_dir;
     let res = crate::storage::update_settings(dir, |settings| {
@@ -370,6 +413,17 @@ pub fn apply_settings(state: &StandaloneState, val: Value) -> (u16, Value) {
             }
             if let Some(a) = obj.get("autoStart").and_then(Value::as_bool) {
                 dst.insert("autoStart".into(), json!(a));
+            }
+            let sp = dst
+                .get("socksPort")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_SOCKS_PORT as u64);
+            let cp = dst
+                .get("controlPort")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_CONTROL_PORT as u64);
+            if !parse_port_pair_valid(sp, cp) {
+                return Err("SOCKS port and Control port must be different");
             }
         }
         Ok(())
@@ -410,6 +464,7 @@ pub fn disconnect(state: &StandaloneState) -> Value {
 }
 
 pub async fn connect(state: &StandaloneState) -> (u16, Value) {
+    let _op = op_lock().lock().await;
     let dir = state.backend.state_dir.clone();
     let settings = crate::storage::load_settings(&dir).unwrap_or(json!({}));
     let cfg_path = configured_str(&settings, "helperPath");
@@ -458,13 +513,25 @@ pub async fn connect(state: &StandaloneState) -> (u16, Value) {
     let req_socks = configured_u16(&settings, "socksPort", DEFAULT_SOCKS_PORT);
     let socks_port = match free_port(req_socks, &avoid) {
         Ok(p) => p,
-        Err(e) => return (500, json!({ "ok": false, "error": e })),
+        Err(e) => {
+            if let Ok(mut g) = state_lock().lock() {
+                g.state = "error".to_owned();
+                g.last_error = e.clone();
+            }
+            return (500, json!({ "ok": false, "error": e }));
+        }
     };
     avoid.insert(socks_port);
     let req_ctrl = configured_u16(&settings, "controlPort", DEFAULT_CONTROL_PORT);
     let control_port = match free_port(req_ctrl, &avoid) {
         Ok(p) => p,
-        Err(e) => return (500, json!({ "ok": false, "error": e })),
+        Err(e) => {
+            if let Ok(mut g) = state_lock().lock() {
+                g.state = "error".to_owned();
+                g.last_error = e.clone();
+            }
+            return (500, json!({ "ok": false, "error": e }));
+        }
     };
     let country = configured_str(&settings, "country");
     let tdir = tor_dir(&dir);
@@ -474,10 +541,12 @@ pub async fn connect(state: &StandaloneState) -> (u16, Value) {
     let rc_path = tdir.join("torrc");
     let torrc = build_torrc(&tdir, socks_port, control_port, &exe, &country);
     if let Err(e) = std::fs::write(&rc_path, torrc) {
-        return (
-            500,
-            json!({ "ok": false, "error": format!("Could not write torrc: {e}") }),
-        );
+        let msg = format!("Could not write torrc: {e}");
+        if let Ok(mut g) = state_lock().lock() {
+            g.state = "error".to_owned();
+            g.last_error = msg.clone();
+        }
+        return (500, json!({ "ok": false, "error": msg }));
     }
 
     let mut cmd = Command::new(&exe);
@@ -524,6 +593,7 @@ pub async fn connect(state: &StandaloneState) -> (u16, Value) {
                 g.last_error.clear();
             }
             ensure_managed_route(&dir, ROUTE_ID, "Tor", "tor://local", true, false);
+            clear_route_limits(&dir, ROUTE_ID);
             return (200, status(&dir, &settings));
         }
         let exited = state_lock()
@@ -553,9 +623,11 @@ pub async fn connect(state: &StandaloneState) -> (u16, Value) {
 }
 
 pub async fn rotate(state: &StandaloneState) -> (u16, Value) {
+    let _op = op_lock().lock().await;
     let dir = state.backend.state_dir.clone();
     let settings = crate::storage::load_settings(&dir).unwrap_or(json!({}));
     if !is_running() {
+        drop(_op);
         return connect(state).await;
     }
     let cfg_path = configured_str(&settings, "helperPath");
@@ -635,6 +707,7 @@ pub async fn rotate(state: &StandaloneState) -> (u16, Value) {
             g.egress = Some(info);
             g.last_error.clear();
             drop(g);
+            clear_route_limits(&dir, ROUTE_ID);
             return (200, status(&dir, &settings));
         }
         g.last_error = "Tor did not answer after the new circuit.".to_owned();
@@ -671,6 +744,7 @@ fn parse_latest_tor_version(html: &str) -> Option<String> {
 }
 
 pub async fn install(state: &StandaloneState) -> (u16, Value) {
+    let _op = op_lock().lock().await;
     let dir = state.backend.state_dir.clone();
     let settings = crate::storage::load_settings(&dir).unwrap_or(json!({}));
     let cfg_path = configured_str(&settings, "helperPath");
@@ -735,7 +809,7 @@ async fn download_tor_bundle(state_dir: &Path) -> Result<(), String> {
         .find_map(|line| {
             let mut it = line.split_whitespace();
             let hash = it.next()?;
-            let file = it.next()?;
+            let file = it.next()?.trim_start_matches('*').trim_start_matches("./");
             (file == name).then(|| hash.to_ascii_lowercase())
         })
         .ok_or_else(|| format!("Checksum entry for {name} not found"))?;
@@ -753,12 +827,18 @@ async fn download_tor_bundle(state_dir: &Path) -> Result<(), String> {
     }
     let out_dir = tor_dir(state_dir);
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("Could not create Tor dir: {e}"))?;
-    let tmp = tempfile::NamedTempFile::new_in(&out_dir)
-        .map_err(|e| format!("Could not create temp archive: {e}"))?;
-    std::fs::write(tmp.path(), &bytes).map_err(|e| format!("Could not write archive: {e}"))?;
+    let archive_path = out_dir.join(format!("tor-bundle-{}.tar.gz", uuid::Uuid::new_v4().simple()));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    std::fs::write(&archive_path, &bytes).map_err(|e| format!("Could not write archive: {e}"))?;
+    let _cleanup = Cleanup(archive_path.clone());
     let mut tar = Command::new("tar");
     tar.arg("-xzf")
-        .arg(tmp.path())
+        .arg(&archive_path)
         .arg("-C")
         .arg(&out_dir)
         .stdin(Stdio::null())

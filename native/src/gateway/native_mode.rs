@@ -174,7 +174,8 @@ pub fn build_native_router(
                 tokio::time::sleep(std::time::Duration::from_secs(mins * 60)).await;
             }
         });
-        super::native_zai_maint::spawn_zai_background_loops(bg_state);
+        super::native_zai_maint::spawn_zai_background_loops(bg_state.clone());
+        super::native_extra_vpn_routes::spawn_auto_start(bg_state);
     }
     Ok(native_server::router(state))
 }

@@ -287,11 +287,29 @@ pub async fn try_handle(
                             format!("{sf_ready}/{sf_live} location(s) ready ({used} used up for OpenCode Free)")
                         }
                         "surfshark" => format!("{sf_live} location(s) connected"),
-                        "tor" => if super::native_tor::is_running() { "connected".to_owned() } else { "not connected".to_owned() },
-                        "lantern" => if super::native_lantern::is_running() { "connected".to_owned() } else { "not connected".to_owned() },
-                        "urnetwork" => if super::native_urnetwork::is_running() { "connected".to_owned() } else { "not connected".to_owned() },
-                        "mullvad" => if super::native_vpn_clients::is_connected("mullvad") { "connected".to_owned() } else { "not connected".to_owned() },
-                        "windscribe" => if super::native_vpn_clients::is_connected("windscribe") { "connected".to_owned() } else { "not connected".to_owned() },
+                        "tor" => match (super::native_tor::is_running(), super::native_tor::current_ip()) {
+                            (true, Some(ip)) => format!("connected · {ip}"),
+                            (true, None) => "connected".to_owned(),
+                            _ => "not connected".to_owned(),
+                        },
+                        "lantern" => match (super::native_lantern::is_running(), super::native_lantern::current_ip()) {
+                            (true, Some(ip)) => format!("connected · {ip}"),
+                            (true, None) => "connected".to_owned(),
+                            _ => "not connected".to_owned(),
+                        },
+                        "urnetwork" => match (super::native_urnetwork::is_running(), super::native_urnetwork::current_ip()) {
+                            (true, Some(ip)) => format!("connected · {ip}"),
+                            (true, None) => "connected".to_owned(),
+                            _ => "not connected".to_owned(),
+                        },
+                        "mullvad" | "windscribe" => match (
+                            super::native_vpn_clients::is_connected(rid),
+                            super::native_vpn_clients::current_ip(rid),
+                        ) {
+                            (true, Some(ip)) => format!("connected · {ip}"),
+                            (true, None) => "connected".to_owned(),
+                            _ => "not connected".to_owned(),
+                        },
                         _ => st.to_owned(),
                     };
                     route_info.insert(

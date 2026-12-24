@@ -426,3 +426,76 @@ fn extra_vpn_routes_enforce_strict_isolation_and_resolution() {
     native_vpn_clients::set_test_connected("mullvad", None);
     native_vpn_clients::set_test_connected("windscribe", None);
 }
+
+#[test]
+fn extra_vpn_bugfix_regressions() {
+    use super::{
+        native_lantern, native_route_plan, native_tor, native_urnetwork, native_vpn_clients,
+        native_vpn_common,
+    };
+    use std::sync::atomic::AtomicUsize;
+
+    // 1. Strict isolation in planner: OpenCode Free with backups=true must NEVER leak to direct
+    // when its explicit route is a disconnected managed VPN.
+    native_tor::set_test_url(None);
+    native_urnetwork::set_test_url(None);
+    native_vpn_clients::set_test_connected("mullvad", Some(false));
+    let settings = json!({
+        "routeId": "direct",
+        "exhaustedFailover": true,
+        "allowDirect": true,
+        "routes": [
+            { "id": "direct", "kind": "direct", "enabled": true },
+            { "id": "tor", "kind": "proxy", "url": "tor://local", "enabled": true },
+            { "id": "urnetwork", "kind": "proxy", "url": "urnetwork://local", "enabled": true },
+            { "id": "mullvad", "kind": "proxy", "url": "mullvad://local", "enabled": true }
+        ]
+    });
+    let cursor = AtomicUsize::new(0);
+    for rid in ["tor", "urnetwork", "mullvad"] {
+        let cfg = json!({ "id": "opencode", "routes": { "ids": [rid], "backups": true } });
+        let err = native_route_plan::plan(&settings, &cfg, "free", 1000, &cursor, "", false)
+            .unwrap_err();
+        assert!(err.contains("not connected"), "leaked backup for {rid}: {err}");
+    }
+    native_vpn_clients::set_test_connected("mullvad", None);
+
+    // 2. clear_route_limits clears exhaustedUntil/cooldownUntil/used-up even when enabled=true.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("vault.key"), [0x52u8; 32]).unwrap();
+    crate::storage::save_settings(
+        dir.path(),
+        json!({
+            "enabled": true,
+            "routeId": "tor",
+            "providers": [],
+            "routes": [
+                { "id": "tor", "kind": "proxy", "url": "tor://local", "enabled": true, "exhaustedUntil": 999999, "cooldownUntil": 888888, "failures": 4, "status": "used-up" }
+            ]
+        }),
+    )
+    .unwrap();
+    native_vpn_common::clear_route_limits(dir.path(), "tor");
+    let after = crate::storage::load_settings(dir.path()).unwrap();
+    let tor = &after["routes"][0];
+    assert_eq!(tor["cooldownUntil"], 0);
+    assert_eq!(tor["failures"], 0);
+    assert!(tor.get("exhaustedUntil").is_none());
+    assert!(tor.get("status").is_none());
+
+    // 3. Equal ports rejected in apply_settings.
+    assert!(native_tor::parse_port_pair_valid(19050, 19051));
+    assert!(!native_tor::parse_port_pair_valid(19050, 19050));
+    assert!(native_lantern::parse_port_pair_valid(18127, 18128));
+    assert!(!native_lantern::parse_port_pair_valid(18127, 18127));
+
+    // 4. URnetwork checked() accepts both object {error:{message}} and plain string {error:"..."}.
+    assert_eq!(
+        native_urnetwork::checked(json!({ "error": { "message": "obj err" } })).unwrap_err(),
+        "obj err"
+    );
+    assert_eq!(
+        native_urnetwork::checked(json!({ "error": "str err" })).unwrap_err(),
+        "str err"
+    );
+}

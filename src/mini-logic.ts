@@ -35,6 +35,11 @@ export type MiniTargetPage =
   | 'WARP'
   | 'Psiphon'
   | 'Surfshark'
+  | 'Tor'
+  | 'Lantern'
+  | 'URnetwork'
+  | 'Mullvad'
+  | 'Windscribe'
   | 'Routing'
   | 'Doctor'
   | 'Playground'
@@ -55,6 +60,11 @@ const MINI_TARGET_PAGES: readonly MiniTargetPage[] = [
   'WARP',
   'Psiphon',
   'Surfshark',
+  'Tor',
+  'Lantern',
+  'URnetwork',
+  'Mullvad',
+  'Windscribe',
   'Routing',
   'Doctor',
   'Playground',

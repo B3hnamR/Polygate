@@ -3,7 +3,9 @@
 //! PolyGate only disconnects a VPN it started itself on shutdown, and syncs managed routes strictly.
 #![allow(dead_code)]
 use super::native_server::StandaloneState;
-use super::native_vpn_common::{EgressInfo, ensure_managed_route, find_on_path, trace_via_proxy_url};
+use super::native_vpn_common::{
+    EgressInfo, clear_route_limits, ensure_managed_route, find_on_path, trace_via_proxy_url,
+};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -20,6 +22,7 @@ struct ClientEntry {
     location: String,
     egress: Option<EgressInfo>,
     last_error: String,
+    last_probe_ms: u64,
     #[cfg(test)]
     test_connected: Option<bool>,
 }
@@ -27,6 +30,71 @@ struct ClientEntry {
 fn state_lock() -> &'static Mutex<HashMap<String, ClientEntry>> {
     static STATE: OnceLock<Mutex<HashMap<String, ClientEntry>>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn op_lock(client: &str) -> &'static tokio::sync::Mutex<()> {
+    static MULLVAD: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    static WINDSCRIBE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    if client == "mullvad" {
+        MULLVAD.get_or_init(|| tokio::sync::Mutex::new(()))
+    } else {
+        WINDSCRIBE.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+}
+
+pub fn current_ip(client: &str) -> Option<String> {
+    state_lock()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(client).and_then(|e| e.egress.as_ref()).map(|e| e.ip.clone()))
+        .filter(|s| !s.is_empty())
+}
+
+pub async fn probe_status(state_dir: &Path, settings: &Value, client: &str) -> Value {
+    let now = super::native_vpn_common::now_ms();
+    let should_probe = state_lock().lock().ok().is_some_and(|map| {
+        let Some(e) = map.get(client) else {
+            return true;
+        };
+        #[cfg(test)]
+        if e.test_connected.is_some() {
+            return false;
+        }
+        !e.busy && now.saturating_sub(e.last_probe_ms) >= 5_000
+    });
+    if should_probe && let Some(exe) = installed_exe(client) {
+        if let Ok(mut map) = state_lock().lock() {
+            map.entry(client.to_owned()).or_default().last_probe_ms = now;
+        }
+        let (ok, out) = tokio::task::spawn_blocking(move || {
+            run_cli_timeout(&exe, &["status"], std::time::Duration::from_secs(4))
+        })
+        .await
+        .unwrap_or((false, String::new()));
+        let live = ok && status_says_connected(&out);
+        let need_trace = if let Ok(mut map) = state_lock().lock() {
+            let e = map.entry(client.to_owned()).or_default();
+            if !e.busy {
+                e.connected = live;
+                if !live {
+                    e.egress = None;
+                }
+                live && e.egress.is_none()
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if need_trace
+            && let Some(info) = trace_via_proxy_url(None, 6000).await
+            && let Ok(mut map) = state_lock().lock()
+            && let Some(e) = map.get_mut(client)
+        {
+            e.egress = Some(info);
+        }
+    }
+    status(state_dir, settings, client)
 }
 
 pub fn display_name(client: &str) -> &'static str {
@@ -86,25 +154,58 @@ pub fn installed_exe(client: &str) -> Option<PathBuf> {
     None
 }
 
-fn run_cli(exe: &Path, args: &[&str]) -> (bool, String) {
+fn run_cli_timeout(exe: &Path, args: &[&str], timeout: std::time::Duration) -> (bool, String) {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::process::Stdio;
+    // Use a temporary file instead of anonymous pipes: on Windows, `windscribe-cli.exe` can spawn
+    // a background service helper that inherits pipe write handles and deadlocks `read_to_string`.
+    let Ok(mut out_file) = tempfile::tempfile() else {
+        return (false, "Could not create temp output file".to_owned());
+    };
+    let (Ok(stdout_file), Ok(stderr_file)) = (out_file.try_clone(), out_file.try_clone()) else {
+        return (false, "Could not clone temp output file".to_owned());
+    };
     let mut cmd = Command::new(exe);
-    cmd.args(args);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    match cmd.output() {
-        Ok(o) => (
-            o.status.success(),
-            format!(
-                "{}{}",
-                String::from_utf8_lossy(&o.stdout),
-                String::from_utf8_lossy(&o.stderr)
-            ),
-        ),
-        Err(e) => (false, e.to_string()),
-    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return (false, e.to_string()),
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return (false, "CLI timed out".to_owned());
+            }
+        }
+    };
+    let _ = out_file.seek(SeekFrom::Start(0));
+    let mut out = String::new();
+    let _ = out_file.read_to_string(&mut out);
+    (status.is_some_and(|s| s.success()), out)
+}
+
+fn run_cli(exe: &Path, args: &[&str]) -> (bool, String) {
+    let secs = if args.first() == Some(&"disconnect") {
+        15
+    } else {
+        60
+    };
+    run_cli_timeout(exe, args, std::time::Duration::from_secs(secs))
 }
 
 /// Exact parity with `infinite-core/src/vpn_clients.rs`:
@@ -295,6 +396,7 @@ pub async fn connect(
     client: &str,
     location_override: Option<String>,
 ) -> (u16, Value) {
+    let _op = op_lock(client).lock().await;
     let dir = state.backend.state_dir.clone();
     let settings = crate::storage::load_settings(&dir).unwrap_or(json!({}));
     let name = display_name(client);
@@ -388,6 +490,7 @@ pub async fn connect(
         true,
         false,
     );
+    clear_route_limits(&dir, client);
     (200, status(&dir, &settings, client))
 }
 
