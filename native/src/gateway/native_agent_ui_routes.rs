@@ -130,7 +130,7 @@ pub async fn try_handle(
             "version": env!("CARGO_PKG_VERSION"),
             "message": "Built-in native Rust Agent engine is running.",
             "problems": [],
-            "backups": true,
+            "backups": crate::storage::load_settings(&state.backend.state_dir).is_some_and(|s|s["agentBackups"]==true),
         }))),
         (&Method::POST, "/admin/agent/engine/install") => Some(ok_json(json!({
             "ok": true,
@@ -830,11 +830,10 @@ pub async fn try_handle(
                 .find(|x| x.get("id").and_then(Value::as_str) == Some(sid))
                 .and_then(|x| x.get("folder").and_then(Value::as_str).map(str::to_owned))
                 .filter(|f| !f.is_empty() && state.agent.lock().ok().is_some_and(|j| j.is_trusted(f)));
-            Some(ok_json(super::native_agent_changes::undo_session(
-                &state.backend.state_dir,
-                sid,
-                folder.as_deref().map(std::path::Path::new),
-            )))
+            Some(match super::native_agent_changes::undo_session(&state.backend.state_dir,sid,folder.as_deref().map(std::path::Path::new),val["message"].as_str().unwrap_or("")){
+                Ok(v)=>ok_json(v),
+                Err(message)=>super::direct::json_response(StatusCode::CONFLICT,json!({"error":{"type":"agent_undo_conflict","message":message}}))
+            })
         }
         (&Method::POST, "/admin/agent/session/prompt") => {
             let val = match read_json(body).await {

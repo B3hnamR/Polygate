@@ -672,18 +672,10 @@ async fn run_turn_loop(
                 if !allowed {
                     Err(format!("Permission denied for tool '{tool_name}'."))
                 } else {
-                    if is_write
-                        && let Some(folder) = workspace_folder
-                        && let Some(rel) = args.get("path").and_then(Value::as_str)
-                    {
-                        super::native_agent_changes::snapshot_before_write(
-                            &state.backend.state_dir,
-                            session_id,
-                            turn_id,
-                            Path::new(folder),
-                            rel,
-                        );
-                    }
+                    if is_write && policy.tool_permitted(&tool_name) && settings["agentBackups"]==true
+                        && let Some(folder)=workspace_folder && let Some(rel)=args["path"].as_str(){
+                        super::native_agent_changes::write_with_backup(&state.backend.state_dir,session_id,turn_id,Path::new(folder),rel,args["content"].as_str().unwrap_or(""))
+                    }else{
                     dispatch_tool(
                         state,
                         settings,
@@ -693,6 +685,7 @@ async fn run_turn_loop(
                         &args,
                     )
                     .await
+                    }
                 }
             };
             let (ok, payload) = match outcome {

@@ -19,6 +19,10 @@ fn now_ms() -> u64 {
 pub struct FileChangeSnapshot {
     pub turn_id: String,
     pub path: String,
+    #[serde(default)]
+    pub root: PathBuf,
+    #[serde(default)]
+    pub after: Option<String>,
     pub existed: bool,
     pub before_content: Option<String>,
     pub ts_ms: u64,
@@ -45,60 +49,88 @@ fn load_snapshots(state_dir: &Path, session_id: &str) -> Vec<FileChangeSnapshot>
         .unwrap_or_default()
 }
 
-fn save_snapshots(state_dir: &Path, session_id: &str, list: &[FileChangeSnapshot]) {
-    let path = changes_file(state_dir, session_id);
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(bytes) = serde_json::to_vec_pretty(list) {
-        let _ = fs::write(path, bytes);
+static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn save_snapshots(dir: &Path, sid: &str, list: &[FileChangeSnapshot]) -> Result<(), String> {
+    let path = changes_file(dir, sid);
+    let parent = path.parent().ok_or("Missing snapshot directory")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut tmp, list).map_err(|e| e.to_string())?;
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    tmp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+fn current(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
     }
 }
+fn file_row(s: &FileChangeSnapshot) -> Value {
+    let old = s.before_content.as_deref().unwrap_or_default();
+    let new = s.after.as_deref().unwrap_or_default();
+    let patch = old
+        .lines()
+        .map(|l| format!("-{l}"))
+        .chain(new.lines().map(|l| format!("+{l}")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    json!({"file":s.path,"status":if s.existed{"modified"}else{"added"},"additions":new.lines().count(),"deletions":old.lines().count(),"patch":patch})
+}
 
-/// Captures the pre-write state of `rel_path` inside `workspace_root` (once per `(turn_id, path)`).
-pub fn snapshot_before_write(
-    state_dir: &Path,
-    session_id: &str,
-    turn_id: &str,
-    workspace_root: &Path,
-    rel_path: &str,
-) {
-    let Ok(full) = resolve_sandboxed(workspace_root, rel_path) else {
-        return;
-    };
-    let mut list = load_snapshots(state_dir, session_id);
-    if list
-        .iter()
-        .any(|s| s.turn_id == turn_id && s.path == rel_path)
-    {
-        return;
-    }
-    let (existed, before_content) = if full.is_file() {
-        (true, fs::read_to_string(&full).ok())
+pub fn write_with_backup(
+    dir: &Path,
+    sid: &str,
+    turn: &str,
+    root: &Path,
+    rel: &str,
+    content: &str,
+) -> Result<Value, String> {
+    let _guard = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
+    let path = resolve_sandboxed(&root, rel)?;
+    let before = current(&path)?;
+    let mut list = load_snapshots(dir, sid);
+    let original = list.clone();
+    if let Some(s) = list.iter_mut().find(|s| s.turn_id == turn && s.path == rel) {
+        if s.root != root || s.after != before {
+            return Err("File changed outside this turn".into());
+        }
+        s.after = Some(content.into());
     } else {
-        (false, None)
-    };
-    list.push(FileChangeSnapshot {
-        turn_id: turn_id.to_owned(),
-        path: rel_path.to_owned(),
-        existed,
-        before_content,
-        ts_ms: now_ms(),
-    });
-    if list.len() > 200 {
-        let drop_n = list.len() - 200;
-        list.drain(0..drop_n);
+        list.push(FileChangeSnapshot {
+            turn_id: turn.into(),
+            path: rel.into(),
+            existed: before.is_some(),
+            before_content: before.clone(),
+            root: root.clone(),
+            after: Some(content.into()),
+            ts_ms: now_ms(),
+        });
     }
-    save_snapshots(state_dir, session_id, &list);
+    save_snapshots(dir, sid, &list)?;
+    let result = if current(&path)? != before {
+        Err("File changed before write")
+    } else {
+        super::native_agent_tools::write_file_tool(&root, rel, content)
+    };
+    if result.is_err() {
+        save_snapshots(dir, sid, &original)?;
+    }
+    let result = result?;
+    let files: Vec<_> = list
+        .iter()
+        .filter(|s| s.turn_id == turn)
+        .map(file_row)
+        .collect();
     native_agent_events::publish(
-        state_dir,
-        session_id,
+        dir,
+        sid,
         "agent.changes",
-        json!({
-            "sessionID": session_id,
-            "turn": { "id": turn_id, "files": [rel_path] },
-        }),
+        json!({"sessionID":sid,"turn":{"message":turn,"id":turn,"files":files}}),
     );
+    Ok(result)
 }
 
 pub fn list_changes(state_dir: &Path, session_id: &str) -> Value {
@@ -112,12 +144,12 @@ pub fn list_changes(state_dir: &Path, session_id: &str) -> Value {
     let turns: Vec<Value> = turn_ids
         .into_iter()
         .map(|tid| {
-            let files: Vec<String> = list
+            let files: Vec<Value> = list
                 .iter()
                 .filter(|s| s.turn_id == tid)
-                .map(|s| s.path.clone())
+                .map(file_row)
                 .collect();
-            json!({ "id": tid, "files": files })
+            json!({ "id": tid,"message":tid, "files": files })
         })
         .collect();
     let changes: Vec<Value> = list
@@ -134,66 +166,88 @@ pub fn list_changes(state_dir: &Path, session_id: &str) -> Value {
     json!({ "changes": changes, "turns": turns })
 }
 
-/// Restores the most recent turn's snapshotted files inside `workspace_root`.
-pub fn undo_session(state_dir: &Path, session_id: &str, workspace_root: Option<&Path>) -> Value {
-    let mut list = load_snapshots(state_dir, session_id);
-    let Some(last_turn) = list.last().map(|s| s.turn_id.clone()) else {
-        return json!({
-            "ok": false,
-            "session": session_id,
-            "reverted": false,
-            "files": [],
-            "error": "No undo snapshot available for this session",
-        });
-    };
-    let Some(root) = workspace_root else {
-        return json!({
-            "ok": false,
-            "session": session_id,
-            "reverted": false,
-            "files": [],
-            "error": "No trusted workspace folder available for undo",
-        });
-    };
-    let to_revert: Vec<FileChangeSnapshot> = list
-        .iter()
-        .filter(|s| s.turn_id == last_turn)
-        .cloned()
-        .collect();
-    let mut reverted_files = Vec::new();
-    for snap in to_revert.into_iter().rev() {
-        let Ok(full) = resolve_sandboxed(root, &snap.path) else {
-            continue;
-        };
-        if snap.existed {
-            if let Some(content) = snap.before_content {
-                if let Some(parent) = full.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                if fs::write(&full, content).is_ok() {
-                    reverted_files.push(snap.path);
-                }
-            }
-        } else if full.is_file() && fs::remove_file(&full).is_ok() {
-            reverted_files.push(snap.path);
-        }
+pub fn undo_session(
+    dir: &Path,
+    sid: &str,
+    root: Option<&Path>,
+    message: &str,
+) -> Result<Value, String> {
+    let _guard = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    if super::native_agent_turn::is_busy(sid) {
+        return Err("Wait for the current turn to finish.".into());
     }
-    list.retain(|s| s.turn_id != last_turn);
-    save_snapshots(state_dir, session_id, &list);
+    let root = fs::canonicalize(root.ok_or("No trusted folder")?).map_err(|e| e.to_string())?;
+    let mut list = load_snapshots(dir, sid);
+    let turn = list
+        .last()
+        .ok_or("No undo snapshot available")?
+        .turn_id
+        .clone();
+    if !message.is_empty() && turn != message {
+        return Err("Only the most recent turn can be undone safely.".into());
+    }
+    let mut todo = Vec::new();
+    for s in list.iter().rev().filter(|s| s.turn_id == turn) {
+        if s.root != root || s.after.is_none() || s.existed != s.before_content.is_some() {
+            return Err("Snapshot cannot be verified for this folder.".into());
+        }
+        let path = resolve_sandboxed(&root, &s.path)?;
+        let now = current(&path)?;
+        if now != s.after && now != s.before_content {
+            return Err(format!(
+                "{} changed after the Agent wrote it. Your edits were kept.",
+                s.path
+            ));
+        }
+        todo.push((s, path));
+    }
+    let mut files = Vec::new();
+    for (s, path) in todo {
+        let now = current(&path)?;
+        if now != s.before_content {
+            if now != s.after {
+                return Err(format!("{} changed during undo.", s.path));
+            }
+            if let Some(text) = &s.before_content {
+                super::native_agent_tools::write_file_tool(&root, &s.path, text)?;
+            } else {
+                fs::remove_file(path).map_err(|e| e.to_string())?;
+            }
+        }
+        files.push(s.path.clone());
+    }
+    list.retain(|s| s.turn_id != turn);
+    save_snapshots(dir, sid, &list)?;
     native_agent_events::publish(
-        state_dir,
-        session_id,
+        dir,
+        sid,
         "agent.undone",
-        json!({
-            "sessionID": session_id,
-            "message": format!("Reverted {} file(s).", reverted_files.len()),
-            "files": reverted_files,
-        }),
+        json!({"sessionID":sid,"message":turn,"files":files}),
     );
-    json!({
-        "ok": true,
-        "session": session_id,
-        "reverted": true,
-        "files": reverted_files,
-    })
+    Ok(json!({"ok":true,"session":sid,"reverted":true,"files":files}))
+}
+
+#[test]
+fn undo_preflights_every_file_and_preserves_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    let file = p.join("draft");
+    fs::write(&file, "before").unwrap();
+    for path in ["draft", "created"] {
+        write_with_backup(p, "s", "turn", p, path, "agent").unwrap();
+    }
+    let undo = || undo_session(p, "s", Some(p), "turn");
+    fs::write(&file, "later edit").unwrap();
+    assert!(undo().is_err());
+    assert!(p.join("created").exists());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "later edit");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(undo().is_err());
+    fs::remove_dir(&file).unwrap();
+    fs::write(&file, "agent").unwrap();
+    assert!(undo_session(p, "s", Some(p), "other").is_err());
+    assert_eq!(undo().unwrap()["files"].as_array().unwrap().len(), 2);
+    assert_eq!(fs::read_to_string(file).unwrap(), "before");
+    assert!(!p.join("created").exists());
 }
