@@ -160,7 +160,10 @@ pub fn resolve_exit(
         return Ok((route_id.to_owned(), Exit::Proxy { url }));
     }
 
-    if matches!(route_id, "psiphon" | "surfshark" | "warp") {
+    if matches!(
+        route_id,
+        "psiphon" | "surfshark" | "warp" | "tor" | "lantern" | "urnetwork" | "mullvad" | "windscribe"
+    ) {
         let disabled_in_routes = settings
             .get("routes")
             .and_then(Value::as_array)
@@ -172,22 +175,7 @@ pub fn resolve_exit(
         if disabled_in_routes {
             return Err(format!("Selected route '{route_id}' is disabled"));
         }
-        let port = match route_id {
-            "psiphon" => super::native_psiphon::pick_live_port(settings),
-            "surfshark" => super::native_surfshark::pick_live_port(settings),
-            _ => super::native_warp::pick_live_port(settings),
-        };
-        if let Some(p) = port {
-            return Ok((
-                route_id.to_owned(),
-                Exit::Proxy {
-                    url: format!("socks5h://127.0.0.1:{p}"),
-                },
-            ));
-        }
-        return Err(format!(
-            "Selected VPN route '{route_id}' is not connected"
-        ));
+        return resolve_managed_vpn(settings, route_id, route_id);
     }
 
     let routes = settings.get("routes").and_then(Value::as_array);
@@ -206,29 +194,20 @@ pub fn resolve_exit(
             }
             let kind = r.get("kind").and_then(Value::as_str).unwrap_or("direct");
             let url = r.get("url").and_then(Value::as_str).unwrap_or("");
-            if url.starts_with("psiphon://")
-                || url.starts_with("surfshark://")
-                || url.starts_with("warp://")
+            if let Some(label) = [
+                ("psiphon://", "psiphon"),
+                ("surfshark://", "surfshark"),
+                ("warp://", "warp"),
+                ("tor://", "tor"),
+                ("lantern://", "lantern"),
+                ("urnetwork://", "urnetwork"),
+                ("mullvad://", "mullvad"),
+                ("windscribe://", "windscribe"),
+            ]
+            .iter()
+            .find_map(|(prefix, name)| url.starts_with(prefix).then_some(*name))
             {
-                let (label, port) = if url.starts_with("psiphon://") {
-                    ("psiphon", super::native_psiphon::pick_live_port(settings))
-                } else if url.starts_with("surfshark://") {
-                    (
-                        "surfshark",
-                        super::native_surfshark::pick_live_port(settings),
-                    )
-                } else {
-                    ("warp", super::native_warp::pick_live_port(settings))
-                };
-                return match port {
-                    Some(p) => Ok((
-                        route_id.to_owned(),
-                        Exit::Proxy {
-                            url: format!("socks5h://127.0.0.1:{p}"),
-                        },
-                    )),
-                    None => Err(format!("Selected VPN route '{label}' is not connected")),
-                };
+                return resolve_managed_vpn(settings, route_id, label);
             }
             match kind {
                 "direct" => Ok((route_id.to_owned(), Exit::Direct {})),
@@ -264,6 +243,62 @@ pub fn resolve_exit(
                 other => Err(format!("Unsupported route kind '{other}'")),
             }
         }
+    }
+}
+
+fn resolve_managed_vpn(
+    settings: &Value,
+    route_id: &str,
+    label: &str,
+) -> Result<(String, Exit), String> {
+    match label {
+        "psiphon" => super::native_psiphon::pick_live_port(settings)
+            .map(|p| {
+                (
+                    route_id.to_owned(),
+                    Exit::Proxy {
+                        url: format!("socks5h://127.0.0.1:{p}"),
+                    },
+                )
+            })
+            .ok_or_else(|| "Selected VPN route 'psiphon' is not connected".to_owned()),
+        "surfshark" => super::native_surfshark::pick_live_port(settings)
+            .map(|p| {
+                (
+                    route_id.to_owned(),
+                    Exit::Proxy {
+                        url: format!("socks5h://127.0.0.1:{p}"),
+                    },
+                )
+            })
+            .ok_or_else(|| "Selected VPN route 'surfshark' is not connected".to_owned()),
+        "warp" => super::native_warp::pick_live_port(settings)
+            .map(|p| {
+                (
+                    route_id.to_owned(),
+                    Exit::Proxy {
+                        url: format!("socks5h://127.0.0.1:{p}"),
+                    },
+                )
+            })
+            .ok_or_else(|| "Selected VPN route 'warp' is not connected".to_owned()),
+        "tor" => super::native_tor::live_proxy_url()
+            .map(|url| (route_id.to_owned(), Exit::Proxy { url }))
+            .ok_or_else(|| "Selected VPN route 'tor' is not connected".to_owned()),
+        "lantern" => super::native_lantern::live_proxy_url()
+            .map(|url| (route_id.to_owned(), Exit::Proxy { url }))
+            .ok_or_else(|| "Selected VPN route 'lantern' is not connected".to_owned()),
+        "urnetwork" => super::native_urnetwork::live_proxy_url()
+            .map(|url| (route_id.to_owned(), Exit::Proxy { url }))
+            .ok_or_else(|| "Selected VPN route 'urnetwork' is not connected".to_owned()),
+        "mullvad" | "windscribe" => {
+            if super::native_vpn_clients::is_connected(label) {
+                Ok((route_id.to_owned(), Exit::Direct {}))
+            } else {
+                Err(format!("Selected VPN route '{label}' is not connected"))
+            }
+        }
+        _ => Err(format!("Selected VPN route '{label}' is not connected")),
     }
 }
 

@@ -246,7 +246,21 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
             arr.iter()
                 .find(|r| r.get("id").and_then(Value::as_str) == Some(route_id))
         });
-    if route_obj.is_none() && !matches!(route_id,"direct"|"psiphon"|"surfshark"|"warp"|"proxy-pool"){
+    if route_obj.is_none()
+        && !matches!(
+            route_id,
+            "direct"
+                | "psiphon"
+                | "surfshark"
+                | "warp"
+                | "tor"
+                | "lantern"
+                | "urnetwork"
+                | "mullvad"
+                | "windscribe"
+                | "proxy-pool"
+        )
+    {
         return (StatusCode::BAD_REQUEST,json!({"ok":false,"chat":"unknown","summary":format!("Unknown route {route_id}")}));
     }
     let route_url = route_obj

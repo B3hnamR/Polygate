@@ -358,6 +358,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         let _ = super::native_warp::disconnect(&state);
         let _ = super::native_psiphon::disconnect(&state);
         let _ = super::native_surfshark::disconnect(&state);
+        super::native_extra_vpn_routes::stop_all_on_shutdown(&state);
         if std::env::var("POLYGATE_TEST_NO_EXIT").as_deref() != Ok("1") {
             tokio::spawn(async {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;

@@ -354,3 +354,75 @@ fn extra_vpn_managers_match_infinite_core_contracts() {
     native_vpn_clients::mark_owned(dir.path(), "mullvad", false);
     assert!(!native_vpn_clients::is_owned(dir.path(), "mullvad"));
 }
+
+#[test]
+fn extra_vpn_routes_enforce_strict_isolation_and_resolution() {
+    use super::{native_lantern, native_tor, native_urnetwork, native_vpn_clients};
+    let pool = ProxyPool::default();
+    let settings = json!({
+        "routeId": "direct",
+        "routes": [
+            { "id": "direct", "kind": "direct", "enabled": true },
+            { "id": "tor", "kind": "proxy", "url": "tor://local", "enabled": true },
+            { "id": "lantern", "kind": "proxy", "url": "lantern://local", "enabled": true },
+            { "id": "urnetwork", "kind": "proxy", "url": "urnetwork://local", "enabled": true },
+            { "id": "mullvad", "kind": "proxy", "url": "mullvad://local", "enabled": true },
+            { "id": "windscribe", "kind": "proxy", "url": "windscribe://local", "enabled": true }
+        ]
+    });
+
+    native_tor::set_test_url(None);
+    native_lantern::set_test_url(None);
+    native_urnetwork::set_test_url(None);
+    native_vpn_clients::set_test_connected("mullvad", Some(false));
+    native_vpn_clients::set_test_connected("windscribe", Some(false));
+
+    for id in ["tor", "lantern", "urnetwork", "mullvad", "windscribe"] {
+        let err = resolve_exit(&settings, Some(id), &pool, 1000).err().unwrap();
+        assert!(err.contains("not connected"), "unexpected err for {id}: {err}");
+    }
+
+    native_tor::set_test_url(Some("socks5h://pg2:x@127.0.0.1:19050".into()));
+    native_lantern::set_test_url(Some("http://127.0.0.1:18127".into()));
+    native_urnetwork::set_test_url(Some("http://tok:x@urn.example:8080".into()));
+    native_vpn_clients::set_test_connected("mullvad", Some(true));
+    native_vpn_clients::set_test_connected("windscribe", Some(true));
+
+    assert!(matches!(
+        resolve_exit(&settings, Some("tor"), &pool, 1000).unwrap(),
+        (id, Exit::Proxy { url }) if id == "tor" && url == "socks5h://pg2:x@127.0.0.1:19050"
+    ));
+    assert!(matches!(
+        resolve_exit(&settings, Some("lantern"), &pool, 1000).unwrap(),
+        (id, Exit::Proxy { url }) if id == "lantern" && url == "http://127.0.0.1:18127"
+    ));
+    assert!(matches!(
+        resolve_exit(&settings, Some("urnetwork"), &pool, 1000).unwrap(),
+        (id, Exit::Proxy { url }) if id == "urnetwork" && url == "http://tok:x@urn.example:8080"
+    ));
+    assert!(matches!(
+        resolve_exit(&settings, Some("mullvad"), &pool, 1000).unwrap(),
+        (id, Exit::Direct {}) if id == "mullvad"
+    ));
+    assert!(matches!(
+        resolve_exit(&settings, Some("windscribe"), &pool, 1000).unwrap(),
+        (id, Exit::Direct {}) if id == "windscribe"
+    ));
+
+    // Disabled managed route must refuse even when live.
+    let disabled = json!({
+        "routes": [
+            { "id": "tor", "kind": "proxy", "url": "tor://local", "enabled": false }
+        ]
+    });
+    assert!(matches!(
+        resolve_exit(&disabled, Some("tor"), &pool, 1000),
+        Err(e) if e.contains("disabled")
+    ));
+
+    native_tor::set_test_url(None);
+    native_lantern::set_test_url(None);
+    native_urnetwork::set_test_url(None);
+    native_vpn_clients::set_test_connected("mullvad", None);
+    native_vpn_clients::set_test_connected("windscribe", None);
+}

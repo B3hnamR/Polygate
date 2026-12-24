@@ -146,6 +146,20 @@ pub(super) fn plan(
             {
                 return false;
             }
+            let murl = m["url"].as_str().unwrap_or("");
+            let extra_down = (rid == "tor" || murl.starts_with("tor://"))
+                && !super::native_tor::is_running()
+                || (rid == "lantern" || murl.starts_with("lantern://"))
+                    && !super::native_lantern::is_running()
+                || (rid == "urnetwork" || murl.starts_with("urnetwork://"))
+                    && !super::native_urnetwork::is_running()
+                || (rid == "mullvad" || murl.starts_with("mullvad://"))
+                    && !super::native_vpn_clients::is_connected("mullvad")
+                || (rid == "windscribe" || murl.starts_with("windscribe://"))
+                    && !super::native_vpn_clients::is_connected("windscribe");
+            if extra_down {
+                return false;
+            }
         }
         if let Some(group) = native_exit_resolver::exit_group_of(settings, rid)
             && group_ready_count(settings, group, scope) == 0

@@ -287,6 +287,11 @@ pub async fn try_handle(
                             format!("{sf_ready}/{sf_live} location(s) ready ({used} used up for OpenCode Free)")
                         }
                         "surfshark" => format!("{sf_live} location(s) connected"),
+                        "tor" => if super::native_tor::is_running() { "connected".to_owned() } else { "not connected".to_owned() },
+                        "lantern" => if super::native_lantern::is_running() { "connected".to_owned() } else { "not connected".to_owned() },
+                        "urnetwork" => if super::native_urnetwork::is_running() { "connected".to_owned() } else { "not connected".to_owned() },
+                        "mullvad" => if super::native_vpn_clients::is_connected("mullvad") { "connected".to_owned() } else { "not connected".to_owned() },
+                        "windscribe" => if super::native_vpn_clients::is_connected("windscribe") { "connected".to_owned() } else { "not connected".to_owned() },
                         _ => st.to_owned(),
                     };
                     route_info.insert(
@@ -298,6 +303,11 @@ pub async fn try_handle(
                         let usable = match rid {
                             "psiphon" => en && !cooling && psi_ready > 0,
                             "surfshark" => en && !cooling && sf_ready > 0,
+                            "tor" => en && !cooling && super::native_tor::is_running(),
+                            "lantern" => en && !cooling && super::native_lantern::is_running(),
+                            "urnetwork" => en && !cooling && super::native_urnetwork::is_running(),
+                            "mullvad" => en && !cooling && super::native_vpn_clients::is_connected("mullvad"),
+                            "windscribe" => en && !cooling && super::native_vpn_clients::is_connected("windscribe"),
                             "direct" => en && allow_direct && !cooling,
                             _ => en && !cooling,
                         };
@@ -327,6 +337,14 @@ pub async fn try_handle(
                             } else {
                                 "not connected".to_owned()
                             }
+                        } else if rid == "tor" {
+                            if super::native_tor::is_running() { "ready".to_owned() } else { "not connected".to_owned() }
+                        } else if rid == "lantern" {
+                            if super::native_lantern::is_running() { "ready".to_owned() } else { "not connected".to_owned() }
+                        } else if rid == "urnetwork" {
+                            if super::native_urnetwork::is_running() { "ready".to_owned() } else { "not connected".to_owned() }
+                        } else if matches!(rid, "mullvad" | "windscribe") {
+                            if super::native_vpn_clients::is_connected(rid) { "ready".to_owned() } else { "not connected".to_owned() }
                         } else if kind == "direct" {
                             if allow_direct {
                                 "allowed as last resort".to_owned()
@@ -369,6 +387,11 @@ pub async fn try_handle(
                 "warp": super::native_warp::status(&public),
                 "psiphon": super::native_psiphon::status(&public),
                 "surfshark": super::native_surfshark::status(&public),
+                "tor": super::native_tor::status(&state.backend.state_dir, &public),
+                "lantern": super::native_lantern::status(&state.backend.state_dir, &public),
+                "urnetwork": super::native_urnetwork::status(&raw),
+                "mullvad": super::native_vpn_clients::status(&state.backend.state_dir, &public, "mullvad"),
+                "windscribe": super::native_vpn_clients::status(&state.backend.state_dir, &public, "windscribe"),
             });
             Some(ok_json(json!({
                 "settings": public,

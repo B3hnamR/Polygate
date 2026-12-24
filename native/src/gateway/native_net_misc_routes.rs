@@ -675,6 +675,6 @@ pub async fn try_handle(
             let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             Some(super::direct::json_response(status, body))
         }
-        _ => None,
+        _ => super::native_extra_vpn_routes::try_handle(state, method, path, body).await,
     }
 }

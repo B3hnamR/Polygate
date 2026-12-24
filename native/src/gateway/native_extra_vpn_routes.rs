@@ -1,0 +1,156 @@
+//! Native Rust admin HTTP routes for Tor, Lantern, URnetwork, Mullvad VPN, and Windscribe.
+//! Dispatched from `native_net_misc_routes::try_handle`.
+#![allow(dead_code)]
+use super::native_server::StandaloneState;
+use axum::{
+    body::Body,
+    http::{Method, StatusCode},
+    response::Response,
+};
+use serde_json::{Value, json};
+
+async fn read_json(body: Body) -> Value {
+    let bytes = axum::body::to_bytes(body, 256 * 1024)
+        .await
+        .unwrap_or_default();
+    if bytes.is_empty() {
+        return json!({});
+    }
+    serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}))
+}
+
+fn vpn_resp((st, doc): (u16, Value)) -> Response {
+    super::direct::json_response(
+        StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_GATEWAY),
+        doc,
+    )
+}
+
+fn ok_json(v: Value) -> Response {
+    super::direct::json_response(StatusCode::OK, v)
+}
+
+pub fn stop_all_on_shutdown(state: &StandaloneState) {
+    super::native_tor::stop_all_sync();
+    super::native_lantern::stop_all_sync();
+    super::native_vpn_clients::stop_owned_sync(&state.backend.state_dir);
+}
+
+pub async fn try_handle(
+    state: &StandaloneState,
+    method: &Method,
+    path: &str,
+    body: Body,
+) -> Option<Response> {
+    let dir = &state.backend.state_dir;
+    match (method, path) {
+        // --- Tor ---
+        (&Method::GET, "/admin/tor/status") => {
+            let s = crate::storage::load_settings(dir).unwrap_or(json!({}));
+            Some(ok_json(super::native_tor::status(dir, &s)))
+        }
+        (&Method::POST, "/admin/tor/connect") => {
+            Some(vpn_resp(super::native_tor::connect(state).await))
+        }
+        (&Method::POST, "/admin/tor/disconnect") => {
+            Some(ok_json(super::native_tor::disconnect(state)))
+        }
+        (&Method::POST, "/admin/tor/rotate") => {
+            Some(vpn_resp(super::native_tor::rotate(state).await))
+        }
+        (&Method::POST, "/admin/tor/settings") => {
+            let v = read_json(body).await;
+            Some(vpn_resp(super::native_tor::apply_settings(state, v)))
+        }
+        (&Method::POST, "/admin/tor/install") => {
+            Some(vpn_resp(super::native_tor::install(state).await))
+        }
+
+        // --- Lantern ---
+        (&Method::GET, "/admin/lantern/status") => {
+            let s = crate::storage::load_settings(dir).unwrap_or(json!({}));
+            Some(ok_json(super::native_lantern::status(dir, &s)))
+        }
+        (&Method::POST, "/admin/lantern/connect") => {
+            Some(vpn_resp(super::native_lantern::connect(state).await))
+        }
+        (&Method::POST, "/admin/lantern/disconnect") => {
+            Some(ok_json(super::native_lantern::disconnect(state)))
+        }
+        (&Method::POST, "/admin/lantern/rotate") => {
+            Some(vpn_resp(super::native_lantern::rotate(state).await))
+        }
+        (&Method::POST, "/admin/lantern/servers") => {
+            Some(vpn_resp(super::native_lantern::refresh_servers(state).await))
+        }
+        (&Method::POST, "/admin/lantern/settings") => {
+            let v = read_json(body).await;
+            Some(vpn_resp(super::native_lantern::apply_settings(state, v)))
+        }
+
+        // --- URnetwork ---
+        (&Method::GET, "/admin/urnetwork/status") => {
+            let s = crate::storage::load_settings(dir).unwrap_or(json!({}));
+            Some(ok_json(super::native_urnetwork::status(&s)))
+        }
+        (&Method::POST, "/admin/urnetwork/connect") => {
+            Some(vpn_resp(super::native_urnetwork::connect(state, true).await))
+        }
+        (&Method::POST, "/admin/urnetwork/disconnect") => {
+            let v = read_json(body).await;
+            let remove = v.get("removeProxy").and_then(Value::as_bool).unwrap_or(false);
+            Some(ok_json(super::native_urnetwork::disconnect(state, remove).await))
+        }
+        (&Method::POST, "/admin/urnetwork/rotate") => {
+            Some(vpn_resp(super::native_urnetwork::rotate(state).await))
+        }
+        (&Method::POST, "/admin/urnetwork/settings") => {
+            let v = read_json(body).await;
+            Some(vpn_resp(super::native_urnetwork::apply_settings(state, v)))
+        }
+
+        // --- Mullvad VPN ---
+        (&Method::GET, "/admin/mullvad/status") => {
+            let s = crate::storage::load_settings(dir).unwrap_or(json!({}));
+            Some(ok_json(super::native_vpn_clients::status(dir, &s, "mullvad")))
+        }
+        (&Method::POST, "/admin/mullvad/connect") => {
+            let v = read_json(body).await;
+            let loc = v.get("location").and_then(Value::as_str).map(str::to_owned);
+            Some(vpn_resp(super::native_vpn_clients::connect(state, "mullvad", loc).await))
+        }
+        (&Method::POST, "/admin/mullvad/disconnect") => {
+            Some(ok_json(super::native_vpn_clients::disconnect(state, "mullvad", true)))
+        }
+        (&Method::POST, "/admin/mullvad/rotate") => {
+            Some(vpn_resp(super::native_vpn_clients::rotate(state, "mullvad").await))
+        }
+        (&Method::POST, "/admin/mullvad/settings") => {
+            let v = read_json(body).await;
+            Some(vpn_resp(super::native_vpn_clients::apply_settings(state, "mullvad", v)))
+        }
+
+        // --- Windscribe ---
+        (&Method::GET, "/admin/windscribe/status") => {
+            let s = crate::storage::load_settings(dir).unwrap_or(json!({}));
+            Some(ok_json(super::native_vpn_clients::status(dir, &s, "windscribe")))
+        }
+        (&Method::POST, "/admin/windscribe/connect") => {
+            let v = read_json(body).await;
+            let loc = v.get("location").and_then(Value::as_str).map(str::to_owned);
+            Some(vpn_resp(super::native_vpn_clients::connect(state, "windscribe", loc).await))
+        }
+        (&Method::POST, "/admin/windscribe/disconnect") => {
+            Some(ok_json(super::native_vpn_clients::disconnect(state, "windscribe", true)))
+        }
+        (&Method::POST, "/admin/windscribe/rotate") => {
+            Some(vpn_resp(super::native_vpn_clients::rotate(state, "windscribe").await))
+        }
+        (&Method::POST, "/admin/windscribe/settings") => {
+            let v = read_json(body).await;
+            Some(vpn_resp(super::native_vpn_clients::apply_settings(state, "windscribe", v)))
+        }
+
+        _ => None,
+    }
+}

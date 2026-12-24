@@ -489,6 +489,11 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         ("/admin/warp/status", "warp"),
         ("/admin/psiphon/status", "psiphon"),
         ("/admin/surfshark/status", "surfshark"),
+        ("/admin/tor/status", "tor"),
+        ("/admin/lantern/status", "lantern"),
+        ("/admin/urnetwork/status", "urnetwork"),
+        ("/admin/mullvad/status", "mullvad"),
+        ("/admin/windscribe/status", "windscribe"),
         ("/admin/mcp", "mcp"),
         ("/admin/events", "events"),
         ("/admin/freebuff", "freebuff"),
@@ -532,6 +537,27 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
                 assert!(body["regions"].is_array());
                 assert!(body["servers"].is_array());
                 assert!(body["keys"]["saved"].is_boolean());
+            }
+            "tor" => {
+                assert!(body["installed"].is_boolean());
+                assert!(body["socksPort"].is_number());
+                assert!(body["controlPort"].is_number());
+            }
+            "lantern" => {
+                assert!(body["installed"].is_boolean());
+                assert!(body["httpPort"].is_number());
+                assert!(body["config"].is_object());
+            }
+            "urnetwork" => {
+                assert!(body["hasAccount"].is_boolean());
+                assert!(body.get("jwt").is_none());
+                assert!(body.get("seedphrase").is_none());
+                assert!(body.get("proxyUrl").is_none());
+            }
+            "mullvad" | "windscribe" => {
+                assert_eq!(body["client"], check);
+                assert!(body["installed"].is_boolean());
+                assert!(body["owned"].is_boolean());
             }
             "mcp" => {
                 assert!(body["builtinTools"].is_array());
