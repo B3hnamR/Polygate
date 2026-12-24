@@ -530,7 +530,9 @@ pub async fn try_handle(
     body: Body,
 ) -> Option<Response> {
     match (method, path) {
-        (&Method::GET, "/admin/zai") => Some(provider_summary(state, "zai")),
+        (&Method::GET, "/admin/zai") => {
+            Some(ok_json(super::native_zai_balance::zai_summary(state)))
+        }
         (&Method::GET, "/admin/freebuff") => {
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -770,15 +772,21 @@ pub async fn try_handle(
                 Err(_) => Some(bad_req("save_failed")),
             }
         }
-        (&Method::GET, "/admin/zai/availability")
-        | (&Method::GET, "/admin/freebuff/availability")
+        (&Method::GET, "/admin/zai/availability") => {
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(ok_json(super::native_zai_balance::zai_availability(
+                &settings,
+                &state.providers.zai.pool,
+                now_ms(),
+            )))
+        }
+        (&Method::GET, "/admin/freebuff/availability")
         | (&Method::GET, "/admin/deepai/availability") => {
             let provider = if path.contains("freebuff") {
                 "freebuff"
-            } else if path.contains("deepai") {
-                "deepai"
             } else {
-                "zai"
+                "deepai"
             };
             let ready = pool_for(state, provider).map_or(0, |p| p.ready_count(now_ms()));
             let total = pool_for(state, provider).map_or(0, |p| p.total_count());

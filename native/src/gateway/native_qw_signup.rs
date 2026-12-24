@@ -263,13 +263,21 @@ fn resolve_signup_proxy(state: &StandaloneState, settings: &Value, val: &Value) 
     for src in &sources {
         match src.as_str() {
             "psiphon" => {
-                if let Some(p) = super::native_psiphon::pick_live_port(settings) {
-                    return ("Psiphon".to_owned(), Some(format!("socks5://127.0.0.1:{p}")));
+                let rows = super::native_psiphon::ready_regions_with_info();
+                if let Some((region, p, _)) = rows.first() {
+                    return (
+                        format!("psiphon · {region}"),
+                        Some(format!("socks5://127.0.0.1:{p}")),
+                    );
                 }
             }
             "surfshark" => {
-                if let Some(p) = super::native_surfshark::pick_live_port(settings) {
-                    return ("Surfshark".to_owned(), Some(format!("socks5://127.0.0.1:{p}")));
+                let rows = super::native_surfshark::ready_regions_with_info();
+                if let Some((region, p, _)) = rows.first() {
+                    return (
+                        format!("surfshark · {region}"),
+                        Some(format!("socks5://127.0.0.1:{p}")),
+                    );
                 }
             }
             "warp" => {

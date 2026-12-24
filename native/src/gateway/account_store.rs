@@ -207,12 +207,33 @@ pub fn sync_into_pool(settings: &Value, provider: &str, pool: &PoolCoordinator) 
             .get("accessToken")
             .or_else(|| item.get("token"))
             .or_else(|| item.get("apiKey"))
+            .or_else(|| item.get("cookie"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
         if access_token.is_empty() {
             continue;
         }
+        let disabled = item.get("disabled").and_then(Value::as_bool).unwrap_or(false)
+            || item.get("enabled").and_then(Value::as_bool) == Some(false)
+            || item.get("suspended").and_then(Value::as_bool).unwrap_or(false)
+            || item.get("status").and_then(Value::as_str) == Some("blocked");
+        let cooldown_until_ms = item
+            .get("cooldownUntil")
+            .or_else(|| item.get("cooldown"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .max(item.get("quotaUntil").and_then(Value::as_u64).unwrap_or(0))
+            .max(
+                item.get("suspendedUntil")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            )
+            .max(
+                item.get("checkInLockedUntil")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            );
         keep.insert(id.to_owned());
         pool.upsert(PoolAccount {
             id: id.to_owned(),
@@ -225,19 +246,12 @@ pub fn sync_into_pool(settings: &Value, provider: &str, pool: &PoolCoordinator) 
             expires_at_ms: parse_expiry_ms(item.get("expiresAt").or_else(|| item.get("expires"))),
             credits: item.get("credits").and_then(Value::as_f64),
             paused: item.get("paused").and_then(Value::as_bool).unwrap_or(false),
-            disabled: item
-                .get("disabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            disabled,
             exceeded: item
                 .get("exceeded")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            cooldown_until_ms: item
-                .get("cooldownUntil")
-                .or_else(|| item.get("cooldown"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
+            cooldown_until_ms,
             last_used_ms: 0,
             in_flight: 0,
             fail_count: 0,
@@ -305,5 +319,21 @@ mod tests {
         sync_into_pool(&settings, "zai", &pool);
         assert_eq!(pool.total_count(), 0);
         assert_eq!(pool.ready_count(1000), 0);
+
+        // Respects enabled: false, status: "blocked", quotaUntil, and Freebuff cookie accounts.
+        let fb = json!({
+            "freebuff": {
+                "accounts": [
+                    { "id": "fb-cookie", "cookie": "sess=abc", "enabled": true },
+                    { "id": "fb-paused", "cookie": "sess=def", "enabled": false },
+                    { "id": "fb-blocked", "apiKey": "k1", "status": "blocked" },
+                    { "id": "fb-quota", "apiKey": "k2", "quotaUntil": 99_999_999 }
+                ]
+            }
+        });
+        let fb_pool = PoolCoordinator::new(PoolConfig::default());
+        sync_into_pool(&fb, "freebuff", &fb_pool);
+        assert_eq!(fb_pool.total_count(), 4);
+        assert_eq!(fb_pool.ready_count(1000), 1);
     }
 }

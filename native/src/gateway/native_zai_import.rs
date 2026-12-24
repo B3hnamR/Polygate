@@ -443,8 +443,13 @@ pub async fn refresh_accounts(
                     {
                         match res {
                             Ok(bal) => {
-                                if let Some(plans) = bal.get("plans") {
-                                    obj.insert("plans".into(), plans.clone());
+                                let (plans, quotas) =
+                                    super::native_zai_balance::parse_balance(bal, now);
+                                if !plans.is_empty() || bal.get("plans").is_some() {
+                                    obj.insert("plans".into(), Value::Array(plans));
+                                }
+                                if !quotas.is_empty() {
+                                    obj.insert("quotas".into(), Value::Object(quotas));
                                 }
                                 if let Some(balances) = bal.get("balances") {
                                     obj.insert("balances".into(), balances.clone());

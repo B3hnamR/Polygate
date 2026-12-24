@@ -31,6 +31,7 @@ struct WorkerRecord {
     finished_at: u64,
     exit_code: Option<i32>,
     ip_source: String,
+    exit_label: Option<String>,
     proxy_used: String,
     imported: usize,
     log_file: PathBuf,
@@ -118,6 +119,7 @@ impl WorkerRecord {
             "finishedAt": self.finished_at,
             "exitCode": self.exit_code,
             "ipSource": self.ip_source,
+            "exitLabel": self.exit_label,
             "proxyUsed": self.proxy_used,
             "imported": self.imported,
             "email": self.email,
@@ -488,13 +490,20 @@ impl ZaiGeneratorHub {
             "manual"
         });
         let pinned = opt_str("pinnedProxy").unwrap_or("").trim();
-        let ip_source = opts
+        let ip_sources: Vec<String> = opts
             .get("ipSources")
             .or_else(|| saved_opts.and_then(|s| s.get("ipSources")))
             .and_then(Value::as_array)
-            .and_then(|a| a.first())
-            .and_then(Value::as_str)
-            .unwrap_or("direct");
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .unwrap_or_else(|| vec!["direct".to_owned()]);
+        let vpn_mode = opt_str("vpnMode").unwrap_or("spread");
+        let vpn_pick = opt_str("vpnPick").unwrap_or("");
         let is_autogen = kind == "autogen";
         let ver = super::native_zai_client::zai_client_version(settings);
         let retries = if is_autogen {
@@ -534,6 +543,14 @@ impl ZaiGeneratorHub {
         let mut started = Vec::new();
         for _ in 0..count {
             let n = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+            let (worker_ip_source, worker_exit_label, worker_proxy, use_pool, require_proxy) =
+                super::native_zai_gen_results::resolve_worker_exit(
+                    &ip_sources,
+                    pinned,
+                    vpn_mode,
+                    vpn_pick,
+                    n,
+                )?;
             let now = now_ms();
             let id = format!("w-{n}-{now}");
             let log_file = log_dir.join(format!("{id}.log"));
@@ -590,14 +607,21 @@ impl ZaiGeneratorHub {
                 .env("ZAI_CLAIM500", "0")
                 .env("ZAI_PROXY_RETRIES", retries.to_string())
                 .env("ZAI_AUTO_GENERATE", if is_autogen { "1" } else { "0" })
-                .env("ZAI_USE_POOL", if ip_source == "pool" { "1" } else { "0" })
+                .env("ZAI_USE_POOL", if use_pool { "1" } else { "0" })
                 .env("ZAI_PROXY_TYPES", proxy_types)
                 .env("ZAI_SOCKS_ONLY", "0")
                 .env("ZAI_PROXY_COUNTRY", country)
-                .env("ZAI_PROXY", if pinned.is_empty() { "0" } else { pinned })
+                .env(
+                    "ZAI_PROXY",
+                    if worker_proxy.is_empty() {
+                        "0"
+                    } else {
+                        &worker_proxy
+                    },
+                )
                 .env(
                     "ZAI_REQUIRE_PROXY",
-                    if pinned.is_empty() { "0" } else { "1" },
+                    if require_proxy { "1" } else { "0" },
                 )
                 .env("ZAI_HEADLESS", if headless { "1" } else { "0" });
             if !judge_url.is_empty() {
@@ -645,11 +669,12 @@ impl ZaiGeneratorHub {
                         started_at: now,
                         finished_at: 0,
                         exit_code: None,
-                        ip_source: ip_source.to_owned(),
-                        proxy_used: if pinned.is_empty() {
+                        ip_source: worker_ip_source,
+                        exit_label: worker_exit_label,
+                        proxy_used: if worker_proxy.is_empty() {
                             "direct".to_owned()
                         } else {
-                            pinned.to_owned()
+                            worker_proxy
                         },
                         imported: 0,
                         log_file,
@@ -865,6 +890,7 @@ mod tests {
             finished_at: 2,
             exit_code: Some(0),
             ip_source: "direct".to_owned(),
+            exit_label: None,
             proxy_used: String::new(),
             imported: 0,
             log_file: dir.path().join("missing.log"),

@@ -337,3 +337,68 @@ pub fn invalidate_inbox(state_dir: &Path) {
         Ok::<_, ()>(())
     });
 }
+
+/// Resolves a worker exit strictly from connected Surfshark/Psiphon regions, pool, pin, or direct.
+/// Returns `(ip_source, exit_label, proxy_url, use_pool, require_proxy)`.
+pub fn resolve_worker_exit(
+    ip_sources: &[String],
+    pinned: &str,
+    vpn_mode: &str,
+    vpn_pick: &str,
+    seq: u64,
+) -> Result<(String, Option<String>, String, bool, bool), String> {
+    let want_vpn = ip_sources
+        .iter()
+        .any(|s| matches!(s.as_str(), "surfshark" | "psiphon"));
+    let mut vpn_choices: Vec<(&'static str, String, u16)> = Vec::new();
+    for src in ip_sources {
+        match src.as_str() {
+            "surfshark" => {
+                for (region, port, _) in super::native_surfshark::ready_regions_with_info() {
+                    vpn_choices.push(("surfshark", region, port));
+                }
+            }
+            "psiphon" => {
+                for (region, port, _) in super::native_psiphon::ready_regions_with_info() {
+                    vpn_choices.push(("psiphon", region, port));
+                }
+            }
+            _ => {}
+        }
+    }
+    if !vpn_choices.is_empty() {
+        let pick = if vpn_mode == "single" && !vpn_pick.is_empty() {
+            vpn_choices
+                .iter()
+                .find(|(src, region, _)| {
+                    format!("{src}:{region}") == vpn_pick || region == vpn_pick
+                })
+                .unwrap_or(&vpn_choices[0])
+        } else {
+            &vpn_choices[(seq as usize) % vpn_choices.len()]
+        };
+        return Ok((
+            pick.0.to_owned(),
+            Some(format!("{} · {}", pick.0, pick.1)),
+            format!("socks5://127.0.0.1:{}", pick.2),
+            false,
+            true,
+        ));
+    }
+    for src in ip_sources {
+        match src.as_str() {
+            "pool" => return Ok(("pool".to_owned(), None, String::new(), true, false)),
+            "pin" if !pinned.is_empty() => {
+                return Ok(("pin".to_owned(), None, pinned.to_owned(), false, true));
+            }
+            "direct" => return Ok(("direct".to_owned(), None, String::new(), false, false)),
+            _ => {}
+        }
+    }
+    if want_vpn {
+        return Err(
+            "Selected VPN exit is not connected. Connect Surfshark or Psiphon first.".to_owned(),
+        );
+    }
+    Ok(("direct".to_owned(), None, String::new(), false, false))
+}

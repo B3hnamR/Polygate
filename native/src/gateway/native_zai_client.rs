@@ -888,8 +888,12 @@ pub fn adopt_generated_account(
         acct.insert("issuer".into(), json!(iss));
     }
     if let Some(raw) = raw_balance {
-        if let Some(plans) = raw.get("plans").and_then(Value::as_array) {
-            acct.insert("plans".into(), Value::Array(plans.clone()));
+        let (plans, quotas) = super::native_zai_balance::parse_balance(raw, now);
+        if !plans.is_empty() || raw.get("plans").is_some() {
+            acct.insert("plans".into(), Value::Array(plans));
+        }
+        if !quotas.is_empty() {
+            acct.insert("quotas".into(), Value::Object(quotas));
         }
         if let Some(balances) = raw.get("balances").and_then(Value::as_array) {
             acct.insert("balances".into(), Value::Array(balances.clone()));

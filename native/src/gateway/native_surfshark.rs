@@ -475,6 +475,21 @@ pub fn pick_live_port(settings: &Value) -> Option<u16> {
     Some(ready[idx % ready.len()])
 }
 
+/// Returns sorted `(region, port, exit_ip)` for all ready Surfshark instances.
+pub fn ready_regions_with_info() -> Vec<(String, u16, String)> {
+    let Ok(rt) = runtime().lock() else {
+        return Vec::new();
+    };
+    let mut rows: Vec<(String, u16, String)> = rt
+        .instances
+        .values()
+        .filter(|i| i.state == "ready" && i.port > 0)
+        .map(|i| (i.region.clone(), i.port, i.exit_ip.clone()))
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows
+}
+
 pub async fn update_servers(state: &StandaloneState) -> (u16, Value) {
     if let Ok(mut rt) = runtime().lock() {
         if !rt.busy.is_empty() {
