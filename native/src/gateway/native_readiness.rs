@@ -28,7 +28,13 @@ fn label(ms: u64) -> String {
     format!("{date} {h:02}:{m:02} UTC")
 }
 
-pub fn evaluate(s: &Value, models: &[ModelRecord], now: u64, warming: bool) -> Value {
+pub fn evaluate(
+    s: &Value,
+    models: &[ModelRecord],
+    now: u64,
+    warming: bool,
+    catalog: Vec<Value>,
+) -> Value {
     let providers: Vec<_> = rows(&s["providers"])
         .iter()
         .filter(|p| p["enabled"] == true)
@@ -97,12 +103,28 @@ pub fn evaluate(s: &Value, models: &[ModelRecord], now: u64, warming: bool) -> V
  "id":r["id"].as_str().unwrap_or_default(),"name":r["name"].as_str().unwrap_or("Route"),"warp_down":r["kind"]=="warp"&&r["connected"]==false,
  "rest_until_label":until(&r["cooldownUntil"]),"reset_until_label":until(&r["exhaustedUntil"])
  })).collect();
+    let paused: Vec<_> = rows(&s["agent"]["sessions"])
+        .iter()
+        .filter_map(|session| {
+            let id = session["id"].as_str()?;
+            let detail = if !super::native_agent_approvals::list_pending(id).is_empty() {
+                "Open the session to approve or deny the pending action."
+            } else if !super::native_agent_turn::is_busy(id)
+                && !super::native_agent_inbox::list_inbox(id).is_empty()
+            {
+                "Open the session to review queued messages."
+            } else {
+                return None;
+            };
+            Some(json!({"id":id,"detail":detail}))
+        })
+        .collect();
     let starting = warming && known.is_empty();
     let input = json!({"op":"evaluate","provider_count":providers.len(),"known_count":known.len(),"usable_count":usable.len(),"starting":starting,
  "first_back_label":label(known.iter().map(|m|m.cooldown_until as u64).min().unwrap_or(now)),
  "usable_key_count":good.len(),"key_count":keys.len(),"all_key_reasons":problems.iter().filter_map(|p|p["reason"].as_str()).collect::<Vec<_>>().join(", "),
- "key_issues":problems,"any_allowed_model":allowed,"any_routed":routed,"route_reason":reason,"missing_routes":missing,"catalog_issues":[],"route_issues":routes,
- "agent_recovery":{"desktop":true,"engine_state":if s["agent"]["engineStopped"]==true{"stopped"}else{"running"},"engine_installed":true,"engine_message":"","agent_key_problem":"","paused_sessions":[]}});
+ "key_issues":problems,"any_allowed_model":allowed,"any_routed":routed,"route_reason":reason,"missing_routes":missing,"catalog_issues":catalog,"route_issues":routes,
+ "agent_recovery":{"desktop":true,"engine_state":if s["agent"]["engineStopped"]==true{"stopped"}else{"running"},"engine_installed":true,"engine_message":"","agent_key_problem":"","paused_sessions":paused}});
     let all=super::checklist_policy::convert(input.to_string().as_bytes()).and_then(|b|serde_json::from_slice::<Value>(&b).ok()).unwrap_or_else(||json!({"items":[{"severity":"blocking","id":"invalid","page":"Settings","detail":"Check gateway settings","title":"Invalid configuration"}]}));
     let items = rows(&all["items"]);
     let visible: Vec<_> = items
@@ -123,12 +145,31 @@ pub fn evaluate(s: &Value, models: &[ModelRecord], now: u64, warming: bool) -> V
 fn readiness_warns_for_expired_keys_and_cloudflare() {
     let mut s = json!({"zai":{"mail":{"inboxUrl":"local"}},"keys":[{"id":"k","name":"expired","value":"key","expiresAt":1},{"id":"ok","value":"ready"}]});
     assert_eq!(inbox(&s), vec!["zai"]);
-    let r = evaluate(&s, &[], 20, false);
+    let r = evaluate(&s, &[], 20, false, vec![]);
     assert_eq!(r["issues"][0]["code"], "no_provider");
     let warning = rows(&r["checklist"])
         .iter()
         .find(|i| i["id"] == "key:k")
         .unwrap();
     s["checklistAck"] = json!({"key:k":warning["detail"]});
-    assert_eq!(evaluate(&s, &[], 20, false)["acknowledged"], 1);
+    assert_eq!(evaluate(&s, &[], 20, false, vec![])["acknowledged"], 1);
+}
+
+#[test]
+fn scoped_catalog_recovery_clears_only_the_refreshed_provider() {
+    let r = super::model_registry::ModelRegistry::default();
+    let s = json!({"providers":[{"id":"a","enabled":true},{"id":"b","enabled":true}]});
+    let targets = rows(&s["providers"]);
+    r.record_catalog(targets, &["a: HTTP 503".into(), "b: Bearer abc".into()]);
+    assert_eq!(r.catalog_issues(&s).len(), 2);
+    r.record_catalog(&targets[..1], &[]);
+    let issues = r.catalog_issues(&s);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0]["error"], "[redacted]");
+    let report = evaluate(&s, &[], 20, false, issues);
+    assert!(
+        rows(&report["checklist"])
+            .iter()
+            .any(|i| i["id"] == "catalog:b")
+    );
 }

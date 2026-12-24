@@ -77,10 +77,33 @@ fn default_priority() -> i64 {
 
 #[derive(Default)]
 pub struct ModelRegistry {
+    catalog_errors: RwLock<BTreeMap<String,String>>,
     models: RwLock<BTreeMap<String, ModelRecord>>,
 }
 
 impl ModelRegistry {
+    pub fn record_catalog(&self, targets:&[serde_json::Value], errors:&[String]){
+        let Ok(mut issues)=self.catalog_errors.write() else{return};
+        for id in targets.iter().filter_map(|p|p["id"].as_str()){
+            let prefix=format!("{id}: ");
+            if let Some(message)=errors.iter().find_map(|e|e.strip_prefix(&prefix)){
+                issues.insert(id.to_owned(),super::native_diagnostics::redact(message));
+            }else{
+                issues.remove(id);
+            }
+        }
+    }
+
+    pub fn catalog_issues(&self, settings:&serde_json::Value)->Vec<serde_json::Value>{
+        let Ok(issues)=self.catalog_errors.read() else{return vec![]};
+        settings["providers"].as_array().into_iter().flatten().filter(|p|p["enabled"]==true)
+          .filter_map(|p|{
+              let id=p["id"].as_str()?;
+              let error=issues.get(id)?;
+              Some(serde_json::json!({"provider_id":id,"provider_name":p["name"].as_str().unwrap_or(id),"error":error}))
+          }).collect()
+    }
+
     pub fn apply_penalties(&self, penalties: &std::collections::HashMap<String,i64>) {
         if let Ok(mut models) = self.models.write() {
             for (id,m) in models.iter_mut() {
