@@ -548,7 +548,8 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         .json()
         .await
         .unwrap();
-    assert_eq!(eng["state"], "not_installed");
+    assert_eq!(eng["state"], "running");
+    assert_eq!(eng["installed"], true);
     let created: Value = client
         .post(format!("{base}/admin/agent/session/create"))
         .header("cookie", &cookie_pair)
@@ -560,6 +561,90 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         .await
         .unwrap();
     let sid = created["id"].as_str().unwrap().to_owned();
+    let sess_get: Value = client
+        .get(format!("{base}/admin/agent/session?id={sid}"))
+        .header("cookie", &cookie_pair)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sess_get["reconnect"]["connected"], true);
+    assert!(sess_get["approvals"].is_array());
+    assert_eq!(
+        client
+            .post(format!("{base}/admin/agent/session/approve"))
+            .header("cookie", &cookie_pair)
+            .json(&json!({ "id": sid, "request": "r1", "decision": "session" }))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let undo: Value = client
+        .post(format!("{base}/admin/agent/session/undo"))
+        .header("cookie", &cookie_pair)
+        .json(&json!({ "id": sid }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(undo["files"].is_array());
+    client
+        .post(format!("{base}/admin/agent/trust/allow"))
+        .header("cookie", &cookie_pair)
+        .json(&json!({ "folder": "C:\\demo" }))
+        .send()
+        .await
+        .unwrap();
+    let trust: Value = client
+        .get(format!("{base}/admin/agent/trust?folder=C%3A%5Cdemo"))
+        .header("cookie", &cookie_pair)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(trust["trusted"], true);
+    assert_eq!(trust["complete"], true);
+    assert!(trust["files"].is_array());
+    assert!(trust["problems"].is_array());
+    assert!(
+        trust["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("C:\\demo"))
+    );
+    let mcp_set: Value = client
+        .post(format!("{base}/admin/mcp/settings"))
+        .header("cookie", &cookie_pair)
+        .json(&json!({ "enabled": true, "builtin": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mcp_set["enabled"], true);
+    assert_eq!(mcp_set["builtin"], true);
+    let mcp_auto: Value = client
+        .post(format!("{base}/admin/mcp/servers"))
+        .header("cookie", &cookie_pair)
+        .json(&json!({ "url": "http://127.0.0.1:9999/mcp" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(mcp_auto["id"].as_str().is_some_and(|s| s.starts_with("mcp-")));
+    assert!(mcp_auto["status"]["state"].is_string());
     let sess_list: Value = client
         .get(format!("{base}/admin/agent/sessions"))
         .header("cookie", &cookie_pair)

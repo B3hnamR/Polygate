@@ -384,25 +384,9 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             "folder",
         )
         .unwrap_or_default();
-        let trusted = !folder.is_empty()
-            && state
-                .agent
-                .lock()
-                .ok()
-                .is_some_and(|j| j.is_trusted(&folder));
-        let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-        let list = s
-            .pointer("/agent/trustedFolders")
-            .cloned()
-            .unwrap_or_else(|| json!([]));
         return super::direct::json_response(
             StatusCode::OK,
-            json!({
-                "folder": folder,
-                "trusted": trusted,
-                "folders": list,
-                "allowed": trusted,
-            }),
+            super::native_agent_ui_routes::trust_report_json(&state, &folder),
         );
     }
     if method == Method::GET && path == "/admin/agent/session" {
@@ -415,18 +399,59 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         let info = s
             .pointer("/agent/sessions")
             .and_then(Value::as_array)
-            .and_then(|arr| arr.iter().find(|x| x.get("id").and_then(Value::as_str) == Some(sid.as_str())))
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|x| x.get("id").and_then(Value::as_str) == Some(sid.as_str()))
+            })
             .cloned()
             .unwrap_or_else(|| json!({ "id": sid }));
-        let messages = super::native_agent_events::get_messages(&state.backend.state_dir, &sid);
+        let approvals: Vec<Value> = s
+            .pointer("/agent/approvals")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter(|r| {
+                        sid.is_empty() || r.get("session").and_then(Value::as_str) == Some(&sid)
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let messages: Vec<Value> =
+            super::native_agent_events::get_messages(&state.backend.state_dir, &sid)
+                .into_iter()
+                .map(|m| {
+                    if m.get("info").is_some() && m.get("parts").is_some() {
+                        m
+                    } else {
+                        let text = m
+                            .get("text")
+                            .or_else(|| m.get("content"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        json!({
+                            "info": {
+                                "id": m.get("id").cloned().unwrap_or(json!("")),
+                                "role": m.get("role").cloned().unwrap_or(json!("assistant")),
+                                "time": m.get("time").or_else(|| m.get("at")).cloned().unwrap_or(json!(0)),
+                            },
+                            "parts": [{ "type": "text", "text": text }],
+                        })
+                    }
+                })
+                .collect();
         return super::direct::json_response(
             StatusCode::OK,
             json!({
                 "id": sid,
                 "session": info,
                 "messages": messages,
+                "items": messages,
+                "approvals": approvals,
+                "todos": [],
                 "pending": [],
                 "busy": false,
+                "reconnect": { "connected": true },
             }),
         );
     }
@@ -552,31 +577,6 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
                 .unwrap_or_else(|| json!([]))
         };
         return super::direct::json_response(StatusCode::OK, json!({ "id": id, "logs": logs }));
-    }
-    if method == Method::GET && path == "/admin/agent/session" {
-        let id = parts
-            .uri
-            .query()
-            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("id=")))
-            .unwrap_or("");
-        let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-        let approvals: Vec<Value> = s
-            .get("agent")
-            .and_then(|a| a.get("approvals"))
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter(|r| {
-                        id.is_empty() || r.get("session").and_then(Value::as_str) == Some(id)
-                    })
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        return super::direct::json_response(
-            StatusCode::OK,
-            json!({ "items": [], "approvals": approvals, "todos": [] }),
-        );
     }
     if method == Method::GET && path == "/admin/agent/session/forms" {
         let id = parts

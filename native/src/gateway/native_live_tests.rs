@@ -207,7 +207,8 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .await
         .unwrap();
     assert_eq!(mt["ok"], true);
-    assert_eq!(mt["tools"], 1);
+    assert_eq!(mt["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(mt["tools"][0]["name"], "echo");
 
     // Real Kilo provider probe populates ModelRegistry.
     let kp: Value = client

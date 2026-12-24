@@ -294,13 +294,47 @@ pub(super) async fn handle(
     let now = now_ms();
     let mut usable = state.models.usable_for_providers(&enabled, now as f64);
     let asked_for = chat["model"].as_str().unwrap_or_default();
-    let known = usable.iter().any(|m| m.id == asked_for);
+    let chain_members: Option<Vec<String>> = settings
+        .get("chains")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|c| {
+                    c.get("name").and_then(Value::as_str) == Some(asked_for)
+                        || c.get("id").and_then(Value::as_str) == Some(asked_for)
+                })
+                .and_then(|c| c.get("models").and_then(Value::as_array))
+                .map(|m| {
+                    m.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+        });
+    let known = if let Some(ref members) = chain_members {
+        usable
+            .iter()
+            .any(|m| members.iter().any(|x| x == &m.id || x == &m.upstream_id))
+    } else {
+        usable
+            .iter()
+            .any(|m| m.id == asked_for || m.upstream_id == asked_for)
+    };
     usable.retain(|m| key.may_use(&m.id, &m.upstream_id));
-    if known && !usable.iter().any(|m| m.id == asked_for) {
+    let still_allowed = if let Some(ref members) = chain_members {
+        usable
+            .iter()
+            .any(|m| members.iter().any(|x| x == &m.id || x == &m.upstream_id))
+    } else {
+        usable
+            .iter()
+            .any(|m| m.id == asked_for || m.upstream_id == asked_for)
+    };
+    if known && !still_allowed {
         return refusal_response(Some(protocol), &forbidden());
     }
     let needs = super::native_routing::needs_of(&chat);
-    let (candidates, _) = super::native_routing::expand_candidates(
+    let (mut candidates, _) = super::native_routing::expand_candidates(
         &settings,
         &usable,
         chat["model"].as_str(),
@@ -309,6 +343,11 @@ pub(super) async fn handle(
         &state.selector,
         now as f64,
     );
+    let fallback_enabled = settings["fallback"].as_bool().unwrap_or(true);
+    let max_retries = settings["retries"].as_u64().unwrap_or(1).clamp(0, 5) as usize;
+    if !fallback_enabled && candidates.len() > 1 {
+        candidates.truncate(1);
+    }
     if candidates.is_empty() {
         return refuse(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -346,36 +385,83 @@ pub(super) async fn handle(
             .as_str()
             .filter(|s| !s.is_empty())
             .or_else(|| settings["routeId"].as_str().filter(|s| !s.is_empty()));
-        let route_ids: Vec<String> = if let Some(rid) = primary_route {
-            let mut ids = vec![rid.to_owned()];
-            if failover_enabled
-                && let Some(extra_ids) = config.pointer("/routes/ids").and_then(Value::as_array)
-            {
-                for extra in extra_ids.iter().filter_map(Value::as_str) {
-                    if !extra.is_empty() && !ids.iter().any(|x| x == extra) {
-                        ids.push(extra.to_owned());
+        let route_ids: Vec<String> = {
+            let mut ids: Vec<String> = if let Some(rid) = primary_route {
+                let mut list = vec![rid.to_owned()];
+                if failover_enabled
+                    && let Some(extra_ids) = config.pointer("/routes/ids").and_then(Value::as_array)
+                {
+                    for extra in extra_ids.iter().filter_map(Value::as_str) {
+                        if !extra.is_empty() && !list.iter().any(|x| x == extra) {
+                            list.push(extra.to_owned());
+                        }
                     }
+                }
+                list
+            } else if failover_enabled {
+                let ordered = super::route_selector::RouteSelector::route_order(
+                    &settings,
+                    &model.provider_id,
+                    now as f64,
+                );
+                if ordered.is_empty() {
+                    vec!["direct".to_owned()]
+                } else {
+                    ordered
+                }
+            } else {
+                vec!["direct".to_owned()]
+            };
+            let paused_set: Vec<String> = config
+                .pointer("/routes/paused")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if ids.len() > 1 {
+                let routes_arr = settings.get("routes").and_then(Value::as_array);
+                let filtered: Vec<String> = ids
+                    .iter()
+                    .filter(|rid| {
+                        if paused_set.iter().any(|p| p == *rid) {
+                            return false;
+                        }
+                        let meta = routes_arr.and_then(|arr| {
+                            arr.iter()
+                                .find(|r| r.get("id").and_then(Value::as_str) == Some(rid.as_str()))
+                        });
+                        if let Some(m) = meta {
+                            if m.get("enabled").and_then(Value::as_bool) == Some(false)
+                                || m.get("paused").and_then(Value::as_bool) == Some(true)
+                            {
+                                return false;
+                            }
+                            if m.get("exhaustedUntil")
+                                .and_then(Value::as_u64)
+                                .is_some_and(|u| u > now)
+                            {
+                                return false;
+                            }
+                        }
+                        true
+                    })
+                    .cloned()
+                    .collect();
+                if !filtered.is_empty() {
+                    ids = filtered;
                 }
             }
             ids
-        } else if failover_enabled {
-            let ordered = super::route_selector::RouteSelector::route_order(
-                &settings,
-                &model.provider_id,
-                now as f64,
-            );
-            if ordered.is_empty() {
-                vec!["direct".to_owned()]
-            } else {
-                ordered
-            }
-        } else {
-            vec!["direct".to_owned()]
         };
 
         let mut model_chat = chat.clone();
         let mut trimmed_once = false;
         let mut images_dropped = false;
+        let mut retries_left = max_retries;
         let mut route_idx = 0usize;
         while route_idx < route_ids.len() {
             let candidate_route = &route_ids[route_idx];
@@ -459,17 +545,31 @@ pub(super) async fn handle(
                             route_idx -= 1;
                             continue;
                         }
+                        if matches!(status, 400 | 422) {
+                            return refusal_response(Some(protocol), &last);
+                        }
+                        if matches!(status, 502..=504) && retries_left > 0 {
+                            retries_left -= 1;
+                            route_idx -= 1;
+                            continue;
+                        }
                         if exhausted && route_idx < route_ids.len() {
                             continue;
                         }
                         break;
                     }
                     Err(message) => {
-                        // Without an account to send it with, nothing was used.
                         if message.starts_with("No eligible") {
                             attempt.hold.settle(0);
+                        } else {
+                            attempt.record(502, &message, Usage::default());
                         }
                         last = upstream_refusal(502, message);
+                        if retries_left > 0 && route_idx == route_ids.len() {
+                            retries_left -= 1;
+                            route_idx -= 1;
+                            continue;
+                        }
                         if route_idx < route_ids.len() {
                             continue;
                         }

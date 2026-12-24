@@ -419,38 +419,44 @@ pub async fn try_handle(
             Some(ok_json(json!({ "ok": true })))
         }
         (&Method::GET, "/admin/mcp") => {
-            let mut snap = state.mcp.snapshot();
-            if let Some(obj) = snap.as_object_mut() {
-                obj.entry("enabled").or_insert(json!(false));
-                obj.entry("builtin").or_insert(json!(false));
-                obj.entry("builtinKeys").or_insert(json!([]));
-                obj.entry("canAddLocal").or_insert(json!(true));
-                obj.entry("mode").or_insert(json!("desktop"));
-                obj.entry("builtinTools").or_insert(json!([]));
-                if let Some(servers) = obj.get_mut("servers").and_then(Value::as_array_mut) {
-                    for s in servers {
-                        if let Some(so) = s.as_object_mut() {
-                            so.entry("transport").or_insert(json!("http"));
-                            so.entry("status").or_insert_with(|| {
-                                json!({
-                                    "state": "off",
-                                    "calls": 0,
-                                    "failures": 0,
-                                    "avgMs": 0,
-                                    "tools": [],
-                                })
-                            });
-                        }
-                    }
-                }
-            }
-            Some(ok_json(snap))
+            let settings =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            Some(ok_json(state.mcp.snapshot_with_settings(&settings)))
         }
         (&Method::POST, "/admin/mcp/servers") => {
-            let val = match read_json(body).await {
+            let mut val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
+            if let Some(obj) = val.as_object_mut() {
+                let missing_id = obj
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_none_or(|s| s.trim().is_empty());
+                if missing_id {
+                    let short = uuid::Uuid::new_v4().simple().to_string();
+                    obj.insert("id".into(), json!(format!("mcp-{}", &short[..8])));
+                }
+                let id_str = obj
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let missing_name = obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_none_or(|s| s.trim().is_empty());
+                if missing_name {
+                    let fallback = obj
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&id_str)
+                        .to_owned();
+                    obj.insert("name".into(), json!(fallback));
+                }
+                obj.entry("enabled").or_insert(json!(true));
+            }
             let Ok(entry) = serde_json::from_value::<McpServerEntry>(val) else {
                 return Some(bad_req("invalid_server"));
             };
@@ -459,15 +465,8 @@ pub async fn try_handle(
             super::native_net_misc_routes::persist_mcp_servers(state);
             let view = state
                 .mcp
-                .snapshot()
-                .get("servers")
-                .and_then(Value::as_array)
-                .and_then(|arr| {
-                    arr.iter()
-                        .find(|s| s.get("id").and_then(Value::as_str) == Some(server_id.as_str()))
-                        .cloned()
-                })
-                .unwrap_or_else(|| json!({ "id": server_id }));
+                .server_view(&server_id)
+                .unwrap_or_else(|| json!({ "id": server_id, "status": { "state": "idle", "calls": 0, "failures": 0, "avgMs": 0, "tools": [] } }));
             Some(ok_json(view))
         }
         (&Method::POST, "/admin/mcp/servers/delete") => {

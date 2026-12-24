@@ -78,17 +78,9 @@ pub(super) fn persist_mcp_servers(state: &StandaloneState) {
 }
 
 fn find_server_view(state: &StandaloneState, id: &str) -> Value {
-    state
-        .mcp
-        .snapshot()
-        .get("servers")
-        .and_then(Value::as_array)
-        .and_then(|arr| {
-            arr.iter()
-                .find(|s| s.get("id").and_then(Value::as_str) == Some(id))
-                .cloned()
-        })
-        .unwrap_or_else(|| json!({ "id": id }))
+    state.mcp.server_view(id).unwrap_or_else(|| {
+        json!({ "id": id, "status": { "state": "off", "calls": 0, "failures": 0, "avgMs": 0, "tools": [] } })
+    })
 }
 
 pub async fn try_handle(
@@ -163,25 +155,29 @@ pub async fn try_handle(
                     Ok(doc) => {
                         let map = doc
                             .get("mcpServers")
+                            .or_else(|| doc.get("mcp"))
                             .or_else(|| doc.get("servers"))
                             .and_then(Value::as_object)
                             .or_else(|| doc.as_object());
                         if let Some(entries) = map {
                             for (name, spec) in entries {
-                                if let Some(url) = spec.get("url").and_then(Value::as_str) {
-                                    if let Ok(entry) = serde_json::from_value::<McpServerEntry>(json!({
-                                        "id": name,
-                                        "name": name,
-                                        "url": url,
-                                        "enabled": true,
-                                    })) {
+                                let url = spec.get("url").and_then(Value::as_str).filter(|s| !s.is_empty());
+                                let cmd = spec.get("command").and_then(Value::as_str).filter(|s| !s.is_empty());
+                                if url.is_some() || cmd.is_some() {
+                                    let mut obj = spec.clone();
+                                    if let Some(m) = obj.as_object_mut() {
+                                        m.insert("id".into(), json!(name));
+                                        m.entry("name").or_insert(json!(name));
+                                        m.entry("enabled").or_insert(json!(true));
+                                    }
+                                    if let Ok(entry) = serde_json::from_value::<McpServerEntry>(obj) {
                                         state.mcp.upsert_server(entry);
                                         added.push(name.clone());
                                     } else {
                                         skipped.push(json!({ "name": name, "reason": "invalid_entry" }));
                                     }
                                 } else {
-                                    skipped.push(json!({ "name": name, "reason": "missing_url" }));
+                                    skipped.push(json!({ "name": name, "reason": "missing_endpoint" }));
                                 }
                             }
                         }
@@ -212,38 +208,11 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let explicit_url = val.get("url").and_then(Value::as_str).unwrap_or("").trim();
-            let resolved_url = if !explicit_url.is_empty() {
-                explicit_url.to_owned()
-            } else if let Some(id) = val.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                state.mcp.server_url(id).unwrap_or_default()
-            } else {
-                String::new()
-            };
-            if resolved_url.is_empty() {
-                return Some(bad_req("missing_url"));
-            }
-            let started = std::time::Instant::now();
-            match super::native_mcp_client::http_rpc(
-                &state.backend.client,
-                &resolved_url,
-                "tools/list",
-                json!({}),
-            )
-            .await
+            match super::native_mcp_client::probe_server(&state.backend.client, &state.mcp, &val)
+                .await
             {
-                Ok(res) => {
-                    let count = res
-                        .get("tools")
-                        .and_then(Value::as_array)
-                        .map_or(0, Vec::len);
-                    Some(ok_json(json!({
-                        "ok": true,
-                        "tools": count,
-                        "latencyMs": started.elapsed().as_millis() as u64,
-                    })))
-                }
-                Err(e) => Some(ok_json(json!({ "ok": false, "error": e }))),
+                Ok(doc) => Some(ok_json(doc)),
+                Err(msg) => Some(bad_req(msg)),
             }
         }
         // --- VPN settings / Surfshark keys ---

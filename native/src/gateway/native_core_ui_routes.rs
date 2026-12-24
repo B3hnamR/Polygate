@@ -806,20 +806,22 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
+            let mut saved = Value::Null;
             let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
                 let root = settings.as_object_mut().ok_or("corrupt_settings")?;
                 let slot = root.entry("mcp").or_insert_with(|| json!({}));
                 if let (Some(dst), Some(src)) = (slot.as_object_mut(), val.as_object()) {
-                    for k in ["enabled", "builtin", "builtinKeys"] {
+                    for k in ["enabled", "builtin", "builtinKeys", "builtinTools"] {
                         if let Some(v) = src.get(k) {
                             dst.insert(k.to_owned(), v.clone());
                         }
                     }
                 }
+                saved = settings.clone();
                 Ok::<_, &'static str>(())
             });
             match res {
-                Ok(Ok(())) => Some(ok_json(state.mcp.snapshot())),
+                Ok(Ok(())) => Some(ok_json(state.mcp.snapshot_with_settings(&saved))),
                 Ok(Err(e)) => Some(bad_req(e)),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(bad_req("no_settings")),
                 Err(_) => Some(super::direct::json_response(
@@ -868,18 +870,17 @@ pub async fn try_handle(
                 Err(r) => return Some(r),
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let Some(url) = state.mcp.server_url(id) else {
-                return Some(bad_req("missing_server_url"));
-            };
-            match native_mcp_client::sync_http_server_tools(
-                &state.backend.client,
-                &state.mcp,
-                id,
-                &url,
-            )
-            .await
-            {
-                Ok(count) => Some(ok_json(json!({ "ok": true, "tools": count }))),
+            match native_mcp_client::reconnect_server(&state.backend.client, &state.mcp, id).await {
+                Ok(count) => {
+                    let view = state
+                        .mcp
+                        .server_view(id)
+                        .unwrap_or_else(|| json!({ "id": id }));
+                    Some(ok_json(super::native_provider_snapshots::merge_snapshot(
+                        view,
+                        json!({ "ok": true, "tools": count }),
+                    )))
+                }
                 Err(e) => Some(bad_req(&e)),
             }
         }

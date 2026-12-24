@@ -96,6 +96,133 @@ pub async fn call_http_tool(
     .await
 }
 
+pub async fn reconnect_server(
+    client: &reqwest::Client,
+    mcp: &McpHub,
+    id: &str,
+) -> Result<usize, String> {
+    if let Some(url) = mcp.server_url(id).filter(|u| !u.is_empty()) {
+        return sync_http_server_tools(client, mcp, id, &url).await;
+    }
+    let Some(entry) = mcp
+        .server_entry(id)
+        .filter(|e| e.command.as_deref().is_some_and(|c| !c.is_empty()))
+    else {
+        return Err("missing_server_url".to_owned());
+    };
+    let cmd = entry.command.unwrap_or_default();
+    let doc = stdio_rpc(&cmd, &entry.args, "tools/list", json!({})).await?;
+    let specs: Vec<McpToolSpec> = doc
+        .get("tools")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| {
+                    let name = t.get("name").and_then(Value::as_str)?;
+                    Some(McpToolSpec {
+                        server_id: id.to_owned(),
+                        name: name.to_owned(),
+                        exposed_name: format!("{id}__{name}"),
+                        description: t
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
+                        input_schema: t
+                            .get("inputSchema")
+                            .cloned()
+                            .unwrap_or_else(|| json!({ "type": "object" })),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let count = specs.len();
+    mcp.set_server_tools(id, specs);
+    Ok(count)
+}
+
+pub async fn probe_server(
+    client: &reqwest::Client,
+    mcp: &McpHub,
+    val: &Value,
+) -> Result<Value, &'static str> {
+    let explicit_url = val.get("url").and_then(Value::as_str).unwrap_or("").trim();
+    let explicit_cmd = val
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let explicit_args: Vec<String> = val
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let id_opt = val
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let entry_opt = id_opt.and_then(|id| mcp.server_entry(id));
+    let resolved_url = if !explicit_url.is_empty() {
+        explicit_url.to_owned()
+    } else {
+        entry_opt
+            .as_ref()
+            .and_then(|e| e.url.clone())
+            .unwrap_or_default()
+    };
+    let resolved_cmd = if !explicit_cmd.is_empty() {
+        (explicit_cmd.to_owned(), explicit_args)
+    } else if let Some(e) =
+        entry_opt.filter(|e| e.command.as_deref().is_some_and(|c| !c.is_empty()))
+    {
+        (e.command.unwrap_or_default(), e.args)
+    } else {
+        (String::new(), Vec::new())
+    };
+    if resolved_url.is_empty() && resolved_cmd.0.is_empty() {
+        return Err("missing_url");
+    }
+    let started = std::time::Instant::now();
+    let res = if !resolved_url.is_empty() {
+        http_rpc(client, &resolved_url, "tools/list", json!({})).await
+    } else {
+        stdio_rpc(&resolved_cmd.0, &resolved_cmd.1, "tools/list", json!({})).await
+    };
+    Ok(match res {
+        Ok(res) => {
+            let tools: Vec<Value> = res
+                .get("tools")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .map(|t| {
+                            json!({
+                                "name": t.get("name").and_then(Value::as_str).unwrap_or(""),
+                                "description": t.get("description").and_then(Value::as_str).unwrap_or(""),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let ms = started.elapsed().as_millis() as u64;
+            json!({
+                "ok": true,
+                "tools": tools,
+                "toolCount": tools.len(),
+                "ms": ms,
+                "latencyMs": ms,
+            })
+        }
+        Err(e) => json!({ "ok": false, "error": e, "tools": [] }),
+    })
+}
+
 /// Runs a single line-delimited JSON-RPC request against a local stdio MCP server.
 pub async fn stdio_rpc(
     program: &str,
@@ -197,6 +324,7 @@ mod tests {
             url: Some(url.clone()),
             command: None,
             disabled_tools: Vec::new(),
+            ..Default::default()
         });
         assert_eq!(
             sync_http_server_tools(&client, &hub, "rem", &url)

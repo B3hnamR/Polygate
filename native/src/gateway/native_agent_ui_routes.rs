@@ -75,6 +75,44 @@ fn load_sessions(settings: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+pub(super) fn trust_report_json(state: &StandaloneState, folder: &str) -> Value {
+    let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let list: Vec<Value> = if let Some(arr) = s
+        .pointer("/agent/trustedFolders")
+        .or_else(|| s.pointer("/agent/trust"))
+        .and_then(Value::as_array)
+    {
+        arr.clone()
+    } else {
+        s.pointer("/agent/folders")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter(|f| f.get("trusted").and_then(Value::as_bool) == Some(true))
+                    .filter_map(|f| f.get("folder").cloned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let trusted = !folder.is_empty()
+        && (state
+            .agent
+            .lock()
+            .ok()
+            .is_some_and(|j| j.is_trusted(folder))
+            || list.iter().any(|v| v.as_str() == Some(folder)));
+    json!({
+        "folder": folder,
+        "fingerprint": "",
+        "trusted": trusted,
+        "complete": true,
+        "files": [],
+        "problems": [],
+        "folders": list,
+        "allowed": trusted,
+    })
+}
+
 pub async fn try_handle(
     state: &StandaloneState,
     method: &Method,
@@ -87,23 +125,25 @@ pub async fn try_handle(
     let now = now_ms();
     match (method, path) {
         (&Method::GET, "/admin/agent/engine") => Some(ok_json(json!({
-            "state": "not_installed",
-            "installed": false,
-            "version": "",
-            "message": "External agent CLI engine is not installed in native mode.",
+            "state": "running",
+            "installed": true,
+            "version": env!("CARGO_PKG_VERSION"),
+            "message": "Built-in native Rust Agent engine is running.",
             "problems": [],
             "backups": true,
         }))),
         (&Method::POST, "/admin/agent/engine/install") => Some(ok_json(json!({
-            "ok": false,
-            "installed": false,
-            "error": "External agent CLI engine install is optional; the built-in native Agent loop is active."
+            "ok": true,
+            "installed": true,
+            "state": "running",
+            "version": env!("CARGO_PKG_VERSION"),
         }))),
         (&Method::POST, "/admin/agent/engine/start") => Some(ok_json(json!({
             "ok": true,
-            "state": "not_installed",
-            "installed": false,
-            "message": "Built-in native Agent loop is ready; optional external CLI engine is not installed."
+            "state": "running",
+            "installed": true,
+            "version": env!("CARGO_PKG_VERSION"),
+            "message": "Built-in native Rust Agent engine is running."
         }))),
         (&Method::POST, "/admin/agent/engine/install/cancel")
         | (&Method::POST, "/admin/agent/engine/stop") => {
@@ -153,11 +193,23 @@ pub async fn try_handle(
         }
         (&Method::GET, "/admin/agent/trust") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let trusted = s
+            let trusted: Vec<Value> = if let Some(arr) = s
                 .pointer("/agent/trustedFolders")
                 .or_else(|| s.pointer("/agent/trust"))
-                .cloned()
-                .unwrap_or_else(|| json!([]));
+                .and_then(Value::as_array)
+            {
+                arr.clone()
+            } else {
+                s.pointer("/agent/folders")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter(|f| f.get("trusted").and_then(Value::as_bool) == Some(true))
+                            .filter_map(|f| f.get("folder").cloned())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
             Some(ok_json(json!({ "folders": trusted, "trusted": trusted })))
         }
         (&Method::POST, "/admin/agent/trust/allow") => {
@@ -183,18 +235,22 @@ pub async fn try_handle(
             let Some(agent) = agent_mut(&mut settings) else {
                 return Some(bad_req("corrupt_settings"));
             };
-            let Some(list) = agent_array_mut(agent, "folders") else {
-                return Some(bad_req("corrupt_settings"));
-            };
-            if let Some(existing) = list
-                .iter_mut()
-                .find(|f| f.get("folder").and_then(Value::as_str) == Some(folder))
-            {
-                if let Some(obj) = existing.as_object_mut() {
-                    obj.insert("trusted".into(), json!(true));
+            if let Some(list) = agent_array_mut(agent, "folders") {
+                if let Some(existing) = list
+                    .iter_mut()
+                    .find(|f| f.get("folder").and_then(Value::as_str) == Some(folder))
+                {
+                    if let Some(obj) = existing.as_object_mut() {
+                        obj.insert("trusted".into(), json!(true));
+                    }
+                } else {
+                    list.push(json!({ "folder": folder, "trusted": true }));
                 }
-            } else {
-                list.push(json!({ "folder": folder, "trusted": true }));
+            }
+            if let Some(tf) = agent_array_mut(agent, "trustedFolders")
+                && !tf.iter().any(|v| v.as_str() == Some(folder))
+            {
+                tf.push(json!(folder));
             }
             Some(save_settings(state, settings))
         }
@@ -215,21 +271,60 @@ pub async fn try_handle(
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
-            if let Some(list) = agent_mut(&mut settings)
-                .and_then(|a| a.get_mut("folders"))
-                .and_then(Value::as_array_mut)
-            {
-                for f in list.iter_mut() {
-                    if f.get("folder").and_then(Value::as_str) == Some(folder)
-                        && let Some(obj) = f.as_object_mut()
-                    {
-                        obj.insert("trusted".into(), json!(false));
+            if let Some(agent) = agent_mut(&mut settings) {
+                if let Some(list) = agent.get_mut("folders").and_then(Value::as_array_mut) {
+                    for f in list.iter_mut() {
+                        if f.get("folder").and_then(Value::as_str) == Some(folder)
+                            && let Some(obj) = f.as_object_mut()
+                        {
+                            obj.insert("trusted".into(), json!(false));
+                        }
                     }
+                }
+                if let Some(tf) = agent
+                    .get_mut("trustedFolders")
+                    .and_then(Value::as_array_mut)
+                {
+                    tf.retain(|v| v.as_str() != Some(folder));
                 }
             }
             Some(save_settings(state, settings))
         }
-        (&Method::GET, "/admin/agent/mcp") => Some(ok_json(state.mcp.snapshot())),
+        (&Method::GET, "/admin/agent/mcp") => {
+            let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+            let selected = s
+                .pointer("/agent/mcpTools")
+                .or_else(|| s.pointer("/mcp/agentTools"))
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            let sel_arr = selected.as_array().cloned().unwrap_or_default();
+            let tools: Vec<Value> = state
+                .mcp
+                .visible_tools()
+                .into_iter()
+                .map(|t| {
+                    let is_sel = sel_arr.iter().any(|e| {
+                        e.as_str() == Some(&t.exposed_name)
+                            || e.as_str() == Some(&t.name)
+                            || (e.get("server").and_then(Value::as_str) == Some(&t.server_id)
+                                && e.get("tool").and_then(Value::as_str) == Some(&t.name))
+                    });
+                    json!({
+                        "id": t.exposed_name,
+                        "server": t.server_id,
+                        "name": t.name,
+                        "description": t.description,
+                        "selected": is_sel,
+                    })
+                })
+                .collect();
+            let mut snap = state.mcp.snapshot_with_settings(&s);
+            if let Some(obj) = snap.as_object_mut() {
+                obj.insert("tools".into(), json!(tools));
+                obj.insert("selected".into(), selected);
+            }
+            Some(ok_json(snap))
+        }
         (&Method::POST, "/admin/agent/mcp") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
@@ -401,11 +496,6 @@ pub async fn try_handle(
             }
             Some(ok_json(session))
         }
-        (&Method::GET, "/admin/agent/session") => Some(ok_json(json!({
-            "items": [],
-            "approvals": [],
-            "todos": [],
-        }))),
         (&Method::POST, "/admin/agent/session/rename")
         | (&Method::POST, "/admin/agent/session/mode")
         | (&Method::POST, "/admin/agent/session/model") => {
@@ -581,7 +671,7 @@ pub async fn try_handle(
                 .get("decision")
                 .and_then(Value::as_str)
                 .unwrap_or("deny");
-            if !matches!(decision, "once" | "always" | "deny") {
+            if !matches!(decision, "once" | "always" | "session" | "project" | "deny") {
                 return Some(bad_req("invalid_decision"));
             }
             let rec = json!({
@@ -731,6 +821,7 @@ pub async fn try_handle(
                 "ok": false,
                 "session": sid,
                 "reverted": false,
+                "files": [],
                 "error": "No undo snapshot available for this session",
             })))
         }

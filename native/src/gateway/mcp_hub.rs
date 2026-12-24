@@ -9,16 +9,42 @@ use std::sync::{Arc, Mutex};
 
 const MAX_CALL_LOGS: usize = 200;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerEntry {
     pub id: String,
+    #[serde(default)]
     pub name: String,
+    #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
     pub url: Option<String>,
+    #[serde(default)]
     pub command: Option<String>,
     #[serde(default)]
+    pub transport: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub keys: Vec<String>,
+    #[serde(default)]
+    pub route_id: Option<String>,
+    #[serde(default)]
+    pub timeout_sec: Option<u64>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
     pub disabled_tools: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,6 +143,10 @@ impl McpHub {
         self.inner.lock().ok()?.servers.get(server_id)?.url.clone()
     }
 
+    pub fn server_entry(&self, server_id: &str) -> Option<McpServerEntry> {
+        self.inner.lock().ok()?.servers.get(server_id).cloned()
+    }
+
     pub fn resolve_tool(&self, exposed_name: &str) -> Option<McpToolSpec> {
         self.visible_tools()
             .into_iter()
@@ -149,11 +179,77 @@ impl McpHub {
         }
     }
 
+    fn build_server_view(g: &HubInner, srv: &McpServerEntry) -> Value {
+        let mut obj = serde_json::to_value(srv).unwrap_or_else(|_| json!({ "id": srv.id }));
+        let transport = if !srv.transport.is_empty() {
+            srv.transport.as_str()
+        } else if srv.url.as_deref().is_some_and(|u| !u.is_empty()) {
+            "http"
+        } else if srv.command.as_deref().is_some_and(|c| !c.is_empty()) {
+            "stdio"
+        } else {
+            "http"
+        };
+        let specs = g.tools.get(&srv.id);
+        let tools: Vec<Value> = specs
+            .map(|list| {
+                list.iter()
+                    .map(|t| {
+                        json!({
+                            "name": t.name,
+                            "exposedName": t.exposed_name,
+                            "description": t.description,
+                            "disabled": srv.disabled_tools.contains(&t.name),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (calls, failures, ms_sum) = g
+            .logs
+            .iter()
+            .filter(|l| l.server_id == srv.id)
+            .fold((0u64, 0u64, 0u64), |(c, f, ms), l| {
+                (c + 1, f + u64::from(!l.ok), ms + l.duration_ms)
+            });
+        let state_str = if !srv.enabled {
+            "off"
+        } else if !tools.is_empty() {
+            "ready"
+        } else {
+            "idle"
+        };
+        if let Some(map) = obj.as_object_mut() {
+            map.insert("transport".into(), json!(transport));
+            map.insert(
+                "status".into(),
+                json!({
+                    "state": state_str,
+                    "calls": calls,
+                    "failures": failures,
+                    "avgMs": ms_sum / calls.max(1),
+                    "tools": tools,
+                }),
+            );
+        }
+        obj
+    }
+
+    pub fn server_view(&self, id: &str) -> Option<Value> {
+        let g = self.inner.lock().ok()?;
+        let srv = g.servers.get(id)?;
+        Some(Self::build_server_view(&g, srv))
+    }
+
     pub fn snapshot(&self) -> Value {
         let Ok(g) = self.inner.lock() else {
             return json!({ "servers": [], "toolCount": 0, "logs": [] });
         };
-        let servers: Vec<&McpServerEntry> = g.servers.values().collect();
+        let servers: Vec<Value> = g
+            .servers
+            .values()
+            .map(|s| Self::build_server_view(&g, s))
+            .collect();
         let tool_count: usize = g
             .servers
             .iter()
@@ -168,6 +264,36 @@ impl McpHub {
             .sum();
         let logs: Vec<&McpCallLog> = g.logs.iter().collect();
         json!({ "servers": servers, "toolCount": tool_count, "logs": logs })
+    }
+
+    pub fn snapshot_with_settings(&self, settings: &Value) -> Value {
+        let mut snap = self.snapshot();
+        let mcp = settings.get("mcp");
+        if let Some(obj) = snap.as_object_mut() {
+            obj.insert(
+                "enabled".into(),
+                json!(mcp.and_then(|m| m.get("enabled")).and_then(Value::as_bool).unwrap_or(false)),
+            );
+            obj.insert(
+                "builtin".into(),
+                json!(mcp.and_then(|m| m.get("builtin")).and_then(Value::as_bool).unwrap_or(false)),
+            );
+            obj.insert(
+                "builtinKeys".into(),
+                mcp.and_then(|m| m.get("builtinKeys"))
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            );
+            obj.insert(
+                "builtinTools".into(),
+                mcp.and_then(|m| m.get("builtinTools"))
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            );
+            obj.insert("canAddLocal".into(), json!(true));
+            obj.insert("mode".into(), json!("desktop"));
+        }
+        snap
     }
 }
 
@@ -185,6 +311,7 @@ mod tests {
             url: None,
             command: Some("mcp-fs".into()),
             disabled_tools: vec!["delete".into()],
+            ..Default::default()
         });
         hub.set_server_tools(
             "fs",

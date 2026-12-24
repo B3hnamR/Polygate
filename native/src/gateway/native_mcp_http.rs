@@ -107,6 +107,9 @@ pub(super) async fn handle_mcp_post(
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    if settings.pointer("/mcp/enabled").and_then(Value::as_bool) == Some(false) {
+        return rpc_error(id, -32001, "MCP Hub is disabled");
+    }
     let permitted = permitted_servers(&settings, key);
     let now = now_ms();
     let incoming_sid = headers
@@ -178,6 +181,19 @@ pub(super) async fn handle_mcp_post(
                     args,
                 )
                 .await
+            } else if let Some(entry) = state
+                .mcp
+                .server_entry(&spec.server_id)
+                .filter(|e| e.command.as_deref().is_some_and(|c| !c.is_empty()))
+            {
+                let cmd = entry.command.unwrap_or_default();
+                super::native_mcp_client::stdio_rpc(
+                    &cmd,
+                    &entry.args,
+                    "tools/call",
+                    json!({ "name": spec.name, "arguments": args }),
+                )
+                .await
             } else {
                 Ok(json!({
                     "content": [{
@@ -229,6 +245,7 @@ mod tests {
             url: None,
             command: Some("mcp-fs".into()),
             disabled_tools: vec!["rm".into()],
+            ..Default::default()
         });
         mcp.set_server_tools(
             "fs",
