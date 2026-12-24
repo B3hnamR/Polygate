@@ -203,6 +203,50 @@ pub fn sse_response(state_dir: PathBuf, session_id: String) -> Response {
         })
 }
 
+pub fn project_message(m: Value) -> Value {
+    if matches!(
+        m.get("type").and_then(Value::as_str),
+        Some("idle" | "agent-switched")
+    ) {
+        return m;
+    }
+    let mid = m.get("id").cloned().unwrap_or(json!(""));
+    let role = m
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("assistant");
+    let text = m
+        .get("text")
+        .or_else(|| m.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let ts = m
+        .get("time")
+        .or_else(|| m.get("createdAt"))
+        .or_else(|| m.get("at"))
+        .cloned()
+        .unwrap_or(json!(0));
+    let mut out = json!({
+        "id": mid,
+        "type": if role == "user" { "user" } else { "assistant" },
+        "text": text,
+        "content": [{ "type": "text", "text": text }],
+        "info": { "id": mid, "role": role, "time": ts },
+        "parts": [{ "type": "text", "text": text }],
+    });
+    if let Some(obj) = out.as_object_mut() {
+        if m.get("error").and_then(Value::as_bool) == Some(true) {
+            obj.insert("error".into(), json!(true));
+        }
+        for key in ["files", "skills"] {
+            if let Some(val) = m.get(key) {
+                obj.insert(key.into(), val.clone());
+            }
+        }
+    }
+    out
+}
+
 pub fn parse_query_param(query: &str, key: &str) -> Option<String> {
     query.split('&').find_map(|kv| {
         let (k, v) = kv.split_once('=')?;
@@ -241,5 +285,28 @@ mod tests {
         let parsed: Value = serde_json::from_str(&ev.payload).unwrap();
         assert_eq!(parsed["controller"]["epoch"], ep1);
         assert_eq!(parsed["controller"]["seq"], s1);
+
+        let idle_failed = json!({
+            "id": "m-fail",
+            "type": "idle",
+            "outcome": "failed",
+            "error": { "message": "Selected route 'surfshark' is disabled" },
+        });
+        assert_eq!(project_message(idle_failed.clone()), idle_failed);
+
+        let switched = json!({ "id": "m-sw", "type": "agent-switched", "agent": "polygate-plan" });
+        assert_eq!(project_message(switched.clone()), switched);
+
+        let legacy = json!({
+            "id": "m-old",
+            "type": "assistant",
+            "role": "assistant",
+            "text": "Agent error: boom",
+            "error": true,
+        });
+        let proj = project_message(legacy);
+        assert_eq!(proj["type"], "assistant");
+        assert_eq!(proj["error"], true);
+        assert_eq!(proj["text"], "Agent error: boom");
     }
 }
