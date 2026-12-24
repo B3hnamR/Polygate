@@ -3,7 +3,7 @@ import {useEffect, useRef, useState} from 'react';
 import {Activity, ArrowUpRight, BarChart3, Box, ChevronDown, ChevronRight, Cloud, FileText,
   Github, Globe, Hammer, Layers3, ListOrdered, LogOut, PanelLeftClose, PanelLeftOpen, Plug,
   Radio, ScrollText, Search, Server, Settings2, ShieldCheck, Stethoscope, Terminal, Waypoints,
-  Workflow, type LucideIcon} from 'lucide-react';
+  Flame, Lock, Network, Shield, Wind, Workflow, type LucideIcon} from 'lucide-react';
 import {Logo, NexaLogo, gatewayState, type Snapshot} from './ui';
 import {NEXAMODEL_URL} from './provider-edit';
 import {recall, remember} from './workspace';
@@ -12,7 +12,7 @@ import './sidebar.css';
 
 type Item = [Page, LucideIcon];
 const routingPages: Item[] = [
-  ['Proxies', Globe], ['Relays', Radio], ['WARP', Cloud], ['Psiphon', Waypoints], ['Surfshark', ShieldCheck]
+  ['Proxies', Globe], ['Relays', Radio], ['WARP', Cloud], ['Psiphon', Waypoints], ['Surfshark', ShieldCheck], ['Tor', Lock], ['Lantern', Flame], ['URnetwork', Network], ['Mullvad', Shield], ['Windscribe', Wind]
 ];
 export const inRouting = (page:Page) => page==='Routing'||routingPages.some(([name])=>name===page);
 const groups: {label:string; items:Item[]}[] = [

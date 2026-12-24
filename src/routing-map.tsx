@@ -26,7 +26,7 @@ const LAYOUT_KEY='polygate-map-layout';
 const providerNode=(id:string)=>'p:'+id,routeNode=(id:string)=>'r:'+id;
 const readLayout=():Record<string,Point>=>{try{return JSON.parse(localStorage.getItem(LAYOUT_KEY)||'{}')||{};}catch{return {};}};
 const writeLayout=(l:Record<string,Point>)=>{try{localStorage.setItem(LAYOUT_KEY,JSON.stringify(l));}catch{/* storage can be disabled; the layout then lasts until the page closes */}};
-const kindName=(r:Route)=>r.id==='proxy-pool'?'Proxy pool':r.id==='psiphon'?'Psiphon':r.id==='surfshark'?'Surfshark':r.kind==='direct'?'Direct':r.kind==='warp'?'WARP':r.kind==='relay'?(r.deployed?.platform?`Relay · ${r.deployed.platform[0].toUpperCase()+r.deployed.platform.slice(1)}`:'Relay'):'Proxy';
+const kindName=(r:Route)=>r.id==='proxy-pool'?'Proxy pool':r.id==='psiphon'?'Psiphon':r.id==='surfshark'?'Surfshark':r.id==='tor'?'Tor':r.id==='lantern'?'Lantern':r.id==='urnetwork'?'URnetwork':r.id==='mullvad'?'Mullvad':r.id==='windscribe'?'Windscribe':r.kind==='direct'?'Direct':r.kind==='warp'?'WARP':r.kind==='relay'?(r.deployed?.platform?`Relay · ${r.deployed.platform[0].toUpperCase()+r.deployed.platform.slice(1)}`:'Relay'):'Proxy';
 const providerKind=(p:Provider)=>p.kind==='free'?'Built in · OpenCode Free':p.kind==='kilo'?'Built in · Kilo':p.kind==='zai'?'Built in · Z.ai':p.kind==='qwenwork'?'Built in · QwenWork':p.kind==='workbuddy'?'Built in · WorkBuddy':p.kind==='deepai'?'Built in · DeepAI':p.kind==='freebuff'?'Built in · Freebuff':p.kind==='opencode'?'OpenCode server':'OpenAI compatible';
 const resting=(r:Route)=>(r.cooldownUntil||0)>Date.now();
 

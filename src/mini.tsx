@@ -108,13 +108,13 @@ export function MiniView({
   const routeGeneration=useRef(0);
   useEffect(()=>()=>{routeGeneration.current++;},[]);
   async function switchRoute(id:string){
-    if(!['warp','psiphon','surfshark'].includes(id)){onRoute(id);return;}
+    if(!['warp','psiphon','surfshark','tor','lantern','urnetwork','mullvad','windscribe'].includes(id)){onRoute(id);return;}
     const generation=++routeGeneration.current;
     setWorking(true);
     try{
       const connected=async()=>{
         const status=await api('/admin/'+id+'/status');
-        return id==='warp'?status.state==='connected':!!status.running;
+        return (id==='psiphon'||id==='surfshark')?!!status.running:status.state==='connected';
       };
       if(!await connected()){
         if(generation!==routeGeneration.current)return;
