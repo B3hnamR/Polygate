@@ -435,6 +435,8 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             "id",
         )
         .unwrap_or_default();
+        let (epoch, before) =
+            super::native_agent_events::current_boundary(&state.backend.state_dir, &sid);
         let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
         let info = s
             .pointer("/agent/sessions")
@@ -484,6 +486,8 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
                 .collect();
         let busy = super::native_agent_turn::is_busy(&sid);
         let pending = super::native_agent_approvals::list_pending(&sid);
+        let (_, after) =
+            super::native_agent_events::current_boundary(&state.backend.state_dir, &sid);
         return super::direct::json_response(
             StatusCode::OK,
             json!({
@@ -491,11 +495,21 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
                 "session": info,
                 "messages": messages,
                 "items": messages,
+                "inbox": [],
+                "recording": [],
+                "paused": "",
                 "approvals": approvals,
                 "todos": [],
                 "pending": pending,
                 "busy": busy,
-                "reconnect": { "connected": true, "busy": busy },
+                "reconnect": {
+                    "epoch": epoch,
+                    "before": before,
+                    "after": after,
+                    "stream": 1,
+                    "connected": true,
+                    "interrupted": false,
+                },
             }),
         );
     }

@@ -7,17 +7,22 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tokio::sync::broadcast;
 
 #[derive(Clone, Debug)]
 pub struct AgentEvent {
     pub session_id: String,
+    pub sse_id: String,
     pub payload: String,
 }
 
 struct AgentEventHub {
     tx: broadcast::Sender<AgentEvent>,
+    epoch: String,
+    seqs: Mutex<HashMap<String, u64>>,
+    published: AtomicU64,
     messages: Mutex<HashMap<String, Vec<Value>>>,
 }
 
@@ -27,6 +32,9 @@ fn hub() -> &'static AgentEventHub {
         let (tx, _) = broadcast::channel(256);
         AgentEventHub {
             tx,
+            epoch: uuid::Uuid::new_v4().to_string(),
+            seqs: Mutex::new(HashMap::new()),
+            published: AtomicU64::new(0),
             messages: Mutex::new(HashMap::new()),
         }
     })
@@ -36,14 +44,45 @@ fn key_for(state_dir: &Path, session_id: &str) -> String {
     format!("{}::{session_id}", state_dir.display())
 }
 
+/// Returns `(event_epoch, current_seq)` matching `backend/agent.ts` reconnect boundaries.
+pub fn current_boundary(state_dir: &Path, session_id: &str) -> (String, u64) {
+    let h = hub();
+    let k = key_for(state_dir, session_id);
+    let seq = h
+        .seqs
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&k).copied())
+        .unwrap_or(0);
+    (h.epoch.clone(), seq)
+}
+
 pub fn publish(state_dir: &Path, session_id: &str, event_type: &str, data: Value) {
+    let h = hub();
+    let k = key_for(state_dir, session_id);
+    let seq = h
+        .seqs
+        .lock()
+        .map(|mut m| {
+            let entry = m.entry(k.clone()).or_insert(0);
+            *entry = entry.saturating_add(1);
+            *entry
+        })
+        .unwrap_or(0);
+    let pub_id = h.published.fetch_add(1, Ordering::Relaxed) + 1;
     let envelope = json!({
+        "id": format!("pg_{pub_id}"),
         "type": event_type,
         "data": data,
+        "controller": {
+            "epoch": &h.epoch,
+            "seq": seq,
+        },
     });
     let payload = envelope.to_string();
-    let _ = hub().tx.send(AgentEvent {
-        session_id: key_for(state_dir, session_id),
+    let _ = h.tx.send(AgentEvent {
+        session_id: k,
+        sse_id: format!("{}:{seq}", h.epoch),
         payload,
     });
 }
@@ -111,8 +150,13 @@ pub fn get_messages(state_dir: &Path, session_id: &str) -> Vec<Value> {
 pub fn sse_response(state_dir: PathBuf, session_id: String) -> Response {
     let target = key_for(&state_dir, &session_id);
     let rx = hub().tx.subscribe();
+    let (epoch, seq) = current_boundary(&state_dir, &session_id);
     let pending = super::native_agent_approvals::list_pending(&session_id);
     let busy = super::native_agent_turn::is_busy(&session_id);
+    let replay_frame = json!({
+        "type": "agent.replay",
+        "data": { "reset": true, "epoch": epoch, "seq": seq },
+    });
     let init_frame = json!({
         "type": "agent.state",
         "data": {
@@ -122,7 +166,9 @@ pub fn sse_response(state_dir: PathBuf, session_id: String) -> Response {
             "busy": busy,
         }
     });
-    let init_bytes = Bytes::from(format!(": connected\n\ndata: {init_frame}\n\n"));
+    let init_bytes = Bytes::from(format!(
+        ": connected\n\ndata: {replay_frame}\n\ndata: {init_frame}\n\n"
+    ));
     let initial = futures_util::stream::once(async move {
         Ok::<_, std::convert::Infallible>(init_bytes)
     });
@@ -132,7 +178,7 @@ pub fn sse_response(state_dir: PathBuf, session_id: String) -> Response {
             loop {
                 match rx.recv().await {
                     Ok(ev) if target.ends_with("::") || ev.session_id == target => {
-                        let frame = format!("data: {}\n\n", ev.payload);
+                        let frame = format!("id: {}\ndata: {}\n\n", ev.sse_id, ev.payload);
                         return Some((Ok::<_, std::convert::Infallible>(Bytes::from(frame)), rx));
                     }
                     Ok(_) => continue,
@@ -182,5 +228,18 @@ mod tests {
             parse_query_param("id=abc&folder=%2Ftmp%2Fdemo", "folder").as_deref(),
             Some("/tmp/demo")
         );
+
+        let mut rx = hub().tx.subscribe();
+        let (ep0, s0) = current_boundary(dir, "s-seq-test");
+        assert!(!ep0.is_empty());
+        publish(dir, "s-seq-test", "agent.state", json!({ "ok": true }));
+        let (ep1, s1) = current_boundary(dir, "s-seq-test");
+        assert_eq!(ep0, ep1);
+        assert_eq!(s1, s0 + 1);
+        let ev = rx.try_recv().unwrap();
+        assert_eq!(ev.sse_id, format!("{ep1}:{s1}"));
+        let parsed: Value = serde_json::from_str(&ev.payload).unwrap();
+        assert_eq!(parsed["controller"]["epoch"], ep1);
+        assert_eq!(parsed["controller"]["seq"], s1);
     }
 }
