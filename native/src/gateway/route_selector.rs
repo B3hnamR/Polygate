@@ -48,6 +48,7 @@ impl RouteSelector {
                 && !req.is_empty()
                 && req != "auto"
                 && m.id != req
+                && m.upstream_id != req
             {
                 continue;
             }
@@ -68,7 +69,9 @@ impl RouteSelector {
 
         if eligible.len() > 1 {
             match strategy {
-                Strategy::Single => {}
+                Strategy::Single => {
+                    eligible.sort_by_key(|m| (m.priority, m.latency == 0, m.latency, m.id.clone()));
+                }
                 Strategy::Fastest => {
                     eligible.sort_by_key(|m| (m.latency == 0, m.latency, m.priority));
                 }
@@ -190,5 +193,20 @@ mod tests {
             RouteSelector::route_order(&settings, "p1", 1000.0),
             vec!["r1", "r2"]
         );
+
+        let mut p_high = mk("p1/high", ModelState::Available, 0.0);
+        p_high.upstream_id = "high".into();
+        p_high.priority = 10;
+        let mut p_low = mk("p1/low", ModelState::Available, 0.0);
+        p_low.upstream_id = "low".into();
+        p_low.priority = 200;
+        let (ordered, _) =
+            sel.select_candidates(&[p_low, p_high], Strategy::Single, None, 1000.0);
+        assert_eq!(ordered[0].id, "p1/high");
+
+        let (bare, _) =
+            sel.select_candidates(&ordered, Strategy::Single, Some("high"), 1000.0);
+        assert_eq!(bare.len(), 1);
+        assert_eq!(bare[0].id, "p1/high");
     }
 }

@@ -95,10 +95,12 @@ mod native_mail_worker_tests;
 mod native_mcp_client;
 mod native_mcp_http;
 mod native_metrics;
+mod native_metrics_db;
 mod native_mode;
 mod native_net_misc_routes;
 mod native_notifications;
 mod native_oauth;
+mod native_probe_routes;
 mod native_psiphon;
 #[cfg(test)]
 mod native_protocol_tests;

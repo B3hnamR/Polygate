@@ -93,6 +93,12 @@ pub fn build_native_router(
             }
         }
     }
+    let spawn_bg = backend.address != "127.0.0.1:0" && !backend.address.ends_with(":0");
+    let metrics = if spawn_bg {
+        super::native_metrics::MetricsStore::with_persistence(&backend.state_dir)
+    } else {
+        super::native_metrics::MetricsStore::default()
+    };
     let state = StandaloneState {
         backend,
         session_key,
@@ -103,7 +109,7 @@ pub fn build_native_router(
         mcp: Arc::new(mcp),
         agent: Arc::new(Mutex::new(AgentJournal::open(agent_dir)?)),
         events: EventLogbook::default(),
-        metrics: super::native_metrics::MetricsStore::default(),
+        metrics,
         notifier: Notifier::default(),
         proxies,
         relays: RelayPool::default(),
@@ -111,9 +117,12 @@ pub fn build_native_router(
         zai_generator: super::native_zai_generator::ZaiGeneratorHub::default(),
         keys,
     };
-    let spawn_bg = state.backend.address != "127.0.0.1:0" && !state.backend.address.ends_with(":0");
     let bg_state = state.clone();
     if spawn_bg && tokio::runtime::Handle::try_current().is_ok() {
+        let hydrate_metrics = state.metrics.clone();
+        tokio::spawn(async move {
+            hydrate_metrics.hydrate_from_sqlite().await;
+        });
         let catalog_state = state.clone();
         tokio::spawn(async move {
             loop {

@@ -378,6 +378,7 @@ async fn run_turn_loop(
                 exit,
                 timeout,
                 now,
+                incoming_headers: std::collections::BTreeMap::new(),
             };
             let (stream, guard) = match native_upstream::send(state, target, chat.clone()).await {
                 Ok(Sent::Stream(body, guard)) => (body, guard),

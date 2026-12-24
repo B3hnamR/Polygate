@@ -15,11 +15,15 @@ use crate::protocol::{
 };
 use axum::{
     body::Body,
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+static SPREAD_CURSOR: AtomicUsize = AtomicUsize::new(0);
 
 const MAX_BODY: usize = 8 * 1024 * 1024;
 
@@ -138,12 +142,13 @@ struct Attempt {
     began: u64,
     clock: Instant,
     hold: Hold,
+    detail: Value,
 }
 
 impl Attempt {
-    fn refused(self, status: u16, message: &str, raw: &str) {
+    fn refused(self, status: u16, message: &str, raw: &str, skip_model_cooldown: bool) {
         let usage = refused_usage(raw, self.hold.estimate);
-        self.record(status, message, usage);
+        self.record_inner(status, message, usage, skip_model_cooldown);
     }
 
     fn ended(self, ending: Ending, usage: Usage) {
@@ -156,16 +161,29 @@ impl Attempt {
     }
 
     fn record(self, status: u16, error: &str, usage: Usage) {
+        self.record_inner(status, error, usage, false);
+    }
+
+    fn record_inner(mut self, status: u16, error: &str, usage: Usage, skip_model_cooldown: bool) {
         self.hold.settle(usage.input.saturating_add(usage.output));
-        // A client that left, or a key's own limit, says nothing about the model.
+        // A client that left, a key's own limit, or an exit-level 429 says nothing about the model.
         let neutral = status == 499 || error == EXCEEDED;
         let ms = self.clock.elapsed().as_millis() as u64;
         let ok = status < 400;
-        if !neutral {
+        if !neutral && !skip_model_cooldown {
             let (models, id) = (&self.state.models, &self.model);
             let note = (!ok).then(|| error.to_owned());
             models.record_probe(id, status, ms, ok, note, self.began);
             models.record_outcome(id, status, false, self.cooldowns, 60_000, 0.0, self.began);
+        }
+        if let Some(attempts) = self.detail.get_mut("attempts").and_then(Value::as_array_mut) {
+            attempts.push(json!({
+                "model": self.model,
+                "route": self.route,
+                "ms": ms,
+                "error": error,
+                "response": { "status": status },
+            }));
         }
         self.state.events.push(LogEvent {
             id: 0,
@@ -183,6 +201,7 @@ impl Attempt {
             provider: self.provider,
             protocol: self.protocol.to_owned(),
             key: self.key,
+            account_id: String::new(),
             route: self.route,
             status,
             ms,
@@ -190,11 +209,20 @@ impl Attempt {
             output_tokens: usage.output,
             error: error.to_owned(),
             has_detail: true,
+            detail: Some(self.detail),
         });
     }
 }
 
-fn answer(body: Body, streaming: bool, model: &str, route: &str) -> Response {
+fn answer(
+    body: Body,
+    streaming: bool,
+    model: &str,
+    route: &str,
+    chain: Option<&str>,
+    skipped: &[String],
+    tools_trimmed: bool,
+) -> Response {
     let mut response = Response::new(body);
     let headers = response.headers_mut();
     let (kind, cache) = if streaming {
@@ -212,7 +240,40 @@ fn answer(body: Body, streaming: bool, model: &str, route: &str) -> Response {
             headers.insert(name, value);
         }
     }
+    if let Some(ch) = chain.filter(|s| !s.is_empty())
+        && let Ok(v) = HeaderValue::from_str(ch)
+    {
+        headers.insert("x-polygate-chain", v);
+    }
+    if !skipped.is_empty()
+        && let Ok(v) = HeaderValue::from_str(&skipped.join(","))
+    {
+        headers.insert("x-polygate-skipped", v);
+    }
+    if tools_trimmed {
+        headers.insert("x-polygate-tools-trimmed", HeaderValue::from_static("1"));
+    }
     response
+}
+
+fn collect_affinity_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for name in [
+        "x-session-id",
+        "x-conversation-id",
+        "x-session-affinity",
+        "x-opencode-session-id",
+        "x-zcode-affinity-scope",
+        "x-deepai-group",
+        "x-freebuff-workspace-id",
+    ] {
+        if let Some(val) = headers.get(name).and_then(|v| v.to_str().ok())
+            && !val.trim().is_empty()
+        {
+            out.insert(name.to_owned(), val.trim().to_owned());
+        }
+    }
+    out
 }
 
 /// How long a request may wait in line, and an upstream may stay silent.
@@ -225,8 +286,10 @@ pub(super) async fn handle(
     state: &StandaloneState,
     protocol: Protocol,
     key: ClientKey,
+    headers: &HeaderMap,
     body: Body,
 ) -> Response {
+    let incoming_headers = collect_affinity_headers(headers);
     let refuse =
         |status, kind: &str, message: &str| error_response(Some(protocol), status, kind, message);
     let invalid = |message: &str| refuse(StatusCode::BAD_REQUEST, "invalid_request_error", message);
@@ -289,7 +352,7 @@ pub(super) async fn handle(
         .filter(|p| p["enabled"] == true)
         .filter_map(|p| p["id"].as_str())
         .collect();
-    let cooldowns = settings["cooldowns"].as_bool().unwrap_or(true);
+    let cooldowns = settings["cooldowns"].as_bool().unwrap_or(false);
     let timeout = patience(&settings);
 
     let now = now_ms();
@@ -360,6 +423,13 @@ pub(super) async fn handle(
     let estimate = needs.tokens;
     let trim_enabled = settings["trimTools"].as_bool().unwrap_or(true);
     let failover_enabled = settings["failover"].as_bool().unwrap_or(true);
+    let exhausted_failover = settings["exhaustedFailover"].as_bool().unwrap_or(true);
+    let allow_direct = settings["allowDirect"].as_bool().unwrap_or(false);
+    let rotate_on = settings["rotate"].as_bool().unwrap_or(false);
+    let spread_direct = settings["spreadDirect"].as_bool().unwrap_or(false);
+    let chain_header = chain_members.as_ref().map(|_| asked_for.to_owned());
+    let mut skipped_models: Vec<String> = Vec::new();
+    let mut prior_attempts: Vec<Value> = Vec::new();
     // Kept with the answer, so the slot frees up only when the answer has ended.
     let mut permit = Some(permit);
     let mut last = upstream_refusal(502, "All candidates failed".to_owned());
@@ -375,6 +445,7 @@ pub(super) async fn handle(
                 Ok(bound) => Some(bound),
                 // A later model may still have a countable answer.
                 Err(message) => {
+                    skipped_models.push(model.id.clone());
                     last = Refusal::new(StatusCode::BAD_REQUEST, "invalid_request_error", message);
                     continue;
                 }
@@ -382,82 +453,145 @@ pub(super) async fn handle(
         } else {
             None
         };
-        let primary_route = config["routeId"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or_else(|| settings["routeId"].as_str().filter(|s| !s.is_empty()));
-        let route_ids: Vec<String> = {
-            let mut ids: Vec<String> = if let Some(rid) = primary_route {
-                let mut list = vec![rid.to_owned()];
-                if failover_enabled
-                    && let Some(extra_ids) = config.pointer("/routes/ids").and_then(Value::as_array)
+        let routes_arr = settings.get("routes").and_then(Value::as_array);
+        let paused_set: Vec<String> = config
+            .pointer("/routes/paused")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let route_usable = |rid: &str| -> bool {
+            if paused_set.iter().any(|p| p == rid) {
+                return false;
+            }
+            if let Some(m) = routes_arr.and_then(|arr| {
+                arr.iter()
+                    .find(|r| r.get("id").and_then(Value::as_str) == Some(rid))
+            }) {
+                if m.get("enabled").and_then(Value::as_bool) == Some(false)
+                    || m.get("paused").and_then(Value::as_bool) == Some(true)
                 {
-                    for extra in extra_ids.iter().filter_map(Value::as_str) {
-                        if !extra.is_empty() && !list.iter().any(|x| x == extra) {
-                            list.push(extra.to_owned());
-                        }
-                    }
+                    return false;
                 }
-                list
-            } else if failover_enabled {
-                let ordered = super::route_selector::RouteSelector::route_order(
-                    &settings,
-                    &model.provider_id,
-                    now as f64,
-                );
-                if ordered.is_empty() {
-                    vec!["direct".to_owned()]
-                } else {
-                    ordered
+                if m.get("cooldownUntil")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|u| u > now)
+                {
+                    return false;
                 }
-            } else {
-                vec!["direct".to_owned()]
-            };
-            let paused_set: Vec<String> = config
-                .pointer("/routes/paused")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if ids.len() > 1 {
-                let routes_arr = settings.get("routes").and_then(Value::as_array);
-                let filtered: Vec<String> = ids
-                    .iter()
-                    .filter(|rid| {
-                        if paused_set.iter().any(|p| p == *rid) {
-                            return false;
-                        }
-                        let meta = routes_arr.and_then(|arr| {
-                            arr.iter()
-                                .find(|r| r.get("id").and_then(Value::as_str) == Some(rid.as_str()))
-                        });
-                        if let Some(m) = meta {
-                            if m.get("enabled").and_then(Value::as_bool) == Some(false)
-                                || m.get("paused").and_then(Value::as_bool) == Some(true)
-                            {
-                                return false;
-                            }
-                            if m.get("exhaustedUntil")
-                                .and_then(Value::as_u64)
-                                .is_some_and(|u| u > now)
-                            {
-                                return false;
-                            }
-                        }
-                        true
-                    })
-                    .cloned()
-                    .collect();
-                if !filtered.is_empty() {
-                    ids = filtered;
+                if (kind == "free" || kind.is_empty())
+                    && m.get("exhaustedUntil")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|u| u > now)
+                {
+                    return false;
                 }
             }
-            ids
+            true
         };
+        let explicit_ids: Option<Vec<String>> = config
+            .pointer("/routes/ids")
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .or_else(|| {
+                config["routeId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| vec![s.to_owned()])
+            });
+        let allow_backups = config
+            .pointer("/routes/backups")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            && exhausted_failover;
+        let append_global_backups = |ids: &mut Vec<String>| {
+            if let Some(arr) = routes_arr {
+                for r in arr {
+                    let rid = r.get("id").and_then(Value::as_str).unwrap_or("");
+                    if rid.is_empty()
+                        || r.get("ephemeral").and_then(Value::as_bool).unwrap_or(false)
+                        || ids.iter().any(|x| x == rid)
+                    {
+                        continue;
+                    }
+                    let rkind = r.get("kind").and_then(Value::as_str).unwrap_or("");
+                    if rkind == "direct" && !allow_direct {
+                        continue;
+                    }
+                    if route_usable(rid) {
+                        ids.push(rid.to_owned());
+                    }
+                }
+            }
+        };
+        let mut route_ids: Vec<String> = Vec::new();
+        if let Some(exp) = explicit_ids {
+            for rid in exp {
+                if route_usable(&rid) && !route_ids.iter().any(|x| x == &rid) {
+                    route_ids.push(rid);
+                }
+            }
+            if allow_backups {
+                append_global_backups(&mut route_ids);
+            }
+            if route_ids.is_empty() {
+                return refuse(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "route_unavailable",
+                    "None of the routes chosen for this provider can take this request right now.",
+                );
+            }
+        } else {
+            if rotate_on
+                && let Some(arr) = routes_arr
+            {
+                let mut pool: Vec<String> = arr
+                    .iter()
+                    .filter(|r| !r.get("ephemeral").and_then(Value::as_bool).unwrap_or(false))
+                    .filter(|r| {
+                        r.get("kind").and_then(Value::as_str) != Some("direct") || spread_direct
+                    })
+                    .filter_map(|r| r.get("id").and_then(Value::as_str))
+                    .filter(|rid| route_usable(rid))
+                    .map(str::to_owned)
+                    .collect();
+                if pool.len() > 1 {
+                    let off = SPREAD_CURSOR.fetch_add(1, Ordering::Relaxed) % pool.len();
+                    pool.rotate_left(off);
+                }
+                route_ids.extend(pool);
+            }
+            if route_ids.is_empty()
+                && let Some(active) = settings["routeId"].as_str().filter(|s| !s.is_empty())
+                && route_usable(active)
+            {
+                route_ids.push(active.to_owned());
+            }
+            if failover_enabled || exhausted_failover {
+                append_global_backups(&mut route_ids);
+            }
+            if route_ids.is_empty() && routes_arr.is_none() {
+                route_ids.push("direct".to_owned());
+            }
+            if route_ids.is_empty() {
+                return refuse(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "route_unavailable",
+                    "All configured routes are unavailable or cooling down.",
+                );
+            }
+        }
 
         let mut model_chat = chat.clone();
         let mut trimmed_once = false;
@@ -490,6 +624,19 @@ pub(super) async fn handle(
                 Err(refusal) => return refusal_response(Some(protocol), &refusal),
             };
             let allowance = hold.allowance;
+            let detail = json!({
+                "cooldownsEnabled": cooldowns,
+                "clientShape": {
+                    "protocol": protocol.label,
+                    "stream": streaming,
+                    "requestedModel": asked_for,
+                    "tools": needs.tools,
+                    "images": needs.images,
+                    "estimatedTokens": estimate,
+                },
+                "route": { "id": route, "name": route, "kind": route },
+                "attempts": prior_attempts,
+            });
             let attempt = Attempt {
                 state: state.clone(),
                 id: uuid::Uuid::new_v4().simple().to_string(),
@@ -506,6 +653,7 @@ pub(super) async fn handle(
                 began: now_ms(),
                 clock: Instant::now(),
                 hold,
+                detail,
             };
             let target = Target {
                 model,
@@ -513,6 +661,7 @@ pub(super) async fn handle(
                 exit,
                 timeout,
                 now,
+                incoming_headers: incoming_headers.clone(),
             };
             let (upstream, guard) =
                 match native_upstream::send(state, target, model_chat.clone()).await {
@@ -520,8 +669,36 @@ pub(super) async fn handle(
                     Ok(Sent::Refused(status, text)) => {
                         let exhausted =
                             super::native_routing::is_exhausted_refusal(status, &text);
+                        let kilo_addr_limit = kind == "kilo"
+                            && super::kilo_service::is_address_limit(status, &text);
                         last = upstream_refusal(status, upstream_error(&model.id, status, &text));
-                        attempt.refused(status, &last.message, &text);
+                        prior_attempts.push(json!({
+                            "model": model.id,
+                            "route": route,
+                            "error": last.message,
+                            "response": { "status": status },
+                        }));
+                        attempt.refused(status, &last.message, &text, exhausted || kilo_addr_limit);
+                        if kilo_addr_limit && route_idx >= route_ids.len() {
+                            state.models.pause_provider(
+                                "kilo",
+                                (now + super::kilo_service::KILO_LIMIT_PAUSE_MS) as f64,
+                                "Kilo free address limit reached",
+                            );
+                        }
+                        if exhausted && !matches!(route.as_str(), "psiphon" | "surfshark" | "warp") {
+                            let _ = crate::storage::update_settings(root, |s| {
+                                if let Some(arr) = s.get_mut("routes").and_then(Value::as_array_mut)
+                                    && let Some(rt) = arr.iter_mut().find(|r| {
+                                        r.get("id").and_then(Value::as_str) == Some(route.as_str())
+                                    })
+                                    && let Some(obj) = rt.as_object_mut()
+                                {
+                                    obj.insert("exhaustedUntil".into(), json!(now + 15 * 60_000));
+                                }
+                                Ok::<_, std::convert::Infallible>(())
+                            });
+                        }
                         // If the model rejects images, retry once with image parts replaced by a note.
                         if needs.images
                             && !images_dropped
@@ -554,12 +731,19 @@ pub(super) async fn handle(
                             route_idx -= 1;
                             continue;
                         }
-                        if exhausted && route_idx < route_ids.len() {
+                        if (exhausted || kilo_addr_limit) && route_idx < route_ids.len() {
                             continue;
                         }
+                        skipped_models.push(model.id.clone());
                         break;
                     }
                     Err(message) => {
+                        prior_attempts.push(json!({
+                            "model": model.id,
+                            "route": route,
+                            "error": message,
+                            "response": { "status": 502 },
+                        }));
                         if message.starts_with("No eligible") {
                             attempt.hold.settle(0);
                         } else {
@@ -574,6 +758,7 @@ pub(super) async fn handle(
                         if route_idx < route_ids.len() {
                             continue;
                         }
+                        skipped_models.push(model.id.clone());
                         break;
                     }
                 };
@@ -596,7 +781,15 @@ pub(super) async fn handle(
                     timeout,
                     on_end,
                 );
-                return answer(body, true, &model.id, &route);
+                return answer(
+                    body,
+                    true,
+                    &model.id,
+                    &route,
+                    chain_header.as_deref(),
+                    &skipped_models,
+                    trimmed_once,
+                );
             }
             let observer =
                 observer.on_end(Box::new(move |ending, usage| attempt.ended(ending, usage)));
@@ -611,7 +804,15 @@ pub(super) async fn handle(
                         Some(format) => format.convert(&data, &model.id).unwrap_or(data),
                         None => data,
                     };
-                    return answer(Body::from(data.to_string()), false, &model.id, &route);
+                    return answer(
+                        Body::from(data.to_string()),
+                        false,
+                        &model.id,
+                        &route,
+                        chain_header.as_deref(),
+                        &skipped_models,
+                        trimmed_once,
+                    );
                 }
                 Err(message) if message == EXCEEDED => {
                     let refusal = Refusal::new(

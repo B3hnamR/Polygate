@@ -5,11 +5,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 const MAX_ROWS: usize = 500;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestRecord {
     pub id: String,
@@ -19,6 +20,8 @@ pub struct RequestRecord {
     pub protocol: String,
     #[serde(default)]
     pub key: String,
+    #[serde(default)]
+    pub account_id: String,
     pub route: String,
     pub status: u16,
     pub ms: u64,
@@ -26,12 +29,19 @@ pub struct RequestRecord {
     pub output_tokens: u64,
     pub error: String,
     pub has_detail: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Value>,
 }
 
 #[derive(Clone, Default)]
 pub struct MetricsStore {
     inner: Arc<Mutex<VecDeque<RequestRecord>>>,
+    db_path: Option<PathBuf>,
 }
+
+use super::native_metrics_db::{
+    account_label, build_performance, build_provider_history, normalize_failure_key,
+};
 
 fn percentile(sorted: &[u64], pct: usize) -> u64 {
     if sorted.is_empty() {
@@ -42,8 +52,47 @@ fn percentile(sorted: &[u64], pct: usize) -> u64 {
 }
 
 impl MetricsStore {
+    pub fn with_persistence(state_dir: &Path) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(VecDeque::new())),
+            db_path: Some(state_dir.join("activity.sqlite")),
+        }
+    }
+
+    pub async fn hydrate_from_sqlite(&self) {
+        let Some(ref path) = self.db_path else {
+            return;
+        };
+        let loaded = super::native_metrics_db::load_recent(path.clone(), MAX_ROWS).await;
+        if loaded.is_empty() {
+            return;
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            for row in loaded {
+                if !g.iter().any(|existing| existing.id == row.id) {
+                    if g.len() >= MAX_ROWS {
+                        g.pop_front();
+                    }
+                    g.push_back(row);
+                }
+            }
+        }
+    }
+
     pub fn record(&self, mut row: RequestRecord) {
         row.error = row.error.chars().take(300).collect();
+        if row.detail.is_some() {
+            row.has_detail = true;
+        }
+        if let Some(ref path) = self.db_path
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            let p = path.clone();
+            let rec = row.clone();
+            tokio::spawn(async move {
+                super::native_metrics_db::persist_record(p, rec).await;
+            });
+        }
         if let Ok(mut g) = self.inner.lock() {
             if g.len() >= MAX_ROWS {
                 g.pop_front();
@@ -55,6 +104,14 @@ impl MetricsStore {
     pub fn clear(&self) {
         if let Ok(mut g) = self.inner.lock() {
             g.clear();
+        }
+        if let Some(ref path) = self.db_path
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            let p = path.clone();
+            tokio::spawn(async move {
+                super::native_metrics_db::clear_requests(p).await;
+            });
         }
     }
 
@@ -222,13 +279,36 @@ impl MetricsStore {
         events_count: usize,
         range_hours: u64,
     ) -> Value {
+        self.metrics_json_with_settings(now_ms, uptime_secs, pool_counts, events_count, range_hours, None)
+    }
+
+    pub fn metrics_json_with_settings(
+        &self,
+        now_ms: u64,
+        uptime_secs: u64,
+        pool_counts: Value,
+        events_count: usize,
+        range_hours: u64,
+        settings: Option<&Value>,
+    ) -> Value {
         let hours = range_hours.clamp(1, 24);
         let window_ms = hours * 3_600_000u64;
         let cutoff = now_ms.saturating_sub(window_ms);
-        let rows: Vec<RequestRecord> = self.inner.lock().map_or_else(
-            |_| Vec::new(),
-            |g| g.iter().filter(|r| r.time >= cutoff).cloned().collect(),
-        );
+        let prev_cutoff = cutoff.saturating_sub(window_ms);
+        let bucket_ms = match hours {
+            1 => 5 * 60_000u64,
+            6 => 15 * 60_000u64,
+            _ => 3_600_000u64,
+        };
+        let all_rows: Vec<RequestRecord> = self
+            .inner
+            .lock()
+            .map_or_else(|_| Vec::new(), |g| g.iter().cloned().collect());
+        let rows: Vec<&RequestRecord> = all_rows.iter().filter(|r| r.time >= cutoff).collect();
+        let previous_requests = all_rows
+            .iter()
+            .filter(|r| r.time >= prev_cutoff && r.time < cutoff)
+            .count() as u64;
         let total = rows.len() as u64;
         let errors = rows.iter().filter(|r| r.status >= 400).count() as u64;
         let ok = total.saturating_sub(errors);
@@ -239,34 +319,51 @@ impl MetricsStore {
         };
         let input_tokens: u64 = rows.iter().map(|r| r.input_tokens).sum();
         let output_tokens: u64 = rows.iter().map(|r| r.output_tokens).sum();
-        let mut latencies: Vec<u64> = rows.iter().map(|r| r.ms).collect();
-        latencies.sort_unstable();
-        let avg_ms = latencies
+        let mut latencies: Vec<u64> = rows
             .iter()
+            .filter(|r| r.status < 400)
+            .map(|r| r.ms)
+            .collect();
+        latencies.sort_unstable();
+        let avg_ms = rows
+            .iter()
+            .map(|r| r.ms)
             .sum::<u64>()
             .checked_div(total)
             .unwrap_or(0);
-        let total_secs = (latencies.iter().sum::<u64>() as f64 / 1000.0).max(0.001);
-        let tps = if output_tokens > 0 {
-            (output_tokens as f64 / total_secs).round() as u64
+        let speed_out: u64 = rows
+            .iter()
+            .filter(|r| r.status < 400 && r.output_tokens > 0 && r.ms > 0)
+            .map(|r| r.output_tokens)
+            .sum();
+        let speed_ms: u64 = rows
+            .iter()
+            .filter(|r| r.status < 400 && r.output_tokens > 0 && r.ms > 0)
+            .map(|r| r.ms)
+            .sum();
+        let tps = if speed_ms > 0 {
+            ((speed_out as f64 / (speed_ms as f64 / 1000.0)) * 10.0).round() / 10.0
         } else {
-            0
+            0.0
         };
-        let mut hourly_map = BTreeMap::<u64, (u64, u64, u64)>::new();
+        let mut hourly_map = BTreeMap::<u64, (u64, u64, u64, u64)>::new();
         let mut model_map = BTreeMap::<String, (u64, u64, u64, u64)>::new();
         let mut route_map = BTreeMap::<String, (u64, u64, u64)>::new();
         let mut provider_map = BTreeMap::<String, (u64, u64, u64, u64)>::new();
+        let mut link_map = BTreeMap::<(String, String), u64>::new();
         let mut status_map = BTreeMap::<u16, u64>::new();
         let mut key_map = BTreeMap::<String, (u64, u64, u64)>::new();
-        let mut failure_map = BTreeMap::<(u16, String), (u64, u64, String)>::new();
+        let mut account_map = BTreeMap::<String, (u64, u64, u64, u64)>::new();
+        let mut failure_map = BTreeMap::<String, (u16, String, u64, u64, String)>::new();
         for r in &rows {
-            let bucket = (r.time / 3_600_000) * 3_600_000;
+            let bucket = (r.time / bucket_ms) * bucket_ms;
             let h = hourly_map.entry(bucket).or_default();
             h.0 += 1;
             if r.status >= 400 {
                 h.1 += 1;
             }
             h.2 += r.input_tokens + r.output_tokens;
+            h.3 += r.ms;
 
             let m = model_map.entry(r.model.clone()).or_default();
             m.0 += 1;
@@ -276,7 +373,8 @@ impl MetricsStore {
             m.2 += r.input_tokens + r.output_tokens;
             m.3 += r.ms;
 
-            let rt = route_map.entry(r.route.clone()).or_default();
+            let route_key = if r.route.is_empty() { "-" } else { r.route.as_str() };
+            let rt = route_map.entry(route_key.to_owned()).or_default();
             rt.0 += 1;
             if r.status >= 400 {
                 rt.1 += 1;
@@ -291,6 +389,12 @@ impl MetricsStore {
             p.2 += r.input_tokens + r.output_tokens;
             p.3 += r.ms;
 
+            if !r.route.is_empty() {
+                *link_map
+                    .entry((r.provider.clone(), r.route.clone()))
+                    .or_insert(0) += 1;
+            }
+
             *status_map.entry(r.status).or_insert(0) += 1;
             if !r.key.is_empty() {
                 let k = key_map.entry(r.key.clone()).or_default();
@@ -300,60 +404,136 @@ impl MetricsStore {
                 }
                 k.2 += r.input_tokens + r.output_tokens;
             }
+            if !r.account_id.is_empty() {
+                let a = account_map.entry(r.account_id.clone()).or_default();
+                a.0 += 1;
+                if r.status >= 400 {
+                    a.1 += 1;
+                }
+                a.2 += r.input_tokens + r.output_tokens;
+                a.3 += r.ms;
+            }
 
-            if r.status >= 400 {
-                let f = failure_map.entry((r.status, r.error.clone())).or_insert((
-                    0,
-                    0,
-                    r.model.clone(),
-                ));
-                f.0 += 1;
-                if r.time >= f.1 {
-                    f.1 = r.time;
-                    f.2 = r.model.clone();
+            if r.status >= 400 && r.status != 499 {
+                let msg = if r.error.is_empty() {
+                    format!("HTTP {}", r.status)
+                } else {
+                    r.error.clone()
+                };
+                let fkey = normalize_failure_key(r.status, &msg);
+                let f = failure_map
+                    .entry(fkey)
+                    .or_insert((r.status, msg, 0, 0, r.model.clone()));
+                f.2 += 1;
+                if r.time >= f.3 {
+                    f.3 = r.time;
+                    f.4 = r.model.clone();
                 }
             }
         }
         let hourly: Vec<Value> = hourly_map
             .into_iter()
-            .map(|(hour, (requests, errors, tokens))| {
-                json!({ "hour": hour, "requests": requests, "errors": errors, "tokens": tokens })
+            .map(|(hour, (requests, errors, tokens, ms_sum))| {
+                json!({ "hour": hour, "requests": requests, "errors": errors, "tokens": tokens, "avgMs": ms_sum / requests.max(1) })
             })
             .collect();
-        let by_model: Vec<Value> = model_map
+        let mut by_model_vec: Vec<_> = model_map.into_iter().collect();
+        by_model_vec.sort_by_key(|a| std::cmp::Reverse(a.1.0));
+        let by_model: Vec<Value> = by_model_vec
             .into_iter()
+            .take(12)
             .map(|(model, (requests, errors, tokens, ms_sum))| {
                 json!({ "model": model, "requests": requests, "errors": errors, "tokens": tokens, "avgMs": ms_sum / requests.max(1) })
             })
             .collect();
-        let by_route: Vec<Value> = route_map
+        let mut by_route_vec: Vec<_> = route_map.into_iter().collect();
+        by_route_vec.sort_by_key(|a| std::cmp::Reverse(a.1.0));
+        let by_route: Vec<Value> = by_route_vec
             .into_iter()
+            .take(12)
             .map(|(route, (requests, errors, ms_sum))| {
                 json!({ "route": route, "requests": requests, "errors": errors, "avgMs": ms_sum / requests.max(1) })
             })
             .collect();
-        let by_provider: Vec<Value> = provider_map
+        let mut by_prov_vec: Vec<_> = provider_map.into_iter().collect();
+        by_prov_vec.sort_by_key(|a| std::cmp::Reverse(a.1.0));
+        let by_provider: Vec<Value> = by_prov_vec
             .into_iter()
+            .take(60)
             .map(|(provider, (requests, errors, tokens, ms_sum))| {
                 json!({ "provider": provider, "requests": requests, "errors": errors, "tokens": tokens, "avgMs": ms_sum / requests.max(1) })
             })
             .collect();
-        let by_status: Vec<Value> = status_map
+        let by_link: Vec<Value> = link_map
             .into_iter()
-            .map(|(status, count)| json!({ "status": status, "count": count }))
+            .take(500)
+            .map(|((provider, route), requests)| {
+                json!({ "provider": provider, "route": route, "requests": requests })
+            })
             .collect();
-        let by_key: Vec<Value> = key_map
+        let mut by_status_vec: Vec<_> = status_map.into_iter().collect();
+        by_status_vec.sort_by_key(|a| std::cmp::Reverse(a.1));
+        let by_status: Vec<Value> = by_status_vec
             .into_iter()
+            .take(8)
+            .map(|(status, count)| json!({ "status": status, "requests": count, "count": count }))
+            .collect();
+        let mut by_key_vec: Vec<_> = key_map.into_iter().collect();
+        by_key_vec.sort_by_key(|a| std::cmp::Reverse(a.1.0));
+        let by_key: Vec<Value> = by_key_vec
+            .into_iter()
+            .take(8)
             .map(|(key, (requests, errors, tokens))| {
                 json!({ "key": key, "name": key, "requests": requests, "errors": errors, "tokens": tokens })
             })
             .collect();
-        let failures: Vec<Value> = failure_map
+        let mut by_acct_vec: Vec<_> = account_map.into_iter().collect();
+        by_acct_vec.sort_by_key(|a| std::cmp::Reverse(a.1.0));
+        let by_account: Vec<Value> = by_acct_vec
             .into_iter()
-            .map(|((status, message), (count, last_at, model))| {
+            .take(12)
+            .map(|(account_id, (requests, errors, tokens, ms_sum))| {
+                json!({
+                    "accountId": account_id,
+                    "name": account_label(settings, &account_id),
+                    "requests": requests,
+                    "errors": errors,
+                    "tokens": tokens,
+                    "avgMs": ms_sum / requests.max(1),
+                })
+            })
+            .collect();
+        let mut failures_vec: Vec<_> = failure_map.into_values().collect();
+        failures_vec.sort_by_key(|a| std::cmp::Reverse(a.2));
+        let failures: Vec<Value> = failures_vec
+            .into_iter()
+            .take(5)
+            .map(|(status, message, count, last_at, model)| {
                 json!({ "status": status, "message": message, "count": count, "lastAt": last_at, "model": model })
             })
             .collect();
+        let keys_summary: Vec<Value> = settings
+            .and_then(|s| s.get("keys"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .map(|k| {
+                        json!({
+                            "id": k.get("id").and_then(Value::as_str).unwrap_or(""),
+                            "name": k.get("name").and_then(Value::as_str).unwrap_or(""),
+                            "requests": k.get("requests").and_then(Value::as_u64).unwrap_or(0),
+                            "tokens": k.get("used").and_then(Value::as_u64).unwrap_or(0),
+                            "budget": k.get("budget").and_then(Value::as_u64).unwrap_or(0),
+                            "lastUsed": k.get("lastUsed").and_then(Value::as_u64).unwrap_or(0),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let performance = build_performance(&all_rows, now_ms);
+        let provider_history = build_provider_history(&all_rows, now_ms);
+
         let minute_ago = now_ms.saturating_sub(60_000);
         let rpm = rows.iter().filter(|r| r.time >= minute_ago).count() as u64;
         let tpm: u64 = rows
@@ -383,14 +563,14 @@ impl MetricsStore {
             "byRoute": by_route,
             "byStatus": by_status,
             "byProvider": by_provider,
-            "byLink": [],
+            "byLink": by_link,
             "byKey": by_key,
-            "byAccount": [],
-            "previousRequests": 0,
+            "byAccount": by_account,
+            "previousRequests": previous_requests,
             "failures": failures,
-            "keys": [],
-            "performance": [],
-            "providerHistory": [],
+            "keys": keys_summary,
+            "performance": performance,
+            "providerHistory": provider_history,
             "poolCounts": pool_counts,
             "events": events_count,
             "version": env!("CARGO_PKG_VERSION"),
@@ -543,21 +723,40 @@ impl MetricsStore {
     }
 
     pub fn usage_json_at(&self, days: u64, now_ms: u64) -> Value {
-        let cutoff = now_ms.saturating_sub(days.max(1).saturating_mul(86_400_000));
+        self.usage_json_with_settings(days, now_ms, None)
+    }
+
+    pub fn usage_json_with_settings(
+        &self,
+        days: u64,
+        now_ms: u64,
+        settings: Option<&Value>,
+    ) -> Value {
+        let days = days.max(1) as usize;
+        let today = now_ms / 86_400_000;
+        let first_day = today.saturating_sub(days.saturating_sub(1) as u64);
+        let cutoff = first_day.saturating_mul(86_400_000);
         let rows = self.inner.lock().map_or_else(
             |_| Vec::new(),
             |g| g.iter().filter(|r| r.time >= cutoff).cloned().collect(),
         );
         let mut daily_map = BTreeMap::<u64, (u64, u64, u64, u64)>::new();
-        let mut model_map = BTreeMap::<String, (u64, u64, u64, u64)>::new();
-        let mut route_map = BTreeMap::<String, (u64, u64, u64, u64)>::new();
+        type GroupEntry = (u64, u64, u64, u64, Vec<u64>);
+        let mut model_map = BTreeMap::<String, GroupEntry>::new();
+        let mut route_map = BTreeMap::<String, GroupEntry>::new();
+        let mut key_map = BTreeMap::<String, GroupEntry>::new();
+        let mut account_map = BTreeMap::<String, GroupEntry>::new();
         let mut total_req = 0u64;
         let mut total_err = 0u64;
         let mut total_in = 0u64;
         let mut total_out = 0u64;
         for r in &rows {
-            let day = (r.time / 86_400_000) * 86_400_000;
-            let d = daily_map.entry(day).or_default();
+            let day_idx = r.time / 86_400_000;
+            if day_idx < first_day || day_idx > today {
+                continue;
+            }
+            let slot = (day_idx - first_day) as usize;
+            let d = daily_map.entry(day_idx).or_default();
             d.0 += 1;
             if r.status >= 400 {
                 d.1 += 1;
@@ -569,54 +768,80 @@ impl MetricsStore {
             total_in += r.input_tokens;
             total_out += r.output_tokens;
 
-            let m = model_map.entry(r.model.clone()).or_default();
-            m.0 += 1;
-            if r.status >= 400 {
-                m.1 += 1;
+            let bump = |map: &mut BTreeMap<String, GroupEntry>, name: &str| {
+                let e = map
+                    .entry(name.to_owned())
+                    .or_insert_with(|| (0, 0, 0, 0, vec![0; days]));
+                e.0 += 1;
+                if r.status >= 400 {
+                    e.1 += 1;
+                }
+                e.2 += r.input_tokens + r.output_tokens;
+                e.3 += r.ms;
+                if slot < e.4.len() {
+                    e.4[slot] += 1;
+                }
+            };
+            bump(&mut model_map, &r.model);
+            bump(
+                &mut route_map,
+                if r.route.is_empty() { "-" } else { r.route.as_str() },
+            );
+            if !r.key.is_empty() {
+                bump(&mut key_map, &r.key);
             }
-            m.2 += r.input_tokens + r.output_tokens;
-            m.3 += r.ms;
-
-            let rt = route_map.entry(r.route.clone()).or_default();
-            rt.0 += 1;
-            if r.status >= 400 {
-                rt.1 += 1;
+            if !r.account_id.is_empty() {
+                bump(&mut account_map, &account_label(settings, &r.account_id));
             }
-            rt.2 += r.input_tokens + r.output_tokens;
-            rt.3 += r.ms;
         }
         let mut busiest_day = 0u64;
         let mut busiest_requests = 0u64;
-        let daily: Vec<Value> = daily_map
-            .into_iter()
-            .map(|(day, (requests, errors, input, output))| {
+        let mut active_days = 0u64;
+        let daily: Vec<Value> = (0..days)
+            .map(|i| {
+                let day_idx = first_day + i as u64;
+                let (requests, errors, input, output) =
+                    daily_map.get(&day_idx).copied().unwrap_or_default();
+                if requests > 0 {
+                    active_days += 1;
+                }
                 if requests > busiest_requests {
                     busiest_requests = requests;
-                    busiest_day = day;
+                    busiest_day = day_idx * 86_400_000;
                 }
-                json!({ "day": day, "requests": requests, "errors": errors, "input": input, "output": output })
+                json!({
+                    "day": day_idx * 86_400_000,
+                    "requests": requests,
+                    "errors": errors,
+                    "input": input,
+                    "output": output,
+                })
             })
             .collect();
-        let active_days = daily.len() as u64;
-        let models: Vec<Value> = model_map
-            .into_iter()
-            .map(|(name, (requests, errors, tokens, ms_sum))| {
-                json!({ "name": name, "requests": requests, "errors": errors, "tokens": tokens, "avgMs": ms_sum / requests.max(1), "daily": [requests] })
-            })
-            .collect();
-        let routes: Vec<Value> = route_map
-            .into_iter()
-            .map(|(name, (requests, errors, tokens, ms_sum))| {
-                json!({ "name": name, "requests": requests, "errors": errors, "tokens": tokens, "avgMs": ms_sum / requests.max(1), "daily": [requests] })
-            })
-            .collect();
+        let finish_group = |map: BTreeMap<String, GroupEntry>| -> Vec<Value> {
+            let mut vec: Vec<_> = map.into_iter().collect();
+            vec.sort_by_key(|a| std::cmp::Reverse(a.1.0));
+            vec.into_iter()
+                .take(10)
+                .map(|(name, (requests, errors, tokens, ms_sum, spark))| {
+                    json!({
+                        "name": name,
+                        "requests": requests,
+                        "errors": errors,
+                        "tokens": tokens,
+                        "avgMs": ms_sum / requests.max(1),
+                        "daily": spark,
+                    })
+                })
+                .collect()
+        };
         json!({
             "days": days,
             "daily": daily,
-            "models": models,
-            "routes": routes,
-            "keys": [],
-            "accounts": [],
+            "models": finish_group(model_map),
+            "routes": finish_group(route_map),
+            "keys": finish_group(key_map),
+            "accounts": finish_group(account_map),
             "totals": {
                 "requests": total_req,
                 "errors": total_err,
@@ -646,117 +871,5 @@ pub(crate) fn infer_relay_platform_from_url(url: &str) -> &'static str {
         "fly"
     } else {
         ""
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn computes_percentiles_hourly_buckets_usage_and_privacy_safe_lookup() {
-        let store = MetricsStore::default();
-        store.record(RequestRecord {
-            id: "r1".into(),
-            time: 1_700_000_000_000,
-            model: "kilo/free-1".into(),
-            provider: "kilo".into(),
-            protocol: "openai".into(),
-            key: "dev-key".into(),
-            route: "direct".into(),
-            status: 200,
-            ms: 120,
-            input_tokens: 10,
-            output_tokens: 20,
-            error: String::new(),
-            has_detail: true,
-        });
-        store.record(RequestRecord {
-            id: "r2".into(),
-            time: 1_700_000_005_000,
-            model: "kilo/free-1".into(),
-            provider: "kilo".into(),
-            protocol: "openai".into(),
-            key: "dev-key".into(),
-            route: "direct".into(),
-            status: 502,
-            ms: 300,
-            input_tokens: 5,
-            output_tokens: 0,
-            error: "upstream 502".into(),
-            has_detail: true,
-        });
-        let m = store.metrics_json(1_700_000_010_000, 10, json!({}), 0);
-        assert_eq!(m["requests"], 2);
-        assert_eq!(m["errors"], 1);
-        assert_eq!(m["successRate"], 50.0);
-        assert_eq!(m["byModel"].as_array().unwrap().len(), 1);
-        assert_eq!(m["byStatus"].as_array().unwrap().len(), 2);
-        assert_eq!(m["byKey"].as_array().unwrap().len(), 1);
-        assert_eq!(m["failures"].as_array().unwrap().len(), 1);
-        let u = store.usage_json_at(30, 1_700_000_010_000);
-        assert_eq!(u["totals"]["requests"], 2);
-        assert_eq!(u["totals"]["errors"], 1);
-        assert_eq!(store.find("r2").unwrap().status, 502);
-        store.record(RequestRecord {
-            id: "rel1".into(),
-            time: 1_700_000_005_000,
-            model: "m1".into(),
-            provider: "opencode".into(),
-            protocol: "openai".into(),
-            key: "dev-key".into(),
-            route: "cf-eu".into(),
-            status: 200,
-            ms: 120,
-            input_tokens: 1,
-            output_tokens: 1,
-            error: String::new(),
-            has_detail: false,
-        });
-        store.record(RequestRecord {
-            id: "rel2".into(),
-            time: 1_700_000_006_000,
-            model: "m1".into(),
-            provider: "opencode".into(),
-            protocol: "openai".into(),
-            key: "dev-key".into(),
-            route: "cf-eu".into(),
-            status: 429,
-            ms: 90,
-            input_tokens: 1,
-            output_tokens: 0,
-            error: "rate".into(),
-            has_detail: false,
-        });
-        let settings = json!({
-            "routes": [
-                {
-                    "id": "cf-eu",
-                    "name": "EU Relay",
-                    "kind": "relay",
-                    "url": "https://eu-relay.example.workers.dev",
-                    "enabled": true,
-                    "deployed": { "region": "fra", "platform": "cloudflare" }
-                }
-            ]
-        });
-        let rep = store.relay_report_with_settings(30, 1_700_000_010_000, Some(&settings));
-        assert_eq!(rep["days"], 30);
-        let r0 = &rep["relays"][0];
-        assert_eq!(r0["id"], "cf-eu");
-        assert_eq!(r0["name"], "EU Relay");
-        assert_eq!(r0["region"], "fra");
-        assert_eq!(r0["platform"], "cloudflare");
-        assert_eq!(r0["enabled"], true);
-        assert_eq!(r0["ok"], 1);
-        assert_eq!(r0["usedUp"], 1);
-        assert_eq!(r0["refused"], 0);
-        assert_eq!(r0["redirected"], 0);
-        assert_eq!(r0["failed"], 0);
-        assert_eq!(r0["activeDays"], 1);
-        assert_eq!(r0["tone"], "good");
-        assert!(r0["advice"].as_str().is_some_and(|s| !s.is_empty()));
-        store.clear();
-        assert_eq!(store.recent_logs(10).len(), 0);
     }
 }

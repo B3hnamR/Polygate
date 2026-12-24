@@ -629,14 +629,16 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             })
             .unwrap_or(24);
         let now = now_ms();
+        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
         return super::direct::json_response(
             StatusCode::OK,
-            state.metrics.metrics_json_range(
+            state.metrics.metrics_json_with_settings(
                 now,
                 state.backend.started.elapsed().as_secs(),
                 state.providers.pool_counts(now),
                 state.events.query(None, None, 50).len(),
                 hours,
+                Some(&settings),
             ),
         );
     }
@@ -654,7 +656,13 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             .and_then(|s| s.parse::<u64>().ok())
             .filter(|&d| matches!(d, 7 | 30 | 90 | 365))
             .unwrap_or(30);
-        return super::direct::json_response(StatusCode::OK, state.metrics.usage_json(days));
+        let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        return super::direct::json_response(
+            StatusCode::OK,
+            state
+                .metrics
+                .usage_json_with_settings(days, now_ms(), Some(&settings)),
+        );
     }
     if method == Method::GET && path == "/admin/relays/report" {
         let days = parts
@@ -679,6 +687,13 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("id=")))
             .unwrap_or("");
         if let Some(r) = state.metrics.find(id) {
+            let detail = r.detail.clone().unwrap_or_else(|| {
+                json!({
+                    "cooldownsEnabled": false,
+                    "route": { "name": r.route, "kind": r.route },
+                    "attempts": [{ "response": { "status": r.status } }],
+                })
+            });
             return super::direct::json_response(
                 StatusCode::OK,
                 json!({
@@ -691,15 +706,14 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
                     "status": r.status,
                     "ms": r.ms,
                     "error": r.error,
-                    "detail": {
-                        "cooldownsEnabled": true,
-                        "route": { "name": r.route, "kind": r.route },
-                        "attempts": [{ "response": { "status": r.status } }],
-                    },
+                    "detail": detail,
                 }),
             );
         }
-        return super::direct::json_response(StatusCode::OK, json!({ "ok": true, "detail": null }));
+        return super::direct::json_response(
+            StatusCode::NOT_FOUND,
+            json!({ "error": "Request not found" }),
+        );
     }
     if method == Method::GET
         && path == "/admin/settings/public"
@@ -868,7 +882,12 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
                 }
             }
         }
-        for m in state.models.usable_for_providers(&refs, now_ms() as f64) {
+        for m in state.models.all() {
+            if m.state == super::model_registry::ModelState::Unavailable
+                || !refs.contains(&m.provider_id.as_str())
+            {
+                continue;
+            }
             if !key.may_use(&m.id, &m.upstream_id) {
                 continue;
             }
@@ -886,7 +905,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         && method == Method::POST
         && let Some(protocol) = super::native_inference::Protocol::route(&path)
     {
-        return super::native_inference::handle(&state, protocol, key.clone(), body).await;
+        return super::native_inference::handle(&state, protocol, key.clone(), &headers, body).await;
     }
     let body = if let Some(key) = &client {
         match super::native_v1_ext::try_handle(&state, &method, &path, &headers, key, body).await {

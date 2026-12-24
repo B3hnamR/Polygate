@@ -29,6 +29,7 @@ pub(super) struct Target<'a> {
     pub exit: Exit,
     pub timeout: Duration,
     pub now: u64,
+    pub incoming_headers: BTreeMap<String, String>,
 }
 
 fn looks_like_sse(text: &str) -> bool {
@@ -131,11 +132,11 @@ async fn opencode(
     let (response, tools, _) = state
         .providers
         .opencode
-        .send_chat(
+        .send_model_chat(
             target.exit.clone(),
             "cli",
             "polygate",
-            BTreeMap::new(),
+            target.incoming_headers.clone(),
             body,
             target.now,
         )
@@ -175,8 +176,23 @@ pub(super) async fn send(
         .unwrap_or(&target.model.provider_id);
     let base = target.config["baseUrl"].as_str().unwrap_or_default();
     let (exit, now, pools) = (&target.exit, target.now, &state.providers);
+    let header_val = |name: &str| -> Option<&str> {
+        target
+            .incoming_headers
+            .get(name)
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    let affinity = header_val("x-zcode-affinity-scope")
+        .or_else(|| header_val("x-session-affinity"))
+        .or_else(|| header_val("x-session-id"))
+        .or_else(|| header_val("x-conversation-id"));
+    let deepai_group = header_val("x-deepai-group").or(affinity);
+    let freebuff_ws = header_val("x-freebuff-workspace-id").or(affinity);
     match kind {
-        "free" | "opencode" => opencode(state, &target, body).await,
+        "free" => opencode(state, &target, body).await,
+        "opencode" if !base.is_empty() => compatible(state, &target, base, &body).await,
+        "opencode" => opencode(state, &target, body).await,
         "kilo" => kilo(state, &target, base, body).await,
         "openai" if !base.is_empty() => compatible(state, &target, base, &body).await,
         "workbuddy" => {
@@ -186,7 +202,7 @@ pub(super) async fn send(
                 .workbuddy
                 .send_stream_via_exit(
                     exit,
-                    None,
+                    affinity,
                     upstream,
                     &body,
                     &settings,
@@ -203,7 +219,7 @@ pub(super) async fn send(
                 .qwenwork
                 .send_stream_via_exit(
                     exit,
-                    None,
+                    affinity,
                     upstream,
                     is_messages,
                     &body,
@@ -220,7 +236,7 @@ pub(super) async fn send(
                 .zai
                 .send_messages_stream_via_exit(
                     exit,
-                    None,
+                    affinity,
                     upstream,
                     &body,
                     &settings,
@@ -237,7 +253,7 @@ pub(super) async fn send(
                 .deepai
                 .send_stream_via_exit(
                     exit,
-                    None,
+                    deepai_group,
                     upstream,
                     is_responses,
                     None,
@@ -255,7 +271,7 @@ pub(super) async fn send(
                 .freebuff
                 .send_stream_via_exit(
                     exit,
-                    None,
+                    freebuff_ws,
                     upstream,
                     &body,
                     &settings,

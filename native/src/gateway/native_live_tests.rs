@@ -372,16 +372,15 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .as_str()
         .unwrap_or("")
         .contains("Only Vercel accounts can be inspected"));
-    let req_d: Value = client
+    let req_resp = client
         .get(format!("{base}/admin/request?id=missing"))
         .header("authorization", auth)
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    assert_eq!(req_d["ok"], true);
+    assert_eq!(req_resp.status(), 404);
+    let req_d: Value = req_resp.json().await.unwrap();
+    assert!(req_d["error"].is_string());
     let fb_cp: Value = client
         .post(format!("{base}/admin/freebuff/workspace/clear-pending"))
         .header("authorization", auth)

@@ -330,6 +330,121 @@ impl OpenCodeService {
         .await?;
         Ok((retry_resp, prep, true))
     }
+
+    /// Sends a model request, automatically translating chat payloads to OpenAI Responses API
+    /// when the cached catalog declares `recommended_api == "responses"`.
+    pub async fn send_model_chat(
+        &self,
+        exit: Exit,
+        client_kind: &str,
+        project_id: &str,
+        incoming_headers: BTreeMap<String, String>,
+        body: Value,
+        now_ms: u64,
+    ) -> Result<(Response, PreparedTools, bool), StatusCode> {
+        let model_id = body
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let snap = self.snapshot();
+        let use_responses = snap
+            .model_facts(&model_id)
+            .and_then(|f| f.recommended_api.as_deref())
+            == Some("responses");
+        if !use_responses {
+            return self
+                .send_chat(exit, client_kind, project_id, incoming_headers, body, now_ms)
+                .await;
+        }
+        let resolved_project = if project_id.is_empty() || project_id == "polygate" {
+            super::opencode_framing::project_id_for_cwd()
+        } else {
+            project_id.to_owned()
+        };
+        let mut resp_body = serde_json::Map::new();
+        resp_body.insert("model".into(), json!(model_id));
+        resp_body.insert("stream".into(), json!(true));
+        if let Some(mt) = body
+            .get("max_completion_tokens")
+            .or_else(|| body.get("max_tokens"))
+        {
+            resp_body.insert("max_output_tokens".into(), mt.clone());
+        }
+        let mut instructions = Vec::new();
+        let mut input_items = Vec::new();
+        if let Some(msgs) = body.get("messages").and_then(Value::as_array) {
+            for m in msgs {
+                let role = m.get("role").and_then(Value::as_str).unwrap_or("user");
+                let content = m.get("content").cloned().unwrap_or(Value::Null);
+                if role == "system" {
+                    if let Some(s) = content.as_str() {
+                        instructions.push(s.to_owned());
+                    }
+                    continue;
+                }
+                input_items.push(json!({ "role": role, "content": content }));
+            }
+        }
+        if !instructions.is_empty() {
+            resp_body.insert("instructions".into(), json!(instructions.join("\n\n")));
+        }
+        resp_body.insert("input".into(), Value::Array(input_items));
+        if let Some(tools) = body.get("tools") {
+            resp_body.insert("tools".into(), tools.clone());
+        }
+        let (prepared_body, prep) = self.prepare_body(Value::Object(resp_body), true);
+        let url = snap
+            .responses_url
+            .clone()
+            .unwrap_or_else(|| DEFAULT_RESPONSES_URL.to_owned());
+        let (resp, _sid, retried_429) = opencode_runner::send_chat_with_retry(
+            &snap,
+            &self.sessions,
+            RequestSpec {
+                url,
+                exit,
+                client_kind: client_kind.to_owned(),
+                project_id: resolved_project,
+                user_agent: snap.user_agent.clone(),
+                incoming_headers,
+                body: prepared_body,
+                now_ms,
+            },
+        )
+        .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Ok((resp, prep, retried_429));
+        }
+        let raw_bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024 * 1024)
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let raw_text = String::from_utf8_lossy(&raw_bytes);
+        let mut tx = super::opencode_sse::ResponsesSseTranslator::new(
+            format!("chatcmpl-{}", uuid::Uuid::new_v4().simple()),
+            model_id,
+            now_ms / 1000,
+            BTreeMap::new(),
+        );
+        let mut sse_out = String::new();
+        for line in raw_text.lines() {
+            if let Some(data) = line.strip_prefix("data:")
+                && let Ok(frames) = tx.push_data(data)
+            {
+                for f in frames {
+                    sse_out.push_str(&f);
+                }
+            }
+        }
+        let mut rebuilt = Response::new(axum::body::Body::from(sse_out));
+        *rebuilt.status_mut() = StatusCode::OK;
+        rebuilt.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("text/event-stream; charset=utf-8"),
+        );
+        Ok((rebuilt, prep, retried_429))
+    }
 }
 
 #[cfg(test)]
