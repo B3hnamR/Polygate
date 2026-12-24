@@ -693,7 +693,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         .json()
         .await
         .unwrap();
-    assert!(undo["files"].is_array());
+    assert_eq!(undo["error"]["type"],"agent_undo_conflict", "No snapshot exists for a new session");
     client
         .post(format!("{base}/admin/agent/trust/allow"))
         .header("cookie", &cookie_pair)

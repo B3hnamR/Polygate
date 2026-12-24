@@ -667,7 +667,7 @@ mod tests {
                 Some("sess-1"),
                 "GLM-5.4",
                 &json!({ "messages": [{ "role": "user", "content": "hi" }] }),
-                &json!({ "zai": { "accounts": [{ "id": "z2", "deviceMid": "mid-test" }] } }),
+                &json!({ "zai": { "accounts": [{ "id": "z1" }, { "id": "z2", "deviceMid": "mid-test" }] } }),
                 std::time::Duration::from_secs(5),
                 10_000,
                 None,
