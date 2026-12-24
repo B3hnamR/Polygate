@@ -102,6 +102,8 @@ pub fn record_notice(
     {
         return;
     }
+    let title=super::native_diagnostics::redact(title);
+    let message=super::native_diagnostics::redact(message);
     let entry = json!({
         "id": uuid::Uuid::new_v4().simple().to_string(),
         "title": title,
@@ -115,6 +117,29 @@ pub fn record_notice(
     items.insert(0, entry);
     items.truncate(MAX_NOTICES);
     save_items(state_dir, &items);
+    if dedupe_key!="webhook-test" && let Ok(runtime)=tokio::runtime::Handle::try_current(){
+        let root=state_dir.to_owned();
+        let kind=level.to_owned();
+        runtime.spawn(async move {
+            let Some(settings)=crate::storage::load_settings(&root) else{return};
+            let Some(url)=destination(&settings["notify"],&kind) else{return};
+            let _=Notifier::default().send_webhook(url,&kind,&title,&message,now_ms).await;
+        });
+    }
+}
+
+fn destination<'a>(notify:&'a Value,level:&str)->Option<&'a str>{
+    let rank=|s:&str|["info","success","warning","error"].iter().position(|v|*v==s);
+    if rank(level)?<rank(notify["minLevel"].as_str().unwrap_or("warning")).unwrap_or(2){return None}
+    notify["webhookUrl"].as_str().filter(|v|!v.is_empty())
+}
+
+#[test]
+fn webhook_threshold(){
+    let cfg=json!({"webhookUrl":"https://example.invalid"});
+    assert!(destination(&cfg,"success").is_none());
+    assert!(destination(&cfg,"warning").is_some());
+    assert!(destination(&json!({"minLevel":"error","webhookUrl":"x"}),"warning").is_none());
 }
 
 #[derive(Clone)]

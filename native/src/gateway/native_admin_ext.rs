@@ -526,7 +526,7 @@ pub async fn try_handle(
                         "Test notification",
                         "Webhook test sent from PolyGate.",
                         "info",
-                        "",
+                        "webhook-test",
                         0,
                         now_ms(),
                     );
