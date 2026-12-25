@@ -578,10 +578,17 @@ pub(super) async fn handle(
                     let is_oc_limit =
                         status == 429 && super::native_routing::opencode_free_limit(&text);
                     let raw_wait = if wait_status == status { wait } else { 0 };
-                    let pool_active = candidate_route == "surfshark"
-                        && super::surfshark_opencode_pool::is_active();
-                    let pool_ready = if pool_active {
+                    let pool_active = (candidate_route == "surfshark"
+                        && super::surfshark_opencode_pool::is_active())
+                        || (candidate_route == "tor" && super::tor_opencode_pool::is_active());
+                    let pool_ready = if candidate_route == "surfshark"
+                        && super::surfshark_opencode_pool::is_active()
+                    {
                         super::surfshark_opencode_pool::ready_count(
+                            super::native_vpn_common::ExitScope::OpenCode,
+                        )
+                    } else if candidate_route == "tor" && super::tor_opencode_pool::is_active() {
+                        super::tor_opencode_pool::ready_count(
                             super::native_vpn_common::ExitScope::OpenCode,
                         )
                     } else {

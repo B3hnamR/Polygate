@@ -8,6 +8,7 @@ use super::native_psiphon;
 use super::native_routing::is_exhausted_refusal;
 use super::native_server::StandaloneState;
 use super::native_surfshark;
+use super::tor_opencode_pool;
 use super::native_tool_guard::ToolGuard;
 use super::native_upstream::{self, Sent, Target};
 use super::native_vpn_common::ExitScope;
@@ -141,6 +142,7 @@ pub(super) fn group_ready_count(settings: &Value, group: &str, scope: ExitScope)
     match group {
         "surfshark" => native_surfshark::ready_count(settings, scope),
         "psiphon" => native_psiphon::ready_count(settings, scope),
+        "tor" => tor_opencode_pool::ready_count(scope),
         _ => 0,
     }
 }
@@ -149,6 +151,7 @@ pub(super) fn group_live_count(group: &str) -> usize {
     match group {
         "surfshark" => native_surfshark::live_count(),
         "psiphon" => native_psiphon::live_count(),
+        "tor" => tor_opencode_pool::live_count(),
         _ => 0,
     }
 }
@@ -157,6 +160,7 @@ pub(super) fn group_skips(settings: &Value, group: &str) -> bool {
     match group {
         "surfshark" => native_surfshark::skips(settings),
         "psiphon" => native_psiphon::skips(settings),
+        "tor" => true,
         _ => true,
     }
 }
@@ -165,6 +169,7 @@ pub(super) fn group_unavailable_reason(settings: &Value, group: &str, scope: Exi
     match group {
         "surfshark" => native_surfshark::unavailable_reason(settings, scope),
         "psiphon" => native_psiphon::unavailable_reason(settings, scope),
+        "tor" => tor_opencode_pool::unavailable_reason(),
         _ => format!("Route '{group}' is unavailable"),
     }
 }
@@ -379,10 +384,10 @@ async fn send_on_exit_group(
     let mut last_err: Option<(String, String)> = None;
     let mut any_exhausted = false;
     let mut any_kilo_limit = false;
-    let group_label = if group == "surfshark" {
-        "Surfshark"
-    } else {
-        "Psiphon"
+    let group_label = match group {
+        "surfshark" => "Surfshark",
+        "tor" => "Tor",
+        _ => "Psiphon",
     };
     let mut latest_settings = settings.clone();
 
@@ -397,18 +402,20 @@ async fn send_on_exit_group(
         if let Some(fresh) = crate::storage::load_settings(&state.backend.state_dir) {
             latest_settings = fresh;
         }
-        let pick = match group {
-            "surfshark" => native_surfshark::pick_exit(&latest_settings, &tried, scope),
-            "psiphon" => native_psiphon::pick_exit(&latest_settings, &tried, scope),
+        let picked = match group {
+            "surfshark" => native_surfshark::pick_exit(&latest_settings, &tried, scope)
+                .map(|p| (p.region, format!("socks5h://127.0.0.1:{}", p.port))),
+            "psiphon" => native_psiphon::pick_exit(&latest_settings, &tried, scope)
+                .map(|p| (p.region, format!("socks5h://127.0.0.1:{}", p.port))),
+            "tor" => tor_opencode_pool::pick_exit(&tried, scope)
+                .map(|p| (p.slot_id, p.socks_url)),
             _ => None,
         };
-        let Some(pick) = pick else {
+        let Some((region, exit_url)) = picked else {
             break;
         };
         let skips = group_skips(&latest_settings, group);
-        let region = pick.region.clone();
         let route_label = format!("{candidate_route}:{region}");
-        let exit_url = format!("socks5h://127.0.0.1:{}", pick.port);
         tried.insert(region.clone());
 
         let target = Target {
@@ -429,6 +436,9 @@ async fn send_on_exit_group(
                     }
                     "psiphon" => {
                         native_psiphon::record_ok(&state.backend.state_dir, &region, scope);
+                    }
+                    "tor" => {
+                        tor_opencode_pool::record_ok(&region);
                     }
                     _ => {}
                 }
@@ -472,6 +482,11 @@ async fn send_on_exit_group(
                                     &region,
                                     ExitScope::OpenCode,
                                     OPENCODE_SPENT_TTL_MS,
+                                    now,
+                                ),
+                                "tor" => tor_opencode_pool::record_spent(
+                                    &state.backend.state_dir,
+                                    &region,
                                     now,
                                 ),
                                 _ => {}
@@ -568,6 +583,9 @@ async fn send_on_exit_group(
                     ),
                     "psiphon" => {
                         native_psiphon::record_failed(&state.backend.state_dir, &region);
+                    }
+                    "tor" => {
+                        tor_opencode_pool::record_failed(&region);
                     }
                     _ => {}
                 }

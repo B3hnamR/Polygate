@@ -32,6 +32,7 @@ fn ok_json(v: Value) -> Response {
 
 pub fn stop_all_on_shutdown(state: &StandaloneState) {
     super::surfshark_opencode_pool::stop_sync();
+    super::tor_opencode_pool::stop_sync();
     super::native_tor::stop_all_sync();
     super::native_lantern::stop_all_sync();
     super::native_vpn_clients::stop_owned_sync(&state.backend.state_dir);
@@ -41,6 +42,7 @@ pub fn spawn_auto_start(state: StandaloneState) {
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         super::surfshark_opencode_pool::maybe_auto_start(state.clone());
+        super::tor_opencode_pool::maybe_auto_start(state.clone());
         let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
         let auto = |id: &str| s.pointer(&format!("/{id}/autoStart")).and_then(Value::as_bool) == Some(true);
         if auto("tor") {
@@ -83,6 +85,7 @@ pub async fn try_handle(
             Some(vpn_resp(super::native_tor::connect(state).await))
         }
         (&Method::POST, "/admin/tor/disconnect") => {
+            super::tor_opencode_pool::stop_sync();
             Some(ok_json(super::native_tor::disconnect(state)))
         }
         (&Method::POST, "/admin/tor/rotate") => {
@@ -94,6 +97,13 @@ pub async fn try_handle(
         }
         (&Method::POST, "/admin/tor/install") => {
             Some(vpn_resp(super::native_tor::install(state).await))
+        }
+        (&Method::GET, "/admin/tor/opencode-pool/status")
+        | (&Method::POST, "/admin/tor/opencode-pool/toggle")
+        | (&Method::POST, "/admin/tor/opencode-pool/rotate")
+        | (&Method::POST, "/admin/tor/opencode-pool/rescan")
+        | (&Method::POST, "/admin/tor/opencode-pool/retry") => {
+            super::tor_opencode_pool::try_handle(state, method, path, body).await
         }
 
         // --- Lantern ---

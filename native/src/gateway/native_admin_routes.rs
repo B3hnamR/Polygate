@@ -286,6 +286,9 @@ pub async fn try_handle(
                             super::surfshark_opencode_pool::route_detail()
                         }
                         "surfshark" => format!("{sf_ready}/{sf_live} locations ready for OpenCode Free"),
+                        "tor" if super::tor_opencode_pool::is_active() => {
+                            super::tor_opencode_pool::route_detail()
+                        }
                         "tor" => match (super::native_tor::is_running(), super::native_tor::current_ip()) {
                             (true, Some(ip)) => format!("connected · {ip}"),
                             (true, None) => "connected".to_owned(),

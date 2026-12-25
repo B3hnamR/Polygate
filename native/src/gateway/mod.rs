@@ -147,6 +147,7 @@ mod native_tls_server;
 #[cfg(test)]
 mod native_tls_tests;
 mod native_tor;
+mod tor_opencode_pool;
 mod native_urnetwork;
 mod native_vpn_clients;
 mod native_vpn_common;

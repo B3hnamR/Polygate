@@ -22,7 +22,7 @@ use tokio::process::{Child, Command};
 pub const DEFAULT_SOCKS_PORT: u16 = 19050;
 pub const DEFAULT_CONTROL_PORT: u16 = 19051;
 const ROUTE_ID: &str = "tor";
-const MAX_BURNED: usize = 64;
+const MAX_BURNED: usize = 128;
 
 struct TorState {
     child: Option<Child>,
@@ -112,6 +112,53 @@ pub fn tor_user(circuit: u64) -> String {
 
 pub fn build_socks_url(socks_port: u16, circuit: u64) -> String {
     format!("socks5h://{}:x@127.0.0.1:{socks_port}", tor_user(circuit))
+}
+
+/// Builds an isolated SOCKS5 URL for the Multi-IP Tor Auto-Pool (`IsolateSOCKSAuth`).
+pub fn build_pool_socks_url(socks_port: u16, slot_seq: u64) -> String {
+    format!("socks5h://pgpool{slot_seq}:x@127.0.0.1:{socks_port}")
+}
+
+/// Returns `(socks_port, control_port)` when the managed Tor daemon is alive and connected.
+pub fn active_ports() -> Option<(u16, u16)> {
+    let mut g = state_lock().lock().ok()?;
+    refresh_child_liveness(&mut g);
+    (g.state == "connected" && g.child.is_some()).then_some((g.socks_port, g.control_port))
+}
+
+/// Appends burned exit IPs to Tor's `ExcludeExitNodes` via the cookie-authenticated control port.
+pub async fn exclude_burned_ips(state_dir: &Path, ips: &[String]) -> bool {
+    let Some((control_port, excluded)) = state_lock().lock().ok().and_then(|mut g| {
+        refresh_child_liveness(&mut g);
+        for ip in ips {
+            push_burned(&mut g.burned, ip);
+        }
+        (g.state == "connected" && g.child.is_some())
+            .then(|| (g.control_port, format_excluded_nodes(&g.burned)))
+    }) else {
+        return false;
+    };
+    let cookie = cookie_path(state_dir);
+    let exclude = if excluded.is_empty() {
+        "SETCONF ExcludeExitNodes".to_owned()
+    } else {
+        format!("SETCONF ExcludeExitNodes={excluded}")
+    };
+    let reply = tokio::task::spawn_blocking(move || {
+        let mut out = String::new();
+        let auth = std::fs::read(&cookie)
+            .map(|b| format!("AUTHENTICATE {}", hex_lower(&b)))
+            .unwrap_or_else(|_| "AUTHENTICATE".to_owned());
+        if let Ok(mut sock) = TcpStream::connect(("127.0.0.1", control_port)) {
+            let _ = sock.set_read_timeout(Some(Duration::from_secs(8)));
+            let _ = sock.write_all(format!("{auth}\r\n{exclude}\r\nQUIT\r\n").as_bytes());
+            let _ = sock.read_to_string(&mut out);
+        }
+        out
+    })
+    .await
+    .unwrap_or_default();
+    reply.lines().filter(|l| l.starts_with("250 OK")).count() >= 2
 }
 
 pub fn geo_dir(exe: &Path) -> Option<PathBuf> {

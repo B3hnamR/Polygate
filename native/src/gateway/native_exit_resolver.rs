@@ -6,13 +6,16 @@ use super::proxy_pool::ProxyPool;
 use serde_json::Value;
 use std::collections::HashSet;
 
-/// Returns `"surfshark"` or `"psiphon"` when `route_id` represents an exit-group route.
+/// Returns `"surfshark"`, `"psiphon"`, or active `"tor"` pool when `route_id` represents an exit-group route.
 pub fn exit_group_of(settings: &Value, route_id: &str) -> Option<&'static str> {
     if route_id == "surfshark" {
         return Some("surfshark");
     }
     if route_id == "psiphon" {
         return Some("psiphon");
+    }
+    if route_id == "tor" && super::tor_opencode_pool::is_active() {
+        return Some("tor");
     }
     let url = settings
         .get("routes")
@@ -27,6 +30,8 @@ pub fn exit_group_of(settings: &Value, route_id: &str) -> Option<&'static str> {
         Some("surfshark")
     } else if url.starts_with("psiphon://") {
         Some("psiphon")
+    } else if url.starts_with("tor://") && super::tor_opencode_pool::is_active() {
+        Some("tor")
     } else {
         None
     }
@@ -282,9 +287,21 @@ fn resolve_managed_vpn(
                 )
             })
             .ok_or_else(|| "Selected VPN route 'warp' is not connected".to_owned()),
-        "tor" => super::native_tor::live_proxy_url()
-            .map(|url| (route_id.to_owned(), Exit::Proxy { url }))
-            .ok_or_else(|| "Selected VPN route 'tor' is not connected".to_owned()),
+        "tor" => {
+            let pooled = super::tor_opencode_pool::is_active()
+                .then(|| {
+                    super::tor_opencode_pool::pick_exit(
+                        &HashSet::new(),
+                        super::native_vpn_common::ExitScope::Other,
+                    )
+                    .map(|p| p.socks_url)
+                })
+                .flatten();
+            pooled
+                .or_else(super::native_tor::live_proxy_url)
+                .map(|url| (route_id.to_owned(), Exit::Proxy { url }))
+                .ok_or_else(|| "Selected VPN route 'tor' is not connected".to_owned())
+        }
         "lantern" => super::native_lantern::live_proxy_url()
             .map(|url| (route_id.to_owned(), Exit::Proxy { url }))
             .ok_or_else(|| "Selected VPN route 'lantern' is not connected".to_owned()),

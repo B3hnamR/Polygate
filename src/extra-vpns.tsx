@@ -2,6 +2,7 @@ import {useState,useEffect} from 'react';
 import {AlertCircle,Download,Flame,Info,Loader2,Lock,Network,Power,RefreshCw,Search,Shield,Wind,X} from 'lucide-react';
 import {api,isCancelled} from './api';
 import {Badge,Button,Field,Toggle,useCancel,usePoll} from './ui';
+import {TorOpenCodePool} from './tor-opencode-pool';
 import type {Notice} from './panels';
 
 const errorOf=(e:unknown)=>String((e as Error)?.message||e);
@@ -64,6 +65,7 @@ export function TorPanel({notice,onChanged}:{notice:Notice;onChanged:()=>void}){
         <Button disabled={working} onClick={async()=>{setBusy('detect');await reload();setBusy('');}}><Search size={15}/>Detect</Button>
       </div>
       <p className="muted fine-print"><Info size={14}/> Tor exit nodes are public and frequently hit free-tier limits, but circuits rotate instantly without needing an account.</p>
+      <TorOpenCodePool notice={notice} onChanged={onChanged}/>
       <details className="disclosure"><summary>Settings</summary>
         <div className="form-grid">
           <Field label="Exit country (optional)" hint="2-letter ISO code (e.g. DE, NL, US). Requires GeoIP data."><input maxLength={2} value={form.country} placeholder="Any" onChange={e=>edit({country:e.target.value.toUpperCase()})}/></Field>
