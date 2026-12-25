@@ -75,7 +75,7 @@ export function SurfsharkOpenCodePool({notice,onChanged}:{notice:Notice;onChange
     </div>
     {p.lastError&&<div className="error-banner" role="alert" style={{marginTop:10}}><AlertCircle size={15}/><span>{p.lastError}</span></div>}
     {p.running&&p.modelWarning&&<div className="error-banner" role="status" style={{marginTop:10}}><AlertCircle size={15}/><span>{p.modelWarning}</span></div>}
-    {p.running&&p.phase==='backoff'&&<div className="error-banner" role="alert" style={{marginTop:10}}><AlertCircle size={15}/><span>{p.backoffReason||'Paused in backoff'} · retrying automatically with a 2-region canary in {boSec}s.</span></div>}
+    {p.running&&p.phase==='backoff'&&<div className="error-banner" role="alert" style={{marginTop:10}}><AlertCircle size={15}/><span>{p.backoffReason||'Paused in backoff'} · retrying automatically with a 4-region canary in {boSec}s.</span></div>}
     {p.running&&<div style={{marginTop:12,display:'grid',gap:8}}>
       <small className="muted">
         {p.deck.total>0&&<>Tried {p.deck.tried}/{p.deck.total} regions (Round {p.deck.round}) · </>}

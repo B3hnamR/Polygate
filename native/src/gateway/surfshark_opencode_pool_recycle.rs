@@ -43,7 +43,7 @@ async fn run_canary(
         let mut in_use: HashSet<String> = rt.nodes.keys().cloned().collect();
         let burned = rt.burned_regions.clone();
         if let Some(ref mut d) = rt.deck {
-            for _ in 0..2 {
+            for _ in 0..4 {
                 let (opt, _) = d.draw_next(&in_use, &burned, now);
                 if let Some(s) = opt {
                     in_use.insert(s.id.clone());
@@ -78,7 +78,8 @@ async fn run_canary(
             }
         }
     });
-    let results: Vec<_> = stream::iter(futs).buffer_unordered(2).collect().await;
+    let results: Vec<_> = stream::iter(futs).buffer_unordered(4).collect().await;
+    let tested = results.len();
     if !same_epoch(epoch) {
         for (_, conn, _) in results {
             if let Some((port, _, child, conf)) = conn {
@@ -129,12 +130,12 @@ async fn run_canary(
         rt.last_action = format!("Canary recovered ({passed} working) · resuming pool refill");
     } else {
         let delay = rt.backoff.trigger(
-            "Canary check failed (0/2 passed)".to_owned(),
+            format!("Canary check failed (0/{tested} passed)"),
             true,
             now,
         );
         rt.phase = PoolPhase::Backoff;
-        rt.last_action = format!("Canary 0/2 passed · backing off {}s", delay / 1000);
+        rt.last_action = format!("Canary 0/{tested} passed · backing off {}s", delay / 1000);
     }
 }
 
@@ -304,7 +305,7 @@ pub(super) async fn recycle_loop(
                         let ids: Vec<String> = rt
                             .nodes
                             .values()
-                            .filter(|n| n.role == NodeRole::Recycling)
+                            .filter(|n| n.role == NodeRole::Recycling && n.drain_until <= now)
                             .map(|n| n.spec.id.clone())
                             .take(4)
                             .collect();

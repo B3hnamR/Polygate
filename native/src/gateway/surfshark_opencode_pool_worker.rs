@@ -56,6 +56,7 @@ pub(super) fn new_node(spec: ServerSpec, role: NodeRole, note: String) -> PoolNo
         role,
         latency_ms: 0,
         verified_at: 0,
+        drain_until: 0,
         reconnect_attempts: 0,
         same_ip_count: 0,
         failures: 0,
@@ -103,10 +104,11 @@ pub(super) fn same_epoch(epoch: u64) -> bool {
 }
 
 pub(super) fn park_recycling_locked(rt: &mut super::PoolRuntime) -> usize {
+    let now = now_ms();
     let ids: Vec<String> = rt
         .nodes
         .values()
-        .filter(|n| n.role == NodeRole::Recycling)
+        .filter(|n| n.role == NodeRole::Recycling && n.drain_until <= now)
         .map(|n| n.spec.id.clone())
         .collect();
     let mut parked = 0usize;

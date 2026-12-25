@@ -22,6 +22,7 @@ fn test_node(id: &str, port: u16, ip: &str, role: NodeRole, latency_ms: u64) -> 
         role,
         latency_ms,
         verified_at: 100,
+        drain_until: 0,
         reconnect_attempts: 0,
         same_ip_count: 0,
         failures: 0,
@@ -219,4 +220,45 @@ fn consecutive_sweep_misses_resets_on_working_insert() {
     }
     stop_sync();
     assert_eq!(runtime().lock().unwrap().consecutive_sweep_misses, 0);
+}
+
+#[tokio::test]
+async fn demoted_live_active_sets_drain_grace_and_skips_park() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    stop_sync();
+    let child = tokio::process::Command::new(if cfg!(windows) { "cmd" } else { "sleep" })
+        .args(if cfg!(windows) { vec!["/c", "ping -n 10 127.0.0.1 >nul"] } else { vec!["10"] })
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    {
+        let mut rt = runtime().lock().unwrap();
+        rt.running = true;
+        rt.phase = PoolPhase::Running;
+        let mut active = test_node("r1", 47601, "1.1.1.1", NodeRole::Active, 500);
+        active.child = Some(child);
+        rt.nodes.insert("r1".into(), active);
+        rt.nodes.insert("r2".into(), test_node("r2", 47602, "2.2.2.2", NodeRole::Standby, 700));
+        rt.active = Some("r1".into());
+        rt.standby.push_back("r2".into());
+        rt.used_ports.insert(47601);
+        rt.used_ports.insert(47602);
+    }
+
+    rotate_active_now().unwrap();
+    let now = now_ms();
+    assert_eq!(pick_exit(&HashSet::new(), ExitScope::OpenCode).unwrap().region, "r2");
+    {
+        let mut rt = runtime().lock().unwrap();
+        assert!(rt.nodes.get("r1").unwrap().drain_until > now);
+        assert_eq!(worker::park_recycling_locked(&mut rt), 0);
+        assert!(rt.nodes.contains_key("r1"));
+        // Expire drain grace -> parks cleanly.
+        rt.nodes.get_mut("r1").unwrap().drain_until = 0;
+        assert_eq!(worker::park_recycling_locked(&mut rt), 1);
+        assert!(!rt.nodes.contains_key("r1"));
+        assert!(!rt.used_ports.contains(&47601));
+    }
+    stop_sync();
 }

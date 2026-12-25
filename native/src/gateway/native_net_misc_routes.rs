@@ -300,7 +300,9 @@ pub async fn try_handle(
         }
         (&Method::GET, "/admin/surfshark/opencode-pool/status")
         | (&Method::POST, "/admin/surfshark/opencode-pool/toggle")
-        | (&Method::POST, "/admin/surfshark/opencode-pool/rotate") => {
+        | (&Method::POST, "/admin/surfshark/opencode-pool/rotate")
+        | (&Method::POST, "/admin/surfshark/opencode-pool/rescan")
+        | (&Method::POST, "/admin/surfshark/opencode-pool/retry") => {
             super::surfshark_opencode_pool::try_handle(state, method, path, body).await
         }
         // --- Proxies, pool, relays ---

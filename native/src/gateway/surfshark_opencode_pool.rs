@@ -40,7 +40,8 @@ const SUBNET_COOLDOWN_MS: u64 = 30 * 60_000;
 const SPENT_TTL_MS: u64 = 6 * 3_600_000;
 const STANDBY_STALE_MS: u64 = 45 * 60_000;
 const MODEL_RECHECK_MS: u64 = 2 * 60_000;
-const SWEEP_DIAGNOSE_AFTER: u32 = 12;
+const SWEEP_DIAGNOSE_AFTER: u32 = 18;
+const ACTIVE_DRAIN_GRACE_MS: u64 = 60_000;
 
 pub(super) fn wake_notify() -> &'static Notify {
     static WAKE: OnceLock<Notify> = OnceLock::new();
@@ -110,6 +111,7 @@ struct PoolNode {
     role: NodeRole,
     latency_ms: u64,
     verified_at: u64,
+    drain_until: u64,
     reconnect_attempts: u32,
     same_ip_count: u32,
     failures: u32,
@@ -406,11 +408,18 @@ fn demote_to_recycling_locked(rt: &mut PoolRuntime, region: &str, note: &str) ->
         rt.active = None;
     }
     rt.standby.retain(|id| id != region);
+    let now = now_ms();
     let ip = if let Some(node) = rt.nodes.get_mut(region) {
+        let live_tunnel = node.port > 0 && node.child.is_some();
         node.role = NodeRole::Recycling;
         node.failures = 0;
+        node.drain_until = if was_active && live_tunnel {
+            now.saturating_add(ACTIVE_DRAIN_GRACE_MS)
+        } else {
+            0
+        };
         node.note = note.to_owned();
-        node.updated_at = now_ms();
+        node.updated_at = now;
         Some(node.exit_ip.clone())
     } else {
         None
@@ -430,6 +439,7 @@ fn insert_working_locked(rt: &mut PoolRuntime, region: &str, latency_ms: u64, re
     if let Some(node) = rt.nodes.get_mut(region) {
         node.latency_ms = latency_ms;
         node.verified_at = now;
+        node.drain_until = 0;
         node.subnet = subnet_24(&node.exit_ip).unwrap_or_default();
         node.reconnect_attempts = 0;
         node.same_ip_count = 0;
@@ -543,6 +553,7 @@ pub fn retry_now() -> Result<(), String> {
         return Err("OpenCode Auto-Pool is not running.".to_owned());
     }
     rt.backoff.until_ms = 0;
+    rt.backoff.step = 0;
     rt.last_action = "Manual retry requested".to_owned();
     drop(rt);
     wake_notify().notify_one();
