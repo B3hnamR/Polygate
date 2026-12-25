@@ -210,9 +210,13 @@ async fn dispatch_single_rpc(
             state.mcp.touch_session(&sid, now);
             ok(
                 json!({
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": { "tools": { "listChanged": true } },
-                    "serverInfo": { "name": "polygate", "version": env!("CARGO_PKG_VERSION") },
+                    "protocolVersion": req.pointer("/params/protocolVersion").and_then(Value::as_str)
+                        .filter(|v| matches!(*v, "2025-03-26" | "2024-11-05")).unwrap_or("2025-06-18"),
+                    "capabilities": { "tools": { "listChanged": false } },
+                    "serverInfo": { "name": if scope.is_empty() {"polygate".to_owned()} else {format!("polygate-{scope}")},
+                        "title": if scope.is_empty() {"Polygate MCP hub".to_owned()} else {format!("{scope} via Polygate")},
+                        "version": env!("CARGO_PKG_VERSION") },
+                    "instructions": if scope.is_empty() {"Use server__tool names from tools/list."} else {"Use the scoped names from tools/list."},
                 }),
                 Some(sid),
             )
@@ -432,6 +436,9 @@ mod tests {
             .unwrap()
             .to_owned();
         assert!(!sid.is_empty());
+        let hello: Value = serde_json::from_slice(&axum::body::to_bytes(init.into_body(),65536).await.unwrap()).unwrap();
+        assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(hello["result"]["capabilities"]["tools"]["listChanged"], false);
 
         let mut hdrs = HeaderMap::new();
         hdrs.insert("mcp-session-id", HeaderValue::from_str(&sid).unwrap());

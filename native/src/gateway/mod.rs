@@ -337,6 +337,7 @@ impl Gateway {
                     "enabled": true,
                     "routeId": "direct",
                     "strategy": "single",
+                    "mcp": {"builtin": true},
                     "providers": [
                         { "id": "opencode", "name": "OpenCode Free", "kind": "free", "enabled": true, "baseUrl": "https://opencode.ai" },
                         { "id": "kilo", "name": "Kilo Free", "kind": "kilo", "enabled": false, "baseUrl": "https://api.kilo.ai" },
