@@ -216,14 +216,16 @@ pub async fn try_handle(
             let mut route_info = serde_json::Map::new();
             let mut backup_routes = Vec::new();
             let mut spread_routes = Vec::new();
+            // Public settings omit Surfshark configuration. Compute readiness
+            // using private state and send only counts and sanitized status.
             let psi_live = super::native_psiphon::live_count();
             let psi_ready = super::native_psiphon::ready_count(
-                &public,
+                &raw,
                 super::native_vpn_common::ExitScope::OpenCode,
             );
             let sf_live = super::native_surfshark::live_count();
             let sf_ready = super::native_surfshark::ready_count(
-                &public,
+                &raw,
                 super::native_vpn_common::ExitScope::OpenCode,
             );
             if let Some(arr) = public.get("routes").and_then(Value::as_array) {
@@ -267,6 +269,8 @@ pub async fn try_handle(
                         ("cooldown", "OpenCode limit/access error")
                     } else if cd > now {
                         ("cooldown", "Cooling down")
+                    } else if st == "used-up" && matches!(rid, "psiphon" | "surfshark") {
+                        ("cooldown", "Last test: provider limit")
                     } else if st == "healthy" {
                         ("healthy", "Healthy")
                     } else if st.starts_with("HTTP") {
@@ -277,16 +281,8 @@ pub async fn try_handle(
                         ("neutral", "Not tested")
                     };
                     let detail = match rid {
-                        "psiphon" if psi_live > psi_ready => {
-                            let used = psi_live - psi_ready;
-                            format!("{psi_ready}/{psi_live} region(s) ready ({used} used up for OpenCode Free)")
-                        }
-                        "psiphon" => format!("{psi_live} region(s) connected"),
-                        "surfshark" if sf_live > sf_ready => {
-                            let used = sf_live - sf_ready;
-                            format!("{sf_ready}/{sf_live} location(s) ready ({used} used up for OpenCode Free)")
-                        }
-                        "surfshark" => format!("{sf_live} location(s) connected"),
+                        "psiphon" => format!("{psi_ready}/{psi_live} regions ready for OpenCode Free"),
+                        "surfshark" => format!("{sf_ready}/{sf_live} locations ready for OpenCode Free"),
                         "tor" => match (super::native_tor::is_running(), super::native_tor::current_ip()) {
                             (true, Some(ip)) => format!("connected · {ip}"),
                             (true, None) => "connected".to_owned(),
@@ -403,8 +399,8 @@ pub async fn try_handle(
             }
             let live_vpn = json!({
                 "warp": super::native_warp::status(&public),
-                "psiphon": super::native_psiphon::status(&public),
-                "surfshark": super::native_surfshark::status(&public),
+                "psiphon": super::native_psiphon::status(&raw),
+                "surfshark": super::native_surfshark::status(&raw),
                 "tor": super::native_tor::status(&state.backend.state_dir, &public),
                 "lantern": super::native_lantern::status(&state.backend.state_dir, &public),
                 "urnetwork": super::native_urnetwork::status(&raw),
