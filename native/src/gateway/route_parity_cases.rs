@@ -3,6 +3,7 @@ async fn provider_route_policy_controls_real_socks_destinations() {
     use super::{native_inference as inf, native_keys::ClientKey};
     for case in [
         "direct",
+        "retryUnavailable",
         "proxy",
         "failOff",
         "exhaustOff",
@@ -48,7 +49,11 @@ async fn provider_route_policy_controls_real_socks_destinations() {
                 id: format!("{id}/m"),
                 upstream_id: "m".into(),
                 provider_id: id.into(),
-                state: super::model_registry::ModelState::Available,
+                state: if case == "retryUnavailable" {
+                    super::model_registry::ModelState::Unavailable
+                } else {
+                    super::model_registry::ModelState::Available
+                },
                 api: "openai/chat".into(),
                 ..Default::default()
             });
@@ -92,7 +97,7 @@ async fn provider_route_policy_controls_real_socks_destinations() {
                 );
             }
             let (code, a, b) = match case {
-                "direct" => (200, 1, 0),
+                "direct" | "retryUnavailable" => (200, 1, 0),
                 "proxy" => (200, 0, 1),
                 "failOff" => (502, 0, 0),
                 "exhaustOff" => (429, 1, 0),
@@ -313,4 +318,72 @@ async fn propagates_wait_for_all_client_formats() {
         assert!(st.models.all()[0].cooldown_until >= (start + 123000) as f64);
     }
     task.abort();
+}
+
+#[tokio::test]
+async fn auto_skips_other_models_at_a_limited_provider_before_counting_attempts() {
+    use super::{native_inference as inf, native_keys::ClientKey};
+    let failed = Arc::new(AtomicUsize::new(0));
+    let good = Arc::new(AtomicUsize::new(0));
+    let hits = failed.clone();
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let router = Router::new().route(
+        "/chat/completions",
+        post(move || {
+            hits.fetch_add(1, Ordering::SeqCst);
+            async {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "PROMOTION_MODEL_LIMIT_REACHED",
+                )
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+    let b = spawn_mock_opencode(false, good.clone()).await;
+    let proxy = spawn_socks5_forwarder(port).await;
+    let key = json!({"id":"test","name":"test","value":"pg-fixture","enabled":true});
+    let (state,_tmp) = make_test_state(json!({
+        "enabled":true,"retries":0,"timeoutMs":3000,"keys":[key],"routeId":"direct","fallback":true,
+        "exhaustedFailover":false,"failover":false,"strategy":"single",
+        "providers":[
+            {"id":"kilo","kind":"kilo","enabled":true,"routeId":"fixture-kilo","baseUrl":format!("http://127.0.0.1:{port}")},
+            {"id":"b","kind":"openai","enabled":true,"baseUrl":format!("http://127.0.0.1:{b}")}
+        ],
+        "routes":[{"id":"direct","kind":"direct","enabled":true},
+                  {"id":"fixture-kilo","kind":"proxy","enabled":true,"url":format!("socks5://127.0.0.1:{proxy}")}]
+    })).await;
+    for (i, p) in ["kilo", "kilo", "kilo", "b"].iter().enumerate() {
+        state.models.upsert(ModelRecord {
+            id: format!("{p}/m{i}"),
+            upstream_id: format!("m{i}"),
+            provider_id: p.to_string(),
+            state: super::model_registry::ModelState::Available,
+            latency: (10 + i) as _,
+            api: "openai/chat".into(),
+            ..Default::default()
+        });
+    }
+    let body = json!({"model":"auto:fast","messages":[{"role":"user","content":"fixture"}],"stream":false});
+    let resp = inf::handle(
+        &state,
+        inf::Protocol::route("/v1/chat/completions").unwrap(),
+        ClientKey::read(&key),
+        &axum::http::HeaderMap::new(),
+        axum::body::Body::from(body.to_string()),
+    )
+    .await;
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 65536).await.unwrap();
+    assert_eq!(
+        (
+            status,
+            failed.load(Ordering::SeqCst),
+            good.load(Ordering::SeqCst)
+        ),
+        (StatusCode::OK, 1, 1),
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
 }
