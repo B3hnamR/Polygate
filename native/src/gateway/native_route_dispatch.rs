@@ -323,6 +323,11 @@ async fn canary_check_exit(
     timeout: Duration,
     now: u64,
 ) -> CanaryVerdict {
+    use std::sync::atomic::AtomicU64;
+    static CANARY_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = CANARY_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut incoming_headers = BTreeMap::new();
+    incoming_headers.insert("x-session-id".to_owned(), format!("canary-{now}-{seq}"));
     let probe = serde_json::json!({
         "model": model.upstream_id,
         "messages": [{ "role": "user", "content": "Reply with OK." }],
@@ -335,7 +340,7 @@ async fn canary_check_exit(
         exit,
         timeout: timeout.min(Duration::from_secs(15)),
         now,
-        incoming_headers: BTreeMap::new(),
+        incoming_headers,
     };
     match native_upstream::send(state, target, probe).await {
         Ok(Sent::Stream(..)) => CanaryVerdict::Clean,
@@ -481,7 +486,7 @@ async fn send_on_exit_group(
                             let clean_msg = format!(
                                 "OpenCode Free refused this request (HTTP 429), even though {group_label} {region} is working (a small check passed). Try another model, a shorter conversation, or fewer tools."
                             );
-                            if skips && clean_refusals <= 2 {
+                            if skips && clean_refusals <= 1 {
                                 last_clean_refusal = Some((clean_msg, raw, region));
                                 continue;
                             }

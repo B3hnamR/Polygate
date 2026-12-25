@@ -337,8 +337,8 @@ async fn surfshark_clean_canary_does_not_mark_locations_spent_and_caps_retries()
     }
     let total_hits: usize = hits.iter().map(|h| h.load(Ordering::SeqCst)).sum();
     let total_canaries: usize = canaries.iter().map(|c| c.load(Ordering::SeqCst)).sum();
-    assert_eq!(total_hits, 3, "should cap clean-refusal retries at 1 initial + 2 retries");
-    assert_eq!(total_canaries, 3);
+    assert_eq!(total_hits, 2, "should cap clean-refusal retries at 1 initial + 1 retry");
+    assert_eq!(total_canaries, 2);
     let saved = crate::storage::load_settings(&state.backend.state_dir).unwrap();
     for i in 1..=5 {
         assert_eq!(spent_until_for(&saved, "surfshark", &format!("10.20.30.{i}"), now), 0);
