@@ -158,14 +158,11 @@ pub(super) fn handle_settings(backend: &Backend, raw: &[u8]) -> Response {
     }
     for (key, lo, hi) in BOUNDED_KEYS {
         if let Some(val) = body.get(*key) {
-            let Some(n) = val.as_f64() else {
-                return error_response(StatusCode::BAD_REQUEST, "Expected a number");
+            let n=val.as_f64().or_else(||val.as_str()?.trim().parse().ok());
+            let Some(n)=n.filter(|n|n.is_finite()&&*n>=*lo as f64&&*n<=*hi as f64) else{
+                return error_response(StatusCode::BAD_REQUEST,&format!("Expected a number between {lo} and {hi}"));
             };
-            if !n.is_finite() {
-                return error_response(StatusCode::BAD_REQUEST, "Expected a finite number");
-            }
-            let clamped = (n.floor().max(*lo as f64).min(*hi as f64)) as u64;
-            patch.insert((*key).to_owned(), Value::from(clamped));
+            patch.insert((*key).to_owned(),Value::from(n.floor() as u64));
         }
     }
     if let Some(val) = body.get("strategy") {
@@ -424,10 +421,13 @@ mod tests {
         let bad = handle_settings(&backend, br#"{"routeId":"temp"}"#);
         assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
 
+        for body in [br#"{"retries":99}"#.as_slice(),br#"{"maxConcurrent":999}"#] {
+            assert_eq!(handle_settings(&backend,body).status(),StatusCode::BAD_REQUEST);
+        }
         // Update valid fields including switching to proxy-pool (records previousRouteId).
         let ok = handle_settings(
             &backend,
-            br#"{"enabled":false,"maxConcurrent":999,"strategy":"fastest","routeId":"proxy-pool"}"#,
+            br#"{"enabled":false,"maxConcurrent":64,"strategy":"fastest","routeId":"proxy-pool"}"#,
         );
         assert_eq!(ok.status(), StatusCode::OK);
         let saved = crate::storage::load_settings(&backend.state_dir).unwrap();

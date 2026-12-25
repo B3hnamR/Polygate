@@ -41,7 +41,10 @@ fn is_local_url(raw: &str) -> bool {
     let Ok(u) = url::Url::parse(raw.trim()) else {
         return false;
     };
-    matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "::1"))
+    matches!(
+        u.host_str(),
+        Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
+    )
 }
 
 fn normalize_provider_routes(obj: &mut Map<String, Value>) {
@@ -64,6 +67,20 @@ fn normalize_provider_routes(obj: &mut Map<String, Value>) {
         }
         _ => {}
     }
+}
+
+fn address(raw: &Value, proxy: bool) -> Result<(), &'static str> {
+    let url = raw
+        .as_str()
+        .and_then(|v| url::Url::parse(v.trim()).ok())
+        .ok_or("Enter a valid server address including its protocol.")?;
+    if url.host_str().is_none()
+        || !(matches!(url.scheme(), "http" | "https")
+            || proxy && matches!(url.scheme(), "socks4" | "socks5"))
+    {
+        return Err("Unsupported server address or protocol.");
+    }
+    Ok(())
 }
 
 pub fn upsert_provider(
@@ -103,6 +120,60 @@ pub fn upsert_provider(
             &generated_id
         }
     };
+    let old = settings["providers"]
+        .as_array()
+        .and_then(|a| a.iter().find(|p| p["id"] == id));
+    let kind = input
+        .get("kind")
+        .or_else(|| old?.get("kind"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !matches!(
+        kind,
+        "free"
+            | "openai"
+            | "opencode"
+            | "kilo"
+            | "zai"
+            | "deepai"
+            | "workbuddy"
+            | "qwenwork"
+            | "freebuff"
+    ) {
+        return Err("Unknown provider type.");
+    }
+    if old.is_some_and(|p| p["kind"] != kind) {
+        return Err("Provider type cannot be changed. Add a new provider.");
+    }
+    if old.is_none()
+        && matches!(
+            kind,
+            "zai" | "deepai" | "workbuddy" | "qwenwork" | "freebuff"
+        )
+    {
+        return Err("Enable the built-in provider to manage its accounts.");
+    }
+    if old.is_none()
+        && matches!(kind, "free" | "kilo")
+        && settings["providers"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|p| p["kind"] == kind))
+    {
+        return Err("This built-in provider already exists.");
+    }
+    if let Some(raw) = input.get("baseUrl").or_else(|| old?.get("baseUrl")) {
+        if raw != "" || matches!(kind, "openai" | "opencode") {
+            address(raw, false)?;
+        }
+    } else if matches!(kind, "openai" | "opencode") {
+        return Err("Enter the provider server address.");
+    }
+    if input
+        .get("autoCheckMinutes")
+        .is_some_and(|v| !matches!(v.as_u64(), Some(0 | 60 | 360 | 1440)))
+    {
+        return Err("Choose a model check interval from the list.");
+    }
     let list = ensure_array(settings, "providers")?;
     if let Some(pos) = list
         .iter()
@@ -163,7 +234,7 @@ pub fn delete_provider(settings: &mut Value, id: &str) -> Result<(), &'static st
             | "workbuddy"
             | "qwenwork"
     ) {
-        return Err("protected_provider");
+        return Err("This built-in provider cannot be deleted. Disable it instead.");
     }
     let list = ensure_array(settings, "providers")?;
     let before = list.len();
@@ -190,13 +261,36 @@ pub fn upsert_route(
             &generated_id
         }
     };
-    let kind = input.get("kind").and_then(Value::as_str).unwrap_or("proxy");
+    let old = settings["routes"]
+        .as_array()
+        .and_then(|a| a.iter().find(|r| r["id"] == id));
+    if old.is_some_and(|r| r["ephemeral"] == true) {
+        return Err("ephemeral_route");
+    }
+    let kind = input
+        .get("kind")
+        .or_else(|| old?.get("kind"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !matches!(kind, "proxy" | "relay" | "warp") {
+        return Err("Choose proxy, relay or WARP.");
+    }
+    if old.is_some_and(|r| r["kind"] != kind) {
+        return Err("Route type cannot be changed. Add a new route.");
+    }
+    if let Some(v) = input.get("url").or_else(|| old?.get("url")) {
+        if kind != "warp" || v != "" {
+            address(v, kind != "relay")?;
+        }
+    } else if kind != "warp" {
+        return Err("Enter the route address.");
+    }
     if kind == "relay"
         && let Some(u) = input.get("url").and_then(Value::as_str)
-        && u.starts_with("http://")
+        && u.trim().to_ascii_lowercase().starts_with("http://")
         && !is_local_url(u)
     {
-        return Err("insecure_relay_url");
+        return Err("Use HTTPS for remote relays to protect the access token.");
     }
     let list = ensure_array(settings, "routes")?;
     if let Some(pos) = list
@@ -369,7 +463,7 @@ mod tests {
             "keys": []
         });
 
-        let p_in = json!({ "id": "p1", "kind": "openai", "name": "One", "apiKey": "sk-real" })
+        let p_in = json!({ "id": "p1", "kind": "openai", "baseUrl":"https://example.invalid", "name": "One", "apiKey": "sk-real" })
             .as_object()
             .unwrap()
             .clone();
@@ -387,7 +481,7 @@ mod tests {
             "not_found"
         );
 
-        let r_in = json!({ "id": "r1", "kind": "proxy", "token": "rt-secret" })
+        let r_in = json!({ "id": "r1", "kind": "proxy", "url":"http://localhost:9000", "token": "rt-secret" })
             .as_object()
             .unwrap()
             .clone();
@@ -424,9 +518,30 @@ mod tests {
     }
 
     #[test]
+    fn invalid_config_does_not_mutate_settings() {
+        let mut s = json!({"providers":[{"id":"a","kind":"openai","baseUrl":"https://example.invalid"}],"routes":[]});
+        let before = s.clone();
+        for v in [
+            json!({"kind":"zz"}),
+            json!({"kind":"openai","baseUrl":"nope"}),
+            json!({"id":"a","kind":"opencode"}),
+        ] {
+            assert!(upsert_provider(&mut s, v.as_object().unwrap()).is_err());
+        }
+        for v in [
+            json!({"kind":"x"}),
+            json!({"kind":"relay","url":"HTTP://example.invalid"}),
+            json!({"kind":"proxy","url":"file:///tmp"}),
+        ] {
+            assert!(upsert_route(&mut s, v.as_object().unwrap()).is_err());
+        }
+        assert_eq!(s, before);
+    }
+
+    #[test]
     fn generates_and_stores_ids_and_normalizes_provider_routes() {
         let mut settings = json!({ "providers": [], "routes": [], "keys": [] });
-        let p_in = json!({ "kind": "openai", "name": "My OpenAI", "routes": { "ids": ["r1"] } })
+        let p_in = json!({ "kind": "openai", "baseUrl":"https://example.invalid", "name": "My OpenAI", "routes": { "ids": ["r1"] } })
             .as_object()
             .unwrap()
             .clone();

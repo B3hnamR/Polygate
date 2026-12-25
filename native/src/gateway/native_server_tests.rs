@@ -163,7 +163,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         client
             .post(format!("{base}/admin/providers"))
             .header("cookie", &cookie_pair)
-            .json(&json!({ "id": "p2", "kind": "openai", "enabled": true, "apiKey": "sk-test" }))
+            .json(&json!({ "id": "p2", "kind": "openai", "baseUrl":"https://example.invalid", "enabled": true, "apiKey": "sk-test" }))
             .send()
             .await
             .unwrap()
@@ -232,7 +232,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
     let gen_prov: Value = client
         .post(format!("{base}/admin/providers"))
         .header("cookie", &cookie_pair)
-        .json(&json!({ "kind": "openai", "name": "GenProv", "enabled": false }))
+        .json(&json!({ "kind": "openai", "baseUrl":"https://example.invalid", "name": "GenProv", "enabled": false }))
         .send()
         .await
         .unwrap()
