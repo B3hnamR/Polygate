@@ -95,7 +95,11 @@ pub async fn send_chat_with_retry(
     spec: RequestSpec,
 ) -> Result<(Response, String, bool), StatusCode> {
     let json_bytes = serde_json::to_vec(&spec.body).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let gzip_bytes = gzip_body(&json_bytes).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // Compression is CPU-bound and the debug deflater builds large stack buffers.
+    let gzip_bytes = tokio::task::spawn_blocking(move || gzip_body(&json_bytes))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut session_id = {
         let mut cache = sessions
             .lock()
