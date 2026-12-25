@@ -374,9 +374,15 @@ pub(super) async fn handle(
             if !enabled.contains(&m.provider_id.as_str()){return refuse(StatusCode::NOT_FOUND,"model_not_found","Model belongs to a disabled provider");}
             if !key.may_use(&m.id,&m.upstream_id){return refusal_response(Some(protocol),&forbidden());}
             if m.cooldown_until>now as f64{
-                let mut err=Refusal::new(StatusCode::TOO_MANY_REQUESTS,"model_paused","Model is cooling down");
+                let (date,hour,minute)=super::native_zai_maint::local_date_parts(m.cooldown_until as u64,0.);
+                let mut err=Refusal::new(StatusCode::TOO_MANY_REQUESTS,"model_paused",format!("{} is cooling down until {date} {hour:02}:{minute:02} UTC. Manage cooldowns on the Models page.",m.id));
                 err.retry_after=(m.cooldown_until as u64).saturating_sub(now).div_ceil(1000).max(1);
                 return refusal_response(Some(protocol),&err);
+            }
+            if m.state==super::model_registry::ModelState::Unavailable {
+                let mut retry=m.clone();
+                retry.state=super::model_registry::ModelState::Unchecked;
+                usable.push(retry);
             }
         }
     }
@@ -403,7 +409,7 @@ pub(super) async fn handle(
         return refusal_response(Some(protocol), &forbidden());
     }
     let needs = super::native_routing::needs_of(&chat);
-    let (candidates, _) = super::native_routing::expand_candidates(
+    let (candidates, _) = super::native_routing::dispatch_candidates(
         &settings,
         &usable,
         chat["model"].as_str(),
@@ -412,7 +418,7 @@ pub(super) async fn handle(
         &state.selector,
         now as f64,
     );
-    let max_retries = settings["retries"].as_u64().unwrap_or(1).clamp(0, 5) as usize;
+    let max_retries = settings["retries"].as_u64().unwrap_or(1).clamp(0, 2) as usize;
     if candidates.is_empty() {
         return refuse(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -429,7 +435,15 @@ pub(super) async fn handle(
     // Kept with the answer, so the slot frees up only when the answer has ended.
     let mut permit = Some(permit);
     let mut last = upstream_refusal(502, "All candidates failed".to_owned());
+    let automatic=matches!(asked_for,""|"auto"|"auto:smart"|"auto:fast");
+    let mut limited=std::collections::HashSet::new();
+    let mut attempted=0;
     for model in &candidates {
+        if automatic && attempted>=3 {break;}
+        if limited.contains(&model.provider_id){
+            skipped_models.push(model.id.clone());
+            continue;
+        }
         let config = providers
             .iter()
             .find(|p| p["id"].as_str() == Some(&model.provider_id))
@@ -464,10 +478,13 @@ pub(super) async fn handle(
         ) {
             Ok(ids) => ids,
             Err(message) => {
-                return refuse(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable", &message);
+                last=Refusal::new(StatusCode::SERVICE_UNAVAILABLE,"route_unavailable",message);
+                skipped_models.push(model.id.clone());
+                continue;
             }
         };
 
+        attempted+=1;
         let mut model_chat = chat.clone();
         let mut trimmed_once = false;
         let mut images_dropped = false;
@@ -656,6 +673,9 @@ pub(super) async fn handle(
                     }
                     if (exhausted || kilo_addr_limit) && route_ids.get(route_idx).is_some_and(|id| super::native_route_plan::may_advance(&settings,config,id,true)) {
                         continue;
+                    }
+                    if kilo_addr_limit || (exhausted && matches!(kind,"free"|"opencode")) {
+                        limited.insert(model.provider_id.clone());
                     }
                     skipped_models.push(model.id.clone());
                     break;

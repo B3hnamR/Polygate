@@ -106,7 +106,13 @@ pub fn resolve_alias<'a>(requested:&'a str,settings:&Value,all:&'a [ModelRecord]
 
 /// Expands a requested model string (explicit model, enabled chain, or `"auto"`)
 /// into ordered candidate models, applying needs-based filtering and strategy.
-pub fn expand_candidates(
+pub fn expand_candidates(settings:&Value, usable:&[ModelRecord], requested:Option<&str>, needs:Needs, strategy:Strategy, selector:&RouteSelector, now_ms:f64)->(Vec<ModelRecord>,bool){
+    let (mut picks,chain)=dispatch_candidates(settings,usable,requested,needs,strategy,selector,now_ms);
+    if !chain && matches!(requested.unwrap_or("").trim(),""|"auto"|"auto:smart"|"auto:fast"){picks.truncate(3);}
+    (picks,chain)
+}
+
+pub fn dispatch_candidates(
     settings: &Value,
     usable: &[ModelRecord],
     requested: Option<&str>,
@@ -159,7 +165,7 @@ pub fn expand_candidates(
         if matches!(req,""|"auto"){
             picks=selector.select_candidates(&picks,strategy,Some("auto"),now_ms).0;
         }
-        picks.truncate(if settings["fallback"]==false{1}else{3});
+        if settings["fallback"]==false {picks.truncate(1);}
         return (picks,false);
     }
 

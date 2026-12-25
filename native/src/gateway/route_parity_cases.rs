@@ -8,6 +8,8 @@ async fn provider_route_policy_controls_real_socks_destinations() {
         "exhaustOff",
         "chainOff",
         "chainOn",
+        "chainPaused",
+        "chainDisabled",
         "unknown",
         "paused",
         "spread",
@@ -28,16 +30,16 @@ async fn provider_route_policy_controls_real_socks_destinations() {
         let key = json!({"id":"test","name":"test","value":"pg-fixture","enabled":true});
         let mut p = json!({"id":"a","kind":"openai","enabled":true,"baseUrl":format!("http://127.0.0.1:{a}")});
         match case {
-            "paused" => p["routes"] = json!({"ids":["pa"],"paused":["pa"],"backups":true}),
+            "paused" | "chainPaused" => p["routes"] = json!({"ids":["pa"],"paused":["pa"],"backups":true}),
             "spread" => p["routes"] = json!({"ids":["pa","pb"],"spread":true}),
-            "restricted" | "proxy" | "disabled" => p["routeId"] = json!("pb"),
+            "restricted" | "proxy" | "disabled" | "chainDisabled" => p["routeId"] = json!("pb"),
             "missing" => p["routeId"] = json!("deleted"),
             _ => {}
         }
         let settings = json!({"enabled":true,"retries":0,"timeoutMs":3000,"keys":[key],"routeId":if case=="failOff"||case=="exhaustOff"{"pa"}else{"direct"},"failover":case=="exhaustOff","exhaustedFailover":case=="failOff"||case=="paused","fallback":case=="chainOn",
          "chains":[{"name":"testchain","enabled":true,"models":["a/m","b/m"]}],
          "providers":[p,{"id":"b","kind":"openai","enabled":true,"baseUrl":format!("http://127.0.0.1:{b}")}],
-         "routes":[{"id":"direct","kind":"direct","enabled":true},{"id":"pa","kind":"proxy","enabled":true,"url":format!("socks5://127.0.0.1:{}",if case=="failOff"{0}else{sa})},{"id":"pb","kind":"proxy","enabled":case!="disabled","only":if case=="restricted"{"free"}else{"openai"},"url":format!("socks5://127.0.0.1:{sb}")}]});
+         "routes":[{"id":"direct","kind":"direct","enabled":true},{"id":"pa","kind":"proxy","enabled":true,"url":format!("socks5://127.0.0.1:{}",if case=="failOff"{0}else{sa})},{"id":"pb","kind":"proxy","enabled":!matches!(case,"disabled"|"chainDisabled"),"only":if case=="restricted"{"free"}else{"openai"},"url":format!("socks5://127.0.0.1:{sb}")}]});
         let (st, _tmp) = make_test_state(settings).await;
         for id in ["a", "b"] {
             st.models.upsert(ModelRecord {
@@ -77,6 +79,7 @@ async fn provider_route_policy_controls_real_socks_destinations() {
                 "exhaustOff" => (429, 1, 0),
                 "chainOff" => (200, 1, 1),
                 "chainOn" => (200, 1, 1),
+                "chainPaused" | "chainDisabled" => (200,0,1),
                 "unknown" => (404, 0, 0),
                 "spread" => (200, (i + 2) / 2, i.div_ceil(2)),
                 _ => (503, 0, 0),
