@@ -21,8 +21,8 @@ use crate::gateway::native_surfshark::{
 };
 use crate::gateway::native_tool_guard::ToolGuard;
 use crate::gateway::native_vpn_common::{
-    ensure_managed_route, find_wireproxy, free_port, hide_window, mark_spent, now_ms,
-    restrict_file_perms, trace_via_socks,
+    bind_child_to_job, ensure_managed_route, find_wireproxy, free_port, hide_window, mark_spent,
+    now_ms, restrict_file_perms, trace_via_socks,
 };
 use futures_util::stream::{self, StreamExt};
 use serde_json::{Value, json};
@@ -173,6 +173,7 @@ pub(super) async fn connect_spec(
             return Err(format!("spawn wireproxy: {e}"));
         }
     };
+    bind_child_to_job(&child);
     if let Some(stdout) = child.stdout.take() {
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
