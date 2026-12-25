@@ -29,7 +29,7 @@ struct AgentEventHub {
 fn hub() -> &'static AgentEventHub {
     static HUB: OnceLock<AgentEventHub> = OnceLock::new();
     HUB.get_or_init(|| {
-        let (tx, _) = broadcast::channel(256);
+        let (tx, _) = broadcast::channel(4096);
         AgentEventHub {
             tx,
             epoch: uuid::Uuid::new_v4().to_string(),
@@ -172,17 +172,25 @@ pub fn sse_response(state_dir: PathBuf, session_id: String) -> Response {
     let initial = futures_util::stream::once(async move {
         Ok::<_, std::convert::Infallible>(init_bytes)
     });
-    let live = futures_util::stream::unfold(rx, move |mut rx| {
+    let live = futures_util::stream::unfold((rx, state_dir, session_id), move |(mut rx, state_dir, session_id)| {
         let target = target.clone();
         async move {
             loop {
                 match rx.recv().await {
                     Ok(ev) if target.ends_with("::") || ev.session_id == target => {
                         let frame = format!("id: {}\ndata: {}\n\n", ev.sse_id, ev.payload);
-                        return Some((Ok::<_, std::convert::Infallible>(Bytes::from(frame)), rx));
+                        return Some((Ok::<_, std::convert::Infallible>(Bytes::from(frame)), (rx, state_dir, session_id)));
                     }
                     Ok(_) => continue,
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let (ep, seq) = current_boundary(&state_dir, &session_id);
+                        let replay = json!({
+                            "type": "agent.replay",
+                            "data": { "reset": true, "epoch": ep, "seq": seq },
+                        });
+                        let frame = format!("data: {replay}\n\n");
+                        return Some((Ok::<_, std::convert::Infallible>(Bytes::from(frame)), (rx, state_dir, session_id)));
+                    }
                     Err(broadcast::error::RecvError::Closed) => return None,
                 }
             }
@@ -261,6 +269,11 @@ pub fn parse_query_param(query: &str, key: &str) -> Option<String> {
                 .unwrap_or_else(|| v.to_owned())
         })
     })
+}
+
+#[cfg(test)]
+pub(super) fn subscribe_test() -> broadcast::Receiver<AgentEvent> {
+    hub().tx.subscribe()
 }
 
 #[cfg(test)]

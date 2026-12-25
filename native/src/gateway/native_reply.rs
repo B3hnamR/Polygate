@@ -36,6 +36,7 @@ pub(super) type OnEnd = Box<dyn FnOnce(Ending, Usage) + Send>;
 /// restore names. It holds partial lines so split UTF-8 survives framing.
 pub(super) struct Observer {
     pub(super) on_text: Option<Box<TextSink>>,
+    pub(super) on_reasoning: Option<Box<TextSink>>,
     public_model:Option<String>,
     line: Vec<u8>,
     guard: Option<ToolGuard>,
@@ -59,6 +60,7 @@ impl Observer {
     pub fn new(asked: usize, guard: Option<ToolGuard>) -> Self {
         Self {
             on_text: None,
+            on_reasoning: None,
             public_model:None,
             line: Vec::new(),
             guard,
@@ -264,12 +266,22 @@ impl Observer {
             return self.fail(EXCEEDED, out);
         }
         let decision = self.guard.as_mut().map(|g| g.feed(&mut chunk));
-        if matches!(decision, None | Some(Ok(true)))
-            && let Some(sink) = &mut self.on_text
-            && let Some(text) = chunk.pointer("/choices/0/delta/content").and_then(Value::as_str)
-            && !text.is_empty()
-        {
-            sink(text);
+        if matches!(decision, None | Some(Ok(true))) {
+            if let Some(sink) = &mut self.on_reasoning
+                && let Some(reasoning) = chunk
+                    .pointer("/choices/0/delta/reasoning_content")
+                    .or_else(|| chunk.pointer("/choices/0/delta/reasoning"))
+                    .and_then(Value::as_str)
+                && !reasoning.is_empty()
+            {
+                sink(reasoning);
+            }
+            if let Some(sink) = &mut self.on_text
+                && let Some(text) = chunk.pointer("/choices/0/delta/content").and_then(Value::as_str)
+                && !text.is_empty()
+            {
+                sink(text);
+            }
         }
         match decision {
             None if rewrite=>out.extend_from_slice(format!("data: {chunk}\n").as_bytes()),

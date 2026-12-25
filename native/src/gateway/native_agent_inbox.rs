@@ -3,7 +3,8 @@
 use super::native_agent_events;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone, Debug)]
@@ -195,6 +196,178 @@ pub fn build_tool_content_part(
     })
 }
 
+/// Joins non-empty `text` parts from chronological turn parts, ignoring reasoning/tool blocks.
+pub fn join_text_parts(parts: &[Value]) -> String {
+    parts
+        .iter()
+        .filter(|p| p.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|p| p.get("text").and_then(Value::as_str))
+        .filter(|s| !s.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Separates inline `<think>...</think>` blocks (case-insensitive, including unclosed trailing
+/// `<think>...`) from visible assistant text. Returns `(clean_text, extracted_thinking)`.
+pub fn split_inline_think(raw: &str) -> (String, String) {
+    let open_tag = "<think>";
+    let close_tag = "</think>";
+    let lower = raw.to_ascii_lowercase();
+    if !lower.contains(open_tag) {
+        return (raw.to_owned(), String::new());
+    }
+    let mut visible = String::with_capacity(raw.len());
+    let mut thinking = Vec::<String>::new();
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let Some(rel_open) = lower[pos..].find(open_tag) else {
+            visible.push_str(&raw[pos..]);
+            break;
+        };
+        let open_at = pos + rel_open;
+        visible.push_str(&raw[pos..open_at]);
+        let body_start = open_at + open_tag.len();
+        if let Some(rel_close) = lower[body_start..].find(close_tag) {
+            let close_at = body_start + rel_close;
+            let chunk = raw[body_start..close_at].trim();
+            if !chunk.is_empty() {
+                thinking.push(chunk.to_owned());
+            }
+            pos = close_at + close_tag.len();
+        } else {
+            let chunk = raw[body_start..].trim();
+            if !chunk.is_empty() {
+                thinking.push(chunk.to_owned());
+            }
+            break;
+        }
+    }
+    let clean = if visible.contains("\n\n\n") {
+        let mut out = visible;
+        while out.contains("\n\n\n") {
+            out = out.replace("\n\n\n", "\n\n");
+        }
+        out.trim().to_owned()
+    } else {
+        visible.trim().to_owned()
+    };
+    (clean, thinking.join("\n"))
+}
+
+fn partial_tag_prefix_len(s: &str, tag: &str) -> usize {
+    let sb = s.as_bytes();
+    let tb = tag.as_bytes();
+    let max_n = sb.len().min(tb.len().saturating_sub(1));
+    for n in (1..=max_n).rev() {
+        if sb[sb.len() - n..].eq_ignore_ascii_case(&tb[..n]) {
+            return n;
+        }
+    }
+    0
+}
+
+fn emit_part_delta(
+    dir: &Path,
+    session: &str,
+    msg_id: &str,
+    kind: &str,
+    ord: usize,
+    started: &AtomicBool,
+    delta: &str,
+) {
+    if delta.is_empty() {
+        return;
+    }
+    if !started.swap(true, Ordering::SeqCst) {
+        native_agent_events::publish(
+            dir,
+            session,
+            &format!("session.{kind}.started"),
+            json!({ "sessionID": session, "assistantMessageID": msg_id, "ordinal": ord }),
+        );
+    }
+    native_agent_events::publish(
+        dir,
+        session,
+        &format!("session.{kind}.delta"),
+        json!({ "sessionID": session, "assistantMessageID": msg_id, "ordinal": ord, "delta": delta }),
+    );
+}
+
+/// Attaches live `on_reasoning` and `<think>`-aware `on_text` observers to `observer`.
+/// Returns `(text_started, reasoning_started)` flags for cleanup on step retry/failure.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn attach_turn_observers(
+    observer: &mut super::native_reply::Observer,
+    dir: PathBuf,
+    session: String,
+    msg_id: String,
+    text_ord: usize,
+    reasoning_ord: usize,
+    canceled: Arc<AtomicBool>,
+) -> (Arc<AtomicBool>, Arc<AtomicBool>) {
+    let text_started = Arc::new(AtomicBool::new(false));
+    let reasoning_started = Arc::new(AtomicBool::new(false));
+
+    {
+        let (dir, session, msg_id, stop, r_started) = (
+            dir.clone(),
+            session.clone(),
+            msg_id.clone(),
+            canceled.clone(),
+            reasoning_started.clone(),
+        );
+        observer.on_reasoning = Some(Box::new(move |delta| {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            emit_part_delta(&dir, &session, &msg_id, "reasoning", reasoning_ord, &r_started, delta);
+        }));
+    }
+
+    {
+        let t_started = text_started.clone();
+        let r_started = reasoning_started.clone();
+        let mut pending = String::new();
+        let mut in_think = false;
+        observer.on_text = Some(Box::new(move |chunk| {
+            if canceled.load(Ordering::SeqCst) {
+                return;
+            }
+            pending.push_str(chunk);
+            while !pending.is_empty() {
+                let tag = if in_think { "</think>" } else { "<think>" };
+                let lower = pending.to_ascii_lowercase();
+                if let Some(at) = lower.find(tag) {
+                    let before = pending[..at].to_owned();
+                    pending.drain(..at + tag.len());
+                    if in_think {
+                        emit_part_delta(&dir, &session, &msg_id, "reasoning", reasoning_ord, &r_started, &before);
+                    } else {
+                        emit_part_delta(&dir, &session, &msg_id, "text", text_ord, &t_started, &before);
+                    }
+                    in_think = !in_think;
+                    continue;
+                }
+                let hold = partial_tag_prefix_len(&pending, tag);
+                let flush_len = pending.len() - hold;
+                if flush_len == 0 {
+                    break;
+                }
+                let head = pending[..flush_len].to_owned();
+                pending.drain(..flush_len);
+                if in_think {
+                    emit_part_delta(&dir, &session, &msg_id, "reasoning", reasoning_ord, &r_started, &head);
+                } else {
+                    emit_part_delta(&dir, &session, &msg_id, "text", text_ord, &t_started, &head);
+                }
+            }
+        }));
+    }
+
+    (text_started, reasoning_started)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +408,75 @@ mod tests {
         assert_eq!(fifo.id, "q1");
         assert!(take_next(sid).is_none());
         assert!(list_inbox(sid).is_empty());
+    }
+
+    #[test]
+    fn splits_inline_think_tags_and_joins_only_text_parts() {
+        assert_eq!(
+            split_inline_think("plain answer"),
+            ("plain answer".into(), String::new())
+        );
+        assert_eq!(
+            split_inline_think("<think>step 1</think>\n\nFinal reply"),
+            ("Final reply".into(), "step 1".into())
+        );
+        assert_eq!(
+            split_inline_think("A\n<THINK>one</THINK>\n\n<think>two</think>\nB"),
+            ("A\n\nB".into(), "one\ntwo".into())
+        );
+        assert_eq!(
+            split_inline_think("Start<think>unclosed reasoning"),
+            ("Start".into(), "unclosed reasoning".into())
+        );
+        let parts = vec![
+            json!({ "type": "reasoning", "text": "secret thought" }),
+            json!({ "type": "text", "text": "first" }),
+            json!({ "type": "tool", "id": "c1", "name": "read_file" }),
+            json!({ "type": "text", "text": "second" }),
+        ];
+        assert_eq!(join_text_parts(&parts), "first\n\nsecond");
+    }
+
+    #[test]
+    fn attach_turn_observers_routes_reasoning_and_split_think_tags() {
+        let mut rx = native_agent_events::subscribe_test();
+        let dir = Path::new("agent-obs-test");
+        let sid = format!("s-obs-{}", uuid::Uuid::new_v4().simple());
+        let mid = "m1".to_owned();
+        let mut obs = super::super::native_reply::Observer::new(1, None);
+        let (ts, rs) = attach_turn_observers(
+            &mut obs,
+            dir.to_path_buf(),
+            sid.clone(),
+            mid,
+            0,
+            0,
+            Arc::new(AtomicBool::new(false)),
+        );
+        obs.on_reasoning.as_mut().unwrap()("api-thought ");
+        let on_text = obs.on_text.as_mut().unwrap();
+        on_text("Hello <thi");
+        on_text("nk>inline-thought</th");
+        on_text("ink>world");
+        assert!(ts.load(Ordering::SeqCst));
+        assert!(rs.load(Ordering::SeqCst));
+
+        let mut text = String::new();
+        let mut reasoning = String::new();
+        while let Ok(ev) = rx.try_recv() {
+            if !ev.session_id.ends_with(&format!("::{sid}")) {
+                continue;
+            }
+            let doc: Value = serde_json::from_str(&ev.payload).unwrap();
+            match doc["type"].as_str() {
+                Some("session.text.delta") => text.push_str(doc["data"]["delta"].as_str().unwrap()),
+                Some("session.reasoning.delta") => {
+                    reasoning.push_str(doc["data"]["delta"].as_str().unwrap())
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(text, "Hello world");
+        assert_eq!(reasoning, "api-thought inline-thought");
     }
 }
