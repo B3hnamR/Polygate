@@ -79,18 +79,44 @@ fn file_row(s: &FileChangeSnapshot) -> Value {
     json!({"file":s.path,"status":if s.existed{"modified"}else{"added"},"additions":new.lines().count(),"deletions":old.lines().count(),"patch":patch})
 }
 
-pub fn write_with_backup(
+#[allow(clippy::too_many_arguments)]
+pub fn apply_write(
     dir: &Path,
     sid: &str,
     turn: &str,
     root: &Path,
     rel: &str,
-    content: &str,
+    tool: &str,
+    args: &Value,
+    backup: bool,
 ) -> Result<Value, String> {
     let _guard = WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
     let path = resolve_sandboxed(&root, rel)?;
     let before = current(&path)?;
+    let replacement;
+    let content = if tool == "edit_file" {
+        let original = before.as_deref().ok_or("Edit requires an existing file")?;
+        let old = args["oldText"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Missing oldText")?;
+        let new = args["newText"].as_str().ok_or("Missing newText")?;
+        if original.find(old).is_none() || original.find(old) != original.rfind(old) {
+            return Err("oldText must match exactly once. Include more context.".into());
+        }
+        replacement = original.replacen(old, new, 1);
+        &replacement
+    } else {
+        args["content"].as_str().ok_or("Missing file content")?
+    };
+    if !backup {
+        if current(&path)? != before {
+            return Err("File changed before write".into());
+        }
+        return super::native_agent_tools::write_file_tool(&root, rel, content)
+            .map_err(str::to_owned);
+    }
     let mut list = load_snapshots(dir, sid);
     let original = list.clone();
     if let Some(s) = list.iter_mut().find(|s| s.turn_id == turn && s.path == rel) {
@@ -234,7 +260,17 @@ fn undo_preflights_every_file_and_preserves_retry() {
     let file = p.join("draft");
     fs::write(&file, "before").unwrap();
     for path in ["draft", "created"] {
-        write_with_backup(p, "s", "turn", p, path, "agent").unwrap();
+        apply_write(
+            p,
+            "s",
+            "turn",
+            p,
+            path,
+            "write_file",
+            &json!({"content":"agent"}),
+            true,
+        )
+        .unwrap();
     }
     let undo = || undo_session(p, "s", Some(p), "turn");
     fs::write(&file, "later edit").unwrap();
@@ -250,4 +286,31 @@ fn undo_preflights_every_file_and_preserves_retry() {
     assert_eq!(undo().unwrap()["files"].as_array().unwrap().len(), 2);
     assert_eq!(fs::read_to_string(file).unwrap(), "before");
     assert!(!p.join("created").exists());
+}
+
+#[test]
+fn edits_require_unique_text_and_are_undoable() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    let file = p.join("draft");
+    fs::write(&file, "aaa\r\nlast").unwrap();
+    let edit = |old: &str| {
+        apply_write(
+            p,
+            "s",
+            "turn",
+            p,
+            "draft",
+            "edit_file",
+            &json!({"oldText":old,"newText":"done"}),
+            true,
+        )
+    };
+    for old in ["", "aa", "missing"] {
+        assert!(edit(old).is_err());
+    }
+    edit("last").unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "aaa\r\ndone");
+    undo_session(p, "s", Some(p), "turn").unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "aaa\r\nlast");
 }

@@ -436,7 +436,10 @@ async fn run_turn_loop(
         messages.insert(0,json!({"role":"system","content":instructions}));
     }
     let tools = available_tools(state, settings, workspace_folder.is_some());
-    let policy = AgentPolicy::default();
+    let policy = AgentPolicy {
+        max_steps: super::native_agent_loop::max_steps(settings),
+        ..Default::default()
+    };
     let timeout = Duration::from_millis(
         settings
             .get("timeoutMs")
@@ -642,7 +645,7 @@ async fn run_turn_loop(
                 "session.tool",
                 json!({ "sessionID": session_id, "turnId": turn_id, "callId": call_id, "tool": tool_name, "status": "running" }),
             );
-            let is_write = matches!(tool_name.as_str(), "write_file" | "write");
+            let is_write = matches!(tool_name.as_str(), "write_file" | "write" | "edit_file");
             let is_exec = tool_name == "run_command";
             let outcome = if (is_write || is_exec) && mode == "plan" {
                 Err(format!("Tool '{tool_name}' is blocked in Plan mode."))
@@ -683,7 +686,7 @@ async fn run_turn_loop(
                 } else {
                     if is_write && policy.tool_permitted(&tool_name) && settings["agentBackups"]==true
                         && let Some(folder)=workspace_folder && let Some(rel)=args["path"].as_str(){
-                        super::native_agent_changes::write_with_backup(&state.backend.state_dir,session_id,turn_id,Path::new(folder),rel,args["content"].as_str().unwrap_or(""))
+                        super::native_agent_changes::apply_write(&state.backend.state_dir,session_id,turn_id,Path::new(folder),rel,&tool_name,&args,true)
                     }else{
                     dispatch_tool(
                         state,
@@ -726,7 +729,7 @@ async fn run_turn_loop(
             messages.push(json!({ "role": "tool", "tool_call_id": call_id, "content": payload }));
         }
     }
-    Err("Agent reached maximum tool steps without a final answer".to_owned())
+    Err(format!("Reached {} Agent steps. Continue in this session or increase the limit in Agent settings.", policy.max_steps))
 }
 
 #[cfg(test)]

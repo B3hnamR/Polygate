@@ -17,7 +17,7 @@ import {SkillChips,SkillMenu} from './agent-skills';
 // window: the sessions of every folder on the left, one conversation in the middle, and the model and mode beside the message box.
 // Everything goes through the agent controller (backend/agent.ts); the page never talks to the engine itself. Desktop app only.
 
-type Engine={state:string;installed:boolean;version:string;message:string;problems:string[];progress?:number;backups?:boolean;snapshots?:{ok:boolean;reason?:string};freeIdentity?:{presented:string;engine:string;usable:boolean;allowDrift?:boolean}};
+type Engine={state:string;installed:boolean;version:string;message:string;problems:string[];progress?:number;maxSteps?:number;backups?:boolean;snapshots?:{ok:boolean;reason?:string};freeIdentity?:{presented:string;engine:string;usable:boolean;allowDrift?:boolean}};
 type AgentModel={id:string;name:string;provider:string;context:number;output:number;reasoning:boolean;efforts:string[];usable:boolean;reason?:string;members?:string[];description?:string};
 type Models={models:AgentModel[];modes:Record<string,string>};
 type RouteUsage={requests:number;errors:number;input:number;output:number;last:number;routes:{route:string;requests:number}[]};
@@ -183,6 +183,16 @@ function AgentSettings({section:first,font,onFont,engine,busy,act,folders,reload
     <div className="ag-settings-pane">
       {current&&<h3 className="ag-settings-title">{title}</h3>}
       {current==='general'&&<>
+        {engine && <div className="ag-row">
+          <div><strong>Steps per turn</strong><small>The native Agent has six workspace tools plus approved MCP tools. Commands default to 60 seconds and can run for up to 120 seconds.</small></div>
+          <select aria-label="Steps per turn" value={engine.maxSteps ?? 48} onChange={async e=>{
+            setError('');
+            try { await api('/admin/settings',{agentMaxSteps:Number(e.target.value)}); reloadEngine(); }
+            catch(err:any){setError(err.message);}
+          }}>
+            {[...new Set([12,24,48,96,128,engine.maxSteps ?? 48])].sort((a,b)=>a-b).map(n=><option key={n} value={n}>{n}</option>)}
+          </select>
+        </div>}
         <div className="ag-row ag-row-engine">{engine?<EngineCard engine={engine} busy={busy} act={act} reloadEngine={reloadEngine} reloadModels={reloadModels}/>:<p className="subtle">Checking the agent engine…</p>}</div>
         <div className="ag-row"><div><strong>Allow pinned engine on OpenCode Free</strong><small>Keeps the Agent engine pinned at {engine?.version||'2.3.0'} without forced updates while letting OpenCode Free run through Polygate's bridge translation if the upstream bridge reports a different OpenCode version.</small></div>
           <label className="ag-switch"><input type="checkbox" role="switch" aria-label="Allow pinned engine on OpenCode Free" checked={driftOn} onChange={e=>switchAllowDrift(e.target.checked)}/><span/></label></div>

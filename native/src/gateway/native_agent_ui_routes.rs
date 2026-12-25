@@ -151,7 +151,7 @@ pub async fn try_handle(
             }
             Some(ok_json(json!({"ok":true,"installed":true,"running":running,
                 "state":if running{"running"}else{"stopped"},"version":env!("CARGO_PKG_VERSION"),
-                "problems":[],"backups":s["agentBackups"]==true})))
+                "problems":[],"maxSteps":super::native_agent_loop::max_steps(&s),"backups":s["agentBackups"]==true})))
         }
         (&Method::GET, "/admin/agent/models") => {
             let models: Vec<Value> = state

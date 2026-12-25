@@ -29,10 +29,18 @@ pub async fn execute_tool(
             native_agent_tools::read_file_tool(workspace_root, rel, offset, limit)
                 .map_err(str::to_owned)
         }
-        "write_file" | "write" => {
-            let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
-            let content = args.get("content").and_then(Value::as_str).unwrap_or("");
-            native_agent_tools::write_file_tool(workspace_root, rel, content).map_err(str::to_owned)
+        "write_file" | "write" | "edit_file" => {
+            let rel = args["path"].as_str().ok_or("Missing path")?;
+            super::native_agent_changes::apply_write(
+                workspace_root,
+                "",
+                "",
+                workspace_root,
+                rel,
+                name,
+                args,
+                false,
+            )
         }
         "list_dir" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
@@ -63,7 +71,7 @@ pub async fn execute_tool(
             let timeout = args
                 .get("timeoutMs")
                 .and_then(Value::as_u64)
-                .unwrap_or(15_000);
+                .unwrap_or(60_000);
             native_agent_tools::run_command_tool(workspace_root, program, &cmd_args, timeout)
                 .await
                 .map_err(str::to_owned)
@@ -98,6 +106,19 @@ pub fn built_in_tool_schemas() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "edit_file",
+            "description": "Replace a unique exact text match in an existing workspace file. Include surrounding context to disambiguate.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type":"string"},
+                    "oldText": {"type":"string","minLength":1},
+                    "newText": {"type":"string"}
+                },
+                "required":["path","oldText","newText"]
+            }
+        }),
+        json!({
             "name": "list_dir",
             "description": "List files inside a workspace directory",
             "parameters": {
@@ -127,7 +148,7 @@ pub fn built_in_tool_schemas() -> Vec<Value> {
                 "properties": {
                     "program": { "type": "string", "description": "Executable name or path" },
                     "args": { "type": "array", "items": { "type": "string" }, "description": "Command arguments" },
-                    "timeoutMs": { "type": "integer", "description": "Timeout in milliseconds (default 15000)" }
+                    "timeoutMs": { "type": "integer", "description": "Timeout in milliseconds (default 60000, maximum 120000)" }
                 },
                 "required": ["program"]
             }
@@ -176,6 +197,6 @@ mod tests {
                 .unwrap_err(),
             "path_traversal_denied"
         );
-        assert_eq!(built_in_tool_schemas().len(), 5);
+        assert_eq!(built_in_tool_schemas().len(), 6);
     }
 }

@@ -5,6 +5,14 @@ use super::agent_journal::{AgentJournal, TurnEntry, TurnStatus};
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
+const DEFAULT_STEPS: usize = 48;
+pub fn max_steps(settings: &serde_json::Value) -> usize {
+    settings["agentMaxSteps"]
+        .as_u64()
+        .filter(|n| (1..=128).contains(n))
+        .map_or(DEFAULT_STEPS, |n| n as usize)
+}
+
 pub struct AgentPolicy {
     pub max_steps: usize,
     pub allowed_tools: BTreeSet<String>,
@@ -14,7 +22,7 @@ pub struct AgentPolicy {
 impl Default for AgentPolicy {
     fn default() -> Self {
         Self {
-            max_steps: 12,
+            max_steps: DEFAULT_STEPS,
             allowed_tools: BTreeSet::new(),
             denied_tools: BTreeSet::new(),
         }

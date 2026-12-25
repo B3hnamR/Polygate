@@ -471,7 +471,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         .json()
         .await
         .unwrap();
-    assert_eq!(tools_resp["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(tools_resp["tools"].as_array().unwrap().len(), 6);
     let oauth: Value = client
         .post(format!("{base}/admin/oauth/start"))
         .header("cookie", &cookie_pair)
