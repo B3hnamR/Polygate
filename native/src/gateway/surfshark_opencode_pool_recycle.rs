@@ -6,10 +6,10 @@ use super::super::deck::{
     subnet_24, summarize_failures,
 };
 use super::super::{
-    BURN_COOLDOWN_MS, MODEL_RECHECK_MS, NodeRole, PoolPhase, SPENT_TTL_MS, STANDBY_STALE_MS,
-    SWEEP_DIAGNOSE_AFTER, ServerSpec, demote_to_recycling_locked, insert_working_locked,
-    mark_subnet_burned_locked, promote_next_active_locked, runtime, sort_standby_locked,
-    wake_notify, working_subnets_locked,
+    BURN_COOLDOWN_MS, HANDSHAKE_COOLDOWN_LONG_MS, HANDSHAKE_COOLDOWN_SHORT_MS, MODEL_RECHECK_MS,
+    NodeRole, PoolPhase, SPENT_TTL_MS, STANDBY_STALE_MS, SWEEP_DIAGNOSE_AFTER, ServerSpec,
+    demote_to_recycling_locked, insert_working_locked, mark_subnet_burned_locked,
+    promote_next_active_locked, runtime, sort_standby_locked, wake_notify, working_subnets_locked,
 };
 use super::{
     connect_spec, kill_untracked, kill_untracked_locked, new_node, park_all_nodes_locked,
@@ -160,18 +160,13 @@ pub(super) async fn recycle_loop(
     address: String,
     epoch: u64,
 ) {
-    let mut fast_sweep = false;
+    let mut next_wait_ms: u64 = 4_000;
     loop {
-        let wait = if fast_sweep {
-            Duration::from_millis(250)
-        } else {
-            Duration::from_secs(4)
-        };
         tokio::select! {
-            _ = tokio::time::sleep(wait) => {}
+            _ = tokio::time::sleep(Duration::from_millis(next_wait_ms)) => {}
             _ = wake_notify().notified() => {}
         }
-        fast_sweep = false;
+        next_wait_ms = 4_000;
         if !same_epoch(epoch) {
             break;
         }
@@ -282,7 +277,7 @@ pub(super) async fn recycle_loop(
                     } else {
                         PoolPhase::Running
                     };
-                    let batch_limit = if rt.active.is_none() { 8 } else { 4 };
+                    let batch_limit = 4usize;
                     let missing = rt.size.saturating_sub(rt.nodes.len());
                     let mut exhaust_msg = None;
                     if missing > 0 {
@@ -323,19 +318,51 @@ pub(super) async fn recycle_loop(
                     if let Some(msg) = exhaust_msg {
                         (false, false, true, None, None, rt.probe_model.clone(), Vec::new(), Some(msg))
                     } else {
-                        let ids: Vec<String> = rt
+                        // Sweep any expired draining Recycling tunnels immediately, even outside this batch.
+                        let mut expired_ports = Vec::new();
+                        for node in rt.nodes.values_mut() {
+                            if node.role == NodeRole::Recycling
+                                && node.drain_until > 0
+                                && node.drain_until <= now
+                            {
+                                node.drain_until = 0;
+                                if node.child.is_some() || node.port > 0 {
+                                    let p = node.port;
+                                    node.kill_and_clean();
+                                    if p > 0 {
+                                        expired_ports.push(p);
+                                    }
+                                }
+                            }
+                        }
+                        for p in expired_ports {
+                            rt.used_ports.remove(&p);
+                        }
+                        let mut candidates: Vec<(u64, String)> = rt
                             .nodes
                             .values()
                             .filter(|n| n.role == NodeRole::Recycling && n.drain_until <= now)
-                            .map(|n| n.spec.id.clone())
-                            .take(batch_limit)
+                            .map(|n| (n.updated_at, n.spec.id.clone()))
                             .collect();
+                        candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                        let ids: Vec<String> = candidates
+                            .into_iter()
+                            .take(batch_limit)
+                            .map(|(_, id)| id)
+                            .collect();
+                        let prefer_fresh_region = rt.active.is_none()
+                            && rt
+                                .deck
+                                .as_ref()
+                                .is_some_and(|d| d.round() == 1 && d.remaining() > 0);
                         let mut freed_ports = Vec::new();
                         let mut picks = Vec::new();
                         for id in ids {
                             if let Some(node) = rt.nodes.get_mut(&id) {
                                 let old_ip = node.exit_ip.clone();
-                                let swap = node.reconnect_attempts >= 1 || node.same_ip_count >= 1;
+                                let swap = prefer_fresh_region
+                                    || node.reconnect_attempts >= 1
+                                    || node.same_ip_count >= 1;
                                 let old_port = node.port;
                                 node.kill_and_clean();
                                 if old_port > 0 {
@@ -464,7 +491,6 @@ pub(super) async fn recycle_loop(
             continue;
         }
 
-        let concurrency = batch.len().clamp(1, 8);
         let futs = batch.into_iter().map(|(old_spec, old_ip, attempts, same_ip_cnt, swap)| {
             let (st, wp, td, pk, ad, m) = (
                 state.clone(),
@@ -475,16 +501,40 @@ pub(super) async fn recycle_loop(
                 probe_model.clone(),
             );
             async move {
-                recycle_one(&st, &wp, &td, &pk, &ad, &m, old_spec, old_ip, attempts, same_ip_cnt, swap, epoch).await;
+                recycle_one(&st, &wp, &td, &pk, &ad, &m, old_spec, old_ip, attempts, same_ip_cnt, swap, epoch).await
             }
         });
-        let _: Vec<()> = stream::iter(futs).buffer_unordered(concurrency).collect().await;
-        fast_sweep = runtime().lock().ok().is_some_and(|rt| {
-            rt.epoch == epoch
-                && rt.running
-                && rt.phase == PoolPhase::Sweeping
-                && rt.active.is_none()
-        });
+        let outcomes: Vec<bool> = stream::iter(futs).buffer_unordered(4).collect().await;
+        let ok_conns = outcomes.iter().filter(|&&b| b).count();
+        let fail_conns = outcomes.len().saturating_sub(ok_conns);
+        if let Ok(mut rt) = runtime().lock()
+            && rt.epoch == epoch
+            && rt.running
+        {
+            if ok_conns > 0 {
+                rt.connect_fail_streak = 0;
+                if rt.phase == PoolPhase::Sweeping && rt.active.is_none() {
+                    next_wait_ms = 1_500;
+                }
+            } else if fail_conns > 0 {
+                rt.connect_fail_streak = rt.connect_fail_streak.saturating_add(fail_conns as u32);
+                if rt.connect_fail_streak >= 4 {
+                    let cool_ms = if rt.connect_fail_streak >= 8 {
+                        HANDSHAKE_COOLDOWN_LONG_MS
+                    } else {
+                        HANDSHAKE_COOLDOWN_SHORT_MS
+                    };
+                    rt.last_action = format!(
+                        "WireGuard handshakes timing out ({} in a row) · cooling down {}s before retrying…",
+                        rt.connect_fail_streak,
+                        cool_ms / 1000
+                    );
+                    next_wait_ms = cool_ms;
+                } else if rt.phase == PoolPhase::Sweeping && rt.active.is_none() {
+                    next_wait_ms = 2_500;
+                }
+            }
+        }
     }
 }
 
@@ -502,16 +552,16 @@ async fn recycle_one(
     same_ip_cnt: u32,
     swap: bool,
     epoch: u64,
-) {
+) -> bool {
     if !same_epoch(epoch) {
-        return;
+        return true;
     }
     let target_spec = if swap {
         let Ok(mut rt) = runtime().lock() else {
-            return;
+            return true;
         };
         if rt.epoch != epoch {
-            return;
+            return true;
         }
         let now = now_ms();
         rt.burned_regions
@@ -554,7 +604,7 @@ async fn recycle_one(
                 );
                 rt.phase = PoolPhase::Backoff;
                 rt.last_action = format!("Full catalog exhausted · backing off {}s", delay / 1000);
-                return;
+                return true;
             }
             old_spec.clone()
         }
@@ -576,7 +626,7 @@ async fn recycle_one(
                     node.note = format!("Reconnect failed ({err}) · will swap");
                     node.updated_at = now_ms();
                 }
-                return;
+                return false;
             }
         };
 
@@ -584,11 +634,11 @@ async fn recycle_one(
     let skip_reason = {
         let Ok(mut rt) = runtime().lock() else {
             kill_untracked(child, conf_path, port);
-            return;
+            return true;
         };
         if rt.epoch != epoch {
             kill_untracked_locked(&mut rt, child, conf_path, port);
-            return;
+            return true;
         }
         let now = now_ms();
         let is_same_ip = !swap && !old_ip.is_empty() && new_ip == old_ip;
@@ -634,12 +684,12 @@ async fn recycle_one(
         }
     };
     if skip_reason.is_some() {
-        return;
+        return true;
     }
 
     let outcome = probe_opencode(state, port, probe_model).await;
     if !same_epoch(epoch) {
-        return;
+        return true;
     }
     let now = now_ms();
     match outcome {
@@ -657,7 +707,10 @@ async fn recycle_one(
                 && rt.epoch == epoch
             {
                 mark_subnet_burned_locked(&mut rt, &new_ip, now);
+                let mut freed_port = 0u16;
                 if let Some(node) = rt.nodes.get_mut(&target_spec.id) {
+                    freed_port = node.port;
+                    node.kill_and_clean();
                     node.role = NodeRole::Recycling;
                     if swap {
                         node.reconnect_attempts = 0;
@@ -667,6 +720,9 @@ async fn recycle_one(
                         node.note = format!("{note} · will swap region");
                     }
                     node.updated_at = now;
+                }
+                if freed_port > 0 {
+                    rt.used_ports.remove(&freed_port);
                 }
             }
         }
@@ -679,10 +735,16 @@ async fn recycle_one(
                 if !next.eq_ignore_ascii_case(probe_model) {
                     rt.probe_model = next;
                 }
+                let mut freed_port = 0u16;
                 if let Some(node) = rt.nodes.get_mut(&target_spec.id) {
+                    freed_port = node.port;
+                    node.kill_and_clean();
                     node.role = NodeRole::Recycling;
                     node.note = format!("{note} · switching probe model");
                     node.updated_at = now;
+                }
+                if freed_port > 0 {
+                    rt.used_ports.remove(&freed_port);
                 }
             }
         }
@@ -690,22 +752,51 @@ async fn recycle_one(
             let should_diag = if let Ok(mut rt) = runtime().lock()
                 && rt.epoch == epoch
             {
+                let will_diag = rt.active.is_none()
+                    && rt.consecutive_sweep_misses.saturating_add(1) >= SWEEP_DIAGNOSE_AFTER;
+                let mut freed_port = 0u16;
                 if let Some(node) = rt.nodes.get_mut(&target_spec.id) {
+                    if !will_diag {
+                        freed_port = node.port;
+                        node.kill_and_clean();
+                    }
                     node.role = NodeRole::Recycling;
                     node.reconnect_attempts = attempts.saturating_add(1);
                     node.note = format!("{note} · will retry/swap");
                     node.updated_at = now;
                 }
+                if freed_port > 0 {
+                    rt.used_ports.remove(&freed_port);
+                }
                 rt.consecutive_sweep_misses = rt.consecutive_sweep_misses.saturating_add(1);
-                rt.active.is_none() && rt.consecutive_sweep_misses >= SWEEP_DIAGNOSE_AFTER
+                will_diag
             } else {
                 false
             };
             if should_diag {
                 diagnose_mid_sweep(state, &target_spec.id, port, probe_model, epoch).await;
+                if let Ok(mut rt) = runtime().lock()
+                    && rt.epoch == epoch
+                {
+                    let is_promoted = rt
+                        .nodes
+                        .get(&target_spec.id)
+                        .is_some_and(|n| matches!(n.role, NodeRole::Active | NodeRole::Standby));
+                    if !is_promoted {
+                        let mut freed_port = 0u16;
+                        if let Some(node) = rt.nodes.get_mut(&target_spec.id) {
+                            freed_port = node.port;
+                            node.kill_and_clean();
+                        }
+                        if freed_port > 0 {
+                            rt.used_ports.remove(&freed_port);
+                        }
+                    }
+                }
             }
         }
     }
+    true
 }
 
 /// Mid-sweep uniform-failure diagnosis: after `SWEEP_DIAGNOSE_AFTER` consecutive misses

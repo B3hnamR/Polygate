@@ -183,12 +183,31 @@ pub(super) async fn connect_spec(
             while let Ok(Some(_)) = lines.next_line().await {}
         });
     }
+    let last_stderr = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     if let Some(stderr) = child.stderr.take() {
+        let stderr_buf = std::sync::Arc::clone(&last_stderr);
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(_)) = lines.next_line().await {}
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if !trimmed.is_empty()
+                    && let Ok(mut slot) = stderr_buf.lock()
+                {
+                    let snippet: String = trimmed.chars().take(80).collect();
+                    *slot = snippet;
+                }
+            }
         });
     }
+
+    let stderr_tail = |buf: &std::sync::Arc<std::sync::Mutex<String>>| -> String {
+        buf.lock()
+            .ok()
+            .map(|s| s.clone())
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(": {s}"))
+            .unwrap_or_default()
+    };
 
     let deadline = Instant::now() + Duration::from_secs(18);
     tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -205,7 +224,7 @@ pub(super) async fn connect_spec(
         if let Ok(Some(st)) = child.try_wait() {
             let _ = std::fs::remove_file(&conf_path);
             release_port(port);
-            return Err(format!("wireproxy exited ({st})"));
+            return Err(format!("wireproxy exited ({st}){}", stderr_tail(&last_stderr)));
         }
         if let Some(info) = trace_via_socks(port, 4000).await {
             let _ = std::fs::remove_file(&conf_path);
@@ -220,7 +239,7 @@ pub(super) async fn connect_spec(
     let _ = child.start_kill();
     let _ = std::fs::remove_file(&conf_path);
     release_port(port);
-    Err("handshake timeout".to_owned())
+    Err(format!("handshake timeout{}", stderr_tail(&last_stderr)))
 }
 
 fn is_model_not_found(status: u16, body_text: &str) -> bool {
@@ -431,6 +450,7 @@ pub(super) fn start_background(state: StandaloneState) -> Result<(), String> {
         rt.recovered = 0;
         rt.parked = 0;
         rt.zero_round_passes = 0;
+        rt.connect_fail_streak = 0;
         rt.last_error.clear();
         rt.last_action = format!("Shuffling Surfshark catalog & connecting {size} locations…");
         rt.epoch
@@ -497,7 +517,7 @@ pub(super) fn start_background(state: StandaloneState) -> Result<(), String> {
                 (spec, res)
             }
         });
-        let connected: Vec<_> = stream::iter(conn_futs).buffer_unordered(10).collect().await;
+        let connected: Vec<_> = stream::iter(conn_futs).buffer_unordered(6).collect().await;
         if !same_epoch(epoch) {
             return;
         }

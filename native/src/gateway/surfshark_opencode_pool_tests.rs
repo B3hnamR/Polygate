@@ -317,3 +317,400 @@ fn initial_backoff_only_on_all_transient_and_failure_summary() {
     assert!(should_backoff_on_initial_zero(&four_transient));
     assert_eq!(summarize_failures(four_transient.iter()), "4× HTTP 503");
 }
+
+#[tokio::test]
+async fn demote_non_active_kills_tunnel_immediately() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    stop_sync();
+    let spawn_dummy = || {
+        tokio::process::Command::new(if cfg!(windows) { "cmd" } else { "sleep" })
+            .args(if cfg!(windows) {
+                vec!["/c", "ping -n 10 127.0.0.1 >nul"]
+            } else {
+                vec!["10"]
+            })
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut rt = runtime().lock().unwrap();
+    rt.running = true;
+    let mut active = test_node("a1", 47601, "1.1.1.1", NodeRole::Active, 500);
+    active.child = Some(spawn_dummy());
+    let mut testing = test_node("t1", 47602, "2.2.2.2", NodeRole::Testing, 0);
+    testing.child = Some(spawn_dummy());
+    let mut standby = test_node("s1", 47603, "3.3.3.3", NodeRole::Standby, 700);
+    standby.child = Some(spawn_dummy());
+    rt.nodes.insert("a1".into(), active);
+    rt.nodes.insert("t1".into(), testing);
+    rt.nodes.insert("s1".into(), standby);
+    rt.active = Some("a1".into());
+    rt.standby.push_back("s1".into());
+    rt.used_ports.insert(47601);
+    rt.used_ports.insert(47602);
+    rt.used_ports.insert(47603);
+
+    // Non-active Testing & Standby demotions must kill child & release port immediately.
+    assert_eq!(
+        demote_to_recycling_locked(&mut rt, "t1", "429").as_deref(),
+        Some("2.2.2.2")
+    );
+    assert_eq!(rt.nodes.get("t1").unwrap().port, 0);
+    assert!(rt.nodes.get("t1").unwrap().child.is_none());
+    assert!(!rt.used_ports.contains(&47602));
+
+    assert_eq!(
+        demote_to_recycling_locked(&mut rt, "s1", "stale").as_deref(),
+        Some("3.3.3.3")
+    );
+    assert_eq!(rt.nodes.get("s1").unwrap().port, 0);
+    assert!(rt.nodes.get("s1").unwrap().child.is_none());
+    assert!(!rt.used_ports.contains(&47603));
+
+    // Active demotion still retains its 60s drain grace.
+    let now = now_ms();
+    assert_eq!(
+        demote_to_recycling_locked(&mut rt, "a1", "rotate").as_deref(),
+        Some("1.1.1.1")
+    );
+    assert!(rt.nodes.get("a1").unwrap().drain_until > now);
+    assert_eq!(rt.nodes.get("a1").unwrap().port, 47601);
+    assert!(rt.nodes.get("a1").unwrap().child.is_some());
+    assert!(rt.used_ports.contains(&47601));
+    drop(rt);
+    stop_sync();
+}
+
+#[tokio::test]
+async fn long_chat_session_simulation_with_failover_and_drain() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    stop_sync();
+    let dir = tempfile::tempdir().unwrap();
+    let spawn_dummy = || {
+        tokio::process::Command::new(if cfg!(windows) { "cmd" } else { "sleep" })
+            .args(if cfg!(windows) {
+                vec!["/c", "ping -n 15 127.0.0.1 >nul"]
+            } else {
+                vec!["15"]
+            })
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    {
+        let mut rt = runtime().lock().unwrap();
+        rt.running = true;
+        rt.phase = PoolPhase::Running;
+        rt.rotations = 0;
+        let mut r1 = test_node("r1", 47601, "10.1.0.1", NodeRole::Active, 500);
+        r1.child = Some(spawn_dummy());
+        let mut r2 = test_node("r2", 47602, "10.2.0.1", NodeRole::Standby, 600);
+        r2.child = Some(spawn_dummy());
+        let mut r3 = test_node("r3", 47603, "10.3.0.1", NodeRole::Standby, 900);
+        r3.child = Some(spawn_dummy());
+        let mut r4 = test_node("r4", 47604, "10.4.0.1", NodeRole::Standby, 1400);
+        r4.child = Some(spawn_dummy());
+        rt.nodes.insert("r1".into(), r1);
+        rt.nodes.insert("r2".into(), r2);
+        rt.nodes.insert("r3".into(), r3);
+        rt.nodes.insert("r4".into(), r4);
+        rt.active = Some("r1".into());
+        rt.standby.extend(["r2".to_owned(), "r3".to_owned(), "r4".to_owned()]);
+        rt.used_ports.extend([47601, 47602, 47603, 47604]);
+    }
+
+    // Turns 1..=5 succeed on r1.
+    for _ in 1..=5 {
+        let p = pick_exit(&HashSet::new(), ExitScope::OpenCode).unwrap();
+        assert_eq!(p.region, "r1");
+        record_ok(&p.region);
+    }
+
+    // Turn 6 hits 429 on r1 while a 2nd concurrent session is mid-stream -> promotes r2, keeps r1 draining.
+    record_spent(dir.path(), "r1", SPENT_TTL_MS, now_ms());
+    {
+        let mut rt = runtime().lock().unwrap();
+        let now = now_ms();
+        assert!(rt.burned_subnets.contains_key("10.1.0"));
+        assert!(rt.nodes.get("r1").unwrap().drain_until > now);
+        assert_eq!(worker::park_recycling_locked(&mut rt), 0);
+        assert!(rt.nodes.contains_key("r1"));
+    }
+    let p6 = pick_exit(&HashSet::new(), ExitScope::OpenCode).unwrap();
+    assert_eq!(p6.region, "r2");
+    record_ok(&p6.region);
+
+    // Turns 7..=11 succeed on r2.
+    for _ in 7..=11 {
+        let p = pick_exit(&HashSet::new(), ExitScope::OpenCode).unwrap();
+        assert_eq!(p.region, "r2");
+        record_ok(&p.region);
+    }
+
+    // Turn 12 hits 2 consecutive errors on r2 -> promotes r3.
+    record_failed("r2");
+    record_failed("r2");
+    for _ in 12..=15 {
+        let p = pick_exit(&HashSet::new(), ExitScope::OpenCode).unwrap();
+        assert_eq!(p.region, "r3");
+        record_ok(&p.region);
+    }
+
+    assert_eq!(ready_count(ExitScope::OpenCode), 2);
+    {
+        let mut rt = runtime().lock().unwrap();
+        assert_eq!(rt.rotations, 2);
+        // Expire drain grace on r1 -> parks cleanly.
+        rt.nodes.get_mut("r1").unwrap().drain_until = 0;
+        assert_eq!(worker::park_recycling_locked(&mut rt), 1);
+        assert!(!rt.nodes.contains_key("r1"));
+    }
+    stop_sync();
+    assert_eq!(runtime().lock().unwrap().connect_fail_streak, 0);
+}
+
+#[tokio::test]
+#[ignore = "live Surfshark + OpenCode diagnostic; reads %LOCALAPPDATA%\\Polygate-v2\\state read-only"]
+async fn live_diagnose_surfshark_auto_pool() {
+    use crate::gateway::agent_journal::AgentJournal;
+    use crate::gateway::dashboard_auth::LoginGate;
+    use crate::gateway::http::Backend;
+    use crate::gateway::mcp_hub::McpHub;
+    use crate::gateway::model_registry::ModelRegistry;
+    use crate::gateway::native_diagnostics::EventLogbook;
+    use crate::gateway::native_notifications::Notifier;
+    use crate::gateway::native_relay::RelayPool;
+    use crate::gateway::provider_registry::ProviderRegistry;
+    use crate::gateway::proxy_pool::ProxyPool;
+    use crate::gateway::route_selector::RouteSelector;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let local = std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA missing");
+    let src_dir = PathBuf::from(local).join("Polygate-v2").join("state");
+    let src_settings = crate::storage::load_settings(&src_dir).expect("failed to load user settings");
+    let ss = src_settings.get("surfshark").cloned().expect("missing surfshark settings");
+    let priv_key = ss.get("privateKey").and_then(Value::as_str).unwrap_or("");
+    assert!(!priv_key.is_empty(), "surfshark.privateKey is empty");
+    let server_cnt = ss.get("servers").and_then(Value::as_array).map_or(0, Vec::len);
+    println!("Loaded user surfshark config (read-only): servers={server_cnt}");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    let _ = std::fs::create_dir_all(&state_dir);
+    std::fs::write(state_dir.join("vault.key"), [0x55u8; 32]).unwrap();
+    let mut ss_obj = ss.as_object().cloned().unwrap_or_default();
+    ss_obj.insert("enabled".into(), json!(true));
+    crate::storage::save_settings(
+        &state_dir,
+        json!({
+            "enabled": true,
+            "routeId": "surfshark",
+            "providers": [{ "id": "opencode", "kind": "opencode", "enabled": true }],
+            "keys": [],
+            "routes": [{ "id": "surfshark", "kind": "proxy", "url": "surfshark://local", "enabled": true }],
+            "surfshark": Value::Object(ss_obj),
+            "surfsharkOpencodePool": { "enabled": true, "size": 20, "standbyTarget": 8 }
+        }),
+    )
+    .unwrap();
+
+    let src_identity = src_dir.join("opencode-identity.json");
+    let dst_identity = state_dir.join("opencode-identity.json");
+    let cache_file = if src_identity.is_file() {
+        let _ = std::fs::copy(&src_identity, &dst_identity);
+        println!("Copied opencode-identity.json (read-only) to temp state_dir");
+        Some(dst_identity)
+    } else {
+        println!("No opencode-identity.json found in user state_dir; using defaults");
+        None
+    };
+
+    let oc_cfg = crate::gateway::opencode_service::ServiceConfig {
+        cache_file,
+        ..Default::default()
+    };
+    let providers = Arc::new(ProviderRegistry::new(oc_cfg));
+    println!(
+        "Loaded OpenCode active_free_models: {:?}",
+        providers.opencode.active_free_models()
+    );
+    let models = Arc::new(ModelRegistry::default());
+    let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let state = StandaloneState {
+        backend: Backend {
+            address: "127.0.0.1:0".into(),
+            input_secret: "s".into(),
+            projection: "p".into(),
+            admin_token: "tok".into(),
+            state_dir: state_dir.clone(),
+            started: Instant::now(),
+            db,
+            url: "http://127.0.0.1:1".into(),
+            client: reqwest::Client::new(),
+        },
+        session_key: [0x11u8; 32],
+        login_gate: Arc::new(Mutex::new(LoginGate::default())),
+        models,
+        selector: Arc::new(RouteSelector::default()),
+        providers: providers.clone(),
+        mcp: Arc::new(McpHub::default()),
+        agent: Arc::new(Mutex::new(AgentJournal::open(&tmp.path().join("agent")).unwrap())),
+        events: EventLogbook::default(),
+        metrics: crate::gateway::native_metrics::MetricsStore::default(),
+        notifier: Notifier::default(),
+        proxies: ProxyPool::default(),
+        relays: RelayPool::default(),
+        captcha_cards: crate::gateway::native_captcha_cards::CaptchaCardHub::default(),
+        zai_generator: crate::gateway::native_zai_generator::ZaiGeneratorHub::default(),
+        keys: Default::default(),
+    };
+
+    // Probe Exit::Direct once for comparison before starting Auto-Pool.
+    for model in ["deepseek-v4.1-flash-free", "big-pickle"] {
+        let mut hdrs = std::collections::BTreeMap::new();
+        hdrs.insert("x-session-id".to_owned(), format!("ss-direct-{}-{}", model, now_ms()));
+        let body = json!({
+            "model": model,
+            "messages": [{ "role": "user", "content": "Reply with just OK" }],
+            "max_tokens": 64
+        });
+        let started_d = Instant::now();
+        let res = tokio::time::timeout(
+            Duration::from_secs(20),
+            state.providers.opencode.send_chat(
+                crate::gateway::compatible_exit::Exit::Direct {},
+                "cli",
+                "polygate",
+                hdrs,
+                body,
+                now_ms(),
+            ),
+        )
+        .await;
+        match res {
+            Ok(Ok((resp, _, _))) => {
+                let st_code = resp.status().as_u16();
+                if st_code == 200 {
+                    println!("DIRECT [{model}]: HTTP 200 in {}ms", started_d.elapsed().as_millis());
+                } else {
+                    let bytes = axum::body::to_bytes(resp.into_body(), 4096)
+                        .await
+                        .unwrap_or_default();
+                    let text = String::from_utf8_lossy(&bytes);
+                    let snip: String = text.chars().take(200).collect();
+                    println!("DIRECT [{model}]: HTTP {st_code} in {}ms body={snip}", started_d.elapsed().as_millis());
+                }
+            }
+            Ok(Err(code)) => println!("DIRECT [{model}]: send_chat err={code}"),
+            Err(_) => println!("DIRECT [{model}]: timeout"),
+        }
+    }
+
+    start_background(state.clone()).expect("start_background failed");
+    let started = Instant::now();
+    for tick in 1..=19 {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let cur = crate::storage::load_settings(&state_dir).unwrap_or(json!({}));
+        let st = status(&cur);
+        let phase = st["phase"].as_str().unwrap_or("");
+        let tried = st["deck"]["tried"].as_u64().unwrap_or(0);
+        let total = st["deck"]["total"].as_u64().unwrap_or(0);
+        let burned = st["burnedSubnets"].as_u64().unwrap_or(0);
+        let act = st["counts"]["active"].as_u64().unwrap_or(0);
+        let wait = st["counts"]["standby"].as_u64().unwrap_or(0);
+        let conn = st["counts"]["connecting"].as_u64().unwrap_or(0);
+        let test_n = st["counts"]["testing"].as_u64().unwrap_or(0);
+        let rec = st["counts"]["recycling"].as_u64().unwrap_or(0);
+        let live_wp = live_count();
+        let cf_streak = runtime().lock().ok().map_or(0, |rt| rt.connect_fail_streak);
+        let last_action = st["lastAction"].as_str().unwrap_or("");
+        let bo_reason = st["backoffReason"].as_str().unwrap_or("");
+        println!(
+            "[{:>3}s t={tick:>2}] phase={phase} tried={tried}/{total} burned={burned} live_wp={live_wp} cf_streak={cf_streak} active={act} standby={wait} conn={conn} test={test_n} rec={rec} | action={last_action} | bo={bo_reason}",
+            started.elapsed().as_secs()
+        );
+        if let Some(arr) = st["recycling"].as_array()
+            && !arr.is_empty()
+        {
+            let mut hs_to = 0usize;
+            let mut lim429 = 0usize;
+            let mut other = 0usize;
+            let mut sample = Vec::new();
+            for n in arr {
+                let note = n["note"].as_str().unwrap_or("");
+                if note.contains("handshake timeout") {
+                    hs_to += 1;
+                } else if note.contains("429") {
+                    lim429 += 1;
+                } else {
+                    other += 1;
+                }
+                if sample.len() < 3 {
+                    sample.push(format!("{}:{}", n["region"].as_str().unwrap_or(""), note));
+                }
+            }
+            println!("   recycling breakdown: handshake_timeout={hs_to} 429={lim429} other={other} | sample={sample:?}");
+        }
+        if let Some(pick) = pick_exit(&HashSet::new(), ExitScope::OpenCode) {
+            let model = st["probeModel"]
+                .as_str()
+                .unwrap_or("deepseek-v4.1-flash-free")
+                .to_owned();
+            println!(
+                "   >>> ACTIVE FOUND: {} ({}) port={} -> running 10-turn chat simulation",
+                pick.region, pick.exit_ip, pick.port
+            );
+            let mut messages: Vec<Value> = Vec::new();
+            let sid = format!("ss-long-chat-{}", now_ms());
+            for turn in 1..=10 {
+                if turn == 5 && ready_count(ExitScope::OpenCode) >= 2 {
+                    let _ = rotate_active_now();
+                    println!("   >>> FORCED ROTATE at turn 5");
+                }
+                let Some(cur_pick) = pick_exit(&HashSet::new(), ExitScope::OpenCode) else {
+                    println!("   >>> TURN {turn}/10: NO READY EXIT");
+                    break;
+                };
+                messages.push(json!({ "role": "user", "content": format!("Turn {turn}: Reply with just OK-{turn}") }));
+                let body = json!({ "model": model, "messages": messages, "max_tokens": 64 });
+                let mut hdrs = std::collections::BTreeMap::new();
+                hdrs.insert("x-session-id".to_owned(), sid.clone());
+                let t0 = Instant::now();
+                let res = tokio::time::timeout(
+                    Duration::from_secs(25),
+                    state.providers.opencode.send_chat(
+                        crate::gateway::compatible_exit::Exit::Proxy {
+                            url: format!("socks5h://127.0.0.1:{}", cur_pick.port),
+                        },
+                        "cli",
+                        "polygate",
+                        hdrs,
+                        body,
+                        now_ms(),
+                    ),
+                )
+                .await;
+                match res {
+                    Ok(Ok((resp, _, _))) => {
+                        let code = resp.status().as_u16();
+                        println!(
+                            "   >>> TURN {turn:>2}/10 via {} ({}): HTTP {code} ({}ms)",
+                            cur_pick.region,
+                            cur_pick.exit_ip,
+                            t0.elapsed().as_millis()
+                        );
+                        messages.push(json!({ "role": "assistant", "content": format!("OK-{turn}") }));
+                    }
+                    Ok(Err(e)) => println!("   >>> TURN {turn:>2}/10 err={e}"),
+                    Err(_) => println!("   >>> TURN {turn:>2}/10 timeout"),
+                }
+            }
+            break;
+        }
+    }
+    stop_sync();
+    println!("Stopped Auto-Pool cleanly.");
+}
