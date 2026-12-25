@@ -6,7 +6,7 @@ import type {Provider,Route} from '../backend/types';
 // Testing a route means sending something through it, and what is sent depends on the provider: OpenCode Free and Kilo answer different
 // questions and have different limits. The dialog lets the user pick which provider the test goes through.
 type Result={ok:boolean;status:number;latency?:number;chat:string;summary:string;provider?:string;model?:string;regions?:{region:string;exitIp:string;ok:boolean;chat:string;latency?:number;summary:string}[]};
-const regionWord:Record<string,string>={ok:'Answered','used-up':'Used up today',limited:'Kilo limit reached',refused:'Refused',busy:'Busy',incomplete:'Answer cut short',unknown:'No answer'};
+const regionWord:Record<string,string>={ok:'Answered','used-up':'Free limit reached',limited:'Kilo limit reached',refused:'Refused',busy:'Rate limited (429)',incomplete:'Answer cut short',unknown:'No answer'};
 const nameOf=(p:Provider)=>p.kind==='free'?'OpenCode Free':p.kind==='kilo'?'Kilo Free':p.name;
 const detail=(p:Provider)=>p.kind==='free'?'Checks its model list, then sends one chat request and reads the daily allowance.'
   :p.kind==='kilo'?'Reads its model list, then sends one small chat request. That request counts against Kilo’s free allowance.'

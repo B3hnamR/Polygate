@@ -106,6 +106,8 @@ fn persist_route_result(
                 "used-up".to_owned()
             } else if chat == "limited" {
                 "limited".to_owned()
+            } else if chat == "busy" {
+                "HTTP 429 · Rate limited".to_owned()
             } else if chat == "refused" {
                 "refused".to_owned()
             } else if status == 0 || status == 502 {
@@ -131,7 +133,7 @@ fn persist_route_result(
 /// Sends a small known-good OpenCode Free probe on `exit` to distinguish a genuinely
 /// exhausted exit from a per-model or request-shape 429 refusal.
 /// Returns `Some(true)` if the exit answered (NOT exhausted), `Some(false)` if confirmed
-/// exhausted (`429` / `used-up`), or `None` if inconclusive.
+/// exhausted (`used-up`), or `None` if inconclusive.
 pub(super) async fn verify_opencode_exit(
     state: &StandaloneState,
     exit: Exit,
@@ -153,7 +155,7 @@ pub(super) async fn verify_opencode_exit(
         if chat == "ok" {
             return Some(true);
         }
-        if chat == "used-up" || status == 429 {
+        if chat == "used-up" {
             return Some(false);
         }
         if !matches!(status, 400 | 404 | 410 | 502 | 503) {
@@ -511,11 +513,14 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
             let ok_cnt = regions.iter().filter(|r| r["chat"] == "ok").count();
             let used_cnt = regions.iter().filter(|r| r["chat"] == "used-up").count();
             let lim_cnt = regions.iter().filter(|r| r["chat"] == "limited").count();
+            let busy_cnt = regions.iter().filter(|r| r["chat"] == "busy").count();
             let ref_cnt = regions.iter().filter(|r| r["chat"] == "refused").count();
             let any_ok = regions.iter().any(|r| r["ok"] == true);
             let agg_chat = if ok_cnt > 0 {
                 "ok"
-            } else if used_cnt > 0 {
+            } else if busy_cnt > 0 {
+                "busy"
+            } else if used_cnt == total {
                 "used-up"
             } else if lim_cnt > 0 {
                 "limited"
@@ -536,8 +541,10 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
                 .unwrap_or(if any_ok { 200 } else { 502 }) as u16;
             let summary = if ok_cnt > 0 {
                 format!("{route_name}: {ok_cnt}/{total} locations answered.")
+            } else if busy_cnt > 0 {
+                format!("{route_name}: {busy_cnt}/{total} requests were rate limited (HTTP 429). The provider did not confirm exhaustion for those locations.")
             } else if used_cnt > 0 {
-                format!("{route_name}: {used_cnt}/{total} locations used up today.")
+                format!("{route_name}: the provider reported a free usage limit for {used_cnt}/{total} locations.")
             } else if lim_cnt > 0 {
                 format!("{route_name}: {lim_cnt}/{total} locations hit Kilo's free limit.")
             } else {
@@ -662,9 +669,10 @@ pub(super) async fn probe_chat(
             {
                 (st, "limited", "reached the free limit on this address")
             }
-            Ok(Sent::Refused(429, _)) if prov_kind == "free" => {
+            Ok(Sent::Refused(429, text)) if prov_kind == "free" && super::native_routing::opencode_free_limit(&text) => {
                 (429, "used-up", "reached the OpenCode Free limit")
             }
+            Ok(Sent::Refused(429, _)) => (429, "busy", "was rate limited without a confirmed exit limit"),
             Ok(Sent::Refused(st, _)) => (st, "refused", "refused the chat request"),
             Err(_) => (502, "unknown", "could not complete the chat request"),
         }

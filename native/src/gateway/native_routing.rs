@@ -173,18 +173,18 @@ pub fn dispatch_candidates(
     (picks, false)
 }
 
-/// Returns true when an upstream refusal indicates the network exit IP itself
-/// is exhausted or blocked (so trying another exit route can succeed).
+/// An HTTP 429 by itself says nothing about a particular exit's allowance.
+pub(super) fn opencode_free_limit(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("freeusagelimit") || lower.contains("free usage limit reached")
+}
+
 pub fn is_exhausted_refusal(status: u16, raw: &str) -> bool {
     if status != 429 && status != 403 {
         return false;
     }
     let lower = raw.to_ascii_lowercase();
-    lower.contains("freeusagelimit")
-        || lower.contains("free usage limit")
-        || lower.contains("daily limit")
-        || lower.contains("ip_blocked")
-        || lower.contains("unusual activity")
+    opencode_free_limit(raw) || lower.contains("ip_blocked")
 }
 
 fn tool_name(t: &Value) -> &str {
