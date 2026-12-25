@@ -499,85 +499,59 @@ async fn run_turn_loop(
                     continue;
                 }
             };
+            let mut step_chat = chat.clone();
+            if matches!(kind, "free" | "opencode") {
+                super::native_tool_guard::apply_opencode_tool_steering(&mut step_chat);
+            }
             let mut exhausted_previous=false;
             for (index,candidate_route) in route_ids.iter().enumerate() {
                 if index>0 && !super::native_route_plan::may_advance(settings,config,candidate_route,exhausted_previous){break;}
                 exhausted_previous=false;
-                if canceled.load(Ordering::SeqCst) {
-                    return Err(TURN_CANCELED.to_owned());
-                }
-                let (stream, guard) = match native_route_dispatch::send_on_route(
-                    state,
-                    settings,
-                    model,
-                    config,
-                    kind,
-                    candidate_route,
-                    &chat,
-                    timeout,
-                    now,
-                    &incoming_headers,
-                    Some(canceled),
-                )
-                .await
-                {
-                    RouteSendOutcome::Stream { body, guard, .. } => (body, guard),
-                    RouteSendOutcome::Refused {
-                        status,
-                        message,
-                        exhausted,
-                        kilo_limit,
-                        ..
-                    } => {
-                        last_err = message;
-                        if matches!(status, 400 | 422) {
-                            return Err(last_err);
+                let mut route_failed = false;
+                let mut route_refused_stop = false;
+                for tool_try in 0..3usize {
+                    if canceled.load(Ordering::SeqCst) { return Err(TURN_CANCELED.to_owned()); }
+                    let (stream, guard) = match native_route_dispatch::send_on_route(
+                        state, settings, model, config, kind, candidate_route, &step_chat, timeout, now, &incoming_headers, Some(canceled),
+                    ).await {
+                        RouteSendOutcome::Stream { body, guard, .. } => (body, guard),
+                        RouteSendOutcome::Refused { status, message, exhausted, kilo_limit, .. } => {
+                            last_err = message;
+                            if matches!(status, 400 | 422) { return Err(last_err); }
+                            if exhausted || kilo_limit { exhausted_previous = true; } else { route_refused_stop = true; }
+                            break;
                         }
-                        if exhausted || kilo_limit {
-                            exhausted_previous=true;
+                        RouteSendOutcome::Failed { message, .. } => { last_err = message; route_failed = true; break; }
+                    };
+                    let mut observer = Observer::new(1, guard).metered(needs.tokens, None);
+                    let msg_id = Uuid::new_v4().simple().to_string();
+                    let (id, dir, session, stop, mut started) = (msg_id.clone(), state.backend.state_dir.clone(), session_id.to_owned(), canceled.clone(), false);
+                    observer.on_text = Some(Box::new(move |text| {
+                        if stop.load(Ordering::SeqCst) { return; }
+                        if !started {
+                            native_agent_events::publish(&dir, &session, "session.text.started", json!({"sessionID":session,"assistantMessageID":id,"ordinal":0}));
+                            started = true;
+                        }
+                        native_agent_events::publish(&dir, &session, "session.text.delta", json!({"sessionID":session,"assistantMessageID":id,"ordinal":0,"delta":text}));
+                    }));
+                    match native_reply::collect(stream, observer, timeout).await.0 {
+                        Ok(mut data) => {
+                            super::native_routing::repair_completion_tool_args(&mut data, step_chat.get("tools"));
+                            step_reply = Some((data, model.id.clone(), msg_id));
+                            break;
+                        }
+                        Err(e) if tool_try < 2 && super::native_tool_guard::is_unpermitted_tool_error(&e) && !canceled.load(Ordering::SeqCst) => {
+                            last_err = e;
+                            super::native_tool_guard::apply_tool_retry_nudge(&mut step_chat);
                             continue;
                         }
-                        break;
-                    }
-                    RouteSendOutcome::Failed { message, .. } => {
-                        last_err = message;
-                        continue;
-                    }
-                };
-                let mut observer = Observer::new(1, guard).metered(needs.tokens, None);
-                let msg_id = Uuid::new_v4().simple().to_string();
-                let id = msg_id.clone();
-                let dir = state.backend.state_dir.clone();
-                let session = session_id.to_owned();
-                let stop = canceled.clone();
-                let mut started = false;
-                observer.on_text = Some(Box::new(move |text| {
-                    if stop.load(Ordering::SeqCst) { return; }
-                    if !started {
-                        native_agent_events::publish(&dir, &session, "session.text.started",
-                            json!({"sessionID":session,"assistantMessageID":id,"ordinal":0}));
-                        started = true;
-                    }
-                    native_agent_events::publish(&dir, &session, "session.text.delta",
-                        json!({"sessionID":session,"assistantMessageID":id,"ordinal":0,"delta":text}));
-                }));
-                match native_reply::collect(stream, observer, timeout).await.0 {
-                    Ok(mut data) => {
-                        super::native_routing::repair_completion_tool_args(
-                            &mut data,
-                            chat.get("tools"),
-                        );
-                        step_reply = Some((data, model.id.clone(), msg_id));
-                        break;
-                    }
-                    Err(e) => {
-                        last_err = e;
+                        Err(e) => { last_err = e; break; }
                     }
                 }
+                if step_reply.is_some() || route_refused_stop { break; }
+                if route_failed { continue; }
             }
-            if step_reply.is_some() {
-                break;
-            }
+            if step_reply.is_some() { break; }
         }
         let Some((data, used_model, msg_id)) = step_reply else {
             return Err(last_err);

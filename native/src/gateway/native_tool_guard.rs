@@ -182,3 +182,167 @@ impl ToolGuard {
             .then(|| json!({"object":"chat.completion.chunk","choices":choices})))
     }
 }
+
+const OPENCODE_PLACEHOLDERS: &[&str] = &[
+    "read", "write", "edit", "bash", "glob", "grep", "question", "task", "webfetch", "websearch",
+    "todowrite", "skill", "apply_patch", "batch", "codesearch", "lsp", "multiedit", "plan_exit",
+];
+const TOOL_RULE_MARKER: &str = "CRITICAL TOOL RULE:";
+const TOOL_RETRY_MARKER: &str =
+    "CORRECTION: Your previous reply tried to call an unavailable placeholder tool.";
+
+pub(super) fn is_unpermitted_tool_error(msg: &str) -> bool {
+    msg.contains(CONTRACT) || msg.contains("not permitted by the client's offered tools")
+}
+
+pub(super) fn client_tool_names(chat: &Value) -> Vec<String> {
+    let Some(tools) = chat.get("tools").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for t in tools {
+        if let Some(kind) = t.get("type").and_then(Value::as_str)
+            && kind != "function"
+        {
+            continue;
+        }
+        let name = t
+            .pointer("/function/name")
+            .or_else(|| t.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if !name.is_empty() && seen.insert(name.to_owned()) {
+            out.push(name.to_owned());
+        }
+    }
+    out
+}
+
+fn append_system_note(chat: &mut Value, marker: &str, note: &str) {
+    let Some(messages) = chat.get_mut("messages").and_then(Value::as_array_mut) else {
+        return;
+    };
+    if let Some(sys) = messages.iter_mut().find(|m| {
+        matches!(
+            m.get("role").and_then(Value::as_str),
+            Some("system" | "developer")
+        )
+    }) {
+        match sys.get_mut("content") {
+            Some(Value::String(text)) => {
+                if !text.contains(marker) {
+                    if !text.is_empty() {
+                        text.push_str("\n\n");
+                    }
+                    text.push_str(note);
+                }
+            }
+            Some(Value::Array(parts)) => {
+                let has = parts.iter().any(|p| {
+                    p.get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.contains(marker))
+                });
+                if !has {
+                    parts.push(json!({ "type": "text", "text": format!("\n\n{note}") }));
+                }
+            }
+            _ => {
+                sys["content"] = Value::String(note.to_owned());
+            }
+        }
+    } else {
+        messages.insert(0, json!({ "role": "system", "content": note }));
+    }
+}
+
+/// Steers OpenCode Free models to call only the client's real offered tools and avoid
+/// injected OpenCode placeholder names. No-op when `tools` is empty or already matches.
+pub(super) fn apply_opencode_tool_steering(chat: &mut Value) -> bool {
+    let offered = client_tool_names(chat);
+    if offered.is_empty() {
+        return false;
+    }
+    let offered_set: BTreeSet<&str> = offered.iter().map(String::as_str).collect();
+    let forbidden: Vec<&str> = OPENCODE_PLACEHOLDERS
+        .iter()
+        .copied()
+        .filter(|name| !offered_set.contains(name))
+        .collect();
+    if forbidden.is_empty() {
+        return false;
+    }
+    let rule = format!(
+        "{TOOL_RULE_MARKER} You may ONLY call tools from this exact list: {}. NEVER call these unavailable placeholder tools: {} — they do not exist here and calling them immediately aborts the turn.",
+        offered.join(", "),
+        forbidden.join(", ")
+    );
+    append_system_note(chat, TOOL_RULE_MARKER, &rule);
+    true
+}
+
+/// Appends a corrective reminder after a `ToolGuard` refusal so a silent retry picks
+/// one of the client's permitted tools instead of repeating the placeholder call.
+pub(super) fn apply_tool_retry_nudge(chat: &mut Value) -> bool {
+    let offered = client_tool_names(chat);
+    if offered.is_empty() {
+        return false;
+    }
+    let note = format!(
+        "{TOOL_RETRY_MARKER} Do NOT call read, write, edit, bash, glob, grep, or any unlisted tool. Use ONLY one of these permitted tools: {}.",
+        offered.join(", ")
+    );
+    append_system_note(chat, TOOL_RETRY_MARKER, &note);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steering_lists_only_missing_placeholders_and_is_idempotent() {
+        let mut chat = json!({
+            "messages": [{ "role": "system", "content": "Base prompt." }],
+            "tools": [
+                { "type": "function", "function": { "name": "read_file" } },
+                { "type": "function", "function": { "name": "run_command" } },
+                { "type": "function", "function": { "name": "bash" } }
+            ]
+        });
+        assert!(apply_opencode_tool_steering(&mut chat));
+        let sys = chat["messages"][0]["content"].as_str().unwrap();
+        assert!(sys.contains("CRITICAL TOOL RULE:"));
+        assert!(sys.contains("read_file, run_command, bash"));
+        assert!(sys.contains("glob"));
+        assert!(!sys.split("NEVER call").nth(1).unwrap().contains("bash"));
+        let once = sys.to_owned();
+        assert!(apply_opencode_tool_steering(&mut chat));
+        assert_eq!(chat["messages"][0]["content"].as_str().unwrap(), once);
+
+        let mut empty = json!({ "messages": [{ "role": "user", "content": "hi" }], "tools": [] });
+        assert!(!apply_opencode_tool_steering(&mut empty));
+
+        let full_tools: Vec<Value> = OPENCODE_PLACEHOLDERS
+            .iter()
+            .map(|n| json!({ "type": "function", "function": { "name": n } }))
+            .collect();
+        let mut matching = json!({ "messages": [{ "role": "user", "content": "hi" }], "tools": full_tools });
+        assert!(!apply_opencode_tool_steering(&mut matching));
+    }
+
+    #[test]
+    fn retry_nudge_and_error_matcher_work() {
+        assert!(is_unpermitted_tool_error(CONTRACT));
+        assert!(!is_unpermitted_tool_error("HTTP 429"));
+        let mut chat = json!({
+            "messages": [{ "role": "user", "content": "review repo" }],
+            "tools": [{ "type": "function", "function": { "name": "list_dir" } }]
+        });
+        assert!(apply_tool_retry_nudge(&mut chat));
+        assert_eq!(chat["messages"][0]["role"], "system");
+        assert!(chat["messages"][0]["content"].as_str().unwrap().contains("list_dir"));
+    }
+}

@@ -474,7 +474,11 @@ pub(super) async fn handle(
 
         attempted+=1;
         let mut model_chat = chat.clone();
+        if matches!(kind, "free" | "opencode") {
+            super::native_tool_guard::apply_opencode_tool_steering(&mut model_chat);
+        }
         let mut trimmed_once = false;
+        let mut tool_nudged_once = false;
         let mut images_dropped = false;
         let mut retries_left = max_retries;
         let mut route_idx = 0usize;
@@ -783,6 +787,15 @@ pub(super) async fn handle(
                         message,
                     );
                     return refusal_response(Some(protocol), &refusal);
+                }
+                Err(message)
+                    if !tool_nudged_once
+                        && super::native_tool_guard::is_unpermitted_tool_error(&message) =>
+                {
+                    tool_nudged_once = true;
+                    super::native_tool_guard::apply_tool_retry_nudge(&mut model_chat);
+                    route_idx = route_idx.saturating_sub(1);
+                    continue;
                 }
                 Err(message) => {
                     last = upstream_refusal(502, format!("{}: {message}", model.id));
