@@ -40,6 +40,7 @@ const SUBNET_COOLDOWN_MS: u64 = 30 * 60_000;
 const SPENT_TTL_MS: u64 = 6 * 3_600_000;
 const STANDBY_STALE_MS: u64 = 45 * 60_000;
 const MODEL_RECHECK_MS: u64 = 2 * 60_000;
+const SWEEP_DIAGNOSE_AFTER: u32 = 12;
 
 pub(super) fn wake_notify() -> &'static Notify {
     static WAKE: OnceLock<Notify> = OnceLock::new();
@@ -172,6 +173,7 @@ struct PoolRuntime {
     model_warning: String,
     model_warning_at: u64,
     zero_round_passes: usize,
+    consecutive_sweep_misses: u32,
     parked: usize,
     rotations: u64,
     recovered: u64,
@@ -199,6 +201,7 @@ impl Default for PoolRuntime {
             model_warning: String::new(),
             model_warning_at: 0,
             zero_round_passes: 0,
+            consecutive_sweep_misses: 0,
             parked: 0,
             rotations: 0,
             recovered: 0,
@@ -446,6 +449,7 @@ fn insert_working_locked(rt: &mut PoolRuntime, region: &str, latency_ms: u64, re
     if inserted {
         rt.backoff.reset();
         rt.zero_round_passes = rt.zero_round_passes.saturating_add(1);
+        rt.consecutive_sweep_misses = 0;
         if !take_active {
             sort_standby_locked(rt);
         }
@@ -661,6 +665,7 @@ pub fn stop_sync() {
     rt.model_warning.clear();
     rt.model_warning_at = 0;
     rt.zero_round_passes = 0;
+    rt.consecutive_sweep_misses = 0;
     rt.parked = 0;
     rt.last_action = "Stopped Auto-Pool".to_owned();
     drop(rt);

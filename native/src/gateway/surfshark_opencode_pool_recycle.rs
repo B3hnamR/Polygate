@@ -1,15 +1,19 @@
 //! Event-driven recycle/sweep loop, standby liveness & 45-min freshness guard,
 //! Stage 3 canary wakeup, and concurrent `buffer_unordered(4)` slot recycler
 //! for `surfshark_opencode_pool_worker.rs`.
-use super::super::deck::{PREFERRED_PROBE_MODEL, ProbeOutcome, RegionDeck, pick_probe_model, subnet_24};
+use super::super::deck::{
+    PREFERRED_PROBE_MODEL, ProbeOutcome, RegionDeck, pick_alternate_model, pick_probe_model,
+    subnet_24,
+};
 use super::super::{
     BURN_COOLDOWN_MS, MODEL_RECHECK_MS, NodeRole, PoolPhase, SPENT_TTL_MS, STANDBY_STALE_MS,
-    ServerSpec, demote_to_recycling_locked, insert_working_locked, mark_subnet_burned_locked,
-    promote_next_active_locked, runtime, sort_standby_locked, wake_notify, working_subnets_locked,
+    SWEEP_DIAGNOSE_AFTER, ServerSpec, demote_to_recycling_locked, insert_working_locked,
+    mark_subnet_burned_locked, promote_next_active_locked, runtime, sort_standby_locked,
+    wake_notify, working_subnets_locked,
 };
 use super::{
-    connect_spec, kill_untracked, new_node, park_all_nodes_locked, park_recycling_locked,
-    probe_opencode, same_epoch,
+    connect_spec, kill_untracked, kill_untracked_locked, new_node, park_all_nodes_locked,
+    park_recycling_locked, probe_opencode, same_epoch,
 };
 use crate::gateway::native_server::StandaloneState;
 use crate::gateway::native_surfshark::ROUTE_ID;
@@ -90,7 +94,7 @@ async fn run_canary(
     if rt.epoch != epoch {
         for (_, conn, _) in results {
             if let Some((port, _, child, conf)) = conn {
-                kill_untracked(child, conf, port);
+                kill_untracked_locked(&mut rt, child, conf, port);
             }
         }
         return;
@@ -109,7 +113,7 @@ async fn run_canary(
                 passed += 1;
             }
             (Some((port, _, child, conf_path)), _) => {
-                kill_untracked(child, conf_path, port);
+                kill_untracked_locked(&mut rt, child, conf_path, port);
             }
             (None, _) => {}
         }
@@ -563,7 +567,7 @@ async fn recycle_one(
             return;
         };
         if rt.epoch != epoch {
-            kill_untracked(child, conf_path, port);
+            kill_untracked_locked(&mut rt, child, conf_path, port);
             return;
         }
         let now = now_ms();
@@ -584,7 +588,7 @@ async fn recycle_one(
             None
         };
         if let Some(msg) = reason {
-            kill_untracked(child, conf_path, port);
+            kill_untracked_locked(&mut rt, child, conf_path, port);
             if let Some(node) = rt.nodes.get_mut(&target_spec.id) {
                 node.exit_ip = new_ip.clone();
                 node.subnet = new_sub.clone().unwrap_or_default();
@@ -629,7 +633,7 @@ async fn recycle_one(
         }
         ProbeOutcome::IpLimit { note } => {
             mark_spent(&state.backend.state_dir, ROUTE_ID, &new_ip, SPENT_TTL_MS, now);
-            if let Ok(mut rt) = runtime().lock()
+            let should_diag = if let Ok(mut rt) = runtime().lock()
                 && rt.epoch == epoch
             {
                 mark_subnet_burned_locked(&mut rt, &new_ip, now);
@@ -639,6 +643,13 @@ async fn recycle_one(
                     node.note = format!("{note} · will swap region");
                     node.updated_at = now;
                 }
+                rt.consecutive_sweep_misses = rt.consecutive_sweep_misses.saturating_add(1);
+                rt.active.is_none() && rt.consecutive_sweep_misses >= SWEEP_DIAGNOSE_AFTER
+            } else {
+                false
+            };
+            if should_diag {
+                diagnose_mid_sweep(state, &target_spec.id, port, probe_model, epoch).await;
             }
         }
         ProbeOutcome::ModelNotFound { note } => {
@@ -658,15 +669,80 @@ async fn recycle_one(
             }
         }
         ProbeOutcome::Transient { note, .. } => {
-            if let Ok(mut rt) = runtime().lock()
+            let should_diag = if let Ok(mut rt) = runtime().lock()
                 && rt.epoch == epoch
-                && let Some(node) = rt.nodes.get_mut(&target_spec.id)
             {
-                node.role = NodeRole::Recycling;
-                node.reconnect_attempts = attempts.saturating_add(1);
-                node.note = format!("{note} · will retry/swap");
-                node.updated_at = now;
+                if let Some(node) = rt.nodes.get_mut(&target_spec.id) {
+                    node.role = NodeRole::Recycling;
+                    node.reconnect_attempts = attempts.saturating_add(1);
+                    node.note = format!("{note} · will retry/swap");
+                    node.updated_at = now;
+                }
+                rt.consecutive_sweep_misses = rt.consecutive_sweep_misses.saturating_add(1);
+                rt.active.is_none() && rt.consecutive_sweep_misses >= SWEEP_DIAGNOSE_AFTER
+            } else {
+                false
+            };
+            if should_diag {
+                diagnose_mid_sweep(state, &target_spec.id, port, probe_model, epoch).await;
             }
+        }
+    }
+}
+
+/// Mid-sweep uniform-failure diagnosis: after `SWEEP_DIAGNOSE_AFTER` consecutive misses
+/// with no active exit, tests 1 alternate active free model before either switching
+/// models or backing off cleanly instead of burning all remaining regions.
+async fn diagnose_mid_sweep(
+    state: &StandaloneState,
+    sample_id: &str,
+    sample_port: u16,
+    current_model: &str,
+    epoch: u64,
+) {
+    let models = state.providers.opencode.active_free_models();
+    let Some(alt_model) = pick_alternate_model(&models, current_model) else {
+        return;
+    };
+    let outcome = probe_opencode(state, sample_port, &alt_model).await;
+    if !same_epoch(epoch) {
+        return;
+    }
+    let now = now_ms();
+    let Ok(mut rt) = runtime().lock() else {
+        return;
+    };
+    if rt.epoch != epoch || rt.active.is_some() || rt.consecutive_sweep_misses < SWEEP_DIAGNOSE_AFTER {
+        return;
+    }
+    match outcome {
+        ProbeOutcome::Ok { latency_ms } => {
+            rt.model_warning = format!(
+                "{current_model} appears globally limited right now; {alt_model} passed on {sample_id}."
+            );
+            rt.model_warning_at = now;
+            rt.probe_model = alt_model.clone();
+            rt.consecutive_sweep_misses = 0;
+            insert_working_locked(&mut rt, sample_id, latency_ms, true);
+            rt.last_action = format!("Switched probe to {alt_model} after {SWEEP_DIAGNOSE_AFTER} misses");
+        }
+        ProbeOutcome::IpLimit { .. } | ProbeOutcome::Transient { .. } => {
+            let misses = rt.consecutive_sweep_misses;
+            rt.consecutive_sweep_misses = 0;
+            rt.parked = park_all_nodes_locked(&mut rt);
+            let delay = rt.backoff.trigger(
+                format!("No working OpenCode exit after {misses} consecutive misses (primary & {alt_model} both failed)"),
+                true,
+                now,
+            );
+            rt.phase = PoolPhase::Backoff;
+            rt.last_action = format!(
+                "{misses} consecutive misses (alt {alt_model} also failed) · backing off {}s",
+                delay / 1000
+            );
+        }
+        ProbeOutcome::ModelNotFound { .. } => {
+            rt.consecutive_sweep_misses = 0;
         }
     }
 }

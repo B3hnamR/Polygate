@@ -232,6 +232,8 @@ fn is_model_not_found(status: u16, body_text: &str) -> bool {
 }
 
 pub(super) async fn probe_opencode(state: &StandaloneState, port: u16, model: &str) -> ProbeOutcome {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static PROBE_SEQ: AtomicU64 = AtomicU64::new(1);
     let started = Instant::now();
     let body = json!({
         "model": model,
@@ -241,10 +243,16 @@ pub(super) async fn probe_opencode(state: &StandaloneState, port: u16, model: &s
     let exit = Exit::Proxy {
         url: format!("socks5h://127.0.0.1:{port}"),
     };
+    let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut headers = BTreeMap::new();
+    headers.insert(
+        "x-session-id".to_owned(),
+        format!("ss-pool-{}-{port}-{seq}", now_ms()),
+    );
     let send = state
         .providers
         .opencode
-        .send_chat(exit, "cli", "polygate", BTreeMap::new(), body, now_ms());
+        .send_chat(exit, "cli", "polygate", headers, body, now_ms());
     let (resp, prep, _) = match tokio::time::timeout(Duration::from_secs(25), send).await {
         Ok(Ok(t)) => t,
         Ok(Err(code)) => {
@@ -356,6 +364,20 @@ pub(super) fn kill_untracked(mut child: Child, conf_path: PathBuf, port: u16) {
     let _ = child.start_kill();
     let _ = std::fs::remove_file(&conf_path);
     release_port(port);
+}
+
+/// Safe cleanup variant for callers that already hold `runtime().lock()` (avoids deadlock).
+pub(super) fn kill_untracked_locked(
+    rt: &mut super::PoolRuntime,
+    mut child: Child,
+    conf_path: PathBuf,
+    port: u16,
+) {
+    let _ = child.start_kill();
+    let _ = std::fs::remove_file(&conf_path);
+    if port > 0 {
+        rt.used_ports.remove(&port);
+    }
 }
 
 pub(super) fn start_background(state: StandaloneState) -> Result<(), String> {

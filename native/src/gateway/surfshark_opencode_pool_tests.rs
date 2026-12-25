@@ -180,3 +180,43 @@ fn cfg_clamping_and_header_summary() {
     assert_eq!(hs["standbyTarget"], 8);
     stop_sync();
 }
+
+#[tokio::test]
+async fn kill_untracked_locked_releases_port_without_deadlock() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    stop_sync();
+    let dir = tempfile::tempdir().unwrap();
+    let conf = dir.path().join("dummy.conf");
+    std::fs::write(&conf, "test").unwrap();
+    let child = tokio::process::Command::new(if cfg!(windows) { "cmd" } else { "sleep" })
+        .args(if cfg!(windows) { vec!["/c", "ping -n 10 127.0.0.1 >nul"] } else { vec!["10"] })
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    {
+        let mut rt = runtime().lock().unwrap();
+        rt.used_ports.insert(47699);
+        worker::kill_untracked_locked(&mut rt, child, conf.clone(), 47699);
+        assert!(!rt.used_ports.contains(&47699));
+    }
+    assert!(!conf.exists());
+    stop_sync();
+}
+
+#[test]
+fn consecutive_sweep_misses_resets_on_working_insert() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    stop_sync();
+    {
+        let mut rt = runtime().lock().unwrap();
+        rt.running = true;
+        rt.consecutive_sweep_misses = SWEEP_DIAGNOSE_AFTER;
+        rt.nodes.insert("r1".into(), test_node("r1", 47601, "9.9.9.9", NodeRole::Testing, 0));
+        insert_working_locked(&mut rt, "r1", 800, true);
+        assert_eq!(rt.consecutive_sweep_misses, 0);
+        rt.consecutive_sweep_misses = 5;
+    }
+    stop_sync();
+    assert_eq!(runtime().lock().unwrap().consecutive_sweep_misses, 0);
+}
