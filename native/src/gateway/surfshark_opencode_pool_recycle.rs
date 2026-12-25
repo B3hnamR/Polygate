@@ -3,7 +3,7 @@
 //! for `surfshark_opencode_pool_worker.rs`.
 use super::super::deck::{
     PREFERRED_PROBE_MODEL, ProbeOutcome, RegionDeck, pick_alternate_model, pick_probe_model,
-    subnet_24,
+    subnet_24, summarize_failures,
 };
 use super::super::{
     BURN_COOLDOWN_MS, MODEL_RECHECK_MS, NodeRole, PoolPhase, SPENT_TTL_MS, STANDBY_STALE_MS,
@@ -100,6 +100,7 @@ async fn run_canary(
         }
         return;
     }
+    let mut failed_outcomes = Vec::new();
     for (spec, conn, outcome) in results {
         match (conn, outcome) {
             (Some((port, ip, child, conf_path)), ProbeOutcome::Ok { latency_ms }) => {
@@ -113,10 +114,13 @@ async fn run_canary(
                 insert_working_locked(&mut rt, &spec.id, latency_ms, true);
                 passed += 1;
             }
-            (Some((port, _, child, conf_path)), _) => {
+            (Some((port, _, child, conf_path)), outcome) => {
                 kill_untracked_locked(&mut rt, child, conf_path, port);
+                failed_outcomes.push(outcome);
             }
-            (None, _) => {}
+            (None, outcome) => {
+                failed_outcomes.push(outcome);
+            }
         }
     }
     if passed > 0 {
@@ -129,13 +133,22 @@ async fn run_canary(
         };
         rt.last_action = format!("Canary recovered ({passed} working) · resuming pool refill");
     } else {
-        let delay = rt.backoff.trigger(
-            format!("Canary check failed (0/{tested} passed)"),
-            true,
-            now,
-        );
+        let summary = summarize_failures(failed_outcomes.iter());
+        let detail = if summary.is_empty() {
+            format!("Canary check failed (0/{tested} passed)")
+        } else {
+            format!("Canary check failed (0/{tested} passed: {summary})")
+        };
+        let delay = rt.backoff.trigger(detail, true, now);
         rt.phase = PoolPhase::Backoff;
-        rt.last_action = format!("Canary 0/{tested} passed · backing off {}s", delay / 1000);
+        rt.last_action = if summary.is_empty() {
+            format!("Canary 0/{tested} passed · backing off {}s", delay / 1000)
+        } else {
+            format!(
+                "Canary 0/{tested} passed ({summary}) · backing off {}s",
+                delay / 1000
+            )
+        };
     }
 }
 
@@ -147,11 +160,18 @@ pub(super) async fn recycle_loop(
     address: String,
     epoch: u64,
 ) {
+    let mut fast_sweep = false;
     loop {
+        let wait = if fast_sweep {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_secs(4)
+        };
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(4)) => {}
+            _ = tokio::time::sleep(wait) => {}
             _ = wake_notify().notified() => {}
         }
+        fast_sweep = false;
         if !same_epoch(epoch) {
             break;
         }
@@ -262,12 +282,13 @@ pub(super) async fn recycle_loop(
                     } else {
                         PoolPhase::Running
                     };
+                    let batch_limit = if rt.active.is_none() { 8 } else { 4 };
                     let missing = rt.size.saturating_sub(rt.nodes.len());
                     let mut exhaust_msg = None;
                     if missing > 0 {
                         let mut in_use: HashSet<String> = rt.nodes.keys().cloned().collect();
                         let burned = rt.burned_regions.clone();
-                        let add_n = missing.min(4);
+                        let add_n = missing.min(batch_limit);
                         let empty_working = rt.active.is_none() && rt.standby.is_empty();
                         let mut zero_passes = rt.zero_round_passes;
                         let mut to_insert = Vec::new();
@@ -307,23 +328,14 @@ pub(super) async fn recycle_loop(
                             .values()
                             .filter(|n| n.role == NodeRole::Recycling && n.drain_until <= now)
                             .map(|n| n.spec.id.clone())
-                            .take(4)
+                            .take(batch_limit)
                             .collect();
                         let mut freed_ports = Vec::new();
                         let mut picks = Vec::new();
                         for id in ids {
-                            let old_sub_burned = rt
-                                .nodes
-                                .get(&id)
-                                .and_then(|n| subnet_24(&n.exit_ip))
-                                .is_some_and(|s| {
-                                    rt.burned_subnets.get(&s).is_some_and(|&u| u > now)
-                                });
                             if let Some(node) = rt.nodes.get_mut(&id) {
                                 let old_ip = node.exit_ip.clone();
-                                let swap = node.reconnect_attempts >= 1
-                                    || node.same_ip_count >= 1
-                                    || old_sub_burned;
+                                let swap = node.reconnect_attempts >= 1 || node.same_ip_count >= 1;
                                 let old_port = node.port;
                                 node.kill_and_clean();
                                 if old_port > 0 {
@@ -452,6 +464,7 @@ pub(super) async fn recycle_loop(
             continue;
         }
 
+        let concurrency = batch.len().clamp(1, 8);
         let futs = batch.into_iter().map(|(old_spec, old_ip, attempts, same_ip_cnt, swap)| {
             let (st, wp, td, pk, ad, m) = (
                 state.clone(),
@@ -465,7 +478,13 @@ pub(super) async fn recycle_loop(
                 recycle_one(&st, &wp, &td, &pk, &ad, &m, old_spec, old_ip, attempts, same_ip_cnt, swap, epoch).await;
             }
         });
-        let _: Vec<()> = stream::iter(futs).buffer_unordered(4).collect().await;
+        let _: Vec<()> = stream::iter(futs).buffer_unordered(concurrency).collect().await;
+        fast_sweep = runtime().lock().ok().is_some_and(|rt| {
+            rt.epoch == epoch
+                && rt.running
+                && rt.phase == PoolPhase::Sweeping
+                && rt.active.is_none()
+        });
     }
 }
 
@@ -634,23 +653,21 @@ async fn recycle_one(
         }
         ProbeOutcome::IpLimit { note } => {
             mark_spent(&state.backend.state_dir, ROUTE_ID, &new_ip, SPENT_TTL_MS, now);
-            let should_diag = if let Ok(mut rt) = runtime().lock()
+            if let Ok(mut rt) = runtime().lock()
                 && rt.epoch == epoch
             {
                 mark_subnet_burned_locked(&mut rt, &new_ip, now);
                 if let Some(node) = rt.nodes.get_mut(&target_spec.id) {
                     node.role = NodeRole::Recycling;
-                    node.reconnect_attempts = 1;
-                    node.note = format!("{note} · will swap region");
+                    if swap {
+                        node.reconnect_attempts = 0;
+                        node.note = format!("{note} · will reconnect once for fresh IP");
+                    } else {
+                        node.reconnect_attempts = 1;
+                        node.note = format!("{note} · will swap region");
+                    }
                     node.updated_at = now;
                 }
-                rt.consecutive_sweep_misses = rt.consecutive_sweep_misses.saturating_add(1);
-                rt.active.is_none() && rt.consecutive_sweep_misses >= SWEEP_DIAGNOSE_AFTER
-            } else {
-                false
-            };
-            if should_diag {
-                diagnose_mid_sweep(state, &target_spec.id, port, probe_model, epoch).await;
             }
         }
         ProbeOutcome::ModelNotFound { note } => {
@@ -727,22 +744,22 @@ async fn diagnose_mid_sweep(
             insert_working_locked(&mut rt, sample_id, latency_ms, true);
             rt.last_action = format!("Switched probe to {alt_model} after {SWEEP_DIAGNOSE_AFTER} misses");
         }
-        ProbeOutcome::IpLimit { .. } | ProbeOutcome::Transient { .. } => {
+        ProbeOutcome::Transient { note, .. } => {
             let misses = rt.consecutive_sweep_misses;
             rt.consecutive_sweep_misses = 0;
             rt.parked = park_all_nodes_locked(&mut rt);
             let delay = rt.backoff.trigger(
-                format!("No working OpenCode exit after {misses} consecutive misses (primary & {alt_model} both failed)"),
+                format!("OpenCode Free returned transient errors on {misses} consecutive nodes ({note})"),
                 true,
                 now,
             );
             rt.phase = PoolPhase::Backoff;
             rt.last_action = format!(
-                "{misses} consecutive misses (alt {alt_model} also failed) · backing off {}s",
+                "{misses} consecutive transient failures ({note}) · backing off {}s",
                 delay / 1000
             );
         }
-        ProbeOutcome::ModelNotFound { .. } => {
+        ProbeOutcome::IpLimit { .. } | ProbeOutcome::ModelNotFound { .. } => {
             rt.consecutive_sweep_misses = 0;
         }
     }

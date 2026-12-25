@@ -262,3 +262,58 @@ async fn demoted_live_active_sets_drain_grace_and_skips_park() {
     }
     stop_sync();
 }
+
+#[test]
+fn initial_backoff_only_on_all_transient_and_failure_summary() {
+    use deck::{ProbeOutcome, should_backoff_on_initial_zero, summarize_failures};
+
+    let all_limits: Vec<ProbeOutcome> = (0..20)
+        .map(|_| ProbeOutcome::IpLimit {
+            note: "429 FreeUsageLimitError".to_owned(),
+        })
+        .collect();
+    assert!(!should_backoff_on_initial_zero(&all_limits));
+    assert_eq!(summarize_failures(all_limits.iter()), "20× 429 limit");
+
+    let mixed = vec![
+        ProbeOutcome::IpLimit {
+            note: "429 FreeUsageLimitError".to_owned(),
+        },
+        ProbeOutcome::IpLimit {
+            note: "429 FreeUsageLimitError".to_owned(),
+        },
+        ProbeOutcome::IpLimit {
+            note: "429 FreeUsageLimitError".to_owned(),
+        },
+        ProbeOutcome::Transient {
+            status: 0,
+            note: "Timeout".to_owned(),
+        },
+        ProbeOutcome::Transient {
+            status: 0,
+            note: "Timeout".to_owned(),
+        },
+    ];
+    assert!(!should_backoff_on_initial_zero(&mixed));
+    assert_eq!(
+        summarize_failures(mixed.iter()),
+        "3× 429 limit, 2× Timeout"
+    );
+
+    let three_transient: Vec<ProbeOutcome> = (0..3)
+        .map(|_| ProbeOutcome::Transient {
+            status: 502,
+            note: "HTTP 502".to_owned(),
+        })
+        .collect();
+    assert!(!should_backoff_on_initial_zero(&three_transient));
+
+    let four_transient: Vec<ProbeOutcome> = (0..4)
+        .map(|_| ProbeOutcome::Transient {
+            status: 503,
+            note: "HTTP 503".to_owned(),
+        })
+        .collect();
+    assert!(should_backoff_on_initial_zero(&four_transient));
+    assert_eq!(summarize_failures(four_transient.iter()), "4× HTTP 503");
+}

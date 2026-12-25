@@ -5,7 +5,8 @@
 mod recycle;
 use recycle::recycle_loop;
 use super::deck::{
-    ProbeOutcome, RegionDeck, pick_alternate_model, pick_probe_model, subnet_24,
+    ProbeOutcome, RegionDeck, pick_alternate_model, pick_probe_model,
+    should_backoff_on_initial_zero, subnet_24, summarize_failures,
 };
 use super::{
     DEFAULT_ADDRESS, NodeRole, POOL_PORT_BASE, PoolNode, PoolPhase, SPENT_TTL_MS, ServerSpec,
@@ -565,86 +566,81 @@ pub(super) fn start_background(state: StandaloneState) -> Result<(), String> {
             .filter(|(_, _, o)| matches!(o, ProbeOutcome::Ok { .. }))
             .count();
         let tested_cnt = probed.len();
-        let all_transient = tested_cnt > 0
-            && probed
-                .iter()
-                .all(|(_, _, o)| matches!(o, ProbeOutcome::Transient { .. }));
+        let outcomes: Vec<ProbeOutcome> = probed.iter().map(|(_, _, o)| o.clone()).collect();
+        let fail_summary = summarize_failures(outcomes.iter());
+        let all_transient = should_backoff_on_initial_zero(&outcomes);
         let now = now_ms();
 
-        // Stage 1: Uniform 0/N failure diagnosis (avoid wrongly burning 6h marks during outages).
+        // Stage 1: Only enter Backoff immediately on uniform transient outages across all tested nodes.
+        // 429 FreeUsageLimitError waves keep sweeping the full 142-region shuffled deck instead.
         if ok_cnt == 0 && tested_cnt >= 4 {
-            let models = state.providers.opencode.active_free_models();
-            if let Some(alt_model) = pick_alternate_model(&models, &active_probe)
-                && let Some((sample_id, sample_port, _)) = probed.first().cloned()
-            {
-                match probe_opencode(&state, sample_port, &alt_model).await {
-                    ProbeOutcome::Ok { latency_ms } => {
-                        if let Ok(mut rt) = runtime().lock()
-                            && rt.epoch == epoch
-                        {
-                            rt.model_warning = format!(
-                                "{active_probe} appears globally limited right now; {alt_model} passed on {sample_id}."
-                            );
-                            rt.model_warning_at = now;
-                            rt.probe_model = alt_model.clone();
-                            insert_working_locked(&mut rt, &sample_id, latency_ms, false);
-                            for (id, _, _) in &probed {
-                                if id != &sample_id {
-                                    let _ = demote_to_recycling_locked(
-                                        &mut rt,
-                                        id,
-                                        &format!("Primary model limited · re-testing with {alt_model}"),
-                                    );
-                                }
-                            }
-                            rt.phase = PoolPhase::Sweeping;
-                            rt.last_action = format!(
-                                "Primary model limited; using {alt_model} & sweeping remaining locations"
-                            );
-                        }
-                    }
-                    ProbeOutcome::IpLimit { .. } | ProbeOutcome::Transient { .. } => {
-                        if let Ok(mut rt) = runtime().lock()
-                            && rt.epoch == epoch
-                        {
-                            rt.parked = park_all_nodes_locked(&mut rt);
-                            let delay = rt.backoff.trigger(
-                                "OpenCode Free appears globally rate-limited or degraded".to_owned(),
-                                true,
-                                now,
-                            );
-                            rt.phase = PoolPhase::Backoff;
-                            rt.last_action = format!(
-                                "Global OpenCode limit/outage detected (0/{tested_cnt} passed) · backing off {}s",
-                                delay / 1000
-                            );
-                        }
-                    }
-                    ProbeOutcome::ModelNotFound { .. } => {
-                        enter_sweep_after_initial(&state, &probed, now, epoch, true);
-                    }
-                }
-            } else if all_transient {
+            if all_transient {
                 if let Ok(mut rt) = runtime().lock()
                     && rt.epoch == epoch
                 {
                     rt.parked = park_all_nodes_locked(&mut rt);
                     let delay = rt.backoff.trigger(
-                        "OpenCode Free returned transient errors on all tested nodes".to_owned(),
+                        format!(
+                            "OpenCode Free failed on all {tested_cnt} tested nodes ({fail_summary})"
+                        ),
                         true,
                         now,
                     );
                     rt.phase = PoolPhase::Backoff;
                     rt.last_action = format!(
-                        "All {tested_cnt} probes hit transient errors · backing off {}s",
+                        "All {tested_cnt} probes failed ({fail_summary}) · backing off {}s",
                         delay / 1000
                     );
                 }
             } else {
-                enter_sweep_after_initial(&state, &probed, now, epoch, true);
+                let mut switched_model = false;
+                let models = state.providers.opencode.active_free_models();
+                if let Some(alt_model) = pick_alternate_model(&models, &active_probe)
+                    && let Some((sample_id, sample_port, _)) = probed.first().cloned()
+                    && let ProbeOutcome::Ok { latency_ms } =
+                        probe_opencode(&state, sample_port, &alt_model).await
+                    && let Ok(mut rt) = runtime().lock()
+                    && rt.epoch == epoch
+                {
+                    rt.model_warning = format!(
+                        "{active_probe} appears globally limited right now; {alt_model} passed on {sample_id}."
+                    );
+                    rt.model_warning_at = now;
+                    rt.probe_model = alt_model.clone();
+                    insert_working_locked(&mut rt, &sample_id, latency_ms, false);
+                    for (id, _, _) in &probed {
+                        if id != &sample_id {
+                            let _ = demote_to_recycling_locked(
+                                &mut rt,
+                                id,
+                                &format!("Primary model limited · re-testing with {alt_model}"),
+                            );
+                        }
+                    }
+                    rt.phase = PoolPhase::Sweeping;
+                    rt.last_action = format!(
+                        "Primary model limited; using {alt_model} & sweeping remaining locations"
+                    );
+                    switched_model = true;
+                }
+                if !switched_model {
+                    enter_sweep_after_initial(
+                        &state,
+                        &probed,
+                        now,
+                        epoch,
+                        true,
+                        Some(&fail_summary),
+                    );
+                }
             }
         } else {
-            enter_sweep_after_initial(&state, &probed, now, epoch, ok_cnt == 0);
+            let summary_opt = if ok_cnt == 0 && !fail_summary.is_empty() {
+                Some(fail_summary.as_str())
+            } else {
+                None
+            };
+            enter_sweep_after_initial(&state, &probed, now, epoch, ok_cnt == 0, summary_opt);
         }
 
         recycle_loop(state, wireproxy, tmp_dir, private_key, address, epoch).await;
@@ -658,6 +654,7 @@ fn enter_sweep_after_initial(
     now: u64,
     epoch: u64,
     is_sweep: bool,
+    fail_summary: Option<&str>,
 ) {
     let mut ok_cnt = 0usize;
     let mut seen_working_subs: HashSet<String> = HashSet::new();
@@ -725,14 +722,24 @@ fn enter_sweep_after_initial(
     } else {
         PoolPhase::Running
     };
-    rt.last_action = format!(
-        "Initial scan done: {ok_cnt} working, {} in waiting bench{}",
-        rt.standby.len(),
-        if rt.phase == PoolPhase::StandbyFull {
-            format!(" ({} extra slots parked)", rt.parked)
-        } else {
-            String::new()
-        }
-    );
+    rt.last_action = if ok_cnt == 0
+        && !probed.is_empty()
+        && let Some(s) = fail_summary.filter(|s| !s.is_empty())
+    {
+        format!(
+            "Initial wave: 0/{} passed ({s}) · sweeping remaining locations…",
+            probed.len()
+        )
+    } else {
+        format!(
+            "Initial scan done: {ok_cnt} working, {} in waiting bench{}",
+            rt.standby.len(),
+            if rt.phase == PoolPhase::StandbyFull {
+                format!(" ({} extra slots parked)", rt.parked)
+            } else {
+                String::new()
+            }
+        )
+    };
 }
 

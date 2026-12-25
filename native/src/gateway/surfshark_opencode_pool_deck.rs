@@ -228,3 +228,52 @@ pub(super) enum ProbeOutcome {
     ModelNotFound { note: String },
     Transient { status: u16, note: String },
 }
+
+/// Returns true only when an initial wave has at least 4 results and every single
+/// one is a `Transient` failure (real outage/transport/5xx), never on 429 `IpLimit`s.
+pub(super) fn should_backoff_on_initial_zero(outcomes: &[ProbeOutcome]) -> bool {
+    outcomes.len() >= 4
+        && outcomes
+            .iter()
+            .all(|o| matches!(o, ProbeOutcome::Transient { .. }))
+}
+
+/// Summarizes failed probe outcomes into up to 3 concise, deterministic count buckets
+/// (descending count, then label), e.g. `"20× 429 limit"` or `"3× 429 limit, 2× Timeout"`.
+pub(super) fn summarize_failures<'a, I: IntoIterator<Item = &'a ProbeOutcome>>(
+    outcomes: I,
+) -> String {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for outcome in outcomes {
+        let label = match outcome {
+            ProbeOutcome::Ok { .. } => continue,
+            ProbeOutcome::IpLimit { .. } => "429 limit".to_owned(),
+            ProbeOutcome::ModelNotFound { .. } => "model unavailable".to_owned(),
+            ProbeOutcome::Transient { status, note } => {
+                if *status == 0 || *status == 200 {
+                    let trimmed = note.trim();
+                    if trimmed.is_empty() {
+                        format!("HTTP {status}")
+                    } else {
+                        trimmed.to_owned()
+                    }
+                } else {
+                    format!("HTTP {status}")
+                }
+            }
+        };
+        *counts.entry(label).or_insert(0) += 1;
+    }
+    if counts.is_empty() {
+        return String::new();
+    }
+    let mut buckets: Vec<(usize, String)> =
+        counts.into_iter().map(|(label, n)| (n, label)).collect();
+    buckets.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    buckets
+        .into_iter()
+        .take(3)
+        .map(|(n, label)| format!("{n}× {label}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
