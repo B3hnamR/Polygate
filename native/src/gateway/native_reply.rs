@@ -35,6 +35,7 @@ pub(super) type OnEnd = Box<dyn FnOnce(Ending, Usage) + Send>;
 /// Line-based observer: bytes pass through unchanged unless a tool guard has to
 /// restore names. It holds partial lines so split UTF-8 survives framing.
 pub(super) struct Observer {
+    public_model:Option<String>,
     line: Vec<u8>,
     guard: Option<ToolGuard>,
     asked: usize,
@@ -54,6 +55,7 @@ pub(super) struct Observer {
 impl Observer {
     pub fn new(asked: usize, guard: Option<ToolGuard>) -> Self {
         Self {
+            public_model:None,
             line: Vec::new(),
             guard,
             asked: asked.max(1),
@@ -232,6 +234,7 @@ impl Observer {
             out.extend_from_slice(&line);
             return;
         };
+        if let Some(model)=&self.public_model && chunk.is_object() && chunk["error"].is_null(){chunk["model"]=json!(model);}
         if !chunk["error"].is_null() {
             let error = &chunk["error"];
             self.error = Some(
@@ -256,6 +259,7 @@ impl Observer {
             return self.fail(EXCEEDED, out);
         }
         match self.guard.as_mut().map(|g| g.feed(&mut chunk)) {
+            None if self.public_model.is_some()=>out.extend_from_slice(format!("data: {chunk}\n").as_bytes()),
             None => out.extend_from_slice(&line),
             Some(Ok(true)) => out.extend_from_slice(format!("data: {chunk}\n\n").as_bytes()),
             Some(Ok(false)) => {}
@@ -336,6 +340,8 @@ pub(super) fn relay(
     idle: Duration,
     on_end: OnEnd,
 ) -> Body {
+    let mut observer=observer;
+    if format.is_none(){observer.public_model=Some(model.into());}
     let relay = Relay {
         source: chat.into_data_stream(),
         observer: observer.on_end(on_end),
@@ -537,3 +543,12 @@ pub(super) fn json_as_stream(raw: &str) -> Result<String, String> {
 #[cfg(test)]
 #[path = "native_reply_tests.rs"]
 mod tests;
+
+#[tokio::test]
+async fn chat_relay_reports_public_model_in_sse(){
+ let input=Body::from("data: {\"model\":\"remote\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+ let out=relay(input,Observer::new(1,None),None,"p/model",Duration::from_secs(2),Box::new(|_,_|{}));
+ let bytes=axum::body::to_bytes(out,4096).await.unwrap();
+ let result=std::str::from_utf8(&bytes).unwrap();
+ assert!(result.contains("p/model")&&!result.contains("remote"));
+}
