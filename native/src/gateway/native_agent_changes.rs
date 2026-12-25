@@ -1,7 +1,7 @@
 //! Per-session file change snapshots and safe sandboxed undo store
 //! persisted under `state/agent/changes/<session_id>.json`.
 use super::native_agent_events;
-use super::native_agent_tools::resolve_sandboxed;
+use super::native_agent_tools::{self, resolve_sandboxed};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
@@ -90,9 +90,25 @@ pub fn apply_write(
     args: &Value,
     backup: bool,
 ) -> Result<Value, String> {
+    apply_write_with_access(dir, sid, turn, root, rel, tool, args, backup, false, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_write_with_access(
+    dir: &Path,
+    sid: &str,
+    turn: &str,
+    root: &Path,
+    rel: &str,
+    tool: &str,
+    args: &Value,
+    backup: bool,
+    allow_external: bool,
+    state_dir: Option<&Path>,
+) -> Result<Value, String> {
     let _guard = WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
-    let path = resolve_sandboxed(&root, rel)?;
+    let (path, is_external) = native_agent_tools::resolve_path(&root, rel, allow_external, state_dir)?;
     let before = current(&path)?;
     let replacement;
     let content = if tool == "edit_file" {
@@ -110,12 +126,18 @@ pub fn apply_write(
     } else {
         args["content"].as_str().ok_or("Missing file content")?
     };
-    if !backup {
+    if !backup || is_external {
         if current(&path)? != before {
             return Err("File changed before write".into());
         }
-        return super::native_agent_tools::write_file_tool(&root, rel, content)
-            .map_err(str::to_owned);
+        return native_agent_tools::write_file_with_access(
+            &root,
+            rel,
+            content,
+            allow_external,
+            state_dir,
+        )
+        .map_err(str::to_owned);
     }
     let mut list = load_snapshots(dir, sid);
     let original = list.clone();

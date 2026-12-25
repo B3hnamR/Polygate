@@ -3,14 +3,28 @@
 #![allow(dead_code)]
 use super::native_agent_loop::AgentPolicy;
 use super::native_agent_tools;
+use super::native_mcp_http::agent_tool_allowed;
+use super::native_server::StandaloneState;
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::{Arc, atomic::AtomicBool};
 
 pub async fn execute_tool(
     workspace_root: &Path,
     policy: &AgentPolicy,
     name: &str,
     args: &Value,
+) -> Result<Value, String> {
+    execute_tool_with_access(workspace_root, policy, name, args, false, None).await
+}
+
+pub async fn execute_tool_with_access(
+    workspace_root: &Path,
+    policy: &AgentPolicy,
+    name: &str,
+    args: &Value,
+    allow_external: bool,
+    state_dir: Option<&Path>,
 ) -> Result<Value, String> {
     if !policy.tool_permitted(name) {
         return Err(format!("Tool denied by policy: {name}"));
@@ -26,12 +40,23 @@ pub async fn execute_tool(
                 .get("limit")
                 .and_then(Value::as_u64)
                 .map(|v| v as usize);
-            native_agent_tools::read_file_tool(workspace_root, rel, offset, limit)
-                .map_err(str::to_owned)
+            if allow_external {
+                native_agent_tools::read_file_with_access(
+                    workspace_root,
+                    rel,
+                    offset,
+                    limit,
+                    true,
+                    state_dir,
+                )
+            } else {
+                native_agent_tools::read_file_tool(workspace_root, rel, offset, limit)
+            }
+            .map_err(str::to_owned)
         }
         "write_file" | "write" | "edit_file" => {
             let rel = args["path"].as_str().ok_or("Missing path")?;
-            super::native_agent_changes::apply_write(
+            super::native_agent_changes::apply_write_with_access(
                 workspace_root,
                 "",
                 "",
@@ -40,18 +65,36 @@ pub async fn execute_tool(
                 name,
                 args,
                 false,
+                allow_external,
+                state_dir,
             )
         }
         "list_dir" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
-            native_agent_tools::list_dir_tool(workspace_root, rel).map_err(str::to_owned)
+            if allow_external {
+                native_agent_tools::list_dir_with_access(workspace_root, rel, true, state_dir)
+            } else {
+                native_agent_tools::list_dir_tool(workspace_root, rel)
+            }
+            .map_err(str::to_owned)
         }
         "search_text" | "grep" => {
             let query = args.get("query").and_then(Value::as_str).unwrap_or("");
             let subpath = args.get("path").and_then(Value::as_str).unwrap_or(".");
             let max_hits = args.get("maxHits").and_then(Value::as_u64).unwrap_or(50) as usize;
-            native_agent_tools::search_text_in_tool(workspace_root, subpath, query, max_hits)
-                .map_err(str::to_owned)
+            if allow_external {
+                native_agent_tools::search_text_with_access(
+                    workspace_root,
+                    subpath,
+                    query,
+                    max_hits,
+                    true,
+                    state_dir,
+                )
+            } else {
+                native_agent_tools::search_text_in_tool(workspace_root, subpath, query, max_hits)
+            }
+            .map_err(str::to_owned)
         }
         "run_command" => {
             let program = args.get("program").and_then(Value::as_str).unwrap_or("");
@@ -80,26 +123,178 @@ pub async fn execute_tool(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn execute_turn_tool(
+    state: &StandaloneState,
+    settings: &Value,
+    session_id: &str,
+    turn_id: &str,
+    workspace_folder: Option<&str>,
+    mode: &str,
+    policy: &AgentPolicy,
+    tool_name: &str,
+    args: &Value,
+    canceled: &Arc<AtomicBool>,
+) -> Result<Value, String> {
+    if let Some(exposed) = tool_name.strip_prefix("mcp__") {
+        let Some(spec) = state.mcp.resolve_tool(exposed) else {
+            return Err(format!("Unknown MCP tool: {exposed}"));
+        };
+        if !agent_tool_allowed(settings, &spec.server_id, &spec.name) {
+            return Err(format!("MCP tool not consented for agent: {exposed}"));
+        }
+        return if let Some(entry) = state.mcp.server_entry(&spec.server_id) {
+            super::native_mcp_client::call_entry_tool(
+                &state.backend.client,
+                &entry,
+                &spec.name,
+                args.clone(),
+            )
+            .await
+        } else {
+            Err(format!("MCP server not found: {}", spec.server_id))
+        };
+    }
+    let Some(folder) = workspace_folder else {
+        return Err("No trusted workspace folder configured for built-in tools".to_owned());
+    };
+    let is_write = matches!(tool_name, "write_file" | "write" | "edit_file");
+    let is_exec = tool_name == "run_command";
+    let is_file = is_write || matches!(tool_name, "read_file" | "read" | "list_dir" | "search_text" | "grep");
+    if (is_write || is_exec) && mode == "plan" {
+        return Err(format!("Tool '{tool_name}' is blocked in Plan mode."));
+    }
+    let path_arg = args.get("path").and_then(Value::as_str).unwrap_or(".");
+    let is_external = if is_file {
+        match native_agent_tools::resolve_path(
+            Path::new(folder),
+            path_arg,
+            true,
+            Some(&state.backend.state_dir),
+        ) {
+            Ok((_, ext)) => ext,
+            Err("protected_path_denied") => {
+                return Err("Access to PolyGate's own state/vault directory is blocked.".to_owned());
+            }
+            Err(_) => false,
+        }
+    } else {
+        false
+    };
+    if is_external && mode != "full" {
+        let saved = if mode == "rules" {
+            let latest = crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+            super::native_agent_input::rule(&latest, workspace_folder, "external_directory", args)
+        } else {
+            None
+        };
+        let allowed = if let Some(effect) = saved {
+            effect
+        } else if super::native_agent_approvals::is_preapproved(session_id, "external_directory") {
+            true
+        } else {
+            let dec = super::native_agent_approvals::request_approval(
+                &state.backend.state_dir,
+                session_id,
+                "external_directory",
+                vec![path_arg.to_owned()],
+                &format!("Access path outside the working folder: {path_arg}"),
+                args.clone(),
+                canceled,
+            )
+            .await;
+            dec != "deny"
+        };
+        if !allowed {
+            return Err(format!("Permission denied for external path '{path_arg}'."));
+        }
+    }
+    let needs_ask = (is_write && matches!(mode, "ask" | "rules"))
+        || (is_exec && matches!(mode, "ask" | "accept-edits" | "rules"));
+    let saved = if mode == "rules" {
+        let latest = crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+        super::native_agent_input::rule(&latest, workspace_folder, tool_name, args)
+    } else {
+        None
+    };
+    let allowed = if let Some(effect) = saved {
+        effect
+    } else if needs_ask {
+        let res_list = args
+            .get("path")
+            .and_then(Value::as_str)
+            .map(|p| vec![p.to_owned()])
+            .unwrap_or_default();
+        let note = if is_exec {
+            format!("Run command: {}", args.get("program").and_then(Value::as_str).unwrap_or(""))
+        } else {
+            format!("Edit file: {}", args.get("path").and_then(Value::as_str).unwrap_or(""))
+        };
+        let dec = super::native_agent_approvals::request_approval(
+            &state.backend.state_dir,
+            session_id,
+            tool_name,
+            res_list,
+            &note,
+            args.clone(),
+            canceled,
+        )
+        .await;
+        dec != "deny"
+    } else {
+        true
+    };
+    if !allowed {
+        return Err(format!("Permission denied for tool '{tool_name}'."));
+    }
+    if is_write
+        && !is_external
+        && policy.tool_permitted(tool_name)
+        && settings["agentBackups"] == true
+        && let Some(rel) = args["path"].as_str()
+    {
+        return super::native_agent_changes::apply_write(
+            &state.backend.state_dir,
+            session_id,
+            turn_id,
+            Path::new(folder),
+            rel,
+            tool_name,
+            args,
+            true,
+        );
+    }
+    execute_tool_with_access(
+        Path::new(folder),
+        policy,
+        tool_name,
+        args,
+        is_file,
+        Some(&state.backend.state_dir),
+    )
+    .await
+}
+
 pub fn built_in_tool_schemas() -> Vec<Value> {
     vec![
         json!({
             "name": "read_file",
-            "description": "Read a sandboxed workspace file",
+            "description": "Read a file in the workspace or an external path permitted by the current mode",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Relative path inside the workspace" }
+                    "path": { "type": "string", "description": "Relative workspace path or absolute path (outside paths follow permission mode)" }
                 },
                 "required": ["path"]
             }
         }),
         json!({
             "name": "write_file",
-            "description": "Atomically write a sandboxed workspace file",
+            "description": "Atomically write a file in the workspace or an external path permitted by the current mode",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Relative path inside the workspace" },
+                    "path": { "type": "string", "description": "Relative workspace path or absolute path (outside paths follow permission mode)" },
                     "content": { "type": "string", "description": "Full UTF-8 file contents" }
                 },
                 "required": ["path", "content"]
@@ -107,11 +302,11 @@ pub fn built_in_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "edit_file",
-            "description": "Replace a unique exact text match in an existing workspace file. Include surrounding context to disambiguate.",
+            "description": "Replace a unique exact text match in an existing file. Include surrounding context to disambiguate.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type":"string"},
+                    "path": { "type": "string", "description": "Relative workspace path or absolute path (outside paths follow permission mode)" },
                     "oldText": {"type":"string","minLength":1},
                     "newText": {"type":"string"}
                 },
@@ -120,22 +315,22 @@ pub fn built_in_tool_schemas() -> Vec<Value> {
         }),
         json!({
             "name": "list_dir",
-            "description": "List files inside a workspace directory",
+            "description": "List files inside a workspace directory or an external path permitted by the current mode",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Relative directory path (default '.')" }
+                    "path": { "type": "string", "description": "Relative workspace path or absolute path (default '.', outside paths follow permission mode)" }
                 }
             }
         }),
         json!({
             "name": "search_text",
-            "description": "Search literal text across workspace files",
+            "description": "Search literal text across workspace files or an external directory permitted by the current mode",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Literal search string" },
-                    "path": { "type": "string", "description": "Optional relative subdirectory" }
+                    "path": { "type": "string", "description": "Optional relative subdirectory or absolute path (outside paths follow permission mode)" }
                 },
                 "required": ["query"]
             }

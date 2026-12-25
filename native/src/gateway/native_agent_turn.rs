@@ -12,7 +12,6 @@ use super::native_server::StandaloneState;
 use super::route_selector::Strategy;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
 use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
@@ -149,39 +148,6 @@ fn available_tools(state: &StandaloneState, settings: &Value, has_workspace: boo
         }
     }
     tools
-}
-
-async fn dispatch_tool(
-    state: &StandaloneState,
-    settings: &Value,
-    workspace_folder: Option<&str>,
-    policy: &AgentPolicy,
-    name: &str,
-    args: &Value,
-) -> Result<Value, String> {
-    if let Some(exposed) = name.strip_prefix("mcp__") {
-        let Some(spec) = state.mcp.resolve_tool(exposed) else {
-            return Err(format!("Unknown MCP tool: {exposed}"));
-        };
-        if !agent_tool_allowed(settings, &spec.server_id, &spec.name) {
-            return Err(format!("MCP tool not consented for agent: {exposed}"));
-        }
-        return if let Some(entry) = state.mcp.server_entry(&spec.server_id) {
-            super::native_mcp_client::call_entry_tool(
-                &state.backend.client,
-                &entry,
-                &spec.name,
-                args.clone(),
-            )
-            .await
-        } else {
-            Err(format!("MCP server not found: {}", spec.server_id))
-        };
-    }
-    let Some(folder) = workspace_folder else {
-        return Err("No trusted workspace folder configured for built-in tools".to_owned());
-    };
-    native_agent_exec::execute_tool(Path::new(folder), policy, name, args).await
 }
 
 #[cfg(test)]
@@ -659,61 +625,19 @@ async fn run_turn_loop(
                 "session.tool",
                 json!({ "sessionID": session_id, "turnId": turn_id, "callId": call_id, "tool": tool_name, "status": "running" }),
             );
-            let is_write = matches!(tool_name.as_str(), "write_file" | "write" | "edit_file");
-            let is_exec = tool_name == "run_command";
-            let outcome = if (is_write || is_exec) && mode == "plan" {
-                Err(format!("Tool '{tool_name}' is blocked in Plan mode."))
-            } else {
-                let needs_ask = (is_write && matches!(mode, "ask" | "rules"))
-                    || (is_exec && matches!(mode, "ask" | "accept-edits" | "rules"));
-                let saved = if mode=="rules" {
-                    let latest=crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
-                    super::native_agent_input::rule(&latest,workspace_folder,&tool_name,&args)
-                } else {None};
-                let allowed = if let Some(effect)=saved {effect} else if needs_ask {
-                    let res_list = args
-                        .get("path")
-                        .and_then(Value::as_str)
-                        .map(|p| vec![p.to_owned()])
-                        .unwrap_or_default();
-                    let note = if is_exec {
-                        format!("Run command: {}", args.get("program").and_then(Value::as_str).unwrap_or(""))
-                    } else {
-                        format!("Edit file: {}", args.get("path").and_then(Value::as_str).unwrap_or(""))
-                    };
-                    let dec = super::native_agent_approvals::request_approval(
-                        &state.backend.state_dir,
-                        session_id,
-                        &tool_name,
-                        res_list,
-                        &note,
-                        args.clone(),
-                        canceled,
-                    )
-                    .await;
-                    dec != "deny"
-                } else {
-                    true
-                };
-                if !allowed {
-                    Err(format!("Permission denied for tool '{tool_name}'."))
-                } else {
-                    if is_write && policy.tool_permitted(&tool_name) && settings["agentBackups"]==true
-                        && let Some(folder)=workspace_folder && let Some(rel)=args["path"].as_str(){
-                        super::native_agent_changes::apply_write(&state.backend.state_dir,session_id,turn_id,Path::new(folder),rel,&tool_name,&args,true)
-                    }else{
-                    dispatch_tool(
-                        state,
-                        settings,
-                        workspace_folder,
-                        &policy,
-                        &tool_name,
-                        &args,
-                    )
-                    .await
-                    }
-                }
-            };
+            let outcome = native_agent_exec::execute_turn_tool(
+                state,
+                settings,
+                session_id,
+                turn_id,
+                workspace_folder,
+                mode,
+                &policy,
+                &tool_name,
+                &args,
+                canceled,
+            )
+            .await;
             let (ok, payload) = match outcome {
                 Ok(v) => (true, v.to_string()),
                 Err(e) => (false, json!({ "error": e }).to_string()),
