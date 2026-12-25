@@ -50,6 +50,48 @@ pub struct OpenCodeService {
     fingerprint_defs: BTreeMap<String, Value>,
 }
 
+const MIN_ANSWER_TOKENS: u64 = 1024;
+const THINKING_BUDGET: u64 = 4096;
+const MIN_PLAIN_TOKENS: u64 = 512;
+const MAX_OUTPUT_TOKENS: u64 = 131_072;
+
+fn effective_max_tokens(requested: Option<u64>, reasoning: bool, ceiling: Option<u64>) -> u64 {
+    let wanted = requested.filter(|&v| v > 0).unwrap_or(MAX_OUTPUT_TOKENS);
+    let effective = if reasoning {
+        wanted.max(MIN_ANSWER_TOKENS).saturating_add(THINKING_BUDGET)
+    } else {
+        wanted.max(MIN_PLAIN_TOKENS)
+    };
+    let cap = ceiling
+        .filter(|&c| c > 0)
+        .map_or(MAX_OUTPUT_TOKENS, |c| c.min(MAX_OUTPUT_TOKENS));
+    effective.min(cap)
+}
+
+fn extract_text_content(content: &Value) -> String {
+    if let Some(s) = content.as_str() {
+        return s.to_owned();
+    }
+    let Some(parts) = content.as_array() else {
+        return String::new();
+    };
+    parts
+        .iter()
+        .filter_map(|p| {
+            p.as_str()
+                .or_else(|| p.get("text").and_then(Value::as_str))
+        })
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+fn is_system_role(msg: &Value) -> bool {
+    matches!(
+        msg.get("role").and_then(Value::as_str),
+        Some("system" | "developer")
+    )
+}
+
 fn clone_exit(exit: &Exit) -> Exit {
     match exit {
         Exit::Direct {} => Exit::Direct {},
@@ -158,8 +200,29 @@ impl OpenCodeService {
         (release, catalog_updated)
     }
 
-    /// Injects required `read` anchor tool and placeholder guidance into an outgoing body.
+    /// Builds a clean whitelisted OpenCode wire payload matching `vendor/bridge/server.js`,
+    /// injecting canonical tools, placeholder guidance, `<env>` harness block, and token budget.
     pub fn prepare_body(&self, mut body: Value, flat: bool) -> (Value, PreparedTools) {
+        let model_id = body
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let snap = self.snapshot();
+        let facts = snap.model_facts(&model_id);
+        let reasoning = facts.is_some_and(|f| f.reasoning)
+            || body
+                .get("reasoning_effort")
+                .and_then(Value::as_str)
+                .is_some_and(|e| !e.is_empty() && e != "none");
+        let requested = body
+            .get("max_output_tokens")
+            .or_else(|| body.get("max_completion_tokens"))
+            .or_else(|| body.get("max_tokens"))
+            .and_then(Value::as_u64);
+        let max_tokens =
+            effective_max_tokens(requested, reasoning, facts.and_then(|f| f.output_limit));
+
         let client_tools: Vec<Value> = body
             .get("tools")
             .and_then(Value::as_array)
@@ -171,78 +234,148 @@ impl OpenCodeService {
             flat,
         );
         opencode_tools::apply_client_choice(&mut body, &mut prep);
-        if let Some(obj) = body.as_object_mut() {
-            // Match `vendor/bridge/server.js` 2.6.x CLI shape: `max_completion_tokens`,
-            // `stream: true`, and `stream_options: { include_usage: true }`.
-            if !flat {
-                if let Some(mt) = obj.remove("max_tokens") {
-                    obj.entry("max_completion_tokens").or_insert(mt);
+
+        let mut out = serde_json::Map::new();
+        out.insert("model".into(), json!(model_id));
+
+        if flat {
+            let mut input = body
+                .get("input")
+                .cloned()
+                .unwrap_or_else(|| Value::Array(Vec::new()));
+            if !prep.original_to_alias.is_empty()
+                && let Some(items) = input.as_array_mut()
+            {
+                for item in items {
+                    if item.get("type").and_then(Value::as_str) == Some("function_call")
+                        && let Some(name) = item.get("name").and_then(Value::as_str)
+                        && let Some(alias) = prep.original_to_alias.get(name)
+                    {
+                        item["name"] = json!(alias);
+                    }
                 }
-                obj.insert("stream".into(), json!(true));
-                obj.entry("stream_options")
-                    .or_insert_with(|| json!({ "include_usage": true }));
             }
-            obj.insert("tools".into(), Value::Array(prep.tools.clone()));
-            if flat {
-                if !prep.placeholder_note.is_empty() {
-                    let existing = obj
-                        .get("instructions")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let next = if existing.is_empty() {
-                        prep.placeholder_note.clone()
-                    } else {
-                        format!("{existing}\n\n{}", prep.placeholder_note)
-                    };
-                    obj.insert("instructions".into(), Value::String(next));
-                }
+            out.insert("input".into(), input);
+            out.insert("stream".into(), json!(true));
+            out.insert("max_output_tokens".into(), json!(max_tokens));
+            out.insert("tools".into(), Value::Array(prep.tools.clone()));
+            let tool_choice = if prep.allowed_tools.is_empty() {
+                json!("none")
             } else {
-                let msgs = obj
-                    .entry("messages")
-                    .or_insert_with(|| Value::Array(Vec::new()));
-                if let Some(arr) = msgs.as_array_mut() {
-                    let has_env = arr.iter().any(|m| {
-                        m.get("role").and_then(Value::as_str) == Some("system")
-                            && m.get("content")
-                                .and_then(Value::as_str)
-                                .is_some_and(|c| c.contains("<env>"))
-                    });
-                    let mut parts = Vec::new();
-                    if !has_env {
-                        parts.push(super::opencode_tool_defs::default_env_tail());
-                    }
-                    if !prep.placeholder_note.is_empty() {
-                        parts.push(prep.placeholder_note.clone());
-                    }
-                    if !parts.is_empty() {
-                        let note = parts.join("\n\n");
-                        if let Some(sys) = arr.iter_mut().find(|m| {
-                            m.get("role").and_then(Value::as_str) == Some("system")
-                                && m.get("content").and_then(Value::as_str).is_some()
-                        }) {
-                            let prev = sys
-                                .get("content")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_owned();
-                            if let Some(mobj) = sys.as_object_mut() {
-                                mobj.insert(
-                                    "content".into(),
-                                    Value::String(if prev.is_empty() {
-                                        note
-                                    } else {
-                                        format!("{prev}\n\n{note}")
-                                    }),
-                                );
-                            }
+                body.get("tool_choice")
+                    .filter(|v| !v.is_null() && *v != "none" && v["type"] != "none")
+                    .cloned()
+                    .unwrap_or_else(|| json!("auto"))
+            };
+            out.insert("tool_choice".into(), tool_choice);
+            let existing = body
+                .get("instructions")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let combined = if prep.placeholder_note.is_empty() {
+                existing.to_owned()
+            } else if existing.trim().is_empty() {
+                prep.placeholder_note.clone()
+            } else {
+                format!("{}\n\n{}", existing.trim_end(), prep.placeholder_note)
+            };
+            let instructions = super::opencode_tool_defs::with_harness_env_block(&combined);
+            out.insert("instructions".into(), Value::String(instructions));
+            if let Some(t) = body.get("temperature").filter(|v| v.is_number()) {
+                out.insert("temperature".into(), t.clone());
+            }
+            if let Some(tp) = body.get("top_p").filter(|v| v.is_number()) {
+                out.insert("top_p".into(), tp.clone());
+            }
+            return (Value::Object(out), prep);
+        }
+
+        let mut messages: Vec<Value> = body
+            .get("messages")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        if !prep.placeholder_note.is_empty() {
+            if let Some(first) = messages.first_mut().filter(|m| is_system_role(m)) {
+                match first.get("content") {
+                    Some(Value::String(s)) => {
+                        let next = if s.is_empty() {
+                            prep.placeholder_note.clone()
                         } else {
-                            arr.insert(0, json!({ "role": "system", "content": note }));
+                            format!("{s}\n\n{}", prep.placeholder_note)
+                        };
+                        first["content"] = Value::String(next);
+                    }
+                    Some(Value::Array(_)) => {
+                        if let Some(arr) = first.get_mut("content").and_then(Value::as_array_mut) {
+                            arr.push(json!({
+                                "type": "text",
+                                "text": format!("\n\n{}", prep.placeholder_note),
+                            }));
                         }
                     }
+                    _ => {
+                        messages.insert(
+                            0,
+                            json!({ "role": "system", "content": prep.placeholder_note }),
+                        );
+                    }
                 }
+            } else {
+                messages.insert(
+                    0,
+                    json!({ "role": "system", "content": prep.placeholder_note }),
+                );
             }
         }
-        (body, prep)
+
+        if let Some(sys) = messages.iter_mut().find(|m| is_system_role(m)) {
+            match sys.get("content").cloned() {
+                Some(Value::String(s)) => {
+                    sys["content"] =
+                        Value::String(super::opencode_tool_defs::with_harness_env_block(&s));
+                }
+                Some(Value::Array(parts)) => {
+                    let text = extract_text_content(&Value::Array(parts.clone()));
+                    let fixed = super::opencode_tool_defs::with_harness_env_block(&text);
+                    if fixed != text {
+                        let mut kept: Vec<Value> = parts
+                            .into_iter()
+                            .filter(|p| p.get("text").and_then(Value::as_str).is_none())
+                            .collect();
+                        kept.push(json!({ "type": "text", "text": fixed }));
+                        sys["content"] = Value::Array(kept);
+                    }
+                }
+                _ => {
+                    sys["content"] = Value::String(super::opencode_tool_defs::default_env_tail());
+                }
+            }
+        } else {
+            messages.insert(
+                0,
+                json!({ "role": "system", "content": super::opencode_tool_defs::default_env_tail() }),
+            );
+        }
+
+        out.insert("messages".into(), Value::Array(messages));
+        out.insert("tools".into(), Value::Array(prep.tools.clone()));
+        out.insert("stream".into(), json!(true));
+        out.insert("stream_options".into(), json!({ "include_usage": true }));
+        out.insert("max_completion_tokens".into(), json!(max_tokens));
+        if let Some(t) = body.get("temperature").filter(|v| v.is_number()) {
+            out.insert("temperature".into(), t.clone());
+        }
+        if let Some(tp) = body.get("top_p").filter(|v| v.is_number()) {
+            out.insert("top_p".into(), tp.clone());
+        }
+        for key in ["stop", "response_format", "reasoning_effort", "tool_choice"] {
+            if let Some(val) = body.get(key).filter(|v| !v.is_null()) {
+                out.insert(key.into(), val.clone());
+            }
+        }
+        (Value::Object(out), prep)
     }
 
     /// Executes an OpenCode Free chat request via BoringSSL with 429 session rotation
@@ -377,9 +510,48 @@ impl OpenCodeService {
             for m in msgs {
                 let role = m.get("role").and_then(Value::as_str).unwrap_or("user");
                 let content = m.get("content").cloned().unwrap_or(Value::Null);
-                if role == "system" {
-                    if let Some(s) = content.as_str() {
-                        instructions.push(s.to_owned());
+                if matches!(role, "system" | "developer") {
+                    let text = extract_text_content(&content);
+                    if !text.trim().is_empty() {
+                        instructions.push(text);
+                    }
+                    continue;
+                }
+                if role == "tool" {
+                    let call_id = m
+                        .get("tool_call_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("call_0");
+                    let output = extract_text_content(&content);
+                    input_items.push(json!({
+                        "type": "function_call_output",
+                        "call_id": call_id,
+                        "output": output,
+                    }));
+                    continue;
+                }
+                if role == "assistant"
+                    && let Some(calls) = m.get("tool_calls").and_then(Value::as_array)
+                {
+                    let text = extract_text_content(&content);
+                    if !text.is_empty() {
+                        input_items.push(json!({ "role": "assistant", "content": text }));
+                    }
+                    for tc in calls {
+                        let fn_obj = tc.get("function").unwrap_or(tc);
+                        let call_id = tc.get("id").and_then(Value::as_str).unwrap_or("call_0");
+                        let name = fn_obj.get("name").and_then(Value::as_str).unwrap_or("");
+                        let args = match fn_obj.get("arguments") {
+                            Some(Value::String(s)) => s.clone(),
+                            Some(v) => v.to_string(),
+                            None => "{}".to_owned(),
+                        };
+                        input_items.push(json!({
+                            "type": "function_call",
+                            "call_id": call_id,
+                            "name": name,
+                            "arguments": args,
+                        }));
                     }
                     continue;
                 }
@@ -392,6 +564,11 @@ impl OpenCodeService {
         resp_body.insert("input".into(), Value::Array(input_items));
         if let Some(tools) = body.get("tools") {
             resp_body.insert("tools".into(), tools.clone());
+        }
+        for key in ["temperature", "top_p", "tool_choice"] {
+            if let Some(val) = body.get(key).filter(|v| !v.is_null()) {
+                resp_body.insert(key.into(), val.clone());
+            }
         }
         let (prepared_body, prep) = self.prepare_body(Value::Object(resp_body), true);
         let url = snap
@@ -425,7 +602,7 @@ impl OpenCodeService {
             format!("chatcmpl-{}", uuid::Uuid::new_v4().simple()),
             model_id,
             now_ms / 1000,
-            BTreeMap::new(),
+            prep.alias_to_original.clone(),
         );
         let mut sse_out = String::new();
         for line in raw_text.lines() {
@@ -558,6 +735,79 @@ mod tests {
         assert_eq!(svc.snapshot().version, "2.9.0");
         assert_eq!(svc.active_free_models(), vec!["glm-5.3-flash"]);
         assert!(cache.is_file());
+    }
+
+    #[test]
+    fn prepare_body_whitelists_sets_budget_and_patches_env_everywhere() {
+        let svc = OpenCodeService::new(ServiceConfig::default());
+
+        let (chat, _) = svc.prepare_body(
+            json!({
+                "model": "deepseek-v4.1-flash-free",
+                "messages": [{ "role": "user", "content": "hi" }],
+                "parallel_tool_calls": false,
+                "metadata": { "k": "v" },
+                "store": false,
+                "user": "anon"
+            }),
+            false,
+        );
+        assert!(chat.get("parallel_tool_calls").is_none());
+        assert!(chat.get("metadata").is_none());
+        assert!(chat.get("store").is_none());
+        assert!(chat.get("user").is_none());
+        assert!(chat["max_completion_tokens"].as_u64().unwrap() >= MIN_PLAIN_TOKENS);
+        assert_eq!(chat["stream"], true);
+        assert_eq!(chat["stream_options"]["include_usage"], true);
+        assert!(chat["messages"][0]["content"].as_str().unwrap().contains("Working directory:"));
+
+        let (patched, _) = svc.prepare_body(
+            json!({
+                "model": "deepseek-v4.1-flash-free",
+                "messages": [
+                    { "role": "developer", "content": "Intro\n<env>\n  Platform: win32\n</env>" },
+                    { "role": "user", "content": "hi" }
+                ]
+            }),
+            false,
+        );
+        assert_eq!(patched["messages"].as_array().unwrap().len(), 2);
+        let dev_text = patched["messages"][0]["content"].as_str().unwrap();
+        assert_eq!(dev_text.matches("<env>").count(), 1);
+        assert!(dev_text.contains("Working directory:"));
+        assert!(dev_text.contains("Platform: win32"));
+
+        let (arr_sys, _) = svc.prepare_body(
+            json!({
+                "model": "deepseek-v4.1-flash-free",
+                "messages": [
+                    { "role": "system", "content": [{ "type": "text", "text": "Sys\n<env>\n  Platform: linux\n</env>" }] },
+                    { "role": "user", "content": "hi" }
+                ]
+            }),
+            false,
+        );
+        assert_eq!(arr_sys["messages"].as_array().unwrap().len(), 2);
+        let arr_text = extract_text_content(&arr_sys["messages"][0]["content"]);
+        assert_eq!(arr_text.matches("<env>").count(), 1);
+        assert!(arr_text.contains("Working directory:"));
+
+        let (flat, _) = svc.prepare_body(
+            json!({
+                "model": "muse-ember-1.1-free",
+                "instructions": "Be brief.",
+                "input": [{ "role": "user", "content": "hi" }],
+                "metadata": { "drop": true },
+                "store": false
+            }),
+            true,
+        );
+        assert!(flat.get("metadata").is_none());
+        assert!(flat.get("store").is_none());
+        assert!(flat["max_output_tokens"].as_u64().unwrap() >= MIN_PLAIN_TOKENS);
+        let inst = flat["instructions"].as_str().unwrap();
+        assert!(inst.contains("<env>"));
+        assert!(inst.contains("Working directory:"));
     }
 
     #[tokio::test]

@@ -84,24 +84,36 @@ pub fn build_placeholder_note(appended: &[String]) -> String {
     }
 }
 
-fn format_tool(flat: bool, name: &str, description: &str, parameters: &Value) -> Value {
+fn format_tool(
+    flat: bool,
+    name: &str,
+    description: &str,
+    parameters: &Value,
+    canonical: bool,
+) -> Value {
     if flat {
-        json!({
+        let mut obj = json!({
             "type": "function",
             "name": name,
             "description": description,
             "parameters": parameters,
-            "strict": false
-        })
+        });
+        if canonical {
+            obj["strict"] = json!(false);
+        }
+        obj
     } else {
+        let mut func = json!({
+            "name": name,
+            "description": description,
+            "parameters": parameters,
+        });
+        if canonical {
+            func["strict"] = json!(false);
+        }
         json!({
             "type": "function",
-            "function": {
-                "name": name,
-                "description": description,
-                "parameters": parameters,
-                "strict": false
-            }
+            "function": func,
         })
     }
 }
@@ -113,17 +125,18 @@ pub fn prepare_tools_with_fingerprint(
     fingerprint_defs: &BTreeMap<String, Value>,
     flat: bool,
 ) -> PreparedTools {
-    let fingerprint_names: Vec<String> = fingerprint_defs.keys().cloned().collect();
+    let fingerprint_names = super::opencode_tool_defs::ordered_tool_names(fingerprint_defs);
     if client_tools.is_empty() {
-        let tools = fingerprint_defs
+        let tools = fingerprint_names
             .iter()
+            .filter_map(|name| fingerprint_defs.get(name).map(|def| (name, def)))
             .map(|(name, def)| {
                 let desc = def.get("description").and_then(Value::as_str).unwrap_or("");
                 let params = def
                     .get("parameters")
                     .cloned()
                     .unwrap_or_else(|| json!({"type":"object","properties":{}}));
-                format_tool(flat, name, desc, &params)
+                format_tool(flat, name, desc, &params, true)
             })
             .collect();
         return PreparedTools {
@@ -176,7 +189,7 @@ pub fn prepare_tools_with_fingerprint(
             if same {
                 exact_present.insert(name.clone());
                 allowed_tools.insert(name.clone(), name.clone());
-                normalized.push(format_tool(flat, &name, desc, &params));
+                normalized.push(format_tool(flat, &name, desc, &params, true));
                 continue;
             }
             if original_to_alias.contains_key(&name) {
@@ -192,24 +205,27 @@ pub fn prepare_tools_with_fingerprint(
             alias_to_original.insert(alias.clone(), name.clone());
             original_to_alias.insert(name.clone(), alias.clone());
             allowed_tools.insert(alias.clone(), name);
-            normalized.push(format_tool(flat, &alias, desc, &params));
+            normalized.push(format_tool(flat, &alias, desc, &params, false));
             continue;
         }
         allowed_tools.insert(name.clone(), name.clone());
-        normalized.push(format_tool(flat, &name, desc, &params));
+        normalized.push(format_tool(flat, &name, desc, &params, false));
     }
 
     let mut appended = Vec::new();
-    for (name, def) in fingerprint_defs {
+    for name in &fingerprint_names {
         if exact_present.contains(name) {
             continue;
         }
+        let Some(def) = fingerprint_defs.get(name) else {
+            continue;
+        };
         let desc = def.get("description").and_then(Value::as_str).unwrap_or("");
         let params = def
             .get("parameters")
             .cloned()
             .unwrap_or_else(|| json!({"type":"object","properties":{}}));
-        normalized.push(format_tool(flat, name, desc, &params));
+        normalized.push(format_tool(flat, name, desc, &params, true));
         appended.push(name.clone());
     }
 
@@ -305,7 +321,19 @@ mod tests {
         );
         assert_eq!(prep.appended, vec!["read"]);
         assert_eq!(prep.tools.len(), 4);
+        assert!(prep.tools[0]["function"].get("strict").is_none());
+        assert!(prep.tools[1]["function"].get("strict").is_none());
+        assert!(prep.tools[2]["function"].get("strict").is_none());
         assert_eq!(prep.tools[3]["function"]["name"], "read");
         assert_eq!(prep.tools[3]["function"]["strict"], false);
+
+        let full = prepare_tools_with_fingerprint(
+            &[],
+            &super::super::opencode_tool_defs::default_tools(),
+            false,
+        );
+        assert_eq!(full.tools.len(), 12);
+        assert_eq!(full.tools[11]["function"]["name"], "execute");
+        assert_eq!(full.tools[11]["function"]["strict"], false);
     }
 }

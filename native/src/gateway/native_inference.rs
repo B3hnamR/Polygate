@@ -579,19 +579,6 @@ pub(super) async fn handle(
                             "Kilo free address limit reached",
                         );
                     }
-                    if exhausted && !matches!(candidate_route.as_str(), "psiphon" | "surfshark" | "warp" | "proxy-pool") {
-                        let _ = crate::storage::update_settings(root, |s| {
-                            if let Some(arr) = s.get_mut("routes").and_then(Value::as_array_mut)
-                                && let Some(rt) = arr.iter_mut().find(|r| {
-                                    r.get("id").and_then(Value::as_str) == Some(candidate_route.as_str())
-                                })
-                                && let Some(obj) = rt.as_object_mut()
-                            {
-                                obj.insert("exhaustedUntil".into(), json!(now + 15 * 60_000));
-                            }
-                            Ok::<_, std::convert::Infallible>(())
-                        });
-                    }
                     // If the model rejects images, retry once with image parts replaced by a note.
                     if needs.images
                         && !images_dropped
@@ -603,7 +590,7 @@ pub(super) async fn handle(
                         route_idx -= 1;
                         continue;
                     }
-                    // On FreeUsageLimit with non-core tools, retry once trimmed.
+                    // On FreeUsageLimit with non-core tools, retry once trimmed before judging the exit.
                     if exhausted
                         && trim_enabled
                         && !key.agent
@@ -615,6 +602,49 @@ pub(super) async fn handle(
                         model_chat = trimmed;
                         route_idx -= 1;
                         continue;
+                    }
+                    if exhausted
+                        && matches!(kind, "free" | "opencode")
+                        && !matches!(
+                            candidate_route.as_str(),
+                            "psiphon" | "surfshark" | "warp" | "proxy-pool"
+                        )
+                    {
+                        let confirmed_exhausted = if let Ok((_, exit)) =
+                            super::native_exit_resolver::resolve_exit(
+                                &settings,
+                                Some(candidate_route),
+                                &state.proxies,
+                                now,
+                            ) {
+                            matches!(
+                                super::native_route_test::verify_opencode_exit(
+                                    state,
+                                    exit,
+                                    config,
+                                    &model.provider_id,
+                                    now,
+                                )
+                                .await,
+                                Some(false)
+                            )
+                        } else {
+                            false
+                        };
+                        if confirmed_exhausted {
+                            let _ = crate::storage::update_settings(root, |s| {
+                                if let Some(arr) = s.get_mut("routes").and_then(Value::as_array_mut)
+                                    && let Some(rt) = arr.iter_mut().find(|r| {
+                                        r.get("id").and_then(Value::as_str)
+                                            == Some(candidate_route.as_str())
+                                    })
+                                    && let Some(obj) = rt.as_object_mut()
+                                {
+                                    obj.insert("exhaustedUntil".into(), json!(now + 15 * 60_000));
+                                }
+                                Ok::<_, std::convert::Infallible>(())
+                            });
+                        }
                     }
                     if matches!(status, 400 | 422) {
                         return refusal_response(Some(protocol), &last);

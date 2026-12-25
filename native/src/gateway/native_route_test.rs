@@ -55,9 +55,35 @@ fn route_display_name(settings: &Value, route_id: &str) -> String {
         .to_owned()
 }
 
+fn check_rank(id: &str) -> usize {
+    let lower = id.to_ascii_lowercase();
+    if lower.contains("deepseek-v4.1-flash") {
+        0
+    } else if lower.contains("glm-5.3-flash") {
+        1
+    } else if lower.contains("minimax-m3.1-flash") {
+        2
+    } else {
+        3
+    }
+}
+
+fn clone_exit(exit: &Exit) -> Exit {
+    match exit {
+        Exit::Direct {} => Exit::Direct {},
+        Exit::Proxy { url } => Exit::Proxy { url: url.clone() },
+        Exit::Relay { url, key, avoid } => Exit::Relay {
+            url: url.clone(),
+            key: key.clone(),
+            avoid: avoid.clone(),
+        },
+    }
+}
+
 fn persist_route_result(
     state_dir: &std::path::Path,
     route_id: &str,
+    prov_kind: &str,
     ok: bool,
     status: u16,
     chat: &str,
@@ -93,10 +119,48 @@ fn persist_route_result(
                 r.insert("failures".into(), json!(0));
                 r.insert("opened".into(), json!(0));
                 r.remove("cooldownUntil");
+                if matches!(prov_kind, "free" | "opencode") {
+                    r.remove("exhaustedUntil");
+                }
             }
         }
         Ok::<_, ()>(())
     });
+}
+
+/// Sends a small known-good OpenCode Free probe on `exit` to distinguish a genuinely
+/// exhausted exit from a per-model or request-shape 429 refusal.
+/// Returns `Some(true)` if the exit answered (NOT exhausted), `Some(false)` if confirmed
+/// exhausted (`429` / `used-up`), or `None` if inconclusive.
+pub(super) async fn verify_opencode_exit(
+    state: &StandaloneState,
+    exit: Exit,
+    config: &Value,
+    prov_id: &str,
+    now: u64,
+) -> Option<bool> {
+    let mut models = state.models.usable_for_providers(&[prov_id], now as f64);
+    models.sort_by_key(|m| {
+        (
+            check_rank(&m.upstream_id),
+            m.state != super::model_registry::ModelState::Available,
+            m.latency == 0,
+            m.latency,
+        )
+    });
+    for model in models.into_iter().take(2) {
+        let (status, chat, _) = probe_chat(state, clone_exit(&exit), &model, config, now).await;
+        if chat == "ok" {
+            return Some(true);
+        }
+        if chat == "used-up" || status == 429 {
+            return Some(false);
+        }
+        if !matches!(status, 400 | 404 | 410 | 502 | 503) {
+            return None;
+        }
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -117,7 +181,13 @@ async fn probe_single_exit(
     let config = json!({"id":prov_id,"kind":prov_kind,"baseUrl":prov_base,"apiKey":prov_key});
     let mut models = state.models.usable_for_providers(&[prov_id], now as f64);
     models.sort_by_key(|m| {
+        let rank = if matches!(prov_kind, "free" | "opencode") {
+            check_rank(&m.upstream_id)
+        } else {
+            0
+        };
         (
+            rank,
             m.state != super::model_registry::ModelState::Available,
             m.latency == 0,
             m.latency,
@@ -476,6 +546,7 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
             persist_route_result(
                 &state.backend.state_dir,
                 route_id,
+                prov_kind,
                 any_ok,
                 agg_status,
                 agg_chat,
@@ -505,7 +576,15 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
     ) {
         Ok((_, e)) => e,
         Err(e) => {
-            persist_route_result(&state.backend.state_dir, route_id, false, 502, "unknown", 0);
+            persist_route_result(
+                &state.backend.state_dir,
+                route_id,
+                prov_kind,
+                false,
+                502,
+                "unknown",
+                0,
+            );
             return (
                 StatusCode::OK,
                 json!({
@@ -534,6 +613,7 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
     persist_route_result(
         &state.backend.state_dir,
         route_id,
+        prov_kind,
         res["ok"].as_bool().unwrap_or(false),
         res["status"].as_u64().unwrap_or(0) as u16,
         res["chat"].as_str().unwrap_or("unknown"),
@@ -594,4 +674,53 @@ pub(super) async fn probe_chat(
             .await
             .unwrap_or((504, "unknown", "timed out"));
     (status, chat, note)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passing_opencode_test_clears_stale_exhausted_until() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("vault.key"), vec![7u8; 32]).unwrap();
+        let initial = json!({
+            "enabled": true,
+            "routeId": "direct",
+            "providers": [{ "id": "opencode", "kind": "free", "enabled": true }],
+            "routes": [
+                {
+                    "id": "direct",
+                    "kind": "direct",
+                    "enabled": true,
+                    "exhaustedUntil": 999_999_999_999u64,
+                    "cooldownUntil": 888_888_888_888u64,
+                    "status": "used-up",
+                    "failures": 3
+                }
+            ]
+        });
+        crate::storage::save_settings(dir.path(), initial).unwrap();
+
+        persist_route_result(dir.path(), "direct", "kilo", true, 200, "ok", 120);
+        let after_kilo = crate::storage::load_settings(dir.path()).unwrap();
+        assert!(after_kilo["routes"][0].get("exhaustedUntil").is_some());
+
+        persist_route_result(dir.path(), "direct", "free", true, 200, "ok", 110);
+        let after_oc = crate::storage::load_settings(dir.path()).unwrap();
+        let direct = &after_oc["routes"][0];
+        assert!(direct.get("exhaustedUntil").is_none());
+        assert!(direct.get("cooldownUntil").is_none());
+        assert_eq!(direct["status"], "healthy");
+        assert_eq!(direct["failures"], 0);
+        assert_eq!(direct["latency"], 110);
+    }
+
+    #[test]
+    fn check_rank_prefers_opencode_check_models() {
+        assert_eq!(check_rank("deepseek-v4.1-flash-free"), 0);
+        assert_eq!(check_rank("glm-5.3-flash-free"), 1);
+        assert_eq!(check_rank("minimax-m3.1-flash-free"), 2);
+        assert_eq!(check_rank("big-pickle"), 3);
+    }
 }

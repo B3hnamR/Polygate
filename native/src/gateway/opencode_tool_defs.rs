@@ -7,6 +7,46 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const RAW_TOOL_DEFS: &str = include_str!("opencode_tool_defs.json");
 
+/// Exact tool ordering captured from OpenCode 2.6.7 (note `execute` is last).
+pub const CANONICAL_TOOL_ORDER: &[&str] = &[
+    "edit",
+    "glob",
+    "grep",
+    "question",
+    "read",
+    "shell",
+    "skill",
+    "subagent",
+    "webfetch",
+    "websearch",
+    "write",
+    "execute",
+];
+
+/// Returns tool names ordered by `CANONICAL_TOOL_ORDER`, followed by any extra keys.
+pub fn ordered_tool_names(defs: &BTreeMap<String, Value>) -> Vec<String> {
+    let mut names = Vec::with_capacity(defs.len());
+    for &name in CANONICAL_TOOL_ORDER {
+        if defs.contains_key(name) {
+            names.push(name.to_owned());
+        }
+    }
+    for key in defs.keys() {
+        if !CANONICAL_TOOL_ORDER.contains(&key.as_str()) {
+            names.push(key.clone());
+        }
+    }
+    names
+}
+
+fn neutral_workdir() -> &'static str {
+    if cfg!(windows) {
+        "C:\\workspace"
+    } else {
+        "/workspace"
+    }
+}
+
 fn os_shell_phrase() -> &'static str {
     if cfg!(windows) {
         "Windows using pwsh"
@@ -69,12 +109,13 @@ pub fn default_env_tail() -> String {
         .duration_since(UNIX_EPOCH)
         .map_or(0i64, |d| d.as_secs() as i64);
     let date = format_utc_date(secs);
-    let (workdir, temp_dir, platform) = if cfg!(windows) {
-        ("C:\\workspace", "C:\\Temp\\opencode", "win32")
+    let workdir = neutral_workdir();
+    let (temp_dir, platform) = if cfg!(windows) {
+        ("C:\\Temp\\opencode", "win32")
     } else if cfg!(target_os = "macos") {
-        ("/workspace", "/tmp/opencode", "darwin")
+        ("/tmp/opencode", "darwin")
     } else {
-        ("/workspace", "/tmp/opencode", "linux")
+        ("/tmp/opencode", "linux")
     };
     format!(
         "Today's date: {date}\n\n\
@@ -90,6 +131,45 @@ When you create a worktree outside the current working directory and intend to u
     )
 }
 
+/// Ensures every `<env>...</env>` block in `system_text` carries a `Working directory:` line,
+/// matching `vendor/bridge/server.js:withHarnessEnvBlock`. If no `<env>` block is present,
+/// appends `default_env_tail()`.
+pub fn with_harness_env_block(system_text: &str) -> String {
+    let mut found = false;
+    let mut out = String::with_capacity(system_text.len() + 128);
+    let mut rest = system_text;
+    let workdir = neutral_workdir();
+    while let Some(open) = rest.find("<env>") {
+        let after_open = open + "<env>".len();
+        let Some(rel_close) = rest[after_open..].find("</env>") else {
+            break;
+        };
+        found = true;
+        out.push_str(&rest[..open]);
+        let inner = &rest[after_open..after_open + rel_close];
+        if inner.to_ascii_lowercase().contains("working directory:") {
+            out.push_str(&rest[open..after_open + rel_close + "</env>".len()]);
+        } else {
+            let sep = if inner.starts_with('\n') { "" } else { "\n" };
+            out.push_str(&format!(
+                "<env>\n  Working directory: {workdir}\n  Workspace root folder: {workdir}{sep}{inner}</env>"
+            ));
+        }
+        rest = &rest[after_open + rel_close + "</env>".len()..];
+    }
+    if found {
+        out.push_str(rest);
+        return out;
+    }
+    let tail = default_env_tail();
+    let trimmed = system_text.trim_end();
+    if trimmed.trim().is_empty() {
+        tail
+    } else {
+        format!("{trimmed}\n\n{tail}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,6 +178,12 @@ mod tests {
     fn loads_all_12_tools_with_os_shell_and_env_tail() {
         let tools = default_tools();
         assert_eq!(tools.len(), 12);
+        let ordered = ordered_tool_names(&tools);
+        assert_eq!(
+            ordered.iter().map(String::as_str).collect::<Vec<_>>(),
+            CANONICAL_TOOL_ORDER
+        );
+        assert_eq!(ordered[11], "execute");
         for name in [
             "edit",
             "execute",
@@ -128,5 +214,19 @@ mod tests {
         let tail = default_env_tail();
         assert!(tail.contains("<env>"));
         assert!(tail.contains("tools.opencode.session.move"));
+
+        let patched = with_harness_env_block("Intro\n<env>\n  Platform: win32\n</env>\nOutro");
+        assert_eq!(patched.matches("<env>").count(), 1);
+        assert!(patched.contains("Working directory:"));
+        assert!(patched.contains("Workspace root folder:"));
+        assert!(patched.contains("Platform: win32"));
+        assert!(patched.ends_with("\nOutro"));
+
+        let already = "Header\n<env>\n  Working directory: /custom\n</env>";
+        assert_eq!(with_harness_env_block(already), already);
+
+        let appended = with_harness_env_block("Plain prompt");
+        assert!(appended.starts_with("Plain prompt\n\nToday's date:"));
+        assert!(appended.contains("<env>"));
     }
 }
