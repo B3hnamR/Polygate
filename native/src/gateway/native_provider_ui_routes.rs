@@ -183,6 +183,14 @@ fn save_provider_settings(state: &StandaloneState, provider: &str, val: Value) -
                     "balancePollSec",
                     "pacingMs",
                     "clientVersion",
+                    "bootstrapHarness",
+                    "maxAttempts",
+                    "maxInFlightPerAccount",
+                    "cooldownSec",
+                    "blockedModelCooldownSec",
+                    "pacing",
+                    "affinityTtlMs",
+                    "upstreamReadTimeoutMs",
                 ] {
                     if let Some(v) = src.get(k) {
                         obj.insert(k.to_owned(), v.clone());

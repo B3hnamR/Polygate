@@ -214,10 +214,23 @@ pub fn sync_into_pool(settings: &Value, provider: &str, pool: &PoolCoordinator) 
         if access_token.is_empty() {
             continue;
         }
+        let zai_problem_dead = provider == "zai"
+            && (item
+                .get("deathReason")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+                || item
+                    .get("problem")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| {
+                        let t = s.trim();
+                        !t.is_empty() && !t.to_ascii_lowercase().starts_with("exhausted:")
+                    }));
         let disabled = item.get("disabled").and_then(Value::as_bool).unwrap_or(false)
             || item.get("enabled").and_then(Value::as_bool) == Some(false)
             || item.get("suspended").and_then(Value::as_bool).unwrap_or(false)
-            || item.get("status").and_then(Value::as_str) == Some("blocked");
+            || item.get("status").and_then(Value::as_str) == Some("blocked")
+            || zai_problem_dead;
         let cooldown_until_ms = item
             .get("cooldownUntil")
             .or_else(|| item.get("cooldown"))

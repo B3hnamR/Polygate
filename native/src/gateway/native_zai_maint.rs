@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const DEFAULT_WORKOS_ISSUER: &str = "https://auth.zcode-ai.com";
-const DEFAULT_REFRESH_LEAD_SEC: u64 = 300;
+const DEFAULT_WORKOS_ISSUER: &str = "https://api.workos.com/user_management";
+const DEFAULT_REFRESH_LEAD_SEC: u64 = 600;
 const DEFAULT_BALANCE_POLL_SEC: u64 = 120;
 const DEFAULT_UTC_OFFSET_HOURS: f64 = 8.0;
 const DEFAULT_DAILY_TIME: &str = "19:02";
@@ -386,9 +386,18 @@ pub fn spawn_zai_background_loops(state: StandaloneState) {
                 && !running_refresh.swap(true, Ordering::SeqCst)
             {
                 last_refresh = now;
+                let prov_route = settings
+                    .get("providers")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter()
+                            .find(|p| p.get("id").and_then(Value::as_str) == Some("zai"))
+                    })
+                    .and_then(|p| p.get("routeId"))
+                    .and_then(Value::as_str);
                 let exit = super::native_exit_resolver::resolve_exit(
                     &settings,
-                    None,
+                    prov_route,
                     &maint_state.proxies,
                     now,
                 )

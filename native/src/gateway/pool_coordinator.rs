@@ -260,11 +260,29 @@ impl PoolCoordinator {
                 % all.len();
             all.rotate_left(start);
         }
+        let max_in_flight = if provider == "zai" {
+            cfg.get("maxInFlightPerAccount")
+                .or_else(|| cfg.get("settings").and_then(|s| s.get("maxInFlightPerAccount")))
+                .and_then(serde_json::Value::as_u64)
+                .filter(|&n| n > 0)
+                .map_or(self.config.max_in_flight_per_account, |n| n as usize)
+        } else {
+            self.config.max_in_flight_per_account
+        };
         let eligible: Vec<_> = all
             .into_iter()
             .filter(|a| {
                 !exclude.contains(&a.id)
-                    && a.is_eligible(now, self.config.max_in_flight_per_account)
+                    && a.is_eligible(now, max_in_flight)
+                    && (provider != "zai"
+                        || meta(&a.id).is_none_or(|(_, m)| {
+                            zai_meta_eligible(
+                                m,
+                                model,
+                                a.refresh_token.as_deref().is_some_and(|s| !s.is_empty()),
+                                now,
+                            )
+                        }))
             })
             .collect();
         let first = *eligible.first()?;
@@ -366,6 +384,14 @@ impl PoolCoordinator {
             account: snapshot,
             released: false,
         })
+    }
+
+    pub fn clear_refresh_token(&self, id: &str) {
+        if let Ok(mut guard) = self.inner.lock()
+            && let Some(acct) = guard.accounts.get_mut(id)
+        {
+            acct.refresh_token = None;
+        }
     }
 
     pub fn update_tokens(
@@ -499,7 +525,7 @@ impl PoolCoordinator {
                 acct.credits = Some(0.0);
                 return;
             }
-            if status == 429 || status == 401 || status == 403 || status >= 500 {
+            if status == 429 || status == 401 || status == 403 || status == 405 || status >= 500 {
                 let backoff = self
                     .config
                     .cooldown_ms
@@ -508,6 +534,66 @@ impl PoolCoordinator {
             }
         }
     }
+}
+
+fn zai_meta_eligible(meta: &serde_json::Value, model: &str, has_refresh: bool, now: u64) -> bool {
+    if meta.get("problem").and_then(serde_json::Value::as_str).is_some_and(|s| !s.trim().is_empty())
+        || meta.get("deathReason").and_then(serde_json::Value::as_str).is_some_and(|s| !s.trim().is_empty())
+        || meta.get("suspended").and_then(serde_json::Value::as_bool) == Some(true)
+    {
+        return false;
+    }
+    let exp = meta.get("expiresAt").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    if exp > 0 && exp <= now && !has_refresh {
+        return false;
+    }
+    if meta.get("blocked").and_then(|b| b.get(model)).is_some_and(|v| !v.is_null()) {
+        return false;
+    }
+    if meta.get("exhausted").and_then(|e| e.get(model)).and_then(serde_json::Value::as_u64).unwrap_or(0) > now {
+        return false;
+    }
+    if meta
+        .get("modelCaps")
+        .and_then(|c| c.get(model))
+        .and_then(|e| e.get("releaseAt"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+        > now
+    {
+        return false;
+    }
+    if let Some(plans) = meta.get("plans").and_then(serde_json::Value::as_array)
+        && !plans.is_empty()
+    {
+        let active = plans.iter().any(|p| {
+            let st = p.get("status").and_then(serde_json::Value::as_str) == Some("active");
+            let sa = p.get("startsAt").or_else(|| p.get("starts_at")).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+            let ea = p.get("endsAt").or_else(|| p.get("ends_at")).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+            let sa_ms = if sa > 0.0 && sa < 1_000_000_000_000.0 { sa * 1000.0 } else { sa };
+            let ea_ms = if ea > 0.0 && ea < 1_000_000_000_000.0 { ea * 1000.0 } else { ea };
+            st && (sa_ms == 0.0 || sa_ms <= now as f64) && (ea_ms == 0.0 || ea_ms > now as f64)
+        });
+        if !active {
+            return false;
+        }
+    }
+    if let Some(quotas) = meta.get("quotas").and_then(serde_json::Value::as_object)
+        && !quotas.is_empty()
+    {
+        let Some(q) = quotas.get(model) else {
+            return false;
+        };
+        let starts = q.get("startsAt").and_then(serde_json::Value::as_u64).unwrap_or(0);
+        if starts > now.saturating_add(5_000) {
+            return false;
+        }
+        let rem = q.get("remaining").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+        if rem <= 0.0 {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]

@@ -49,7 +49,10 @@ impl ProviderRegistry {
                 "https://gateway.qwenwork.ai",
                 PoolConfig::default(),
             )),
-            zai: Arc::new(ZaiService::new("https://chat.z.ai", PoolConfig::default())),
+            zai: Arc::new(ZaiService::new(
+                super::native_zai_client::ZAI_BASE,
+                PoolConfig::default(),
+            )),
             deepai: Arc::new(DeepAiService::new(
                 "https://api.deepai.org",
                 PoolConfig::default(),

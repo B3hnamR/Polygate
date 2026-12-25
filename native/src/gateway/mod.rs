@@ -344,7 +344,7 @@ impl Gateway {
                     "providers": [
                         { "id": "opencode", "name": "OpenCode Free", "kind": "free", "enabled": true, "baseUrl": "https://opencode.ai" },
                         { "id": "kilo", "name": "Kilo Free", "kind": "kilo", "enabled": false, "baseUrl": "https://api.kilo.ai" },
-                        { "id": "zai", "name": "Z.ai", "kind": "zai", "enabled": false, "baseUrl": "https://chat.z.ai" },
+                        { "id": "zai", "name": "Z.ai", "kind": "zai", "enabled": false, "baseUrl": "https://zcode.z.ai/api/v1" },
                         { "id": "deepai", "name": "DeepAI", "kind": "deepai", "enabled": false, "baseUrl": "https://api.deepai.org" },
                         { "id": "freebuff", "name": "Freebuff", "kind": "freebuff", "enabled": false, "baseUrl": "https://codebuff.com" },
                         { "id": "qwenwork", "name": "QwenWork", "kind": "qwenwork", "enabled": false, "baseUrl": "https://gateway.qwenwork.ai" },

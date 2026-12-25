@@ -129,7 +129,12 @@ pub fn b64_decode(input: &str) -> Option<Vec<u8>> {
 
 /// Decodes the JSON payload of a JWT without verifying the signature.
 pub fn decode_jwt_claims(token: &str) -> Map<String, Value> {
-    let mut parts = token.trim().split('.');
+    let trimmed = token.trim();
+    let clean = trimmed
+        .strip_prefix("workos:")
+        .or_else(|| trimmed.strip_prefix("WORKOS:"))
+        .unwrap_or(trimmed);
+    let mut parts = clean.split('.');
     let _hdr = parts.next();
     let Some(payload) = parts.next() else {
         return Map::new();
@@ -156,7 +161,7 @@ pub fn redact_jwt_lines(text: &str, all: bool) -> String {
 }
 
 pub fn zai_base_url(settings: &Value) -> String {
-    settings
+    let raw = settings
         .get("providers")
         .and_then(Value::as_array)
         .and_then(|arr| {
@@ -168,8 +173,12 @@ pub fn zai_base_url(settings: &Value) -> String {
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(ZAI_BASE)
         .trim()
-        .trim_end_matches('/')
-        .to_owned()
+        .trim_end_matches('/');
+    if raw.eq_ignore_ascii_case("https://chat.z.ai") {
+        ZAI_BASE.to_owned()
+    } else {
+        raw.to_owned()
+    }
 }
 
 fn semver_older(a: &str, b: &str) -> bool {

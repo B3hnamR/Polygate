@@ -22,7 +22,7 @@ fn now_ms() -> u64 {
 
 fn is_retired_model(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
-    lower.contains("5.4-flash") || lower == "glm-5.4f"
+    lower == "glm-5.3" || lower.contains("5.4-flash") || lower == "glm-5.4f"
 }
 
 fn known_model(raw: Option<&str>) -> Option<&'static str> {
@@ -361,35 +361,21 @@ fn account_pool_state(acct: &Value, now_ms: u64) -> &'static str {
     if !acct.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
         return "paused";
     }
-    if acct
-        .get("suspended")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || acct
-            .get("deathReason")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty())
+    let prob = acct.get("problem").and_then(Value::as_str).unwrap_or("").trim();
+    let prob_exhausted = prob.to_ascii_lowercase().starts_with("exhausted:");
+    if acct.get("suspended").and_then(Value::as_bool).unwrap_or(false)
+        || acct.get("deathReason").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+        || (!prob.is_empty() && !prob_exhausted)
+        || acct.get("expiresAt").and_then(Value::as_u64).is_some_and(|e| e > 0 && e <= now_ms)
     {
         return "dead";
     }
-    if acct
-        .get("cooldownUntil")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        > now_ms
-        || acct
-            .get("suspendedUntil")
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-            > now_ms
+    if acct.get("cooldownUntil").and_then(Value::as_u64).unwrap_or(0) > now_ms
+        || acct.get("suspendedUntil").and_then(Value::as_u64).unwrap_or(0) > now_ms
     {
         return "cooling";
     }
-    if acct
-        .get("exceeded")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
+    if prob_exhausted || acct.get("exceeded").and_then(Value::as_bool).unwrap_or(false) {
         return "exhausted";
     }
     "ready"
@@ -473,6 +459,22 @@ pub fn zai_availability(settings: &Value, _pool: &PoolCoordinator, now_ms: u64) 
                     .and_then(Value::as_u64)
                     .unwrap_or(0)
                     .max(a.get("suspendedUntil").and_then(Value::as_u64).unwrap_or(0));
+            } else if let Some(blk) = a.get("blocked").and_then(|m| m.get(model)).filter(|v| !v.is_null()) {
+                status = "capped";
+                capped += 1;
+                cap_reason = blk.get("message").and_then(Value::as_str).unwrap_or("Blocked by Z.ai");
+            } else if let Some(ex) = a.get("exhausted").and_then(|m| m.get(model)).and_then(Value::as_u64).filter(|&t| t > now_ms) {
+                status = "no_credit";
+                no_credit += 1;
+                release_at = ex;
+                cap_reason = "Daily quota exhausted";
+            } else if let Some(cap) = a.get("modelCaps").and_then(|m| m.get(model)).filter(|c| c.get("releaseAt").and_then(Value::as_u64).unwrap_or(0) > now_ms) {
+                let code = cap.get("code").and_then(Value::as_str).unwrap_or("");
+                let msg = cap.get("message").and_then(Value::as_str).unwrap_or(code);
+                let is_q = matches!(code, "11113" | "1005" | "MODEL_CAPPED") || msg.to_ascii_lowercase().contains("quota");
+                if is_q { status = "no_credit"; no_credit += 1; } else { status = "capped"; capped += 1; }
+                release_at = cap.get("releaseAt").and_then(Value::as_u64).unwrap_or(0);
+                cap_reason = msg;
             } else if let Some(q_obj) = q {
                 let rem = q_obj.get("remaining").and_then(Value::as_i64).unwrap_or(0);
                 let resets = q_obj.get("resetsAt").and_then(Value::as_u64).unwrap_or(0);
@@ -588,7 +590,7 @@ pub fn zai_summary(state: &StandaloneState) -> Value {
     let strategy = z
         .and_then(|o| o.get("strategy"))
         .and_then(Value::as_str)
-        .unwrap_or("drain_first");
+        .unwrap_or("round_robin");
     let cfg = z
         .and_then(|o| o.get("settings"))
         .cloned()

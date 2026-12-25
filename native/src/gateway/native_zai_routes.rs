@@ -784,15 +784,7 @@ pub async fn try_handle(
                     ));
                 }
             };
-            let base = settings
-                .get("providers")
-                .and_then(Value::as_array)
-                .and_then(|arr| {
-                    arr.iter()
-                        .find(|p| p.get("id").and_then(Value::as_str) == Some("zai"))
-                })
-                .and_then(|p| p.get("baseUrl"))
-                .and_then(Value::as_str);
+            let base = super::native_zai_client::zai_base_url(&settings);
             Some(ok_json(
                 state
                     .providers
@@ -800,7 +792,7 @@ pub async fn try_handle(
                     .start(
                         &state.backend.client,
                         exit,
-                        base,
+                        Some(base.as_str()),
                         state.backend.state_dir.clone(),
                         state.providers.zai.pool.clone(),
                     )

@@ -52,6 +52,39 @@ pub fn build_native_router(
     };
     let providers = Arc::new(ProviderRegistry::new(oc_cfg));
     if let Some(settings) = crate::storage::load_settings(&backend.state_dir) {
+        let needs_zai_base_fix = settings
+            .get("providers")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter().any(|p| {
+                    p.get("id").and_then(serde_json::Value::as_str) == Some("zai")
+                        && p.get("baseUrl")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|u| {
+                                u.trim()
+                                    .trim_end_matches('/')
+                                    .eq_ignore_ascii_case("https://chat.z.ai")
+                            })
+                })
+            });
+        if needs_zai_base_fix {
+            let _ = crate::storage::update_settings(&backend.state_dir, |s| {
+                if let Some(arr) = s
+                    .get_mut("providers")
+                    .and_then(serde_json::Value::as_array_mut)
+                    && let Some(p) = arr.iter_mut().find(|p| {
+                        p.get("id").and_then(serde_json::Value::as_str) == Some("zai")
+                    })
+                    && let Some(obj) = p.as_object_mut()
+                {
+                    obj.insert(
+                        "baseUrl".into(),
+                        serde_json::json!(super::native_zai_client::ZAI_BASE),
+                    );
+                }
+                Ok::<_, ()>(())
+            });
+        }
         account_store::sync_into_pool(&settings, "zai", &providers.zai.pool);
         account_store::sync_into_pool(&settings, "qwenwork", &providers.qwenwork.pool);
         account_store::sync_into_pool(&settings, "workbuddy", &providers.workbuddy.pool);
