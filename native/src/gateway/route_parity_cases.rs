@@ -387,3 +387,55 @@ async fn auto_skips_other_models_at_a_limited_provider_before_counting_attempts(
         String::from_utf8_lossy(&bytes)
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_route_probe_fits_default_worker_stack() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let port = spawn_mock_opencode(false, hits.clone()).await;
+    let (state, _dir) = make_test_state(json!({
+        "enabled":true, "routeId":"direct",
+        "providers":[{"id":"opencode","kind":"free","enabled":true}],
+        "routes":[{"id":"direct","kind":"direct","enabled":true}]
+    }))
+    .await;
+    state.providers.opencode.set_loopback_chat_port(port);
+    state.models.upsert(ModelRecord {
+        id: "opencode/fixture".into(),
+        provider_id: "opencode".into(),
+        upstream_id: "fixture".into(),
+        api: "openai/chat".into(),
+        state: super::model_registry::ModelState::Available,
+        ..Default::default()
+    });
+    let task = super::native_server::dispatch(
+        axum::extract::State(state.clone()),
+        axum::extract::Request::default(),
+    );
+    let bytes = size_of_val(&task);
+    eprintln!("dispatch future {bytes} bytes");
+    assert!(bytes < 16 * 1024, "dispatch future grew to {bytes} bytes");
+    drop(task);
+
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(socket, super::native_server::router(state))
+            .await
+            .unwrap()
+    });
+    let resp = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("http://{addr}/admin/routes/test"))
+        .bearer_auth("tok")
+        .json(&json!({"id":"direct","providerId":"opencode"}))
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status();
+    let result: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "{result}");
+    assert_eq!(result["chat"], "ok", "{result}");
+}

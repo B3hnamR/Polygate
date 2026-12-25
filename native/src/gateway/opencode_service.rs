@@ -128,6 +128,12 @@ impl OpenCodeService {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn set_loopback_chat_port(&self, port: u16) {
+        self.identity.write().unwrap().chat_url =
+            Some(format!("http://127.0.0.1:{port}/chat/completions"));
+    }
+
     pub fn snapshot(&self) -> IdentityState {
         self.identity.read().map(|g| g.clone()).unwrap_or_default()
     }
