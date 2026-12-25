@@ -100,7 +100,9 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
         let p = req.uri().path();
         p.starts_with("/v1/") || p == "/mcp" || p.starts_with("/mcp/")
     };
-    let mut resp = dispatch_inner(state, req).await;
+    let writing=req.uri().path().starts_with("/admin/") && req.method()!=Method::GET;
+    let task=dispatch_inner(state,req);
+    let mut resp=if writing {crate::storage::guard_admin(task).await}else{task.await};
     resp.headers_mut()
         .entry(header::X_CONTENT_TYPE_OPTIONS)
         .or_insert_with(|| HeaderValue::from_static("nosniff"));

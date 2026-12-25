@@ -39,13 +39,35 @@ pub(crate) fn load_enabled(root: &Path) -> bool {
         .unwrap_or(true)
 }
 
+// Legacy admin handlers still save complete snapshots. Refuse stale snapshots under
+// the vault lock. Field-specific update_settings callers always operate on current data.
+tokio::task_local! {
+    static ADMIN_READ: std::cell::RefCell<Option<(std::path::PathBuf,serde_json::Value)>>;
+}
+pub(crate) async fn guard_admin<F:std::future::Future>(f:F)->F::Output{
+    ADMIN_READ.scope(Default::default(),f).await
+}
+
 pub(crate) fn load_settings(root: &Path) -> Option<serde_json::Value> {
     let _guard = VAULT.read().unwrap_or_else(PoisonError::into_inner);
-    vault::load(root).ok().flatten()
+    let value=vault::load(root).ok().flatten()?;
+    let _=ADMIN_READ.try_with(|cell|{
+        cell.borrow_mut().get_or_insert_with(||(root.to_owned(),value.clone()));
+    });
+    Some(value)
 }
 
 pub(crate) fn save_settings(root: &Path, settings: serde_json::Value) -> io::Result<()> {
     let _guard = VAULT.write().unwrap_or_else(PoisonError::into_inner);
+    if let Ok(result)=ADMIN_READ.try_with(|cell|->io::Result<()>{
+        let mut read=cell.borrow_mut();
+        if let Some((path,base))=read.as_ref()
+            && path==root && vault::load(root)?.as_ref()!=Some(base){
+            return Err(io::Error::other("Settings changed during this action. Refresh and retry."));
+        }
+        *read=Some((root.to_owned(),settings.clone()));
+        Ok(())
+    }) {result?;}
     vault_write::save(root, settings)
 }
 
@@ -103,3 +125,17 @@ fn ensure_key(root: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+#[tokio::test]
+async fn stale_admin_snapshot_cannot_erase_newer_key(){
+ let d=tempfile::tempdir().unwrap();
+ let root=d.path();
+ fs::write(root.join("vault.key"),[12u8;32]).unwrap();
+ save_settings(root,serde_json::json!({"providers":[],"keys":[]})).unwrap();
+ guard_admin(async{
+ let old=load_settings(root).unwrap();
+ update_settings(root,|v|{v["keys"]=serde_json::json!([{"id":"new"}]);Ok::<(),()>(())}).unwrap().unwrap();
+ assert!(save_settings(root,old).is_err());
+ }).await;
+ assert_eq!(load_settings(root).unwrap()["keys"][0]["id"],"new");
+}
