@@ -187,6 +187,7 @@ pub async fn sync_http_server_tools(
     }
 }
 
+#[cfg(test)]
 pub async fn call_http_tool(
     client: &reqwest::Client,
     url: &str,
@@ -200,6 +201,21 @@ pub async fn call_http_tool(
         json!({ "name": tool_name, "arguments": arguments }),
     )
     .await
+}
+
+pub async fn call_entry_tool(
+    client: &reqwest::Client,
+    entry: &McpServerEntry,
+    name: &str,
+    args: Value,
+) -> Result<Value, String> {
+    if entry.url.as_deref().is_some_and(|url| !url.is_empty()) {
+        call_http_entry_tool(client, entry, name, args).await
+    } else if entry.command.as_deref().is_some_and(|cmd| !cmd.is_empty()) {
+        stdio_rpc_entry(entry, "tools/call", json!({"name": name, "arguments": args})).await
+    } else {
+        Err("MCP server has no endpoint".to_owned())
+    }
 }
 
 pub async fn call_http_entry_tool(

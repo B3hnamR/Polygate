@@ -166,16 +166,16 @@ async fn dispatch_tool(
         if !agent_tool_allowed(settings, &spec.server_id, &spec.name) {
             return Err(format!("MCP tool not consented for agent: {exposed}"));
         }
-        return if let Some(url) = state.mcp.server_url(&spec.server_id) {
-            super::native_mcp_client::call_http_tool(
+        return if let Some(entry) = state.mcp.server_entry(&spec.server_id) {
+            super::native_mcp_client::call_entry_tool(
                 &state.backend.client,
-                &url,
+                &entry,
                 &spec.name,
                 args.clone(),
             )
             .await
         } else {
-            Err(format!("MCP server has no HTTP URL: {}", spec.server_id))
+            Err(format!("MCP server not found: {}", spec.server_id))
         };
     }
     let Some(folder) = workspace_folder else {

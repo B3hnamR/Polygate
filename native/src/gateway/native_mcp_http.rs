@@ -309,24 +309,9 @@ async fn dispatch_single_rpc(
                 return err(-32602, "Tool not found or disabled");
             };
             let result = if let Some(entry) = state.mcp.server_entry(&spec.server_id) {
-                if entry.url.as_deref().is_some_and(|u| !u.is_empty()) {
-                    super::native_mcp_client::call_http_entry_tool(
-                        &state.backend.client,
-                        &entry,
-                        &spec.name,
-                        args,
-                    )
-                    .await
-                } else if entry.command.as_deref().is_some_and(|c| !c.is_empty()) {
-                    super::native_mcp_client::stdio_rpc_entry(
-                        &entry,
-                        "tools/call",
-                        json!({ "name": spec.name, "arguments": args }),
-                    )
-                    .await
-                } else {
-                    Err("MCP server has no endpoint".to_owned())
-                }
+                super::native_mcp_client::call_entry_tool(
+                    &state.backend.client, &entry, &spec.name, args,
+                ).await
             } else {
                 Err("MCP server not found".to_owned())
             };
