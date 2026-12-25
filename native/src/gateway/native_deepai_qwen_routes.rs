@@ -290,6 +290,7 @@ pub async fn try_handle(
                 .and_then(|d| d.get("routeId"))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
+            let before=settings["deepai"].clone();
             let current_lane = super::native_deepai_app::effective_deepai_lane(&settings);
             let exit = match super::native_exit_resolver::resolve_exit(
                 &settings,
@@ -325,7 +326,7 @@ pub async fn try_handle(
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or(&lane)
                         .to_owned();
-                    let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+                    if super::native_merge::commit(&state.backend.state_dir,"deepai",&before,&settings["deepai"]).is_err(){return Some(bad_req("Lane settings changed. Refresh and retry."))}
                     Some(ok_json(json!({
                         "ok": true,
                         "lane": lane,

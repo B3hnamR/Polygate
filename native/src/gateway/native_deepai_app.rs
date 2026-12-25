@@ -244,6 +244,7 @@ pub async fn probe_accounts(
         .trim_end_matches('/')
         .replace("https://api2.deepai.org", "https://api.deepai.org");
     let mut lane = effective_deepai_lane(&settings);
+    let before=settings["deepai"].clone();
     let mut detected_lane_update: Option<String> = None;
     let route_id = settings
         .pointer("/deepai/routeId")
@@ -458,8 +459,13 @@ pub async fn probe_accounts(
     {
         obj.insert("detectedLane".into(), json!(dl));
     }
-    let snap = settings.clone();
-    if probed > 0 && crate::storage::save_settings(&state.backend.state_dir, settings).is_ok() {
+    let snap=if probed==0 {settings} else {
+        let Ok(updated)=super::native_merge::commit(&state.backend.state_dir,"deepai",&before,&settings["deepai"]) else{
+            return super::direct::json_response(StatusCode::CONFLICT,json!({"error":"Could not merge account check. Refresh and retry."}));
+        };
+        updated
+    };
+    if probed>0 {
         account_store::sync_into_pool(&snap, "deepai", &state.providers.deepai.pool);
     }
     super::direct::json_response(

@@ -221,6 +221,7 @@ pub(super) async fn device_key_rotate(state: &StandaloneState, now: u64) -> Resp
     let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
         return bad_req("no_settings");
     };
+    let before=settings["freebuff"].clone();
     let mut registrations = serde_json::Map::new();
     if let Some((acct_id, tok)) = first_enabled_bearer(&settings, "") {
         let base = super::native_freebuff_stream::normalize_codebuff_base(
@@ -256,13 +257,12 @@ pub(super) async fn device_key_rotate(state: &StandaloneState, now: u64) -> Resp
             }),
         );
     }
-    let snap = settings.clone();
-    if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+    let Ok(snap)=super::native_merge::commit(&state.backend.state_dir,"freebuff",&before,&settings["freebuff"]) else {
         return super::direct::json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "ok": false, "error": "save_failed" }),
         );
-    }
+    };
     ok_json(merge_snapshot(
         freebuff_snapshot(state, &snap),
         json!({
@@ -435,6 +435,7 @@ pub(super) async fn threads_list(state: &StandaloneState, val: &Value, now: u64)
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(WEB_HOST);
+    let before=settings["freebuff"].clone();
     let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
     if !cookie.is_empty()
         && let Ok((_, exit)) =
@@ -447,7 +448,7 @@ pub(super) async fn threads_list(state: &StandaloneState, val: &Value, now: u64)
         {
             fb.insert("threads".into(), live.clone());
         }
-        let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
+        let _ = super::native_merge::commit(&state.backend.state_dir,"freebuff",&before,&settings["freebuff"]);
         return ok_json(json!({ "accountId": id, "threads": live }));
     }
     let threads = settings
@@ -471,6 +472,7 @@ pub(super) async fn threads_delete(state: &StandaloneState, val: &Value, now: u6
         return bad_req("no_settings");
     };
     let acct_id = val.get("accountId").and_then(Value::as_str).unwrap_or("");
+    let before=settings["freebuff"].clone();
     if let Some(cookie) = settings
         .pointer("/freebuff/accounts")
         .and_then(Value::as_array)
@@ -509,7 +511,7 @@ pub(super) async fn threads_delete(state: &StandaloneState, val: &Value, now: u6
     {
         arr.retain(|t| t.get("id").and_then(Value::as_str) != Some(tid));
     }
-    if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
+    if super::native_merge::commit(&state.backend.state_dir,"freebuff",&before,&settings["freebuff"]).is_err() {
         return super::direct::json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             json!({ "error": "save_failed" }),
