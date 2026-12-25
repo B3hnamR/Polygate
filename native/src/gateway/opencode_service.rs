@@ -207,7 +207,7 @@ impl OpenCodeService {
     }
 
     /// Builds a clean whitelisted OpenCode wire payload matching `vendor/bridge/server.js`,
-    /// preserving client tool permissions, `<env>` harness block, and token budget.
+    /// injecting canonical tools, placeholder guidance, `<env>` harness block, and token budget.
     pub fn prepare_body(&self, mut body: Value, flat: bool) -> (Value, PreparedTools) {
         let model_id = body
             .get("model")
@@ -240,10 +240,6 @@ impl OpenCodeService {
             flat,
         );
         opencode_tools::apply_client_choice(&mut body, &mut prep);
-        // Only advertise calls the client can execute. Keep the stream guard as a second check.
-        prep.tools.retain(|tool|prep.allowed_tools.contains_key(&opencode_tools::tool_name(tool)));
-        prep.appended.clear();
-        prep.placeholder_note.clear();
 
         let mut out = serde_json::Map::new();
         out.insert("model".into(), json!(model_id));
@@ -370,7 +366,7 @@ impl OpenCodeService {
         }
 
         out.insert("messages".into(), Value::Array(messages));
-        if !prep.tools.is_empty(){out.insert("tools".into(), Value::Array(prep.tools.clone()));}
+        out.insert("tools".into(), Value::Array(prep.tools.clone()));
         out.insert("stream".into(), json!(true));
         out.insert("stream_options".into(), json!({ "include_usage": true }));
         out.insert("max_completion_tokens".into(), json!(max_tokens));
@@ -696,7 +692,7 @@ mod tests {
                         GzDecoder::new(raw.as_ref())
                             .read_to_string(&mut plain)
                             .unwrap();
-                        assert!(!plain.contains("\"name\":\"read\""));
+                        assert!(plain.contains("\"name\":\"read\""));
                         if n == 0 {
                             assert!(ua.contains("2.6.7"));
                             (
@@ -739,24 +735,32 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert!(retried);
-        assert!(prep.tools.is_empty() && prep.appended.is_empty());
+        assert_eq!(prep.appended.len(), 12);
+        assert!(prep.appended.iter().any(|n| n == "read"));
+        assert!(prep.appended.iter().any(|n| n == "shell"));
         assert_eq!(svc.snapshot().version, "2.9.0");
         assert_eq!(svc.active_free_models(), vec!["glm-5.3-flash"]);
         assert!(cache.is_file());
     }
 
     #[test]
-    fn advertises_only_permitted_client_tools(){
-        let svc=OpenCodeService::new(ServiceConfig::default());
-        let mut doc=json!({"model":"fixture","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"weather","parameters":{"type":"object"}}}]});
-        for flat in [false,true]{
-            let (_,prep)=svc.prepare_body(doc.clone(),flat);
-            assert_eq!(prep.tools.len(),1);
-            assert_eq!(opencode_tools::tool_name(&prep.tools[0]),"weather");
+    fn bridge_schema_does_not_grant_tool_permissions() {
+        let svc = OpenCodeService::new(ServiceConfig::default());
+        let mut doc = json!({"model":"fixture","messages":[{"role":"user","content":"hi"}]});
+        for flat in [false, true] {
+            let (_, prep) = svc.prepare_body(doc.clone(), flat);
+            assert!(prep.allowed_tools.is_empty());
         }
-        doc["tool_choice"]=json!("none");
-        assert!(svc.prepare_body(doc,false).1.tools.is_empty());
+        doc["tools"] = json!([{"type":"function","function":{"name":"weather","parameters":{"type":"object"}}}]);
+        for flat in [false, true] {
+            let (_, prep) = svc.prepare_body(doc.clone(), flat);
+            assert_eq!(prep.allowed_tools.len(), 1);
+            assert_eq!(prep.allowed_tools["weather"], "weather");
+        }
+        doc["tool_choice"] = json!("none");
+        assert!(svc.prepare_body(doc, false).1.allowed_tools.is_empty());
     }
+
     #[test]
     fn prepare_body_whitelists_sets_budget_and_patches_env_everywhere() {
         let svc = OpenCodeService::new(ServiceConfig::default());
