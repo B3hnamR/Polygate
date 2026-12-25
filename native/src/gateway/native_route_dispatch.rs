@@ -3,7 +3,6 @@
 //! Shared by both `native_inference.rs` (`/v1/*`) and `native_agent_turn.rs` (Agent UI).
 use super::compatible_exit::Exit;
 use super::model_registry::ModelRecord;
-use super::native_diagnostics::LogEvent;
 use super::native_exit_resolver;
 use super::native_psiphon;
 use super::native_routing::is_exhausted_refusal;
@@ -472,17 +471,6 @@ async fn send_on_exit_group(
                                 ),
                                 _ => {}
                             }
-                            state.events.push(LogEvent {
-                                id: 0,
-                                ts_ms: now,
-                                level: "info".into(),
-                                tag: group.into(),
-                                message: format!(
-                                    "{group_label} {region} confirmed used up for OpenCode Free; trying next location"
-                                ),
-                                status: Some(status),
-                                provider: Some(model.provider_id.clone()),
-                            });
                             if skips {
                                 last_refused = Some((status, formatted, raw, region));
                                 continue;
@@ -493,15 +481,6 @@ async fn send_on_exit_group(
                             let clean_msg = format!(
                                 "OpenCode Free refused this request (HTTP 429), even though {group_label} {region} is working (a small check passed). Try another model, a shorter conversation, or fewer tools."
                             );
-                            state.events.push(LogEvent {
-                                id: 0,
-                                ts_ms: now,
-                                level: "info".into(),
-                                tag: group.into(),
-                                message: clean_msg.clone(),
-                                status: Some(status),
-                                provider: Some(model.provider_id.clone()),
-                            });
                             if skips && clean_refusals <= 2 {
                                 last_clean_refusal = Some((clean_msg, raw, region));
                                 continue;
@@ -554,17 +533,6 @@ async fn send_on_exit_group(
                         ),
                         _ => {}
                     }
-                    state.events.push(LogEvent {
-                        id: 0,
-                        ts_ms: now,
-                        level: "info".into(),
-                        tag: group.into(),
-                        message: format!(
-                            "{group_label} {region} hit Kilo's free limit; trying next location"
-                        ),
-                        status: Some(status),
-                        provider: Some(model.provider_id.clone()),
-                    });
                     if skips {
                         last_refused = Some((status, formatted, raw, region));
                         continue;

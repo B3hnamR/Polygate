@@ -74,6 +74,23 @@ async fn provider_route_policy_controls_real_socks_destinations() {
             let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
                 .await
                 .unwrap();
+            if case.starts_with("chain") {
+                let rows = st.metrics.recent_logs(10);
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].status, 200);
+                assert_eq!(st.events.query(None, Some("requests"), 10).len(), 1);
+                assert_eq!(
+                    rows[0].detail.as_ref().unwrap()["attempts"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    if matches!(case, "chainOn" | "chainOff") {
+                        2
+                    } else {
+                        1
+                    }
+                );
+            }
             let (code, a, b) = match case {
                 "direct" => (200, 1, 0),
                 "proxy" => (200, 0, 1),

@@ -2,7 +2,8 @@
 //! `/v1/responses` and `/v1/completions`. The request is normalized to chat,
 //! tried against eligible models, and answered in the client's protocol.
 use super::native_allowance;
-use super::native_diagnostics::LogEvent;
+use super::native_request_log::RequestLog;
+use std::sync::{Arc,Mutex};
 use super::native_keys::{ClientKey, Hold, Refusal, forbidden};
 use super::native_metrics::RequestRecord;
 use super::native_reply::{self, EXCEEDED, Ending, Observer, Usage};
@@ -125,6 +126,7 @@ struct Attempt {
     cooldowns: bool,
     began: u64,
     clock: Instant,
+    log:Arc<Mutex<RequestLog>>,
     hold: Hold,
     retry_after:u64,
     detail: Value,
@@ -149,7 +151,7 @@ impl Attempt {
         self.record_inner(status, error, usage, false);
     }
 
-    fn record_inner(mut self, status: u16, error: &str, usage: Usage, skip_model_cooldown: bool) {
+    fn record_inner(self, status: u16, error: &str, usage: Usage, skip_model_cooldown: bool) {
         self.hold.settle(usage.input.saturating_add(usage.output));
         // A client that left, a key's own limit, or an exit-level 429 says nothing about the model.
         let neutral = status == 499 || error == EXCEEDED;
@@ -161,25 +163,7 @@ impl Attempt {
             models.record_probe(id, status, ms, ok, note, self.began);
             models.record_outcome(id, status, false, self.cooldowns, 60_000, self.retry_after as f64 * 1000., now_ms());
         }
-        if let Some(attempts) = self.detail.get_mut("attempts").and_then(Value::as_array_mut) {
-            attempts.push(json!({
-                "model": self.model,
-                "route": self.route,
-                "ms": ms,
-                "error": error,
-                "response": { "status": status },
-            }));
-        }
-        self.state.events.push(LogEvent {
-            id: 0,
-            ts_ms: self.began,
-            level: if ok || neutral { "info" } else { "error" }.into(),
-            tag: "requests".into(),
-            message: format!("{} -> HTTP {status} ({ms} ms)", self.model),
-            status: Some(status),
-            provider: Some(self.provider.clone()),
-        });
-        self.state.metrics.record(RequestRecord {
+        self.log.lock().unwrap_or_else(|e|e.into_inner()).record(RequestRecord {
             id: self.id,
             time: self.began,
             model: self.model,
@@ -432,7 +416,7 @@ pub(super) async fn handle(
     let trim_enabled = settings["trimTools"].as_bool().unwrap_or(true);
     let chain_header = chain_members.as_ref().map(|_| asked_for.to_owned());
     let mut skipped_models: Vec<String> = Vec::new();
-    let mut prior_attempts: Vec<Value> = Vec::new();
+    let log=Arc::new(Mutex::new(RequestLog::new(state,chain_header.clone())));
     // Kept with the answer, so the slot frees up only when the answer has ended.
     let mut permit = Some(permit);
     let mut last = upstream_refusal(502, "All candidates failed".to_owned());
@@ -442,6 +426,7 @@ pub(super) async fn handle(
     for model in &candidates {
         if automatic && attempted>=3 {break;}
         if limited.contains(&model.provider_id){
+            log.lock().unwrap_or_else(|e|e.into_inner()).skip(&model.id,last.status.as_u16(),&last.message);
             skipped_models.push(model.id.clone());
             continue;
         }
@@ -462,6 +447,7 @@ pub(super) async fn handle(
                 Ok(bound) => Some(bound),
                 // A later model may still have a countable answer.
                 Err(message) => {
+                    log.lock().unwrap_or_else(|e|e.into_inner()).skip(&model.id,last.status.as_u16(),&last.message);
                     skipped_models.push(model.id.clone());
                     last = Refusal::new(StatusCode::BAD_REQUEST, "invalid_request_error", message);
                     continue;
@@ -480,6 +466,7 @@ pub(super) async fn handle(
             Ok(ids) => ids,
             Err(message) => {
                 last=Refusal::new(StatusCode::SERVICE_UNAVAILABLE,"route_unavailable",message);
+                log.lock().unwrap_or_else(|e|e.into_inner()).skip(&model.id,last.status.as_u16(),&last.message);
                 skipped_models.push(model.id.clone());
                 continue;
             }
@@ -516,7 +503,7 @@ pub(super) async fn handle(
                     "estimatedTokens": estimate,
                 },
                 "route": { "id": route, "name": route, "kind": route },
-                "attempts": prior_attempts,
+
             });
             let mut attempt = Attempt {
                 state: state.clone(),
@@ -534,6 +521,7 @@ pub(super) async fn handle(
                 cooldowns,
                 began: now_ms(),
                 clock: Instant::now(),
+                log:log.clone(),
                 hold,
                 retry_after:0,
                 detail,
@@ -584,12 +572,6 @@ pub(super) async fn handle(
                     }
                     last = upstream_refusal(status, message);
                     if wait_status==status {last.retry_after=wait;attempt.retry_after=wait;}
-                    prior_attempts.push(json!({
-                        "model": model.id,
-                        "route": route_label,
-                        "error": last.message,
-                        "response": { "status": status },
-                    }));
                     attempt.refused(status, &last.message, &text, exhausted || kilo_addr_limit);
                     if kilo_addr_limit {super::native_route_plan::limit_kilo(candidate_route,now);}
                     if kilo_addr_limit && route_idx >= route_ids.len() {
@@ -680,6 +662,7 @@ pub(super) async fn handle(
                     if kilo_addr_limit || (exhausted && matches!(kind,"free"|"opencode")) {
                         limited.insert(model.provider_id.clone());
                     }
+                    log.lock().unwrap_or_else(|e|e.into_inner()).skip(&model.id,last.status.as_u16(),&last.message);
                     skipped_models.push(model.id.clone());
                     break;
                 }
@@ -694,14 +677,8 @@ pub(super) async fn handle(
                     {
                         rt.insert("region".into(), json!(reg));
                     }
-                    prior_attempts.push(json!({
-                        "model": model.id,
-                        "route": route_label,
-                        "error": message,
-                        "response": { "status": 502 },
-                    }));
                     if message.starts_with("No eligible") {
-                        attempt.hold.settle(0);
+                        attempt.record_inner(502,&message,Usage::default(),true);
                     } else {
                         attempt.record(502, &message, Usage::default());
                     }
@@ -714,6 +691,7 @@ pub(super) async fn handle(
                     if route_ids.get(route_idx).is_some_and(|id| super::native_route_plan::may_advance(&settings,config,id,false)) {
                         continue;
                     }
+                    log.lock().unwrap_or_else(|e|e.into_inner()).skip(&model.id,last.status.as_u16(),&last.message);
                     skipped_models.push(model.id.clone());
                     break;
                 }
