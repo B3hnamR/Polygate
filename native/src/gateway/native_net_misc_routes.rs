@@ -298,6 +298,11 @@ pub async fn try_handle(
         (&Method::POST, "/admin/surfshark/update") => {
             Some(vpn_resp(super::native_surfshark::update_servers(state).await))
         }
+        (&Method::GET, "/admin/surfshark/opencode-pool/status")
+        | (&Method::POST, "/admin/surfshark/opencode-pool/toggle")
+        | (&Method::POST, "/admin/surfshark/opencode-pool/rotate") => {
+            super::surfshark_opencode_pool::try_handle(state, method, path, body).await
+        }
         // --- Proxies, pool, relays ---
         (&Method::POST, "/admin/proxies/import")
         | (&Method::GET, "/admin/proxies/sources")

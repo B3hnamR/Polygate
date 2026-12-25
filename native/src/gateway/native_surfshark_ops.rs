@@ -225,6 +225,7 @@ pub fn reconnect_all_running(state: &StandaloneState) {
 }
 
 pub fn disconnect(state: &StandaloneState) -> Value {
+    super::surfshark_opencode_pool::stop_sync();
     stop_all_sync(&state.backend.state_dir);
     ensure_managed_route(
         &state.backend.state_dir,
@@ -356,6 +357,7 @@ pub fn apply_settings(state: &StandaloneState, patch: Value) -> (u16, Value) {
         Ok(Ok(())) => {
             let fresh = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             if !next_enabled {
+                super::surfshark_opencode_pool::stop_sync();
                 stop_all_sync(&state.backend.state_dir);
                 ensure_managed_route(
                     &state.backend.state_dir,

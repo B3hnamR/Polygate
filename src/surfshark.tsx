@@ -3,6 +3,7 @@ import {AlertCircle,Check,Info,KeyRound,Loader2,Power,RefreshCw,Route as RouteIc
 import {api,isCancelled} from './api';
 import {Badge,Button,Field,Select,Toggle,usePoll,useCancel} from './ui';
 import type {Notice} from './panels';
+import {SurfsharkOpenCodePool} from './surfshark-opencode-pool';
 
 // The Surfshark route (backend/surfshark.ts): the account's WireGuard key pair, Surfshark's server list, and one client per chosen location,
 // together one route that takes turns or stays on one location, with the same options as Psiphon.
@@ -63,6 +64,7 @@ export function SurfsharkPanel({notice,onChanged}:{notice:Notice;onChanged:()=>v
     {!s.installed?<div className="error-banner" role="alert"><AlertCircle size={16}/><span>{s.problem}</span></div>:<>
       <fieldset className="plain-fieldset" disabled={!!busy||!!s.busy}><Keys s={s} notice={notice} onBusy={v=>{acting.current=v;setKeyBusy(v);}} reload={()=>{void reload();onChanged();}}/></fieldset>
       {s.keys.saved&&<>
+      <SurfsharkOpenCodePool notice={notice} onChanged={()=>{void reload();onChanged();}}/>
       <div className="psi-head">
         <div><strong>Locations</strong><small>{s.servers.length?`${s.servers.length} locations in ${new Set(s.servers.map(v=>v.countryCode)).size} countries · list updated ${ago(s.updatedAt)}`:'Load Surfshark\'s locations first.'}</small></div>
         <div className="token-row">{(s.servers.length>0||picked.length>0)&&<Button disabled={working||!picked.length} title="Clear all chosen locations" onClick={()=>{setDirty(true);setPicked([]);}}>Deselect all</Button>}<Button disabled={working} onClick={()=>run('update','/admin/surfshark/update',{},'Surfshark servers updated')} title="Reads Surfshark's public list of servers: each location's address and WireGuard key">{busy==='update'||s.busy==='updating servers'?<Loader2 size={15} className="spin"/>:<RefreshCw size={15}/>}Update servers</Button>{busy==='update'&&<Button onClick={cancel}><X size={15}/>Cancel</Button>}</div>

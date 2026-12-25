@@ -142,6 +142,7 @@ mod native_qw_wb_live;
 mod native_socks_bridge;
 mod native_surfshark;
 mod native_surfshark_ops;
+mod surfshark_opencode_pool;
 mod native_tls_server;
 #[cfg(test)]
 mod native_tls_tests;

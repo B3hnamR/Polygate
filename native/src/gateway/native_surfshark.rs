@@ -499,6 +499,9 @@ pub fn pick_exit(
     tried: &HashSet<String>,
     scope: ExitScope,
 ) -> Option<GroupExitPick> {
+    if super::surfshark_opencode_pool::is_active() {
+        return super::surfshark_opencode_pool::pick_exit(tried, scope);
+    }
     let mut rt = runtime().lock().ok()?;
     #[cfg(test)]
     if let Some(p) = rt.test_port {
@@ -548,6 +551,9 @@ pub fn pick_live_port(settings: &Value) -> Option<u16> {
 }
 
 pub fn live_count() -> usize {
+    if super::surfshark_opencode_pool::is_active() {
+        return super::surfshark_opencode_pool::live_count();
+    }
     runtime()
         .lock()
         .ok()
@@ -560,6 +566,9 @@ pub fn live_count() -> usize {
 }
 
 pub fn ready_count(settings: &Value, scope: ExitScope) -> usize {
+    if super::surfshark_opencode_pool::is_active() {
+        return super::surfshark_opencode_pool::ready_count(scope);
+    }
     let Ok(rt) = runtime().lock() else {
         return 0;
     };
@@ -599,6 +608,9 @@ fn location_label(settings: &Value, region: &str) -> String {
 }
 
 pub fn unavailable_reason(settings: &Value, scope: ExitScope) -> String {
+    if super::surfshark_opencode_pool::is_active() {
+        return super::surfshark_opencode_pool::unavailable_reason();
+    }
     if !cfg_enabled(settings) {
         return "Surfshark is turned off. Turn it on under Routing → Surfshark.".to_owned();
     }
@@ -652,6 +664,10 @@ pub fn unavailable_reason(settings: &Value, scope: ExitScope) -> String {
 }
 
 pub fn record_ok(state_dir: &Path, region: &str, scope: ExitScope) {
+    if super::surfshark_opencode_pool::is_active() {
+        super::surfshark_opencode_pool::record_ok(region);
+        return;
+    }
     let ip = runtime()
         .lock()
         .ok()
@@ -674,6 +690,12 @@ pub fn record_spent(
     ttl_ms: u64,
     now: u64,
 ) {
+    if super::surfshark_opencode_pool::is_active() {
+        if scope == ExitScope::OpenCode {
+            super::surfshark_opencode_pool::record_spent(state_dir, region, ttl_ms, now);
+        }
+        return;
+    }
     let (ip, epoch, should_renew) = {
         let Ok(mut rt) = runtime().lock() else {
             return;
@@ -722,6 +744,10 @@ pub fn record_spent(
 }
 
 pub fn record_failed(state_dir: &Path, settings: &Value, region: &str) {
+    if super::surfshark_opencode_pool::is_active() {
+        super::surfshark_opencode_pool::record_failed(region);
+        return;
+    }
     let should_restart = runtime().lock().ok().and_then(|mut rt| {
         let epoch = rt.epoch;
         let inst = rt.instances.get_mut(region)?;
@@ -753,6 +779,9 @@ pub fn record_failed(state_dir: &Path, settings: &Value, region: &str) {
 
 /// Returns sorted `(region, port, exit_ip)` for all ready Surfshark instances.
 pub fn ready_regions_with_info() -> Vec<(String, u16, String)> {
+    if super::surfshark_opencode_pool::is_active() {
+        return super::surfshark_opencode_pool::ready_regions_with_info();
+    }
     let Ok(rt) = runtime().lock() else {
         return Vec::new();
     };

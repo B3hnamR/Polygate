@@ -282,6 +282,9 @@ pub async fn try_handle(
                     };
                     let detail = match rid {
                         "psiphon" => format!("{psi_ready}/{psi_live} regions ready for OpenCode Free"),
+                        "surfshark" if super::surfshark_opencode_pool::is_active() => {
+                            super::surfshark_opencode_pool::route_detail()
+                        }
                         "surfshark" => format!("{sf_ready}/{sf_live} locations ready for OpenCode Free"),
                         "tor" => match (super::native_tor::is_running(), super::native_tor::current_ip()) {
                             (true, Some(ip)) => format!("connected · {ip}"),
