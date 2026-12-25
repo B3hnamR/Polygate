@@ -577,3 +577,5 @@ async fn surfshark_reports_clean_error_when_every_connected_location_is_spent() 
 }
 
 include!("route_parity_cases.rs");
+
+include!("vpn_probe_cases.rs");

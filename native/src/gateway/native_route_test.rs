@@ -7,7 +7,7 @@
 use super::compatible_exit::Exit;
 use super::native_server::StandaloneState;
 use axum::http::StatusCode;
-use futures_util::future::join_all;
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -102,6 +102,8 @@ fn persist_route_result(
             let healthy = ok && status < 400 && chat == "ok";
             let label = if healthy {
                 "healthy".to_owned()
+            } else if chat == "provider-limit" {
+                "HTTP 429 · OpenCode limit".to_owned()
             } else if chat == "used-up" {
                 "used-up".to_owned()
             } else if chat == "limited" {
@@ -247,7 +249,7 @@ async fn probe_single_exit(
     };
     let (status, chat, note) = probe_chat(state, exit, &model, &config, now).await;
     let ms = started.elapsed().as_millis() as u64;
-    json!({"ok":status<500,"status":status,"latency":ms,"latencyMs":ms,"chat":chat,"model":model.upstream_id,"provider":prov_name,"summary":format!("{route_name}: {prov_name} {} {note} (HTTP {status}).",model.upstream_id)})
+    json!({"ok":chat=="ok","status":status,"latency":ms,"latencyMs":ms,"chat":chat,"model":model.upstream_id,"provider":prov_name,"summary":format!("{route_name}: {prov_name} {} {note} (HTTP {status}).",model.upstream_id)})
 }
 
 pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value) {
@@ -423,6 +425,7 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
                     .await;
                     json!({
                         "region": region,
+                        "model": res["model"],
                         "exitIp": exit_ip,
                         "ok": res["ok"],
                         "chat": res["chat"],
@@ -432,95 +435,47 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
                     })
                 }
             });
-            let regions = join_all(futs).await;
-            for reg in &regions {
-                let region_id = reg.get("region").and_then(Value::as_str).unwrap_or("");
-                let ip = reg.get("exitIp").and_then(Value::as_str).unwrap_or("");
-                if !ip.is_empty() || !region_id.is_empty() {
-                    let chat = reg.get("chat").and_then(Value::as_str).unwrap_or("");
-                    match chat {
-                        "ok" => {
-                            let scope =
-                                super::native_vpn_common::ExitScope::from_provider_kind(prov_kind);
-                            if vk == "surfshark" {
-                                super::native_surfshark::record_ok(
-                                    &state.backend.state_dir,
-                                    region_id,
-                                    scope,
-                                );
-                            } else {
-                                super::native_psiphon::record_ok(
-                                    &state.backend.state_dir,
-                                    region_id,
-                                    scope,
-                                );
-                            }
-                            if !ip.is_empty() {
-                                super::native_vpn_common::clear_ip_marks(
-                                    &state.backend.state_dir,
-                                    vk,
-                                    ip,
-                                );
-                            }
-                        }
-                        "used-up" => {
-                            if vk == "surfshark" {
-                                super::native_surfshark::record_spent(
-                                    &state.backend.state_dir,
-                                    &settings,
-                                    region_id,
-                                    super::native_vpn_common::ExitScope::OpenCode,
-                                    6 * 3_600_000,
-                                    now,
-                                );
-                            } else {
-                                super::native_psiphon::record_spent(
-                                    &state.backend.state_dir,
-                                    &settings,
-                                    region_id,
-                                    super::native_vpn_common::ExitScope::OpenCode,
-                                    6 * 3_600_000,
-                                    now,
-                                );
-                            }
-                        }
-                        "limited" => {
-                            if vk == "surfshark" {
-                                super::native_surfshark::record_spent(
-                                    &state.backend.state_dir,
-                                    &settings,
-                                    region_id,
-                                    super::native_vpn_common::ExitScope::Kilo,
-                                    3_600_000,
-                                    now,
-                                );
-                            } else {
-                                super::native_psiphon::record_spent(
-                                    &state.backend.state_dir,
-                                    &settings,
-                                    region_id,
-                                    super::native_vpn_common::ExitScope::Kilo,
-                                    3_600_000,
-                                    now,
-                                );
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            // Keep the region order without bursting the entire pool at once.
+            let mut regions: Vec<_> = stream::iter(futs).buffered(4).collect().await;
             let total = regions.len();
             let ok_cnt = regions.iter().filter(|r| r["chat"] == "ok").count();
             let used_cnt = regions.iter().filter(|r| r["chat"] == "used-up").count();
+            // The same provider refusal everywhere cannot establish independent
+            // IP exhaustion. Keep the 429 and any prior holds. A manual test must
+            // not renew the tunnels or assign speculative six-hour IP penalties.
+            let uniform_limit = used_cnt == total;
+            let root = &state.backend.state_dir;
+            let scope = super::native_vpn_common::ExitScope::from_provider_kind(prov_kind);
+            for reg in &mut regions {
+                if uniform_limit {
+                    reg["chat"] = json!("provider-limit");
+                    continue;
+                }
+                // Attribute results to the tested address even if the region
+                // reconnected while another probe was pending.
+                let ip = reg["exitIp"].as_str().unwrap_or("");
+                match reg["chat"].as_str() {
+                    Some("ok") => super::native_vpn_common::clear_scope_mark(root, vk, ip, scope),
+                    Some("used-up") if ok_cnt > 0 => {
+                        super::native_vpn_common::mark_spent(root, vk, ip, 6 * 3_600_000, now)
+                    }
+                    Some("limited") => {
+                        super::native_vpn_common::mark_kilo_limited(root, vk, ip, 3_600_000, now)
+                    }
+                    _ => {}
+                }
+            }
             let lim_cnt = regions.iter().filter(|r| r["chat"] == "limited").count();
             let busy_cnt = regions.iter().filter(|r| r["chat"] == "busy").count();
             let ref_cnt = regions.iter().filter(|r| r["chat"] == "refused").count();
-            let any_ok = regions.iter().any(|r| r["ok"] == true);
+            let any_ok = ok_cnt > 0;
             let agg_chat = if ok_cnt > 0 {
                 "ok"
             } else if busy_cnt > 0 {
                 "busy"
-            } else if used_cnt == total {
+            } else if uniform_limit {
+                "provider-limit"
+            } else if used_cnt > 0 {
                 "used-up"
             } else if lim_cnt > 0 {
                 "limited"
@@ -531,6 +486,7 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
             };
             let best_ms = regions
                 .iter()
+                .filter(|r| !any_ok || r["chat"] == "ok")
                 .filter_map(|r| r["latency"].as_u64())
                 .min()
                 .unwrap_or(0);
@@ -543,6 +499,8 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
                 format!("{route_name}: {ok_cnt}/{total} locations answered.")
             } else if busy_cnt > 0 {
                 format!("{route_name}: {busy_cnt}/{total} requests were rate limited (HTTP 429). The provider did not confirm exhaustion for those locations.")
+            } else if uniform_limit {
+                format!("{route_name}: OpenCode returned HTTP 429 for all {total} locations. The test cannot tell whether the limit applies to individual IPs.")
             } else if used_cnt > 0 {
                 format!("{route_name}: the provider reported a free usage limit for {used_cnt}/{total} locations.")
             } else if lim_cnt > 0 {
@@ -569,6 +527,7 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
                     "chat": agg_chat,
                     "provider": prov_name,
                     "summary": summary,
+                    "model": regions[0]["model"],
                     "regions": regions,
                 }),
             );
