@@ -1,33 +1,50 @@
-//! Standalone Surfshark OpenCode Auto-Pool module.
+//! Standalone Surfshark OpenCode Auto-Pool v2 module.
 //! Strictly isolated from manual Surfshark regions and the locked OpenCode Free bridge.
 //!
 //! When enabled (`settings.surfsharkOpencodePool.enabled == true`):
-//! 1. Picks `size` (default 20, clamped 4..=40) random Surfshark regions and connects them via `wireproxy`.
-//! 2. Probes each connected node on the locked OpenCode Free bridge (`deepseek-v4.1-flash-free`).
-//! 3. Promotes the first answering node to `active` (in use) and puts the rest in `standby` (waiting pool).
-//! 4. Continuously reconnects non-working/spent nodes in the background (and swaps to fresh regions
-//!    after 2 failed/same-IP reconnects), promoting newly working exits back into the pool.
+//! 1. Shuffles the full Surfshark catalog into a circular `RegionDeck` and connects `size` (default 20)
+//!    locations via `wireproxy`.
+//! 2. Probes each connected node on the locked OpenCode Free bridge using a dynamically resolved free model.
+//! 3. Keeps 1 sticky lowest-latency `active` exit and a latency-sorted `standby` bench up to `standbyTarget` (default 8).
+//! 4. Parks unused recyclers when the bench is full (`standby_full`), wakes instantly via `Notify`,
+//!    skips burned/duplicate `/24` subnets immediately, checks standby liveness & 45-min freshness,
+//!    diagnoses uniform 0/N failures, and backs off cleanly on global outages or full-deck exhaustion.
 #![allow(dead_code)]
+#[path = "surfshark_opencode_pool_deck.rs"]
+mod deck;
 #[path = "surfshark_opencode_pool_worker.rs"]
 mod worker;
 use super::native_server::StandaloneState;
 use super::native_surfshark::ROUTE_ID;
 use super::native_vpn_common::{ExitScope, GroupExitPick, find_wireproxy, mark_spent, now_ms};
 use axum::{body::Body, http::{Method, StatusCode}, response::Response};
+use deck::{BackoffState, PREFERRED_PROBE_MODEL, RegionDeck, subnet_24};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use tokio::process::Child;
+use tokio::sync::Notify;
 use worker::start_background;
 
 const POOL_PORT_BASE: u16 = 47600;
 const DEFAULT_POOL_SIZE: usize = 20;
 const MIN_POOL_SIZE: usize = 4;
 const MAX_POOL_SIZE: usize = 40;
+const DEFAULT_STANDBY_TARGET: usize = 8;
+const MIN_STANDBY_TARGET: usize = 2;
+const MAX_STANDBY_TARGET: usize = 20;
 const DEFAULT_ADDRESS: &str = "10.14.0.2/16";
 const BURN_COOLDOWN_MS: u64 = 20 * 60_000;
+const SUBNET_COOLDOWN_MS: u64 = 30 * 60_000;
 const SPENT_TTL_MS: u64 = 6 * 3_600_000;
+const STANDBY_STALE_MS: u64 = 45 * 60_000;
+const MODEL_RECHECK_MS: u64 = 2 * 60_000;
+
+pub(super) fn wake_notify() -> &'static Notify {
+    static WAKE: OnceLock<Notify> = OnceLock::new();
+    WAKE.get_or_init(Notify::new)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PoolPhase {
@@ -35,6 +52,9 @@ enum PoolPhase {
     Connecting,
     Probing,
     Running,
+    StandbyFull,
+    Sweeping,
+    Backoff,
 }
 
 impl PoolPhase {
@@ -44,6 +64,9 @@ impl PoolPhase {
             Self::Connecting => "connecting",
             Self::Probing => "probing",
             Self::Running => "running",
+            Self::StandbyFull => "standby_full",
+            Self::Sweeping => "sweeping",
+            Self::Backoff => "backoff",
         }
     }
 }
@@ -82,8 +105,10 @@ struct PoolNode {
     spec: ServerSpec,
     port: u16,
     exit_ip: String,
+    subnet: String,
     role: NodeRole,
     latency_ms: u64,
+    verified_at: u64,
     reconnect_attempts: u32,
     same_ip_count: u32,
     failures: u32,
@@ -110,9 +135,11 @@ impl PoolNode {
             "country": self.spec.country,
             "location": self.spec.location,
             "exitIp": self.exit_ip,
+            "subnet": if self.subnet.is_empty() { String::new() } else { format!("{}.0/24", self.subnet) },
             "port": self.port,
             "role": self.role.as_str(),
             "latencyMs": self.latency_ms,
+            "verifiedAt": self.verified_at,
             "attempts": self.reconnect_attempts,
             "sameIpCount": self.same_ip_count,
             "note": self.note,
@@ -132,11 +159,20 @@ struct PoolRuntime {
     running: bool,
     phase: PoolPhase,
     size: usize,
+    standby_target: usize,
     active: Option<String>,
     standby: VecDeque<String>,
     nodes: HashMap<String, PoolNode>,
     used_ports: HashSet<u16>,
+    deck: Option<RegionDeck>,
     burned_regions: HashMap<String, u64>,
+    burned_subnets: HashMap<String, u64>,
+    backoff: BackoffState,
+    probe_model: String,
+    model_warning: String,
+    model_warning_at: u64,
+    zero_round_passes: usize,
+    parked: usize,
     rotations: u64,
     recovered: u64,
     last_action: String,
@@ -150,11 +186,20 @@ impl Default for PoolRuntime {
             running: false,
             phase: PoolPhase::Idle,
             size: DEFAULT_POOL_SIZE,
+            standby_target: DEFAULT_STANDBY_TARGET,
             active: None,
             standby: VecDeque::new(),
             nodes: HashMap::new(),
             used_ports: HashSet::new(),
+            deck: None,
             burned_regions: HashMap::new(),
+            burned_subnets: HashMap::new(),
+            backoff: BackoffState::default(),
+            probe_model: PREFERRED_PROBE_MODEL.to_owned(),
+            model_warning: String::new(),
+            model_warning_at: 0,
+            zero_round_passes: 0,
+            parked: 0,
             rotations: 0,
             recovered: 0,
             last_action: String::new(),
@@ -181,6 +226,15 @@ pub fn cfg_size(settings: &Value) -> usize {
         .and_then(Value::as_u64)
         .map_or(DEFAULT_POOL_SIZE, |n| {
             (n as usize).clamp(MIN_POOL_SIZE, MAX_POOL_SIZE)
+        })
+}
+
+pub fn cfg_standby_target(settings: &Value) -> usize {
+    settings
+        .pointer("/surfsharkOpencodePool/standbyTarget")
+        .and_then(Value::as_u64)
+        .map_or(DEFAULT_STANDBY_TARGET, |n| {
+            (n as usize).clamp(MIN_STANDBY_TARGET, MAX_STANDBY_TARGET)
         })
 }
 
@@ -283,20 +337,63 @@ pub fn pick_exit(tried: &HashSet<String>, scope: ExitScope) -> Option<GroupExitP
     None
 }
 
+fn working_subnets_locked(rt: &PoolRuntime, exclude_region: Option<&str>) -> HashSet<String> {
+    let mut set = HashSet::new();
+    let mut add = |id: &str| {
+        if exclude_region == Some(id) {
+            return;
+        }
+        if let Some(n) = rt.nodes.get(id)
+            && let Some(sub) = subnet_24(&n.exit_ip)
+        {
+            set.insert(sub);
+        }
+    };
+    if let Some(id) = rt.active.as_deref() {
+        add(id);
+    }
+    for id in &rt.standby {
+        add(id);
+    }
+    set
+}
+
+fn sort_standby_locked(rt: &mut PoolRuntime) {
+    let mut ids: Vec<String> = rt.standby.drain(..).collect();
+    ids.sort_by(|a, b| {
+        let na = rt.nodes.get(a);
+        let nb = rt.nodes.get(b);
+        let la = na.map_or(u64::MAX, |n| if n.latency_ms == 0 { u64::MAX } else { n.latency_ms });
+        let lb = nb.map_or(u64::MAX, |n| if n.latency_ms == 0 { u64::MAX } else { n.latency_ms });
+        la.cmp(&lb)
+            .then_with(|| nb.map_or(0, |n| n.verified_at).cmp(&na.map_or(0, |n| n.verified_at)))
+            .then_with(|| a.cmp(b))
+    });
+    rt.standby = ids.into_iter().collect();
+}
+
 fn promote_next_active_locked(rt: &mut PoolRuntime) {
     if rt.active.is_some() {
         return;
     }
+    sort_standby_locked(rt);
     while let Some(next_id) = rt.standby.pop_front() {
         if let Some(node) = rt.nodes.get_mut(&next_id)
             && node.port > 0
         {
             node.role = NodeRole::Active;
+            node.note = "In use for OpenCode Free".to_owned();
             node.updated_at = now_ms();
-            rt.last_action = format!("Promoted {next_id} to active exit");
+            rt.last_action = format!("Promoted {next_id} ({} ms) to active exit", node.latency_ms);
             rt.active = Some(next_id);
             return;
         }
+    }
+}
+
+fn mark_subnet_burned_locked(rt: &mut PoolRuntime, ip: &str, now: u64) {
+    if let Some(sub) = subnet_24(ip) {
+        rt.burned_subnets.insert(sub, now.saturating_add(SUBNET_COOLDOWN_MS));
     }
 }
 
@@ -323,14 +420,18 @@ fn demote_to_recycling_locked(rt: &mut PoolRuntime, region: &str, note: &str) ->
 }
 
 fn insert_working_locked(rt: &mut PoolRuntime, region: &str, latency_ms: u64, recovered: bool) {
+    let now = now_ms();
     rt.standby.retain(|id| id != region);
     let take_active = rt.active.is_none() || rt.active.as_deref() == Some(region);
+    let mut inserted = false;
     if let Some(node) = rt.nodes.get_mut(region) {
         node.latency_ms = latency_ms;
+        node.verified_at = now;
+        node.subnet = subnet_24(&node.exit_ip).unwrap_or_default();
         node.reconnect_attempts = 0;
         node.same_ip_count = 0;
         node.failures = 0;
-        node.updated_at = now_ms();
+        node.updated_at = now;
         if take_active {
             node.role = NodeRole::Active;
             node.note = "In use for OpenCode Free".to_owned();
@@ -340,19 +441,29 @@ fn insert_working_locked(rt: &mut PoolRuntime, region: &str, latency_ms: u64, re
             node.note = "Verified · waiting in pool".to_owned();
             rt.standby.push_back(region.to_owned());
         }
+        inserted = true;
+    }
+    if inserted {
+        rt.backoff.reset();
+        rt.zero_round_passes = rt.zero_round_passes.saturating_add(1);
+        if !take_active {
+            sort_standby_locked(rt);
+        }
         if recovered {
             rt.recovered = rt.recovered.saturating_add(1);
-            rt.last_action = format!("Recovered {region} ({} ms) into pool", latency_ms);
+            rt.last_action = format!("Recovered {region} ({latency_ms} ms) into pool");
         }
     }
 }
 
 pub fn record_ok(region: &str) {
+    let now = now_ms();
     if let Ok(mut rt) = runtime().lock()
         && let Some(node) = rt.nodes.get_mut(region)
     {
         node.failures = 0;
-        node.updated_at = now_ms();
+        node.verified_at = now;
+        node.updated_at = now;
     }
 }
 
@@ -361,19 +472,28 @@ pub fn record_spent(state_dir: &Path, region: &str, ttl_ms: u64, now: u64) {
         .lock()
         .ok()
         .and_then(|mut rt| {
-            demote_to_recycling_locked(
+            let ip = demote_to_recycling_locked(
                 &mut rt,
                 region,
-                "Used up on OpenCode · queued for reconnect",
-            )
+                "Used up on OpenCode · queued for swap",
+            );
+            if let Some(ref addr) = ip {
+                mark_subnet_burned_locked(&mut rt, addr, now);
+            }
+            if let Some(node) = rt.nodes.get_mut(region) {
+                node.reconnect_attempts = 1;
+            }
+            ip
         })
         .unwrap_or_default();
     if !ip.is_empty() {
         mark_spent(state_dir, ROUTE_ID, &ip, ttl_ms, now);
     }
+    wake_notify().notify_one();
 }
 
 pub fn record_failed(region: &str) {
+    let mut demoted = false;
     if let Ok(mut rt) = runtime().lock() {
         let should_demote = if let Some(node) = rt.nodes.get_mut(region) {
             node.failures = node.failures.saturating_add(1);
@@ -387,7 +507,11 @@ pub fn record_failed(region: &str) {
                 region,
                 "Connection error · queued for reconnect",
             );
+            demoted = true;
         }
+    }
+    if demoted {
+        wake_notify().notify_one();
     }
 }
 
@@ -404,13 +528,45 @@ pub fn rotate_active_now() -> Result<(), String> {
     } else {
         promote_next_active_locked(&mut rt);
     }
+    drop(rt);
+    wake_notify().notify_one();
     Ok(())
+}
+
+pub fn retry_now() -> Result<(), String> {
+    let mut rt = runtime().lock().map_err(|_| "lock_failed".to_owned())?;
+    if !rt.running {
+        return Err("OpenCode Auto-Pool is not running.".to_owned());
+    }
+    rt.backoff.until_ms = 0;
+    rt.last_action = "Manual retry requested".to_owned();
+    drop(rt);
+    wake_notify().notify_one();
+    Ok(())
+}
+
+pub fn header_summary() -> Option<Value> {
+    let rt = runtime().lock().ok()?;
+    if !rt.running {
+        return None;
+    }
+    let backoff_sec = rt.backoff.remaining_ms(now_ms()).div_ceil(1000);
+    Some(json!({
+        "running": true,
+        "phase": rt.phase.as_str(),
+        "active": usize::from(rt.active.is_some()),
+        "standby": rt.standby.len(),
+        "size": rt.size,
+        "standbyTarget": rt.standby_target,
+        "backoffSec": backoff_sec,
+    }))
 }
 
 pub fn unavailable_reason() -> String {
     let Ok(rt) = runtime().lock() else {
         return "Surfshark OpenCode Auto-Pool is unavailable.".to_owned();
     };
+    let now = now_ms();
     match rt.phase {
         PoolPhase::Idle => "Surfshark OpenCode Auto-Pool is stopped.".to_owned(),
         PoolPhase::Connecting => {
@@ -419,7 +575,23 @@ pub fn unavailable_reason() -> String {
         PoolPhase::Probing => {
             "Surfshark OpenCode Auto-Pool is testing locations on OpenCode Free.".to_owned()
         }
-        PoolPhase::Running => {
+        PoolPhase::Backoff => {
+            let secs = rt.backoff.remaining_ms(now).div_ceil(1000);
+            let reason = if rt.backoff.reason.is_empty() {
+                "waiting before retrying"
+            } else {
+                rt.backoff.reason.as_str()
+            };
+            format!("Surfshark Auto-Pool is paused in backoff ({reason}; retrying in {secs}s).")
+        }
+        PoolPhase::Sweeping => {
+            let tried = rt.deck.as_ref().map_or(0, RegionDeck::tried_count);
+            let total = rt.deck.as_ref().map_or(0, RegionDeck::total_catalog);
+            format!(
+                "Surfshark Auto-Pool is sweeping locations for a working OpenCode exit ({tried}/{total} tried)."
+            )
+        }
+        PoolPhase::Running | PoolPhase::StandbyFull => {
             let rec = rt
                 .nodes
                 .values()
@@ -436,10 +608,27 @@ pub fn route_detail() -> String {
     let Ok(rt) = runtime().lock() else {
         return "Auto-Pool".to_owned();
     };
+    let now = now_ms();
     match rt.phase {
         PoolPhase::Idle => "Auto-Pool stopped".to_owned(),
         PoolPhase::Connecting => format!("Auto-Pool · connecting {} locations", rt.size),
         PoolPhase::Probing => format!("Auto-Pool · testing {} locations", rt.nodes.len()),
+        PoolPhase::StandbyFull => {
+            let act = rt.active.as_deref().unwrap_or("none");
+            format!(
+                "Auto-Pool · active {act} · {} waiting (idle)",
+                rt.standby.len()
+            )
+        }
+        PoolPhase::Sweeping => {
+            let tried = rt.deck.as_ref().map_or(0, RegionDeck::tried_count);
+            let total = rt.deck.as_ref().map_or(0, RegionDeck::total_catalog);
+            format!("Auto-Pool · sweeping {tried}/{total} locations")
+        }
+        PoolPhase::Backoff => {
+            let secs = rt.backoff.remaining_ms(now).div_ceil(1000);
+            format!("Auto-Pool · backoff (retry in {secs}s)")
+        }
         PoolPhase::Running => {
             let rec = rt
                 .nodes
@@ -465,7 +654,17 @@ pub fn stop_sync() {
         node.kill_and_clean();
     }
     rt.used_ports.clear();
+    rt.deck = None;
+    rt.burned_regions.clear();
+    rt.burned_subnets.clear();
+    rt.backoff.reset();
+    rt.model_warning.clear();
+    rt.model_warning_at = 0;
+    rt.zero_round_passes = 0;
+    rt.parked = 0;
     rt.last_action = "Stopped Auto-Pool".to_owned();
+    drop(rt);
+    wake_notify().notify_one();
 }
 
 pub fn status(settings: &Value) -> Value {
@@ -476,9 +675,17 @@ pub fn status(settings: &Value) -> Value {
         .is_some_and(|s| !s.trim().is_empty());
     let enabled = cfg_enabled(settings);
     let cfg_sz = cfg_size(settings);
+    let cfg_target = cfg_standby_target(settings);
     let Ok(rt) = runtime().lock() else {
-        return json!({ "enabled": enabled, "size": cfg_sz, "running": false, "phase": "idle" });
+        return json!({
+            "enabled": enabled,
+            "size": cfg_sz,
+            "standbyTarget": cfg_target,
+            "running": false,
+            "phase": "idle",
+        });
     };
+    let now = now_ms();
     let active = rt
         .active
         .as_deref()
@@ -505,6 +712,18 @@ pub fn status(settings: &Value) -> Value {
     connecting.sort_by(|a, b| a["region"].as_str().cmp(&b["region"].as_str()));
     recycling.sort_by(|a, b| a["region"].as_str().cmp(&b["region"].as_str()));
     let route_in_use = settings.get("routeId").and_then(Value::as_str) == Some(ROUTE_ID);
+    let deck_json = rt.deck.as_ref().map_or_else(
+        || json!({ "total": 0, "tried": 0, "round": 1, "remaining": 0 }),
+        |d| {
+            json!({
+                "total": d.total_catalog(),
+                "tried": d.tried_count(),
+                "round": d.round(),
+                "remaining": d.remaining(),
+            })
+        },
+    );
+    let burned_subnets = rt.burned_subnets.values().filter(|&&u| u > now).count();
     json!({
         "enabled": enabled,
         "installed": installed,
@@ -512,8 +731,16 @@ pub fn status(settings: &Value) -> Value {
         "surfsharkEnabled": settings.pointer("/surfshark/enabled").and_then(Value::as_bool).unwrap_or(true),
         "routeInUse": route_in_use,
         "size": if rt.running { rt.size } else { cfg_sz },
+        "standbyTarget": if rt.running { rt.standby_target } else { cfg_target },
         "running": rt.running,
         "phase": rt.phase.as_str(),
+        "probeModel": rt.probe_model,
+        "modelWarning": rt.model_warning,
+        "backoffUntil": if rt.backoff.is_active(now) { rt.backoff.until_ms } else { 0 },
+        "backoffReason": if rt.backoff.is_active(now) { rt.backoff.reason.as_str() } else { "" },
+        "deck": deck_json,
+        "burnedSubnets": burned_subnets,
+        "parked": rt.parked,
         "active": active,
         "standby": standby,
         "testing": testing,
@@ -583,22 +810,48 @@ pub async fn try_handle(
                 .get("size")
                 .and_then(Value::as_u64)
                 .map_or_else(|| cfg_size(&current), |n| (n as usize).clamp(MIN_POOL_SIZE, MAX_POOL_SIZE));
+            let want_target = v
+                .get("standbyTarget")
+                .and_then(Value::as_u64)
+                .map_or_else(
+                    || cfg_standby_target(&current),
+                    |n| (n as usize).clamp(MIN_STANDBY_TARGET, MAX_STANDBY_TARGET),
+                );
             let _ = crate::storage::update_settings(dir, |s| {
                 if let Some(root) = s.as_object_mut() {
                     root.insert(
                         "surfsharkOpencodePool".into(),
-                        json!({ "enabled": want_enabled, "size": want_size }),
+                        json!({
+                            "enabled": want_enabled,
+                            "size": want_size,
+                            "standbyTarget": want_target,
+                        }),
                     );
                 }
                 Ok::<_, ()>(())
             });
             if want_enabled {
-                if let Err(err) = start_background(state.clone()) {
+                let was_running = is_active();
+                if was_running {
+                    // Zero-disruption live update without tearing down the active exit.
+                    if let Ok(mut rt) = runtime().lock() {
+                        rt.size = want_size;
+                        rt.standby_target = want_target;
+                        rt.last_action = format!(
+                            "Updated pool targets live (wave {want_size}, bench {want_target})"
+                        );
+                    }
+                    wake_notify().notify_one();
+                } else if let Err(err) = start_background(state.clone()) {
                     let _ = crate::storage::update_settings(dir, |s| {
                         if let Some(root) = s.as_object_mut() {
                             root.insert(
                                 "surfsharkOpencodePool".into(),
-                                json!({ "enabled": false, "size": want_size }),
+                                json!({
+                                    "enabled": false,
+                                    "size": want_size,
+                                    "standbyTarget": want_target,
+                                }),
                             );
                         }
                         Ok::<_, ()>(())
@@ -624,75 +877,30 @@ pub async fn try_handle(
             let fresh = crate::storage::load_settings(dir).unwrap_or(json!({}));
             Some(super::direct::json_response(StatusCode::OK, status(&fresh)))
         }
+        (&Method::POST, "/admin/surfshark/opencode-pool/rescan") => {
+            if let Err(err) = start_background(state.clone()) {
+                return Some(super::direct::json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "ok": false, "error": err }),
+                ));
+            }
+            let fresh = crate::storage::load_settings(dir).unwrap_or(json!({}));
+            Some(super::direct::json_response(StatusCode::OK, status(&fresh)))
+        }
+        (&Method::POST, "/admin/surfshark/opencode-pool/retry") => {
+            if let Err(err) = retry_now() {
+                return Some(super::direct::json_response(
+                    StatusCode::CONFLICT,
+                    json!({ "ok": false, "error": err }),
+                ));
+            }
+            let fresh = crate::storage::load_settings(dir).unwrap_or(json!({}));
+            Some(super::direct::json_response(StatusCode::OK, status(&fresh)))
+        }
         _ => None,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn test_node(id: &str, port: u16, ip: &str, role: NodeRole) -> PoolNode {
-        PoolNode {
-            spec: ServerSpec {
-                id: id.into(),
-                host: format!("{id}.prod.surfshark.com"),
-                pub_key: "AAAA".into(),
-                country: "Test".into(),
-                location: id.into(),
-            },
-            port,
-            exit_ip: ip.into(),
-            role,
-            latency_ms: 1000,
-            reconnect_attempts: 0,
-            same_ip_count: 0,
-            failures: 0,
-            note: String::new(),
-            updated_at: 0,
-            conf_path: PathBuf::new(),
-            child: None,
-        }
-    }
-
-    #[test]
-    fn active_standby_fifo_promotion_and_strict_opencode_pick() {
-        static TEST_LOCK: Mutex<()> = Mutex::new(());
-        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        stop_sync();
-        {
-            let mut rt = runtime().lock().unwrap();
-            rt.running = true;
-            rt.phase = PoolPhase::Running;
-            rt.size = 20;
-            rt.nodes.insert("r1".into(), test_node("r1", 47601, "1.1.1.1", NodeRole::Testing));
-            rt.nodes.insert("r2".into(), test_node("r2", 47602, "2.2.2.2", NodeRole::Testing));
-            rt.nodes.insert("r3".into(), test_node("r3", 47603, "3.3.3.3", NodeRole::Recycling));
-            insert_working_locked(&mut rt, "r1", 900, false);
-            insert_working_locked(&mut rt, "r2", 1100, false);
-        }
-
-        assert_eq!(ready_count(ExitScope::OpenCode), 2);
-        assert_eq!(pick_exit(&HashSet::new(), ExitScope::OpenCode).unwrap().region, "r1");
-        let mut tried = HashSet::new();
-        tried.insert("r1".to_owned());
-        assert_eq!(pick_exit(&tried, ExitScope::OpenCode).unwrap().region, "r2");
-        tried.insert("r2".to_owned());
-        assert!(pick_exit(&tried, ExitScope::OpenCode).is_none());
-
-        rotate_active_now().unwrap();
-        assert_eq!(pick_exit(&HashSet::new(), ExitScope::OpenCode).unwrap().region, "r2");
-        assert_eq!(ready_count(ExitScope::OpenCode), 1);
-
-        record_failed("r2");
-        assert_eq!(ready_count(ExitScope::OpenCode), 1);
-        record_failed("r2");
-        assert_eq!(ready_count(ExitScope::OpenCode), 0);
-
-        let snap = status(&json!({ "surfsharkOpencodePool": { "enabled": true, "size": 99 } }));
-        assert_eq!(cfg_size(&json!({ "surfsharkOpencodePool": { "size": 99 } })), MAX_POOL_SIZE);
-        assert_eq!(cfg_size(&json!({ "surfsharkOpencodePool": { "size": 1 } })), MIN_POOL_SIZE);
-        assert_eq!(snap["counts"]["recycling"], 3);
-        stop_sync();
-    }
-}
+#[path = "surfshark_opencode_pool_tests.rs"]
+mod tests;

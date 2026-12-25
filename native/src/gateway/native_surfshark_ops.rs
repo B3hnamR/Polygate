@@ -146,6 +146,7 @@ pub async fn connect(state: &StandaloneState) -> (u16, Value) {
             json!({ "ok": false, "error": "Choose at least one location." }),
         );
     }
+    super::surfshark_opencode_pool::stop_sync();
     if let Ok(mut rt) = runtime().lock() {
         if !rt.busy.is_empty() {
             return (
@@ -548,6 +549,7 @@ pub fn status(settings: &Value) -> Value {
         "updatedAt": cfg.and_then(|c| c.get("updatedAt")).and_then(Value::as_u64).unwrap_or(0),
         "regions": region_rows,
         "spent": spent_count_for(settings, "surfshark", now),
+        "autoPool": super::surfshark_opencode_pool::header_summary(),
         "route": {
             "exists": route.is_some(),
             "enabled": route.is_some_and(|r| r.get("enabled").and_then(Value::as_bool).unwrap_or(false)),

@@ -9,9 +9,10 @@ import {SurfsharkOpenCodePool} from './surfshark-opencode-pool';
 // together one route that takes turns or stays on one location, with the same options as Psiphon.
 type Region={region:string;country:string;location:string;state:'stopped'|'starting'|'ready'|'reconnecting'|'failed';port:number;exitIp:string;since:number;usedUpUntil:number;kiloUntil:number;checking:''|'opencode'|'kilo'|'other';error:string};
 type Server={id:string;country:string;countryCode:string;location:string;load?:number};
+type AutoPoolSummary={running:boolean;phase:string;active:number;standby:number;size:number;standbyTarget:number;backoffSec:number};
 type SurfsharkInfo={installed:boolean;problem:string;platform:string;busy:string;lastError:string;running:boolean;live:number;keys:{saved:boolean;publicKey:string};
   config:{enabled:boolean;autoStart:boolean;regions:string[];mode:'spread'|'single';pinned:string;skip:boolean;renew:boolean};
-  servers:Server[];updatedAt:number;regions:Region[];spent:number;route:{exists:boolean;enabled:boolean;inUse:boolean}};
+  servers:Server[];updatedAt:number;regions:Region[];spent:number;autoPool?:AutoPoolSummary|null;route:{exists:boolean;enabled:boolean;inUse:boolean}};
 const stateLabel:Record<Region['state'],[string,string]>={ready:['healthy','Connected'],starting:['neutral','Connecting'],reconnecting:['cooldown','Reconnecting'],failed:['error','Failed'],stopped:['neutral','Not running']};
 const utc=(t:number)=>new Date(t).toISOString().slice(11,16)+' UTC';
 const ago=(t:number)=>{const m=Math.round((Date.now()-t)/60000);return m<1?'just now':m<60?`${m} min ago`:m<1440?`${Math.round(m/60)} h ago`:`${Math.round(m/1440)} d ago`;};
@@ -52,7 +53,9 @@ export function SurfsharkPanel({notice,onChanged}:{notice:Notice;onChanged:()=>v
   if(!s)return <section className="section-block form-section psiphon-panel"><div className="section-top"><div className="section-title"><ShieldCheck size={19}/><h2>Surfshark</h2></div></div>
     {error?<div className="error-banner" role="alert"><AlertCircle size={16}/><span>{error}</span><Button onClick={()=>void reload()}>Try again</Button></div>:<div className="loading"><Loader2 className="spin"/> Checking Surfshark…</div>}</section>;
   const c=s.config;const working=!!busy||!!s.busy||keyBusy;const regionsChanged=dirty&&JSON.stringify([...picked].sort())!==JSON.stringify([...c.regions].sort());
-  const [tone,label]=!s.installed?['neutral','Not available']:!s.keys.saved?['neutral','Key pair needed']:!c.enabled?['neutral','Off']:s.live?['healthy',`${s.live} of ${c.regions.length} connected`]:s.running?['cooldown','Connecting']:['neutral','Not running'];
+  const ap=s.autoPool?.running?s.autoPool:null;
+  const apBadge=():[string,string]=>!ap?['neutral','Off']:ap.phase==='backoff'?['error',`Auto-Pool · Backoff ${ap.backoffSec}s`]:ap.phase==='connecting'?['cooldown',`Auto-Pool · Connecting`]:ap.phase==='probing'?['cooldown',`Auto-Pool · Testing`]:ap.phase==='sweeping'?['cooldown',`Auto-Pool · Sweeping`]:ap.phase==='standby_full'?['healthy',`Auto-Pool · Standby full (${ap.standby})`]:ap.active?['healthy',`Auto-Pool · 1 active, ${ap.standby} waiting`]:['cooldown',`Auto-Pool · Refilling`];
+  const [tone,label]=!s.installed?['neutral','Not available']:!s.keys.saved?['neutral','Key pair needed']:!c.enabled?['neutral','Off']:ap?apBadge():s.live?['healthy',`${s.live} of ${c.regions.length} connected`]:s.running?['cooldown','Connecting']:['neutral','Not running'];
   const down=s.regions.filter(r=>r.state==='stopped'||r.state==='failed').length;const connectLabel=!s.running?'Connect':down?`Restart ${down} stopped location${down>1?'s':''}`:'Connected';
   const toggle=(id:string)=>{setDirty(true);setPicked(p=>p.includes(id)?p.filter(x=>x!==id):[...p,id]);};
   const retired=s.servers.length>0?picked.filter(id=>!s.servers.some(server=>server.id===id)):[];

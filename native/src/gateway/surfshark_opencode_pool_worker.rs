@@ -1,9 +1,16 @@
-//! Background connect, OpenCode probe, and continuous recycle/swap loop for
-//! `surfshark_opencode_pool.rs`. Split out so both files stay well under 1,000 lines.
+//! Background engine for Surfshark OpenCode Auto-Pool v2:
+//! startup hygiene, dynamic probe-model selection, Stage 1 uniform-failure diagnosis,
+//! and handoff to `surfshark_opencode_pool_recycle.rs`.
+#[path = "surfshark_opencode_pool_recycle.rs"]
+mod recycle;
+use recycle::recycle_loop;
+use super::deck::{
+    ProbeOutcome, RegionDeck, pick_alternate_model, pick_probe_model, subnet_24,
+};
 use super::{
-    BURN_COOLDOWN_MS, DEFAULT_ADDRESS, NodeRole, POOL_PORT_BASE, PoolNode, PoolPhase, ServerSpec,
-    SPENT_TTL_MS, cfg_size, demote_to_recycling_locked, insert_working_locked, runtime,
-    stop_sync,
+    DEFAULT_ADDRESS, NodeRole, POOL_PORT_BASE, PoolNode, PoolPhase, SPENT_TTL_MS, ServerSpec,
+    cfg_size, cfg_standby_target, demote_to_recycling_locked, insert_working_locked,
+    mark_subnet_burned_locked, runtime, stop_sync,
 };
 use crate::gateway::compatible_exit::Exit;
 use crate::gateway::native_reply::{self, Observer};
@@ -14,11 +21,10 @@ use crate::gateway::native_surfshark::{
 };
 use crate::gateway::native_tool_guard::ToolGuard;
 use crate::gateway::native_vpn_common::{
-    ExitScope, clear_scope_mark, ensure_managed_route, find_wireproxy, free_port, hide_window,
-    mark_spent, now_ms, restrict_file_perms, trace_via_socks,
+    ensure_managed_route, find_wireproxy, free_port, hide_window, mark_spent, now_ms,
+    restrict_file_perms, trace_via_socks,
 };
 use futures_util::stream::{self, StreamExt};
-use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -27,16 +33,6 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
-fn shuffle_in_place<T>(items: &mut [T]) {
-    let rng = SystemRandom::new();
-    for i in (1..items.len()).rev() {
-        let mut buf = [0u8; 8];
-        let _ = rng.fill(&mut buf);
-        let j = (u64::from_le_bytes(buf) as usize) % (i + 1);
-        items.swap(i, j);
-    }
-}
-
 fn parse_specs(list: &[Value]) -> Vec<ServerSpec> {
     list.iter()
         .filter_map(|s| {
@@ -44,19 +40,41 @@ fn parse_specs(list: &[Value]) -> Vec<ServerSpec> {
                 id: s.get("id")?.as_str()?.to_owned(),
                 host: s.get("host")?.as_str()?.to_owned(),
                 pub_key: s.get("pubKey")?.as_str()?.to_owned(),
-                country: s
-                    .get("country")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                location: s
-                    .get("location")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
+                country: s.get("country").and_then(Value::as_str).unwrap_or("").to_owned(),
+                location: s.get("location").and_then(Value::as_str).unwrap_or("").to_owned(),
             })
         })
         .collect()
+}
+
+pub(super) fn new_node(spec: ServerSpec, role: NodeRole, note: String) -> PoolNode {
+    PoolNode {
+        spec,
+        port: 0,
+        exit_ip: String::new(),
+        subnet: String::new(),
+        role,
+        latency_ms: 0,
+        verified_at: 0,
+        reconnect_attempts: 0,
+        same_ip_count: 0,
+        failures: 0,
+        note,
+        updated_at: now_ms(),
+        conf_path: PathBuf::new(),
+        child: None,
+    }
+}
+
+fn cleanup_stale_confs(dir: &Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("conf") {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
 }
 
 fn alloc_port(epoch: u64) -> Option<u16> {
@@ -77,7 +95,47 @@ fn release_port(port: u16) {
     }
 }
 
-async fn connect_spec(
+pub(super) fn same_epoch(epoch: u64) -> bool {
+    runtime()
+        .lock()
+        .ok()
+        .is_some_and(|rt| rt.epoch == epoch && rt.running)
+}
+
+pub(super) fn park_recycling_locked(rt: &mut super::PoolRuntime) -> usize {
+    let ids: Vec<String> = rt
+        .nodes
+        .values()
+        .filter(|n| n.role == NodeRole::Recycling)
+        .map(|n| n.spec.id.clone())
+        .collect();
+    let mut parked = 0usize;
+    for id in ids {
+        if let Some(mut node) = rt.nodes.remove(&id) {
+            let port = node.port;
+            node.kill_and_clean();
+            if port > 0 {
+                rt.used_ports.remove(&port);
+            }
+            parked += 1;
+        }
+    }
+    parked
+}
+
+pub(super) fn park_all_nodes_locked(rt: &mut super::PoolRuntime) -> usize {
+    let mut count = 0usize;
+    for (_, mut node) in rt.nodes.drain() {
+        node.kill_and_clean();
+        count += 1;
+    }
+    rt.active = None;
+    rt.standby.clear();
+    rt.used_ports.clear();
+    count
+}
+
+pub(super) async fn connect_spec(
     wireproxy: &Path,
     tmp_dir: &Path,
     private_key: &str,
@@ -161,10 +219,22 @@ async fn connect_spec(
     Err("handshake timeout".to_owned())
 }
 
-async fn probe_opencode(state: &StandaloneState, port: u16) -> (bool, bool, u64, String) {
+fn is_model_not_found(status: u16, body_text: &str) -> bool {
+    if matches!(status, 404 | 410) {
+        return true;
+    }
+    let low = body_text.to_ascii_lowercase();
+    low.contains("model")
+        && (low.contains("not found")
+            || low.contains("does not exist")
+            || low.contains("deprecated")
+            || low.contains("unknown"))
+}
+
+pub(super) async fn probe_opencode(state: &StandaloneState, port: u16, model: &str) -> ProbeOutcome {
     let started = Instant::now();
     let body = json!({
-        "model": "deepseek-v4.1-flash-free",
+        "model": model,
         "messages": [{ "role": "user", "content": "Reply with just OK" }],
         "max_tokens": 64
     });
@@ -175,24 +245,19 @@ async fn probe_opencode(state: &StandaloneState, port: u16) -> (bool, bool, u64,
         .providers
         .opencode
         .send_chat(exit, "cli", "polygate", BTreeMap::new(), body, now_ms());
-    let res = tokio::time::timeout(Duration::from_secs(25), send).await;
-    let (resp, prep, _) = match res {
+    let (resp, prep, _) = match tokio::time::timeout(Duration::from_secs(25), send).await {
         Ok(Ok(t)) => t,
         Ok(Err(code)) => {
-            return (
-                false,
-                false,
-                started.elapsed().as_millis() as u64,
-                format!("HTTP {code}"),
-            );
+            return ProbeOutcome::Transient {
+                status: code.as_u16(),
+                note: format!("HTTP {}", code.as_u16()),
+            };
         }
         Err(_) => {
-            return (
-                false,
-                false,
-                started.elapsed().as_millis() as u64,
-                "Timeout".to_owned(),
-            );
+            return ProbeOutcome::Transient {
+                status: 0,
+                note: "Timeout".to_owned(),
+            };
         }
     };
     let status = resp.status().as_u16();
@@ -201,13 +266,20 @@ async fn probe_opencode(state: &StandaloneState, port: u16) -> (bool, bool, u64,
             .await
             .unwrap_or_default();
         let text = String::from_utf8_lossy(&bytes);
-        let limit = status == 429 && opencode_free_limit(&text);
-        let note = if limit {
-            "429 FreeUsageLimitError".to_owned()
-        } else {
-            format!("HTTP {status}")
+        if status == 429 && opencode_free_limit(&text) {
+            return ProbeOutcome::IpLimit {
+                note: "429 FreeUsageLimitError".to_owned(),
+            };
+        }
+        if is_model_not_found(status, &text) {
+            return ProbeOutcome::ModelNotFound {
+                note: format!("Model {model} unavailable (HTTP {status})"),
+            };
+        }
+        return ProbeOutcome::Transient {
+            status,
+            note: format!("HTTP {status}"),
         };
-        return (false, limit, started.elapsed().as_millis() as u64, note);
     }
     let guard = ToolGuard::new(prep.allowed_tools);
     let (reply, _) = native_reply::collect(
@@ -225,12 +297,18 @@ async fn probe_opencode(state: &StandaloneState, port: u16) -> (bool, bool, u64,
                 .trim();
             let finish = doc["choices"][0]["finish_reason"].as_str().unwrap_or("");
             if !content.is_empty() && finish == "stop" {
-                (true, false, ms, "OK".to_owned())
+                ProbeOutcome::Ok { latency_ms: ms }
             } else {
-                (false, false, ms, "Incomplete answer".to_owned())
+                ProbeOutcome::Transient {
+                    status: 200,
+                    note: "Incomplete answer".to_owned(),
+                }
             }
         }
-        Err(_) => (false, false, ms, "Stream interrupted".to_owned()),
+        Err(_) => ProbeOutcome::Transient {
+            status: 200,
+            note: "Stream interrupted".to_owned(),
+        },
     }
 }
 
@@ -261,11 +339,23 @@ async fn load_server_specs(state: &StandaloneState) -> Result<Vec<ServerSpec>, S
     Err("Could not load Surfshark server list.".to_owned())
 }
 
-fn same_epoch(epoch: u64) -> bool {
-    runtime()
-        .lock()
-        .ok()
-        .is_some_and(|rt| rt.epoch == epoch && rt.running)
+async fn probe_wave(
+    state: &StandaloneState,
+    targets: &[(String, u16)],
+    model: &str,
+) -> Vec<(String, u16, ProbeOutcome)> {
+    let owned: Vec<(String, u16)> = targets.to_vec();
+    let futs = owned.into_iter().map(|(id, port)| {
+        let (st, m) = (state.clone(), model.to_owned());
+        async move { (id, port, probe_opencode(&st, port, &m).await) }
+    });
+    stream::iter(futs).buffered(4).collect().await
+}
+
+pub(super) fn kill_untracked(mut child: Child, conf_path: PathBuf, port: u16) {
+    let _ = child.start_kill();
+    let _ = std::fs::remove_file(&conf_path);
+    release_port(port);
 }
 
 pub(super) fn start_background(state: StandaloneState) -> Result<(), String> {
@@ -294,19 +384,29 @@ pub(super) fn start_background(state: StandaloneState) -> Result<(), String> {
         .unwrap_or(DEFAULT_ADDRESS)
         .to_owned();
     let size = cfg_size(&settings);
+    let standby_target = cfg_standby_target(&settings);
+    let active_models = state.providers.opencode.active_free_models();
+    let initial_model = pick_probe_model(&active_models, &[]);
 
     stop_all_sync(&state.backend.state_dir);
     stop_sync();
+    let tmp_dir = state.backend.state_dir.join("surfshark-oc-pool");
+    cleanup_stale_confs(&tmp_dir);
+
     let epoch = {
         let mut rt = runtime().lock().map_err(|_| "lock_failed".to_owned())?;
         rt.epoch = rt.epoch.wrapping_add(1);
         rt.running = true;
         rt.phase = PoolPhase::Connecting;
         rt.size = size;
+        rt.standby_target = standby_target;
+        rt.probe_model = initial_model.clone();
         rt.rotations = 0;
         rt.recovered = 0;
+        rt.parked = 0;
+        rt.zero_round_passes = 0;
         rt.last_error.clear();
-        rt.last_action = format!("Selecting {size} random Surfshark locations…");
+        rt.last_action = format!("Shuffling Surfshark catalog & connecting {size} locations…");
         rt.epoch
     };
     ensure_managed_route(
@@ -318,9 +418,8 @@ pub(super) fn start_background(state: StandaloneState) -> Result<(), String> {
         false,
     );
 
-    let tmp_dir = state.backend.state_dir.join("surfshark-oc-pool");
     tokio::spawn(async move {
-        let mut all_specs = match load_server_specs(&state).await {
+        let all_specs = match load_server_specs(&state).await {
             Ok(s) if !s.is_empty() => s,
             Ok(_) => {
                 if let Ok(mut rt) = runtime().lock()
@@ -346,30 +445,23 @@ pub(super) fn start_background(state: StandaloneState) -> Result<(), String> {
         if !same_epoch(epoch) {
             return;
         }
-        shuffle_in_place(&mut all_specs);
-        let initial: Vec<ServerSpec> = all_specs.iter().take(size).cloned().collect();
+        let mut region_deck = RegionDeck::new(all_specs);
+        let initial = region_deck.draw_initial(size);
+        let total_cat = region_deck.total_catalog();
         if let Ok(mut rt) = runtime().lock()
             && rt.epoch == epoch
         {
             for spec in &initial {
                 rt.nodes.insert(
                     spec.id.clone(),
-                    PoolNode {
-                        spec: spec.clone(),
-                        port: 0,
-                        exit_ip: String::new(),
-                        role: NodeRole::Connecting,
-                        latency_ms: 0,
-                        reconnect_attempts: 0,
-                        same_ip_count: 0,
-                        failures: 0,
-                        note: "Connecting…".to_owned(),
-                        updated_at: now_ms(),
-                        conf_path: PathBuf::new(),
-                        child: None,
-                    },
+                    new_node(spec.clone(), NodeRole::Connecting, "Connecting…".to_owned()),
                 );
             }
+            rt.deck = Some(region_deck);
+            rt.last_action = format!(
+                "Connecting {} of {total_cat} Surfshark locations…",
+                initial.len()
+            );
         }
 
         let conn_futs = initial.into_iter().map(|spec| {
@@ -393,11 +485,12 @@ pub(super) fn start_background(state: StandaloneState) -> Result<(), String> {
                     Ok((port, ip, child, conf_path)) => {
                         if let Some(node) = rt.nodes.get_mut(&spec.id) {
                             node.port = port;
+                            node.subnet = subnet_24(&ip).unwrap_or_default();
                             node.exit_ip = ip;
                             node.child = Some(child);
                             node.conf_path = conf_path;
                             node.role = NodeRole::Testing;
-                            node.note = "Testing on OpenCode Free…".to_owned();
+                            node.note = format!("Testing {initial_model}…");
                             node.updated_at = now_ms();
                             probe_targets.push((spec.id, port));
                         }
@@ -405,257 +498,216 @@ pub(super) fn start_background(state: StandaloneState) -> Result<(), String> {
                     Err(err) => {
                         if let Some(node) = rt.nodes.get_mut(&spec.id) {
                             node.role = NodeRole::Recycling;
-                            node.note = format!("Connect failed ({err}) · retrying");
+                            node.reconnect_attempts = 1;
+                            node.note = format!("Connect failed ({err}) · will swap");
                             node.updated_at = now_ms();
                         }
                     }
                 }
             }
             rt.last_action = format!(
-                "Testing {} connected locations on OpenCode Free…",
+                "Testing {} connected locations with {initial_model}…",
                 probe_targets.len()
             );
         }
 
-        let probe_futs = probe_targets.into_iter().map(|(id, port)| {
-            let st = state.clone();
-            async move { (id, probe_opencode(&st, port).await) }
-        });
-        let probed: Vec<_> = stream::iter(probe_futs).buffered(4).collect().await;
+        let mut active_probe = initial_model.clone();
+        let mut probed = probe_wave(&state, &probe_targets, &active_probe).await;
         if !same_epoch(epoch) {
             return;
         }
-        let now = now_ms();
-        let mut ok_cnt = 0usize;
-        if let Ok(mut rt) = runtime().lock()
-            && rt.epoch == epoch
-        {
-            for (id, (ok, is_limit, ms, note)) in probed {
-                if ok {
-                    ok_cnt += 1;
-                    insert_working_locked(&mut rt, &id, ms, false);
-                } else {
-                    let ip = demote_to_recycling_locked(
-                        &mut rt,
-                        &id,
-                        &format!("{note} · queued for reconnect"),
-                    );
-                    if is_limit && let Some(ip) = ip.filter(|s| !s.is_empty()) {
-                        mark_spent(&state.backend.state_dir, ROUTE_ID, &ip, SPENT_TTL_MS, now);
-                    }
+        // If the chosen model returned 404/410, switch once to another active free model.
+        if probed.iter().any(|(_, _, o)| matches!(o, ProbeOutcome::ModelNotFound { .. })) {
+            let models = state.providers.opencode.active_free_models();
+            let next_model = pick_probe_model(&models, &[active_probe.clone()]);
+            if !next_model.eq_ignore_ascii_case(&active_probe) {
+                active_probe = next_model;
+                if let Ok(mut rt) = runtime().lock()
+                    && rt.epoch == epoch
+                {
+                    rt.probe_model = active_probe.clone();
+                    rt.last_action = format!("Switched probe model to {active_probe} · re-testing…");
+                }
+                probed = probe_wave(&state, &probe_targets, &active_probe).await;
+                if !same_epoch(epoch) {
+                    return;
                 }
             }
-            rt.phase = PoolPhase::Running;
-            rt.last_action = format!(
-                "Initial scan done: {ok_cnt} working, {} in waiting pool",
-                rt.standby.len()
-            );
         }
 
-        recycle_loop(state, wireproxy, tmp_dir, private_key, address, all_specs, epoch).await;
+        let ok_cnt = probed
+            .iter()
+            .filter(|(_, _, o)| matches!(o, ProbeOutcome::Ok { .. }))
+            .count();
+        let tested_cnt = probed.len();
+        let all_transient = tested_cnt > 0
+            && probed
+                .iter()
+                .all(|(_, _, o)| matches!(o, ProbeOutcome::Transient { .. }));
+        let now = now_ms();
+
+        // Stage 1: Uniform 0/N failure diagnosis (avoid wrongly burning 6h marks during outages).
+        if ok_cnt == 0 && tested_cnt >= 4 {
+            let models = state.providers.opencode.active_free_models();
+            if let Some(alt_model) = pick_alternate_model(&models, &active_probe)
+                && let Some((sample_id, sample_port, _)) = probed.first().cloned()
+            {
+                match probe_opencode(&state, sample_port, &alt_model).await {
+                    ProbeOutcome::Ok { latency_ms } => {
+                        if let Ok(mut rt) = runtime().lock()
+                            && rt.epoch == epoch
+                        {
+                            rt.model_warning = format!(
+                                "{active_probe} appears globally limited right now; {alt_model} passed on {sample_id}."
+                            );
+                            rt.model_warning_at = now;
+                            rt.probe_model = alt_model.clone();
+                            insert_working_locked(&mut rt, &sample_id, latency_ms, false);
+                            for (id, _, _) in &probed {
+                                if id != &sample_id {
+                                    let _ = demote_to_recycling_locked(
+                                        &mut rt,
+                                        id,
+                                        &format!("Primary model limited · re-testing with {alt_model}"),
+                                    );
+                                }
+                            }
+                            rt.phase = PoolPhase::Sweeping;
+                            rt.last_action = format!(
+                                "Primary model limited; using {alt_model} & sweeping remaining locations"
+                            );
+                        }
+                    }
+                    ProbeOutcome::IpLimit { .. } | ProbeOutcome::Transient { .. } => {
+                        if let Ok(mut rt) = runtime().lock()
+                            && rt.epoch == epoch
+                        {
+                            rt.parked = park_all_nodes_locked(&mut rt);
+                            let delay = rt.backoff.trigger(
+                                "OpenCode Free appears globally rate-limited or degraded".to_owned(),
+                                true,
+                                now,
+                            );
+                            rt.phase = PoolPhase::Backoff;
+                            rt.last_action = format!(
+                                "Global OpenCode limit/outage detected (0/{tested_cnt} passed) · backing off {}s",
+                                delay / 1000
+                            );
+                        }
+                    }
+                    ProbeOutcome::ModelNotFound { .. } => {
+                        enter_sweep_after_initial(&state, &probed, now, epoch, true);
+                    }
+                }
+            } else if all_transient {
+                if let Ok(mut rt) = runtime().lock()
+                    && rt.epoch == epoch
+                {
+                    rt.parked = park_all_nodes_locked(&mut rt);
+                    let delay = rt.backoff.trigger(
+                        "OpenCode Free returned transient errors on all tested nodes".to_owned(),
+                        true,
+                        now,
+                    );
+                    rt.phase = PoolPhase::Backoff;
+                    rt.last_action = format!(
+                        "All {tested_cnt} probes hit transient errors · backing off {}s",
+                        delay / 1000
+                    );
+                }
+            } else {
+                enter_sweep_after_initial(&state, &probed, now, epoch, true);
+            }
+        } else {
+            enter_sweep_after_initial(&state, &probed, now, epoch, ok_cnt == 0);
+        }
+
+        recycle_loop(state, wireproxy, tmp_dir, private_key, address, epoch).await;
     });
     Ok(())
 }
 
-async fn recycle_loop(
-    state: StandaloneState,
-    wireproxy: PathBuf,
-    tmp_dir: PathBuf,
-    private_key: String,
-    address: String,
-    all_specs: Vec<ServerSpec>,
+fn enter_sweep_after_initial(
+    state: &StandaloneState,
+    probed: &[(String, u16, ProbeOutcome)],
+    now: u64,
     epoch: u64,
+    is_sweep: bool,
 ) {
-    loop {
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        if !same_epoch(epoch) {
-            break;
-        }
-        let batch: Vec<(ServerSpec, String, u32, u32, bool)> = {
-            let Ok(mut rt) = runtime().lock() else {
-                break;
-            };
-            if rt.epoch != epoch || !rt.running {
-                break;
-            }
-            if let Some(act_id) = rt.active.clone()
-                && let Some(node) = rt.nodes.get_mut(&act_id)
-                && let Some(c) = node.child.as_mut()
-                && matches!(c.try_wait(), Ok(Some(_)))
-            {
-                node.kill_and_clean();
-                let _ = demote_to_recycling_locked(&mut rt, &act_id, "Tunnel exited · reconnecting");
-            }
-            let now = now_ms();
-            rt.burned_regions.retain(|_, until| *until > now);
-            let mut picks = Vec::new();
-            let ids: Vec<String> = rt
-                .nodes
-                .values()
-                .filter(|n| n.role == NodeRole::Recycling)
-                .map(|n| n.spec.id.clone())
-                .take(4)
-                .collect();
-            let mut freed_ports = Vec::new();
-            for id in ids {
-                if let Some(node) = rt.nodes.get_mut(&id) {
-                    let old_ip = node.exit_ip.clone();
-                    let swap = node.reconnect_attempts >= 2 || node.same_ip_count >= 2;
-                    let old_port = node.port;
-                    node.kill_and_clean();
-                    if old_port > 0 {
-                        freed_ports.push(old_port);
-                    }
-                    node.role = NodeRole::Connecting;
-                    node.note = if swap {
-                        "Swapping to a fresh region…".to_owned()
-                    } else {
-                        "Reconnecting for a new IP…".to_owned()
-                    };
-                    node.updated_at = now;
-                    picks.push((
-                        node.spec.clone(),
-                        old_ip,
-                        node.reconnect_attempts,
-                        node.same_ip_count,
-                        swap,
-                    ));
-                }
-            }
-            for port in freed_ports {
-                rt.used_ports.remove(&port);
-            }
-            picks
-        };
-        if batch.is_empty() {
-            continue;
-        }
-        for (old_spec, old_ip, attempts, same_ip_cnt, swap) in batch {
-            if !same_epoch(epoch) {
-                return;
-            }
-            let target_spec = if swap {
-                let Ok(mut rt) = runtime().lock() else {
-                    return;
-                };
-                rt.burned_regions
-                    .insert(old_spec.id.clone(), now_ms() + BURN_COOLDOWN_MS);
-                let in_use: HashSet<String> = rt.nodes.keys().cloned().collect();
-                let mut cands: Vec<ServerSpec> = all_specs
-                    .iter()
-                    .filter(|s| !in_use.contains(&s.id) && !rt.burned_regions.contains_key(&s.id))
-                    .cloned()
-                    .collect();
-                if cands.is_empty() {
-                    rt.burned_regions.clear();
-                    cands = all_specs
-                        .iter()
-                        .filter(|s| !in_use.contains(&s.id))
-                        .cloned()
-                        .collect();
-                }
-                shuffle_in_place(&mut cands);
-                if let Some(fresh) = cands.into_iter().next() {
-                    rt.nodes.remove(&old_spec.id);
-                    rt.nodes.insert(
-                        fresh.id.clone(),
-                        PoolNode {
-                            spec: fresh.clone(),
-                            port: 0,
-                            exit_ip: String::new(),
-                            role: NodeRole::Connecting,
-                            latency_ms: 0,
-                            reconnect_attempts: 0,
-                            same_ip_count: 0,
-                            failures: 0,
-                            note: format!("Swapped from {} · connecting…", old_spec.id),
-                            updated_at: now_ms(),
-                            conf_path: PathBuf::new(),
-                            child: None,
-                        },
+    let mut ok_cnt = 0usize;
+    let mut seen_working_subs: HashSet<String> = HashSet::new();
+    let Ok(mut rt) = runtime().lock() else {
+        return;
+    };
+    if rt.epoch != epoch {
+        return;
+    }
+    // Sort passing probes fastest-first so fastest /24 wins deduplication and Active slot.
+    let mut order: Vec<&(String, u16, ProbeOutcome)> = probed.iter().collect();
+    order.sort_by_key(|(_, _, o)| match o {
+        ProbeOutcome::Ok { latency_ms } => *latency_ms,
+        _ => u64::MAX,
+    });
+    for (id, _, outcome) in order {
+        match outcome {
+            ProbeOutcome::Ok { latency_ms } => {
+                let sub = rt
+                    .nodes
+                    .get(id)
+                    .and_then(|n| subnet_24(&n.exit_ip));
+                if let Some(ref s) = sub
+                    && !seen_working_subs.insert(s.clone())
+                {
+                    let _ = demote_to_recycling_locked(
+                        &mut rt,
+                        id,
+                        "Duplicate /24 of faster working exit · will swap",
                     );
-                    fresh
-                } else {
-                    old_spec.clone()
-                }
-            } else {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                old_spec.clone()
-            };
-
-            let conn = connect_spec(&wireproxy, &tmp_dir, &private_key, &address, &target_spec, epoch).await;
-            if !same_epoch(epoch) {
-                return;
-            }
-            let (port, new_ip, child, conf_path) = match conn {
-                Ok(t) => t,
-                Err(err) => {
-                    if let Ok(mut rt) = runtime().lock()
-                        && let Some(node) = rt.nodes.get_mut(&target_spec.id)
-                    {
-                        node.role = NodeRole::Recycling;
-                        node.reconnect_attempts = attempts.saturating_add(1);
-                        node.note = format!("Reconnect failed ({err})");
-                        node.updated_at = now_ms();
+                    if let Some(n) = rt.nodes.get_mut(id) {
+                        n.reconnect_attempts = 1;
                     }
                     continue;
                 }
-            };
-            let is_same_ip = !swap && !old_ip.is_empty() && new_ip == old_ip;
-            if let Ok(mut rt) = runtime().lock() {
-                if rt.epoch != epoch {
-                    let mut tmp_c = child;
-                    let _ = tmp_c.start_kill();
-                    let _ = std::fs::remove_file(&conf_path);
-                    rt.used_ports.remove(&port);
-                    return;
-                }
-                if let Some(node) = rt.nodes.get_mut(&target_spec.id) {
-                    node.port = port;
-                    node.exit_ip = new_ip.clone();
-                    node.child = Some(child);
-                    node.conf_path = conf_path;
-                    node.updated_at = now_ms();
-                    if is_same_ip {
-                        node.role = NodeRole::Recycling;
-                        node.same_ip_count = same_ip_cnt.saturating_add(1);
-                        node.reconnect_attempts = attempts.saturating_add(1);
-                        node.note = "Reconnect kept same IP · retrying".to_owned();
-                    } else {
-                        node.role = NodeRole::Testing;
-                        node.note = "Testing new IP on OpenCode Free…".to_owned();
-                    }
+                ok_cnt += 1;
+                insert_working_locked(&mut rt, id, *latency_ms, false);
+            }
+            ProbeOutcome::IpLimit { note } => {
+                let ip = demote_to_recycling_locked(
+                    &mut rt,
+                    id,
+                    &format!("{note} · will reconnect/swap"),
+                );
+                if let Some(ip) = ip.filter(|s| !s.is_empty()) {
+                    mark_subnet_burned_locked(&mut rt, &ip, now);
+                    mark_spent(&state.backend.state_dir, ROUTE_ID, &ip, SPENT_TTL_MS, now);
                 }
             }
-            if is_same_ip {
-                continue;
-            }
-            let (ok, is_limit, ms, note) = probe_opencode(&state, port).await;
-            if !same_epoch(epoch) {
-                return;
-            }
-            let now = now_ms();
-            if ok {
-                clear_scope_mark(&state.backend.state_dir, ROUTE_ID, &new_ip, ExitScope::OpenCode);
-                if let Ok(mut rt) = runtime().lock()
-                    && rt.epoch == epoch
-                {
-                    insert_working_locked(&mut rt, &target_spec.id, ms, true);
-                }
-            } else {
-                if is_limit {
-                    mark_spent(&state.backend.state_dir, ROUTE_ID, &new_ip, SPENT_TTL_MS, now);
-                }
-                if let Ok(mut rt) = runtime().lock()
-                    && rt.epoch == epoch
-                    && let Some(node) = rt.nodes.get_mut(&target_spec.id)
-                {
-                    node.role = NodeRole::Recycling;
-                    node.reconnect_attempts = if swap { 1 } else { attempts.saturating_add(1) };
-                    node.note = format!("{note} · will swap/retry");
-                    node.updated_at = now;
-                }
+            ProbeOutcome::ModelNotFound { note } | ProbeOutcome::Transient { note, .. } => {
+                let _ = demote_to_recycling_locked(
+                    &mut rt,
+                    id,
+                    &format!("{note} · queued for retry"),
+                );
             }
         }
     }
+    let need_refill = rt.active.is_none() || rt.standby.len() < rt.standby_target;
+    rt.phase = if !need_refill {
+        rt.parked = park_recycling_locked(&mut rt);
+        PoolPhase::StandbyFull
+    } else if is_sweep || rt.active.is_none() {
+        PoolPhase::Sweeping
+    } else {
+        PoolPhase::Running
+    };
+    rt.last_action = format!(
+        "Initial scan done: {ok_cnt} working, {} in waiting bench{}",
+        rt.standby.len(),
+        if rt.phase == PoolPhase::StandbyFull {
+            format!(" ({} extra slots parked)", rt.parked)
+        } else {
+            String::new()
+        }
+    );
 }
+
