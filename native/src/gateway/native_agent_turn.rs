@@ -306,28 +306,9 @@ async fn execute_turn_with_mode(
         );
         return;
     }
-    let msg_id = Uuid::new_v4().simple().to_string();
     match result {
-        Ok((assistant_text, used_model)) => {
+        Ok((assistant_text, used_model, msg_id)) => {
             let short: String = assistant_text.chars().take(120).collect();
-            native_agent_events::publish(
-                &state.backend.state_dir,
-                &session_id,
-                "session.text.started",
-                json!({ "sessionID": session_id, "assistantMessageID": msg_id, "ordinal": 0 }),
-            );
-            native_agent_events::publish(
-                &state.backend.state_dir,
-                &session_id,
-                "session.text.delta",
-                json!({ "sessionID": session_id, "assistantMessageID": msg_id, "ordinal": 0, "delta": assistant_text }),
-            );
-            native_agent_events::publish(
-                &state.backend.state_dir,
-                &session_id,
-                "session.text.ended",
-                json!({ "sessionID": session_id, "assistantMessageID": msg_id, "ordinal": 0, "text": assistant_text }),
-            );
             let mut content = tool_parts;
             content.push(json!({ "type": "text", "text": assistant_text }));
             let assistant_msg = json!({
@@ -368,7 +349,7 @@ async fn execute_turn_with_mode(
                 }));
             }
             let failed_msg = json!({
-                "id": msg_id, "type": "idle", "outcome": "failed",
+                "id": Uuid::new_v4().simple().to_string(), "type": "idle", "outcome": "failed",
                 "error": { "message": err }, "turnId": turn_id, "createdAt": finished,
             });
             native_agent_events::append_message(&state.backend.state_dir, &session_id, failed_msg);
@@ -409,9 +390,9 @@ async fn run_turn_loop(
     workspace_folder: Option<&str>,
     mode: &str,
     now: u64,
-    canceled: &AtomicBool,
+    canceled: &Arc<AtomicBool>,
     tool_parts: &mut Vec<Value>,
-) -> Result<(String, String), String> {
+) -> Result<(String, String, String), String> {
     if settings.get("enabled").and_then(Value::as_bool) == Some(false) {
         return Err("Gateway is paused. Resume it in Polygate.".to_owned());
     }
@@ -491,7 +472,7 @@ async fn run_turn_loop(
         }
 
         let mut last_err = "All candidates failed".to_owned();
-        let mut step_reply: Option<(Value, String)> = None;
+        let mut step_reply: Option<(Value, String, String)> = None;
         let incoming_headers = BTreeMap::new();
         for model in &candidates {
             let config = providers
@@ -560,14 +541,30 @@ async fn run_turn_loop(
                         continue;
                     }
                 };
-                let observer = Observer::new(1, guard).metered(needs.tokens, None);
+                let mut observer = Observer::new(1, guard).metered(needs.tokens, None);
+                let msg_id = Uuid::new_v4().simple().to_string();
+                let id = msg_id.clone();
+                let dir = state.backend.state_dir.clone();
+                let session = session_id.to_owned();
+                let stop = canceled.clone();
+                let mut started = false;
+                observer.on_text = Some(Box::new(move |text| {
+                    if stop.load(Ordering::SeqCst) { return; }
+                    if !started {
+                        native_agent_events::publish(&dir, &session, "session.text.started",
+                            json!({"sessionID":session,"assistantMessageID":id,"ordinal":0}));
+                        started = true;
+                    }
+                    native_agent_events::publish(&dir, &session, "session.text.delta",
+                        json!({"sessionID":session,"assistantMessageID":id,"ordinal":0,"delta":text}));
+                }));
                 match native_reply::collect(stream, observer, timeout).await.0 {
                     Ok(mut data) => {
                         super::native_routing::repair_completion_tool_args(
                             &mut data,
                             chat.get("tools"),
                         );
-                        step_reply = Some((data, model.id.clone()));
+                        step_reply = Some((data, model.id.clone(), msg_id));
                         break;
                     }
                     Err(e) => {
@@ -579,7 +576,7 @@ async fn run_turn_loop(
                 break;
             }
         }
-        let Some((data, used_model)) = step_reply else {
+        let Some((data, used_model, msg_id)) = step_reply else {
             return Err(last_err);
         };
         if canceled.load(Ordering::SeqCst) {
@@ -594,13 +591,17 @@ async fn run_turn_loop(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        if msg["content"].as_str().is_some_and(|s| !s.is_empty()) {
+            native_agent_events::publish(&state.backend.state_dir, session_id, "session.text.ended",
+                json!({"sessionID":session_id,"assistantMessageID":msg_id,"ordinal":0,"text":msg["content"]}));
+        }
         if calls.is_empty() {
             let text = msg
                 .get("content")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
-            return Ok((text, used_model));
+            return Ok((text, used_model, msg_id));
         }
 
         messages.push(msg);

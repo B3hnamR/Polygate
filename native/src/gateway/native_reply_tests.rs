@@ -150,3 +150,17 @@ async fn plain_json_answers_keep_tool_calls_and_usage() {
     assert!(json_as_stream("{\"ok\":true}").is_err());
     assert_eq!(json_as_stream(r#"{"error":"nope"}"#).unwrap_err(), "nope");
 }
+
+#[test]
+fn incremental_text_precedes_done_and_handles_split_utf8() {
+    let chunks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let output = chunks.clone();
+    let mut observer = Observer::new(1, None);
+    observer.on_text = Some(Box::new(move |text| output.lock().unwrap().push(text.to_owned())));
+    for part in ["hé", "🦀"] {
+        let line = format!("data: {}\n\n", serde_json::json!({"choices":[{"index":0,"delta":{"content":part}}]}));
+        for byte in line.bytes() { observer.push(&[byte]); }
+        assert_eq!(chunks.lock().unwrap().last().unwrap(), part);
+    }
+    assert_eq!(chunks.lock().unwrap().len(), 2);
+}

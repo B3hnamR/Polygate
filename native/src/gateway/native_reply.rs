@@ -35,6 +35,7 @@ pub(super) type OnEnd = Box<dyn FnOnce(Ending, Usage) + Send>;
 /// Line-based observer: bytes pass through unchanged unless a tool guard has to
 /// restore names. It holds partial lines so split UTF-8 survives framing.
 pub(super) struct Observer {
+    pub(super) on_text: Option<Box<TextSink>>,
     public_model:Option<String>,
     line: Vec<u8>,
     guard: Option<ToolGuard>,
@@ -52,9 +53,12 @@ pub(super) struct Observer {
     on_end: Option<OnEnd>,
 }
 
+type TextSink = dyn FnMut(&str) + Send + Sync;
+
 impl Observer {
     pub fn new(asked: usize, guard: Option<ToolGuard>) -> Self {
         Self {
+            on_text: None,
             public_model:None,
             line: Vec::new(),
             guard,
@@ -259,7 +263,15 @@ impl Observer {
             self.exceeded = true;
             return self.fail(EXCEEDED, out);
         }
-        match self.guard.as_mut().map(|g| g.feed(&mut chunk)) {
+        let decision = self.guard.as_mut().map(|g| g.feed(&mut chunk));
+        if matches!(decision, None | Some(Ok(true)))
+            && let Some(sink) = &mut self.on_text
+            && let Some(text) = chunk.pointer("/choices/0/delta/content").and_then(Value::as_str)
+            && !text.is_empty()
+        {
+            sink(text);
+        }
+        match decision {
             None if rewrite=>out.extend_from_slice(format!("data: {chunk}\n").as_bytes()),
             None => out.extend_from_slice(&line),
             Some(Ok(true)) => out.extend_from_slice(format!("data: {chunk}\n\n").as_bytes()),
