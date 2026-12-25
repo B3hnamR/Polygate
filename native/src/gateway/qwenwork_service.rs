@@ -508,6 +508,7 @@ impl QwenWorkService {
                     }
                 };
                 let status = resp.status().as_u16();
+                super::native_retry::received(status,resp.headers().get("retry-after").and_then(|v|v.to_str().ok()));
                 if status == 401
                     && !retried_auth
                     && let Some(ref rt) = lease.account.refresh_token
@@ -622,6 +623,7 @@ impl QwenWorkService {
             match req.bearer_auth(&token).json(&payload).send().await {
                 Ok(r) => {
                     let status = r.status().as_u16();
+                    super::native_retry::received(status,r.headers().get("retry-after").and_then(|v|v.to_str().ok()));
                     let text = r.text().await.unwrap_or_default();
                     if status < 400 {
                         lease.finish_ok(now_ms);

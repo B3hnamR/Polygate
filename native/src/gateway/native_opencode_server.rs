@@ -91,6 +91,7 @@ pub(super) async fn complete(
         .await
         .map_err(err)?;
     let status = response.status().as_u16();
+    super::native_retry::received(status,response.headers().get("retry-after").and_then(|v|v.to_str().ok()));
     let raw = response.text().await.map_err(err)?;
     if let Some(req) = cleanup.0.take() {
         let _ = req.send().await;

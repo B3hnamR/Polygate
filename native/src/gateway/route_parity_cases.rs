@@ -30,7 +30,9 @@ async fn provider_route_policy_controls_real_socks_destinations() {
         let key = json!({"id":"test","name":"test","value":"pg-fixture","enabled":true});
         let mut p = json!({"id":"a","kind":"openai","enabled":true,"baseUrl":format!("http://127.0.0.1:{a}")});
         match case {
-            "paused" | "chainPaused" => p["routes"] = json!({"ids":["pa"],"paused":["pa"],"backups":true}),
+            "paused" | "chainPaused" => {
+                p["routes"] = json!({"ids":["pa"],"paused":["pa"],"backups":true})
+            }
             "spread" => p["routes"] = json!({"ids":["pa","pb"],"spread":true}),
             "restricted" | "proxy" | "disabled" | "chainDisabled" => p["routeId"] = json!("pb"),
             "missing" => p["routeId"] = json!("deleted"),
@@ -79,7 +81,7 @@ async fn provider_route_policy_controls_real_socks_destinations() {
                 "exhaustOff" => (429, 1, 0),
                 "chainOff" => (200, 1, 1),
                 "chainOn" => (200, 1, 1),
-                "chainPaused" | "chainDisabled" => (200,0,1),
+                "chainPaused" | "chainDisabled" => (200, 0, 1),
                 "unknown" => (404, 0, 0),
                 "spread" => (200, (i + 2) / 2, i.div_ceil(2)),
                 _ => (503, 0, 0),
@@ -227,7 +229,8 @@ async fn custom_server_session_round_trip() {
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    let (state, _dir) = make_test_state(json!({"enabled":true,"providers":[],"keys":[],"routes":[]})).await;
+    let (state, _dir) =
+        make_test_state(json!({"enabled":true,"providers":[],"keys":[],"routes":[]})).await;
     let result = super::native_route_test::probe_chat(
         &state,
         super::compatible_exit::Exit::Direct {},
@@ -241,4 +244,56 @@ async fn custom_server_session_round_trip() {
     .await;
     assert_eq!(result.1, "ok");
     assert_eq!(deleted.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn propagates_wait_for_all_client_formats() {
+    use super::{native_inference as inf, native_keys::ClientKey};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        "/chat/completions",
+        axum::routing::post(|| async {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                [("retry-after", "123")],
+                "busy",
+            )
+        }),
+    );
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for path in [
+        "/v1/chat/completions",
+        "/v1/messages",
+        "/v1/completions",
+        "/v1/responses",
+    ] {
+        let key = json!({"id":"k","value":"pg-fixture","enabled":true});
+        let (st,_tmp)=make_test_state(json!({"providers":[{"id":"a","kind":"openai","enabled":true,"baseUrl":base}],"keys":[key],"cooldowns":true,"routes":[{"id":"direct","enabled":true,"kind":"direct"}],"routeId":"direct","enabled":true})).await;
+        st.models.upsert(ModelRecord {
+            id: "a/m".into(),
+            provider_id: "a".into(),
+            upstream_id: "m".into(),
+            ..Default::default()
+        });
+        let mut doc = json!({"model":"a/m","max_tokens":5});
+        match path {
+            "/v1/completions" => doc["prompt"] = json!("hi"),
+            "/v1/responses" => doc["input"] = json!("hi"),
+            _ => doc["messages"] = json!([{"role":"user","content":"hi"}]),
+        }
+        let start = now_ms();
+        let resp = inf::handle(
+            &st,
+            inf::Protocol::route(path).unwrap(),
+            ClientKey::read(&key),
+            &axum::http::HeaderMap::new(),
+            axum::body::Body::from(doc.to_string()),
+        )
+        .await;
+        assert_eq!(resp.status(), 429, "{path}");
+        assert_eq!(resp.headers()["retry-after"], "123");
+        assert!(st.models.all()[0].cooldown_until >= (start + 123000) as f64);
+    }
+    task.abort();
 }

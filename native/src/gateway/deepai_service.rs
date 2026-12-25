@@ -147,6 +147,7 @@ impl DeepAiService {
                 }
             };
             let status = resp.status().as_u16();
+            super::native_retry::received(status,resp.headers().get("retry-after").and_then(|v|v.to_str().ok()));
             if (300..400).contains(&status) {
                 let msg = serde_json::json!({
                     "error": {
@@ -249,6 +250,7 @@ impl DeepAiService {
             match req.send().await {
                 Ok(r) => {
                     let status = r.status().as_u16();
+                    super::native_retry::received(status,r.headers().get("retry-after").and_then(|v|v.to_str().ok()));
                     let ra = retry_after_ms(r.headers());
                     let text = r.text().await.unwrap_or_default();
                     if status < 400 {
@@ -329,6 +331,7 @@ impl DeepAiService {
         .timeout(std::time::Duration::from_secs(20));
         let resp = req.send().await.map_err(|e| e.to_string())?;
         let status = resp.status().as_u16();
+        super::native_retry::received(status,resp.headers().get("retry-after").and_then(|v|v.to_str().ok()));
         let text = resp.text().await.unwrap_or_default();
         if status >= 400 {
             return Err(format!("DeepAI usage query failed (HTTP {status})"));

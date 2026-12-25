@@ -126,6 +126,7 @@ struct Attempt {
     began: u64,
     clock: Instant,
     hold: Hold,
+    retry_after:u64,
     detail: Value,
 }
 
@@ -158,7 +159,7 @@ impl Attempt {
             let (models, id) = (&self.state.models, &self.model);
             let note = (!ok).then(|| error.to_owned());
             models.record_probe(id, status, ms, ok, note, self.began);
-            models.record_outcome(id, status, false, self.cooldowns, 60_000, 0.0, self.began);
+            models.record_outcome(id, status, false, self.cooldowns, 60_000, self.retry_after as f64 * 1000., now_ms());
         }
         if let Some(attempts) = self.detail.get_mut("attempts").and_then(Value::as_array_mut) {
             attempts.push(json!({
@@ -534,9 +535,10 @@ pub(super) async fn handle(
                 began: now_ms(),
                 clock: Instant::now(),
                 hold,
+                retry_after:0,
                 detail,
             };
-            let (outcome,account_id)=super::pool_coordinator::track_account(native_route_dispatch::send_on_route(
+            let ((outcome,account_id),(wait_status,wait))=super::native_retry::observe(super::pool_coordinator::track_account(native_route_dispatch::send_on_route(
                 state,
                 &settings,
                 model,
@@ -548,7 +550,7 @@ pub(super) async fn handle(
                 now,
                 &incoming_headers,
                 None,
-            )).await;
+            ))).await;
             attempt.account_id=account_id;
             let (upstream,guard,route)=match outcome {
                 RouteSendOutcome::Stream {
@@ -581,6 +583,7 @@ pub(super) async fn handle(
                         rt.insert("region".into(), json!(reg));
                     }
                     last = upstream_refusal(status, message);
+                    if wait_status==status {last.retry_after=wait;attempt.retry_after=wait;}
                     prior_attempts.push(json!({
                         "model": model.id,
                         "route": route_label,

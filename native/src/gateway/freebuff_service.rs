@@ -288,6 +288,7 @@ impl FreebuffService {
                     }
                     Ok(Ok(r)) => {
                         let status = r.status().as_u16();
+                        super::native_retry::received(status,r.headers().get("retry-after").and_then(|v|v.to_str().ok()));
                         let text = r.text().await.unwrap_or_default();
                         let exhausted = is_quota_error(status, &text);
                         lease.finish_fail(status, exhausted, 0, now_ms);
@@ -386,6 +387,8 @@ impl FreebuffService {
             };
 
             let status = resp.status().as_u16();
+
+            super::native_retry::received(status,resp.headers().get("retry-after").and_then(|v|v.to_str().ok()));
             if status < 400 {
                 match inspect_and_stream(resp, lease, now_ms).await {
                     Ok(stream_body) => return Ok(Sent::Stream(stream_body, None)),
@@ -444,6 +447,7 @@ impl FreebuffService {
             match req.bearer_auth(&token).json(&payload).send().await {
                 Ok(r) => {
                     let status = r.status().as_u16();
+                    super::native_retry::received(status,r.headers().get("retry-after").and_then(|v|v.to_str().ok()));
                     let text = r.text().await.unwrap_or_default();
                     if status < 400 {
                         lease.finish_ok(now_ms);

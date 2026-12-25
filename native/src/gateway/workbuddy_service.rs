@@ -289,6 +289,7 @@ impl WorkBuddyService {
                     }
                 };
                 let status = resp.status().as_u16();
+                super::native_retry::received(status,resp.headers().get("retry-after").and_then(|v|v.to_str().ok()));
                 if status == 401
                     && !retried_auth
                     && let Some(ref rt) = lease.account.refresh_token
@@ -383,6 +384,7 @@ impl WorkBuddyService {
             match resp {
                 Ok(r) => {
                     let status = r.status().as_u16();
+                    super::native_retry::received(status,r.headers().get("retry-after").and_then(|v|v.to_str().ok()));
                     let text = r.text().await.unwrap_or_default();
                     if status < 400 {
                         lease.finish_ok(now_ms);

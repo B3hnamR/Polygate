@@ -372,6 +372,7 @@ impl ZaiService {
                     }
                 };
                 let status = response.status().as_u16();
+                super::native_retry::received(status,response.headers().get("retry-after").and_then(|v|v.to_str().ok()));
                 let retry_ms = super::native_zai_stream::retry_after_ms(response.headers());
                 let ctype = response
                     .headers()
@@ -509,6 +510,7 @@ impl ZaiService {
             match req.bearer_auth(&token).json(&payload).send().await {
                 Ok(r) => {
                     let status = r.status().as_u16();
+                    super::native_retry::received(status,r.headers().get("retry-after").and_then(|v|v.to_str().ok()));
                     let ctype = r
                         .headers()
                         .get(axum::http::header::CONTENT_TYPE)

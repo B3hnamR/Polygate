@@ -76,6 +76,7 @@ async fn compatible(
         .map_err(|_| "Upstream stopped responding".to_owned())?
         .map_err(|e| e.without_url().to_string())?;
     let status = response.status().as_u16();
+    super::native_retry::received(status,response.headers().get("retry-after").and_then(|v|v.to_str().ok()));
     let sse = response
         .headers()
         .get(header::CONTENT_TYPE)
@@ -143,6 +144,7 @@ async fn opencode(
         .await
         .map_err(|status| format!("HTTP {status}"))?;
     let status = response.status().as_u16();
+    super::native_retry::received(status,response.headers().get("retry-after").and_then(|v|v.to_str().ok()));
     let json = response
         .headers()
         .get(header::CONTENT_TYPE)
