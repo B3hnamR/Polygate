@@ -138,6 +138,9 @@ fn is_same_origin(headers: &HeaderMap) -> bool {
 }
 
 async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
+    if !super::native_host::allowed(&req,&state.backend.state_dir){
+        return super::direct::json_response(StatusCode::FORBIDDEN,json!({"error":"Unrecognized Host header. Configure POLYGATE_ALLOWED_HOSTS for this hostname."}));
+    }
     let (parts, body) = req.into_parts();
     let method = parts.method;
     let path = parts.uri.path().to_owned();

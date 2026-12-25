@@ -133,6 +133,9 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         .unwrap();
     assert_eq!(login.status(), 200);
     let set_cookie = login.headers()["set-cookie"].to_str().unwrap().to_owned();
+    let blocked=client.get(format!("{base}/admin/state")).header("host","evil.test")
+        .header("origin","http://evil.test").header("cookie",set_cookie.split(';').next().unwrap()).send().await.unwrap();
+    assert_eq!(blocked.status(),403);
     let cookie_pair = set_cookie.split(';').next().unwrap().to_owned();
 
     assert_eq!(

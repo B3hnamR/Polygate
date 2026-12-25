@@ -71,6 +71,7 @@ mod native_readiness;
 mod native_workspace;
 mod native_updates;
 mod native_retry;
+mod native_host;
 mod native_merge;
 mod native_request_log;
 mod native_agent_input;
