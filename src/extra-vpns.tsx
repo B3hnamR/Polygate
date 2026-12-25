@@ -121,6 +121,7 @@ export function LanternPanel({notice,onChanged}:{notice:Notice;onChanged:()=>voi
       </div>
       {s.lastError&&!connected&&!working&&<div className="error-banner" role="alert"><AlertCircle size={16}/><span>{s.lastError}</span></div>}
       <div className="button-row">
+        {needsInstall&&<a className="text-button" href="https://lantern.io/download" target="_blank" rel="noopener noreferrer"><Download size={15}/>Download Lantern</a>}
         <Button variant="primary" disabled={working||needsInstall} onClick={()=>run('connect','/admin/lantern/connect',{},'Lantern is connected')}>{busy==='connect'?<Loader2 size={15} className="spin"/>:<Power size={15}/>}{connected?'Reconnect':'Connect'}</Button>
         {busy==='connect'&&<Button onClick={()=>{cancel();void api('/admin/lantern/disconnect',{});}}><X size={15}/>Cancel</Button>}
         <Button disabled={working||!connected} onClick={()=>run('disconnect','/admin/lantern/disconnect',{},'Lantern disconnected')}>Disconnect</Button>
@@ -231,6 +232,7 @@ export function VpnClientPanel({client,notice,onChanged}:{client:'mullvad'|'wind
       </div>
       {s.lastError&&!connected&&!working&&<div className="error-banner" role="alert"><AlertCircle size={16}/><span>{s.lastError}</span></div>}
       <div className="button-row">
+        {needsInstall&&<a className="text-button" href={client==='mullvad'?'https://mullvad.net/en/download/windows':'https://windscribe.com/download/'} target="_blank" rel="noopener noreferrer"><Download size={15}/>Download {title}</a>}
         <Button variant="primary" disabled={working||needsInstall} onClick={()=>run('connect',`/admin/${client}/connect`,{},`${title} connected`)}>{busy==='connect'?<Loader2 size={15} className="spin"/>:<Power size={15}/>}{connected?'Reconnect':'Connect'}</Button>
         <Button disabled={working||!connected} onClick={()=>run('disconnect',`/admin/${client}/disconnect`,{},`${title} disconnected`)}>Disconnect</Button>
         <Button disabled={working||needsInstall} onClick={()=>run('rotate',`/admin/${client}/rotate`,{},`${title} switched location`)}>{busy==='rotate'?<Loader2 size={15} className="spin"/>:<RefreshCw size={15}/>}Rotate location</Button>
