@@ -234,7 +234,8 @@ impl Observer {
             out.extend_from_slice(&line);
             return;
         };
-        if let Some(model)=&self.public_model && chunk.is_object() && chunk["error"].is_null(){chunk["model"]=json!(model);}
+        let rewrite=self.public_model.is_some() && chunk["model"].is_string() && chunk["error"].is_null();
+        if rewrite {chunk["model"]=json!(self.public_model);}
         if !chunk["error"].is_null() {
             let error = &chunk["error"];
             self.error = Some(
@@ -259,7 +260,7 @@ impl Observer {
             return self.fail(EXCEEDED, out);
         }
         match self.guard.as_mut().map(|g| g.feed(&mut chunk)) {
-            None if self.public_model.is_some()=>out.extend_from_slice(format!("data: {chunk}\n").as_bytes()),
+            None if rewrite=>out.extend_from_slice(format!("data: {chunk}\n").as_bytes()),
             None => out.extend_from_slice(&line),
             Some(Ok(true)) => out.extend_from_slice(format!("data: {chunk}\n\n").as_bytes()),
             Some(Ok(false)) => {}

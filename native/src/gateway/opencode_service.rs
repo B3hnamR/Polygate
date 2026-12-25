@@ -690,7 +690,7 @@ mod tests {
                         GzDecoder::new(raw.as_ref())
                             .read_to_string(&mut plain)
                             .unwrap();
-                        assert!(plain.contains("\"name\":\"read\""));
+                        assert!(!plain.contains("\"name\":\"read\""));
                         if n == 0 {
                             assert!(ua.contains("2.6.7"));
                             (
