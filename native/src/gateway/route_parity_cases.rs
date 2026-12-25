@@ -439,3 +439,69 @@ async fn guarded_route_probe_fits_default_worker_stack() {
     assert_eq!(hits.load(Ordering::SeqCst), 1, "{result}");
     assert_eq!(result["chat"], "ok", "{result}");
 }
+
+#[tokio::test]
+async fn direct_probe_distinguishes_rate_limits_and_recovers_on_a_real_answer() {
+    use super::{compatible_exit::Exit, native_route_test};
+    let config = json!({"id":"opencode","kind":"free","enabled":true});
+    let (state,_dir) = make_test_state(json!({
+        "enabled":true,"routeId":"direct","providers":[config],
+        "routes":[{"id":"direct","kind":"direct","enabled":true,"status":"used-up","exhaustedUntil":42}]
+    })).await;
+    state.models.upsert(ModelRecord {
+        id: "opencode/fixture".into(),
+        provider_id: "opencode".into(),
+        upstream_id: "fixture".into(),
+        api: "openai/chat".into(),
+        state: super::model_registry::ModelState::Available,
+        ..Default::default()
+    });
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    state
+        .providers
+        .opencode
+        .set_loopback_chat_port(socket.local_addr().unwrap().port());
+    let app = Router::new().route(
+        "/chat/completions",
+        post(|| async {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                axum::Json(
+                    json!({"error":{"type":"rate_limit_error","message":"Too many requests"}}),
+                ),
+            )
+        }),
+    );
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let request = json!({"id":"direct","providerId":"opencode"});
+    let root = &state.backend.state_dir;
+    let route = || crate::storage::load_settings(root).unwrap()["routes"][0].clone();
+    let probe = || native_route_test::handle(&state, &request);
+    let verify = || {
+        native_route_test::verify_opencode_exit(
+            &state,
+            Exit::Direct {},
+            &config,
+            "opencode",
+            super::native_keys::now_ms(),
+        )
+    };
+    let (_, doc) = probe().await;
+    assert_eq!(doc["status"], 429, "{doc}");
+    assert_eq!(doc["chat"], "busy");
+    assert_eq!(route()["status"], "HTTP 429 · Rate limited");
+    assert_eq!(verify().await, None);
+    for limited in [true, false] {
+        let port = spawn_mock_opencode(limited, Arc::new(AtomicUsize::new(0))).await;
+        state.providers.opencode.set_loopback_chat_port(port);
+        let (_, reply) = probe().await;
+        assert_eq!(
+            reply["chat"],
+            if limited { "used-up" } else { "ok" },
+            "{reply}"
+        );
+        assert_eq!(verify().await, Some(!limited));
+    }
+    assert_eq!(route()["status"], "healthy");
+    assert!(route().get("exhaustedUntil").is_none());
+}
