@@ -12,6 +12,11 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static SINGLE_ATTEMPT: ();
+}
+
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn b64_encode(input: &[u8]) -> String {
@@ -108,6 +113,10 @@ pub async fn send_chat_with_retry(
     };
     let transport = build_transport(identity, &spec, &session_id, &gzip_bytes);
     let first = opencode_http::send(clone_exit(&spec.exit), spec.url.clone(), transport).await?;
+    #[cfg(test)]
+    if SINGLE_ATTEMPT.try_with(|_| ()).is_ok() {
+        return Ok((first, session_id, false));
+    }
     if first.status() != StatusCode::TOO_MANY_REQUESTS {
         return Ok((first, session_id, false));
     }

@@ -423,6 +423,10 @@ impl OpenCodeService {
         .await?;
 
         let status = resp.status().as_u16();
+        #[cfg(test)]
+        if opencode_runner::SINGLE_ATTEMPT.try_with(|_| ()).is_ok() {
+            return Ok((resp, prep, retried_429));
+        }
         if status != 403 && status != 426 {
             return Ok((resp, prep, retried_429));
         }
@@ -841,31 +845,46 @@ mod tests {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0u64, |d| d.as_millis() as u64);
-        let (resp, prep, _) = svc
-            .send_chat(
-                Exit::Direct {},
-                "cli",
-                "polygate",
-                BTreeMap::new(),
-                json!({
-                    "model": "deepseek-v4.1-flash-free",
-                    "messages": [{ "role": "user", "content": "Reply with just OK" }],
-                    "max_tokens": 64
-                }),
-                now_ms,
-            )
-            .await
-            .expect("live send_chat failed");
-        let status = resp.status();
-        let bytes = axum::body::to_bytes(resp.into_body(), 256 * 1024)
-            .await
-            .unwrap();
-        let text = String::from_utf8_lossy(&bytes);
-        eprintln!(
-            "LIVE status={status} tools={} body_head={}",
-            prep.tools.len(),
-            &text[..text.len().min(300)]
+        use crate::gateway::{native_reply, native_tool_guard::ToolGuard};
+        use std::time::Duration;
+        let send = svc.send_chat(
+            Exit::Direct {},
+            "cli",
+            "polygate",
+            BTreeMap::new(),
+            json!({
+                "model": "deepseek-v4.1-flash-free",
+                "messages": [{ "role": "user", "content": "Reply with just OK" }],
+                "max_tokens": 64
+            }),
+            now_ms,
         );
-        assert_eq!(status, StatusCode::OK, "unexpected live response: {text}");
+        let (resp, prep, retried) = tokio::time::timeout(
+            Duration::from_secs(60),
+            opencode_runner::SINGLE_ATTEMPT.scope((), send),
+        )
+        .await
+        .expect("Direct request timed out")
+        .expect("Direct transport failed");
+        assert!(!retried);
+        let status = resp.status();
+        eprintln!("Direct HTTP {status}");
+        if !status.is_success() {
+            let bytes = axum::body::to_bytes(resp.into_body(), 256 * 1024).await.unwrap_or_default();
+            let limit = crate::gateway::native_routing::opencode_free_limit(&String::from_utf8_lossy(&bytes));
+            panic!("Direct HTTP {status}, free usage limit reported={limit}");
+        }
+        let guard = ToolGuard::new(prep.allowed_tools);
+        let (reply, _) = native_reply::collect(
+            resp.into_body(),
+            native_reply::Observer::new(1, Some(guard)),
+            Duration::from_secs(45),
+        ).await;
+        let reply = reply.expect("Direct stream failed");
+        let choice = &reply["choices"][0];
+        let answer = choice["message"]["content"].as_str().unwrap_or("").trim();
+        assert_eq!(choice["finish_reason"], "stop");
+        assert!(!answer.is_empty(), "Direct response was empty");
+        eprintln!("Direct completed, answer={:?}", answer.chars().take(40).collect::<String>());
     }
 }
