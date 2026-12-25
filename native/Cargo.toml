@@ -9,6 +9,7 @@ path = "src/vault_bridge.rs"
 crate-type = ["cdylib"]
 
 [build-dependencies]
+ring = "0.17.14"
 tauri-build = "2"
 [dependencies]
 brotli-decompressor="6.4"

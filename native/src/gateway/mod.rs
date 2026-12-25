@@ -193,6 +193,7 @@ mod native_zai_proxies;
 mod native_zai_stream;
 mod native_zai_routes;
 mod normalize;
+// Protected bridge. Read OpenCode guidance in AGENTS.md before changing these modules.
 mod opencode_catalog;
 mod opencode_framing;
 mod opencode_handshake;

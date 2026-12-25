@@ -2,6 +2,9 @@
 #[path = "agent/capture/mod.rs"]
 mod agent_capture;
 mod analytics;
+#[cfg(test)]
+#[path = "../bridge_lock.rs"]
+mod bridge_lock;
 mod desktop;
 mod gateway;
 #[path = "agent/inspect.rs"]
