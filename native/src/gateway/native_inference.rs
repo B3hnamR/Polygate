@@ -577,7 +577,12 @@ pub(super) async fn handle(
                     last = upstream_refusal(status, message);
                     let is_oc_limit =
                         status == 429 && super::native_routing::opencode_free_limit(&text);
-                    last.retry_after = super::native_retry::matching_wait(status, (wait_status, wait));
+                    let raw_wait = super::native_retry::matching_wait(status, (wait_status, wait));
+                    let rotating = super::native_retry::is_rotating_route(candidate_route);
+                    let pool_ready = rotating_pool_ready(candidate_route);
+                    last.retry_after = super::native_retry::clamp_rotating_wait(
+                        candidate_route, status, raw_wait, pool_ready,
+                    );
                     attempt.retry_after = last.retry_after;
                     attempt.refused(
                         status,
@@ -593,8 +598,9 @@ pub(super) async fn handle(
                             "Kilo free address limit reached",
                         );
                     }
-                    // Respect explicit backoff across this provider's models and routes.
-                    if last.retry_after > 0 {
+                    // Respect explicit backoff for stable routes. On rotating pools the exit
+                    // that refused is not the provider; keep trying other exits/routes and trimming.
+                    if last.retry_after > 0 && !rotating {
                         limited.insert(model.provider_id.clone());
                         log.lock().unwrap_or_else(|e|e.into_inner()).skip(&model.id,last.status.as_u16(),&last.message);
                         skipped_models.push(model.id.clone());
@@ -800,6 +806,22 @@ pub(super) async fn handle(
     refusal_response(Some(protocol), &last)
 }
 
+fn rotating_pool_ready(route: &str) -> usize {
+    match route {
+        "surfshark" if super::surfshark_opencode_pool::is_active() => {
+            super::surfshark_opencode_pool::ready_count(
+                super::native_vpn_common::ExitScope::OpenCode,
+            )
+        }
+        "tor" if super::tor_opencode_pool::ready_count(
+            super::native_vpn_common::ExitScope::OpenCode,
+        ) > 0 => super::tor_opencode_pool::ready_count(
+            super::native_vpn_common::ExitScope::OpenCode,
+        ),
+        _ => 0,
+    }
+}
+
 fn should_trim_tools_on_refusal(
     exhausted: bool,
     is_oc_limit: bool,
@@ -830,5 +852,13 @@ mod tests {
         assert!(!should_trim_tools_on_refusal(false, true, false, false, false));
         assert!(!should_trim_tools_on_refusal(false, true, true, true, false));
         assert!(!should_trim_tools_on_refusal(false, false, true, false, false));
+    }
+
+    #[test]
+    fn clamps_rotating_wait_only_for_429_on_rotating_routes() {
+        use super::super::native_retry::clamp_rotating_wait;
+        assert_eq!(clamp_rotating_wait("surfshark", 429, 4343, 9), 3);
+        assert_eq!(clamp_rotating_wait("surfshark", 429, 4343, 0), 10);
+        assert_eq!(clamp_rotating_wait("direct", 429, 4343, 0), 4343);
     }
 }

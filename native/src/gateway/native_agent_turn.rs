@@ -506,6 +506,7 @@ async fn run_turn_loop(
                 let mut route_failed = false;
                 let mut route_refused_stop = false;
                 let mut stream_retries = 0usize;
+                let mut exit_retries = 0usize;
                 let mut tool_nudges = 0usize;
                 for _attempt in 0..5usize {
                     if canceled.load(Ordering::SeqCst) { return Err(TURN_CANCELED.to_owned()); }
@@ -514,11 +515,32 @@ async fn run_turn_loop(
                     )).await;
                     let (stream, guard, region) = match outcome {
                         RouteSendOutcome::Stream { body, guard, region, .. } => (body, guard, region),
-                        RouteSendOutcome::Refused { status, message, exhausted, kilo_limit, .. } => {
+                        RouteSendOutcome::Refused { status, message, exhausted, kilo_limit, region, .. } => {
                             last_err = message;
                             if matches!(status, 400 | 422) { return Err(last_err); }
-                            let wait = super::native_retry::matching_wait(status, hint);
+                            let raw_wait = super::native_retry::matching_wait(status, hint);
+                            let rotating = super::native_retry::is_rotating_route(candidate_route);
+                            let wait = super::native_retry::clamp_rotating_wait(candidate_route, status, raw_wait, 0);
+                            // Free providers are IP-scoped on rotating exits: one exit's 429
+                            // must not stop the turn while the pool has another exit.
+                            if status == 429 && rotating && exit_retries < 2 && !canceled.load(Ordering::SeqCst) {
+                                exit_retries += 1;
+                                if candidate_route == "surfshark" {
+                                    super::native_agent_retry::rotate_away(state, region.as_deref(), "HTTP 429 refusal");
+                                }
+                                continue;
+                            }
                             if super::native_agent_retry::requires_backoff(status, wait) {
+                                if rotating {
+                                    state.models.record_outcome(&model.id, status, false,
+                                        settings["cooldowns"].as_bool().unwrap_or(false), 60_000,
+                                        wait as f64 * 1000., now);
+                                    if wait > 0 {
+                                        last_err.push_str(&format!(" Retry after {wait} seconds."));
+                                    }
+                                    if exhausted || kilo_limit { exhausted_previous = true; } else { route_refused_stop = true; }
+                                    break;
+                                }
                                 limited.insert(model.provider_id.clone());
                                 if wait > 0 {
                                     last_err.push_str(&format!(" Retry after {wait} seconds."));
