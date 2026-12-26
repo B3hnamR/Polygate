@@ -176,7 +176,7 @@ pub(super) async fn execute_turn_tool(
             Err("protected_path_denied") => {
                 return Err("Access to PolyGate's own state/vault directory is blocked.".to_owned());
             }
-            Err(_) => false,
+            Err(e) => return Err(e.to_owned()),
         }
     } else {
         false

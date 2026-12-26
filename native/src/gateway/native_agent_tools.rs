@@ -1,5 +1,4 @@
-//! Sandboxed native Rust Agent tool executor confined strictly to a trusted workspace root.
-//! Rejects path traversal (`..`), absolute paths outside the root, and oversized outputs.
+//! Workspace tools with explicit permission for external access and protected state exclusions.
 #![allow(dead_code)]
 use serde_json::{Value, json};
 use std::fs;
@@ -58,12 +57,15 @@ fn canonical_or_ancestor(path: &Path) -> Result<PathBuf, &'static str> {
     let mut tail = Vec::new();
     let mut cur = path;
     loop {
-        if cur.exists() {
+        if cur.try_exists().map_err(|_| "invalid_path")? {
             let mut base = fs::canonicalize(cur).map_err(|_| "invalid_path")?;
             for part in tail.into_iter().rev() {
                 base.push(part);
             }
             return Ok(base);
+        }
+        if cur.is_symlink() {
+            return Err("invalid_path");
         }
         let Some(name) = cur.file_name() else {
             return Err("invalid_path");
@@ -79,12 +81,12 @@ fn canonical_or_ancestor(path: &Path) -> Result<PathBuf, &'static str> {
     }
 }
 
-fn is_protected_path(target: &Path, workspace_root: &Path, state_dir: Option<&Path>) -> bool {
-    if let Some(sd) = state_dir
-        && let Ok(canon_sd) = canonical_or_ancestor(sd)
-        && target.starts_with(&canon_sd)
-    {
-        return true;
+fn is_protected_path(target: &Path, state_dir: Option<&Path>) -> bool {
+    if let Some(sd) = state_dir {
+        let Ok(state) = canonical_or_ancestor(sd) else { return true };
+        if target.starts_with(state) {
+            return true;
+        }
     }
     let mut profiles = Vec::new();
     #[cfg(windows)]
@@ -102,7 +104,6 @@ fn is_protected_path(target: &Path, workspace_root: &Path, state_dir: Option<&Pa
     for prof in profiles {
         if let Ok(canon) = fs::canonicalize(&prof)
             && target.starts_with(&canon)
-            && !workspace_root.starts_with(&canon)
         {
             return true;
         }
@@ -111,7 +112,6 @@ fn is_protected_path(target: &Path, workspace_root: &Path, state_dir: Option<&Pa
 }
 
 /// Resolves a relative or absolute path. Returns `(resolved_path, is_external)`.
-/// Paths inside `workspace_root` are always permitted (`is_external == false`);
 /// PolyGate's own state/vault directories are always denied.
 pub fn resolve_path(
     workspace_root: &Path,
@@ -129,11 +129,11 @@ pub fn resolve_path(
         root.join(trimmed)
     };
     let resolved = canonical_or_ancestor(&candidate)?;
+    if is_protected_path(&resolved, state_dir) {
+        return Err("protected_path_denied");
+    }
     if resolved.starts_with(&root) {
         return Ok((resolved, false));
-    }
-    if is_protected_path(&resolved, &root, state_dir) {
-        return Err("protected_path_denied");
     }
     if !allow_external {
         return Err("external_path_denied");
@@ -288,14 +288,16 @@ pub fn search_text_with_access(
     let mut stack = vec![start_dir.clone()];
     let mut hits = Vec::new();
     let cap = max_hits.clamp(1, 200);
+    let mut seen = std::collections::HashSet::new();
     while let Some(dir) = stack.pop() {
+        if !seen.insert(dir.clone()) { continue; }
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for entry in rd.flatten() {
             let path = entry.path();
             let Ok(canon) = fs::canonicalize(&path) else {
                 continue;
             };
-            if !canon.starts_with(&start_dir) || is_protected_path(&canon, &root, state_dir) {
+            if !canon.starts_with(&start_dir) || is_protected_path(&canon, state_dir) {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -367,6 +369,20 @@ pub async fn run_command_tool(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_state_stays_protected_even_in_a_trusted_parent() {
+        let ws = tempfile::tempdir().unwrap();
+        let state = ws.path().join("state");
+        fs::create_dir(&state).unwrap();
+        fs::write(state.join("vault.key"), "secret").unwrap();
+        for path in ["state", "state/vault.key", "state/new/file"] {
+            assert_eq!(resolve_path(ws.path(), path, true, Some(&state)), Err("protected_path_denied"));
+        }
+        assert!(resolve_path(&state, ".", false, Some(&state)).is_err());
+        let result = search_text_with_access(ws.path(), ".", "secret", 5, true, Some(&state)).unwrap();
+        assert_eq!(result["hits"], json!([]));
+    }
 
     #[test]
     fn sandboxes_read_write_list_search_and_blocks_traversal() {
