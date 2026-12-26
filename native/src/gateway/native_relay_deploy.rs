@@ -385,6 +385,24 @@ pub(super) async fn api_json(
     Ok(data.unwrap_or_else(|| json!({})))
 }
 
+// Deployment protection can return a successful HTML sign-in page.
+fn verified_relay_headers(headers: &axum::http::HeaderMap) -> bool {
+    let field = |key: &str| headers.get(key)?.to_str().ok().map(str::trim);
+    field("content-type").is_some_and(|s| s.to_ascii_lowercase().contains("json"))
+        && field("x-relay-runtime").is_some_and(|s| !s.is_empty())
+}
+
+#[test]
+fn deployment_protection_is_not_a_healthy_relay() {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("content-type","text/html".parse().unwrap());
+    assert!(!verified_relay_headers(&headers));
+    headers.insert("content-type","application/json; charset=utf-8".parse().unwrap());
+    assert!(!verified_relay_headers(&headers));
+    headers.insert("x-relay-runtime","bun 1.4".parse().unwrap());
+    assert!(verified_relay_headers(&headers));
+}
+
 async fn verify(
     client: &reqwest::Client,
     exit: Exit,
@@ -420,15 +438,11 @@ async fn verify(
             && let Ok(resp) = relay_deploy_http::send(client, exit.clone(), url.to_owned(), t).await
         {
             status = resp.status().as_u16();
-            let is_json = resp
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|s| s.contains("json"));
-            if !worker && (200..300).contains(&status) {
+            let verified = verified_relay_headers(resp.headers());
+            if !worker && (200..300).contains(&status) && verified {
                 return (true, status);
             }
-            if worker && (200..300).contains(&status) && is_json {
+            if worker && (200..300).contains(&status) && verified {
                 streak += 1;
                 if streak >= ep.worker_streak {
                     return (true, status);

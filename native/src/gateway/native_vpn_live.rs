@@ -684,16 +684,32 @@ pub async fn handle_relay_update(
                     account_id.as_deref(),
                 );
             }
+            if platform == "vercel" && !r.reachable && route["url"] != r.url {
+                return (
+                    axum::http::StatusCode::BAD_GATEWAY,
+                    json!({"ok":false,"error":"Vercel deployed the relay, but its new URL did not return a verified relay response. Check deployment protection and the production alias, then retry Update. The saved URL is unchanged."}),
+                );
+            }
             let next_url = r.url.clone();
             let buffered = r.buffered;
             let reachable = r.reachable;
-            let _ = crate::storage::update_settings(&state.backend.state_dir, |s| {
+            let saved = crate::storage::update_settings(&state.backend.state_dir, |s| {
                 if let Some(arr) = s.get_mut("routes").and_then(Value::as_array_mut)
                     && let Some(target) = arr
                         .iter_mut()
                         .find(|x| x.get("id").and_then(Value::as_str) == Some(id))
                     && let Some(obj) = target.as_object_mut()
                 {
+                    if obj.get("url") != route.get("url") || obj.get("token") != route.get("token")
+                        || obj.get("deployed") != route.get("deployed")
+                    {
+                        return Err(());
+                    }
+                    if reachable && route["url"] != next_url {
+                        for field in ["cooldownUntil","exhaustedUntil","failures","opened","latency"] {
+                            obj.remove(field);
+                        }
+                    }
                     obj.insert("url".into(), json!(next_url));
                     if buffered {
                         obj.insert("buffered".into(), json!(true));
@@ -702,6 +718,8 @@ pub async fn handle_relay_update(
                     }
                     if reachable {
                         obj.insert("status".into(), json!("healthy"));
+                    } else {
+                        obj.insert("status".into(), json!("unverified"));
                     }
                     let dep = obj.entry("deployed").or_insert_with(|| json!({}));
                     if let Some(dobj) = dep.as_object_mut() {
@@ -712,9 +730,18 @@ pub async fn handle_relay_update(
                             dobj.insert("account".into(), json!(acct));
                         }
                     }
+                } else {
+                    return Err(());
                 }
                 Ok::<_, ()>(())
             });
+            match saved {
+                Ok(Ok(())) => {}
+                Ok(Err(())) => return (axum::http::StatusCode::CONFLICT,
+                    json!({"ok":false,"error":"Relay changed during deployment. Refresh before updating again."})),
+                Err(_) => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({"ok":false,"error":"Relay deployed, but the settings could not be saved."})),
+            }
             (
                 axum::http::StatusCode::OK,
                 json!({
