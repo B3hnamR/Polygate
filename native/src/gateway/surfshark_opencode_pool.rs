@@ -46,62 +46,10 @@ const HANDSHAKE_COOLDOWN_SHORT_MS: u64 = 20_000;
 const HANDSHAKE_COOLDOWN_LONG_MS: u64 = 45_000;
 
 /// Hard cap on how long a drain can be extended by in-flight requests.
+mod lease;
+pub use lease::lease_body;
+
 pub(super) const INFLIGHT_HARD_CAP_MS: u64 = 5 * 60_000;
-
-/// RAII lease that keeps a demoted/draining tunnel alive until its response body ends.
-pub struct ExitLease {
-    region: Option<String>,
-}
-
-impl Drop for ExitLease {
-    fn drop(&mut self) {
-        if let Some(region) = self.region.take() {
-            release_in_flight(&region);
-        }
-    }
-}
-
-pub fn lease_exit(region: &str) -> Option<ExitLease> {
-    let mut rt = runtime().lock().ok()?;
-    let node = rt.nodes.get_mut(region)?;
-    node.in_flight = node.in_flight.saturating_add(1);
-    Some(ExitLease { region: Some(region.to_owned()) })
-}
-
-fn release_in_flight(region: &str) {
-    if let Ok(mut rt) = runtime().lock()
-        && let Some(node) = rt.nodes.get_mut(region)
-    {
-        node.in_flight = node.in_flight.saturating_sub(1);
-    }
-}
-
-struct LeasedStream<S> {
-    inner: S,
-    _lease: ExitLease,
-}
-
-impl<S: futures_util::Stream + Unpin> futures_util::Stream for LeasedStream<S> {
-    type Item = S::Item;
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        std::pin::Pin::new(&mut self.inner).poll_next(cx)
-    }
-}
-
-/// Wraps an upstream response body so the pool sees the exit as in-flight until the
-/// body is fully consumed or the client disconnects.
-pub fn lease_body(body: axum::body::Body, region: &str) -> axum::body::Body {
-    let Some(lease) = lease_exit(region) else {
-        return body;
-    };
-    axum::body::Body::from_stream(LeasedStream {
-        inner: body.into_data_stream(),
-        _lease: lease,
-    })
-}
 
 pub(super) type StderrLog = Arc<Mutex<String>>;
 
@@ -119,11 +67,13 @@ pub fn record_stream_failure(state: &StandaloneState, region: &str, reason: &str
     node.note = format!("{reason} · rotating away");
     node.updated_at = now_ms();
     if demote_to_recycling_locked(&mut rt, region, reason).is_some() {
+        drop(rt);
         log_event(
             state,
             "warn",
             format!("Rotating away from {region} after {reason} · retrying on next exit"),
         );
+        wake_notify().notify_one();
     }
 }
 
