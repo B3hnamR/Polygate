@@ -1,44 +1,12 @@
 import { strict as assert } from 'node:assert';
 import {
-  agentRecoveryItemsPolicy,
   evaluateChecklistPolicy,
-  type AgentRecoveryPolicyInput,
   type ChecklistPolicyInput,
 } from '../backend/checklist-policy';
 import type { ProviderBridge } from '../backend/providers/native-transform';
 
 export function verifyChecklistPolicy(bridge: ProviderBridge) {
   let count = 0;
-  const recoveryCases: AgentRecoveryPolicyInput[] = [
-    {
-      desktop: false,
-      engine_state: 'failed',
-      engine_installed: true,
-      engine_message: 'boom',
-      agent_key_problem: 'it is missing',
-      paused_sessions: [{ id: 's1', detail: 'paused' }],
-    },
-    {
-      desktop: true,
-      engine_state: 'stopped',
-      engine_installed: false,
-      engine_message: '',
-      agent_key_problem: '',
-      paused_sessions: [],
-    },
-    {
-      desktop: true,
-      engine_state: 'failed',
-      engine_installed: true,
-      engine_message: '',
-      agent_key_problem: 'it is disabled',
-      paused_sessions: [{ id: 's1', detail: 'waiting for user' }],
-    },
-  ];
-  for (const input of recoveryCases) {
-    assert.deepEqual(agentRecoveryItemsPolicy(input, bridge), agentRecoveryItemsPolicy(input));
-    count++;
-  }
   const cases: ChecklistPolicyInput[] = [
     {
       provider_count: 0,
@@ -56,7 +24,6 @@ export function verifyChecklistPolicy(bridge: ProviderBridge) {
       missing_routes: [],
       catalog_issues: [],
       route_issues: [],
-      agent_recovery: recoveryCases[0],
     },
     {
       provider_count: 1,
@@ -89,7 +56,6 @@ export function verifyChecklistPolicy(bridge: ProviderBridge) {
           reset_until_label: null,
         },
       ],
-      agent_recovery: recoveryCases[2],
     },
     {
       provider_count: 1,
@@ -107,7 +73,6 @@ export function verifyChecklistPolicy(bridge: ProviderBridge) {
       missing_routes: [],
       catalog_issues: [],
       route_issues: [],
-      agent_recovery: recoveryCases[1],
     },
     {
       provider_count: 1,
@@ -125,7 +90,6 @@ export function verifyChecklistPolicy(bridge: ProviderBridge) {
       missing_routes: [],
       catalog_issues: [],
       route_issues: [],
-      agent_recovery: recoveryCases[0],
     },
   ];
   for (const input of cases) {

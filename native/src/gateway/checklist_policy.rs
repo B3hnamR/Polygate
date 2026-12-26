@@ -1,4 +1,4 @@
-//! Gateway readiness checklist and agent recovery item evaluation and sorting.
+//! Gateway readiness checklist item evaluation and sorting.
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -36,24 +36,6 @@ struct RouteIssue {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PausedSession {
-    id: String,
-    detail: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AgentRecoveryInput {
-    desktop: bool,
-    engine_state: String,
-    engine_installed: bool,
-    engine_message: String,
-    agent_key_problem: String,
-    paused_sessions: Vec<PausedSession>,
-}
-
-#[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 enum Request {
@@ -73,64 +55,11 @@ enum Request {
         missing_routes: Vec<MissingRoute>,
         catalog_issues: Vec<CatalogIssue>,
         route_issues: Vec<RouteIssue>,
-        agent_recovery: AgentRecoveryInput,
-    },
-    AgentRecovery {
-        input: AgentRecoveryInput,
     },
 }
 
 fn refresh_fix() -> Value {
     json!({ "label": "Refresh catalog", "endpoint": "/admin/discover" })
-}
-
-fn push_agent_recovery(items: &mut Vec<Value>, input: AgentRecoveryInput) {
-    if !input.desktop
-        || (!input.engine_installed && !matches!(input.engine_state.as_str(), "running" | "failed"))
-    {
-        return;
-    }
-    if input.engine_state == "failed" {
-        let mut item = json!({
-            "id": "agent_engine",
-            "severity": "warning",
-            "title": "The coding agent engine stopped with a problem",
-            "detail": if input.engine_message.is_empty() {
-                "Agent sessions cannot run. Other model clients can still use the gateway."
-            } else {
-                input.engine_message.as_str()
-            },
-            "page": "Agent",
-        });
-        if input.engine_installed {
-            item["fix"] = json!({
-                "label": "Start agent engine",
-                "endpoint": "/admin/agent/engine/start"
-            });
-        }
-        items.push(item);
-    }
-    if !input.agent_key_problem.is_empty() {
-        items.push(json!({
-            "id": "agent_key",
-            "severity": "warning",
-            "title": "The agent client key cannot be used",
-            "detail": format!(
-                "The agent key cannot make requests because {}. Review it in Settings; it is never enabled automatically.",
-                input.agent_key_problem
-            ),
-            "page": "Settings",
-        }));
-    }
-    for session in input.paused_sessions {
-        items.push(json!({
-            "id": format!("agent_paused:{}", session.id),
-            "severity": "warning",
-            "title": "An agent session is paused",
-            "detail": session.detail,
-            "page": "Agent",
-        }));
-    }
 }
 
 fn severity_rank(item: &Value) -> u8 {
@@ -143,11 +72,6 @@ fn severity_rank(item: &Value) -> u8 {
 
 pub(super) fn convert(input: &[u8]) -> Option<Vec<u8>> {
     let result = match serde_json::from_slice::<Request>(input).ok()? {
-        Request::AgentRecovery { input } => {
-            let mut items = Vec::new();
-            push_agent_recovery(&mut items, input);
-            json!({ "items": items })
-        }
         Request::Evaluate {
             provider_count,
             known_count,
@@ -164,7 +88,6 @@ pub(super) fn convert(input: &[u8]) -> Option<Vec<u8>> {
             missing_routes,
             catalog_issues,
             route_issues,
-            agent_recovery,
         } => {
             let mut items = Vec::new();
             if provider_count == 0 {
@@ -232,7 +155,7 @@ pub(super) fn convert(input: &[u8]) -> Option<Vec<u8>> {
                         "id": "no_allowed_model",
                         "severity": "blocking",
                         "title": "No client key can use the available models",
-                        "detail": "No usable client API key allows a model that can be used right now. Review the key model allow-lists in Settings; the Agent key also needs a model with tool support.",
+                        "detail": "No usable client API key allows a model that can be used right now. Review the key model allow-lists in Settings.",
                         "page": "Settings",
                     }));
                 } else if !any_routed {
@@ -314,7 +237,6 @@ pub(super) fn convert(input: &[u8]) -> Option<Vec<u8>> {
                 }
             }
 
-            push_agent_recovery(&mut items, agent_recovery);
             items.sort_by_key(severity_rank);
             json!({ "items": items })
         }
@@ -355,22 +277,11 @@ mod tests {
                 "rest_until_label": "10:00",
                 "reset_until_label": null
             }],
-            "agent_recovery": {
-                "desktop": true,
-                "engine_state": "failed",
-                "engine_installed": true,
-                "engine_message": "",
-                "agent_key_problem": "it is missing",
-                "paused_sessions": [{ "id": "s1", "detail": "paused" }]
-            }
         }));
         let items = out["items"].as_array().unwrap();
         assert_eq!(items[0]["id"], "no_allowed_model");
         assert_eq!(items[0]["severity"], "blocking");
         assert!(items.iter().skip(1).all(|i| i["severity"] == "warning"));
         assert!(items.iter().any(|i| i["id"] == "warp_down"));
-        assert!(items.iter().any(|i| i["id"] == "agent_engine"));
-        assert!(items.iter().any(|i| i["id"] == "agent_key"));
-        assert!(items.iter().any(|i| i["id"] == "agent_paused:s1"));
     }
 }

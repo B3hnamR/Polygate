@@ -49,7 +49,6 @@ pub fn evaluate(
         .collect();
     let keys: Vec<_> = rows(&s["keys"])
         .iter()
-        .filter(|k| k["agent"] != true)
         .collect();
     let mut good = Vec::new();
     let mut problems = Vec::new();
@@ -103,28 +102,12 @@ pub fn evaluate(
  "id":r["id"].as_str().unwrap_or_default(),"name":r["name"].as_str().unwrap_or("Route"),"warp_down":r["kind"]=="warp"&&r["connected"]==false,
  "rest_until_label":until(&r["cooldownUntil"]),"reset_until_label":until(&r["exhaustedUntil"])
  })).collect();
-    let paused: Vec<_> = rows(&s["agent"]["sessions"])
-        .iter()
-        .filter_map(|session| {
-            let id = session["id"].as_str()?;
-            let detail = if !super::native_agent_approvals::list_pending(id).is_empty() {
-                "Open the session to approve or deny the pending action."
-            } else if !super::native_agent_turn::is_busy(id)
-                && !super::native_agent_inbox::list_inbox(id).is_empty()
-            {
-                "Open the session to review queued messages."
-            } else {
-                return None;
-            };
-            Some(json!({"id":id,"detail":detail}))
-        })
-        .collect();
     let starting = warming && known.is_empty();
     let input = json!({"op":"evaluate","provider_count":providers.len(),"known_count":known.len(),"usable_count":usable.len(),"starting":starting,
  "first_back_label":label(known.iter().map(|m|m.cooldown_until as u64).min().unwrap_or(now)),
  "usable_key_count":good.len(),"key_count":keys.len(),"all_key_reasons":problems.iter().filter_map(|p|p["reason"].as_str()).collect::<Vec<_>>().join(", "),
  "key_issues":problems,"any_allowed_model":allowed,"any_routed":routed,"route_reason":reason,"missing_routes":missing,"catalog_issues":catalog,"route_issues":routes,
- "agent_recovery":{"desktop":true,"engine_state":if s["agent"]["engineStopped"]==true{"stopped"}else{"running"},"engine_installed":true,"engine_message":"","agent_key_problem":"","paused_sessions":paused}});
+ });
     let all=super::checklist_policy::convert(input.to_string().as_bytes()).and_then(|b|serde_json::from_slice::<Value>(&b).ok()).unwrap_or_else(||json!({"items":[{"severity":"blocking","id":"invalid","page":"Settings","detail":"Check gateway settings","title":"Invalid configuration"}]}));
     let items = rows(&all["items"]);
     let visible: Vec<_> = items

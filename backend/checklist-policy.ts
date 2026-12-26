@@ -1,15 +1,6 @@
 import { transform, type ProviderBridge } from './providers/native-transform';
 import type { CheckItem } from './checklist';
 
-export type AgentRecoveryPolicyInput = {
-  desktop: boolean;
-  engine_state: string;
-  engine_installed: boolean;
-  engine_message: string;
-  agent_key_problem: string;
-  paused_sessions: { id: string; detail: string }[];
-};
-
 export type ChecklistPolicyInput = {
   provider_count: number;
   known_count: number;
@@ -32,11 +23,10 @@ export type ChecklistPolicyInput = {
     rest_until_label: string | null;
     reset_until_label: string | null;
   }[];
-  agent_recovery: AgentRecoveryPolicyInput;
 };
 
 const REFRESH = { label: 'Refresh catalog', endpoint: '/admin/discover' };
-const PAGES = new Set(['Providers', 'Models', 'Settings', 'Routing', 'WARP', 'Agent']);
+const PAGES = new Set(['Providers', 'Models', 'Settings', 'Routing', 'WARP']);
 
 function isPlainObject(v: unknown): v is Record<string, any> {
   return !!v && typeof v === 'object' && !Array.isArray(v);
@@ -71,61 +61,6 @@ function validateItems(value: unknown, invalid: () => Error): CheckItem[] {
     }
   }
   return value as CheckItem[];
-}
-
-function pushAgentRecovery(items: CheckItem[], input: AgentRecoveryPolicyInput) {
-  if (
-    !input.desktop ||
-    (!input.engine_installed && !['running', 'failed'].includes(input.engine_state))
-  ) {
-    return;
-  }
-  if (input.engine_state === 'failed') {
-    items.push({
-      id: 'agent_engine',
-      severity: 'warning',
-      title: 'The coding agent engine stopped with a problem',
-      detail:
-        input.engine_message ||
-        'Agent sessions cannot run. Other model clients can still use the gateway.',
-      page: 'Agent',
-      ...(input.engine_installed
-        ? { fix: { label: 'Start agent engine', endpoint: '/admin/agent/engine/start' } }
-        : {}),
-    });
-  }
-  if (input.agent_key_problem) {
-    items.push({
-      id: 'agent_key',
-      severity: 'warning',
-      title: 'The agent client key cannot be used',
-      detail: `The agent key cannot make requests because ${input.agent_key_problem}. Review it in Settings; it is never enabled automatically.`,
-      page: 'Settings',
-    });
-  }
-  for (const session of input.paused_sessions) {
-    items.push({
-      id: `agent_paused:${session.id}`,
-      severity: 'warning',
-      title: 'An agent session is paused',
-      detail: session.detail,
-      page: 'Agent',
-    });
-  }
-}
-
-export function agentRecoveryItemsPolicy(
-  input: AgentRecoveryPolicyInput,
-  bridge?: ProviderBridge,
-): CheckItem[] {
-  const native = callChecklist({ op: 'agent_recovery', input }, bridge);
-  if (native) {
-    if (!isPlainObject(native.result)) throw native.invalid();
-    return validateItems(native.result.items, native.invalid);
-  }
-  const items: CheckItem[] = [];
-  pushAgentRecovery(items, input);
-  return items;
 }
 
 export function evaluateChecklistPolicy(
@@ -192,7 +127,7 @@ export function evaluateChecklistPolicy(
         severity: 'blocking',
         title: 'No client key can use the available models',
         detail:
-          'No usable client API key allows a model that can be used right now. Review the key model allow-lists in Settings; the Agent key also needs a model with tool support.',
+          'No usable client API key allows a model that can be used right now. Review the key model allow-lists in Settings.',
         page: 'Settings',
       });
     } else if (!input.any_routed) {
@@ -261,6 +196,5 @@ export function evaluateChecklistPolicy(
       });
     }
   }
-  pushAgentRecovery(items, input.agent_recovery);
   return items.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'blocking' ? -1 : 1));
 }
