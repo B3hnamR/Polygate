@@ -13,7 +13,6 @@
    setAppearance:v=>call('appearance',v.mode),
    getView:()=>call('view'),setCompact:v=>update('compact',v),setPinned:v=>update('pin',v),
    onView:f=>{listeners.add(f);return ()=>listeners.delete(f)},
-   pickFolder:()=>call('folder')
  });
  window.addEventListener('keydown',async e=>{
    if(e.ctrlKey&&e.shiftKey&&!e.altKey&&e.code==='KeyM'&&!e.repeat){

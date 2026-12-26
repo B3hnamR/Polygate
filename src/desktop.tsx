@@ -3,7 +3,7 @@ import { ApplyTag, Button, Toggle } from './ui';
 
 type DesktopPrefs = { closeToTray: boolean; startup?: {available:boolean; enabled:boolean; minimized:boolean} };
 export type DesktopView = { compact: boolean; pinned: boolean };
-type DesktopBridge = { setStartup(enabled:boolean,minimized:boolean): Promise<DesktopPrefs>; getPrefs(): Promise<DesktopPrefs>; setCloseToTray(value: boolean): Promise<DesktopPrefs>; getView?(): Promise<DesktopView>; setCompact?(value: boolean): Promise<DesktopView>; setPinned?(value: boolean): Promise<DesktopView>; pickFolder?(): Promise<string>; onView?(callback: (view: DesktopView) => void): () => void };
+type DesktopBridge = { setStartup(enabled:boolean,minimized:boolean): Promise<DesktopPrefs>; getPrefs(): Promise<DesktopPrefs>; setCloseToTray(value: boolean): Promise<DesktopPrefs>; getView?(): Promise<DesktopView>; setCompact?(value: boolean): Promise<DesktopView>; setPinned?(value: boolean): Promise<DesktopView>; onView?(callback: (view: DesktopView) => void): () => void };
 declare global { interface Window { polygateDesktop?: DesktopBridge } }
 // Only the Windows app has a window and a tray; in a browser this panel is not shown.
 export function DesktopPanel() {

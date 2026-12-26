@@ -71,12 +71,6 @@ pub async fn desktop(window: WebviewWindow, action: String, value: Value) -> Res
         return Err("Unexpected origin".into());
     }
     let settings = window.state::<Settings>();
-    if action == "folder" {
-        let path = tauri::async_runtime::spawn_blocking(|| rfd::FileDialog::new().pick_folder())
-            .await
-            .map_err(err)?;
-        return Ok(json!(path.unwrap_or_default().to_string_lossy()));
-    }
     if action == "appearance" {
         window
             .set_theme(match value.as_str() {

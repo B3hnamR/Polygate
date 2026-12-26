@@ -9,10 +9,8 @@
 @import './styles/playground.css';
 @import './styles/compact.css';
 @import './styles/exits-and-settings.css';
-@import './styles/agent.css';
 @import './styles/chat.css';
 @import './styles/zai-accounts.css';
-@import './styles/agent-tools.css';
 @import './styles/overview-and-models.css';
 @import './styles/routing.css';
 @import './styles/network-and-guide.css';

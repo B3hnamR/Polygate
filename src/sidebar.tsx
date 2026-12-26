@@ -1,7 +1,7 @@
 import { versionLabel } from './version-label';
 import {useEffect, useRef, useState} from 'react';
 import {Activity, ArrowUpRight, BarChart3, Box, ChevronDown, ChevronRight, Cloud, FileText,
-  Github, Globe, Hammer, Layers3, ListOrdered, LogOut, PanelLeftClose, PanelLeftOpen, Plug,
+  Github, Globe, Layers3, ListOrdered, LogOut, PanelLeftClose, PanelLeftOpen, Plug,
   Radio, ScrollText, Search, Server, Settings2, ShieldCheck, Stethoscope, Terminal, Waypoints,
   Flame, Lock, Network, Shield, Wind, Workflow, type LucideIcon} from 'lucide-react';
 import {Logo, NexaLogo, gatewayState, type Snapshot} from './ui';
@@ -16,7 +16,7 @@ const routingPages: Item[] = [
 ];
 export const inRouting = (page:Page) => page==='Routing'||routingPages.some(([name])=>name===page);
 const groups: {label:string; items:Item[]}[] = [
-  {label:'Workspace', items:[['Overview',Layers3],['Agent',Hammer],['Models',Box],['Chains',ListOrdered],['Providers',Server],['Playground',Terminal]]},
+  {label:'Workspace', items:[['Overview',Layers3],['Models',Box],['Chains',ListOrdered],['Providers',Server],['Playground',Terminal]]},
   {label:'Network', items:[['Routing',Workflow],['MCP',Plug]]},
   {label:'Monitoring', items:[['Requests',Activity],['Usage',BarChart3],['Logs',ScrollText],['Doctor',Stethoscope]]}
 ];
@@ -142,7 +142,7 @@ export function Sidebar({page,data,go,search,signOut}:Props) {
               {label}<ChevronDown size={13} aria-hidden="true"/>
             </button>
             <div id={'rail-'+label} hidden={!open}>
-              {items.filter(([name])=>name!=='Agent'||data?.server.mode==='desktop').map(link)}
+              {items.map(link)}
             </div>
           </div>;
         })}

@@ -5,7 +5,7 @@ import {Button,usePoll,compact,ms} from './ui';
 // Usage over time. The request log keeps a week; the daily summary behind this page keeps 400 days (days are UTC days).
 type Group={name:string;requests:number;errors:number;tokens:number;avgMs:number;daily:number[]};
 type Usage={days:number;daily:{day:number;requests:number;errors:number;input:number;output:number}[];models:Group[];routes:Group[];keys?:Group[];accounts?:Group[];totals:{requests:number;errors:number;input:number;output:number;activeDays:number;busiestDay:number;busiestRequests:number}};
-// What the table can be grouped by: the toggle's label and the first column's heading. Keys shows each client key, the agent's included.
+// What the table can be grouped by: the toggle's label and the first column's heading. Keys shows each client key.
 const GROUPS={models:['Models','Model'],routes:['Routes','Route'],keys:['Keys','Client key'],accounts:['Z.ai accounts','Z.ai account']} as const;
 const RANGES=[[7,'7 days'],[30,'30 days'],[90,'90 days'],[365,'1 year']] as const;
 const LIVE_RANGES=['1h','6h','24h'] as const;

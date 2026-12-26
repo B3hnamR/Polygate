@@ -1,7 +1,6 @@
 /* Colour, type and shape tokens. Two groups of colour:
    - Brand: one family per theme (canvas, surfaces, text, accents, rail). Everything that is not a signal uses it.
-   - Signals: status (green / amber / red) and the Agent's kinds of work (--kind-*). These are categorical, used only to tell
-     things apart, always next to an icon or a word, and each one keeps 4.5:1 on every surface in both modes.
+   - Signals: status (green / amber / red).
    What the page is told through <html> (public/theme-boot.js before the first paint, src/appearance.ts afterwards):
    - data-mode="light" | "dark": the mode in use. "System" is resolved to one of the two, so no theme is written twice.
    - data-theme: absent for Night sea (the default below), else the theme's id.
@@ -18,7 +17,6 @@
 --accent-soft:#183d3d12;--accent-line:#183d3d4d;--accent-2-soft:#5c837418;--accent-2-line:#5c837466;
 --brand-gradient:#183d3d;--bar-gradient:#183d3d;
 --green:#1d6b45;--green-soft:#1d6b4517;--amber:#94470b;--amber-soft:#94470b17;--red:#ad2029;--red-soft:#ad202914;--red-dim:#7c1820;--red-surface:#f6e3e3;
---kind-think:#6b4fa0;--kind-read:#2f5f9e;--kind-search:#1b6d75;--kind-edit:#1d6b45;--kind-run:#94470b;--kind-web:#7a6410;--kind-agent:#a03a78;--kind-todo:#4b5a64;
 --glow-teal:transparent;--glow-blue:transparent;--shadow:#040d1238;
 --rail:#183d3d;--rail-ink:#e7f0ec;--rail-ink2:#a9c3b9;
 --stock-1:#c6d8d1;--stock-2:#dfe9e4;--stock-3:#b2c8bf;--stamp:#183d3d;
@@ -39,7 +37,6 @@
 --accent-soft:#93b1a61a;--accent-line:#93b1a657;--accent-2-soft:#93b1a614;--accent-2-line:#93b1a64d;
 --brand-gradient:#93b1a6;--bar-gradient:#5c8374;
 --green:#6bd39c;--green-soft:#6bd39c1a;--amber:#f0a35d;--amber-soft:#f0a35d1a;--red:#ff8d92;--red-soft:#ff8d921a;--red-dim:#b2454c;--red-surface:#2a1316;
---kind-think:#b79cf0;--kind-read:#8fb8f2;--kind-search:#7fd0d6;--kind-edit:#6bd39c;--kind-run:#f0a35d;--kind-web:#e8cf6a;--kind-agent:#f29ccc;--kind-todo:#a9b8c2;
 --shadow:#0009;
 --rail:#183d3d;--rail-ink:#e7f0ec;--rail-ink2:#93b1a6;
 --stock-1:#14302f;--stock-2:#1d3b37;--stock-3:#264a42;--stamp:#93b1a6;

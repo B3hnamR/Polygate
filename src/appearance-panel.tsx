@@ -102,7 +102,7 @@ export function AppearancePanel() {
     </div>
 
     <div className="ap-block">
-      <div className="ap-label"><h3>Font</h3><p className="subtle">For the whole app. Persian text keeps Vazirmatn in every choice. The Agent can use its own font (Agent settings).</p></div>
+      <div className="ap-label"><h3>Font</h3><p className="subtle">For the whole app. Persian text keeps Vazirmatn in every choice.</p></div>
       <div className="ag-fonts" role="radiogroup" aria-label="Interface font" onKeyDown={e => moveRadio(e, FONTS, look.font, fontRefs, font => change({ font }))}>
         {FONTS.map((f, i) => {
           const chosen = f.id === look.font;

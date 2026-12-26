@@ -17,7 +17,6 @@ import {BackupPanel} from './backup';
 import {McpPage} from './mcp';
 import {ChainsPage} from './chains';
 import {Playground} from './playground';
-import {AgentApp} from './agent';
 import {ZaiArea} from './providers/zai/area';
 import {BriefcaseBusiness,CloudCog,FolderCode} from 'lucide-react';
 import {WorkbuddyArea} from './providers/workbuddy/area';
@@ -35,7 +34,7 @@ import {Guide} from './guide';
 import type {Model,Settings,LogRow,Provider,Route as NetworkRoute} from '../backend/types';
 
 import {Sidebar,inRouting} from './sidebar';
-export type Page='Overview'|'Models'|'Chains'|'Providers'|'Z.ai'|'DeepAI'|'Freebuff'|'WorkBuddy'|'QwenWork'|'Proxies'|'Relays'|'WARP'|'Psiphon'|'Surfshark'|'Tor'|'Lantern'|'URnetwork'|'Mullvad'|'Windscribe'|'Routing'|'Doctor'|'MCP'|'Playground'|'Agent'|'Requests'|'Usage'|'Logs'|'Settings'|'Guide';
+export type Page='Overview'|'Models'|'Chains'|'Providers'|'Z.ai'|'DeepAI'|'Freebuff'|'WorkBuddy'|'QwenWork'|'Proxies'|'Relays'|'WARP'|'Psiphon'|'Surfshark'|'Tor'|'Lantern'|'URnetwork'|'Mullvad'|'Windscribe'|'Routing'|'Doctor'|'MCP'|'Playground'|'Requests'|'Usage'|'Logs'|'Settings'|'Guide';
 const descriptions:Record<Page,string>={Overview:'Your models. One local endpoint.',Models:'Discover, check, and prioritize the models your clients can use.',Chains:'Name a list of models. Clients ask for it and Polygate tries them in your order.',Providers:'Choose where model requests run, enable built-in pools, and connect external endpoints.',
   'Z.ai':'Your pooled Z.ai accounts, signups, verification inbox, and claims.',
   QwenWork:'Manage accounts, quota and models.',
@@ -43,7 +42,7 @@ const descriptions:Record<Page,string>={Overview:'Your models. One local endpoin
   DeepAI:'Your pooled DeepAI Code accounts, PKCE sign-in, Theos quotas, and inference settings.',
   Freebuff:'Manage Freebuff credentials, model catalog, experimental Workspace Agent, and standalone Device Worker.',
   Doctor:'Inspect Python genenv, Playwright Chromium, and sync Kilo reasoning metadata.',
-  Proxies:'Find a working route. Keep the good ones.',Relays:'Connect an edge relay using the shared forwarding contract.',WARP:'Cloudflare WARP as a local exit: connect it, choose its engine and port.',Psiphon:'Psiphon regions as one exit: pick regions, connect, and choose how they take turns.',Surfshark:'Your Surfshark account as one exit: save your WireGuard key pair, pick locations, and choose how they take turns.',Tor:'Local Tor daemon with cookie-authenticated control port rotation and excluded exit tracking.',Lantern:'Official Lantern desktop proxy or headless lantern-radiance with server-tag rotation.',URnetwork:'Zero-binary residential HTTP proxy provisioned automatically via api.bringyour.com.',Mullvad:'Control your installed Mullvad VPN CLI system-wide with ownership-safe disconnect.',Windscribe:'Control your installed Windscribe CLI system-wide with ownership-safe disconnect.',Routing:'Choose the exit requests use, and what happens when one is used up or fails.',Playground:'Make a real request through your gateway.',Agent:'A coding agent that works in a folder you choose, through your models. It asks before it changes things, as its mode says.',Requests:'Request outcomes and timing. Prompts stay out of the log.',Usage:'How much you used, day by day, for as long as a year.',Logs:'Everything the gateway did, searchable and filterable.',MCP:'One MCP address for all your tool servers, through your own routes.',Settings:'Local credentials, limits, and application preferences.',Guide:'Everything Polygate does, in plain words. Search it, and open the page where each part lives.'};
+  Proxies:'Find a working route. Keep the good ones.',Relays:'Connect an edge relay using the shared forwarding contract.',WARP:'Cloudflare WARP as a local exit: connect it, choose its engine and port.',Psiphon:'Psiphon regions as one exit: pick regions, connect, and choose how they take turns.',Surfshark:'Your Surfshark account as one exit: save your WireGuard key pair, pick locations, and choose how they take turns.',Tor:'Local Tor daemon with cookie-authenticated control port rotation and excluded exit tracking.',Lantern:'Official Lantern desktop proxy or headless lantern-radiance with server-tag rotation.',URnetwork:'Zero-binary residential HTTP proxy provisioned automatically via api.bringyour.com.',Mullvad:'Control your installed Mullvad VPN CLI system-wide with ownership-safe disconnect.',Windscribe:'Control your installed Windscribe CLI system-wide with ownership-safe disconnect.',Routing:'Choose the exit requests use, and what happens when one is used up or fails.',Playground:'Make a real request through your gateway.',Requests:'Request outcomes and timing. Prompts stay out of the log.',Usage:'How much you used, day by day, for as long as a year.',Logs:'Everything the gateway did, searchable and filterable.',MCP:'One MCP address for all your tool servers, through your own routes.',Settings:'Local credentials, limits, and application preferences.',Guide:'Everything Polygate does, in plain words. Search it, and open the page where each part lives.'};
 import {useConfirm} from './confirm';
 import {ProviderRoutesDialog,ZaiRoutePick,providerRouteText,usedByText} from './provider-routes';
 import {ProviderAddDialog,ProviderEditDialog,NEXAMODEL_URL,nextNexaModelPreset,type ProviderPreset} from './provider-edit';
@@ -59,7 +58,10 @@ import {RoutingMap} from './routing-map';
 export function App(){
   const [page,setPage]=useState<Page>(()=>{
     const saved=recall('last-page');
-    return Object.hasOwn(descriptions,saved)&&(saved!=='Agent'||!!window.polygateDesktop)?saved as Page:'Overview';
+    try {
+      for (const pref of ['effort','folded','font','mode','model','open']) localStorage.removeItem('polygate-agent-'+pref);
+    } catch { /* Storage can be disabled. */ }
+    return Object.hasOwn(descriptions,saved)?saved as Page:'Overview';
   });const [data,setData]=useState<Snapshot|null>(null);const [error,setError]=useState('');const [toast,setToast]=useState<{message:string;kind:'ok'|'error';seq:number}|null>(null);const [pending,setPending]=useState('');const [selectedModel,setSelectedModel]=useState(()=>recall('last-model')||'auto');
   useEffect(()=>remember('last-model',selectedModel),[selectedModel]);
   const [connect,setConnect]=useState('');
@@ -93,7 +95,7 @@ export function App(){
   },[!!data,desktop.compact]);
   const updates=useUpdates(auth==='ok');
 
-  const [settingsVersion,setSettingsVersion]=useState(0);const latest=useRef(0);const toasts=useRef(0);const lastPage=useRef<Page>('Overview');const zaiFrom=useRef<Page>('Overview');const deepaiFrom=useRef<Page>('Overview');const freebuffFrom=useRef<Page>('Overview');const providerFrom=useRef<Page>('Overview');
+  const [settingsVersion,setSettingsVersion]=useState(0);const latest=useRef(0);const toasts=useRef(0);const zaiFrom=useRef<Page>('Overview');const deepaiFrom=useRef<Page>('Overview');const freebuffFrom=useRef<Page>('Overview');const providerFrom=useRef<Page>('Overview');
   // Ready-account count beside the Z.ai button, so the header shows pool health at a glance.
   const {data:zaiAvail,reload:reloadZaiAvail}=usePoll<ZaiMiniAvail>('/admin/zai/availability',8000,!!data);
   const zaiReady=zaiAvail?.ready??0;
@@ -101,8 +103,8 @@ export function App(){
   const deepaiReady=deepaiAvail?.ready??0;
   const {data:freebuffAvail,reload:reloadFreebuffAvail}=usePoll<FreebuffMiniAvail>('/admin/freebuff/availability',8000,!!data);
   const freebuffReady=freebuffAvail?.ready??0;
-  useEffect(()=>{if(page!=='Agent')lastPage.current=page;
-    if(!['WorkBuddy','QwenWork','Agent','DeepAI','Z.ai','Freebuff'].includes(page))providerFrom.current=page;
+  useEffect(()=>{
+    if(!['WorkBuddy','QwenWork','DeepAI','Z.ai','Freebuff'].includes(page))providerFrom.current=page;
     remember('last-page',page);
     if(page!=='Settings')setDestination('');
     window.scrollTo(0,0);
@@ -150,12 +152,10 @@ export function App(){
   if(auth==='login')return <Login onDone={()=>setAuth('ok')}/>;
   const jump=(section:string)=>{setDestination('');requestAnimationFrame(()=>setDestination(section));setPage('Settings');};
   const providersOn=data?.settings.providers.some(p=>p.enabled);
-  const agentOpen=page==='Agent'&&data?.server?.mode==='desktop';
-  const toastEl=toast&&<div key={toast.seq} className={`toast ${toast.kind}${desktop.compact||agentOpen?' centered':''}`} role={toast.kind==='error'?'alert':'status'}>{toast.kind==='error'?<AlertCircle size={18}/>:<CheckCircle2 size={18}/>}<span>{toast.message}</span><button className="icon-button" aria-label="Dismiss notification" onClick={()=>setToast(null)}><X size={15}/></button></div>;
+  const toastEl=toast&&<div key={toast.seq} className={`toast ${toast.kind}${desktop.compact?' centered':''}`} role={toast.kind==='error'?'alert':'status'}>{toast.kind==='error'?<AlertCircle size={18}/>:<CheckCircle2 size={18}/>}<span>{toast.message}</span><button className="icon-button" aria-label="Dismiss notification" onClick={()=>setToast(null)}><X size={15}/></button></div>;
   // The compact portrait view of the Windows app replaces the whole dashboard layout.
   const leaveCompact=(target?:MiniTargetPage)=>{if(target){if(target==='Z.ai')zaiFrom.current=page==='Z.ai'?'Overview':page;if(target==='DeepAI')deepaiFrom.current=page==='DeepAI'?'Overview':page;if(target==='Freebuff')freebuffFrom.current=page==='Freebuff'?'Overview':page;setPage(target);}desktop.setCompact(false);};
   const compactView=desktop.compact&&(data?<MiniView data={data} base={base} apiKey={key} busy={!!pending} copy={copy} notice={setNotice} zaiAvail={zaiAvail} deepaiAvail={deepaiAvail} freebuffAvail={freebuffAvail} onRoute={id=>void act('route','/admin/settings',{routeId:id},'Route changed')} onRotate={v=>void act('rotate','/admin/settings',{rotate:v},v?'Route rotation on':'Route rotation off')} pinned={desktop.pinned} onPin={desktop.setPinned} onFull={leaveCompact} onRefresh={refresh} onToggle={()=>void act('gateway','/admin/settings',{enabled:!data.settings.enabled},data.settings.enabled?'Gateway paused':'Gateway resumed')}/>:<div className="loading"><Loader2 className="spin"/> Loading…</div>);
-  // The Agent is a workspace of its own: it takes the whole window, and its back button returns to the page it was opened from.
   // Z.ai is its own workspace: it replaces the whole shell, sidebar included,
   // and its back button restores the page it was opened from.
   const poolOpen=(page==='WorkBuddy'||page==='QwenWork')&&!!data;
@@ -193,7 +193,7 @@ export function App(){
     if(name==='Freebuff'&&(freebuffAvail?.workspaceEnabled||freebuffAvail?.deviceWorkerRunning))return [];
     return pools[i]?.enabled&&totals[i]!=null&&!counts[i]?[{name,message:totals[i]?'No accounts ready. Check quota, sign-in or paused accounts.':'Add your first account.'}]:[];
   });
-  return <>{data&&connect&&<ClientConnect data={data} base={base} defaultKey={usableKey?.id} initial={connect} copy={copy} close={()=>setConnect('')}/>}{(desktop.compact||agentOpen||zaiOpen||deepaiOpen||freebuffOpen||poolOpen)&&connection}{shortcuts&&!desktop.compact&&<ShortcutHelp desktop={desktop.available} close={()=>setShortcuts(false)}/>}{menu&&data&&!desktop.compact&&<CommandMenu close={()=>setMenu(false)} commands={[
+  return <>{data&&connect&&<ClientConnect data={data} base={base} defaultKey={usableKey?.id} initial={connect} copy={copy} close={()=>setConnect('')}/>}{(desktop.compact||zaiOpen||deepaiOpen||freebuffOpen||poolOpen)&&connection}{shortcuts&&!desktop.compact&&<ShortcutHelp desktop={desktop.available} close={()=>setShortcuts(false)}/>}{menu&&data&&!desktop.compact&&<CommandMenu close={()=>setMenu(false)} commands={[
     {label:'Keyboard shortcuts',keywords:'hotkeys help',run:()=>setShortcuts(true)},
     {label:'Setup wizard',run:()=>{remember('setup','started');setFinished(false);setPage('Overview');window.scrollTo(0,0);}},
     {label:'Connect your client',keywords:'Claude Code Cursor OpenAI Codex OpenCode curl configuration',run:()=>setConnect(selectedModel)},
@@ -202,7 +202,7 @@ export function App(){
     {label:'Enable a provider',run:()=>setPage('Providers')},
     {label:'Try a request',run:()=>setPage(providersOn?'Playground':'Providers')},
     {label:'Refresh model catalog',run:()=>void act('discover','/admin/discover',{},'Model catalog refreshed')},
-    ...Object.keys(descriptions).filter(p=>p!=='Agent'||agentOpen||data.server.mode==='desktop').map(p=>({label:p,run:()=>setPage(p as Page)})),
+    ...Object.keys(descriptions).map(p=>({label:p,run:()=>setPage(p as Page)})),
     ...data.models.map(m=>({label:'Try '+m.id,keywords:m.name+' model playground',run:()=>{setSelectedModel(m.id);setPage('Playground');}})),
     ...Object.entries(sections).filter(([n])=>n==='Desktop app'?desktop.available:!['Security','HTTPS'].includes(n)||serverMode)
       .map(([n,keywords])=>({label:'Settings / '+n,keywords,run:()=>jump(n)}))
@@ -210,7 +210,7 @@ export function App(){
     if(!currentPool)return;
     if(currentPool.enabled)void act('provider','/admin/providers',{...currentPool,enabled:false},page+' disabled');
     else enableProvider(currentPool,page);
-  }}}>{compactView}{!desktop.compact&&agentOpen&&<AgentApp onBack={()=>setPage(lastPage.current)}/>}{!desktop.compact&&zaiOpen&&data&&<div className="zai-enter"><ZaiArea data={data} notice={setNotice} onBack={()=>{void reloadZaiAvail();setPage(providerFrom.current);}} goDoctor={()=>setPage('Doctor')} goRouting={()=>setPage('Routing')} enablePending={pending==='provider'} onEnable={zaiProvider&&!zaiProvider.enabled?()=>enableProvider(zaiProvider,'Z.ai provider'):undefined} onRefresh={()=>{void refresh();void reloadZaiAvail();}} onDiscover={()=>{void act('discover','/admin/discover',zaiProvider?{providerId:zaiProvider.id}:{},'Model catalog refreshed');}}/></div>}{!desktop.compact&&deepaiOpen&&data&&<div className="zai-enter"><DeepaiArea data={data} notice={setNotice} onBack={()=>{void reloadDeepaiAvail();setPage(providerFrom.current);}} enablePending={pending==='provider'} onEnable={deepaiProvider&&!deepaiProvider.enabled?()=>enableProvider(deepaiProvider,'DeepAI Code provider'):undefined} onRefresh={()=>{void refresh();void reloadDeepaiAvail();}} onDiscover={()=>{void act('discover','/admin/discover',deepaiProvider?{providerId:deepaiProvider.id}:{},'Model catalog refreshed');}}/></div>}{!desktop.compact&&freebuffOpen&&data&&<div className="zai-enter"><FreebuffArea data={data} notice={setNotice} onBack={()=>{void reloadFreebuffAvail();setPage(providerFrom.current);}} goRouting={()=>setPage('Routing')} enablePending={pending==='provider'} onEnable={freebuffProvider&&!freebuffProvider.enabled?()=>enableProvider(freebuffProvider,'Freebuff provider'):undefined} onRefresh={()=>{void refresh();void reloadFreebuffAvail();}} onDiscover={()=>{void act('discover','/admin/discover',freebuffProvider?{providerId:freebuffProvider.id}:{},'Model catalog refreshed');}}/></div>}{!desktop.compact&&poolOpen&&data&&<div className="zai-enter"><WorkbuddyArea kind={page==='QwenWork'?'qwenwork':'workbuddy'} data={data} notice={setNotice} act={act} pending={pending} back={()=>setPage(providerFrom.current)} onRefresh={refresh} play={id=>{setSelectedModel(id);setPage('Playground');}}/></div>}</PoolNavigation.Provider><div className="app-shell" style={desktop.compact||agentOpen||zaiOpen||deepaiOpen||freebuffOpen||poolOpen?{display:'none'}:undefined}>
+  }}}>{compactView}{!desktop.compact&&zaiOpen&&data&&<div className="zai-enter"><ZaiArea data={data} notice={setNotice} onBack={()=>{void reloadZaiAvail();setPage(providerFrom.current);}} goDoctor={()=>setPage('Doctor')} goRouting={()=>setPage('Routing')} enablePending={pending==='provider'} onEnable={zaiProvider&&!zaiProvider.enabled?()=>enableProvider(zaiProvider,'Z.ai provider'):undefined} onRefresh={()=>{void refresh();void reloadZaiAvail();}} onDiscover={()=>{void act('discover','/admin/discover',zaiProvider?{providerId:zaiProvider.id}:{},'Model catalog refreshed');}}/></div>}{!desktop.compact&&deepaiOpen&&data&&<div className="zai-enter"><DeepaiArea data={data} notice={setNotice} onBack={()=>{void reloadDeepaiAvail();setPage(providerFrom.current);}} enablePending={pending==='provider'} onEnable={deepaiProvider&&!deepaiProvider.enabled?()=>enableProvider(deepaiProvider,'DeepAI Code provider'):undefined} onRefresh={()=>{void refresh();void reloadDeepaiAvail();}} onDiscover={()=>{void act('discover','/admin/discover',deepaiProvider?{providerId:deepaiProvider.id}:{},'Model catalog refreshed');}}/></div>}{!desktop.compact&&freebuffOpen&&data&&<div className="zai-enter"><FreebuffArea data={data} notice={setNotice} onBack={()=>{void reloadFreebuffAvail();setPage(providerFrom.current);}} goRouting={()=>setPage('Routing')} enablePending={pending==='provider'} onEnable={freebuffProvider&&!freebuffProvider.enabled?()=>enableProvider(freebuffProvider,'Freebuff provider'):undefined} onRefresh={()=>{void refresh();void reloadFreebuffAvail();}} onDiscover={()=>{void act('discover','/admin/discover',freebuffProvider?{providerId:freebuffProvider.id}:{},'Model catalog refreshed');}}/></div>}{!desktop.compact&&poolOpen&&data&&<div className="zai-enter"><WorkbuddyArea kind={page==='QwenWork'?'qwenwork':'workbuddy'} data={data} notice={setNotice} act={act} pending={pending} back={()=>setPage(providerFrom.current)} onRefresh={refresh} play={id=>{setSelectedModel(id);setPage('Playground');}}/></div>}</PoolNavigation.Provider><div className="app-shell" style={desktop.compact||zaiOpen||deepaiOpen||freebuffOpen||poolOpen?{display:'none'}:undefined}>
     <Sidebar page={page} data={data} go={setPage} search={()=>setMenu(true)} signOut={signOut}/>
     <main><button className="skip-main" onClick={()=>document.getElementById('page-title')?.focus()}>Skip to page content</button>{poolNavItems.length>0&&<div className="provider-dock-wrap"><nav className="provider-topbar" aria-label="Provider workspaces">{poolNavItems.map(({id,label,Icon,ready,enabled,title,ariaLabel,onClick})=><button key={id} type="button" className={`provider-tab ${enabled?'is-enabled':'is-disabled'}`} aria-label={ariaLabel} title={title} onClick={onClick}><span className="provider-tab-dot" aria-hidden="true"/><Icon size={14} aria-hidden="true"/><span>{label}</span>{ready>0&&<i className="provider-tab-count">{ready}</i>}</button>)}</nav></div>}<header className="page-header"><div><div className="breadcrumb">Workspace <ChevronRight size={13}/> {inRouting(page)&&page!=='Routing'&&<>Routing <ChevronRight size={13}/> </>}{(page==='Z.ai'||page==='DeepAI'||page==='Freebuff')&&<>Providers <ChevronRight size={13}/> </>}{page}</div><h1 id="page-title" tabIndex={-1}>{page}</h1><p>{descriptions[page]}</p></div><div className="header-actions">{desktop.available&&<Button className="icon-only" onClick={()=>desktop.setCompact(true)} title="A small window to keep beside your work (Ctrl+Shift+M)" aria-label="Compact view"><Minimize2 size={15}/></Button>}{data&&<NotificationsMenu review={message=>{const target=poolNames.find(name=>message.toLowerCase().includes(name.toLowerCase()));if(target)setPage(target);else{showFailures(true);setPage('Requests');}}} unread={data.notices||0} onChange={refresh}/>}{data&&(gs.state==='attention'?<button className="health-action" title={data.ready.issues[0]?.message} aria-label={(setup?'Finish setup':'Open checklist')+' — '+(data.ready.issues[0]?.message||'Gateway needs attention')} onClick={()=>{setPage('Overview');window.scrollTo(0,0);}}>{setup?'Finish setup':'Open checklist'}</button>:<Badge state={gs.badge}>{gs.label}</Badge>)}<Button disabled={!data||!!pending} onClick={()=>act('gateway','/admin/settings',{enabled:!data?.settings.enabled},data?.settings.enabled?'Gateway paused':'Gateway resumed')}>{data?.settings.enabled?<Pause size={15}/>:<Play size={15}/>} {data?.settings.enabled?'Pause gateway':'Resume gateway'}</Button></div></header>
 
@@ -239,7 +239,7 @@ export function App(){
         {page==='URnetwork'&&<UrnetworkPanel notice={setNotice} onChanged={refresh}/>}
         {page==='Mullvad'&&<VpnClientPanel client="mullvad" notice={setNotice} onChanged={refresh}/>}
         {page==='Windscribe'&&<VpnClientPanel client="windscribe" notice={setNotice} onChanged={refresh}/>}
-        <div hidden={page!=='Playground'}><Playground enableProvider={()=>setPage('Providers')} active={page==='Playground'&&!desktop.compact&&!agentOpen&&!zaiOpen&&!deepaiOpen&&!freebuffOpen} data={data} apiKey={key} model={selectedModel} setModel={setSelectedModel} refresh={refresh} notice={setNotice}/></div>
+        <div hidden={page!=='Playground'}><Playground enableProvider={()=>setPage('Providers')} active={page==='Playground'&&!desktop.compact&&!zaiOpen&&!deepaiOpen&&!freebuffOpen} data={data} apiKey={key} model={selectedModel} setModel={setSelectedModel} refresh={refresh} notice={setNotice}/></div>
         {page==='Requests'&&<RequestPage failed={failuresOnly} go={setPage} retry={id=>{setSelectedModel(id);setPage('Playground');}} data={data} act={act}/>}
         {page==='Usage'&&<UsagePage/>}
         {page==='Logs'&&<LogsPage/>}

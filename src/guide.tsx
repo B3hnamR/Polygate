@@ -43,12 +43,6 @@ const SECTIONS:Section[]=[
     {title:'One MCP address',page:'MCP',text:'Add MCP servers once; every AI client gets all their tools from /mcp with its Polygate key. Remote servers are reached through the route you choose; their headers and keys are stored encrypted.',words:'mcp tools server hub streamable http sse'},
     {title:'Local MCP programs',page:'MCP',text:'npx or uvx programs can be added in the Windows app. On a server they are added only from the server itself (sudo polygate mcp add-local), never from the web dashboard.',words:'npx uvx local program'},
   ]},
-  {name:'Agent (Windows app)',entries:[
-    {title:'The Agent',page:'Agent',text:'A coding agent that works in a folder you choose, through your own models. Sessions are kept per folder, each with its model and mode. It runs on OpenCode\'s engine (2.3.0), downloaded and checked by Polygate on first use.',words:'agent coding sessions folder engine opencode'},
-    {title:'Permission modes',page:'Agent',text:'Ask for approval asks before it writes or runs commands; Accept edits writes files without asking; Plan only reads and plans; Rules-based approvals follows the rules you saved for the folder; Full access works without asking and needs a confirmation. Polygate\'s own folders stay closed in every mode.',words:'ask for approval accept edits plan rules full access permissions approve'},
-    {title:'Undo',page:'Agent',text:'Each turn lists the files it changed; Undo puts them back and keeps your own edits made in the meantime. Folder backups for Undo are off until you turn them on in the Agent settings.',words:'undo revert backup changes'},
-    {title:'OpenCode Free in the Agent',page:'Agent',text:'OpenCode Free models can be used only while the Agent engine and the gateway present the same OpenCode version. A model that cannot be used says why in the model list.',words:'blocked compatibility version engine pinned'},
-  ]},
   {name:'Watching it work',entries:[
     {title:'Playground',page:'Playground',text:'Send real requests through the gateway: conversations, two models side by side, streaming, JSON, a sample tool, reasoning, saved prompts and quick tests.',words:'test try request compare prompt'},
     {title:'Requests',page:'Requests',text:'Every request with its status, timing, route and tokens. Select one to see its shape: sizes, header names and the provider\'s answer. Prompts, answers and credentials are never recorded.',words:'activity history status errors request shape'},

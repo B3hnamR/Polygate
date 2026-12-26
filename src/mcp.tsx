@@ -20,7 +20,7 @@ const PRESETS: { title: string; blurb: string; draft: Partial<Draft>; local?: bo
   { title: 'Exa search', blurb: 'Web and code search made for AI agents.', draft: { name: 'exa', transport: 'http', url: 'https://mcp.exa.ai/mcp' } },
   { title: 'GitHub', blurb: 'Issues, pull requests and code on GitHub.', needs: 'a GitHub token', draft: { name: 'github', transport: 'http', url: 'https://api.githubcopilot.com/mcp/', headers: [['Authorization', 'Bearer YOUR_GITHUB_TOKEN']] } },
   { title: 'Files', blurb: 'Read and write files in one folder of this computer.', local: true, draft: { name: 'files', transport: 'stdio', command: 'npx', args: '-y\n@modelcontextprotocol/server-filesystem\nC:\\Users\\you\\Documents' } },
-  { title: 'Playwright', blurb: 'A real browser the agent can drive.', local: true, draft: { name: 'playwright', transport: 'stdio', command: 'npx', args: '-y\n@playwright/mcp@latest' } },
+  { title: 'Playwright', blurb: 'A browser for connected MCP clients.', local: true, draft: { name: 'playwright', transport: 'stdio', command: 'npx', args: '-y\n@playwright/mcp@latest' } },
 ];
 const blankDraft = (): Draft => ({ name: '', title: '', transport: 'http', url: '', headers: [], command: '', args: '', env: [], cwd: '', routeId: 'direct', timeoutSec: 60, keys: [], enabled: true });
 const toDraft = (s: ServerView): Draft => ({ id: s.id, name: s.name, title: s.title || '', transport: s.transport, url: s.url || '', headers: Object.entries(s.headers || {}), command: s.command || '', args: (s.args || []).join('\n'), env: Object.entries(s.env || {}), cwd: s.cwd || '', routeId: s.routeId || 'direct', timeoutSec: s.timeoutSec || 60, keys: s.keys || [], enabled: s.enabled });
@@ -36,8 +36,7 @@ function skeleton(schema: any): unknown {
   return type === 'string' ? '' : type === 'number' || type === 'integer' ? 0 : type === 'boolean' ? false : type === 'array' ? [] : null;
 }
 const dialogs: { box: HTMLDivElement; opener: HTMLElement | null }[] = [];
-// variant 'settings': a large window whose body is laid out by its content (a section list beside the chosen section), with no padding of its own.
-export function Dialog({ title, icon, onClose, busy, wide, variant, children }: { title: string; icon: ReactNode; onClose: () => void; busy?: boolean; wide?: boolean; variant?: 'settings'; children: ReactNode }) {
+export function Dialog({ title, icon, onClose, busy, wide, children }: { title: string; icon: ReactNode; onClose: () => void; busy?: boolean; wide?: boolean; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null); const closing = useRef(onClose);
   const opener = useRef(typeof document === 'undefined' ? null : document.activeElement as HTMLElement | null);
   useEffect(() => { closing.current = onClose; });
@@ -76,9 +75,9 @@ export function Dialog({ title, icon, onClose, busy, wide, variant, children }: 
     document.addEventListener('keydown', key); return () => document.removeEventListener('keydown', key);
   }, [busy]);
   return <div className="dialog-backdrop" onMouseDown={e => { if (e.target === e.currentTarget && !busy && topmost()) onClose(); }}>
-    <div ref={box} className={`dialog${wide ? ' dialog-wide' : ''}${variant ? ' dialog-' + variant : ''}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
+    <div ref={box} className={`dialog${wide ? ' dialog-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
       <header className="dialog-head">{icon}<h2>{title}</h2><span className="toolbar-spacer" /><button type="button" className="icon-button" aria-label="Close" disabled={busy} onClick={onClose}><X size={16} /></button></header>
-      <div className={variant ? `dialog-${variant}-body` : 'dialog-body'}>{children}</div>
+      <div className="dialog-body">{children}</div>
     </div>
   </div>;
 }
