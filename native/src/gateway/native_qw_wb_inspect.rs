@@ -221,9 +221,21 @@ pub(super) async fn handle_inspect(state: &StandaloneState, provider: &str, now:
                     continue;
                 }
             };
-            let code = doc.get("code").and_then(Value::as_i64).unwrap_or(0);
-            if code != 0 {
-                catalog_errors.push(format!("{uid}: /v3/config code {code}"));
+            let code_err = doc.get("code").is_some_and(|c| {
+                if let Some(n) = c.as_i64() {
+                    n != 0
+                } else if let Some(s) = c.as_str() {
+                    let t = s.trim();
+                    !t.is_empty()
+                        && t != "0"
+                        && !t.eq_ignore_ascii_case("ok")
+                        && !t.eq_ignore_ascii_case("success")
+                } else {
+                    false
+                }
+            });
+            if code_err {
+                catalog_errors.push(format!("{uid}: /v3/config code {}", doc["code"]));
                 continue;
             }
             {
@@ -231,9 +243,9 @@ pub(super) async fn handle_inspect(state: &StandaloneState, provider: &str, now:
                     .pointer("/data/models")
                     .or_else(|| doc.get("models"))
                     .and_then(Value::as_array);
+                let mut ids = Vec::new();
+                let mut by_raw: Map<String, Value> = Map::new();
                 if let Some(models) = models {
-                    let mut ids = Vec::new();
-                    let mut by_raw: Map<String, Value> = Map::new();
                     for m in models {
                         if m.get("disabled").and_then(Value::as_bool) == Some(true) {
                             continue;
@@ -272,49 +284,53 @@ pub(super) async fn handle_inspect(state: &StandaloneState, provider: &str, now:
                             }));
                         }
                     }
-                    // Trial-banner models are absent from data.models but callable.
-                    if let Some(banners) = doc
-                        .pointer("/data/productFeaturesConfig/ModelTrialBanner/banners")
-                        .or_else(|| {
-                            doc.pointer("/data/productFeaturesConfig/modelTrialBanner/banners")
-                        })
-                        .and_then(Value::as_array)
-                    {
-                        for b in banners {
-                            let Some(raw_id) = b
-                                .get("modelId")
-                                .or_else(|| b.get("modelID"))
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                            else {
-                                continue;
-                            };
-                            if by_raw.contains_key(raw_id) {
-                                continue;
-                            }
-                            let target = b
-                                .get("targetModelId")
-                                .and_then(Value::as_str)
-                                .and_then(|t| by_raw.get(t));
-                            let id = format!("{region}:{raw_id}");
-                            ids.push(id.clone());
-                            if seen.insert(id.clone()) {
-                                let src = target;
-                                catalog.push(json!({
-                                    "id": id,
-                                    "name": src.and_then(|m| m.get("name")).and_then(Value::as_str).unwrap_or(&id),
-                                    "region": if region == "cn" { "CN" } else { "Global" },
-                                    "context_length": src.and_then(|m| m.get("maxInputTokens")).and_then(Value::as_u64).unwrap_or(0),
-                                    "maxOutput": src.and_then(|m| m.get("maxOutputTokens")).and_then(Value::as_u64).unwrap_or(0),
-                                    "reasoning": src.and_then(|m| m.get("supportsReasoning")).and_then(Value::as_bool).unwrap_or(false),
-                                    "tool_call": src.and_then(|m| m.get("supportsToolCall")).and_then(Value::as_bool).unwrap_or(false),
-                                    "vendor": src.and_then(|m| m.get("vendor")).and_then(Value::as_str).unwrap_or("WorkBuddy"),
-                                    "trial": true,
-                                }));
-                            }
+                }
+                // Trial-banner models are absent from data.models but callable.
+                let mut found_banners = false;
+                if let Some(banners) = doc
+                    .pointer("/data/productFeaturesConfig/ModelTrialBanner/banners")
+                    .or_else(|| {
+                        doc.pointer("/data/productFeaturesConfig/modelTrialBanner/banners")
+                    })
+                    .and_then(Value::as_array)
+                {
+                    for b in banners {
+                        let Some(raw_id) = b
+                            .get("modelId")
+                            .or_else(|| b.get("modelID"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            continue;
+                        };
+                        if by_raw.contains_key(raw_id) {
+                            continue;
+                        }
+                        found_banners = true;
+                        let target = b
+                            .get("targetModelId")
+                            .and_then(Value::as_str)
+                            .and_then(|t| by_raw.get(t));
+                        let id = format!("{region}:{raw_id}");
+                        ids.push(id.clone());
+                        if seen.insert(id.clone()) {
+                            let src = target;
+                            catalog.push(json!({
+                                "id": id,
+                                "name": src.and_then(|m| m.get("name")).and_then(Value::as_str).unwrap_or(&id),
+                                "region": if region == "cn" { "CN" } else { "Global" },
+                                "context_length": src.and_then(|m| m.get("maxInputTokens")).and_then(Value::as_u64).unwrap_or(0),
+                                "maxOutput": src.and_then(|m| m.get("maxOutputTokens")).and_then(Value::as_u64).unwrap_or(0),
+                                "reasoning": src.and_then(|m| m.get("supportsReasoning")).and_then(Value::as_bool).unwrap_or(false),
+                                "tool_call": src.and_then(|m| m.get("supportsToolCall")).and_then(Value::as_bool).unwrap_or(false),
+                                "vendor": src.and_then(|m| m.get("vendor")).and_then(Value::as_str).unwrap_or("WorkBuddy"),
+                                "trial": true,
+                            }));
                         }
                     }
+                }
+                if models.is_some() || found_banners {
                     account_updates.push((uid, ids, Map::new()));
                 }
             }
@@ -344,7 +360,12 @@ pub(super) async fn handle_inspect(state: &StandaloneState, provider: &str, now:
                 }
             }
         }
-        let _ = crate::storage::save_settings(&state.backend.state_dir, settings.clone());
+        if let Err(e) = crate::storage::save_settings(&state.backend.state_dir, settings.clone()) {
+            return err_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("Failed to save catalog: {e}"),
+            );
+        }
     }
 
     let pool_accounts = settings
@@ -380,10 +401,16 @@ pub(super) async fn handle_inspect(state: &StandaloneState, provider: &str, now:
         })
     };
 
-    ok_json(json!({
+    let mut out = json!({
         "catalog": catalog,
         "health": health,
-    }))
+    });
+    if !catalog_errors.is_empty()
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.insert("warnings".into(), json!(catalog_errors));
+    }
+    ok_json(out)
 }
 
 pub(super) fn handle_capacity(state: &StandaloneState, provider: &str, model_id: &str, now: u64) -> Response {
@@ -407,25 +434,12 @@ pub(super) fn handle_capacity(state: &StandaloneState, provider: &str, model_id:
             })
             .count()
     } else {
-        let req_reg = if model_id.starts_with("cn:") {
-            Some("cn")
-        } else if model_id.starts_with("global:") {
-            Some("global")
-        } else {
-            None
-        };
         accounts
             .iter()
             .filter(|a| {
-                let site = a.get("site").and_then(Value::as_str).unwrap_or("intl");
-                let reg = if site == "cn" { "cn" } else { "global" };
                 wb_eligible(a)
                     && a.get("credits").and_then(Value::as_f64) != Some(0.0)
-                    && req_reg.is_none_or(|r| r == reg)
-                    && (model_id.is_empty()
-                        || a.get("models")
-                            .and_then(Value::as_array)
-                            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(model_id))))
+                    && super::native_workbuddy_stream::wb_account_supports_model(a, model_id)
             })
             .count()
     };
@@ -445,5 +459,23 @@ mod tests {
         assert!(wb_non_chat("tiny", &json!({ "maxOutputTokens": 256 }), &[]));
         assert!(wb_non_chat("seedance-2.5", &ok, &[json!("text-to-video")]));
         assert!(wb_non_chat("hy-image", &ok, &[json!("text-to-image")]));
+    }
+
+    #[test]
+    fn model_eligibility_matches_scheduler_rules() {
+        use super::super::native_workbuddy_stream::wb_account_supports_model;
+        let unsynced = json!({ "site": "cn" });
+        assert!(wb_account_supports_model(&unsynced, "cn:glm-5"));
+        assert!(!wb_account_supports_model(&unsynced, "global:glm-5"));
+
+        let empty_models = json!({ "site": "intl", "models": [] });
+        assert!(wb_account_supports_model(&empty_models, "global:glm-5"));
+
+        let synced = json!({ "site": "cn", "models": ["cn:glm-5", "deepseek-v4.1-flash"] });
+        assert!(wb_account_supports_model(&synced, "cn:glm-5"));
+        assert!(wb_account_supports_model(&synced, "glm-5"));
+        assert!(wb_account_supports_model(&synced, "cn:deepseek-v4.1-flash"));
+        assert!(!wb_account_supports_model(&synced, "cn:other-model"));
+        assert!(!wb_account_supports_model(&synced, "global:glm-5"));
     }
 }

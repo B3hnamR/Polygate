@@ -5,7 +5,8 @@
 use super::compatible_exit::Exit;
 use super::native_upstream::Sent;
 use super::native_workbuddy_stream::{
-    account_region, inspect_and_stream, is_exhausted_error, site_origin, split_region_model,
+    inspect_and_stream, is_exhausted_error, site_origin, split_region_model,
+    wb_account_supports_model,
 };
 use super::pool_coordinator::{PoolConfig, PoolCoordinator};
 use serde_json::{Value, json};
@@ -208,7 +209,7 @@ impl WorkBuddyService {
         now_ms: u64,
         state_dir: Option<&std::path::Path>,
     ) -> Result<Sent, String> {
-        let (required_region, wire_model) = split_region_model(upstream_model);
+        let (_, wire_model) = split_region_model(upstream_model);
         let conversation_hint = super::native_wb_headers::body_conversation_id(body);
         let chat_ids = super::native_wb_headers::ChatIds::new(
             conversation_hint.as_deref(),
@@ -237,24 +238,8 @@ impl WorkBuddyService {
                 .and_then(|a| a.get("site"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if let Some(models) = acct_meta
-                .and_then(|a| a.get("models"))
-                .and_then(Value::as_array)
-                && !models.is_empty()
-                && !models.iter().filter_map(Value::as_str).any(|m| {
-                    m == upstream_model
-                        || m == wire_model
-                        || m.strip_prefix("cn:").or_else(|| m.strip_prefix("global:"))
-                            == Some(wire_model)
-                })
-            {
-                drop(lease);
-                tried.push(acct_id);
-                continue;
-            }
-            if let Some(req_reg) = required_region
-                && !site.is_empty()
-                && account_region(site) != req_reg
+            if let Some(meta) = acct_meta
+                && !wb_account_supports_model(meta, upstream_model)
             {
                 drop(lease);
                 tried.push(acct_id);

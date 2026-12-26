@@ -35,6 +35,32 @@ pub fn account_region(site: &str) -> &'static str {
     if site == "cn" { "cn" } else { "global" }
 }
 
+pub(super) fn wb_account_supports_model(acct: &Value, model_id: &str) -> bool {
+    if model_id.is_empty() {
+        return true;
+    }
+    let (req_reg, wire_model) = split_region_model(model_id);
+    let site = acct.get("site").and_then(Value::as_str).unwrap_or("");
+    if let Some(r) = req_reg
+        && !site.is_empty()
+        && account_region(site) != r
+    {
+        return false;
+    }
+    if let Some(models) = acct.get("models").and_then(Value::as_array)
+        && !models.is_empty()
+    {
+        return models.iter().filter_map(Value::as_str).any(|m| {
+            m == model_id
+                || m == wire_model
+                || m.strip_prefix("cn:")
+                    .or_else(|| m.strip_prefix("global:"))
+                    == Some(wire_model)
+        });
+    }
+    true
+}
+
 pub fn is_exhausted_error(status: u16, text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     // Transient concurrency throttle is not credit exhaustion; the account stays usable.
