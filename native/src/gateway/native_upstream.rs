@@ -79,10 +79,7 @@ async fn compatible(
         .map_err(|e| e.without_url().to_string())?;
     let status = response.status().as_u16();
     if let Exit::Relay { url, .. } = &target.exit {
-        *feedback = Feedback::read(response.headers());
-        if let Some(reason) = feedback.platform_error(status, url) {
-            return Err(reason);
-        }
+        feedback.capture(response.headers(), status, url)?;
     }
     super::native_retry::received(status,response.headers().get("retry-after").and_then(|v|v.to_str().ok()));
     let sse = response
@@ -155,10 +152,7 @@ async fn opencode(
         .map_err(|status| format!("HTTP {status}"))?;
     let status = response.status().as_u16();
     if let Exit::Relay { url, .. } = &target.exit {
-        *feedback = Feedback::read(response.headers());
-        if let Some(reason) = feedback.platform_error(status, url) {
-            return Err(reason);
-        }
+        feedback.capture(response.headers(), status, url)?;
     }
     super::native_retry::received(status,response.headers().get("retry-after").and_then(|v|v.to_str().ok()));
     let json = response

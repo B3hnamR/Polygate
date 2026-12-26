@@ -613,6 +613,7 @@ async fn probe_once(
     };
     let prov_kind = config["kind"].as_str().unwrap_or(&model.provider_id);
     let timeout = std::time::Duration::from_secs(30);
+    let is_relay = matches!(exit, Exit::Relay { .. });
     let target = Target {
         model,
         config,
@@ -628,6 +629,13 @@ async fn probe_once(
         let (result, _) = super::native_retry::observe(
             native_upstream::send_inner(state, target, request, &mut feedback)
         ).await;
+        if let Some(status) = feedback.platform_status {
+            return if status < 500 {
+                (status, "refused", "could not access this relay. Check its public URL, deployment protection and token. Use Update for an old Vercel URL")
+            } else {
+                (status, "unknown", "could not verify the relay runtime. Check its public URL and deployment protection")
+            };
+        }
         if original.is_some_and(|first| !first.same_exit(&feedback)) {
             return (0, "unknown", "relay instance changed during verification");
         }
@@ -647,6 +655,9 @@ async fn probe_once(
                 if prov_kind == "kilo" && super::kilo_service::is_address_limit(st, &text) =>
             {
                 (st, "limited", "reached the free limit on this address")
+            }
+            Ok(Sent::Refused(429, _)) if is_relay && prov_kind == "free" && feedback.instance.is_none() => {
+                (429, "provider-limit", "returned a limit without a verifiable relay instance")
             }
             Ok(Sent::Refused(429, text)) if prov_kind == "free" && (super::native_routing::unscoped_free_limit(429, &text)
                 || super::native_routing::address_limit("free",429,&text)) => {

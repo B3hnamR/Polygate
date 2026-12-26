@@ -4,6 +4,7 @@ use std::net::IpAddr;
 
 #[derive(Default, Debug)]
 pub(super) struct Feedback {
+    pub platform_status: Option<u16>,
     pub confirmed: bool,
     pub runtime: bool,
     pub instance: Option<String>,
@@ -28,6 +29,7 @@ impl Feedback {
             Some("bun" | "node-bun-ciphers")
         );
         Self {
+            platform_status: None,
             confirmed: false,
             runtime: runtime.is_some(),
             instance: field("x-relay-instance")
@@ -37,6 +39,28 @@ impl Feedback {
             recycle: field("x-relay-rotate") == Some("1"),
             backoff: field("retry-after").is_some_and(|s| s != "0"),
         }
+    }
+
+    pub fn capture(&mut self, headers: &HeaderMap, status: u16, url: &str) -> Result<(), String> {
+        *self = Self::read(headers);
+        if !self.runtime
+            && status == 200
+            && headers
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|s| s.to_ascii_lowercase().starts_with("text/html"))
+        {
+            self.platform_status = Some(502);
+            return Err(
+                "Relay returned an HTML page. Check its public URL and deployment protection."
+                    .into(),
+            );
+        }
+        if let Some(reason) = self.platform_error(status, url) {
+            self.platform_status = Some(status);
+            return Err(reason);
+        }
+        Ok(())
     }
 
     pub fn same_exit(&self, check: &Self) -> bool {
@@ -95,6 +119,15 @@ mod tests {
     fn distinguishes_platform_sso_from_instance_conflict_and_provider_wait() {
         let mut h = HeaderMap::new();
         let platform = Feedback::read(&h);
+        let mut html = HeaderMap::new();
+        html.insert("content-type", "text/html; charset=utf-8".parse().unwrap());
+        let mut feedback = Feedback::default();
+        assert!(
+            feedback
+                .capture(&html, 200, "https://demo.vercel.app")
+                .is_err()
+        );
+        assert_eq!(feedback.platform_status, Some(502));
         assert!(
             platform
                 .platform_error(302, "https://demo.vercel.app")
