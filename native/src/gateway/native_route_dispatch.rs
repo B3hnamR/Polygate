@@ -502,6 +502,11 @@ async fn send_on_exit_group(
                             }
                         }
                         CanaryVerdict::Clean => {
+                            if group == "surfshark" {
+                                super::surfshark_opencode_pool::record_clean_refusal(
+                                    state, &region,
+                                );
+                            }
                             clean_refusals += 1;
                             let clean_msg = format!(
                                 "OpenCode Free refused this request (HTTP 429), even though {group_label} {region} is working (a small check passed). Try another model, a shorter conversation, or fewer tools."

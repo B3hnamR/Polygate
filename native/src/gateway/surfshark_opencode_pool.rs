@@ -47,7 +47,9 @@ const HANDSHAKE_COOLDOWN_LONG_MS: u64 = 45_000;
 
 /// Hard cap on how long a drain can be extended by in-flight requests.
 mod lease;
+mod rotate;
 pub use lease::lease_body;
+pub use rotate::record_clean_refusal;
 
 pub(super) const INFLIGHT_HARD_CAP_MS: u64 = 5 * 60_000;
 
