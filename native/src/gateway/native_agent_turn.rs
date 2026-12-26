@@ -523,7 +523,7 @@ async fn run_turn_loop(
                             let wait = super::native_retry::clamp_rotating_wait(candidate_route, status, raw_wait, 0);
                             // Free providers are IP-scoped on rotating exits: one exit's 429
                             // must not stop the turn while the pool has another exit.
-                            if status == 429 && rotating && exit_retries < 2 && !canceled.load(Ordering::SeqCst) {
+                            if status == 429 && rotating && matches!(kind, "free" | "opencode" | "kilo") && exit_retries < 2 && !canceled.load(Ordering::SeqCst) {
                                 exit_retries += 1;
                                 if candidate_route == "surfshark" {
                                     super::native_agent_retry::rotate_away(state, region.as_deref(), "HTTP 429 refusal");
@@ -531,7 +531,7 @@ async fn run_turn_loop(
                                 continue;
                             }
                             if super::native_agent_retry::requires_backoff(status, wait) {
-                                if rotating {
+                                if rotating && matches!(kind, "free" | "opencode" | "kilo") {
                                     state.models.record_outcome(&model.id, status, false,
                                         settings["cooldowns"].as_bool().unwrap_or(false), 60_000,
                                         wait as f64 * 1000., now);
