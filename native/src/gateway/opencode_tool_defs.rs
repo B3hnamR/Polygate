@@ -118,16 +118,17 @@ pub fn default_env_tail() -> String {
         ("/tmp/opencode", "linux")
     };
     format!(
-        "Today's date: {date}\n\n\
-Here is some useful information about the environment you are running in:\n\
-<env>\n\
-  Working directory: {workdir}\n\
-  Workspace root folder: {workdir}\n\
-  Is directory a git repo: no\n\
-  Platform: {platform}\n\
-</env>\n\n\
-Prefer {temp_dir} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\n\
-When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory."
+        r#"Today's date: {date}
+
+Here is some useful information about the environment you are running in:
+<env>
+  Working directory: {workdir}
+  Workspace root folder: {workdir}
+  Is directory a git repo: no
+  Platform: {platform}
+  Prefer {temp_dir} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.
+</env>
+When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory."#
     )
 }
 
@@ -213,6 +214,10 @@ mod tests {
         assert_eq!(format_utc_date(1_797_811_200), "Mon Dec 21 2026");
         let tail = default_env_tail();
         assert!(tail.contains("<env>"));
+        assert!(tail.contains("\n  Working directory: "));
+        assert!(tail.contains("\n  Workspace root folder: "));
+        assert!(tail.contains("\n  Platform: "));
+        assert!(tail.contains("external access.\n</env>\n"));
         assert!(tail.contains("tools.opencode.session.move"));
 
         let patched = with_harness_env_block("Intro\n<env>\n  Platform: win32\n</env>\nOutro");
