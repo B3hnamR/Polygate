@@ -4,6 +4,7 @@ use std::net::IpAddr;
 
 #[derive(Default, Debug)]
 pub(super) struct Feedback {
+    pub confirmed: bool,
     pub runtime: bool,
     pub instance: Option<String>,
     pub egress: Option<IpAddr>,
@@ -27,6 +28,7 @@ impl Feedback {
             Some("bun" | "node-bun-ciphers")
         );
         Self {
+            confirmed: false,
             runtime: runtime.is_some(),
             instance: field("x-relay-instance")
                 .filter(|s| supported && s.len() <= 128)
@@ -56,7 +58,8 @@ impl Feedback {
         !self.backoff
             && self.instance.is_some()
             && (self.local_conflict(status)
-                || (status == 429 && super::native_routing::address_limit(kind, status, raw)))
+                || (status == 429
+                    && (self.confirmed || super::native_routing::address_limit(kind, status, raw))))
     }
 
     pub fn platform_error(&self, status: u16, url: &str) -> Option<String> {
@@ -115,6 +118,9 @@ mod tests {
         h.insert("x-relay-runtime", "bun 1.4".parse().unwrap());
         let reply = Feedback::read(&h);
         assert!(reply.local_conflict(409));
+        assert!(reply.same_exit(&Feedback::read(&h)));
+        h.insert("x-relay-instance", "another".parse().unwrap());
+        assert!(!reply.same_exit(&Feedback::read(&h)));
         assert!(!reply.local_conflict(429));
         assert_eq!(reply.egress, None);
         assert!(

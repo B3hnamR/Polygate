@@ -187,7 +187,36 @@ pub(super) async fn send(
     target: Target<'_>,
     body: Value,
 ) -> Result<Sent, String> {
-    send_with_feedback(state, target, body, &mut Feedback::default()).await
+    // VPN and proxy groups already run their own provider-specific checks.
+    send_inner(state, target, body, &mut Feedback::default()).await
+}
+
+async fn checked_attempt(
+    state: &StandaloneState,
+    target: Target<'_>,
+    body: Value,
+    feedback: &mut Feedback,
+) -> Result<Sent, String> {
+    let (model, config, now, timeout) = (target.model, target.config, target.now, target.timeout);
+    let kind = config["kind"].as_str().unwrap_or(&model.provider_id);
+    let exit = target.exit.clone();
+    let result = send_inner(state, target, body, feedback).await?;
+    if let Sent::Refused(status, raw) = &result
+        && kind == "free"
+        && super::native_routing::unscoped_free_limit(*status, raw)
+    {
+        let relay = matches!(exit, Exit::Relay { .. });
+        if !relay || feedback.instance.is_some() {
+            let check = super::native_route_test::verify_opencode_exit(
+                state, exit, config, &model.provider_id, now, relay.then_some(&*feedback),
+            );
+            feedback.confirmed = matches!(
+                tokio::time::timeout(timeout.min(Duration::from_secs(5)), Box::pin(check)).await,
+                Ok(Some(false))
+            );
+        }
+    }
+    Ok(result)
 }
 
 pub(super) async fn send_with_feedback(
@@ -197,20 +226,21 @@ pub(super) async fn send_with_feedback(
     feedback: &mut Feedback,
 ) -> Result<Sent, String> {
     let Exit::Relay { url, key, .. } = target.exit.clone() else {
-        return send_inner(state, target, body, feedback).await;
+        return Box::pin(checked_attempt(state, target, body, feedback)).await;
     };
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
     let kind = target.config["kind"].as_str().unwrap_or(&target.model.provider_id);
-    let max = settings["relayRotations"]
+    let mut remaining = settings["relayRotations"]
         .as_u64()
         .unwrap_or(4)
         .min(10) as usize;
-    let mut last = Err("relay request failed".to_owned());
-    for spin in 0..=max {
+    let provider = target.model.provider_id.as_str();
+    let mut control_time = Duration::from_secs(3).min(target.timeout);
+    loop {
         let exit = Exit::Relay {
             url: url.clone(),
             key: key.clone(),
-            avoid: super::native_relay_rotate::avoid_header(&url),
+            avoid: super::native_relay_rotate::avoid_header(provider, &url),
         };
         let attempt = Target {
             model: target.model,
@@ -221,26 +251,30 @@ pub(super) async fn send_with_feedback(
             incoming_headers: target.incoming_headers.clone(),
         };
         *feedback = Feedback::default();
-        let res = send_inner(state, attempt, body.clone(), feedback).await;
+        let res = Box::pin(checked_attempt(state, attempt, body.clone(), feedback)).await;
         let retryable = matches!(
             &res,
             Ok(Sent::Refused(st, raw)) if feedback.should_rotate(kind, *st, raw)
         );
-        last = res;
-        if !retryable || spin == max {
-            break;
+        if !retryable {
+            return res;
         }
-        if !super::native_relay_rotate::rotate(
-            &state.backend.client,
-            &url,
-            key.as_deref().unwrap_or(""),
-        )
-        .await
-        {
-            break;
+        let started = tokio::time::Instant::now();
+        let recovered = tokio::time::timeout(
+            control_time,
+            super::native_relay_rotate::rotate(
+                &state.backend.client, provider, &url, key.as_deref().unwrap_or(""),
+                feedback, &mut remaining,
+            ),
+        ).await.unwrap_or(false);
+        control_time = control_time.saturating_sub(started.elapsed());
+        if !recovered {
+            if matches!(&res, Ok(Sent::Refused(st,_)) if feedback.local_conflict(*st)) {
+                return Err("Relay instance unavailable before upstream dispatch".into());
+            }
+            return res;
         }
     }
-    last
 }
 
 pub(super) async fn send_inner(

@@ -53,6 +53,9 @@ export default {
     if (control === 'ping' || control === 'hold' || control === 'recycle') {
       if (control === 'hold') await sleep(Math.min(Math.max(Number(req.headers.get('x-relay-hold')) || 3000, 0), 10000));
       const body = { instance, egress: await egressIp(), runtime: runtime(), control };
+      // A load balancer may deliver this control to a different instance.
+      const expected = req.headers.get('x-relay-expected-instance');
+      if (control === 'recycle' && expected && expected !== instance) return json(200, { ...body, control: 'ping' });
       if (control === 'recycle') { if (!recycling) { recycling = true; backstop = setTimeout(leave, 15000); } leaveIfIdle(); }
       return json(200, body);
     }
@@ -69,6 +72,7 @@ export default {
       const r = await send(url, { method: req.method, headers, body: ['GET', 'HEAD'].includes(req.method) ? undefined : req.body, duplex: 'half', redirect: 'manual' });
       const out = new Headers(r.headers); for (const h of ['content-length', 'transfer-encoding', 'connection']) out.delete(h);
       if (isBun) out.delete('content-encoding'); // fetch decodes; node:https preserves the compressed wire bytes.
+      out.delete('x-relay-rotate');
       out.set('x-relay-runtime', runtime()); out.set('x-relay-instance', instance); out.set('x-relay-egress', await egressIp());
       if (!r.body) return new Response(null, { status: r.status, headers: out });
       handedOver = true; const reader = r.body.getReader(); let ended = false; const end = () => { if (!ended) { ended = true; finish(); } };

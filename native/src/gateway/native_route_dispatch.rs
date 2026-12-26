@@ -281,7 +281,6 @@ pub(super) async fn send_on_route(
         now,
         incoming_headers: incoming_headers.clone(),
     };
-    let original_exit = target.exit.clone();
     let mut feedback = super::native_relay_feedback::Feedback::default();
     match native_upstream::send_with_feedback(state, target, chat.clone(), &mut feedback).await {
         Ok(Sent::Stream(body, guard)) => RouteSendOutcome::Stream {
@@ -291,25 +290,8 @@ pub(super) async fn send_on_route(
             guard,
         },
         Ok(Sent::Refused(status, raw)) => {
-            let explicit = super::native_routing::address_limit(kind, status, &raw);
-            let exhausted = if kind == "free" && !explicit
-                && super::native_routing::unscoped_free_limit(status, &raw)
-            {
-                let relay = matches!(original_exit, super::compatible_exit::Exit::Relay { .. });
-                let expected = relay.then_some(&feedback);
-                // No evidence from a different relay instance or a hosting platform.
-                if relay && feedback.instance.is_none() {
-                    false
-                } else {
-                    let check = super::native_route_test::verify_opencode_exit(
-                        state, original_exit, config, &model.provider_id, now, expected,
-                    );
-                    matches!(tokio::time::timeout(timeout.min(Duration::from_secs(5)), Box::pin(check)).await,
-                        Ok(Some(false)))
-                }
-            } else {
-                explicit && matches!(kind, "free" | "opencode")
-            };
+            let exhausted = matches!(kind, "free" | "opencode")
+                && (feedback.confirmed || super::native_routing::address_limit(kind, status, &raw));
             if exhausted && route == "tor" {
                 super::native_tor::record_burned_current();
             }
