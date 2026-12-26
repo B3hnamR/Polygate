@@ -194,6 +194,11 @@ async fn qwenwork_and_workbuddy_oauth_balance_refresh_and_import_work_over_loopb
         .await
         .unwrap();
     assert!(wl["state"].is_string());
+    assert!(
+        wl["url"].as_str().unwrap().contains("version=5.13.4"),
+        "login url must carry desktop version param: {}",
+        wl["url"]
+    );
     let wp: Value = c
         .post(format!("{url}/workbuddy/accounts"))
         .bearer_auth("adm")
@@ -227,6 +232,32 @@ async fn qwenwork_and_workbuddy_oauth_balance_refresh_and_import_work_over_loopb
         .await
         .unwrap();
     assert_eq!(wr["refreshed"], 1);
+
+    // WorkBuddy import accepts the desktop auth.json shape and prefixes the realm uid.
+    let wi: Value = c
+        .post(format!("{url}/workbuddy/accounts"))
+        .bearer_auth("adm")
+        .json(&json!({
+            "action": "import",
+            "text": r#"{"auth":{"accessToken":"at-imp","refreshToken":"rt-imp","expiresAt":1800000000,"domain":"www.codebuddy.cn"},"account":{"uid":"u-imp","nickname":"Imported"}}"#
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(wi["imported"], 1);
+    let settings_after_import = crate::storage::load_settings(&dir.path().join("state")).unwrap();
+    let imported = settings_after_import["workbuddy"]["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["uid"] == "cn:u-imp")
+        .expect("imported WorkBuddy account");
+    assert_eq!(imported["site"], "cn");
+    assert_eq!(imported["token"], "at-imp");
+    assert_eq!(imported["name"], "Imported");
 
     // Wave 3B: WorkBuddy poll converts relative expiresIn (3600s) to a future ms timestamp (not 1970).
     let settings_after = crate::storage::load_settings(&dir.path().join("state")).unwrap();
