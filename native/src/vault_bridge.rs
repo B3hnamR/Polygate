@@ -1,8 +1,6 @@
 //! Synchronous worker boundary. No runtime, process or network startup per save.
 #[path = "dashboard/admin_policy.rs"]
 mod admin_policy;
-#[path = "agent/mod.rs"]
-mod agent;
 #[path = "storage/backup_policy.rs"]
 mod backup_policy;
 #[path = "routing/browser_policy.rs"]
