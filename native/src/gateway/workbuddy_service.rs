@@ -232,6 +232,21 @@ impl WorkBuddyService {
                 .and_then(|a| a.get("site"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
+            if let Some(models) = acct_meta
+                .and_then(|a| a.get("models"))
+                .and_then(Value::as_array)
+                && !models.is_empty()
+                && !models.iter().filter_map(Value::as_str).any(|m| {
+                    m == upstream_model
+                        || m == wire_model
+                        || m.strip_prefix("cn:").or_else(|| m.strip_prefix("global:"))
+                            == Some(wire_model)
+                })
+            {
+                drop(lease);
+                tried.push(acct_id);
+                continue;
+            }
             if let Some(req_reg) = required_region
                 && !site.is_empty()
                 && account_region(site) != req_reg
