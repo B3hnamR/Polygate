@@ -1,10 +1,9 @@
 //! Integration tests covering Batch 1 and Batch 2 native Bun-free routes:
 //! bearer-only `reset-password`, persistent `notifications`, forwarded-header guard on
 //! `workers/password`, `freebuff/device-worker/derive`, `zai/import-app`, `deepai/import-app`,
-//! `zai/claim` dry-run & claim over loopback, and `agent/session` trust gates.
+//! `zai/claim` dry-run & claim over loopback, and retired endpoint handling.
 use super::native_server::{StandaloneState, router};
 use crate::gateway::{
-    agent_journal::AgentJournal,
     dashboard_auth::{self, LoginGate},
     http::Backend,
     mcp_hub::McpHub,
@@ -71,9 +70,6 @@ async fn spawn_state(base_url: &str) -> (String, std::path::PathBuf, tempfile::T
         selector: Arc::new(RouteSelector::default()),
         providers: Arc::new(ProviderRegistry::default()),
         mcp: Arc::new(McpHub::default()),
-        agent: Arc::new(Mutex::new(
-            AgentJournal::open(&dir.path().join("agent")).unwrap(),
-        )),
         events: EventLogbook::default(),
         metrics: MetricsStore::default(),
         notifier: Notifier::default(),
@@ -288,7 +284,7 @@ async fn batch1_and_batch2_routes_enforce_auth_guards_and_persist_state() {
         .unwrap();
     assert_eq!(n2["items"].as_array().unwrap().len(), 1);
 
-    // agent/session/prompt refuses untrusted folders (403).
+    // Removed workspace endpoints must not dispatch.
     let ag = client
         .post(format!("{base}/admin/agent/session/prompt"))
         .bearer_auth("mgr-tok")
@@ -296,7 +292,7 @@ async fn batch1_and_batch2_routes_enforce_auth_guards_and_persist_state() {
         .send()
         .await
         .unwrap();
-    assert_eq!(ag.status(), 403);
+    assert_eq!(ag.status(), 404);
 
     // Z.ai generator & autogen snapshots include full UI-required defaults (options.ipSources, usableDomains, autogen.config).
     let gen_snap: Value = client

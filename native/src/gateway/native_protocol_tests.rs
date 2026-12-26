@@ -1,6 +1,5 @@
 //! Runs the real native router against a loopback provider, once per client
 //! protocol and per provider path, with synthetic accounts and models only.
-use super::agent_journal::AgentJournal;
 use super::http::Backend;
 use super::model_registry::{ModelRecord, ModelRegistry, ModelState};
 use super::native_server::{self, StandaloneState};
@@ -188,9 +187,6 @@ pub(super) async fn fixture() -> Fixture {
         selector: Default::default(),
         providers: Arc::new(providers),
         mcp: Default::default(),
-        agent: Arc::new(Mutex::new(
-            AgentJournal::open(&dir.path().join("agent")).unwrap(),
-        )),
         events: Default::default(),
         metrics: Default::default(),
         notifier: Default::default(),

@@ -13,20 +13,6 @@ mod vault_parity;
 pub(crate) mod vault_smoke;
 mod vault_write;
 
-// Bind external Agent undo data to this vault and session without exporting the master key.
-fn undo_key(root: &Path, session: &str) -> io::Result<ring::hmac::Tag> {
-    let master = vault_write::master(root)?;
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &master);
-    Ok(ring::hmac::sign(&key, format!("agent-undo-v1/{session}").as_bytes()))
-}
-
-pub(crate) fn seal_undo(root: &Path, session: &str, data: &[u8]) -> io::Result<Vec<u8>> {
-    crypto::seal(undo_key(root, session)?.as_ref(), data)
-}
-
-pub(crate) fn open_undo(root: &Path, session: &str, data: Vec<u8>) -> io::Result<Vec<u8>> {
-    crypto::open(undo_key(root, session)?.as_ref(), data)
-}
 #[cfg(test)]
 mod vault_write_tests;
 

@@ -1,6 +1,6 @@
 //! Extended native Rust `/admin/*` endpoints for the Bun-free standalone server.
 //! Covers `/admin/state`, route/key/provider deletes, password change + signout-all,
-//! account CRUD + pool sync, MCP hub admin, VPN status/stop, and Agent journal routes.
+//! account CRUD + pool sync, MCP hub admin and VPN status/stop.
 #![allow(dead_code)]
 use super::account_store;
 use super::admin_crud;
@@ -692,50 +692,6 @@ pub async fn try_handle(
                 "psiphon" => state.providers.psiphon.stop(),
                 "surfshark" => state.providers.surfshark.stop(),
                 _ => return Some(bad_req("unknown_vpn")),
-            }
-            Some(ok_json(json!({ "ok": true })))
-        }
-        (&Method::GET, "/admin/agent/turns") => {
-            let turns = state
-                .agent
-                .lock()
-                .ok()
-                .and_then(|j| j.load_turns(None).ok())
-                .unwrap_or_default();
-            Some(ok_json(json!({ "turns": turns })))
-        }
-        (&Method::POST, "/admin/agent/trust") => {
-            let val = match read_json(body).await {
-                Ok(v) => v,
-                Err(r) => return Some(r),
-            };
-            let root = val
-                .get("folder")
-                .or_else(|| val.get("path"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if !root.is_empty() {
-                if let Ok(mut j) = state.agent.lock() {
-                    j.trust_workspace(root);
-                }
-                if let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) {
-                    if let Some(obj) = settings.as_object_mut() {
-                        let agent = obj.entry("agent").or_insert_with(|| json!({}));
-                        if let Some(ao) = agent.as_object_mut() {
-                            let folders = ao.entry("folders").or_insert_with(|| json!([]));
-                            if let Some(arr) = folders.as_array_mut()
-                                && !arr.iter().any(|f| {
-                                    f.as_str() == Some(root)
-                                        || f.get("path").and_then(Value::as_str) == Some(root)
-                                })
-                            {
-                                arr.push(json!(root));
-                            }
-                        }
-                    }
-                    let _ = crate::storage::save_settings(&state.backend.state_dir, settings);
-                }
             }
             Some(ok_json(json!({ "ok": true })))
         }

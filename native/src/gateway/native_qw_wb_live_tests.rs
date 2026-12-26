@@ -1,7 +1,7 @@
 //! Loopback integration tests for live QwenWork and WorkBuddy OAuth/balance/import flows.
 use super::native_server::StandaloneState;
 use crate::gateway::{
-    agent_journal::AgentJournal, dashboard_auth::LoginGate, http::Backend, mcp_hub::McpHub,
+    dashboard_auth::LoginGate, http::Backend, mcp_hub::McpHub,
     model_registry::ModelRegistry, native_captcha_cards::CaptchaCardHub,
     native_diagnostics::EventLogbook, native_metrics::MetricsStore, native_notifications::Notifier,
     native_relay::RelayPool, native_server::router, native_zai_generator::ZaiGeneratorHub,
@@ -106,9 +106,6 @@ async fn qwenwork_and_workbuddy_oauth_balance_refresh_and_import_work_over_loopb
         selector: Arc::new(RouteSelector::default()),
         providers: Arc::new(ProviderRegistry::default()),
         mcp: Arc::new(McpHub::default()),
-        agent: Arc::new(Mutex::new(
-            AgentJournal::open(&dir.path().join("agent")).unwrap(),
-        )),
         events: EventLogbook::default(),
         metrics: MetricsStore::default(),
         notifier: Notifier::default(),

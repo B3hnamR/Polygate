@@ -335,7 +335,6 @@ async fn dispatch_single_rpc(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gateway::agent_journal::AgentJournal;
     use crate::gateway::dashboard_auth::LoginGate;
     use crate::gateway::http::Backend;
     use crate::gateway::mcp_hub::{McpHub, McpServerEntry, McpToolSpec};
@@ -396,7 +395,6 @@ mod tests {
             selector: Arc::new(RouteSelector::default()),
             providers: Arc::new(ProviderRegistry::default()),
             mcp,
-            agent: Arc::new(Mutex::new(AgentJournal::open(dir.path()).unwrap())),
             events: crate::gateway::native_diagnostics::EventLogbook::default(),
             metrics: crate::gateway::native_metrics::MetricsStore::default(),
             notifier: crate::gateway::native_notifications::Notifier::default(),

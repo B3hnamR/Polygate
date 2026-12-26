@@ -594,9 +594,6 @@ mod tests {
             models: Arc::new(ModelRegistry::default()),
             selector: Arc::new(RouteSelector::default()),
             mcp: Arc::new(crate::gateway::mcp_hub::McpHub::default()),
-            agent: Arc::new(Mutex::new(
-                crate::gateway::agent_journal::AgentJournal::open(dir.path()).unwrap(),
-            )),
             proxies: ProxyPool::default(),
             relays: crate::gateway::native_relay::RelayPool::default(),
             events: EventLogbook::default(),

@@ -1,6 +1,5 @@
 //! Unit & loopback integration tests for `native_route_dispatch`,
 //! `native_surfshark` multi-location failover, and clean upstream error formatting.
-use super::agent_journal::AgentJournal;
 use super::dashboard_auth::LoginGate;
 use super::http::Backend;
 use super::mcp_hub::McpHub;
@@ -65,9 +64,6 @@ async fn make_test_state(settings: serde_json::Value) -> (StandaloneState, tempf
         selector: Arc::new(RouteSelector::default()),
         providers: Arc::new(ProviderRegistry::default()),
         mcp: Arc::new(McpHub::default()),
-        agent: Arc::new(Mutex::new(
-            AgentJournal::open(&dir.path().join("agent")).unwrap(),
-        )),
         events: EventLogbook::default(),
         metrics: MetricsStore::default(),
         notifier: Notifier::default(),

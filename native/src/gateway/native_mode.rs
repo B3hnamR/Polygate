@@ -3,7 +3,6 @@
 //! Defaults to `true` (Bun-free native Rust); set `POLYGATE_NATIVE_ONLY=0` to opt out.
 #![allow(dead_code)]
 use super::account_store;
-use super::agent_journal::AgentJournal;
 use super::dashboard_auth::LoginGate;
 use super::http::Backend;
 use super::mcp_hub::McpHub;
@@ -18,7 +17,6 @@ use super::proxy_pool::ProxyPool;
 use super::route_selector::RouteSelector;
 use axum::Router;
 use ring::rand::{SecureRandom, SystemRandom};
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 pub fn native_only_enabled() -> bool {
@@ -31,7 +29,6 @@ pub fn native_only_enabled() -> bool {
 /// Constructs the standalone Bun-free Axum router with isolated per-provider state.
 pub fn build_native_router(
     backend: Backend,
-    agent_dir: &Path,
     keys: KeyGate,
 ) -> std::io::Result<Router> {
     let mut session_key = [0u8; 32];
@@ -132,29 +129,6 @@ pub fn build_native_router(
     } else {
         super::native_metrics::MetricsStore::default()
     };
-    let mut journal = AgentJournal::open(agent_dir)?;
-    if let Some(boot_settings) = crate::storage::load_settings(&backend.state_dir) {
-        if let Some(arr) = boot_settings
-            .pointer("/agent/trustedFolders")
-            .and_then(serde_json::Value::as_array)
-        {
-            for f in arr.iter().filter_map(serde_json::Value::as_str) {
-                journal.trust_workspace(f);
-            }
-        }
-        if let Some(arr) = boot_settings
-            .pointer("/agent/folders")
-            .and_then(serde_json::Value::as_array)
-        {
-            for item in arr {
-                if item.get("trusted").and_then(serde_json::Value::as_bool) == Some(true)
-                    && let Some(f) = item.get("folder").and_then(serde_json::Value::as_str)
-                {
-                    journal.trust_workspace(f);
-                }
-            }
-        }
-    }
     let events=if spawn_bg {EventLogbook::open(&backend.state_dir)} else {EventLogbook::default()};
     let state = StandaloneState {
         backend,
@@ -164,7 +138,6 @@ pub fn build_native_router(
         selector: Arc::new(RouteSelector::default()),
         providers,
         mcp: Arc::new(mcp),
-        agent: Arc::new(Mutex::new(journal)),
         events,
         metrics,
         notifier: Notifier::default(),
@@ -233,7 +206,7 @@ mod tests {
             url: "http://127.0.0.1:1".into(),
             client: reqwest::Client::new(),
         };
-        let _router = build_native_router(backend, &dir.path().join("agent"), KeyGate::default())
+        let _router = build_native_router(backend, KeyGate::default())
             .unwrap();
         assert!(native_only_enabled());
     }

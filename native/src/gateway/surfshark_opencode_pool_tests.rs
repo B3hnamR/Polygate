@@ -478,7 +478,6 @@ async fn long_chat_session_simulation_with_failover_and_drain() {
 #[ignore = "live Surfshark + OpenCode diagnostic; reads %LOCALAPPDATA%\\Polygate-v2\\state read-only"]
 async fn live_diagnose_surfshark_auto_pool() {
     let _guard = VPN_TEST_LOCK.lock().await;
-    use crate::gateway::agent_journal::AgentJournal;
     use crate::gateway::dashboard_auth::LoginGate;
     use crate::gateway::http::Backend;
     use crate::gateway::mcp_hub::McpHub;
@@ -561,7 +560,6 @@ async fn live_diagnose_surfshark_auto_pool() {
         selector: Arc::new(RouteSelector::default()),
         providers: providers.clone(),
         mcp: Arc::new(McpHub::default()),
-        agent: Arc::new(Mutex::new(AgentJournal::open(&tmp.path().join("agent")).unwrap())),
         events: EventLogbook::default(),
         metrics: crate::gateway::native_metrics::MetricsStore::default(),
         notifier: Notifier::default(),

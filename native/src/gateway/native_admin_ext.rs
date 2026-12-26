@@ -638,6 +638,6 @@ pub async fn try_handle(
                 "summary": summary,
             })))
         }
-        _ => super::native_agent_routes::try_handle(state, method, path, body).await,
+        _ => super::native_ui_dispatch::try_handle(state, method, path, body).await,
     }
 }

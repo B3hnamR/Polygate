@@ -189,7 +189,6 @@ fn cfg_clamping_and_header_summary() {
 #[tokio::test]
 #[ignore = "live Tor Multi-IP Pool E2E; reads %LOCALAPPDATA%\\Polygate-v2\\state read-only"]
 async fn live_tor_opencode_pool_e2e() {
-    use crate::gateway::agent_journal::AgentJournal;
     use crate::gateway::dashboard_auth::LoginGate;
     use crate::gateway::http::Backend;
     use crate::gateway::mcp_hub::McpHub;
@@ -265,7 +264,6 @@ async fn live_tor_opencode_pool_e2e() {
         selector: Arc::new(RouteSelector::default()),
         providers,
         mcp: Arc::new(McpHub::default()),
-        agent: Arc::new(Mutex::new(AgentJournal::open(&tmp.path().join("agent")).unwrap())),
         events: EventLogbook::default(),
         metrics: crate::gateway::native_metrics::MetricsStore::default(),
         notifier: Notifier::default(),

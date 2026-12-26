@@ -1,6 +1,5 @@
 //! Shared route planning, multi-region VPN exit-group dispatch (Surfshark & Psiphon),
 //! proxy-pool rotation, and clean upstream error formatting.
-//! Shared by both `native_inference.rs` (`/v1/*`) and `native_agent_turn.rs` (Agent UI).
 use super::compatible_exit::Exit;
 use super::model_registry::ModelRecord;
 use super::native_exit_resolver;

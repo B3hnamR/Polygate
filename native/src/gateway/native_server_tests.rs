@@ -1,7 +1,6 @@
 //! End-to-end standalone Bun-free Axum server integration test suite.
 use super::native_server::{StandaloneState, router};
 use crate::gateway::{
-    agent_journal::AgentJournal,
     dashboard_auth::{self, LoginGate},
     http::Backend,
     mcp_hub::McpHub,
@@ -53,7 +52,6 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         ..ModelRecord::default()
     });
 
-    let agent_dir = dir.path().join("agent");
     let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
     let state = StandaloneState {
         backend: Backend {
@@ -73,7 +71,6 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         selector: Arc::new(RouteSelector::default()),
         providers: Arc::new(ProviderRegistry::default()),
         mcp: Arc::new(McpHub::default()),
-        agent: Arc::new(Mutex::new(AgentJournal::open(&agent_dir).unwrap())),
         events: EventLogbook::default(),
         metrics: MetricsStore::default(),
         notifier: Notifier::default(),
@@ -335,17 +332,6 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
             .status(),
         200
     );
-    assert_eq!(
-        client
-            .post(format!("{base}/admin/agent/trust"))
-            .header("cookie", &cookie_pair)
-            .json(&json!({ "path": "C:\\Repo" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        200
-    );
     let dash: Value = client
         .get(format!("{base}/admin/state"))
         .header("cookie", &cookie_pair)
@@ -483,16 +469,13 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
             .status(),
         200
     );
-    let tools_resp: Value = client
+    let tools_resp = client
         .get(format!("{base}/admin/agent/tools"))
         .header("cookie", &cookie_pair)
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    assert_eq!(tools_resp["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(tools_resp.status(), 404);
     let oauth: Value = client
         .post(format!("{base}/admin/oauth/start"))
         .header("cookie", &cookie_pair)
@@ -690,101 +673,6 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         200
     );
 
-    let eng: Value = client
-        .get(format!("{base}/admin/agent/engine"))
-        .header("cookie", &cookie_pair)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(eng["state"], "running");
-    assert_eq!(eng["installed"], true);
-    for (action,expected) in [("stop","stopped"),("start","running")] {
-        let response=client.post(format!("{base}/admin/agent/engine/{action}"))
-            .header("cookie",&cookie_pair).json(&json!({})).send().await.unwrap();
-        assert_eq!(response.status(),200);
-        let status:Value=client.get(format!("{base}/admin/agent/engine"))
-            .header("cookie",&cookie_pair).send().await.unwrap().json().await.unwrap();
-        assert_eq!(status["state"],expected);
-        if action=="stop" {
-            let refused=client.post(format!("{base}/admin/agent/session/prompt"))
-                .header("cookie",&cookie_pair).json(&json!({"id":"fixture","prompt":"hi"})).send().await.unwrap();
-            assert_eq!(refused.status(),409);
-        }
-    }
-    let created: Value = client
-        .post(format!("{base}/admin/agent/session/create"))
-        .header("cookie", &cookie_pair)
-        .json(&json!({ "title": "Night test", "folder": "C:\\demo" }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let sid = created["id"].as_str().unwrap().to_owned();
-    let sess_get: Value = client
-        .get(format!("{base}/admin/agent/session?id={sid}"))
-        .header("cookie", &cookie_pair)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(sess_get["reconnect"]["connected"], true);
-    assert!(sess_get["approvals"].is_array());
-    assert_eq!(
-        client
-            .post(format!("{base}/admin/agent/session/approve"))
-            .header("cookie", &cookie_pair)
-            .json(&json!({ "id": sid, "request": "r1", "decision": "session" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        200
-    );
-    let undo: Value = client
-        .post(format!("{base}/admin/agent/session/undo"))
-        .header("cookie", &cookie_pair)
-        .json(&json!({ "id": sid }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(undo["error"]["type"],"agent_undo_conflict", "No snapshot exists for a new session");
-    client
-        .post(format!("{base}/admin/agent/trust/allow"))
-        .header("cookie", &cookie_pair)
-        .json(&json!({ "folder": "C:\\demo" }))
-        .send()
-        .await
-        .unwrap();
-    let trust: Value = client
-        .get(format!("{base}/admin/agent/trust?folder=C%3A%5Cdemo"))
-        .header("cookie", &cookie_pair)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(trust["trusted"], true);
-    assert_eq!(trust["complete"], true);
-    assert!(trust["files"].is_array());
-    assert!(trust["problems"].is_array());
-    assert!(
-        trust["folders"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v.as_str() == Some("C:\\demo"))
-    );
     let mcp_set: Value = client
         .post(format!("{base}/admin/mcp/settings"))
         .header("cookie", &cookie_pair)
@@ -809,47 +697,4 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         .unwrap();
     assert!(mcp_auto["id"].as_str().is_some_and(|s| s.starts_with("mcp-")));
     assert!(mcp_auto["status"]["state"].is_string());
-    let sess_list: Value = client
-        .get(format!("{base}/admin/agent/sessions"))
-        .header("cookie", &cookie_pair)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(sess_list["sessions"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        client
-            .post(format!("{base}/admin/agent/session/delete"))
-            .header("cookie", &cookie_pair)
-            .json(&json!({ "id": sid }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        200
-    );
-    assert_eq!(
-        client
-            .post(format!("{base}/admin/agent/trust/allow"))
-            .header("cookie", &cookie_pair)
-            .json(&json!({ "folder": "C:\\demo" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        200
-    );
-    assert_eq!(
-        client
-            .post(format!("{base}/admin/agent/trust/revoke"))
-            .header("cookie", &cookie_pair)
-            .json(&json!({ "folder": "C:\\demo" }))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        200
-    );
 }

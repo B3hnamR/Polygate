@@ -1,7 +1,6 @@
 //! Live loopback integration tests verifying upgraded `native_net_misc_routes`,
 //! `native_zai_routes`, `native_freebuff_routes`, and `native_core_ui_routes` executors
 //! with zero Bun worker and zero mock stubs.
-use super::agent_journal::AgentJournal;
 use super::dashboard_auth::LoginGate;
 use super::http::Backend;
 use super::mcp_hub::McpHub;
@@ -137,9 +136,6 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         selector: Arc::new(RouteSelector::default()),
         providers: providers.clone(),
         mcp: Arc::new(McpHub::default()),
-        agent: Arc::new(Mutex::new(
-            AgentJournal::open(&dir.path().join("agent")).unwrap(),
-        )),
         events: EventLogbook::default(),
         metrics: super::native_metrics::MetricsStore::default(),
         notifier: Notifier::default(),
@@ -471,28 +467,6 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
     assert_eq!(live_metrics["inputTokens"], 20);
     assert_eq!(live_metrics["outputTokens"], 10);
     assert_eq!(live_metrics["byStatus"].as_array().unwrap().len(), 1);
-
-    // Agent git inspection requires explicit consent; cancel returns ok.
-    let git_unconfirmed = client
-        .post(format!("{base}/admin/agent/session/git"))
-        .header("authorization", auth)
-        .json(&json!({ "id": "s1" }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(git_unconfirmed.status(), 400);
-    let ag_cancel: Value = client
-        .post(format!("{base}/admin/agent/session/cancel"))
-        .header("authorization", auth)
-        .json(&json!({ "id": "s1" }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(ag_cancel["ok"], true);
-    assert_eq!(ag_cancel["canceled"], true);
 
     // Real /admin/relays/report and /admin/deepai/routing/fix (no nativePending).
     let rep: Value = client

@@ -5,7 +5,6 @@ mod admin_crud;
 mod admin_read;
 mod admin_write;
 mod admission;
-mod agent_journal;
 mod assets;
 mod attempt;
 mod aux_http;
@@ -57,16 +56,7 @@ mod native_acme;
 #[cfg(test)]
 mod native_acme_tests;
 mod native_admin_routes;
-mod native_agent_approvals;
-mod native_agent_changes;
-mod native_agent_events;
-mod native_agent_exec;
-mod native_agent_inbox;
-mod native_agent_loop;
-mod native_agent_routes;
 mod native_ui_dispatch;
-mod native_agent_terminal;
-mod native_agent_tools;
 mod checklist_policy;
 mod native_readiness;
 mod native_workspace;
@@ -75,10 +65,6 @@ mod native_retry;
 mod native_host;
 mod native_merge;
 mod native_request_log;
-mod native_agent_input;
-mod native_agent_retry;
-mod native_agent_turn;
-mod native_agent_ui_routes;
 #[cfg(test)]
 mod native_batch2_tests;
 mod native_captcha_cards;
@@ -378,7 +364,7 @@ impl Gateway {
                 url: format!("http://{address}"),
                 client,
             };
-            let router = native_mode::build_native_router(backend, &profile.join("agent"), keys)?;
+            let router = native_mode::build_native_router(backend, keys)?;
             native_tls_server::register_router(router.clone());
             if !smoke {
                 let tls_state_dir = profile.join("state");

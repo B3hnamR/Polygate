@@ -5,7 +5,6 @@
 use super::admin_crud;
 use super::admin_read;
 use super::admin_write;
-use super::agent_journal::AgentJournal;
 use super::dashboard_auth::{self, LoginGate};
 use super::http::Backend;
 use super::mcp_hub::McpHub;
@@ -38,7 +37,6 @@ pub struct StandaloneState {
     pub selector: Arc<RouteSelector>,
     pub providers: Arc<ProviderRegistry>,
     pub mcp: Arc<McpHub>,
-    pub agent: Arc<Mutex<AgentJournal>>,
     pub events: EventLogbook,
     pub metrics: MetricsStore,
     pub notifier: Notifier,
@@ -396,115 +394,6 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
     if method == Method::GET && path == "/admin/events" {
         return super::native_admin_ext::events_json(&state, parts.uri.query().unwrap_or(""));
     }
-    if method == Method::GET && path == "/admin/agent/rules" {
-        let sid=super::native_agent_events::parse_query_param(parts.uri.query().unwrap_or(""),"id").unwrap_or_default();
-        return super::native_agent_ui_routes::rules_response(&state,&sid);
-    }
-    if method == Method::GET && path == "/admin/agent/events" {
-        let sid = super::native_agent_events::parse_query_param(
-            parts.uri.query().unwrap_or(""),
-            "id",
-        )
-        .unwrap_or_default();
-        return super::native_agent_events::sse_response(state.backend.state_dir.clone(), sid);
-    }
-    if method == Method::GET && path == "/admin/agent/trust" {
-        let folder = super::native_agent_events::parse_query_param(
-            parts.uri.query().unwrap_or(""),
-            "folder",
-        )
-        .unwrap_or_default();
-        return super::direct::json_response(
-            StatusCode::OK,
-            super::native_agent_ui_routes::trust_report_json(&state, &folder),
-        );
-    }
-    if method == Method::GET && path == "/admin/agent/session/changes" {
-        let sid = super::native_agent_events::parse_query_param(
-            parts.uri.query().unwrap_or(""),
-            "id",
-        )
-        .unwrap_or_default();
-        return super::direct::json_response(
-            StatusCode::OK,
-            super::native_agent_changes::list_changes(&state.backend.state_dir, &sid),
-        );
-    }
-    if method == Method::GET && path == "/admin/agent/session/terminal" {
-        let sid = super::native_agent_events::parse_query_param(
-            parts.uri.query().unwrap_or(""),
-            "id",
-        )
-        .unwrap_or_default();
-        return super::direct::json_response(
-            StatusCode::OK,
-            super::native_agent_terminal::state_json(&sid),
-        );
-    }
-    if method == Method::GET && path == "/admin/agent/session" {
-        let sid = super::native_agent_events::parse_query_param(
-            parts.uri.query().unwrap_or(""),
-            "id",
-        )
-        .unwrap_or_default();
-        let (epoch, before) =
-            super::native_agent_events::current_boundary(&state.backend.state_dir, &sid);
-        let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-        let info = s
-            .pointer("/agent/sessions")
-            .and_then(Value::as_array)
-            .and_then(|arr| {
-                arr.iter()
-                    .find(|x| x.get("id").and_then(Value::as_str) == Some(sid.as_str()))
-            })
-            .cloned()
-            .unwrap_or_else(|| json!({ "id": sid }));
-        let approvals: Vec<Value> = s
-            .pointer("/agent/approvals")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter(|r| {
-                        sid.is_empty() || r.get("session").and_then(Value::as_str) == Some(&sid)
-                    })
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        let messages: Vec<Value> =
-            super::native_agent_events::get_messages_with_live(&state.backend.state_dir, &sid)
-                .into_iter()
-                .map(super::native_agent_events::project_message)
-                .collect();
-        let busy = super::native_agent_turn::is_busy(&sid);
-        let pending = super::native_agent_approvals::list_pending(&sid);
-        let (_, after) =
-            super::native_agent_events::current_boundary(&state.backend.state_dir, &sid);
-        return super::direct::json_response(
-            StatusCode::OK,
-            json!({
-                "id": sid,
-                "session": info,
-                "messages": messages,
-                "items": messages,
-                "inbox": super::native_agent_inbox::list_inbox(&sid),
-                "recording": [],
-                "paused": "",
-                "approvals": approvals,
-                "todos": [],
-                "pending": pending,
-                "busy": busy, "busySince": super::native_agent_events::busy_since(&state.backend.state_dir, &sid),
-                "reconnect": {
-                    "epoch": epoch,
-                    "before": before,
-                    "after": after,
-                    "stream": 1,
-                    "connected": true,
-                    "interrupted": false,
-                },
-            }),
-        );
-    }
     if method == Method::GET && path == "/admin/zai/captcha-cards" {
         let kind = parts
             .uri
@@ -627,28 +516,6 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
                 .unwrap_or_else(|| json!([]))
         };
         return super::direct::json_response(StatusCode::OK, json!({ "id": id, "logs": logs }));
-    }
-    if method == Method::GET && path == "/admin/agent/session/forms" {
-        let id = parts
-            .uri
-            .query()
-            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("id=")))
-            .unwrap_or("");
-        let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-        let forms: Vec<Value> = s
-            .get("agent")
-            .and_then(|a| a.get("forms"))
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter(|r| {
-                        id.is_empty() || r.get("session").and_then(Value::as_str) == Some(id)
-                    })
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        return super::direct::json_response(StatusCode::OK, json!({ "forms": forms }));
     }
     if method == Method::GET && path == "/admin/metrics" {
         let q = parts.uri.query().unwrap_or("");
