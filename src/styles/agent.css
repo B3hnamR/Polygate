@@ -1,8 +1,5 @@
 /* The Agent (src/agent.tsx): the whole window. Sessions of every folder on the left, one conversation column in the middle, and the
    mode and model as small buttons in the message box, like a desktop chat app. */
-.nav-agent{display:flex;align-items:center;gap:11px;margin:0 16px 16px 0;padding:11px 12px;border:1px solid color-mix(in srgb,var(--rail-ink) 24%,transparent);border-radius:var(--r-md);background:color-mix(in srgb,var(--rail-ink) 9%,transparent);color:var(--rail-ink);font:600 var(--fs-base)/1.2 var(--font);text-align:left;transition:background 140ms}
-.nav-agent:hover{background:color-mix(in srgb,var(--rail-ink) 17%,transparent)}.nav-agent>span{flex:1;min-width:0}.nav-agent small{color:var(--rail-ink2);font:500 var(--fs-xs)/1.3 var(--font);margin-top:2px}
-@media(max-width:850px){.nav-agent{justify-content:center;margin:0 8px 14px 0;padding:12px 8px}.nav-agent>span,.nav-agent>svg:last-child{display:none}}
 .ag-app{position:fixed;inset:0;display:grid;grid-template-columns:276px minmax(0,1fr);grid-template-rows:minmax(0,1fr);height:100dvh;overflow:hidden;background:var(--canvas);color:var(--text)}
 .ag-app .truncate{min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ag-side{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line);background:var(--surface)}

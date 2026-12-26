@@ -81,3 +81,8 @@
 .key-dialog .key-tools{margin-top:0;padding-top:0;border-top:0}
 .key-secret{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 14px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--canvas)}
 .key-secret code{flex:1;min-width:0;font-family:var(--mono);font-size:var(--fs-md);color:var(--text);overflow-wrap:anywhere;user-select:all}
+.ag-fonts{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px}
+.ag-font{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-lg);background:transparent;color:var(--text);text-align:start;cursor:pointer;transition:border-color 120ms,background 120ms}
+.ag-font:hover{border-color:var(--line-strong);background:var(--hover)}.ag-font.chosen{border-color:var(--accent-line);background:var(--accent-soft)}
+.ag-font-name{display:flex;align-items:center;gap:6px;font-size:var(--fs-md);font-weight:600}.ag-font-name svg{color:var(--accent)}
+.ag-font-sample{font-size:var(--fs-sm);line-height:1.5;color:var(--text-secondary)}.ag-font small{font-size:var(--fs-2xs);color:var(--muted);font-family:var(--font)}

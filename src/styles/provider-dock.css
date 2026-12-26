@@ -79,3 +79,6 @@
 .zai-bar>span.warn{background:var(--red)}
 .zai-err-foot{margin-top:8px}
 .zai-err-list{margin:6px 0 0;padding-left:16px;font-size:var(--fs-2xs);color:var(--muted)}
+.nav-agent{display:flex;align-items:center;gap:11px;margin:0 16px 16px 0;padding:11px 12px;border:1px solid color-mix(in srgb,var(--rail-ink) 24%,transparent);border-radius:var(--r-md);background:color-mix(in srgb,var(--rail-ink) 9%,transparent);color:var(--rail-ink);font:600 var(--fs-base)/1.2 var(--font);text-align:left;transition:background 140ms}
+.nav-agent:hover{background:color-mix(in srgb,var(--rail-ink) 17%,transparent)}.nav-agent>span{flex:1;min-width:0}.nav-agent small{color:var(--rail-ink2);font:500 var(--fs-xs)/1.3 var(--font);margin-top:2px}
+@media(max-width:850px){.nav-agent{justify-content:center;margin:0 8px 14px 0;padding:12px 8px}.nav-agent>span,.nav-agent>svg:last-child{display:none}}

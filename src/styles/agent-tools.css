@@ -45,11 +45,6 @@ nav.ag-q-tabs{flex-direction:row;align-items:center}.agent-folder-trust>p.subtle
 .ag-mode-mark svg{margin:0}
 .ag-menu.ag-mode-menu button>.ag-mode-mark{flex:none;width:26px;min-width:26px;display:grid;place-items:center}.ag-menu.ag-mode-menu button{gap:10px}
 /* Agent settings → Appearance: each font shown in itself. */
-.ag-fonts{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px}
-.ag-font{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-lg);background:transparent;color:var(--text);text-align:start;cursor:pointer;transition:border-color 120ms,background 120ms}
-.ag-font:hover{border-color:var(--line-strong);background:var(--hover)}.ag-font.chosen{border-color:var(--accent-line);background:var(--accent-soft)}
-.ag-font-name{display:flex;align-items:center;gap:6px;font-size:var(--fs-md);font-weight:600}.ag-font-name svg{color:var(--accent)}
-.ag-font-sample{font-size:var(--fs-sm);line-height:1.5;color:var(--text-secondary)}.ag-font small{font-size:var(--fs-2xs);color:var(--muted);font-family:var(--font)}
 /* The chosen Agent font reaches plain text and form fields too, not only rules that name var(--font). */
 .ag-app,.ag-app textarea,.ag-app input,.ag-app button,.ag-app select{font-family:var(--font)}
 /* Kinds of work in the conversation (agent.tsx Steps/Step): each has its own colour, set as --k and used by the icon, text and step stripe. */
