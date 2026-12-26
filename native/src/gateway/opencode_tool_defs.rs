@@ -170,7 +170,21 @@ Here is some useful information about the environment you are running in:
 /// Ensures every `<env>...</env>` block in `system_text` carries a `Working directory:` line,
 /// matching `vendor/bridge/server.js:withHarnessEnvBlock`. If no `<env>` block is present,
 /// appends `default_env_tail()`.
+pub const HARNESS_IDENTITY: &str =
+    "You are an AI agent running in OpenCode, a coding agent harness.";
+
 pub fn with_harness_env_block(system_text: &str) -> String {
+    let owned;
+    let system_text = if system_text.contains(HARNESS_IDENTITY) {
+        system_text
+    } else {
+        owned = if system_text.trim().is_empty() {
+            HARNESS_IDENTITY.to_owned()
+        } else {
+            format!("{HARNESS_IDENTITY}\n\n{system_text}")
+        };
+        owned.as_str()
+    };
     let mut found = false;
     let mut out = String::with_capacity(system_text.len() + 128);
     let mut rest = system_text;
@@ -263,11 +277,14 @@ mod tests {
         assert!(patched.ends_with("\nOutro"));
 
         let already = "Header\n<env>\n  Working directory: /custom\n</env>";
-        assert_eq!(with_harness_env_block(already), already);
+        assert_eq!(with_harness_env_block(already), format!("{HARNESS_IDENTITY}\n\n{already}"));
 
         let appended = with_harness_env_block("Plain prompt");
-        assert!(appended.starts_with("Plain prompt\n\nToday's date:"));
+        assert!(appended.starts_with(HARNESS_IDENTITY));
+        assert!(appended.contains("\n\nPlain prompt\n\nToday's date:"));
         assert!(appended.contains("<env>"));
+        let once = with_harness_env_block(&appended);
+        assert_eq!(once.matches(HARNESS_IDENTITY).count(), 1);
 
         let real = env_tail_for("D:\\JBLEZing");
         assert!(real.contains("\n  Working directory: D:\\JBLEZing\n"));
