@@ -61,6 +61,7 @@ pub(super) fn commit(
     // All old paths must have passed validation before cleanup is permitted.
     let mut previous = Vec::new();
     vault::read_with_refs(root, &mut previous)?;
+    super::retired::clean(&mut settings);
     let blocks = split(&mut settings)?;
     directory(&base)?;
     let mut created = Vec::<PathBuf>::new();

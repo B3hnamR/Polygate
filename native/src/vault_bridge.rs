@@ -35,6 +35,8 @@ mod compatible_error;
 mod compatible_limits;
 #[path = "providers/openai/refusal.rs"]
 mod compatible_refusal;
+#[path = "storage/retired.rs"]
+mod retired;
 #[path = "storage/crypto.rs"]
 mod crypto;
 #[path = "dashboard/auth_policy.rs"]

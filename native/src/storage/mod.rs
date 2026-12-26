@@ -7,6 +7,7 @@ pub(crate) mod models;
 mod provider_path_tests;
 mod provider_paths;
 mod vault;
+mod retired;
 #[cfg(test)]
 mod vault_parity;
 pub(crate) mod vault_smoke;
@@ -72,7 +73,8 @@ pub(crate) fn load_settings(root: &Path) -> Option<serde_json::Value> {
     Some(value)
 }
 
-pub(crate) fn save_settings(root: &Path, settings: serde_json::Value) -> io::Result<()> {
+pub(crate) fn save_settings(root: &Path, mut settings: serde_json::Value) -> io::Result<()> {
+    retired::clean(&mut settings);
     let _guard = VAULT.write().unwrap_or_else(PoisonError::into_inner);
     if let Ok(result)=ADMIN_READ.try_with(|cell|->io::Result<()>{
         let mut read=cell.borrow_mut();
@@ -112,6 +114,12 @@ pub(crate) async fn prepare(root: &Path) -> sqlx::Result<()> {
     database::prepare(root).await?;
     ensure_key(root)?;
     provider_paths::prepare(root)?;
+    if let Some(mut settings) = vault::load(root)? && retired::clean(&mut settings) {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_millis() as u64;
+        vault_write::snapshot(root, stamp)?;
+        vault_write::save(root, settings)?;
+    }
     Ok(())
 }
 

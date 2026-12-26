@@ -1,3 +1,4 @@
+import { retireWorkspace } from './storage/retired';
 import {vaultClient} from './storage/native-vault';
 import {desktopLibrary} from './native-library';
 import {drainHistory,nativeClear,nativeRecord,nativeRoute} from './storage/native-activity';
@@ -186,7 +187,7 @@ function load(): Settings {
   try {
     const loaded = { ...initialSettings(), ...noLimitDefaults(vault.load()) };
     loaded.routes = Array.isArray(loaded.routes) ? loaded.routes.filter((r: Route) => !r?.ephemeral) : initialSettings().routes;
-    return withBuiltIns(loaded);
+    return retireWorkspace(withBuiltIns(loaded));
   } catch (e: any) {
     if(e instanceof ProviderReadError || process.env.POLYGATE_V2_QUEUE)throw e;
     // The vault key and the vault no longer belong together (one was replaced or deleted) or the file is damaged. Starting with a clear message and a
