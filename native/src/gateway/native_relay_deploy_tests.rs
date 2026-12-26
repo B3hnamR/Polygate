@@ -132,7 +132,12 @@ async fn deploys_all_four_platforms_and_removes_over_loopback() {
         verify_attempts: 1,
         worker_streak: 1,
     };
-    let client = reqwest::Client::new();
+    // Deployment replies contain public-looking hostnames. Keep all verification
+    // requests on this mock server, including HTTPS CONNECT attempts.
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .proxy(reqwest::Proxy::https(format!("http://{addr}")).unwrap())
+        .build().unwrap();
 
     // Vercel deploy + duplicate rejection + remove.
     let res = deploy_relay(
