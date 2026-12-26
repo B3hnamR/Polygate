@@ -9,7 +9,6 @@ use super::native_server::StandaloneState;
 use axum::{http::StatusCode, response::Response};
 use serde_json::{Map, Value, json};
 use std::time::Duration;
-use url::Url;
 
 fn ok_json(v: Value) -> Response {
     super::direct::json_response(StatusCode::OK, v)
@@ -44,6 +43,7 @@ pub(super) async fn handle_inspect(state: &StandaloneState, provider: &str, now:
         Err(e) => return err_json(StatusCode::BAD_GATEWAY, &e),
     };
     let mut catalog: Vec<Value> = Vec::new();
+    let mut catalog_errors: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::<String>::new();
     let mut account_updates: Vec<(String, Vec<String>, Map<String, Value>)> = Vec::new();
     let accounts: Vec<Value> = settings
@@ -157,25 +157,43 @@ pub(super) async fn handle_inspect(state: &StandaloneState, provider: &str, now:
             let site = a.get("site").and_then(Value::as_str).unwrap_or("intl");
             let region = if site == "cn" { "cn" } else { "global" };
             let origin = wb_origin(site, base_ov.as_deref());
-            let domain = Url::parse(&origin)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_owned))
-                .unwrap_or_default();
             let url = format!("{origin}/v3/config");
-            if let Ok(req) = native_exit_resolver::request_for_exit(
+            let req = match native_exit_resolver::request_for_exit(
                 &state.backend.client,
                 &exit,
                 reqwest::Method::GET,
                 &url,
-            ) && let Ok(resp) = req
-                .header("content-type", "application/json")
-                .header("x-domain", domain)
-                .bearer_auth(tok)
-                .timeout(Duration::from_secs(15))
-                .send()
-                .await
-                && resp.status().is_success()
-                && let Ok(doc) = resp.json::<Value>().await
+            ) {
+                Ok(r) => super::native_wb_headers::apply_catalog_headers(r, site, &uid, tok)
+                    .timeout(Duration::from_secs(15)),
+                Err(e) => {
+                    catalog_errors.push(format!("{uid}: {e}"));
+                    continue;
+                }
+            };
+            let resp = match req.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    catalog_errors.push(format!("{uid}: {e}"));
+                    continue;
+                }
+            };
+            if !resp.status().is_success() {
+                catalog_errors.push(format!("{uid}: /v3/config HTTP {}", resp.status().as_u16()));
+                continue;
+            }
+            let doc = match resp.json::<Value>().await {
+                Ok(d) => d,
+                Err(e) => {
+                    catalog_errors.push(format!("{uid}: /v3/config invalid JSON: {e}"));
+                    continue;
+                }
+            };
+            let code = doc.get("code").and_then(Value::as_i64).unwrap_or(0);
+            if code != 0 {
+                catalog_errors.push(format!("{uid}: /v3/config code {code}"));
+                continue;
+            }
             {
                 let models = doc
                     .pointer("/data/models")
@@ -213,6 +231,10 @@ pub(super) async fn handle_inspect(state: &StandaloneState, provider: &str, now:
                 }
             }
         }
+    }
+
+    if catalog.is_empty() && !catalog_errors.is_empty() {
+        return err_json(StatusCode::BAD_GATEWAY, &catalog_errors.join("; "));
     }
 
     if !account_updates.is_empty()
