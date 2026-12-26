@@ -64,6 +64,7 @@ mod native_agent_exec;
 mod native_agent_inbox;
 mod native_agent_loop;
 mod native_agent_routes;
+mod native_ui_dispatch;
 mod native_agent_terminal;
 mod native_agent_tools;
 mod checklist_policy;
