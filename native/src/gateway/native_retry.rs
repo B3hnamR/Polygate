@@ -25,3 +25,8 @@ pub fn received(status: u16, header: Option<&str>) {
         wait.set((status, seconds));
     });
 }
+
+/// A dispatch can report a different final status after an internal retry.
+pub fn matching_wait(status: u16, (observed, seconds): (u16, u64)) -> u64 {
+    if status == observed { seconds } else { 0 }
+}

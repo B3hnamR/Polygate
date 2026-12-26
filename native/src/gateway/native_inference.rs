@@ -577,39 +577,13 @@ pub(super) async fn handle(
                     last = upstream_refusal(status, message);
                     let is_oc_limit =
                         status == 429 && super::native_routing::opencode_free_limit(&text);
-                    let raw_wait = if wait_status == status { wait } else { 0 };
-                    let pool_active = (candidate_route == "surfshark"
-                        && super::surfshark_opencode_pool::is_active())
-                        || (candidate_route == "tor" && super::tor_opencode_pool::is_active());
-                    let pool_ready = if candidate_route == "surfshark"
-                        && super::surfshark_opencode_pool::is_active()
-                    {
-                        super::surfshark_opencode_pool::ready_count(
-                            super::native_vpn_common::ExitScope::OpenCode,
-                        )
-                    } else if candidate_route == "tor" && super::tor_opencode_pool::is_active() {
-                        super::tor_opencode_pool::ready_count(
-                            super::native_vpn_common::ExitScope::OpenCode,
-                        )
-                    } else {
-                        0
-                    };
-                    let effective_wait = clamp_retry_after_for_route(
-                        candidate_route,
-                        status,
-                        raw_wait,
-                        pool_active,
-                        pool_ready,
-                    );
-                    if effective_wait > 0 {
-                        last.retry_after = effective_wait;
-                        attempt.retry_after = effective_wait;
-                    }
+                    last.retry_after = super::native_retry::matching_wait(status, (wait_status, wait));
+                    attempt.retry_after = last.retry_after;
                     attempt.refused(
                         status,
                         &last.message,
                         &text,
-                        exhausted || kilo_addr_limit || is_oc_limit,
+                        last.retry_after == 0 && (exhausted || kilo_addr_limit || is_oc_limit),
                     );
                     if kilo_addr_limit {super::native_route_plan::limit_kilo(candidate_route,now);}
                     if kilo_addr_limit && route_idx >= route_ids.len() {
@@ -618,6 +592,13 @@ pub(super) async fn handle(
                             (now + super::kilo_service::KILO_LIMIT_PAUSE_MS) as f64,
                             "Kilo free address limit reached",
                         );
+                    }
+                    // Respect explicit backoff across this provider's models and routes.
+                    if last.retry_after > 0 {
+                        limited.insert(model.provider_id.clone());
+                        log.lock().unwrap_or_else(|e|e.into_inner()).skip(&model.id,last.status.as_u16(),&last.message);
+                        skipped_models.push(model.id.clone());
+                        break;
                     }
                     // If the model rejects images, retry once with image parts replaced by a note.
                     if needs.images
@@ -819,23 +800,6 @@ pub(super) async fn handle(
     refusal_response(Some(protocol), &last)
 }
 
-/// Never forward multi-hour upstream IP-reset `Retry-After` waits (e.g. 4343s) on
-/// rotating VPN/proxy groups, so coding clients like Kilo Code retry quickly instead of stalling.
-fn clamp_retry_after_for_route(
-    route_id: &str,
-    status: u16,
-    upstream_wait: u64,
-    pool_active: bool,
-    pool_ready: usize,
-) -> u64 {
-    let rotating = matches!(route_id, "surfshark" | "psiphon" | "proxy-pool") || pool_active;
-    if rotating && status == 429 {
-        let cap = if pool_active && pool_ready > 0 { 3 } else { 10 };
-        return upstream_wait.min(cap);
-    }
-    upstream_wait
-}
-
 fn should_trim_tools_on_refusal(
     exhausted: bool,
     is_oc_limit: bool,
@@ -851,15 +815,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clamps_retry_after_on_rotating_routes_and_keeps_direct_wait() {
-        assert_eq!(clamp_retry_after_for_route("surfshark", 429, 4343, true, 9), 3);
-        assert_eq!(clamp_retry_after_for_route("surfshark", 429, 4343, true, 0), 10);
-        assert_eq!(clamp_retry_after_for_route("surfshark", 429, 4343, false, 0), 10);
-        assert_eq!(clamp_retry_after_for_route("psiphon", 429, 4343, false, 0), 10);
-        assert_eq!(clamp_retry_after_for_route("proxy-pool", 429, 4343, false, 0), 10);
-        assert_eq!(clamp_retry_after_for_route("surfshark", 429, 2, true, 9), 2);
-        assert_eq!(clamp_retry_after_for_route("direct", 429, 4343, false, 0), 4343);
-        assert_eq!(clamp_retry_after_for_route("surfshark", 503, 120, true, 9), 120);
+    fn preserves_provider_wait_in_client_response() {
+        let mut refusal = upstream_refusal(429, "limited".into());
+        refusal.retry_after = super::super::native_retry::matching_wait(429, (429, 4343));
+        assert_eq!(refusal_response(None, &refusal).headers()[header::RETRY_AFTER], "4343");
+        assert_eq!(super::super::native_retry::matching_wait(503, (429, 4343)), 0);
     }
 
     #[test]
