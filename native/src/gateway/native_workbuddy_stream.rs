@@ -78,17 +78,25 @@ fn sse_data(block: &str) -> String {
         .join("\n")
 }
 
-fn extract_inline_error(data: &str) -> Option<String> {
-    let obj: Value = serde_json::from_str(data.trim()).ok()?;
+fn json_inline_error(text: &str) -> Option<String> {
+    let obj: Value = serde_json::from_str(text.trim()).ok()?;
     let ev_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
     if ev_type == "error"
         || obj
             .get("error")
             .is_some_and(|v| !v.is_null() && v != &Value::Bool(false))
+        || obj
+            .get("code")
+            .and_then(Value::as_i64)
+            .is_some_and(|c| c != 0)
     {
-        return Some(data.to_owned());
+        return Some(text.to_owned());
     }
     None
+}
+
+fn extract_inline_error(data: &str) -> Option<String> {
+    json_inline_error(data)
 }
 
 pub type StreamReject = Box<(u16, String, AccountLease)>;
@@ -112,8 +120,24 @@ pub async fn inspect_and_stream(
             return Err(Box::new((502, text, lease)));
         }
         let body = if text.trim_start().starts_with("data:") {
+            if let Some(err_raw) = json_inline_error(&sse_data(&text)) {
+                let st = if is_exhausted_error(0, &err_raw) {
+                    402
+                } else {
+                    502
+                };
+                return Err(Box::new((st, err_raw, lease)));
+            }
             text
         } else {
+            if let Some(err_raw) = json_inline_error(&text) {
+                let st = if is_exhausted_error(0, &err_raw) {
+                    402
+                } else {
+                    502
+                };
+                return Err(Box::new((st, err_raw, lease)));
+            }
             match super::native_reply::json_as_stream(&text) {
                 Ok(sse) => sse,
                 Err(e) => return Err(Box::new((502, e, lease))),
@@ -192,7 +216,12 @@ pub async fn inspect_and_stream(
     impl<S> Drop for RelayState<S> {
         fn drop(&mut self) {
             if let Some(l) = self.lease.take() {
-                l.finish_ok(self.now_ms);
+                if self.done {
+                    l.finish_ok(self.now_ms);
+                } else {
+                    // Consumer cancelled mid-stream: release without counting a success.
+                    l.finish_fail(499, false, 0, self.now_ms);
+                }
             }
         }
     }
