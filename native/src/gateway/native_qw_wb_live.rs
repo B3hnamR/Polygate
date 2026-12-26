@@ -228,7 +228,12 @@ pub async fn handle_async_action(
                 reqwest::Method::POST,
                 &url,
             ) {
-                Ok(r) => r.header("content-type", "application/json").body("{}"),
+                Ok(r) => super::native_wb_headers::apply_login_headers(
+                    r.body("{}"),
+                    site,
+                    super::native_wb_headers::LoginEndpoint::State,
+                    None,
+                ),
                 Err(e) => return Some(err_json(StatusCode::BAD_GATEWAY, &e)),
             };
             let resp = match req.send().await {
@@ -274,7 +279,10 @@ pub async fn handle_async_action(
                     token: None,
                 },
             );
-            Some(ok_json(json!({ "url": auth_url, "state": local_id })))
+            Some(ok_json(json!({
+                "url": super::native_wb_headers::decorate_auth_url(auth_url, site, &local_id),
+                "state": local_id
+            })))
         }
         ("workbuddy", "poll") => {
             let sid = val.get("state").and_then(Value::as_str).unwrap_or("");
@@ -310,7 +318,15 @@ pub async fn handle_async_action(
                     &exit,
                     reqwest::Method::GET,
                     &url,
-                ) else {
+                )
+                .map(|r| {
+                    super::native_wb_headers::apply_login_headers(
+                        r,
+                        &pend.site,
+                        super::native_wb_headers::LoginEndpoint::Token,
+                        None,
+                    )
+                }) else {
                     state
                         .providers
                         .workbuddy_login
@@ -369,6 +385,14 @@ pub async fn handle_async_action(
             );
             let Ok(req) =
                 native_exit_resolver::request_for_exit(client, &exit, reqwest::Method::GET, &url)
+                    .map(|r| {
+                        super::native_wb_headers::apply_login_headers(
+                            r,
+                            &pend.site,
+                            super::native_wb_headers::LoginEndpoint::Account,
+                            Some(access),
+                        )
+                    })
             else {
                 state
                     .providers
@@ -376,7 +400,7 @@ pub async fn handle_async_action(
                     .finish_busy(sid, tok_obj, false);
                 return Some(err_json(StatusCode::BAD_GATEWAY, "Route error"));
             };
-            let Ok(resp) = req.bearer_auth(access).send().await else {
+            let Ok(resp) = req.send().await else {
                 state
                     .providers
                     .workbuddy_login
