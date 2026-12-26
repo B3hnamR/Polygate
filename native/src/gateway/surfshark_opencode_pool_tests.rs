@@ -1,7 +1,7 @@
 //! Unit tests for Surfshark OpenCode Auto-Pool v2.
 use super::*;
 
-static TEST_LOCK: Mutex<()> = Mutex::new(());
+use super::super::native_route_dispatch_tests::VPN_TEST_LOCK;
 
 fn make_spec(id: &str) -> ServerSpec {
     ServerSpec {
@@ -37,7 +37,7 @@ fn test_node(id: &str, port: u16, ip: &str, role: NodeRole, latency_ms: u64) -> 
 
 #[test]
 fn active_standby_latency_sort_and_strict_opencode_pick() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = VPN_TEST_LOCK.blocking_lock();
     stop_sync();
     {
         let mut rt = runtime().lock().unwrap();
@@ -114,7 +114,7 @@ fn region_deck_full_catalog_traversal_and_wrap() {
 
 #[test]
 fn subnet_dedup_and_burned_tracking() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = VPN_TEST_LOCK.blocking_lock();
     stop_sync();
     assert_eq!(subnet_24("185.153.151.42").as_deref(), Some("185.153.151"));
     assert_eq!(subnet_24(" 10.20.30.40 ").as_deref(), Some("10.20.30"));
@@ -160,7 +160,7 @@ fn backoff_escalation_and_probe_model_selection() {
 
 #[test]
 fn cfg_clamping_and_header_summary() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = VPN_TEST_LOCK.blocking_lock();
     stop_sync();
     assert!(header_summary().is_none());
     assert_eq!(cfg_size(&json!({ "surfsharkOpencodePool": { "size": 99 } })), MAX_POOL_SIZE);
@@ -186,7 +186,7 @@ fn cfg_clamping_and_header_summary() {
 
 #[tokio::test]
 async fn kill_untracked_locked_releases_port_without_deadlock() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = VPN_TEST_LOCK.lock().await;
     stop_sync();
     let dir = tempfile::tempdir().unwrap();
     let conf = dir.path().join("dummy.conf");
@@ -209,7 +209,7 @@ async fn kill_untracked_locked_releases_port_without_deadlock() {
 
 #[test]
 fn consecutive_sweep_misses_resets_on_working_insert() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = VPN_TEST_LOCK.blocking_lock();
     stop_sync();
     {
         let mut rt = runtime().lock().unwrap();
@@ -226,7 +226,7 @@ fn consecutive_sweep_misses_resets_on_working_insert() {
 
 #[tokio::test]
 async fn demoted_live_active_sets_drain_grace_and_skips_park() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = VPN_TEST_LOCK.lock().await;
     stop_sync();
     let child = tokio::process::Command::new(if cfg!(windows) { "cmd" } else { "sleep" })
         .args(if cfg!(windows) { vec!["/c", "ping -n 10 127.0.0.1 >nul"] } else { vec!["10"] })
@@ -322,7 +322,7 @@ fn initial_backoff_only_on_all_transient_and_failure_summary() {
 
 #[tokio::test]
 async fn demote_non_active_kills_tunnel_immediately() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = VPN_TEST_LOCK.lock().await;
     stop_sync();
     let spawn_dummy = || {
         tokio::process::Command::new(if cfg!(windows) { "cmd" } else { "sleep" })
@@ -386,7 +386,7 @@ async fn demote_non_active_kills_tunnel_immediately() {
 
 #[tokio::test]
 async fn long_chat_session_simulation_with_failover_and_drain() {
-    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = VPN_TEST_LOCK.lock().await;
     stop_sync();
     let dir = tempfile::tempdir().unwrap();
     let spawn_dummy = || {
@@ -476,6 +476,7 @@ async fn long_chat_session_simulation_with_failover_and_drain() {
 #[tokio::test]
 #[ignore = "live Surfshark + OpenCode diagnostic; reads %LOCALAPPDATA%\\Polygate-v2\\state read-only"]
 async fn live_diagnose_surfshark_auto_pool() {
+    let _guard = VPN_TEST_LOCK.lock().await;
     use crate::gateway::agent_journal::AgentJournal;
     use crate::gateway::dashboard_auth::LoginGate;
     use crate::gateway::http::Backend;
