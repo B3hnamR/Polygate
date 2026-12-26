@@ -207,6 +207,14 @@ impl PoolCoordinator {
             .map_or(0, |g| g.accounts.values().map(|a| a.in_flight).sum())
     }
 
+    #[cfg(test)]
+    pub(super) fn test_account(&self, id: &str) -> Option<PoolAccount> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.accounts.get(id).cloned())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn scheduled(
         &self,

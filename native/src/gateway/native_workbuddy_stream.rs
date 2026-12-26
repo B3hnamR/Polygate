@@ -10,6 +10,7 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 
 const MAX_FIRST_EVENT_BYTES: usize = 64 * 1024;
+const MAX_MID_EVENT_BYTES: usize = 256 * 1024;
 
 pub fn site_origin(site: &str) -> Option<(&'static str, &'static str)> {
     match site {
@@ -50,8 +51,7 @@ pub fn is_exhausted_error(status: u16, text: &str) -> bool {
         || lower.contains("tm.00001050")
 }
 
-fn find_sse_boundary(text: &str) -> Option<(usize, usize)> {
-    let bytes = text.as_bytes();
+fn find_sse_boundary_bytes(bytes: &[u8]) -> Option<(usize, usize)> {
     let mut i = 0;
     while i + 1 < bytes.len() {
         if bytes[i] == b'\n' && bytes[i + 1] == b'\n' {
@@ -70,12 +70,39 @@ fn find_sse_boundary(text: &str) -> Option<(usize, usize)> {
     None
 }
 
+fn utf8_safe_prefix_len(bytes: &[u8]) -> usize {
+    match std::str::from_utf8(bytes) {
+        Ok(_) => bytes.len(),
+        Err(e) => {
+            if e.error_len().is_none() {
+                e.valid_up_to()
+            } else {
+                bytes.len()
+            }
+        }
+    }
+}
+
 fn sse_data(block: &str) -> String {
     block
         .lines()
         .filter_map(|l| l.strip_prefix("data:").map(|r| r.trim_start_matches(' ')))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn is_error_code(code: &Value) -> bool {
+    if let Some(n) = code.as_i64() {
+        return n != 0;
+    }
+    if let Some(s) = code.as_str() {
+        let t = s.trim();
+        return !t.is_empty()
+            && t != "0"
+            && !t.eq_ignore_ascii_case("ok")
+            && !t.eq_ignore_ascii_case("success");
+    }
+    false
 }
 
 fn json_inline_error(text: &str) -> Option<String> {
@@ -85,10 +112,7 @@ fn json_inline_error(text: &str) -> Option<String> {
         || obj
             .get("error")
             .is_some_and(|v| !v.is_null() && v != &Value::Bool(false))
-        || obj
-            .get("code")
-            .and_then(Value::as_i64)
-            .is_some_and(|c| c != 0)
+        || obj.get("code").is_some_and(is_error_code)
     {
         return Some(text.to_owned());
     }
@@ -97,6 +121,44 @@ fn json_inline_error(text: &str) -> Option<String> {
 
 fn extract_inline_error(data: &str) -> Option<String> {
     json_inline_error(data)
+}
+
+fn is_terminal_sse(data: &str) -> bool {
+    let trimmed = data.trim();
+    if trimmed == "[DONE]" {
+        return true;
+    }
+    let Ok(obj) = serde_json::from_str::<Value>(trimmed) else {
+        return false;
+    };
+    if obj
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        .is_some_and(|r| !r.is_empty())
+    {
+        return true;
+    }
+    matches!(
+        obj.get("type").and_then(Value::as_str),
+        Some("response.completed" | "message_stop")
+    )
+}
+
+fn fail_inline_error(lease: AccountLease, err_raw: String) -> StreamReject {
+    let st = if is_exhausted_error(0, &err_raw) {
+        402
+    } else {
+        502
+    };
+    Box::new((st, err_raw, lease))
+}
+
+fn mark_inline_error(lease: &mut Option<AccountLease>, err_raw: &str, now_ms: u64) {
+    if let Some(l) = lease.take() {
+        let exhausted = is_exhausted_error(0, err_raw);
+        let st = if exhausted { 402 } else { 502 };
+        l.finish_fail(st, exhausted, 0, now_ms);
+    }
 }
 
 pub type StreamReject = Box<(u16, String, AccountLease)>;
@@ -121,22 +183,12 @@ pub async fn inspect_and_stream(
         }
         let body = if text.trim_start().starts_with("data:") {
             if let Some(err_raw) = json_inline_error(&sse_data(&text)) {
-                let st = if is_exhausted_error(0, &err_raw) {
-                    402
-                } else {
-                    502
-                };
-                return Err(Box::new((st, err_raw, lease)));
+                return Err(fail_inline_error(lease, err_raw));
             }
             text
         } else {
             if let Some(err_raw) = json_inline_error(&text) {
-                let st = if is_exhausted_error(0, &err_raw) {
-                    402
-                } else {
-                    502
-                };
-                return Err(Box::new((st, err_raw, lease)));
+                return Err(fail_inline_error(lease, err_raw));
             }
             match super::native_reply::json_as_stream(&text) {
                 Ok(sse) => sse,
@@ -148,15 +200,16 @@ pub async fn inspect_and_stream(
     }
 
     let mut stream = response.bytes_stream();
-    let mut buf = String::new();
+    let mut raw_buf = Vec::<u8>::new();
     let mut initial_out = Vec::<u8>::new();
     let mut decided = false;
+    let mut saw_terminal = false;
 
-    while !decided && buf.len() < MAX_FIRST_EVENT_BYTES {
+    while !decided && raw_buf.len() < MAX_FIRST_EVENT_BYTES {
         let next = stream.next().await;
         let eof = match next {
             Some(Ok(chunk)) => {
-                buf.push_str(&String::from_utf8_lossy(&chunk));
+                raw_buf.extend_from_slice(&chunk);
                 false
             }
             Some(Err(e)) => {
@@ -168,37 +221,43 @@ pub async fn inspect_and_stream(
             }
             None => true,
         };
-        while let Some((idx, sep)) = find_sse_boundary(&buf) {
-            let block = buf[..idx].to_owned();
-            buf = buf[idx + sep..].to_owned();
+        while let Some((idx, sep)) = find_sse_boundary_bytes(&raw_buf) {
+            let frame_bytes = raw_buf[..idx].to_vec();
+            raw_buf.drain(..idx + sep);
+            let block = String::from_utf8_lossy(&frame_bytes);
             let data = sse_data(&block);
             if data.trim().is_empty() {
                 continue;
             }
             if let Some(err_raw) = extract_inline_error(&data) {
-                let st = if is_exhausted_error(0, &err_raw) {
-                    402
-                } else {
-                    502
-                };
-                return Err(Box::new((st, err_raw, lease)));
+                return Err(fail_inline_error(lease, err_raw));
             }
-            initial_out.extend_from_slice(format!("{block}\n\n").as_bytes());
+            if is_terminal_sse(&data) {
+                saw_terminal = true;
+            }
+            initial_out.extend_from_slice(&frame_bytes);
+            initial_out.extend_from_slice(b"\n\n");
             decided = true;
             break;
         }
         if eof && !decided {
-            if !buf.trim().is_empty() {
-                let data = sse_data(&buf);
+            if !raw_buf.is_empty() {
+                let block = String::from_utf8_lossy(&raw_buf);
+                let data = sse_data(&block);
                 if let Some(err_raw) = extract_inline_error(&data) {
-                    let st = if is_exhausted_error(0, &err_raw) {
-                        402
-                    } else {
-                        502
-                    };
-                    return Err(Box::new((st, err_raw, lease)));
+                    return Err(fail_inline_error(lease, err_raw));
                 }
-                initial_out.extend_from_slice(buf.as_bytes());
+                if is_terminal_sse(&data) {
+                    saw_terminal = true;
+                }
+                initial_out.extend_from_slice(&raw_buf);
+            }
+            if initial_out.is_empty() || !saw_terminal {
+                return Err(Box::new((
+                    502,
+                    "WorkBuddy stream ended without a terminal event".to_owned(),
+                    lease,
+                )));
             }
             lease.finish_ok(now_ms);
             return Ok(Body::from(initial_out));
@@ -207,31 +266,36 @@ pub async fn inspect_and_stream(
 
     struct RelayState<S> {
         stream: S,
-        buf: String,
+        raw_buf: Vec<u8>,
         pending: Vec<u8>,
         lease: Option<AccountLease>,
         now_ms: u64,
         done: bool,
+        saw_terminal: bool,
     }
     impl<S> Drop for RelayState<S> {
         fn drop(&mut self) {
-            if let Some(l) = self.lease.take() {
-                if self.done {
+            if let Some(l) = self.lease.take()
+                && self.done
+            {
+                if self.saw_terminal {
                     l.finish_ok(self.now_ms);
                 } else {
-                    // Consumer cancelled mid-stream: release without counting a success.
-                    l.finish_fail(499, false, 0, self.now_ms);
+                    l.finish_fail(502, false, 0, self.now_ms);
                 }
             }
+            // When !self.done, consumer cancelled mid-stream: dropping `lease`
+            // runs AccountLease::drop -> pool.release() without penalizing fail_count.
         }
     }
     let state = RelayState {
         stream,
-        buf,
+        raw_buf,
         pending: initial_out,
         lease: Some(lease),
         now_ms,
         done: false,
+        saw_terminal,
     };
     let out_stream = futures_util::stream::unfold(state, |mut st| async move {
         if !st.pending.is_empty() {
@@ -244,17 +308,29 @@ pub async fn inspect_and_stream(
             return None;
         }
         loop {
-            if !st.buf.is_empty() {
-                let raw = std::mem::take(&mut st.buf);
-                if extract_inline_error(&sse_data(&raw)).is_some()
-                    && let Some(l) = st.lease.take()
-                {
-                    l.finish_fail(502, false, 0, st.now_ms);
+            if let Some((idx, sep)) = find_sse_boundary_bytes(&st.raw_buf) {
+                let mut frame_bytes = st.raw_buf[..idx].to_vec();
+                st.raw_buf.drain(..idx + sep);
+                let block = String::from_utf8_lossy(&frame_bytes);
+                let data = sse_data(&block);
+                if let Some(err_raw) = extract_inline_error(&data) {
+                    mark_inline_error(&mut st.lease, &err_raw, st.now_ms);
+                } else if is_terminal_sse(&data) {
+                    st.saw_terminal = true;
                 }
-                return Some((Ok(Bytes::from(raw)), st));
+                frame_bytes.extend_from_slice(b"\n\n");
+                return Some((Ok(Bytes::from(frame_bytes)), st));
+            }
+            if st.raw_buf.len() > MAX_MID_EVENT_BYTES {
+                let cut = utf8_safe_prefix_len(&st.raw_buf);
+                if cut > 0 {
+                    let tail = st.raw_buf.split_off(cut);
+                    let chunk = std::mem::replace(&mut st.raw_buf, tail);
+                    return Some((Ok(Bytes::from(chunk)), st));
+                }
             }
             match st.stream.next().await {
-                Some(Ok(chunk)) => st.buf.push_str(&String::from_utf8_lossy(&chunk)),
+                Some(Ok(chunk)) => st.raw_buf.extend_from_slice(&chunk),
                 Some(Err(e)) => {
                     st.done = true;
                     if let Some(l) = st.lease.take() {
@@ -264,9 +340,24 @@ pub async fn inspect_and_stream(
                     return Some((Ok(Bytes::from(format!("data: {err}\n\n"))), st));
                 }
                 None => {
+                    if !st.raw_buf.is_empty() {
+                        let tail = std::mem::take(&mut st.raw_buf);
+                        let block = String::from_utf8_lossy(&tail);
+                        let data = sse_data(&block);
+                        if let Some(err_raw) = extract_inline_error(&data) {
+                            mark_inline_error(&mut st.lease, &err_raw, st.now_ms);
+                        } else if is_terminal_sse(&data) {
+                            st.saw_terminal = true;
+                        }
+                        return Some((Ok(Bytes::from(tail)), st));
+                    }
                     st.done = true;
                     if let Some(l) = st.lease.take() {
-                        l.finish_ok(st.now_ms);
+                        if st.saw_terminal {
+                            l.finish_ok(st.now_ms);
+                        } else {
+                            l.finish_fail(502, false, 0, st.now_ms);
+                        }
                     }
                     return None;
                 }
@@ -279,6 +370,57 @@ pub async fn inspect_and_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gateway::pool_coordinator::{PoolAccount, PoolConfig, PoolCoordinator};
+    use axum::{Router, routing::get};
+    use tokio::net::TcpListener;
+
+    fn test_pool() -> PoolCoordinator {
+        let pool = PoolCoordinator::new(PoolConfig {
+            cooldown_ms: 10_000,
+            ..PoolConfig::default()
+        });
+        pool.upsert(PoolAccount {
+            id: "wb1".into(),
+            access_token: "tok".into(),
+            refresh_token: None,
+            expires_at_ms: None,
+            credits: Some(10.0),
+            paused: false,
+            disabled: false,
+            exceeded: false,
+            cooldown_until_ms: 0,
+            last_used_ms: 0,
+            in_flight: 0,
+            fail_count: 0,
+        });
+        pool
+    }
+
+    async fn serve_chunks(chunks: Vec<Vec<u8>>) -> reqwest::Response {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/sse",
+            get(move || {
+                let chunks = chunks.clone();
+                async move {
+                    let s = futures_util::stream::iter(
+                        chunks
+                            .into_iter()
+                            .map(|c| Ok::<_, std::io::Error>(Bytes::from(c))),
+                    );
+                    (
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        Body::from_stream(s),
+                    )
+                }
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        reqwest::get(format!("http://{addr}/sse")).await.unwrap()
+    }
 
     #[test]
     fn credit_exhaustion_classification() {
@@ -288,6 +430,111 @@ mod tests {
         assert!(!is_exhausted_error(429, r#"{"code":"TM.00001041"}"#));
         assert!(!is_exhausted_error(429, "rate limited"));
         assert!(!is_exhausted_error(400, "bad request"));
+    }
+
+    #[test]
+    fn inline_error_detects_string_codes_only_when_nonzero() {
+        assert!(json_inline_error(r#"{"code":"TM.00001050","msg":"no credit"}"#).is_some());
+        assert!(json_inline_error(r#"{"code":"TM.00001041","msg":"busy"}"#).is_some());
+        assert!(json_inline_error(r#"{"code":4001}"#).is_some());
+        assert!(json_inline_error(r#"{"code":"0"}"#).is_none());
+        assert!(json_inline_error(r#"{"code":"ok"}"#).is_none());
+        assert!(json_inline_error(r#"{"code":"SUCCESS"}"#).is_none());
+        assert!(json_inline_error(r#"{"code":0}"#).is_none());
+    }
+
+    #[tokio::test]
+    async fn first_event_string_code_rejects_with_expected_status() {
+        let pool = test_pool();
+        let lease = pool.acquire(None, &[], 1000).unwrap();
+        let resp = serve_chunks(vec![b"data: {\"code\":\"TM.00001050\"}\n\n".to_vec()]).await;
+        let (st, _, lease) = *inspect_and_stream(resp, lease, 1000).await.unwrap_err();
+        assert_eq!(st, 402);
+        drop(lease);
+
+        let lease = pool.acquire(None, &[], 1000).unwrap();
+        let resp = serve_chunks(vec![b"data: {\"code\":\"TM.00001041\"}\n\n".to_vec()]).await;
+        let (st, _, _) = *inspect_and_stream(resp, lease, 1000).await.unwrap_err();
+        assert_eq!(st, 502);
+    }
+
+    #[tokio::test]
+    async fn preserves_split_persian_utf8_across_chunks() {
+        let pool = test_pool();
+        let lease = pool.acquire(None, &[], 1000).unwrap();
+        let full = "data: {\"choices\":[{\"delta\":{\"content\":\"سلام دنیا\"}}]}\n\ndata: [DONE]\n\n"
+            .as_bytes()
+            .to_vec();
+        let split_at = full
+            .windows("سلام".len())
+            .position(|w| w == "سلام".as_bytes())
+            .unwrap()
+            + 1;
+        let resp = serve_chunks(vec![full[..split_at].to_vec(), full[split_at..].to_vec()]).await;
+        let body = inspect_and_stream(resp, lease, 1000)
+            .await
+            .ok()
+            .expect("expected valid SSE body");
+        let bytes = axum::body::to_bytes(body, 64 * 1024).await.unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(text.contains("سلام دنیا"), "got: {text}");
+        assert!(!text.contains('\u{FFFD}'));
+        assert_eq!(pool.test_account("wb1").unwrap().fail_count, 0);
+    }
+
+    #[tokio::test]
+    async fn detects_split_mid_stream_error_frame() {
+        let pool = test_pool();
+        let lease = pool.acquire(None, &[], 1000).unwrap();
+        let resp = serve_chunks(vec![
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n".to_vec(),
+            b"data: {\"code\":\"TM.0000".to_vec(),
+            b"1041\"}\n\n".to_vec(),
+        ])
+        .await;
+        let body = inspect_and_stream(resp, lease, 1000)
+            .await
+            .ok()
+            .expect("expected valid initial SSE body");
+        let _ = axum::body::to_bytes(body, 64 * 1024).await.unwrap();
+        assert_eq!(pool.test_account("wb1").unwrap().fail_count, 1);
+    }
+
+    #[tokio::test]
+    async fn abrupt_eof_without_terminal_event_marks_failure() {
+        let pool = test_pool();
+        let lease = pool.acquire(None, &[], 1000).unwrap();
+        let resp = serve_chunks(vec![
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n".to_vec(),
+        ])
+        .await;
+        let body = inspect_and_stream(resp, lease, 1000)
+            .await
+            .ok()
+            .expect("expected valid initial SSE body");
+        let _ = axum::body::to_bytes(body, 64 * 1024).await.unwrap();
+        assert_eq!(pool.test_account("wb1").unwrap().fail_count, 1);
+    }
+
+    #[tokio::test]
+    async fn consumer_cancel_releases_without_penalizing_account() {
+        let pool = test_pool();
+        let lease = pool.acquire(None, &[], 1000).unwrap();
+        let resp = serve_chunks(vec![
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n".to_vec(),
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"second\"}}]}\n\n".to_vec(),
+        ])
+        .await;
+        let body = inspect_and_stream(resp, lease, 1000)
+            .await
+            .ok()
+            .expect("expected valid initial SSE body");
+        assert_eq!(pool.in_flight_for("wb1"), 1);
+        drop(body);
+        let acct = pool.test_account("wb1").unwrap();
+        assert_eq!(acct.in_flight, 0);
+        assert_eq!(acct.fail_count, 0);
+        assert_eq!(acct.cooldown_until_ms, 0);
     }
 
     #[test]
