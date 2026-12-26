@@ -69,10 +69,10 @@ pub fn lease_exit(region: &str) -> Option<ExitLease> {
 }
 
 fn release_in_flight(region: &str) {
-    if let Ok(mut rt) = runtime().lock() {
-        if let Some(node) = rt.nodes.get_mut(region) {
-            node.in_flight = node.in_flight.saturating_sub(1);
-        }
+    if let Ok(mut rt) = runtime().lock()
+        && let Some(node) = rt.nodes.get_mut(region)
+    {
+        node.in_flight = node.in_flight.saturating_sub(1);
     }
 }
 

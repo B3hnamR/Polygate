@@ -424,7 +424,7 @@ async fn run_turn_loop(
         })
         .collect();
 
-    if let Some(sys) = system_prompt(&settings, workspace_folder) {
+    if let Some(sys) = system_prompt(settings, workspace_folder) {
         messages.insert(0, json!({ "role": "system", "content": sys }));
     }
     let tools = available_tools(state, settings, workspace_folder.is_some());
