@@ -165,22 +165,25 @@ pub(super) async fn execute_turn_tool(
         return Err(format!("Tool '{tool_name}' is blocked in Plan mode."));
     }
     let path_arg = args.get("path").and_then(Value::as_str).unwrap_or(".");
-    let is_external = if is_file {
+    let root = std::fs::canonicalize(folder).map_err(|_| "invalid_workspace")?;
+    root.to_str().ok_or("invalid_workspace")?;
+    let (target, is_external) = if is_file {
         match native_agent_tools::resolve_path(
-            Path::new(folder),
+            &root,
             path_arg,
             true,
             Some(&state.backend.state_dir),
         ) {
-            Ok((_, ext)) => ext,
+            Ok(pair) => pair,
             Err("protected_path_denied") => {
                 return Err("Access to PolyGate's own state/vault directory is blocked.".to_owned());
             }
             Err(e) => return Err(e.to_owned()),
         }
     } else {
-        false
+        (root.clone(), false)
     };
+    let resource = target.to_str().ok_or("invalid_path")?;
     if is_external && mode != "full" {
         let saved = if mode == "rules" {
             let latest = crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
@@ -190,14 +193,14 @@ pub(super) async fn execute_turn_tool(
         };
         let allowed = if let Some(effect) = saved {
             effect
-        } else if super::native_agent_approvals::is_preapproved(session_id, "external_directory") {
-            true
         } else {
             let dec = super::native_agent_approvals::request_approval(
                 &state.backend.state_dir,
                 session_id,
+                &root,
+                tool_name,
                 "external_directory",
-                vec![path_arg.to_owned()],
+                vec![resource.to_owned()],
                 &format!("Access path outside the working folder: {path_arg}"),
                 args.clone(),
                 canceled,
@@ -220,11 +223,7 @@ pub(super) async fn execute_turn_tool(
     let allowed = if let Some(effect) = saved {
         effect
     } else if needs_ask {
-        let res_list = args
-            .get("path")
-            .and_then(Value::as_str)
-            .map(|p| vec![p.to_owned()])
-            .unwrap_or_default();
+        let res_list = if is_file { vec![resource.to_owned()] } else { Vec::new() };
         let note = if is_exec {
             format!("Run command: {}", args.get("program").and_then(Value::as_str).unwrap_or(""))
         } else {
@@ -233,6 +232,8 @@ pub(super) async fn execute_turn_tool(
         let dec = super::native_agent_approvals::request_approval(
             &state.backend.state_dir,
             session_id,
+            &root,
+            tool_name,
             tool_name,
             res_list,
             &note,
@@ -247,6 +248,15 @@ pub(super) async fn execute_turn_tool(
     if !allowed {
         return Err(format!("Permission denied for tool '{tool_name}'."));
     }
+    if canceled.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err("Turn canceled".into());
+    }
+    if std::fs::canonicalize(folder).ok().as_ref() != Some(&root)
+        || (is_file && native_agent_tools::resolve_path(&root, path_arg, is_external,
+            Some(&state.backend.state_dir))?.0 != target)
+    {
+        return Err("Tool target changed while awaiting permission.".into());
+    }
     if is_write
         && !is_external
         && policy.tool_permitted(tool_name)
@@ -257,7 +267,7 @@ pub(super) async fn execute_turn_tool(
             &state.backend.state_dir,
             session_id,
             turn_id,
-            Path::new(folder),
+            &root,
             rel,
             tool_name,
             args,
@@ -265,7 +275,7 @@ pub(super) async fn execute_turn_tool(
         );
     }
     execute_tool_with_access(
-        Path::new(folder),
+        &root,
         policy,
         tool_name,
         args,

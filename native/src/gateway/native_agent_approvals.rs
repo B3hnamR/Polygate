@@ -18,13 +18,14 @@ struct PendingEntry {
     resources: Vec<String>,
     note: String,
     input: Value,
+    scope: Vec<u8>,
     tx: Option<oneshot::Sender<String>>,
 }
 
 #[derive(Default)]
 struct ApprovalHub {
     pending: HashMap<String, PendingEntry>,
-    session_allows: HashMap<String, HashSet<String>>,
+    session_allows: HashMap<String, HashSet<Vec<u8>>>,
 }
 
 fn hub() -> &'static Mutex<ApprovalHub> {
@@ -52,33 +53,47 @@ pub fn list_pending(session_id: &str) -> Vec<Value> {
         .collect()
 }
 
-/// Checks whether a session already granted `"session"`/`"always"` approval for `action`.
-pub fn is_preapproved(session_id: &str, action: &str) -> bool {
-    hub().lock().ok().is_some_and(|g| {
-        g.session_allows
-            .get(session_id)
-            .is_some_and(|set| set.contains(action))
-    })
+/// Keep only a digest after approval, never the command or file contents.
+fn scope_key(
+    folder: &Path,
+    tool: &str,
+    action: &str,
+    resources: &[String],
+    input: &Value,
+) -> Vec<u8> {
+    let encoded = serde_json::to_vec(&(folder, tool, action, resources, input))
+        .expect("validated UTF-8 workspace and JSON request");
+    ring::digest::digest(&ring::digest::SHA256, &encoded)
+        .as_ref()
+        .to_vec()
+}
+
+pub fn forget_session(session_id: &str) {
+    if let Ok(mut g) = hub().lock() {
+        g.session_allows.remove(session_id);
+        g.pending.retain(|_, entry| entry.session_id != session_id);
+    }
 }
 
 /// Resolves a pending approval request by ID. Returns `true` if a live waiter was resumed.
 pub fn resolve_approval(request_id: &str, decision: &str) -> bool {
-    let Some(entry) = hub().lock().ok().and_then(|mut g| g.pending.remove(request_id)) else {
+    let Ok(mut g) = hub().lock() else {
         return false;
     };
-    if matches!(decision, "session" | "always")
-        && let Ok(mut g) = hub().lock()
-    {
+    let Some(entry) = g.pending.remove(request_id) else {
+        return false;
+    };
+    let Some(tx) = entry.tx else { return false };
+    if tx.send(decision.to_owned()).is_err() {
+        return false;
+    }
+    if matches!(decision, "session" | "always") {
         g.session_allows
-            .entry(entry.session_id.clone())
+            .entry(entry.session_id)
             .or_default()
-            .insert(entry.action.clone());
+            .insert(entry.scope);
     }
-    if let Some(tx) = entry.tx {
-        let _ = tx.send(decision.to_owned());
-        return true;
-    }
-    false
+    true
 }
 
 /// Emits `permission.asked`, waits for user decision (up to 300s, polling `canceled`),
@@ -87,13 +102,20 @@ pub fn resolve_approval(request_id: &str, decision: &str) -> bool {
 pub async fn request_approval(
     state_dir: &Path,
     session_id: &str,
+    folder: &Path,
+    tool: &str,
     action: &str,
     resources: Vec<String>,
     note: &str,
     input: Value,
     canceled: &AtomicBool,
 ) -> String {
-    if is_preapproved(session_id, action) {
+    let scope = scope_key(folder, tool, action, &resources, &input);
+    if hub().lock().is_ok_and(|g| {
+        g.session_allows
+            .get(session_id)
+            .is_some_and(|set| set.contains(&scope))
+    }) {
         return "session".to_owned();
     }
     let id = format!("perm-{}", &Uuid::new_v4().simple().to_string()[..12]);
@@ -108,6 +130,7 @@ pub async fn request_approval(
                 resources: resources.clone(),
                 note: note.to_owned(),
                 input: input.clone(),
+                scope,
                 tx: Some(tx),
             },
         );
@@ -154,4 +177,23 @@ pub async fn request_approval(
         }),
     );
     decision
+}
+
+#[test]
+fn session_scope_covers_workspace_tool_target_and_input() {
+    let key = |folder: &str, tool: &str, path: &str, value: &str| {
+        scope_key(
+            Path::new(folder),
+            tool,
+            "external_directory",
+            &[path.into()],
+            &json!({"input":value}),
+        )
+    };
+    let approved = key("ws", "read", "a", "1");
+    assert_eq!(approved, key("ws", "read", "a", "1"));
+    assert_ne!(approved, key("ws2", "read", "a", "1"));
+    assert_ne!(approved, key("ws", "list_dir", "a", "1"));
+    assert_ne!(approved, key("ws", "read", "b", "1"));
+    assert_ne!(approved, key("ws", "read", "a", "2"));
 }

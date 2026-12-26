@@ -548,6 +548,7 @@ pub async fn try_handle(
             {
                 list.retain(|s| s.get("id").and_then(Value::as_str) != Some(id.as_str()));
             }
+            super::native_agent_approvals::forget_session(&id);
             super::native_agent_events::publish(
                 &state.backend.state_dir,
                 &id,
