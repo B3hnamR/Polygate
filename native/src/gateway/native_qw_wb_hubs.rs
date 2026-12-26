@@ -566,20 +566,20 @@ pub(super) async fn refresh_wb_token(
     client: &reqwest::Client,
     exit: &Exit,
     origin: &str,
+    site: &str,
+    uid: &str,
     token: &str,
     refresh_token: &str,
 ) -> Result<(String, String, u64), String> {
-    let domain = Url::parse(origin)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_owned))
-        .unwrap_or_default();
     let url = format!("{}/v2/plugin/auth/token/refresh", origin.trim_end_matches('/'));
-    let req = native_exit_resolver::request_for_exit(client, exit, reqwest::Method::POST, &url)?
-        .header("content-type", "application/json")
-        .header("x-domain", domain)
-        .header("x-refresh-token", refresh_token)
-        .bearer_auth(token)
-        .json(&json!({}));
+    let req = super::native_wb_headers::apply_refresh_headers(
+        native_exit_resolver::request_for_exit(client, exit, reqwest::Method::POST, &url)?,
+        site,
+        uid,
+        token,
+        refresh_token,
+    )
+    .json(&json!({}));
     let resp = req
         .send()
         .await
@@ -749,12 +749,9 @@ pub(super) async fn fetch_wb_balance(
     exit: &Exit,
     origin: &str,
     site: &str,
+    uid: &str,
     token: &str,
 ) -> Result<(f64, Option<f64>), String> {
-    let domain = Url::parse(origin)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_owned))
-        .unwrap_or_default();
     let url = if site == "cn" {
         format!("{origin}/v2/billing/meter/get-user-resource")
     } else {
@@ -774,11 +771,14 @@ pub(super) async fn fetch_wb_balance(
     } else {
         json!({})
     };
-    let req = native_exit_resolver::request_for_exit(client, exit, reqwest::Method::POST, &url)?
-        .header("content-type", "application/json")
-        .header("x-domain", domain)
-        .bearer_auth(token)
-        .json(&body);
+    let req = super::native_wb_headers::apply_billing_headers(
+        native_exit_resolver::request_for_exit(client, exit, reqwest::Method::POST, &url)?,
+        site,
+        uid,
+        token,
+        site != "cn",
+    )
+    .json(&body);
     let resp = req
         .send()
         .await

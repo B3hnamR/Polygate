@@ -395,6 +395,17 @@ pub(super) fn apply_chat_headers(
     apply(h, req)
 }
 
+/// Maps an upstream origin/domain pair back to a WorkBuddy site id.
+pub(super) fn site_for_hosts(origin: &str, domain: &str) -> &'static str {
+    if origin.contains("workbuddy.cn") || domain.contains("workbuddy.cn") {
+        "cn"
+    } else if origin.contains("codebuddy.ai") || domain.contains("codebuddy.ai") {
+        "intl"
+    } else {
+        "workbuddy"
+    }
+}
+
 /// Extracts a client-declared conversation id from the outbound chat body.
 pub(super) fn body_conversation_id(body: &Value) -> Option<String> {
     ["conversation_id", "conversationId"]

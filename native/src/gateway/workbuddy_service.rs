@@ -9,9 +9,7 @@ use super::native_workbuddy_stream::{
     split_region_model,
 };
 use super::pool_coordinator::{PoolConfig, PoolCoordinator};
-use super::workbuddy_http;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 pub struct WorkBuddyService {
@@ -76,21 +74,26 @@ impl WorkBuddyService {
         domain: &str,
         state_dir: Option<&std::path::Path>,
     ) -> Result<Value, String> {
-        let mut headers: BTreeMap<String, String> = BTreeMap::new();
-        headers.insert("content-type".into(), "application/json".into());
-        headers.insert("x-domain".into(), domain.to_owned());
-        headers.insert("authorization".into(), format!("Bearer {access_token}"));
-        headers.insert("x-refresh-token".into(), refresh_token.to_owned());
-        let transport: workbuddy_http::Transport = serde_json::from_value(json!({
-            "operation": "tokenRefresh",
-            "headers": headers,
-            "body": "{}"
-        }))
-        .map_err(|e| e.to_string())?;
+        let site = super::native_wb_headers::site_for_hosts(origin, domain);
         let url = format!("{}/v2/plugin/auth/token/refresh", origin.trim_end_matches('/'));
-        let resp = workbuddy_http::send(&self.client, exit.clone(), url, transport)
+        let req = super::native_exit_resolver::request_for_exit(
+            &self.client,
+            exit,
+            reqwest::Method::POST,
+            &url,
+        )?;
+        let req = super::native_wb_headers::apply_refresh_headers(
+            req,
+            site,
+            account_id,
+            access_token,
+            refresh_token,
+        )
+        .json(&serde_json::json!({}));
+        let resp = req
+            .send()
             .await
-            .map_err(|s| format!("HTTP {s}"))?;
+            .map_err(|e| format!("WorkBuddy refresh error: {e}"))?;
         if !resp.status().is_success() {
             return Err(format!("Refresh HTTP {}", resp.status().as_u16()));
         }
@@ -155,20 +158,26 @@ impl WorkBuddyService {
         account_id: &str,
         access_token: &str,
     ) -> Result<Value, String> {
-        let mut headers: BTreeMap<String, String> = BTreeMap::new();
-        headers.insert("content-type".into(), "application/json".into());
-        headers.insert("x-domain".into(), self.domain.clone());
-        headers.insert("authorization".into(), format!("Bearer {access_token}"));
-        let transport: workbuddy_http::Transport = serde_json::from_value(json!({
-            "operation": "resourceSummary",
-            "headers": headers,
-            "body": "{}"
-        }))
-        .map_err(|e| e.to_string())?;
+        let site = super::native_wb_headers::site_for_hosts(&self.base_url, &self.domain);
         let url = format!("{}/billing/meter/get-user-resource-summary", self.base_url);
-        let resp = workbuddy_http::send(&self.client, exit.clone(), url, transport)
+        let req = super::native_exit_resolver::request_for_exit(
+            &self.client,
+            exit,
+            reqwest::Method::POST,
+            &url,
+        )?;
+        let req = super::native_wb_headers::apply_billing_headers(
+            req,
+            site,
+            account_id,
+            access_token,
+            true,
+        )
+        .json(&json!({}));
+        let resp = req
+            .send()
             .await
-            .map_err(|s| format!("HTTP {s}"))?;
+            .map_err(|e| format!("WorkBuddy summary error: {e}"))?;
         if !resp.status().is_success() {
             return Err(format!("Summary HTTP {}", resp.status().as_u16()));
         }
