@@ -203,12 +203,28 @@ fn client_identity_headers(h: &mut Headers, site: &str) {
     set(h, "x-client-product", client_product(site));
 }
 
+fn maybe_device(h: &mut Headers, token: Option<&str>) {
+    if let Some(t) = token.map(str::trim).filter(|t| !t.is_empty()) {
+        set(h, "x-device-token", t);
+    }
+}
+
+/// Reads the optional per-account Turing device token.
+pub(super) fn account_device_token(acct: &Value) -> Option<&str> {
+    acct.get("deviceToken")
+        .or_else(|| acct.get("device_token"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+}
+
 pub(super) fn apply_refresh_headers(
     req: reqwest::RequestBuilder,
     site: &str,
     uid: &str,
     access_token: &str,
     refresh_token: &str,
+    device_token: Option<&str>,
 ) -> reqwest::RequestBuilder {
     let mut h = Headers::new();
     set(&mut h, "accept", "application/json, text/plain, */*");
@@ -225,6 +241,7 @@ pub(super) fn apply_refresh_headers(
     if !uid.is_empty() {
         set(&mut h, "x-user-id", raw_uid(uid));
     }
+    maybe_device(&mut h, device_token);
     client_identity_headers(&mut h, site);
     apply(h, req)
 }
@@ -235,6 +252,7 @@ pub(super) fn apply_billing_headers(
     uid: &str,
     access_token: &str,
     backend_envelope: bool,
+    device_token: Option<&str>,
 ) -> reqwest::RequestBuilder {
     let mut h = Headers::new();
     set(&mut h, "authorization", format!("Bearer {access_token}"));
@@ -255,6 +273,7 @@ pub(super) fn apply_billing_headers(
     if !uid.is_empty() {
         set(&mut h, "x-user-id", raw_uid(uid));
     }
+    maybe_device(&mut h, device_token);
     client_identity_headers(&mut h, site);
     apply(h, req)
 }
@@ -264,6 +283,7 @@ pub(super) fn apply_catalog_headers(
     site: &str,
     uid: &str,
     access_token: &str,
+    device_token: Option<&str>,
 ) -> reqwest::RequestBuilder {
     let mut h = Headers::new();
     set(&mut h, "accept", "application/json, text/plain, */*");
@@ -276,6 +296,7 @@ pub(super) fn apply_catalog_headers(
     if !uid.is_empty() {
         set(&mut h, "x-user-id", raw_uid(uid));
     }
+    maybe_device(&mut h, device_token);
     client_identity_headers(&mut h, site);
     apply(h, req)
 }
@@ -318,6 +339,7 @@ pub(super) fn apply_chat_headers(
     uid: &str,
     access_token: &str,
     ids: &ChatIds,
+    device_token: Option<&str>,
 ) -> reqwest::RequestBuilder {
     let mut h = Headers::new();
     set(&mut h, "accept", "application/json");
@@ -340,6 +362,7 @@ pub(super) fn apply_chat_headers(
     }
     set(&mut h, "x-auth-method", "bearer");
     set(&mut h, "x-userinfo", userinfo_header(uid));
+    maybe_device(&mut h, device_token);
 
     set(&mut h, "x-conversation-id", ids.conversation_id.clone());
     set(
@@ -536,6 +559,7 @@ mod tests {
             uid,
             token,
             &ids,
+            None,
         );
         req.build().unwrap().headers().iter().map(|(k, v)| (k.to_string(), v.to_str().unwrap().to_owned())).collect()
     }
@@ -606,6 +630,21 @@ mod tests {
     }
 
     #[test]
+    fn chat_headers_include_device_token_when_configured() {
+        let ids = ChatIds::new(Some("conv-1"), None);
+        let req = apply_chat_headers(
+            reqwest::Client::new().post("http://127.0.0.1/"),
+            "cn",
+            "cn:u1",
+            "tok",
+            &ids,
+            Some("dev-token-1"),
+        );
+        let req = req.build().unwrap();
+        assert_eq!(req.headers()["x-device-token"], "dev-token-1");
+    }
+
+    #[test]
     fn login_state_headers_include_sentinels() {
         let req = apply_login_headers(
             reqwest::Client::new().post("http://127.0.0.1/"),
@@ -644,6 +683,7 @@ mod tests {
             "cn:u1",
             "old",
             "rt",
+            None,
         );
         let req = req.build().unwrap();
         assert_eq!(req.headers()["x-auth-refresh-source"], "plugin");
@@ -661,6 +701,7 @@ mod tests {
             "cn",
             "cn:u1",
             "tok",
+            None,
         );
         let req = req.build().unwrap();
         assert_eq!(req.headers()["x-requested-with"], "XMLHttpRequest");

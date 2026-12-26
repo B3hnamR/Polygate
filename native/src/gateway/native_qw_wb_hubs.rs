@@ -570,6 +570,7 @@ pub(super) async fn refresh_wb_token(
     uid: &str,
     token: &str,
     refresh_token: &str,
+    device_token: Option<&str>,
 ) -> Result<(String, String, u64), String> {
     let url = format!("{}/v2/plugin/auth/token/refresh", origin.trim_end_matches('/'));
     let req = super::native_wb_headers::apply_refresh_headers(
@@ -578,6 +579,7 @@ pub(super) async fn refresh_wb_token(
         uid,
         token,
         refresh_token,
+        device_token,
     )
     .json(&json!({}));
     let resp = req
@@ -751,6 +753,7 @@ pub(super) async fn fetch_wb_balance(
     site: &str,
     uid: &str,
     token: &str,
+    device_token: Option<&str>,
 ) -> Result<(f64, Option<f64>), String> {
     let url = if site == "cn" {
         format!("{origin}/v2/billing/meter/get-user-resource")
@@ -777,6 +780,7 @@ pub(super) async fn fetch_wb_balance(
         uid,
         token,
         site != "cn",
+        device_token,
     )
     .json(&body);
     let resp = req

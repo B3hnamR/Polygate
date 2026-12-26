@@ -196,7 +196,7 @@ pub(super) async fn handle_inspect(state: &StandaloneState, provider: &str, now:
                 reqwest::Method::GET,
                 &url,
             ) {
-                Ok(r) => super::native_wb_headers::apply_catalog_headers(r, site, &uid, tok)
+                Ok(r) => super::native_wb_headers::apply_catalog_headers(r, site, &uid, tok, super::native_wb_headers::account_device_token(a))
                     .timeout(Duration::from_secs(15)),
                 Err(e) => {
                     catalog_errors.push(format!("{uid}: {e}"));

@@ -455,7 +455,7 @@ pub async fn handle_async_action(
                 "history": [],
             });
             let origin = wb_origin(&pend.site, base_ov.as_deref());
-            if let Ok((rem, total)) = fetch_wb_balance(client, &exit, &origin, &pend.site, &uid, access).await
+            if let Ok((rem, total)) = fetch_wb_balance(client, &exit, &origin, &pend.site, &uid, access, None).await
                 && let Some(obj) = acct.as_object_mut()
             {
                 apply_credit_update(obj, rem, total);
@@ -603,7 +603,7 @@ pub async fn handle_async_action(
                     && expires_at <= now_ms().saturating_add(60_000)
                     && !refresh_tok.is_empty()
                     && let Ok((nt, nr, ne)) =
-                        refresh_wb_token(client, &exit, &origin, &site, &uid, &tok, &refresh_tok).await
+                        refresh_wb_token(client, &exit, &origin, &site, &uid, &tok, &refresh_tok, None).await
                 {
                     tok = nt.clone();
                     if let Some(arr) = settings
@@ -623,12 +623,12 @@ pub async fn handle_async_action(
                         obj.insert("expires".into(), json!(ne));
                     }
                 }
-                let mut wb_res = fetch_wb_balance(client, &exit, &origin, &site, &uid, &tok).await;
+                let mut wb_res = fetch_wb_balance(client, &exit, &origin, &site, &uid, &tok, None).await;
                 if let Err(ref e) = wb_res
                     && e.contains("401")
                     && !refresh_tok.is_empty()
                     && let Ok((nt, nr, ne)) =
-                        refresh_wb_token(client, &exit, &origin, &site, &uid, &tok, &refresh_tok).await
+                        refresh_wb_token(client, &exit, &origin, &site, &uid, &tok, &refresh_tok, None).await
                 {
                     tok = nt.clone();
                     if let Some(arr) = settings
@@ -647,7 +647,7 @@ pub async fn handle_async_action(
                         obj.insert("refresh".into(), json!(nr));
                         obj.insert("expires".into(), json!(ne));
                     }
-                    wb_res = fetch_wb_balance(client, &exit, &origin, &site, &uid, &tok).await;
+                    wb_res = fetch_wb_balance(client, &exit, &origin, &site, &uid, &tok, None).await;
                 }
                 let (rem, total) = match wb_res {
                     Ok(v) => v,
@@ -775,7 +775,7 @@ pub async fn handle_async_action(
                         && exp <= now_ms().saturating_add(60_000)
                         && !ref_tok.is_empty()
                         && let Ok((nt, nr, ne)) =
-                            refresh_wb_token(client, &exit, &origin, &site, &uid, &tok, &ref_tok).await
+                            refresh_wb_token(client, &exit, &origin, &site, &uid, &tok, &ref_tok, None).await
                     {
                         tok = nt.clone();
                         if let Some(arr) = settings
@@ -795,7 +795,7 @@ pub async fn handle_async_action(
                             obj.insert("expires".into(), json!(ne));
                         }
                     }
-                    match fetch_wb_balance(client, &exit, &origin, &site, &uid, &tok).await {
+                    match fetch_wb_balance(client, &exit, &origin, &site, &uid, &tok, None).await {
                         Ok((rem, tot)) => {
                             if let Some(arr) = settings
                                 .get_mut("workbuddy")
@@ -1028,6 +1028,7 @@ pub async fn handle_async_action(
                     "token": tok,
                     "refresh": item.get("refreshToken").or_else(|| item.get("refresh")).or_else(|| auth.get("refreshToken")).and_then(Value::as_str).unwrap_or(""),
                     "expires": parse_expiry_ms(item.get("expiresAt").or_else(|| item.get("expires")).or_else(|| auth.get("expiresAt")), 86_400_000),
+                    "deviceToken": item.get("deviceToken").or_else(|| item.get("device_token")).or_else(|| auth.get("deviceToken")).or_else(|| auth.get("device_token")).and_then(Value::as_str).unwrap_or(""),
                     "group": item.get("group").and_then(Value::as_str).unwrap_or(""),
                     "remark": item.get("remark").and_then(Value::as_str).unwrap_or(""),
                     "paused": false,

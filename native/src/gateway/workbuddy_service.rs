@@ -87,6 +87,7 @@ impl WorkBuddyService {
             account_id,
             access_token,
             refresh_token,
+            None,
         )
         .json(&serde_json::json!({}));
         let resp = req
@@ -171,6 +172,7 @@ impl WorkBuddyService {
             account_id,
             access_token,
             true,
+            None,
         )
         .json(&json!({}));
         let resp = req
@@ -298,7 +300,12 @@ impl WorkBuddyService {
                     &url,
                 )?;
                 let req = super::native_wb_headers::apply_chat_headers(
-                    req, site, &acct_id, &token, &chat_ids,
+                    req,
+                    site,
+                    &acct_id,
+                    &token,
+                    &chat_ids,
+                    acct_meta.and_then(super::native_wb_headers::account_device_token),
                 )
                 .json(&payload);
                 let resp = match tokio::time::timeout(timeout, req.send()).await {
