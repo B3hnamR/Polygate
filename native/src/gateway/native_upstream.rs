@@ -2,6 +2,7 @@
 //! as an OpenAI chat SSE body, so callers never handle provider-specific shapes.
 use super::compatible_exit::Exit;
 use super::model_registry::ModelRecord;
+use super::native_relay_feedback::Feedback;
 use super::native_reply::json_as_stream;
 use super::native_server::StandaloneState;
 use super::native_tool_guard::ToolGuard;
@@ -56,6 +57,7 @@ async fn compatible(
     target: &Target<'_>,
     base: &str,
     body: &Value,
+    feedback: &mut Feedback,
 ) -> Result<Sent, String> {
     let url = format!("{}/chat/completions", base.trim_end_matches('/'));
     let mut request = native_exit_resolver::request_for_exit(
@@ -76,6 +78,12 @@ async fn compatible(
         .map_err(|_| "Upstream stopped responding".to_owned())?
         .map_err(|e| e.without_url().to_string())?;
     let status = response.status().as_u16();
+    if let Exit::Relay { url, .. } = &target.exit {
+        *feedback = Feedback::read(response.headers());
+        if let Some(reason) = feedback.platform_error(status, url) {
+            return Err(reason);
+        }
+    }
     super::native_retry::received(status,response.headers().get("retry-after").and_then(|v|v.to_str().ok()));
     let sse = response
         .headers()
@@ -100,20 +108,21 @@ async fn kilo(
     target: &Target<'_>,
     base: &str,
     mut body: Value,
+    feedback: &mut Feedback,
 ) -> Result<Sent, String> {
     let base = if base.is_empty() {
         kilo_service::KILO_BASE
     } else {
         base
     };
-    let mut sent = compatible(state, target, base, &body).await?;
+    let mut sent = compatible(state, target, base, &body, feedback).await?;
     let keys = kilo_service::clamp_keys(&body);
     if matches!(sent, Sent::Refused(400, _)) && !keys.is_empty() {
         for key in keys {
             body[key] = json!(kilo_service::KILO_CLAMPED_TOKENS);
         }
         // Keep the original refusal unless the smaller allowance is accepted.
-        if let Ok(retry @ Sent::Stream(..)) = compatible(state, target, base, &body).await {
+        if let Ok(retry @ Sent::Stream(..)) = compatible(state, target, base, &body, feedback).await {
             sent = retry;
         }
     }
@@ -129,6 +138,7 @@ async fn opencode(
     state: &StandaloneState,
     target: &Target<'_>,
     body: Value,
+    feedback: &mut Feedback,
 ) -> Result<Sent, String> {
     let (response, tools, _) = state
         .providers
@@ -144,6 +154,12 @@ async fn opencode(
         .await
         .map_err(|status| format!("HTTP {status}"))?;
     let status = response.status().as_u16();
+    if let Exit::Relay { url, .. } = &target.exit {
+        *feedback = Feedback::read(response.headers());
+        if let Some(reason) = feedback.platform_error(status, url) {
+            return Err(reason);
+        }
+    }
     super::native_retry::received(status,response.headers().get("retry-after").and_then(|v|v.to_str().ok()));
     let json = response
         .headers()
@@ -171,10 +187,20 @@ pub(super) async fn send(
     target: Target<'_>,
     body: Value,
 ) -> Result<Sent, String> {
+    send_with_feedback(state, target, body, &mut Feedback::default()).await
+}
+
+pub(super) async fn send_with_feedback(
+    state: &StandaloneState,
+    target: Target<'_>,
+    body: Value,
+    feedback: &mut Feedback,
+) -> Result<Sent, String> {
     let Exit::Relay { url, key, .. } = target.exit.clone() else {
-        return send_inner(state, target, body).await;
+        return send_inner(state, target, body, feedback).await;
     };
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+    let kind = target.config["kind"].as_str().unwrap_or(&target.model.provider_id);
     let max = settings["relayRotations"]
         .as_u64()
         .unwrap_or(4)
@@ -194,10 +220,11 @@ pub(super) async fn send(
             now: target.now,
             incoming_headers: target.incoming_headers.clone(),
         };
-        let res = send_inner(state, attempt, body.clone()).await;
+        *feedback = Feedback::default();
+        let res = send_inner(state, attempt, body.clone(), feedback).await;
         let retryable = matches!(
             &res,
-            Ok(Sent::Refused(st, _)) if *st == 429 || *st == 409 || matches!(*st, 500 | 502 | 503 | 504)
+            Ok(Sent::Refused(st, raw)) if feedback.should_rotate(kind, *st, raw)
         );
         last = res;
         if !retryable || spin == max {
@@ -216,10 +243,11 @@ pub(super) async fn send(
     last
 }
 
-async fn send_inner(
+pub(super) async fn send_inner(
     state: &StandaloneState,
     target: Target<'_>,
     mut body: Value,
+    feedback: &mut Feedback,
 ) -> Result<Sent, String> {
     let upstream = target.model.upstream_id.as_str();
     body["model"] = json!(upstream);
@@ -242,11 +270,11 @@ async fn send_inner(
     let deepai_group = header_val("x-deepai-group").unwrap_or("").trim();
     let freebuff_ws = header_val("x-freebuff-workspace-id").or(affinity);
     match kind {
-        "free" => opencode(state, &target, body).await,
+        "free" => opencode(state, &target, body, feedback).await,
         "opencode" if !base.is_empty() => super::native_opencode_server::complete(state, &target, base, &body).await,
-        "opencode" => opencode(state, &target, body).await,
-        "kilo" => kilo(state, &target, base, body).await,
-        "openai" if !base.is_empty() => compatible(state, &target, base, &body).await,
+        "opencode" => opencode(state, &target, body, feedback).await,
+        "kilo" => kilo(state, &target, base, body, feedback).await,
+        "openai" if !base.is_empty() => compatible(state, &target, base, &body, feedback).await,
         "workbuddy" => {
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();

@@ -484,6 +484,7 @@ async fn direct_probe_distinguishes_rate_limits_and_recovers_on_a_real_answer() 
             &config,
             "opencode",
             super::native_keys::now_ms(),
+            None,
         )
     };
     let (_, doc) = probe().await;

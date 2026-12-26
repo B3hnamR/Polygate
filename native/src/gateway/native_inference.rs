@@ -578,7 +578,7 @@ pub(super) async fn handle(
                     let is_oc_limit =
                         matches!(kind, "free" | "opencode") && status == 429 && super::native_routing::opencode_free_limit(&text);
                     let raw_wait = super::native_retry::matching_wait(status, (wait_status, wait));
-                    let address_limit = super::native_routing::address_limit(kind, status, &text);
+                    let address_limit = exhausted || kilo_addr_limit;
                     // The client must see the full wait if no eligible backup answers.
                     last.retry_after = raw_wait;
                     attempt.retry_after = last.retry_after;
@@ -634,32 +634,9 @@ pub(super) async fn handle(
                             "psiphon" | "surfshark" | "warp" | "proxy-pool" | "tor"
                         )
                     {
-                        let confirmed_exhausted = if address_limit { true } else if let Ok((_, exit)) =
-                            super::native_exit_resolver::resolve_exit(
-                                &settings,
-                                Some(candidate_route),
-                                &state.proxies,
-                                now,
-                            ) {
-                            matches!(
-                                super::native_route_test::verify_opencode_exit(
-                                    state,
-                                    exit,
-                                    config,
-                                    &model.provider_id,
-                                    now,
-                                )
-                                .await,
-                                Some(false)
-                            )
-                        } else {
-                            false
-                        };
-                        if confirmed_exhausted {
-                            super::native_route_plan::mark_free_limit(
-                                root, &settings, candidate_route, now_ms(), raw_wait,
-                            );
-                        }
+                        super::native_route_plan::mark_free_limit(
+                            root, &settings, candidate_route, now_ms(), raw_wait,
+                        );
                     }
                     if matches!(status, 400 | 422) {
                         return refusal_response(Some(protocol), &last);

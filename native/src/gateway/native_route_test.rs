@@ -142,6 +142,7 @@ pub(super) async fn verify_opencode_exit(
     config: &Value,
     prov_id: &str,
     now: u64,
+    original: Option<&super::native_relay_feedback::Feedback>,
 ) -> Option<bool> {
     let mut models = state.models.usable_for_providers(&[prov_id], now as f64);
     models.sort_by_key(|m| {
@@ -153,7 +154,7 @@ pub(super) async fn verify_opencode_exit(
         )
     });
     for model in models.into_iter().take(2) {
-        let (status, chat, _) = probe_chat(state, clone_exit(&exit), &model, config, now).await;
+        let (status, chat, _) = probe_once(state, clone_exit(&exit), &model, config, now, original).await;
         if chat == "ok" {
             return Some(true);
         }
@@ -595,6 +596,17 @@ pub(super) async fn probe_chat(
     config: &Value,
     now: u64,
 ) -> (u16, &'static str, &'static str) {
+    probe_once(state, exit, model, config, now, None).await
+}
+
+async fn probe_once(
+    state: &StandaloneState,
+    exit: Exit,
+    model: &super::model_registry::ModelRecord,
+    config: &Value,
+    now: u64,
+    original: Option<&super::native_relay_feedback::Feedback>,
+) -> (u16, &'static str, &'static str) {
     use super::{
         native_reply,
         native_upstream::{self, Sent, Target},
@@ -611,7 +623,15 @@ pub(super) async fn probe_chat(
     };
     let request = json!({"model":model.upstream_id,"messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":8,"stream":true});
     let attempt = async {
-        match native_upstream::send(state, target, request).await {
+        let mut feedback = super::native_relay_feedback::Feedback::default();
+        // One diagnostic sample must never recycle a relay or change the caller's wait.
+        let (result, _) = super::native_retry::observe(
+            native_upstream::send_inner(state, target, request, &mut feedback)
+        ).await;
+        if original.is_some_and(|first| !first.same_exit(&feedback)) {
+            return (0, "unknown", "relay instance changed during verification");
+        }
+        match result {
             Ok(Sent::Stream(body, guard)) => {
                 match native_reply::collect(body, native_reply::Observer::new(1, guard), timeout)
                     .await
@@ -628,7 +648,8 @@ pub(super) async fn probe_chat(
             {
                 (st, "limited", "reached the free limit on this address")
             }
-            Ok(Sent::Refused(429, text)) if prov_kind == "free" && super::native_routing::opencode_free_limit(&text) => {
+            Ok(Sent::Refused(429, text)) if prov_kind == "free" && (super::native_routing::unscoped_free_limit(429, &text)
+                || super::native_routing::address_limit("free",429,&text)) => {
                 (429, "used-up", "reached the OpenCode Free limit")
             }
             Ok(Sent::Refused(429, _)) => (429, "busy", "was rate limited without a confirmed exit limit"),

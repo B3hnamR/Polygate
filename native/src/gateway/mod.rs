@@ -149,6 +149,7 @@ mod native_qwenwork_stream;
 mod native_qw_wb_live_tests;
 mod native_relay;
 mod native_relay_deploy;
+mod native_relay_feedback;
 mod native_relay_rotate;
 #[cfg(test)]
 mod native_relay_deploy_tests;

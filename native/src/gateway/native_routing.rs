@@ -179,7 +179,16 @@ pub(super) fn opencode_free_limit(raw: &str) -> bool {
     lower.contains("freeusagelimit") || lower.contains("free usage limit reached")
 }
 
-/// Only explicit address evidence can narrow an advertised provider wait.
+/// A named account or model limit must never trigger a diagnostic request.
+pub(super) fn unscoped_free_limit(status: u16, raw: &str) -> bool {
+    if status != 429 || !opencode_free_limit(raw) {
+        return false;
+    }
+    let doc = serde_json::from_str::<Value>(raw).unwrap_or_default();
+    doc.get("scope").is_none() && doc.pointer("/error/scope").is_none()
+}
+
+/// Explicit address evidence can narrow an advertised provider wait.
 pub(super) fn address_limit(kind: &str, status: u16, raw: &str) -> bool {
     if kind == "kilo" {
         return super::kilo_service::is_address_limit(status, raw);
@@ -206,6 +215,8 @@ fn refusal_evidence_is_provider_specific() {
     assert!(address_limit("free", 403, r#"{"error":{"code":"IP_BLOCKED"}}"#));
     assert!(!address_limit("free", 429, "Free usage limit reached"));
     assert!(!address_limit("free", 429, &scoped.replace("ip", "account")));
+    assert!(!unscoped_free_limit(429, &scoped.replace("ip", "account")));
+    assert!(unscoped_free_limit(429, "Free usage limit reached"));
     assert!(!address_limit("openai", 429, scoped));
     assert!(!address_limit("kilo", 429, scoped));
     assert!(address_limit("kilo", 429, "PROMOTION_MODEL_LIMIT_REACHED"));

@@ -1,0 +1,136 @@
+//! Evidence belongs to one HTTP response. Never attribute it to a later ping.
+use axum::http::HeaderMap;
+use std::net::IpAddr;
+
+#[derive(Default, Debug)]
+pub(super) struct Feedback {
+    pub runtime: bool,
+    pub instance: Option<String>,
+    pub egress: Option<IpAddr>,
+    pub recycle: bool,
+    pub backoff: bool,
+}
+
+impl Feedback {
+    pub fn read(headers: &HeaderMap) -> Self {
+        let field = |key: &str| {
+            headers
+                .get(key)?
+                .to_str()
+                .ok()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+        let runtime = field("x-relay-runtime");
+        let supported = matches!(
+            runtime.and_then(|s| s.split_whitespace().next()),
+            Some("bun" | "node-bun-ciphers")
+        );
+        Self {
+            runtime: runtime.is_some(),
+            instance: field("x-relay-instance")
+                .filter(|s| supported && s.len() <= 128)
+                .map(str::to_owned),
+            egress: field("x-relay-egress").and_then(|s| s.parse().ok()),
+            recycle: field("x-relay-rotate") == Some("1"),
+            backoff: field("retry-after").is_some_and(|s| s != "0"),
+        }
+    }
+
+    pub fn same_exit(&self, check: &Self) -> bool {
+        let (Some(original), Some(probe)) = (&self.instance, &check.instance) else {
+            return false;
+        };
+        original == probe
+            && match (self.egress, check.egress) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
+    }
+
+    pub fn local_conflict(&self, status: u16) -> bool {
+        status == 409 && self.instance.is_some() && self.recycle
+    }
+
+    pub fn should_rotate(&self, kind: &str, status: u16, raw: &str) -> bool {
+        !self.backoff
+            && self.instance.is_some()
+            && (self.local_conflict(status)
+                || (status == 429 && super::native_routing::address_limit(kind, status, raw)))
+    }
+
+    pub fn platform_error(&self, status: u16, url: &str) -> Option<String> {
+        if self.runtime || self.backoff {
+            return None;
+        }
+        match status {
+            300..=399 | 401 | 403
+                if url::Url::parse(url)
+                    .ok()
+                    .and_then(|u| u.domain().map(|d| d.ends_with(".vercel.app")))
+                    .unwrap_or(false) =>
+            {
+                Some(format!(
+                    "Relay access failed (HTTP {status}). Check the public deployment URL, access token and deployment protection. Use Update for an old Vercel alias."
+                ))
+            }
+            300..=399 => Some(format!(
+                "Relay returned an unexpected redirect (HTTP {status}). Check its public URL."
+            )),
+            500..=599 => Some(format!(
+                "Relay platform failed (HTTP {status}) before the relay answered."
+            )),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn distinguishes_platform_sso_from_instance_conflict_and_provider_wait() {
+        let mut h = HeaderMap::new();
+        let platform = Feedback::read(&h);
+        assert!(
+            platform
+                .platform_error(302, "https://demo.vercel.app")
+                .unwrap()
+                .contains("Update")
+        );
+        assert!(
+            platform
+                .platform_error(401, "https://demo.vercel.app")
+                .is_some()
+        );
+        assert!(
+            platform
+                .platform_error(429, "https://demo.vercel.app")
+                .is_none()
+        );
+        h.insert("x-relay-rotate", "1".parse().unwrap());
+        h.insert("x-relay-instance", "abc".parse().unwrap());
+        h.insert("x-relay-egress", "bad,1.2.3.4".parse().unwrap());
+        assert!(!Feedback::read(&h).local_conflict(409));
+        h.insert("x-relay-runtime", "bun 1.4".parse().unwrap());
+        let reply = Feedback::read(&h);
+        assert!(reply.local_conflict(409));
+        assert!(!reply.local_conflict(429));
+        assert_eq!(reply.egress, None);
+        assert!(
+            platform
+                .platform_error(401, "https://custom.example")
+                .is_none()
+        );
+        assert!(!reply.should_rotate("openai", 429, "ip_blocked"));
+        assert!(!reply.should_rotate("free", 429, "Free usage limit reached"));
+        assert!(reply.should_rotate("free", 429, "ip_blocked"));
+        h.insert("retry-after", "300".parse().unwrap());
+        assert!(!Feedback::read(&h).should_rotate("free", 429, "ip_blocked"));
+        assert!(
+            reply
+                .platform_error(403, "https://demo.vercel.app")
+                .is_none()
+        );
+    }
+}
