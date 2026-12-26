@@ -483,9 +483,7 @@ async fn run_turn_loop(
                             // must not stop the turn while the pool has another exit.
                             if status == 429 && rotating && matches!(kind, "free" | "opencode" | "kilo") && exit_retries < 2 && !cancel.is_canceled() {
                                 exit_retries += 1;
-                                if candidate_route == "surfshark" {
-                                    super::native_agent_retry::rotate_away(state, region.as_deref(), "HTTP 429 refusal");
-                                }
+                                super::native_agent_retry::rotate_after_refusal(state, candidate_route, region.as_deref());
                                 continue;
                             }
                             if super::native_agent_retry::requires_backoff(status, wait) {
@@ -553,9 +551,7 @@ async fn run_turn_loop(
                             }
                             if matches!(kind, "free" | "opencode") && super::native_agent_retry::is_stream_cut(&last_err) && stream_retries < 2 && !cancel.is_canceled() {
                                 stream_retries += 1;
-                                if candidate_route == "surfshark" {
-                                    super::native_agent_retry::rotate_away(state, region.as_deref(), "stream ended early");
-                                }
+                                super::native_agent_retry::rotate_after_stream_cut(state, candidate_route, region.as_deref());
                                 continue;
                             }
                             break;

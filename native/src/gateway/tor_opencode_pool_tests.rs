@@ -315,3 +315,61 @@ async fn live_tor_opencode_pool_e2e() {
     assert_eq!(live_count(), 0);
     println!("Stopped Tor Multi-IP pool & daemon cleanly.");
 }
+
+#[test]
+fn clean_refusal_soft_rotates_active_and_keeps_live_circuit() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    stop_sync();
+    {
+        let mut rt = runtime().lock().unwrap();
+        rt.running = true;
+        rt.phase = TorPoolPhase::Running;
+        rt.rotations = 0;
+        rt.nodes.insert("c1".into(), test_node("c1", 1, 19050, "1.1.1.1", TorNodeRole::Testing, 0));
+        rt.nodes.insert("c2".into(), test_node("c2", 2, 19050, "2.2.2.2", TorNodeRole::Testing, 0));
+        rt.nodes.insert("c3".into(), test_node("c3", 3, 19050, "3.3.3.3", TorNodeRole::Testing, 0));
+        insert_working_locked(&mut rt, "c1", 1200, false);
+        insert_working_locked(&mut rt, "c2", 1800, false);
+        insert_working_locked(&mut rt, "c3", 600, false);
+        assert_eq!(rt.active.as_deref(), Some("c1"));
+        assert_eq!(rt.standby.front().map(String::as_str), Some("c3"));
+    }
+    record_clean_refusal("c1");
+    {
+        let rt = runtime().lock().unwrap();
+        assert_eq!(rt.active.as_deref(), Some("c3"));
+        assert_eq!(rt.standby.back().map(String::as_str), Some("c1"));
+        assert_eq!(rt.nodes["c1"].role, TorNodeRole::Standby);
+        assert_eq!(rt.nodes["c1"].socks_port, 19050);
+        assert_eq!(rt.nodes["c1"].drain_until, 0);
+        assert_eq!(rt.rotations, 1);
+    }
+    stop_sync();
+}
+
+#[test]
+fn stream_failure_immediately_replaces_tor_circuit() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    stop_sync();
+    {
+        let mut rt = runtime().lock().unwrap();
+        rt.running = true;
+        rt.phase = TorPoolPhase::Running;
+        rt.rotations = 0;
+        rt.nodes.insert("c1".into(), test_node("c1", 1, 19050, "1.1.1.1", TorNodeRole::Testing, 0));
+        rt.nodes.insert("c2".into(), test_node("c2", 2, 19050, "2.2.2.2", TorNodeRole::Testing, 0));
+        insert_working_locked(&mut rt, "c1", 1200, false);
+        insert_working_locked(&mut rt, "c2", 800, false);
+        assert_eq!(rt.active.as_deref(), Some("c1"));
+    }
+    record_stream_failure("c1");
+    {
+        let rt = runtime().lock().unwrap();
+        assert_eq!(rt.active.as_deref(), Some("c2"));
+        assert_eq!(rt.nodes["c1"].role, TorNodeRole::Recycling);
+        assert!(rt.nodes["c1"].drain_until > 0);
+        assert_eq!(rt.nodes["c1"].socks_port, 19050);
+        assert_eq!(rt.rotations, 1);
+    }
+    stop_sync();
+}

@@ -593,6 +593,70 @@ pub fn record_failed(slot_id: &str) {
     }
 }
 
+/// Soft-rotate an active circuit that passed the small probe but cleanly refused a
+/// large request. Keeps the circuit alive (no burn/exclude) and moves it to the bench back.
+pub fn record_clean_refusal(slot_id: &str) {
+    if let Ok(mut rt) = runtime().lock() {
+        if !rt.running {
+            return;
+        }
+        if rt.active.as_deref() != Some(slot_id) {
+            if let Some(pos) = rt.standby.iter().position(|id| id == slot_id) {
+                rt.standby.remove(pos);
+                rt.standby.push_back(slot_id.to_owned());
+                if let Some(node) = rt.nodes.get_mut(slot_id) {
+                    node.note = "Large request refused · moved back in bench".to_owned();
+                    node.updated_at = now_ms();
+                }
+            }
+            return;
+        }
+        if rt.standby.is_empty() {
+            if let Some(node) = rt.nodes.get_mut(slot_id) {
+                node.note = "Large request refused · no standby to swap".to_owned();
+                node.updated_at = now_ms();
+            }
+            return;
+        }
+        let old = slot_id.to_owned();
+        rt.active = None;
+        rt.standby.retain(|id| id != &old);
+        if let Some(node) = rt.nodes.get_mut(&old) {
+            node.role = TorNodeRole::Standby;
+            node.note = "Large request refused · moved back in bench".to_owned();
+            node.updated_at = now_ms();
+        }
+        promote_next_active_locked(&mut rt);
+        if rt.active.is_none() {
+            if let Some(node) = rt.nodes.get_mut(&old) {
+                node.role = TorNodeRole::Active;
+            }
+            rt.active = Some(old);
+            return;
+        }
+        rt.standby.push_back(old.clone());
+        rt.rotations = rt.rotations.saturating_add(1);
+        rt.last_action = format!("Rotated away from {old} after clean refusal");
+    }
+}
+
+/// Immediately replace the circuit that cut a streaming response instead of waiting for
+/// two separate failures.
+pub fn record_stream_failure(slot_id: &str) {
+    let mut demoted = false;
+    if let Ok(mut rt) = runtime().lock()
+        && rt.running
+        && let Some(node) = rt.nodes.get_mut(slot_id)
+    {
+        node.failures = node.failures.saturating_add(1);
+        let _ = demote_to_recycling_locked(&mut rt, slot_id, "Stream failed · replacing");
+        demoted = true;
+    }
+    if demoted {
+        wake_notify().notify_one();
+    }
+}
+
 pub fn rotate_active_now() -> Result<(), String> {
     let mut rt = runtime().lock().map_err(|_| "lock_failed".to_owned())?;
     if !rt.running {

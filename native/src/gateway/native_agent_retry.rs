@@ -11,11 +11,30 @@ pub(super) fn is_stream_cut(error: &str) -> bool {
         .contains("upstream stream ended before a terminal event")
 }
 
-pub(super) fn rotate_away(state: &StandaloneState, region: Option<&str>, reason: &str) {
+pub(super) fn rotate_after_refusal(state: &StandaloneState, route: &str, region: Option<&str>) {
     let Some(region) = region.filter(|r| !r.is_empty()) else {
         return;
     };
-    super::surfshark_opencode_pool::record_stream_failure(state, region, reason);
+    match route {
+        "surfshark" => {
+            super::surfshark_opencode_pool::record_stream_failure(state, region, "HTTP 429 refusal");
+        }
+        "tor" => super::tor_opencode_pool::record_clean_refusal(region),
+        _ => {}
+    }
+}
+
+pub(super) fn rotate_after_stream_cut(state: &StandaloneState, route: &str, region: Option<&str>) {
+    let Some(region) = region.filter(|r| !r.is_empty()) else {
+        return;
+    };
+    match route {
+        "surfshark" => {
+            super::surfshark_opencode_pool::record_stream_failure(state, region, "stream ended early");
+        }
+        "tor" => super::tor_opencode_pool::record_stream_failure(region),
+        _ => {}
+    }
 }
 
 #[cfg(test)]

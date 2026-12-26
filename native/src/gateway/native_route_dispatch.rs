@@ -506,6 +506,8 @@ async fn send_on_exit_group(
                                 super::surfshark_opencode_pool::record_clean_refusal(
                                     state, &region,
                                 );
+                            } else if group == "tor" {
+                                super::tor_opencode_pool::record_clean_refusal(&region);
                             }
                             clean_refusals += 1;
                             let clean_msg = format!(
