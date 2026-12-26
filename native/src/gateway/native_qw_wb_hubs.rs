@@ -425,6 +425,9 @@ pub(super) fn upsert_account_preserving(
         "balanceChecked",
         "checked",
         "exceeded",
+        "refresh",
+        "deviceToken",
+        "models",
     ];
     if let Some(root) = settings.as_object_mut() {
         let sec = root.entry(provider).or_insert_with(|| json!({}));

@@ -141,6 +141,7 @@ mod native_qw_wb_hubs;
 mod native_qw_wb_inspect;
 mod native_qw_wb_live;
 mod native_wb_headers;
+mod native_wb_import;
 mod native_socks_bridge;
 mod native_surfshark;
 mod native_surfshark_ops;
