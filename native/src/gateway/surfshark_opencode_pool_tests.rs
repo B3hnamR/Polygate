@@ -44,6 +44,7 @@ fn active_standby_latency_sort_and_strict_opencode_pick() {
         rt.running = true;
         rt.phase = PoolPhase::Running;
         rt.size = 20;
+        rt.rotations = 0;
         rt.nodes.insert("r1".into(), test_node("r1", 47601, "1.1.1.1", NodeRole::Testing, 0));
         rt.nodes.insert("r2".into(), test_node("r2", 47602, "2.2.2.2", NodeRole::Testing, 0));
         rt.nodes.insert("r3".into(), test_node("r3", 47603, "3.3.3.3", NodeRole::Testing, 0));
@@ -716,4 +717,36 @@ async fn live_diagnose_surfshark_auto_pool() {
     }
     stop_sync();
     println!("Stopped Auto-Pool cleanly.");
+
+}
+
+#[test]
+fn clean_refusal_rotates_active_to_bench_back_without_killing_tunnel() {
+    let _guard = VPN_TEST_LOCK.blocking_lock();
+    stop_sync();
+    {
+        runtime().lock().unwrap().rotations = 0;
+        let mut rt = runtime().lock().unwrap();
+        rt.running = true;
+        rt.phase = PoolPhase::Running;
+        rt.size = 20;
+        rt.nodes.insert("r1".into(), test_node("r1", 47601, "1.1.1.1", NodeRole::Testing, 0));
+        rt.nodes.insert("r2".into(), test_node("r2", 47602, "2.2.2.2", NodeRole::Testing, 0));
+        rt.nodes.insert("r3".into(), test_node("r3", 47603, "3.3.3.3", NodeRole::Testing, 0));
+        insert_working_locked(&mut rt, "r1", 1200, false);
+        insert_working_locked(&mut rt, "r2", 1800, false);
+        insert_working_locked(&mut rt, "r3", 600, false);
+        assert_eq!(rt.active.as_deref(), Some("r1"));
+        assert_eq!(rt.standby.front().map(String::as_str), Some("r3"));
+    }
+    assert!(rotate::rotate_clean_refusal_inner("r1").is_some());
+    {
+        let rt = runtime().lock().unwrap();
+        assert_eq!(rt.active.as_deref(), Some("r3"));
+        assert_eq!(rt.standby.back().map(String::as_str), Some("r1"));
+        assert_eq!(rt.nodes["r1"].role, NodeRole::Standby);
+        assert_eq!(rt.nodes["r1"].port, 47601);
+        assert_eq!(rt.rotations, 1);
+    }
+    stop_sync();
 }

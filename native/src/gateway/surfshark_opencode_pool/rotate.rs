@@ -7,11 +7,15 @@ use super::{
 /// Rotate that exit out of the primary slot and move it to the back of the bench so the
 /// next request does not repeat the same slow refusal, without killing its live tunnel.
 pub fn record_clean_refusal(state: &StandaloneState, region: &str) {
-    let Ok(mut rt) = runtime().lock() else {
-        return;
-    };
+    if let Some(message) = rotate_clean_refusal_inner(region) {
+        log_event(state, "info", message);
+    }
+}
+
+pub(super) fn rotate_clean_refusal_inner(region: &str) -> Option<String> {
+    let mut rt = runtime().lock().ok()?;
     if !rt.running {
-        return;
+        return None;
     }
     let now = now_ms();
     if rt.active.as_deref() != Some(region) {
@@ -23,14 +27,14 @@ pub fn record_clean_refusal(state: &StandaloneState, region: &str) {
                 node.updated_at = now;
             }
         }
-        return;
+        return None;
     }
     if rt.standby.is_empty() {
         if let Some(node) = rt.nodes.get_mut(region) {
             node.note = "Large request refused · no standby to swap".to_owned();
             node.updated_at = now;
         }
-        return;
+        return None;
     }
     let old = region.to_owned();
     rt.active = None;
@@ -46,15 +50,10 @@ pub fn record_clean_refusal(state: &StandaloneState, region: &str) {
             node.role = NodeRole::Active;
         }
         rt.active = Some(old);
-        return;
+        return None;
     }
     rt.standby.push_back(old.clone());
     rt.rotations = rt.rotations.saturating_add(1);
     rt.last_action = format!("Rotated away from {old} after clean refusal");
-    drop(rt);
-    log_event(
-        state,
-        "info",
-        format!("{region} passed probe but refused a large request · moving it back in the bench"),
-    );
+    Some(format!("{region} passed probe but refused a large request · moving it back in the bench"))
 }
