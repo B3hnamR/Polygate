@@ -472,7 +472,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             })
             .unwrap_or_default();
         let messages: Vec<Value> =
-            super::native_agent_events::get_messages(&state.backend.state_dir, &sid)
+            super::native_agent_events::get_messages_with_live(&state.backend.state_dir, &sid)
                 .into_iter()
                 .map(super::native_agent_events::project_message)
                 .collect();
@@ -493,7 +493,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
                 "approvals": approvals,
                 "todos": [],
                 "pending": pending,
-                "busy": busy,
+                "busy": busy, "busySince": super::native_agent_events::busy_since(&state.backend.state_dir, &sid),
                 "reconnect": {
                     "epoch": epoch,
                     "before": before,

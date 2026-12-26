@@ -59,9 +59,9 @@ export function fromHistory(messages: any[]): Item[] {
       (m.content || []).forEach((c: any, i: number) => {
         const key = c?.type==='text'?`${m.id}:t${text++}`:c?.type==='reasoning'?`${m.id}:r${reasoning++}`:`${m.id}:${i}`;
         if (c?.type === 'text' && typeof c.text === 'string') out.push({ kind: 'text', key, text: c.text });
-        else if (c?.type === 'reasoning' && typeof c.text === 'string') out.push({ kind: 'reasoning', key, text: c.text, done: true });
+        else if (c?.type === 'reasoning' && typeof c.text === 'string') out.push({ kind: 'reasoning', key, text: c.text, done: c.done !== false });
         else if (c?.type === 'tool') {
-          const st = c.state || {}; const status: ToolStatus = st.status === 'completed' ? 'done' : st.status === 'error' || st.status === 'failed' ? 'failed' : 'running';
+          const st = c.state || {}; const status: ToolStatus = st.status === 'completed' ? 'done' : st.status === 'error' || st.status === 'failed' ? 'failed' : st.status === 'preparing' ? 'preparing' : 'running';
           out.push({ kind: 'tool', key: c.id || key, name: c.name || 'tool', input: st.input, metadata:st.metadata, status, output: textOf(st.content), error: st.error?.message || (typeof st.error === 'string' ? st.error : undefined) });
         }
       });

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 
 #[derive(Clone, Debug)]
@@ -18,12 +19,223 @@ pub struct AgentEvent {
     pub payload: String,
 }
 
+#[derive(Clone, Debug)]
+struct LiveTurn {
+    assistant_msg_id: String,
+    turn_id: String,
+    started_ms: u64,
+    parts: Vec<Value>,
+    active_reasoning: Option<(usize, String)>,
+    active_text: Option<(usize, String)>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+impl LiveTurn {
+    fn new(data: &Value) -> Self {
+        let turn_id = data
+            .get("turnId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let assistant_msg_id = data
+            .get("assistantMessageID")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&turn_id)
+            .to_owned();
+        let started_ms = data
+            .get("startedAt")
+            .and_then(Value::as_u64)
+            .filter(|t| *t > 0)
+            .unwrap_or_else(now_ms);
+        Self {
+            assistant_msg_id,
+            turn_id,
+            started_ms,
+            parts: Vec::new(),
+            active_reasoning: None,
+            active_text: None,
+        }
+    }
+
+    fn set_msg_id(&mut self, data: &Value) {
+        if let Some(id) = data
+            .get("assistantMessageID")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            self.assistant_msg_id = id.to_owned();
+        }
+    }
+
+    fn tool_part_mut(&mut self, call_id: &str) -> &mut Value {
+        if let Some(pos) = self.parts.iter().position(|p| {
+            p.get("type").and_then(Value::as_str) == Some("tool")
+                && p.get("id").and_then(Value::as_str) == Some(call_id)
+        }) {
+            return &mut self.parts[pos];
+        }
+        self.parts.push(json!({
+            "type": "tool",
+            "id": call_id,
+            "name": "tool",
+            "state": { "status": "running" },
+        }));
+        self.parts.last_mut().expect("just pushed")
+    }
+
+    fn apply(&mut self, event_type: &str, data: &Value) {
+        let ord = data.get("ordinal").and_then(Value::as_u64).unwrap_or(0) as usize;
+        match event_type {
+            "session.reasoning.started" => {
+                self.set_msg_id(data);
+                self.active_reasoning = Some((ord, String::new()));
+            }
+            "session.reasoning.delta" => {
+                self.set_msg_id(data);
+                let delta = data.get("delta").and_then(Value::as_str).unwrap_or("");
+                match &mut self.active_reasoning {
+                    Some((cur, buf)) if *cur == ord => buf.push_str(delta),
+                    _ => self.active_reasoning = Some((ord, delta.to_owned())),
+                }
+            }
+            "session.reasoning.ended" => {
+                self.set_msg_id(data);
+                self.active_reasoning = None;
+                if let Some(text) = data
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    self.parts.push(json!({ "type": "reasoning", "text": text }));
+                }
+            }
+            "session.text.started" => {
+                self.set_msg_id(data);
+                self.active_text = Some((ord, String::new()));
+            }
+            "session.text.delta" => {
+                self.set_msg_id(data);
+                let delta = data.get("delta").and_then(Value::as_str).unwrap_or("");
+                match &mut self.active_text {
+                    Some((cur, buf)) if *cur == ord => buf.push_str(delta),
+                    _ => self.active_text = Some((ord, delta.to_owned())),
+                }
+            }
+            "session.text.ended" => {
+                self.set_msg_id(data);
+                self.active_text = None;
+                if let Some(text) = data
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    self.parts.push(json!({ "type": "text", "text": text }));
+                }
+            }
+            "session.tool.input.started" => {
+                let Some(call_id) = data.get("id").and_then(Value::as_str) else {
+                    return;
+                };
+                let name = data.get("name").and_then(Value::as_str).unwrap_or("tool");
+                let part = self.tool_part_mut(call_id);
+                if let Some(obj) = part.as_object_mut() {
+                    obj.insert("name".into(), json!(name));
+                    let st = obj
+                        .entry("state")
+                        .or_insert_with(|| json!({ "status": "preparing" }));
+                    if let Some(st_obj) = st.as_object_mut() {
+                        st_obj.insert("status".into(), json!("preparing"));
+                    }
+                }
+            }
+            "session.tool.called" => {
+                let Some(call_id) = data.get("id").and_then(Value::as_str) else {
+                    return;
+                };
+                let input = data.get("input").cloned().unwrap_or(Value::Null);
+                let part = self.tool_part_mut(call_id);
+                if let Some(st_obj) = part.get_mut("state").and_then(Value::as_object_mut) {
+                    st_obj.insert("input".into(), input);
+                    let cur = st_obj.get("status").and_then(Value::as_str).unwrap_or("");
+                    if !matches!(cur, "completed" | "error") {
+                        st_obj.insert("status".into(), json!("running"));
+                    }
+                }
+            }
+            "session.tool.progress" => {
+                let Some(call_id) = data.get("id").and_then(Value::as_str) else {
+                    return;
+                };
+                let metadata = data.get("metadata").cloned().unwrap_or(Value::Null);
+                let part = self.tool_part_mut(call_id);
+                if let Some(st_obj) = part.get_mut("state").and_then(Value::as_object_mut) {
+                    st_obj.insert("metadata".into(), metadata);
+                }
+            }
+            "session.tool.success" => {
+                let Some(call_id) = data.get("id").and_then(Value::as_str) else {
+                    return;
+                };
+                let content = data.get("content").cloned().unwrap_or_else(|| json!([]));
+                let part = self.tool_part_mut(call_id);
+                if let Some(st_obj) = part.get_mut("state").and_then(Value::as_object_mut) {
+                    st_obj.insert("status".into(), json!("completed"));
+                    st_obj.insert("content".into(), content);
+                }
+            }
+            "session.tool.failed" => {
+                let Some(call_id) = data.get("id").and_then(Value::as_str) else {
+                    return;
+                };
+                let err = data.get("error").cloned().unwrap_or_else(|| json!("Failed"));
+                let part = self.tool_part_mut(call_id);
+                if let Some(st_obj) = part.get_mut("state").and_then(Value::as_object_mut) {
+                    st_obj.insert("status".into(), json!("error"));
+                    st_obj.insert("error".into(), err);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn to_message(&self) -> Option<Value> {
+        let mut content = self.parts.clone();
+        if let Some((_, ref r)) = self.active_reasoning {
+            content.push(json!({ "type": "reasoning", "text": r, "done": false }));
+        }
+        if let Some((_, ref t)) = self.active_text
+            && !t.is_empty()
+        {
+            content.push(json!({ "type": "text", "text": t }));
+        }
+        if content.is_empty() {
+            return None;
+        }
+        Some(json!({
+            "id": self.assistant_msg_id,
+            "type": "assistant",
+            "role": "assistant",
+            "text": super::native_agent_inbox::join_text_parts(&content),
+            "content": content,
+            "turnId": self.turn_id,
+            "createdAt": self.started_ms,
+        }))
+    }
+}
+
 struct AgentEventHub {
     tx: broadcast::Sender<AgentEvent>,
     epoch: String,
     seqs: Mutex<HashMap<String, u64>>,
     published: AtomicU64,
     messages: Mutex<HashMap<String, Vec<Value>>>,
+    live_turns: Mutex<HashMap<String, LiveTurn>>,
 }
 
 fn hub() -> &'static AgentEventHub {
@@ -36,6 +248,7 @@ fn hub() -> &'static AgentEventHub {
             seqs: Mutex::new(HashMap::new()),
             published: AtomicU64::new(0),
             messages: Mutex::new(HashMap::new()),
+            live_turns: Mutex::new(HashMap::new()),
         }
     })
 }
@@ -60,6 +273,26 @@ pub fn current_boundary(state_dir: &Path, session_id: &str) -> (String, u64) {
 pub fn publish(state_dir: &Path, session_id: &str, event_type: &str, data: Value) {
     let h = hub();
     let k = key_for(state_dir, session_id);
+    if let Ok(mut turns) = h.live_turns.lock() {
+        match event_type {
+            "session.execution.started" => {
+                turns.insert(k.clone(), LiveTurn::new(&data));
+            }
+            "session.execution.succeeded"
+            | "session.execution.failed"
+            | "session.execution.interrupted" => {
+                turns.remove(&k);
+            }
+            "session.status" if data.get("busy").and_then(Value::as_bool) == Some(false) => {
+                turns.remove(&k);
+            }
+            _ => {
+                if let Some(turn) = turns.get_mut(&k) {
+                    turn.apply(event_type, &data);
+                }
+            }
+        }
+    }
     let seq = h
         .seqs
         .lock()
@@ -102,6 +335,15 @@ fn messages_file(state_dir: &Path, session_id: &str) -> PathBuf {
 
 pub fn append_message(state_dir: &Path, session_id: &str, msg: Value) {
     let k = key_for(state_dir, session_id);
+    let msg_type = msg.get("type").and_then(Value::as_str).unwrap_or("");
+    let msg_id = msg.get("id").and_then(Value::as_str).unwrap_or("");
+    if let Ok(mut turns) = hub().live_turns.lock()
+        && let Some(turn) = turns.get(&k)
+        && (msg_type == "idle"
+            || (msg_type == "assistant" && !msg_id.is_empty() && msg_id == turn.assistant_msg_id))
+    {
+        turns.remove(&k);
+    }
     let snapshot = if let Ok(mut map) = hub().messages.lock() {
         let list = map.entry(k).or_insert_with(|| {
             std::fs::read_to_string(messages_file(state_dir, session_id))
@@ -147,12 +389,44 @@ pub fn get_messages(state_dir: &Path, session_id: &str) -> Vec<Value> {
     Vec::new()
 }
 
+pub fn get_messages_with_live(state_dir: &Path, session_id: &str) -> Vec<Value> {
+    let mut out = get_messages(state_dir, session_id);
+    let k = key_for(state_dir, session_id);
+    let live = hub()
+        .live_turns
+        .lock()
+        .ok()
+        .and_then(|turns| turns.get(&k).and_then(LiveTurn::to_message));
+    if let Some(msg) = live {
+        let mid = msg.get("id").and_then(Value::as_str).unwrap_or("");
+        if mid.is_empty()
+            || !out
+                .iter()
+                .any(|m| m.get("id").and_then(Value::as_str) == Some(mid))
+        {
+            out.push(msg);
+        }
+    }
+    out
+}
+
+pub fn busy_since(state_dir: &Path, session_id: &str) -> u64 {
+    let k = key_for(state_dir, session_id);
+    hub()
+        .live_turns
+        .lock()
+        .ok()
+        .and_then(|turns| turns.get(&k).map(|t| t.started_ms))
+        .unwrap_or(0)
+}
+
 pub fn sse_response(state_dir: PathBuf, session_id: String) -> Response {
     let target = key_for(&state_dir, &session_id);
     let rx = hub().tx.subscribe();
     let (epoch, seq) = current_boundary(&state_dir, &session_id);
     let pending = super::native_agent_approvals::list_pending(&session_id);
     let busy = super::native_agent_turn::is_busy(&session_id);
+    let since = busy_since(&state_dir, &session_id);
     let replay_frame = json!({
         "type": "agent.replay",
         "data": { "reset": true, "epoch": epoch, "seq": seq },
@@ -164,6 +438,7 @@ pub fn sse_response(state_dir: PathBuf, session_id: String) -> Response {
             "pending": pending,
             "paused": "",
             "busy": busy,
+            "busySince": since,
         }
     });
     let init_bytes = Bytes::from(format!(
@@ -325,5 +600,63 @@ mod tests {
         assert_eq!(proj["type"], "assistant");
         assert_eq!(proj["error"], true);
         assert_eq!(proj["text"], "Agent error: boom");
+    }
+
+    #[test]
+    fn live_turn_snapshot_preserves_progress_until_persisted_or_ended() {
+        let dir = Path::new("agent-live-turn-test");
+        let sid = "s-live-progress";
+        append_message(dir, sid, json!({ "id": "u1", "type": "user", "role": "user", "text": "check repo" }));
+        publish(
+            dir,
+            sid,
+            "session.execution.started",
+            json!({
+                "sessionID": sid,
+                "turnId": "t1",
+                "mode": "full",
+                "assistantMessageID": "a1",
+                "startedAt": 1_700_000_000_123u64,
+            }),
+        );
+        publish(dir, sid, "session.reasoning.started", json!({ "assistantMessageID": "a1", "ordinal": 0 }));
+        publish(dir, sid, "session.reasoning.delta", json!({ "assistantMessageID": "a1", "ordinal": 0, "delta": "plan" }));
+        publish(dir, sid, "session.reasoning.ended", json!({ "assistantMessageID": "a1", "ordinal": 0, "text": "plan" }));
+        publish(dir, sid, "session.tool.input.started", json!({ "id": "c1", "name": "read_file" }));
+        publish(dir, sid, "session.tool.called", json!({ "id": "c1", "input": { "path": "a.rs" } }));
+        publish(dir, sid, "session.tool.success", json!({ "id": "c1", "content": [{ "type": "text", "text": "ok" }] }));
+        publish(dir, sid, "session.tool.input.started", json!({ "id": "c2", "name": "run_command" }));
+        publish(dir, sid, "session.tool.called", json!({ "id": "c2", "input": { "command": "ls" } }));
+        publish(dir, sid, "session.reasoning.started", json!({ "assistantMessageID": "a1", "ordinal": 1 }));
+        publish(dir, sid, "session.reasoning.delta", json!({ "assistantMessageID": "a1", "ordinal": 1, "delta": "next" }));
+        publish(dir, sid, "session.text.started", json!({ "assistantMessageID": "a1", "ordinal": 0 }));
+        publish(dir, sid, "session.text.delta", json!({ "assistantMessageID": "a1", "ordinal": 0, "delta": "Checking..." }));
+
+        // LLM prompt history stays finalized-only.
+        assert_eq!(get_messages(dir, sid).len(), 1);
+        assert_eq!(busy_since(dir, sid), 1_700_000_000_123u64);
+
+        let with_live = get_messages_with_live(dir, sid);
+        assert_eq!(with_live.len(), 2);
+        let live_msg = &with_live[1];
+        assert_eq!(live_msg["id"], "a1");
+        let content = live_msg["content"].as_array().unwrap();
+        assert_eq!(content.len(), 5);
+        assert_eq!(content[0], json!({ "type": "reasoning", "text": "plan" }));
+        assert_eq!(content[1]["state"]["status"], "completed");
+        assert_eq!(content[2]["state"]["status"], "running");
+        assert_eq!(content[3], json!({ "type": "reasoning", "text": "next", "done": false }));
+        assert_eq!(content[4], json!({ "type": "text", "text": "Checking..." }));
+
+        // Persisting the final assistant message clears the live turn without duplicating it.
+        append_message(
+            dir,
+            sid,
+            json!({ "id": "a1", "type": "assistant", "role": "assistant", "text": "Done.", "content": [{ "type": "text", "text": "Done." }] }),
+        );
+        assert_eq!(busy_since(dir, sid), 0);
+        assert_eq!(get_messages_with_live(dir, sid).len(), 2);
+        publish(dir, sid, "session.execution.succeeded", json!({ "sessionID": sid, "turnId": "t1" }));
+        assert_eq!(busy_since(dir, sid), 0);
     }
 }

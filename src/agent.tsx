@@ -496,7 +496,7 @@ function NewSession({startFolder,models,folders,reloadFolders,onResync,onCreated
 function SessionView({start,opening,scratch,models:modelData,onResync,onChanged,onDeleted}:{start:SessionInfo;opening?:Opening;scratch:string;models:Models|null;onResync:()=>Promise<number>;onChanged:()=>void;onDeleted:()=>void}){
   const id=start.id,folder=start.folder;const models=modelData?.models||[];const noFolder=!!scratch&&inFolder(folder,scratch);
   const [info,setInfo]=useState<SessionInfo>(start);const [items,setItems]=useState<Item[]>([]);const [pending,setPending]=useState<Approval[]>([]);
-  const [paused,setPaused]=useState('');const [busy,setBusy]=useState(false);const [usage,setUsage]=useState<SessionInfo['tokens']>(start.tokens);
+  const [paused,setPaused]=useState('');const [busy,setBusy]=useState(false);const [busySince,setBusySince]=useState(0);const [usage,setUsage]=useState<SessionInfo['tokens']>(start.tokens);
   const [error,setError]=useState(opening?.error||'');const [notice,setNotice]=useState(opening?.notice||'');const [live,setLive]=useState<'connecting'|'syncing'|'recovering'|'live'|'lost'>('connecting');const [requests,setRequests]=useState<RouteUsage|null>(null);
   const [changesWarning,setChangesWarning]=useState('');
   const [recordings,setRecordings]=useState<{id:string;at:number;files:string[]}[]>([]);
@@ -523,15 +523,15 @@ function SessionView({start,opening,scratch,models:modelData,onResync,onChanged,
       const d=e.data||{};
       if(e.type==='agent.deleted'){deleted.current();return;}
       if(e.type==='agent.stream'){engineConnected=!!d.connected;if(!d.connected){setLive('lost');consistency.invalidate();}else{setLive('syncing');void sync();}return;}
-      if(e.type==='agent.state'){setPending(d.pending||[]);setPaused(d.paused||'');setBusy(!!d.busy);return;}
+      if(e.type==='agent.state'){setPending(d.pending||[]);setPaused(d.paused||'');setBusy(!!d.busy);setBusySince(prev=>d.busy?(d.busySince||prev||Date.now()):0);return;}
       if(e.type==='permission.asked'){setPending(p=>p.some(x=>x.id===d.id)?p:[...p,{id:d.id,action:d.action,resources:d.resources||[],note:d.note||'',input:d.input}]);return;}
       if(e.type==='permission.replied'){setPending(p=>p.filter(x=>x.id!==d.requestID));return;}
       if(e.type==='agent.approval.auto')setPending(p=>p.filter(x=>x.id!==d.requestID));
-      if(e.type==='agent.paused'){setPaused(d.message||'The model kept failing.');setBusy(false);return;}
+      if(e.type==='agent.paused'){setPaused(d.message||'The model kept failing.');setBusy(false);setBusySince(0);return;}
       if(e.type==='agent.undone'){repair.request(true);return;}
       if(e.type==='agent.mode')setInfo(i=>({...i,mode:d.mode}));
-      if(e.type==='session.execution.started'){setBusy(true);setPaused('');}
-      if(/^session\.execution\.(succeeded|failed|interrupted)$/.test(e.type)){setBusy(false);changed.current();repair.request(true);}
+      if(e.type==='session.execution.started'){setBusy(true);setBusySince(d.startedAt||Date.now());setPaused('');}
+      if(/^session\.execution\.(succeeded|failed|interrupted)$/.test(e.type)){setBusy(false);setBusySince(0);changed.current();repair.request(true);}
       if(e.type==='session.usage.updated'&&d.tokens)setUsage(d.tokens);
       setItems(list=>applyEvent(list,e));
     };
@@ -549,7 +549,7 @@ function SessionView({start,opening,scratch,models:modelData,onResync,onChanged,
         setChangesWarning(changes.warning);
         setRecordings(s.recording||[]);
         if(syncError){const previous=syncError;setError(current=>current===previous?'':current);syncError='';}
-        setInfo(s.session);setItems(snapshot);setRequests(s.usage||null);setPending(s.pending||[]);setPaused(s.paused||'');setBusy(!!s.busy);setUsage(s.session.tokens);
+        setInfo(s.session);setItems(snapshot);setRequests(s.usage||null);setPending(s.pending||[]);setPaused(s.paused||'');setBusy(!!s.busy);setBusySince(prev=>s.busy?(s.busySince||prev||Date.now()):0);setUsage(s.session.tokens);
         engineConnected=!!s.reconnect.connected;setLive(!connected||!engineConnected?'lost':replay.refresh?'recovering':'live');
         for(const e of replay.events)handle(e);
         // A disconnected engine stream cannot be repaired by polling history. Its reconnect event resumes reconciliation.
@@ -616,8 +616,6 @@ function SessionView({start,opening,scratch,models:modelData,onResync,onChanged,
   const unqueue=async(inbox:string,how:'cancel'|'steer')=>{setError('');try{await api('/admin/agent/session/inbox/'+how,{id,inbox});setItems(list=>applyEvent(list,how==='cancel'?{type:'session.inbox.cancelled',data:{inboxID:inbox}}:{type:'session.inbox.delivery.changed',data:{inboxID:inbox,delivery:'steer'}}));}catch(e:any){setError(e.message);}};
   const turns=transcript.filter((i):i is Extract<Item,{kind:'changes'}>=>i.kind==='changes');
   const fileCount=new Set(turns.flatMap(t=>t.files.map(f=>f.file))).size;
-  // When the current turn started, for the working time under the conversation.
-  const [busySince,setBusySince]=useState(0);useEffect(()=>{setBusySince(busy?Date.now():0);},[busy]);
   const mode=(info.mode||'ask') as Mode;const tokens=usage?usage.input+usage.output+(usage.reasoning||0):0;
   const hint=mode==='plan'?'In Plan mode it reads and plans; it does not change files or run commands.':mode==='accept-edits'?'It changes files without asking and asks before running commands.':mode==='full'?'Full access: it runs commands and changes files without asking.':'It reads freely and asks before changing files or running commands.';
   return <>

@@ -228,11 +228,12 @@ async fn execute_turn_with_mode(
             summary: "running".to_owned(),
         });
     }
+    let assistant_msg_id = Uuid::new_v4().simple().to_string();
     native_agent_events::publish(
         &state.backend.state_dir,
         &session_id,
         "session.execution.started",
-        json!({ "sessionID": session_id, "turnId": turn_id, "mode": mode }),
+        json!({ "sessionID": session_id, "turnId": turn_id, "mode": mode, "assistantMessageID": assistant_msg_id, "startedAt": started }),
     );
     native_agent_events::publish(
         &state.backend.state_dir,
@@ -249,7 +250,6 @@ async fn execute_turn_with_mode(
                 .ok()
                 .is_some_and(|j| j.is_trusted(f))
     });
-    let assistant_msg_id = Uuid::new_v4().simple().to_string();
     let mut turn_parts: Vec<Value> = Vec::new();
     let result = run_turn_loop(
         &state, &settings, &session_id, &turn_id, &assistant_msg_id, &model_hint,
