@@ -471,20 +471,7 @@ pub async fn try_handle(
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64);
-                let (_, exit) = match super::native_exit_resolver::resolve_exit(
-                    &settings,
-                    None,
-                    &state.proxies,
-                    now,
-                ) {
-                    Ok(pair) => pair,
-                    Err(msg) => {
-                        return Some(super::direct::json_response(
-                            StatusCode::BAD_GATEWAY,
-                            json!({ "ok": false, "error": msg }),
-                        ));
-                    }
-                };
+                let exit = super::native_vpn_live::deploy_exit(state, &settings, now);
                 return match super::native_relay_deploy::inspect_vercel(
                     &state.backend.client,
                     exit,

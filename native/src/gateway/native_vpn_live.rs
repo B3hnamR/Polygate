@@ -311,6 +311,19 @@ pub fn connect_service(state: &StandaloneState, service: &str, settings: &Value)
     }
 }
 
+/// Relay deployment and API cleanup only need outbound internet; when the selected
+/// data route (for example Surfshark while its Auto-Pool is still scanning) is not
+/// connected yet, fall back to Direct instead of failing the deploy dialog.
+pub(super) fn deploy_exit(
+    state: &StandaloneState,
+    settings: &Value,
+    now: u64,
+) -> super::compatible_exit::Exit {
+    super::native_exit_resolver::resolve_exit(settings, None, &state.proxies, now)
+        .map(|(_, exit)| exit)
+        .unwrap_or(super::compatible_exit::Exit::Direct {})
+}
+
 /// Shared handler for `POST /admin/relays/deploy`.
 pub async fn handle_relay_deploy(
     state: &StandaloneState,
@@ -385,16 +398,7 @@ pub async fn handle_relay_deploy(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
-    let (_, exit) =
-        match super::native_exit_resolver::resolve_exit(&settings, None, &state.proxies, now) {
-            Ok(pair) => pair,
-            Err(msg) => {
-                return (
-                    axum::http::StatusCode::BAD_GATEWAY,
-                    json!({ "ok": false, "error": msg }),
-                );
-            }
-        };
+    let exit = deploy_exit(state, &settings, now);
     match native_relay_deploy::deploy_relay(
         &state.backend.client,
         exit,
@@ -662,16 +666,7 @@ pub async fn handle_relay_update(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
-    let (_, exit) =
-        match super::native_exit_resolver::resolve_exit(&settings, None, &state.proxies, now) {
-            Ok(pair) => pair,
-            Err(msg) => {
-                return (
-                    axum::http::StatusCode::BAD_GATEWAY,
-                    json!({ "ok": false, "error": msg }),
-                );
-            }
-        };
+    let exit = deploy_exit(state, &settings, now);
     match native_relay_deploy::deploy_relay(
         &state.backend.client,
         exit,
@@ -811,20 +806,7 @@ pub async fn handle_relay_remove(
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
-        let (_, exit) = match super::native_exit_resolver::resolve_exit(
-            &settings,
-            None,
-            &state.proxies,
-            now,
-        ) {
-            Ok(pair) => pair,
-            Err(msg) => {
-                return (
-                    axum::http::StatusCode::BAD_GATEWAY,
-                    json!({ "ok": false, "error": msg }),
-                );
-            }
-        };
+        let exit = deploy_exit(state, &settings, now);
         if let Err((st, msg)) = native_relay_deploy::remove_from_platform(
             &state.backend.client,
             exit,
