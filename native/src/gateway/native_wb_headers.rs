@@ -466,8 +466,7 @@ fn message_initiator(body: &Value) -> &'static str {
             }
             if let Some(parts) = msg.get("content").and_then(Value::as_array)
                 && parts.iter().any(|p| {
-                    p.get("type").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase()
-                        == "tool_result"
+                    p.get("type").and_then(Value::as_str).unwrap_or("").trim().eq_ignore_ascii_case("tool_result")
                 })
             {
                 return "agent";

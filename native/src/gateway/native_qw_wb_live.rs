@@ -605,7 +605,7 @@ pub async fn handle_async_action(
                     && expires_at <= now_ms().saturating_add(60_000)
                     && !refresh_tok.is_empty()
                     && let Ok((nt, nr, ne)) =
-                        refresh_wb_token(client, &exit, &origin, &site, &uid, &tok, &refresh_tok, dev_tok).await
+                        refresh_wb_token(client, &exit, &origin, &site, uid, &tok, &refresh_tok, dev_tok).await
                 {
                     tok = nt.clone();
                     if let Some(arr) = settings
@@ -625,12 +625,12 @@ pub async fn handle_async_action(
                         obj.insert("expires".into(), json!(ne));
                     }
                 }
-                let mut wb_res = fetch_wb_balance(client, &exit, &origin, &site, &uid, &tok, dev_tok).await;
+                let mut wb_res = fetch_wb_balance(client, &exit, &origin, &site, uid, &tok, dev_tok).await;
                 if let Err(ref e) = wb_res
                     && e.contains("401")
                     && !refresh_tok.is_empty()
                     && let Ok((nt, nr, ne)) =
-                        refresh_wb_token(client, &exit, &origin, &site, &uid, &tok, &refresh_tok, dev_tok).await
+                        refresh_wb_token(client, &exit, &origin, &site, uid, &tok, &refresh_tok, dev_tok).await
                 {
                     tok = nt.clone();
                     if let Some(arr) = settings
@@ -649,7 +649,7 @@ pub async fn handle_async_action(
                         obj.insert("refresh".into(), json!(nr));
                         obj.insert("expires".into(), json!(ne));
                     }
-                    wb_res = fetch_wb_balance(client, &exit, &origin, &site, &uid, &tok, dev_tok).await;
+                    wb_res = fetch_wb_balance(client, &exit, &origin, &site, uid, &tok, dev_tok).await;
                 }
                 let (rem, total) = match wb_res {
                     Ok(v) => v,

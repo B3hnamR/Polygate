@@ -565,6 +565,7 @@ pub(super) async fn refresh_qwen_token(
     Ok((tok, next_refresh, exp))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn refresh_wb_token(
     client: &reqwest::Client,
     exit: &Exit,
