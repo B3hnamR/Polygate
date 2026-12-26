@@ -200,7 +200,8 @@ pub(super) fn address_limit(kind: &str, status: u16, raw: &str) -> bool {
     let error = doc.get("error").filter(|v| v.is_object()).unwrap_or(&doc);
     let scope = error.get("scope").or_else(|| doc.get("scope")).and_then(Value::as_str);
     if let Some(scope) = scope {
-        return matches!(scope, "ip" | "address" | "egress") && is_exhausted_refusal(status, raw);
+        return matches!(scope, "ip" | "address" | "egress")
+            && (opencode_free_limit(raw) || raw.to_ascii_lowercase().contains("ip_blocked"));
     }
     raw.trim().eq_ignore_ascii_case("ip_blocked")
         || ["code", "type", "error"].iter().any(|key| {
@@ -226,8 +227,7 @@ pub fn is_exhausted_refusal(status: u16, raw: &str) -> bool {
     if status != 429 && status != 403 {
         return false;
     }
-    let lower = raw.to_ascii_lowercase();
-    opencode_free_limit(raw) || lower.contains("ip_blocked")
+    unscoped_free_limit(status, raw) || address_limit("free",status,raw)
 }
 
 fn tool_name(t: &Value) -> &str {

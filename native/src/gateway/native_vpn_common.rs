@@ -795,6 +795,15 @@ pub enum ExitScope {
 }
 
 impl ExitScope {
+    pub fn for_provider(kind: &str, config: &serde_json::Value) -> Self {
+        // A configured OpenCode server has its own credentials and limits.
+        if kind == "opencode" && config["kind"] == "opencode"
+            && config["baseUrl"].as_str().is_some_and(|url| !url.is_empty()) {
+            return Self::Other;
+        }
+        Self::from_provider_kind(kind)
+    }
+
     pub fn from_provider_kind(kind: &str) -> Self {
         match kind.trim().to_ascii_lowercase().as_str() {
             "free" | "opencode" | "" => Self::OpenCode,

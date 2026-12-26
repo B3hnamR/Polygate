@@ -576,7 +576,7 @@ pub(super) async fn handle(
                     }
                     last = upstream_refusal(status, message);
                     let is_oc_limit =
-                        matches!(kind, "free" | "opencode") && status == 429 && super::native_routing::opencode_free_limit(&text);
+                        kind == "free" && super::native_routing::unscoped_free_limit(status, &text);
                     let raw_wait = super::native_retry::matching_wait(status, (wait_status, wait));
                     let address_limit = exhausted || kilo_addr_limit;
                     // The client must see the full wait if no eligible backup answers.

@@ -146,7 +146,7 @@ pub(super) fn plan(
         .get("spreadDirect")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let scope = ExitScope::from_provider_kind(kind);
+    let scope = ExitScope::for_provider(kind, config);
 
     let routes_arr = settings.get("routes").and_then(Value::as_array);
     let paused_set: Vec<String> = config
@@ -497,6 +497,8 @@ fn shared_relays_respect_provider_lists_and_independent_limits() {
     let list = |kind, p:&Value| plan(&settings,p,kind,10,&cursor,"",true).unwrap();
     let global = Value::Null;
     assert_eq!(list("free",&global), ["r-first","r-next"]);
+    let server = serde_json::json!({"kind":"opencode","baseUrl":"https://server.example"});
+    assert_eq!(list("opencode",&server)[0],"direct");
     for kind in ["kilo","openai","workbuddy","freebuff","deepai","qwenwork","zai"] {
         assert_eq!(list(kind,&global)[0],"direct");
         let p = serde_json::json!({"routes":{"ids":["r-next","r-first"],"paused":["r-first"]}});

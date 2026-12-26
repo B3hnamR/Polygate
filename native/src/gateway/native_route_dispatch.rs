@@ -224,7 +224,7 @@ pub(super) async fn send_on_route(
     incoming_headers: &BTreeMap<String, String>,
     canceled: Option<&AtomicBool>,
 ) -> RouteSendOutcome {
-    let scope = ExitScope::from_provider_kind(kind);
+    let scope = ExitScope::for_provider(kind, config);
     if let Some(group) = native_exit_resolver::exit_group_of(settings, candidate_route) {
         return send_on_exit_group(
             state,
@@ -290,7 +290,7 @@ pub(super) async fn send_on_route(
             guard,
         },
         Ok(Sent::Refused(status, raw)) => {
-            let exhausted = matches!(kind, "free" | "opencode")
+            let exhausted = scope == ExitScope::OpenCode
                 && (feedback.confirmed || super::native_routing::address_limit(kind, status, &raw));
             if exhausted && route == "tor" {
                 super::native_tor::record_burned_current();

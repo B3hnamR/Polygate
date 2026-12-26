@@ -123,7 +123,7 @@ fn persist_route_result(
                 r.insert("failures".into(), json!(0));
                 r.insert("opened".into(), json!(0));
                 r.remove("cooldownUntil");
-                if matches!(prov_kind, "free" | "opencode") {
+                if prov_kind == "free" {
                     r.remove("exhaustedUntil");
                 }
             }
@@ -446,7 +446,7 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
             // not renew the tunnels or assign speculative six-hour IP penalties.
             let uniform_limit = used_cnt == total;
             let root = &state.backend.state_dir;
-            let scope = super::native_vpn_common::ExitScope::from_provider_kind(prov_kind);
+            let scope = super::native_vpn_common::ExitScope::for_provider(prov_kind, prov_cfg.unwrap_or(&Value::Null));
             for reg in &mut regions {
                 if uniform_limit {
                     reg["chat"] = json!("provider-limit");
@@ -702,6 +702,7 @@ mod tests {
         crate::storage::save_settings(dir.path(), initial).unwrap();
 
         persist_route_result(dir.path(), "direct", "kilo", true, 200, "ok", 120);
+        persist_route_result(dir.path(), "direct", "opencode", true, 200, "ok", 115);
         let after_kilo = crate::storage::load_settings(dir.path()).unwrap();
         assert!(after_kilo["routes"][0].get("exhaustedUntil").is_some());
 
