@@ -35,14 +35,19 @@ pub fn account_region(site: &str) -> &'static str {
 }
 
 pub fn is_exhausted_error(status: u16, text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    // Transient concurrency throttle is not credit exhaustion; the account stays usable.
+    if lower.contains("tm.00001041") {
+        return false;
+    }
     if status == 402 {
         return true;
     }
-    let lower = text.to_ascii_lowercase();
     lower.contains("insufficient_credit")
         || lower.contains("insufficient credit")
         || lower.contains("quota_exceeded")
         || lower.contains("balance is not enough")
+        || lower.contains("tm.00001050")
 }
 
 fn find_sse_boundary(text: &str) -> Option<(usize, usize)> {
@@ -240,4 +245,28 @@ pub async fn inspect_and_stream(
         }
     });
     Ok(Body::from_stream(out_stream))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credit_exhaustion_classification() {
+        assert!(is_exhausted_error(402, ""));
+        assert!(is_exhausted_error(400, r#"{"code":"TM.00001050"}"#));
+        assert!(is_exhausted_error(200, "insufficient_credit"));
+        assert!(!is_exhausted_error(429, r#"{"code":"TM.00001041"}"#));
+        assert!(!is_exhausted_error(429, "rate limited"));
+        assert!(!is_exhausted_error(400, "bad request"));
+    }
+
+    #[test]
+    fn region_prefix_split_and_site_mapping() {
+        assert_eq!(split_region_model("cn:glm-5"), (Some("cn"), "glm-5"));
+        assert_eq!(split_region_model("global:glm-5"), (Some("global"), "glm-5"));
+        assert_eq!(split_region_model("glm-5"), (None, "glm-5"));
+        assert_eq!(account_region("cn"), "cn");
+        assert_eq!(account_region("intl"), "global");
+    }
 }
