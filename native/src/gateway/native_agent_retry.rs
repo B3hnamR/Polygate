@@ -1,6 +1,10 @@
 //! Retry helpers for transient OpenCode Free exit failures in the native Agent loop.
 use super::native_server::StandaloneState;
 
+pub(super) fn requires_backoff(status: u16, wait: u64) -> bool {
+    status == 429 || wait > 0
+}
+
 pub(super) fn is_stream_cut(error: &str) -> bool {
     error
         .to_ascii_lowercase()
@@ -17,6 +21,14 @@ pub(super) fn rotate_away(state: &StandaloneState, region: Option<&str>, reason:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_limits_stop_dispatch_even_without_a_wait_hint() {
+        assert!(requires_backoff(429, 0));
+        assert!(requires_backoff(429, 4343));
+        assert!(requires_backoff(503, 60));
+        assert!(!requires_backoff(503, 0));
+    }
 
     #[test]
     fn detects_terminal_stream_cut_errors() {

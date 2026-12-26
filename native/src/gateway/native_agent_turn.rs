@@ -471,7 +471,9 @@ async fn run_turn_loop(
         let mut last_err = "All candidates failed".to_owned();
         let mut step_reply: Option<(Value, String, bool, bool)> = None;
         let incoming_headers = BTreeMap::new();
+        let mut limited = std::collections::HashSet::new();
         for model in &candidates {
+            if limited.contains(&model.provider_id) { continue; }
             let config = providers
                 .iter()
                 .find(|p| p.get("id").and_then(Value::as_str) == Some(&model.provider_id))
@@ -507,17 +509,25 @@ async fn run_turn_loop(
                 let mut tool_nudges = 0usize;
                 for _attempt in 0..5usize {
                     if canceled.load(Ordering::SeqCst) { return Err(TURN_CANCELED.to_owned()); }
-                    let (stream, guard, region) = match native_route_dispatch::send_on_route(
+                    let (outcome, hint) = super::native_retry::observe(native_route_dispatch::send_on_route(
                         state, settings, model, config, kind, candidate_route, &step_chat, timeout, now, &incoming_headers, Some(canceled),
-                    ).await {
+                    )).await;
+                    let (stream, guard, region) = match outcome {
                         RouteSendOutcome::Stream { body, guard, region, .. } => (body, guard, region),
-                        RouteSendOutcome::Refused { status, message, exhausted, kilo_limit, region, .. } => {
+                        RouteSendOutcome::Refused { status, message, exhausted, kilo_limit, .. } => {
                             last_err = message;
                             if matches!(status, 400 | 422) { return Err(last_err); }
-                            if status == 429 && stream_retries < 2 && !canceled.load(Ordering::SeqCst) {
-                                stream_retries += 1;
-                                super::native_agent_retry::rotate_away(state, region.as_deref(), "HTTP 429 refusal");
-                                continue;
+                            let wait = super::native_retry::matching_wait(status, hint);
+                            if super::native_agent_retry::requires_backoff(status, wait) {
+                                limited.insert(model.provider_id.clone());
+                                if wait > 0 {
+                                    last_err.push_str(&format!(" Retry after {wait} seconds."));
+                                }
+                                state.models.record_outcome(&model.id, status, false,
+                                    settings["cooldowns"].as_bool().unwrap_or(false), 60_000,
+                                    wait as f64 * 1000., now);
+                                route_refused_stop = true;
+                                break;
                             }
                             if exhausted || kilo_limit { exhausted_previous = true; } else { route_refused_stop = true; }
                             break;
@@ -550,9 +560,11 @@ async fn run_turn_loop(
                                 super::native_tool_guard::apply_tool_retry_nudge(&mut step_chat);
                                 continue;
                             }
-                            if super::native_agent_retry::is_stream_cut(&last_err) && stream_retries < 2 && !canceled.load(Ordering::SeqCst) {
+                            if matches!(kind, "free" | "opencode") && super::native_agent_retry::is_stream_cut(&last_err) && stream_retries < 2 && !canceled.load(Ordering::SeqCst) {
                                 stream_retries += 1;
-                                super::native_agent_retry::rotate_away(state, region.as_deref(), "stream ended early");
+                                if candidate_route == "surfshark" {
+                                    super::native_agent_retry::rotate_away(state, region.as_deref(), "stream ended early");
+                                }
                                 continue;
                             }
                             break;
