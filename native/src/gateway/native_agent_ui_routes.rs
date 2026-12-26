@@ -608,7 +608,7 @@ pub async fn try_handle(
             let val = read_json(body).await.unwrap_or(json!({}));
             let sid = val.get("id").and_then(Value::as_str).unwrap_or("");
             let canceled = !sid.is_empty() && super::native_agent_turn::cancel_session(sid);
-            if !sid.is_empty() {
+            if !sid.is_empty() && !canceled {
                 super::native_agent_events::publish(
                     &state.backend.state_dir,
                     sid,

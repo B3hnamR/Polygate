@@ -23,6 +23,107 @@ fn inbox_map() -> &'static Mutex<HashMap<String, Vec<QueuedPrompt>>> {
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn active_cancels() -> &'static Mutex<HashMap<String, TurnCancel>> {
+    static MAP: OnceLock<Mutex<HashMap<String, TurnCancel>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[derive(Clone)]
+pub struct TurnCancel {
+    pub flag: Arc<AtomicBool>,
+    pub notify: Arc<tokio::sync::Notify>,
+}
+
+impl TurnCancel {
+    pub fn new() -> Self {
+        Self {
+            flag: Arc::new(AtomicBool::new(false)),
+            notify: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_canceled(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+}
+
+pub struct ActiveTurnGuard {
+    session_id: String,
+    cancel: TurnCancel,
+}
+
+impl Drop for ActiveTurnGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = active_cancels().lock()
+            && map
+                .get(&self.session_id)
+                .is_some_and(|cur| Arc::ptr_eq(&cur.flag, &self.cancel.flag))
+        {
+            map.remove(&self.session_id);
+        }
+    }
+}
+
+pub fn register_active_turn(session_id: &str) -> TurnCancel {
+    let cancel = TurnCancel::new();
+    if let Ok(mut map) = active_cancels().lock()
+        && let Some(prev) = map.insert(session_id.to_owned(), cancel.clone())
+    {
+        prev.cancel();
+    }
+    cancel
+}
+
+pub fn active_turn_guard(session_id: String, cancel: TurnCancel) -> ActiveTurnGuard {
+    ActiveTurnGuard { session_id, cancel }
+}
+
+/// Returns `true` if a live turn is currently executing for `session_id`.
+pub fn is_busy(session_id: &str) -> bool {
+    active_cancels()
+        .lock()
+        .ok()
+        .is_some_and(|map| map.contains_key(session_id))
+}
+
+/// Signals any running turn for `session_id` to stop immediately.
+pub fn cancel_session(session_id: &str) -> bool {
+    if let Ok(map) = active_cancels().lock()
+        && let Some(cancel) = map.get(session_id)
+    {
+        cancel.cancel();
+        return true;
+    }
+    false
+}
+
+pub async fn wait_canceled(cancel: &TurnCancel) {
+    loop {
+        let notified = cancel.notify.notified();
+        tokio::pin!(notified);
+        if cancel.is_canceled() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+pub async fn race_cancel<F: std::future::Future>(cancel: &TurnCancel, fut: F) -> Option<F::Output> {
+    if cancel.is_canceled() {
+        return None;
+    }
+    tokio::select! {
+        biased;
+        _ = wait_canceled(cancel) => None,
+        out = fut => Some(out),
+    }
+}
+
 fn turn_locks() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
     static MAP: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
@@ -478,5 +579,28 @@ mod tests {
         }
         assert_eq!(text, "Hello world");
         assert_eq!(reasoning, "api-thought inline-thought");
+    }
+
+    #[tokio::test]
+    async fn race_cancel_interrupts_pending_future_immediately() {
+        let sid = format!("sess-race-{}", uuid::Uuid::new_v4().simple());
+        let cancel = register_active_turn(&sid);
+        let guard = active_turn_guard(sid.clone(), cancel.clone());
+        assert!(is_busy(&sid));
+
+        let sid_bg = sid.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            assert!(cancel_session(&sid_bg));
+        });
+
+        let started = std::time::Instant::now();
+        let res = race_cancel(&cancel, futures_util::future::pending::<()>()).await;
+        assert!(res.is_none());
+        assert!(started.elapsed() < std::time::Duration::from_millis(250));
+
+        drop(guard);
+        assert!(!is_busy(&sid));
+        assert!(!cancel_session(&sid));
     }
 }

@@ -4,6 +4,10 @@
 use super::agent_journal::{TurnEntry, TurnStatus};
 use super::native_agent_events;
 use super::native_agent_exec;
+use super::native_agent_inbox::{
+    TurnCancel, active_turn_guard, race_cancel, register_active_turn,
+};
+pub use super::native_agent_inbox::{cancel_session, is_busy};
 use super::native_agent_loop::AgentPolicy;
 use super::native_mcp_http::agent_tool_allowed;
 use super::native_reply::{self, Observer};
@@ -11,58 +15,12 @@ use super::native_route_dispatch::{self, RouteSendOutcome};
 use super::native_server::StandaloneState;
 use super::route_selector::Strategy;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{
-    Arc, Mutex, OnceLock,
-    atomic::{AtomicBool, Ordering},
-};
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-
-
 const TURN_CANCELED: &str = "__PG_AGENT_TURN_CANCELED__";
-
-fn active_cancels() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
-    static MAP: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-struct ActiveTurnGuard {
-    session_id: String,
-    flag: Arc<AtomicBool>,
-}
-
-impl Drop for ActiveTurnGuard {
-    fn drop(&mut self) {
-        if let Ok(mut map) = active_cancels().lock()
-            && map
-                .get(&self.session_id)
-                .is_some_and(|cur| Arc::ptr_eq(cur, &self.flag))
-        {
-            map.remove(&self.session_id);
-        }
-    }
-}
-
-/// Returns `true` if a live turn is currently executing for `session_id`.
-pub fn is_busy(session_id: &str) -> bool {
-    active_cancels()
-        .lock()
-        .ok()
-        .is_some_and(|map| map.contains_key(session_id))
-}
-
-/// Signals any running turn for `session_id` to stop at its next checkpoint.
-pub fn cancel_session(session_id: &str) -> bool {
-    if let Ok(map) = active_cancels().lock()
-        && let Some(flag) = map.get(session_id)
-    {
-        flag.store(true, Ordering::SeqCst);
-        return true;
-    }
-    false
-}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -99,22 +57,17 @@ pub fn spawn_turn_with_mode(
 ) -> String {
     let turn_id = Uuid::new_v4().simple().to_string();
     let tid = turn_id.clone();
-    let flag = Arc::new(AtomicBool::new(false));
-    if let Ok(mut map) = active_cancels().lock()
-        && let Some(prev) = map.insert(session_id.clone(), flag.clone())
-    {
-        prev.store(true, Ordering::SeqCst);
-    }
+    let cancel = register_active_turn(&session_id);
     tokio::spawn(async move {
         let lock = super::native_agent_inbox::session_turn_lock(&session_id);
         let _serial = lock.lock().await;
-        let _guard = ActiveTurnGuard { session_id: session_id.clone(), flag: flag.clone() };
+        let _guard = active_turn_guard(session_id.clone(), cancel.clone());
         let (mut cur_tid, mut cur_model, mut cur_folder, mut cur_mode) =
             (tid, requested_model, workspace_folder, mode.unwrap_or_else(|| "ask".to_owned()));
-        while !flag.load(Ordering::SeqCst) {
+        while !cancel.is_canceled() {
             if crate::storage::load_settings(&state.backend.state_dir).is_some_and(|s|s["agent"]["engineStopped"]==true) { break; }
-            execute_turn_with_mode(state.clone(), session_id.clone(), cur_tid, cur_model, cur_folder, cur_mode, flag.clone()).await;
-            if flag.load(Ordering::SeqCst) { break; }
+            execute_turn_with_mode(state.clone(), session_id.clone(), cur_tid, cur_model, cur_folder, cur_mode, cancel.clone()).await;
+            if cancel.is_canceled() { break; }
             let Some(next) = super::native_agent_inbox::take_next(&session_id) else { break; };
             let msg = super::native_agent_inbox::build_user_message(&next.id, &next.text, &next.files, &next.skills, now_ms());
             native_agent_events::append_message(&state.backend.state_dir, &session_id, msg);
@@ -180,7 +133,7 @@ async fn execute_turn(
     turn_id: String,
     requested_model: Option<String>,
     workspace_folder: Option<String>,
-    canceled: Arc<AtomicBool>,
+    cancel: TurnCancel,
 ) {
     execute_turn_with_mode(
         state,
@@ -189,7 +142,7 @@ async fn execute_turn(
         requested_model,
         workspace_folder,
         "full".to_owned(),
-        canceled,
+        cancel,
     )
     .await;
 }
@@ -201,7 +154,7 @@ async fn execute_turn_with_mode(
     requested_model: Option<String>,
     workspace_folder: Option<String>,
     raw_mode: String,
-    canceled: Arc<AtomicBool>,
+    cancel: TurnCancel,
 ) {
     let mode = normalize_mode(&raw_mode);
     let started = now_ms();
@@ -253,7 +206,7 @@ async fn execute_turn_with_mode(
     let mut turn_parts: Vec<Value> = Vec::new();
     let result = run_turn_loop(
         &state, &settings, &session_id, &turn_id, &assistant_msg_id, &model_hint,
-        trusted_folder.as_deref(), mode, started, &canceled, &mut turn_parts,
+        trusted_folder.as_deref(), mode, started, &cancel, &mut turn_parts,
     ).await;
     let finished = now_ms();
     if matches!(&result, Err(e) if e == TURN_CANCELED) {
@@ -382,7 +335,7 @@ async fn run_turn_loop(
     workspace_folder: Option<&str>,
     mode: &str,
     now: u64,
-    canceled: &Arc<AtomicBool>,
+    cancel: &TurnCancel,
     turn_parts: &mut Vec<Value>,
 ) -> Result<String, String> {
     if settings.get("enabled").and_then(Value::as_bool) == Some(false) {
@@ -447,7 +400,7 @@ async fn run_turn_loop(
     let mut text_ordinal = 0usize;
     let mut reasoning_ordinal = 0usize;
     for _step in 0..policy.max_steps {
-        if canceled.load(Ordering::SeqCst) {
+        if cancel.is_canceled() {
             return Err(TURN_CANCELED.to_owned());
         }
         let mut chat = json!({ "model": model_hint, "messages": messages, "stream": true });
@@ -509,10 +462,15 @@ async fn run_turn_loop(
                 let mut exit_retries = 0usize;
                 let mut tool_nudges = 0usize;
                 for _attempt in 0..5usize {
-                    if canceled.load(Ordering::SeqCst) { return Err(TURN_CANCELED.to_owned()); }
-                    let (outcome, hint) = super::native_retry::observe(native_route_dispatch::send_on_route(
-                        state, settings, model, config, kind, candidate_route, &step_chat, timeout, now, &incoming_headers, Some(canceled),
-                    )).await;
+                    if cancel.is_canceled() { return Err(TURN_CANCELED.to_owned()); }
+                    let Some((outcome, hint)) = race_cancel(
+                        cancel,
+                        super::native_retry::observe(native_route_dispatch::send_on_route(
+                            state, settings, model, config, kind, candidate_route, &step_chat, timeout, now, &incoming_headers, Some(&cancel.flag),
+                        )),
+                    ).await else {
+                        return Err(TURN_CANCELED.to_owned());
+                    };
                     let (stream, guard, region) = match outcome {
                         RouteSendOutcome::Stream { body, guard, region, .. } => (body, guard, region),
                         RouteSendOutcome::Refused { status, message, exhausted, kilo_limit, region, .. } => {
@@ -523,7 +481,7 @@ async fn run_turn_loop(
                             let wait = super::native_retry::clamp_rotating_wait(candidate_route, status, raw_wait, 0);
                             // Free providers are IP-scoped on rotating exits: one exit's 429
                             // must not stop the turn while the pool has another exit.
-                            if status == 429 && rotating && matches!(kind, "free" | "opencode" | "kilo") && exit_retries < 2 && !canceled.load(Ordering::SeqCst) {
+                            if status == 429 && rotating && matches!(kind, "free" | "opencode" | "kilo") && exit_retries < 2 && !cancel.is_canceled() {
                                 exit_retries += 1;
                                 if candidate_route == "surfshark" {
                                     super::native_agent_retry::rotate_away(state, region.as_deref(), "HTTP 429 refusal");
@@ -559,9 +517,20 @@ async fn run_turn_loop(
                     let mut observer = Observer::new(1, guard).metered(needs.tokens, None);
                     let (text_started, reasoning_started) = super::native_agent_inbox::attach_turn_observers(
                         &mut observer, state.backend.state_dir.clone(), session_id.to_owned(),
-                        assistant_msg_id.to_owned(), text_ordinal, reasoning_ordinal, canceled.clone(),
+                        assistant_msg_id.to_owned(), text_ordinal, reasoning_ordinal, cancel.flag.clone(),
                     );
-                    match native_reply::collect(stream, observer, timeout).await.0 {
+                    let Some((collected, _)) = race_cancel(cancel, native_reply::collect(stream, observer, timeout)).await else {
+                        if text_started.load(Ordering::SeqCst) {
+                            native_agent_events::publish(&state.backend.state_dir, session_id, "session.text.ended",
+                                json!({"sessionID":session_id,"assistantMessageID":assistant_msg_id,"ordinal":text_ordinal,"text":""}));
+                        }
+                        if reasoning_started.load(Ordering::SeqCst) {
+                            native_agent_events::publish(&state.backend.state_dir, session_id, "session.reasoning.ended",
+                                json!({"sessionID":session_id,"assistantMessageID":assistant_msg_id,"ordinal":reasoning_ordinal,"text":""}));
+                        }
+                        return Err(TURN_CANCELED.to_owned());
+                    };
+                    match collected {
                         Ok(mut data) => {
                             super::native_routing::repair_completion_tool_args(&mut data, step_chat.get("tools"));
                             step_reply = Some((data, model.id.clone(), text_started.load(Ordering::SeqCst), reasoning_started.load(Ordering::SeqCst)));
@@ -577,12 +546,12 @@ async fn run_turn_loop(
                                     json!({"sessionID":session_id,"assistantMessageID":assistant_msg_id,"ordinal":reasoning_ordinal,"text":""}));
                             }
                             last_err = e;
-                            if tool_nudges < 2 && super::native_tool_guard::is_unpermitted_tool_error(&last_err) && !canceled.load(Ordering::SeqCst) {
+                            if tool_nudges < 2 && super::native_tool_guard::is_unpermitted_tool_error(&last_err) && !cancel.is_canceled() {
                                 tool_nudges += 1;
                                 super::native_tool_guard::apply_tool_retry_nudge(&mut step_chat);
                                 continue;
                             }
-                            if matches!(kind, "free" | "opencode") && super::native_agent_retry::is_stream_cut(&last_err) && stream_retries < 2 && !canceled.load(Ordering::SeqCst) {
+                            if matches!(kind, "free" | "opencode") && super::native_agent_retry::is_stream_cut(&last_err) && stream_retries < 2 && !cancel.is_canceled() {
                                 stream_retries += 1;
                                 if candidate_route == "surfshark" {
                                     super::native_agent_retry::rotate_away(state, region.as_deref(), "stream ended early");
@@ -601,7 +570,7 @@ async fn run_turn_loop(
         let Some((data, used_model, text_started, reasoning_started)) = step_reply else {
             return Err(last_err);
         };
-        if canceled.load(Ordering::SeqCst) {
+        if cancel.is_canceled() {
             return Err(TURN_CANCELED.to_owned());
         }
         let mut msg = data
@@ -650,7 +619,7 @@ async fn run_turn_loop(
         msg["content"] = json!(clean_content);
         messages.push(msg);
         for call in calls {
-            if canceled.load(Ordering::SeqCst) {
+            if cancel.is_canceled() {
                 return Err(TURN_CANCELED.to_owned());
             }
             let call_id = call
@@ -686,19 +655,40 @@ async fn run_turn_loop(
                 "session.tool",
                 json!({ "sessionID": session_id, "turnId": turn_id, "callId": call_id, "tool": tool_name, "status": "running" }),
             );
-            let outcome = native_agent_exec::execute_turn_tool(
-                state,
-                settings,
-                session_id,
-                turn_id,
-                workspace_folder,
-                mode,
-                &policy,
-                &tool_name,
-                &args,
-                canceled,
+            let Some(outcome) = race_cancel(
+                cancel,
+                native_agent_exec::execute_turn_tool(
+                    state,
+                    settings,
+                    session_id,
+                    turn_id,
+                    workspace_folder,
+                    mode,
+                    &policy,
+                    &tool_name,
+                    &args,
+                    &cancel.flag,
+                ),
             )
-            .await;
+            .await
+            else {
+                native_agent_events::publish(
+                    &state.backend.state_dir,
+                    session_id,
+                    "session.tool.failed",
+                    json!({ "sessionID": session_id, "id": call_id, "error": { "message": "Stopped." } }),
+                );
+                native_agent_events::publish(
+                    &state.backend.state_dir,
+                    session_id,
+                    "session.tool",
+                    json!({ "sessionID": session_id, "turnId": turn_id, "callId": call_id, "tool": tool_name, "status": "error" }),
+                );
+                turn_parts.push(super::native_agent_inbox::build_tool_content_part(
+                    &call_id, &tool_name, &args, false, "Stopped.",
+                ));
+                return Err(TURN_CANCELED.to_owned());
+            };
             let (ok, payload) = match outcome {
                 Ok(v) => (true, v.to_string()),
                 Err(e) => (false, json!({ "error": e }).to_string()),
@@ -848,7 +838,7 @@ mod tests {
             "t-tool".into(),
             Some("oa/demo".into()),
             Some(ws.to_str().unwrap().to_owned()),
-            Arc::new(AtomicBool::new(false)),
+            TurnCancel::new(),
         )
         .await;
         let msgs = native_agent_events::get_messages(&state_dir, "s-tool");
@@ -865,14 +855,10 @@ mod tests {
     fn cancel_session_signals_registered_active_turn_only() {
         let sid = format!("sess-cancel-{}", Uuid::new_v4().simple());
         assert!(!cancel_session(&sid));
-        let flag = Arc::new(AtomicBool::new(false));
-        active_cancels().lock().unwrap().insert(sid.clone(), flag.clone());
+        let cancel = register_active_turn(&sid);
         assert!(cancel_session(&sid));
-        assert!(flag.load(Ordering::SeqCst));
-        let guard = ActiveTurnGuard {
-            session_id: sid.clone(),
-            flag,
-        };
+        assert!(cancel.is_canceled());
+        let guard = active_turn_guard(sid.clone(), cancel);
         drop(guard);
         assert!(!cancel_session(&sid));
     }
@@ -940,7 +926,7 @@ mod tests {
             "t-fail".into(),
             Some("oa/demo".into()),
             None,
-            Arc::new(AtomicBool::new(false)),
+            TurnCancel::new(),
         )
         .await;
         let msgs = native_agent_events::get_messages(&state_dir, "s-fail");
