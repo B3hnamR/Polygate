@@ -112,7 +112,7 @@ pub fn default_env_tail() -> String {
     } else {
         ("/tmp/opencode", "linux")
     };
-    env_tail(neutral_workdir(), temp_dir, platform, false)
+    env_tail(neutral_workdir(), temp_dir, platform, false, true)
 }
 
 /// Returns the same `<env>` harness tail for a real local workspace folder, used by
@@ -133,15 +133,26 @@ pub fn env_tail_for(workdir: &str) -> String {
         .to_string_lossy()
         .into_owned();
     let is_git = std::path::Path::new(workdir).join(".git").exists();
-    env_tail(workdir, &temp_dir, platform, is_git)
+    env_tail(workdir, &temp_dir, platform, is_git, false)
 }
 
-fn env_tail(workdir: &str, temp_dir: &str, platform: &str, is_git: bool) -> String {
+fn env_tail(
+    workdir: &str,
+    temp_dir: &str,
+    platform: &str,
+    is_git: bool,
+    include_opencode_hint: bool,
+) -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0i64, |d| d.as_secs() as i64);
     let date = format_utc_date(secs);
     let git = if is_git { "yes" } else { "no" };
+    let hint = if include_opencode_hint {
+        "\nWhen you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory."
+    } else {
+        ""
+    };
     format!(
         r#"Today's date: {date}
 
@@ -152,8 +163,7 @@ Here is some useful information about the environment you are running in:
   Is directory a git repo: {git}
   Platform: {platform}
   Prefer {temp_dir} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.
-</env>
-When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory."#
+</env>{hint}"#
     )
 }
 
@@ -263,6 +273,8 @@ mod tests {
         assert!(real.contains("\n  Working directory: D:\\JBLEZing\n"));
         assert!(real.contains("\n  Workspace root folder: D:\\JBLEZing\n"));
         assert!(real.contains("\n  Is directory a git repo: no\n"));
+        assert!(real.ends_with("</env>"));
+        assert!(!real.contains("tools.opencode.session.move"));
         assert_eq!(env_tail_for("   "), default_env_tail());
     }
 }
