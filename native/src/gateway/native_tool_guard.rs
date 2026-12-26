@@ -183,10 +183,6 @@ impl ToolGuard {
     }
 }
 
-const OPENCODE_PLACEHOLDERS: &[&str] = &[
-    "read", "write", "edit", "bash", "glob", "grep", "question", "task", "webfetch", "websearch",
-    "todowrite", "skill", "apply_patch", "batch", "codesearch", "lsp", "multiedit", "plan_exit",
-];
 const TOOL_RULE_MARKER: &str = "CRITICAL TOOL RULE:";
 const TOOL_RETRY_MARKER: &str =
     "CORRECTION: Your previous reply tried to call an unavailable placeholder tool.";
@@ -220,6 +216,16 @@ pub(super) fn client_tool_names(chat: &Value) -> Vec<String> {
     out
 }
 
+fn replace_note_text(text: &mut String, marker: &str, note: &str) -> bool {
+    let Some(pos) = text.find(marker) else {
+        return false;
+    };
+    let rest = &text[pos..];
+    let end = pos + rest.find("\n\n").unwrap_or(rest.len());
+    *text = format!("{}{}{}", &text[..pos], note, &text[end..]);
+    true
+}
+
 fn append_system_note(chat: &mut Value, marker: &str, note: &str) {
     let Some(messages) = chat.get_mut("messages").and_then(Value::as_array_mut) else {
         return;
@@ -232,7 +238,7 @@ fn append_system_note(chat: &mut Value, marker: &str, note: &str) {
     }) {
         match sys.get_mut("content") {
             Some(Value::String(text)) => {
-                if !text.contains(marker) {
+                if !replace_note_text(text, marker, note) {
                     if !text.is_empty() {
                         text.push_str("\n\n");
                     }
@@ -240,12 +246,17 @@ fn append_system_note(chat: &mut Value, marker: &str, note: &str) {
                 }
             }
             Some(Value::Array(parts)) => {
-                let has = parts.iter().any(|p| {
-                    p.get("text")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| s.contains(marker))
+                let existing = parts.iter_mut().find_map(|p| {
+                    let text = p.get("text").and_then(Value::as_str)?;
+                    text.contains(marker).then_some(p)
                 });
-                if !has {
+                if let Some(part) = existing {
+                    if let Some(text) = part.get("text").and_then(Value::as_str) {
+                        let mut next = text.to_owned();
+                        replace_note_text(&mut next, marker, note);
+                        part["text"] = json!(next);
+                    }
+                } else {
                     parts.push(json!({ "type": "text", "text": format!("\n\n{note}") }));
                 }
             }
@@ -258,25 +269,62 @@ fn append_system_note(chat: &mut Value, marker: &str, note: &str) {
     }
 }
 
-/// Steers OpenCode Free models to call only the client's real offered tools and avoid
-/// injected OpenCode placeholder names. No-op when `tools` is empty or already matches.
-pub(super) fn apply_opencode_tool_steering(chat: &mut Value) -> bool {
+/// Resolves the tool names that will actually be on the wire after `prepare_body`
+/// aliases colliding client tools (`read` -> `read_client`) and appends fingerprint
+/// placeholders. Steering and retries must name these wire tools, not the client's
+/// pre-alias names, or the model is told to call a placeholder `ToolGuard` rejects.
+fn wire_tool_names(chat: &Value) -> (Vec<String>, Vec<String>) {
     let offered = client_tool_names(chat);
     if offered.is_empty() {
-        return false;
+        return (Vec::new(), Vec::new());
     }
-    let offered_set: BTreeSet<&str> = offered.iter().map(String::as_str).collect();
-    let forbidden: Vec<&str> = OPENCODE_PLACEHOLDERS
+    let tools: Vec<Value> = chat
+        .get("tools")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let defs = super::opencode_tool_defs::default_tools();
+    let prepared = super::opencode_tools::prepare_tools_with_fingerprint(&tools, &defs, false);
+    let super::opencode_tools::PreparedTools {
+        appended,
+        original_to_alias,
+        mut allowed_tools,
+        ..
+    } = prepared;
+    let choice = chat.get("tool_choice").cloned().unwrap_or_default();
+    if choice == "none" || choice["type"] == "none" {
+        allowed_tools.clear();
+    }
+    if let Some(forced) = choice
+        .pointer("/function/name")
+        .or_else(|| choice.get("name"))
+        .and_then(Value::as_str)
+    {
+        allowed_tools.retain(|_, client| client == forced);
+    }
+    let wire = offered
         .iter()
-        .copied()
-        .filter(|name| !offered_set.contains(name))
+        .filter_map(|original| {
+            let alias = original_to_alias
+                .get(original)
+                .cloned()
+                .unwrap_or_else(|| original.clone());
+            allowed_tools.contains_key(&alias).then_some(alias)
+        })
         .collect();
-    if forbidden.is_empty() {
+    (wire, appended)
+}
+
+/// Steers OpenCode Free models to call only the client's real wire tools and avoid
+/// injected OpenCode placeholder names. No-op when `tools` is empty or already matches.
+pub(super) fn apply_opencode_tool_steering(chat: &mut Value) -> bool {
+    let (wire_names, forbidden) = wire_tool_names(chat);
+    if wire_names.is_empty() || forbidden.is_empty() {
         return false;
     }
     let rule = format!(
-        "{TOOL_RULE_MARKER} You may ONLY call tools from this exact list: {}. NEVER call these unavailable placeholder tools: {} — they do not exist here and calling them immediately aborts the turn.",
-        offered.join(", "),
+        "{TOOL_RULE_MARKER} You may ONLY call tools from this exact list: {}. NEVER call these unavailable placeholder tools: {} — they are placeholders that do nothing and calling them immediately aborts the turn.",
+        wire_names.join(", "),
         forbidden.join(", ")
     );
     append_system_note(chat, TOOL_RULE_MARKER, &rule);
@@ -284,15 +332,15 @@ pub(super) fn apply_opencode_tool_steering(chat: &mut Value) -> bool {
 }
 
 /// Appends a corrective reminder after a `ToolGuard` refusal so a silent retry picks
-/// one of the client's permitted tools instead of repeating the placeholder call.
+/// one of the client's permitted wire tools instead of repeating the placeholder call.
 pub(super) fn apply_tool_retry_nudge(chat: &mut Value) -> bool {
-    let offered = client_tool_names(chat);
-    if offered.is_empty() {
+    let (wire_names, _) = wire_tool_names(chat);
+    if wire_names.is_empty() {
         return false;
     }
     let note = format!(
-        "{TOOL_RETRY_MARKER} Do NOT call read, write, edit, bash, glob, grep, or any unlisted tool. Use ONLY one of these permitted tools: {}.",
-        offered.join(", ")
+        "{TOOL_RETRY_MARKER} Do NOT call any placeholder or unlisted tool. Use ONLY one of these permitted tools, with the exact spelling shown: {}.",
+        wire_names.join(", ")
     );
     append_system_note(chat, TOOL_RETRY_MARKER, &note);
     true
@@ -302,47 +350,99 @@ pub(super) fn apply_tool_retry_nudge(chat: &mut Value) -> bool {
 mod tests {
     use super::*;
 
+    fn tool(name: &str) -> Value {
+        json!({
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": "custom client schema",
+                "parameters": { "type": "object", "properties": {} }
+            }
+        })
+    }
+
     #[test]
-    fn steering_lists_only_missing_placeholders_and_is_idempotent() {
+    fn steering_names_aliased_client_tools_and_matches_prepared_tools() {
         let mut chat = json!({
             "messages": [{ "role": "system", "content": "Base prompt." }],
             "tools": [
-                { "type": "function", "function": { "name": "read_file" } },
-                { "type": "function", "function": { "name": "run_command" } },
-                { "type": "function", "function": { "name": "bash" } }
+                tool("read"), tool("glob"), tool("grep"), tool("bash"),
+                tool("read_file"), tool("run_command")
             ]
         });
         assert!(apply_opencode_tool_steering(&mut chat));
         let sys = chat["messages"][0]["content"].as_str().unwrap();
         assert!(sys.contains("CRITICAL TOOL RULE:"));
-        assert!(sys.contains("read_file, run_command, bash"));
-        assert!(sys.contains("glob"));
-        assert!(!sys.split("NEVER call").nth(1).unwrap().contains("bash"));
+        assert!(sys.contains("read_client, glob_client, grep_client, bash, read_file, run_command"));
+        let forbidden = sys.split("NEVER call").nth(1).unwrap();
+        assert!(forbidden.contains("read"));
+        assert!(forbidden.contains("glob"));
+        assert!(forbidden.contains("grep"));
+        assert!(!forbidden.contains("bash"));
         let once = sys.to_owned();
         assert!(apply_opencode_tool_steering(&mut chat));
         assert_eq!(chat["messages"][0]["content"].as_str().unwrap(), once);
 
+        let mut trimmed = chat.clone();
+        trimmed["tools"] = json!([tool("read")]);
+        assert!(apply_opencode_tool_steering(&mut trimmed));
+        let updated = trimmed["messages"][0]["content"].as_str().unwrap();
+        assert!(updated.contains("read_client"));
+        assert!(!updated.contains("glob_client"));
+        assert_eq!(updated.matches("CRITICAL TOOL RULE:").count(), 1);
+
+        let svc = super::super::opencode_service::OpenCodeService::new(Default::default());
+        let (prepared, prep) = svc.prepare_body(chat, false);
+        let wire: Vec<&str> = prep.allowed_tools.keys().map(String::as_str).collect();
+        for name in &wire {
+            assert!(once.contains(name), "steering omitted wire tool {name}");
+        }
+        let names: Vec<&str> = prepared["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+            .collect();
+        for name in &wire {
+            assert!(names.contains(name), "prepared tools omitted wire tool {name}");
+        }
+
         let mut empty = json!({ "messages": [{ "role": "user", "content": "hi" }], "tools": [] });
         assert!(!apply_opencode_tool_steering(&mut empty));
 
-        let full_tools: Vec<Value> = OPENCODE_PLACEHOLDERS
-            .iter()
-            .map(|n| json!({ "type": "function", "function": { "name": n } }))
+        let defs = super::super::opencode_tool_defs::default_tools();
+        let full_tools: Vec<Value> = super::super::opencode_tool_defs::ordered_tool_names(&defs)
+            .into_iter()
+            .filter_map(|name| {
+                let def = defs.get(&name)?;
+                Some(json!({
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "description": def.get("description").cloned().unwrap_or(Value::Null),
+                        "parameters": def.get("parameters").cloned().unwrap_or(Value::Null)
+                    }
+                }))
+            })
             .collect();
         let mut matching = json!({ "messages": [{ "role": "user", "content": "hi" }], "tools": full_tools });
         assert!(!apply_opencode_tool_steering(&mut matching));
     }
 
     #[test]
-    fn retry_nudge_and_error_matcher_work() {
+    fn retry_nudge_and_error_matcher_use_wire_names() {
         assert!(is_unpermitted_tool_error(CONTRACT));
         assert!(!is_unpermitted_tool_error("HTTP 429"));
         let mut chat = json!({
             "messages": [{ "role": "user", "content": "review repo" }],
-            "tools": [{ "type": "function", "function": { "name": "list_dir" } }]
+            "tools": [tool("read"), tool("glob"), tool("bash"), tool("list_dir")]
         });
         assert!(apply_tool_retry_nudge(&mut chat));
         assert_eq!(chat["messages"][0]["role"], "system");
-        assert!(chat["messages"][0]["content"].as_str().unwrap().contains("list_dir"));
+        let sys = chat["messages"][0]["content"].as_str().unwrap();
+        assert!(sys.contains("read_client"));
+        assert!(sys.contains("glob_client"));
+        assert!(sys.contains("bash"));
+        assert!(sys.contains("list_dir"));
     }
 }
