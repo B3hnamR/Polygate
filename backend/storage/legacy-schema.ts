@@ -7,7 +7,7 @@ export function initializeLegacy(db: Database) {
   if(!(db.query('PRAGMA table_info(requests)').all() as {name:string}[]).some(c=>c.name==='fault'))db.exec('ALTER TABLE requests ADD COLUMN fault INTEGER NOT NULL DEFAULT 0; UPDATE requests SET fault=1 WHERE status>=500 OR status=429;');
   // detail is the request-shape record (sizes, counts, header names, upstream answer; no content) described in diagnostics.ts.
   if(!(db.query('PRAGMA table_info(requests)').all() as {name:string}[]).some(c=>c.name==='detail'))db.exec('ALTER TABLE requests ADD COLUMN detail TEXT;');
-  // session is the agent session a request belongs to (agent key only), for the Agent page's per-session usage.
+  // Keep the historical session column for existing databases.
   if(!(db.query('PRAGMA table_info(requests)').all() as {name:string}[]).some(c=>c.name==='session'))db.exec('ALTER TABLE requests ADD COLUMN session TEXT;');
   if(!(db.query('PRAGMA table_info(requests)').all() as {name:string}[]).some(c=>c.name==='accountId'))db.exec('ALTER TABLE requests ADD COLUMN accountId TEXT;');
   db.exec('CREATE INDEX IF NOT EXISTS requests_session ON requests(session) WHERE session IS NOT NULL; CREATE INDEX IF NOT EXISTS requests_account ON requests(accountId) WHERE accountId IS NOT NULL;');
@@ -15,7 +15,7 @@ export function initializeLegacy(db: Database) {
   // Days are UTC days. A new table is filled from the requests that are still in the log.
   db.exec('CREATE TABLE IF NOT EXISTS usage_daily (day INTEGER NOT NULL, model TEXT NOT NULL, route TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 0, errors INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, model, route));');
   if (!(db.query('SELECT 1 FROM usage_daily LIMIT 1').get())) db.exec("INSERT INTO usage_daily (day,model,route,requests,errors,input,output,ms) SELECT time/86400000, COALESCE(model,''), COALESCE(route,''), COUNT(*), SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END), COALESCE(SUM(input),0), COALESCE(SUM(output),0), COALESCE(SUM(ms),0) FROM requests GROUP BY time/86400000, COALESCE(model,''), COALESCE(route,'')");
-  // The same daily summary per client key (Usage, grouped by key), so each client's share, the agent's own key included, stays visible past
+  // The same daily summary per client key (Usage, grouped by key), so each client's share stays visible past
   // the week the request log keeps. A new table is filled from the requests that are still in the log.
   db.exec('CREATE TABLE IF NOT EXISTS usage_keys_daily (day INTEGER NOT NULL, key TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 0, errors INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, key));');
   if (!(db.query('SELECT 1 FROM usage_keys_daily LIMIT 1').get())) db.exec("INSERT INTO usage_keys_daily (day,key,requests,errors,input,output,ms) SELECT time/86400000, COALESCE(keyId,''), COUNT(*), SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END), COALESCE(SUM(input),0), COALESCE(SUM(output),0), COALESCE(SUM(ms),0) FROM requests GROUP BY time/86400000, COALESCE(keyId,'')");

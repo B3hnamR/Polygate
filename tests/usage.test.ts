@@ -20,25 +20,16 @@ test('usage groups requests by day, model and route, and fills idle days with ze
 test('usage keeps counting after the request log is pruned', () => {
   const before = usage(30).totals.requests; db.exec('DELETE FROM requests'); expect(usage(30).totals.requests).toBe(before);
 });
-test('an agent session\'s usage comes from the request log: requests, failures, tokens and the routes it went through', async () => {
-  const { sessionUsage } = await import('../backend/state');
-  for (const [status, route, ms] of [[200, 'Direct connection', 100], [500, 'Relay one', 200], [200, 'Relay one', 300]] as const) record({ ...row(0, 'a/one', route, status, 10, 20, ms), session: 'ses_usage_test' });
-  record({ ...row(0, 'a/one', 'Direct connection', 200), session: 'ses_other' });
-  const u = sessionUsage('ses_usage_test');
-  expect(u).toMatchObject({ requests: 3, errors: 1, input: 30, output: 60 });
-  expect(u.routes).toEqual([{ route: 'Relay one', requests: 2 }, { route: 'Direct connection', requests: 1 }]);
-  expect(sessionUsage('ses_none')).toMatchObject({ requests: 0, routes: [] });
-});
-test('usage also groups by client key: the agent key by its name, and a deleted key or no key for what they are', async () => {
+test('usage also groups by client key: a client key by its name, and a deleted key or no key for what they are', async () => {
   const { settings } = await import('../backend/state');
   db.exec('DELETE FROM usage_keys_daily');
-  const saved = settings.keys; settings.keys = [...saved, { id: 'k-agent', name: 'Polygate Agent', value: 'pg_usage_agent', enabled: true, limit: 4, agent: true }];
+  const saved = settings.keys; settings.keys = [...saved, { id: 'k-client', name: 'Coding client', value: 'pg_usage_client', enabled: true, limit: 4 }];
   try {
-    record({ ...row(0, 'a/one', 'Direct', 200), keyId: 'k-agent' }); record({ ...row(0, 'a/one', 'Direct', 500), keyId: 'k-agent' });
+    record({ ...row(0, 'a/one', 'Direct', 200), keyId: 'k-client' }); record({ ...row(0, 'a/one', 'Direct', 500), keyId: 'k-client' });
     record({ ...row(1, 'a/two', 'Direct', 200), keyId: 'k-gone-123456' }); record({ ...row(1, 'a/two', 'Direct', 200), keyId: '' });
     const keys = usage(7).keys;
-    expect(keys.find(k => k.name === 'Polygate Agent')).toMatchObject({ requests: 2, errors: 1, tokens: 60 });
-    expect(keys.map(k => k.name).sort()).toEqual(['Deleted key k-gone', 'No key', 'Polygate Agent']);
-    db.exec('DELETE FROM requests'); expect(usage(7).keys.find(k => k.name === 'Polygate Agent')!.requests).toBe(2);
+    expect(keys.find(k => k.name === 'Coding client')).toMatchObject({ requests: 2, errors: 1, tokens: 60 });
+    expect(keys.map(k => k.name).sort()).toEqual(['Coding client', 'Deleted key k-gone', 'No key']);
+    db.exec('DELETE FROM requests'); expect(usage(7).keys.find(k => k.name === 'Coding client')!.requests).toBe(2);
   } finally { settings.keys = saved; }
 });

@@ -27,8 +27,6 @@ import { version } from './version';
 import { closeSocksBridges } from './socks-bridge';
 import { logEvent, captureConsole, adminAction } from './logbook';
 import { handleMcp, syncMcp, stopMcp } from './mcp';
-import { setEngineGateway, stopEngine, pruneOldEngines, enginePaths } from './agent-engine';
-import { pruneAgentBackups, stopAgent } from './agent';
 import { startZaiMaintenance } from './providers/zai/auth';
 import { captchaPool } from './providers/zai/captcha';
 import { startClaimScheduler, stopClaimScheduler } from './providers/zai/claims';
@@ -179,12 +177,9 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
   let activeTls=Boolean(secure.tls);
   const updateChildOrigins=(listenerHost:string)=>{
     const origin=childGatewayOrigin(listenerHost,actual,activeTls);
-    setEngineGateway(origin);
     setGeneratorGateway(origin, settings.keys[0]?.value || '', token);
   };
   updateChildOrigins(firstHost);
-  // Agent backup copies nothing needs any more (folder backups are off by default) are cleaned up a minute after the start.
-  const backupPrune=desktop?setTimeout(()=>pruneAgentBackups(true),60000):undefined;backupPrune?.unref?.();
   let current:{port:number;host:string;tls?:{cert:string;key:string}}={port:actual,host:firstHost,tls:secure.tls};
   // Swaps the listener (new certificate, new port, HTTPS on or off). The new socket is up before the old one stops accepting, so requests are not refused.
   // Where the port cannot be shared (same port, no reusePort), the old socket closes first; if the new bind then fails too, the previous
@@ -205,13 +200,11 @@ export async function startGateway(port=Number(process.env.POLYGATE_PORT||4317),
     const old=server;server=next;actual=next.port as number;current={...o,port:actual};activeTls=Boolean(current.tls);updateChildOrigins(current.host);old.stop();return actual;
   };
   let closing:Promise<void>|undefined;
-  const close=()=>closing??=(async()=>{clearInterval(timer);clearTimeout(backupPrune);clearTimeout(enginePrune);stopAutoChecks();stopZaiMaintenance();stopDeepaiMaintenance();stopDeepaiFixRouting();closeDeepaiLogins();closeDeepaiProofHelpers();stopFreebuffRuntime();stopClaimScheduler();autoGenerate.stop();stopGeneratorWorker();qwenAutoGen.stop();stopSignupOnShutdown();clearAllCaptchaCards();stopZaiProxyVerify();captchaPool.stop();stopNotifier();stopRecheck();stopPool();logEvent('info','gateway','Polygate is stopping');stopMcp();flushKeys();server.stop(true);stopHttps();stopBridge();closeSocksBridges();stopAgent();await Promise.all([stopWarp(),stopPsiphon(),stopSurfshark(),stopEngine()]);await drainStorage();})();
+  const close=()=>closing??=(async()=>{clearInterval(timer);stopAutoChecks();stopZaiMaintenance();stopDeepaiMaintenance();stopDeepaiFixRouting();closeDeepaiLogins();closeDeepaiProofHelpers();stopFreebuffRuntime();stopClaimScheduler();autoGenerate.stop();stopGeneratorWorker();qwenAutoGen.stop();stopSignupOnShutdown();clearAllCaptchaCards();stopZaiProxyVerify();captchaPool.stop();stopNotifier();stopRecheck();stopPool();logEvent('info','gateway','Polygate is stopping');stopMcp();flushKeys();server.stop(true);stopHttps();stopBridge();closeSocksBridges();await Promise.all([stopWarp(),stopPsiphon(),stopSurfshark()]);await drainStorage();})();
   if(process.env.POLYGATE_NO_DISCOVERY!=='1')discover().catch(e=>console.error('[catalog]',redactError(String(e))));
   startWarp().catch(e=>console.error('[warp]',redactError(String(e))));
   startPsiphon().catch(e=>console.error('[psiphon]',redactError(String(e))));
   startSurfshark().catch(e=>console.error('[surfshark]',redactError(String(e))));
-  const prunePaths=desktop?enginePaths():undefined;
-  const enginePrune=prunePaths?setTimeout(()=>{try{pruneOldEngines(prunePaths);}catch(e){console.error('[agent]',redactError(String(e)));}},5000):undefined;enginePrune?.unref?.();
   syncMcp();
   const stopPool=startPoolMaintenance();
   const stopZaiMaintenance=startZaiMaintenance();

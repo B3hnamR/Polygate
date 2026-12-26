@@ -10,18 +10,17 @@ test('private usage lookups validate the response and never silently use stale t
     calls.push([new URL(req.url).pathname,req.headers.get('x-pg-input'),body]);
     if(body.id==='bad')return Response.json({...counts,ms:-1});
     if(body.id==='moved')return Response.redirect(req.url,307);
-    return Response.json({...counts,ms:99,last:100,routes:[{route:'Local',requests:2,ignored:true}]});
+    return Response.json({...counts,ms:99});
   }});
   const fallback=()=>{throw Error('unexpected fallback');};
   try{
     configureInput('127.0.0.1:'+server.port,'synthetic');
     expect(await readUsage('account','fixture',fallback)).toEqual({...counts,ms:99});
-    expect(await readUsage('agent','session',fallback)).toEqual({...counts,last:100,routes:[{route:'Local',requests:2}]});
     expect(calls[0]).toEqual(['/_v2/usage','synthetic',{kind:'account',id:'fixture'}]);
     for(const id of ['bad','moved'])await expect(readUsage('account',id,fallback)).rejects.toThrow('history unavailable');
-    expect(calls.length).toBe(4);
+    expect(calls.length).toBe(3);
   }finally{clearInput();server.stop(true);}
-  expect(await readUsage('agent','session',()=>42)).toBe(42);
+  expect(await readUsage('account','fixture',()=>42)).toBe(42);
 });
 
 test('native relay and MCP log reads preserve filters and reject malformed rows',async()=>{

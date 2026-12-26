@@ -1,12 +1,10 @@
 import {createHash} from 'node:crypto';
 import type {ApiKey,McpServer} from '../types';
 import {settings,mcpBridge} from '../state';
-import {mcpConfig,signature,AccessChanged} from './connections';
+import {mcpConfig,AccessChanged} from './connections';
 import type {McpTool} from './types';
 import {accessDecision,visibleTools} from './access-policy';
 
-// Agent sharing is opt-in for exact server configurations and tool definitions. New/changed tools never inherit consent.
-export const agentFingerprint = (server: McpServer | undefined, tool: McpTool) => createHash('sha256').update(JSON.stringify([server ? signature(server) : 'polygate-builtin', tool])).digest('hex');
 export type AdmittedKey = { key: ApiKey; id: string; fingerprint: string };
 const keyFingerprint = (key: ApiKey) => createHash('sha256').update(key.value).digest('hex');
 export const admitKey = (key: ApiKey | undefined): AdmittedKey | undefined => key ? { key, id: key.id, fingerprint: keyFingerprint(key) } : undefined;
@@ -31,13 +29,13 @@ export function checkAccess(key:ApiKey|undefined,admitted:AdmittedKey|undefined,
 }
 
 export function permittedTools(key:ApiKey|undefined,server:McpServer|undefined,defs:McpTool[]){
-  const cfg=mcpConfig(),id=server?.id??'polygate';
+  const cfg=mcpConfig();
   const indices=visibleTools({
     enabled:!!cfg.enabled&&!!(server?server.enabled:cfg.builtin),
     caller:key?.id??null,keys:(server?server.keys:cfg.builtinKeys)??[],
     disabled:server?.disabledTools??[],
-    shared:key?.agent?(cfg.agentTools??[]).filter(s=>s.server===id).map(s=>[s.tool,s.fingerprint]):null,
-    tools:defs.map(t=>[t.name,key?.agent?agentFingerprint(server,t):'']),
+    shared:null,
+    tools:defs.map(t=>[t.name,'']),
   },mcpBridge);
   return indices.map(i=>defs[i]);
 }

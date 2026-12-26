@@ -1,5 +1,5 @@
 import {resolveTool} from './mcp/dispatch';
-import {agentFingerprint,permittedTools,checkAccess,admitKey,type AdmittedKey} from './mcp/access';
+import {permittedTools,checkAccess,admitKey,type AdmittedKey} from './mcp/access';
 import {McpClient} from './mcp/client';
 import {channelFor,routeOf,plain,mcpDefaultRoute} from './mcp/channels';
 import {RpcError,SessionExpired,type Msg,type McpTool} from './mcp/types';
@@ -18,7 +18,7 @@ import { authenticate, authorizeClient } from './keys';
 import { nativeEnabled } from './native-pipe';
 import { serverConfig, clientIp } from './auth';
 import { version } from './version';
-import type { AgentMcpSelection, ApiKey, McpServer } from './types';
+import type { ApiKey, McpServer } from './types';
 import {AccessChanged,mcpConfig,connect,live,ready,signature,timeoutOf,syncMcp,type Live} from './mcp/connections';
 export {mcpConfig,syncMcp,stopMcp} from './mcp/connections';
 // The MCP hub. Clients connect once to /mcp with a Polygate client API key and get the tools of every MCP server added on the MCP page,
@@ -34,33 +34,10 @@ const allowed = (key: ApiKey | undefined, keys?: string[]) => !key || !keys?.len
 function hubMap() {
   return indexTools(mcpConfig().servers,s=>live.get(s.id)?.tools||[],mcpBridge);
 }
-export function agentMcpCatalog() {
-  const cfg = mcpConfig(), key = settings.keys.find(k => k.agent);
-  const agentAllowed = (keys?: string[]) => !keys?.length || !!key && key.enabled && allowed(key, keys);
-  const tools = (server: McpServer | undefined, defs: McpTool[]) => defs.map(t => {
-    const fingerprint = agentFingerprint(server, t), selected = cfg.agentTools?.find(x => x.server === (server?.id || 'polygate') && x.tool === t.name);
-    return { name: t.name, title: t.title || t.annotations?.title, description: t.description, fingerprint, selected: !!selected, changed: !!selected && selected.fingerprint !== fingerprint, disabled: !!server?.disabledTools?.includes(t.name) };
-  });
-  return { enabled: cfg.enabled, servers: [
-    { id: 'polygate', name: 'Polygate tools', available: cfg.enabled && cfg.builtin && agentAllowed(cfg.builtinKeys), state: cfg.builtin ? 'ready' : 'off', tools: tools(undefined, BUILTIN.map(t => t.def)) },
-    ...cfg.servers.map(s => ({ id: s.id, name: s.title || s.name, available: cfg.enabled && s.enabled && agentAllowed(s.keys), state: live.get(s.id)?.state || 'off', tools: tools(s, live.get(s.id)?.tools || []) })),
-  ], selected: cfg.agentTools || [] };
-}
-export function saveAgentMcpSelection(input: unknown) {
-  if (!Array.isArray(input) || input.length > 500) throw new GatewayError('Choose up to 500 MCP tools.', 400);
-  const catalog = agentMcpCatalog(); const selections: AgentMcpSelection[] = []; const seen = new Set<string>();
-  for (const item of input) {
-    const server = catalog.servers.find(s => s.id === item?.server), tool = server?.tools.find(t => t.name === item?.tool);
-    if (!server?.available || !tool || tool.disabled || item.fingerprint !== tool.fingerprint) throw new GatewayError('An MCP server or tool changed or is unavailable. Refresh the list and review your choices again.', 409, 'agent_mcp_changed');
-    const id = JSON.stringify([server.id, tool.name]); if (seen.has(id)) continue; seen.add(id);
-    selections.push({ server: server.id, tool: tool.name, fingerprint: tool.fingerprint });
-  }
-  mcpConfig().agentTools = selections; persist();
-}
 async function hubTools(key: ApiKey, scope: string, admitted: AdmittedKey) {
   checkAccess(key, admitted, 'client');
   let cfg = mcpConfig(); const out: McpTool[] = [];
-  const servers = cfg.servers.filter(s => s.enabled && (!scope || s.name === scope) && allowed(key, s.keys) && (!key?.agent || cfg.agentTools?.some(x => x.server === s.id)));
+  const servers = cfg.servers.filter(s => s.enabled && (!scope || s.name === scope) && allowed(key, s.keys));
   await Promise.all(servers.map(s => ready(s, 15000).catch(() => {})));
   checkAccess(key, admitted, 'client'); cfg = mcpConfig();
   if ((!scope || scope === 'polygate') && cfg.builtin && allowed(key, cfg.builtinKeys)) for (const t of permittedTools(key,undefined,BUILTIN.map(b=>b.def))) out.push({ ...t, name: scope ? t.name : `polygate__${t.name}` });
@@ -88,7 +65,6 @@ export async function callTool(name: string, args: any, key: ApiKey | undefined,
   }
   const {server,tool}=target;
   if (!server.enabled || !allowed(key, server.keys) || server.disabledTools?.includes(tool)) throw new RpcError(`Unknown tool: ${name}`, -32602);
-  if (key?.agent && !cfg.agentTools?.some(x => x.server === server.id && x.tool === tool)) throw new RpcError(`This MCP tool is not shared with the agent: ${name}`, -32602);
   const s = server; const timeout = timeoutOf(s);
   const checkServer = (l?: Live) => {
     checkAccess(key, admitted, via);
@@ -99,8 +75,8 @@ export async function callTool(name: string, args: any, key: ApiKey | undefined,
       if(!selected||!('server' in selected)||selected.server!==s||selected.tool!==tool)
         throw new AccessChanged('The MCP tool mapping changed before dispatch');
       const definition = l.tools.find(t => t.name === tool);
-      if((key?.agent&&!definition)||!permittedTools(key,s,[definition??{name:tool}]).length)
-        throw new AccessChanged(key?.agent?'This MCP tool is no longer shared with the agent. Review Agent settings.':'This MCP tool is no longer available to this caller');
+      if(!permittedTools(key,s,[definition??{name:tool}]).length)
+        throw new AccessChanged('This MCP tool is no longer available to this caller');
     }
   };
   const finish = (ok: boolean, result: any, error?: string) => {

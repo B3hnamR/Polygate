@@ -4,8 +4,6 @@ export const expectedWindowsNativeTests = [
   'a portable executable named after its version is renamed to the new version, and any other name is left alone',
   'one click downloads, verifies, closes the old process, replaces the file, and launches the replacement',
   'the helper waits for the old app without failing when it has already gone',
-  'alternate-case backup paths and exclusions never turn an existing Windows file into an addition',
-  'Undo coalesces alternate-case identities across persisted Windows turns',
 ] as const;
 
 // PowerShell parses JUnit XML; this validates the resulting testcase records.
@@ -18,7 +16,7 @@ export function verifyWindowsNativeReport(report: unknown) {
     const expected = expectedWindowsNativeTests.find(name => entry.name === name);
     if (!expected) {
       // The CLI uses an unanchored union. A renamed/prefixed matching case must
-      // not silently replace or supplement one of the seven exact definitions.
+      // not silently replace or supplement one of the five exact definitions.
       if (expectedWindowsNativeTests.some(name => entry.name.includes(name))) throw new Error(`Unexpected matching native testcase: ${entry.name}`);
       continue;
     }

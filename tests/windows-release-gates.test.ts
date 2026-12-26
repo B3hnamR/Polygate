@@ -12,14 +12,17 @@ const ci = read('tests/fixtures/beta3/.github/workflows/ci.yml');
 const release = read('tests/fixtures/beta3/.github/workflows/release.yml');
 const pkg = JSON.parse(read('tests/fixtures/beta3/package.json'));
 
-test('the native gate selects exactly the seven Windows-only regression cases', () => {
+test('the archived beta gate includes all five current updater checks', () => {
   const command = pkg.scripts['test:windows-native'];
   const names = command.match(/--test-name-pattern "([^"]+)"/)![1].split('|');
   expect(names).toHaveLength(7);
   expect(new Set(names).size).toBe(7);
-  expect(names).toEqual([...expectedWindowsNativeTests]);
-  for (const name of names) expect(read(name.includes('case') || name.includes('Undo coalesces') ? 'tests/agent-integrity-regressions.test.ts' : 'tests/updates.test.ts')).toContain(name);
-  expect(command).toContain('tests/updates.test.ts tests/agent-integrity-regressions.test.ts');
+  // The archived beta also ran two workspace checks that no longer ship.
+  expect(expectedWindowsNativeTests).toHaveLength(5);
+  for (const name of expectedWindowsNativeTests) {
+    expect(names).toContain(name);
+    expect(read('tests/updates.test.ts')).toContain(name);
+  }
   expect(command).toContain('--reporter=junit --reporter-outfile=build/verification/windows-native.xml');
 });
 
@@ -48,13 +51,13 @@ test('Windows CI is an ephemeral VM with OS egress blocking and fail-closed nati
   expect(windows.indexOf('npm run verify:ui')).toBeLessThan(windows.indexOf('| Remove-NetFirewallRule'));
 });
 
-test('native reporter fixture ignores unrelated filter skips but requires the exact seven passing names', () => {
+test('native reporter fixture ignores unrelated filter skips but requires the exact five passing names', () => {
   // Records produced by the workflow's XML conversion: Bun includes skipped
-  // filtered-out tests alongside the seven intended cases in the same report.
+  // filtered-out tests alongside the five intended cases in the same report.
   const selected = expectedWindowsNativeTests.map(name => ({ name, blocked: false }));
   const unrelated = Array.from({ length: 26 }, (_, index) => ({ name: `unrelated filtered case ${index}`, blocked: true }));
   const fixture = [...selected, ...unrelated];
-  expect(verifyWindowsNativeReport(fixture)).toBe(7);
+  expect(verifyWindowsNativeReport(fixture)).toBe(5);
   expect(() => verifyWindowsNativeReport(fixture.slice(1))).toThrow('Missing native testcases');
   expect(() => verifyWindowsNativeReport([...fixture, selected[0]])).toThrow('Duplicate native testcase');
   expect(() => verifyWindowsNativeReport([...fixture, { ...selected[0], name: selected[0].name + ' extra' }])).toThrow('Unexpected matching native testcase');

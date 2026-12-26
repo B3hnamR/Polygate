@@ -31,7 +31,6 @@ import { toolArgRepair } from './toolargs';
 import { withoutImages, refusesImages } from './plan';
 import { checklist } from './checklist';
 import { LIMIT_SCOPE, type Model, type ApiKey } from './types';
-import { freeIdentityProblem } from './agent-engine';
 import { presentedOpenCodeVersion } from './providers';
 import { zaiRequestContext } from './providers/zai/provider';
 import { deepaiRequestContext } from './providers/deepai/provider';
@@ -109,9 +108,6 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     chosenModels(chat.model,k,needs,skipped,requestSignal()));
   const chain=chainFor(chat.model);
   const hops:string[]=[...skipped];
-  // The agent on OpenCode Free: only while the bridge presents the engine's own OpenCode version, so its tools are not swapped (agent-engine.ts).
-  // 403, not 409: the engine retries a 409 for over a minute (like a 429 or a 5xx) before showing the reason.
-  if(k.agent&&candidates.some(m=>settings.providers.find(p=>p.id===m.providerId)?.kind==='free')){const why=freeIdentityProblem(presentedOpenCodeVersion());if(why)throw new GatewayError(why,403,'agent_engine_outdated');}
   const deadline=dispatchDeadline(res,()=>settings.timeoutMs);
   const {controller}=deadline;
   (req as any).signal=controller.signal;
@@ -145,7 +141,6 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
     k=authenticate(req,false);await checkDispatchRate(k,controller.signal);
     if(!settings.enabled)throw new GatewayError('Gateway is paused. Resume it in Polygate.',503,'gateway_paused');
     skipped.length=0;({picks:candidates,retry:retryPlan}=await chosenModels(askedChat.model,k,needs,skipped,controller.signal));hops.splice(0,hops.length,...skipped);used=candidates[0];
-    if(k.agent&&candidates.some(m=>settings.providers.find(p=>p.id===m.providerId)?.kind==='free')){const why=freeIdentityProblem(presentedOpenCodeVersion());if(why)throw new GatewayError(why,403,'agent_engine_outdated');}
     let upstream:Response|undefined;
     const limited=new Set<string>();
     for(const m of candidates){if(limited.has(m.providerId))continue;
@@ -175,8 +170,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
         try{
           if(attempt>0&&providerPicksAgain(p)&&!keepRoute){r=routeForProvider(p,m.id);route=r.name;routeId=r.id;}keepRoute=false;
           tried=true;exitsTried.add(r.id);t0=Date.now();retryAfter=''; // a wait asked for by an earlier failed attempt does not belong to this one
-          // A tool list OpenCode refused earlier goes out already trimmed; never for the agent, whose model must see every tool it may call.
-          if(!trimmed.length&&settings.trimTools!==false&&!k.agent&&knownTrim(p.id,chat)){const t=coreOnly(chat);if(t){trimmedFor=p.id;trimmed=t.dropped;chat=t.chat;}}
+          if(!trimmed.length&&settings.trimTools!==false&&knownTrim(p.id,chat)){const t=coreOnly(chat);if(t){trimmedFor=p.id;trimmed=t.dropped;chat=t.chat;}}
           if(controller.signal.aborted)throw controller.signal.reason;
           // Revalidate permissions after the native hold and before each upstream dispatch.
           // Every failed dispatch is settled before a retry, so fallback cannot reset its allowance.
@@ -216,7 +210,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           fault=true;const refusal=await upstream.text();message=refusal.slice(0,4000);const after=upstream.headers.get('retry-after');retryAfter=after||'';const parsed=after?(Number(after)*1000||Date.parse(after)-Date.now()):0;
           usage.refuse(refusal);
           // The model refused the images: it is marked as taking none, and the same request goes again with each image replaced by a note, so the
-          // conversation keeps working (an agent session otherwise sends the picture with every later message and fails each time).
+          // conversation keeps working (a client otherwise sends the picture with every later message and fails each time).
           if(!imagesDropped&&needs.images&&refusesImages(status,message)){const w=withoutImages(chat);if(w.count){await changeModels(()=>({images:false}),m);chat=w.chat;imagesDropped=true;fault=false;
             logEvent('info','requests',`${m.id} does not accept images; sent again with ${w.count} image${w.count===1?'':'s'} replaced by a note`,{model:m.id,requestId});attempts++;continue;}}
           // Kilo's anonymous limit covers every Kilo model at once: they all rest together and the rest of this request skips them.
@@ -237,7 +231,7 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
           // The network layer confirmed this exit still has allowance, so the countdown in the answer belongs to a refused request, not to the model.
           const refused=takeRefused(requestId),inconclusive=takeInconclusive(requestId);if(refused)confirmedClean=true;
           // The exit is fine, so the refusal belongs to this request. When it carries tools OpenCode may object to, ask again with the standard ones only.
-          if(refused&&settings.trimTools!==false&&!k.agent&&!trimmed.length){const t=coreOnly(chat);if(t){learnTrim(p.id,chat);trimmedFor=p.id;trimmed=t.dropped;trimRetried=true;chat=t.chat;confirmedClean=false;attempts++;continue;}}
+          if(refused&&settings.trimTools!==false&&!trimmed.length){const t=coreOnly(chat);if(t){learnTrim(p.id,chat);trimmedFor=p.id;trimmed=t.dropped;trimRetried=true;chat=t.chat;confirmedClean=false;attempts++;continue;}}
           // Still refused: OpenCode can limit one model on an exit where a small check with another still answers, so the request tries
           // another exit before the refusal goes back. Nothing is marked: the exit stays in turn for every other request.
           if(refused&&switches<maxSwitches()){const alt=exhaustedRouteAfter(p,r,[...exitsTried]);if(alt){switches++;totalSwitches++;logEvent('info','routes',`${r.name} refused this request though a small check passed; trying it through ${alt.name}`,{route:r.id,to:alt.id,model:m.id});r=alt;route=r.name;routeId=r.id;keepRoute=true;attempts++;continue;}}
@@ -369,12 +363,11 @@ export async function inference(req:IncomingMessage,res:ServerResponse,protocol:
       detail=JSON.stringify({v:1,model:used.id,protocol,status,route:{name:route,id:ro?.id||'',kind:ro?.kind||'',...(region?{region}:{})},cooldownsEnabled:settings.cooldowns===true,client:clientShape,upstreamMessage:upstreamMessage||undefined,attempts:takeAttempts(requestId),egress:failed&&singleExit?await egressInfo(ro.id,networkFetch):undefined,exhausted:exhausted?{until:exhausted.until,seconds:exhausted.seconds}:undefined});
     }catch{/* diagnostics never affect the request */}}
     const ms=Date.now()-start;await record({id:requestId,time:Date.now(),model:used.id,provider:used.providerId,protocol,route,status,ms,input,output,error:message,keyId:k.id,fault:fault&&tried,detail,spent:usage.spent,accountId:accountId||undefined,
-      // The agent engine names its session in each request; kept for the agent's key only (per-session usage on the Agent page).
-      session:k.agent?String(req.headers['x-opencode-session-id']||req.headers['x-session-id']||'').slice(0,80)||undefined:undefined});
+    });
     logEvent(status<400||status===499?'info':status>=500?'error':'warn','requests',`${status} ${chain?chain.name+' → ':''}${used.id}${route?` via ${route}${region?' '+region:''}`:''} · ${ms<1000?ms+' ms':(ms/1000).toFixed(1)+' s'}${hops.length?` · skipped ${hops.join(', ')}`:''}${status===499?' · cancelled by the client':status>=400&&message?` · ${message.slice(0,300)}`:''}`,{requestId,protocol,model:used.id,provider:used.providerId,route,status,...(chain?{chain:chain.name,skipped:hops.length?hops:undefined}:{}),durationMs:ms,inputTokens:input,outputTokens:output,key:k.name||k.id,stream:!!body.stream,...(status>=400?{error:message,upstream:upstreamMessage&&upstreamMessage!==message?upstreamMessage:undefined}:{})});}
 }
 // What could stop a client request right now, and where to fix it. `page` is the dashboard page that has the remedy.
-export type ReadyIssue = { code: string; message: string; page: 'Providers' | 'Models' | 'Settings' | 'Routing' | 'WARP' | 'Agent' };
+export type ReadyIssue = { code: string; message: string; page: 'Providers' | 'Models' | 'Settings' | 'Routing' | 'WARP' };
 // Ready means a client request could succeed right now: not paused, a usable model, a usable client key and a route that would really be chosen
 // (the same selection real requests use, asked without moving the rotation). Paused, Starting, Ready and Needs attention are the four states.
 // `checklist` is everything worth fixing, less the warnings the user acknowledged (while their text is unchanged: a different reset time or

@@ -57,15 +57,9 @@ test('only valid keys can supply the allowed key/model intersection', () => {
   expect(readiness().checklist.filter(i => i.id.startsWith('key:')).map(i => i.id)).toEqual(['key:expired', 'key:spent']);
 });
 
-test('agent-only readiness requires confirmed tool support, while ordinary keys do not', () => {
+test('ordinary clients can use an allowed model without tool support', () => {
   models.get(model('available').id)!.tools = false;
-  settings.keys = [key({ agent: true })];
-  expect(codes()).toEqual(['no_allowed_model']);
-  const tools = model('tools'); models.set(tools.id, tools);
-  expect(readiness().ready).toBe(true);
-  settings.keys[0].models = [model('available').id];
-  expect(codes()).toEqual(['no_allowed_model']);
-  settings.keys.push(key({ id: 'ordinary', models: [model('available').id] }));
+  settings.keys = [key({ id: 'ordinary', models: [model('available').id] })];
   expect(readiness().ready).toBe(true);
 });
 

@@ -205,13 +205,12 @@ test('tabKeys wraps, supports Home/End, skips native and aria disabled tabs, and
   expect(selected).toHaveLength(5);
 });
 
-test('MCP, server kind, Playground snippets and workspace callers render one tab stop and share keyboard navigation', () => {
+test('MCP, server kind and Playground snippet callers render one tab stop and share keyboard navigation', () => {
   const tabKeys = () => {}, Icon = () => null;
   const cases = [
     { file: 'mcp.tsx', start: '<div className="seg mcp-kind"', scope: { local: false, set: () => {}, Globe: Icon, Terminal: Icon } },
     { file: 'mcp.tsx', start: '<div className="seg mcp-clients"', scope: { list: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], current: { id: 'b' }, setTab: () => {} } },
     { file: 'playground.tsx', start: '<div className="seg" role="tablist"', scope: { tab: 'python', setTab: () => {} } },
-    { file: 'agent-workspace.tsx', start: '<div className="ag-workspace-tabs"', scope: { tab: 'rules', count: 0, setTab: () => {}, Files: Icon, ListChecks: Icon, ShieldCheck: Icon, FileText: Icon, GitBranch: Icon, Terminal: Icon, Hammer: Icon } },
   ];
   for (const c of cases) {
     const jsx = between(source(c.file), c.start, '</div>') + '</div>';

@@ -126,13 +126,6 @@ export function reserveTokens(key: ApiKey, amount: number) {
     recordUsage(key.id, Number.isSafeInteger(tokens) && tokens >= 0 ? tokens : amount);
   } };
 }
-// The agent's own client key (docs/agent/PLAN.md): created the first time the agent engine starts, then kept. Its traffic is attributed to
-// it like any client's. Turning it off on the Keys page cuts the agent off from models; a deleted one is replaced at the next start.
-export function ensureAgentKey(): ApiKey {
-  let key = settings.keys.find(k => k.agent);
-  if (!key) { key = { id: crypto.randomUUID(), name: 'Polygate Agent', value: 'pg_' + randomBytes(24).toString('hex'), enabled: true, limit: 0, agent: true }; settings.keys.push(key); persist(); }
-  return key;
-}
 // Legacy slash grants cannot prove whether they were qualified IDs or upstream aliases. Assume
 // qualified without rewriting the vault: catalog removal must never widen an existing grant.
 const grantKind = (key: ApiKey, grant: string): ModelGrantKind => grantKindPolicy({

@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { ENGINE_PACKAGES, ENGINE_VERSION } from '../backend/agent-engine';
 import { IGNORE_PACKAGED, resourceManifest, verifyResources } from './build-desktop';
 
 const PYTHON_VERSION = 'cpython-3.12.16+20261208';
@@ -55,57 +54,6 @@ function extractTarEntries(tgzBytes: Buffer, wanted: Record<string, string>, out
     }
   }
   return found;
-}
-
-async function downloadCheckedAgent(agentDir: string) {
-  const pkg = ENGINE_PACKAGES.x64;
-  const exePath = path.join(agentDir, 'opencode.exe');
-  const manifestPath = path.join(agentDir, 'manifest.json');
-  if (existsSync(exePath) && existsSync(manifestPath)) {
-    try {
-      const m = JSON.parse(readFileSync(manifestPath, 'utf8'));
-      if (m.version === ENGINE_VERSION && m.package === pkg.name && m.integrity === pkg.integrity && m.exeSha256 === hashFile(exePath)) {
-        console.log(`[full] Reusing cached OpenCode ${ENGINE_VERSION} agent engine`);
-        return;
-      }
-    } catch { /* re-download */ }
-  }
-  rmSync(agentDir, { recursive: true, force: true });
-  mkdirSync(agentDir, { recursive: true });
-  const url = `https://registry.npmjs.org/${pkg.name}/-/${pkg.name.split('/').pop()}-${ENGINE_VERSION}.tgz`;
-  console.log(`[full] Downloading ${pkg.name}@${ENGINE_VERSION}...`);
-  const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`Failed to download ${url}: ${resp.status}`);
-  const bytes = Buffer.from(await resp.arrayBuffer());
-  const actualIntegrity = 'sha512-' + createHash('sha512').update(bytes).digest('base64');
-  if (actualIntegrity !== pkg.integrity) throw new Error(`Agent SHA-512 mismatch: expected ${pkg.integrity}, got ${actualIntegrity}`);
-  const staging = path.join(path.dirname(agentDir), `.stage-${Date.now()}`);
-  mkdirSync(staging, { recursive: true });
-  try {
-    const found = extractTarEntries(bytes, { 'package/bin/opencode.exe': 'opencode.exe', 'package/package.json': 'package.json' }, staging);
-    const exe = found.get('opencode.exe');
-    const meta = found.get('package.json');
-    if (!exe || !meta) throw new Error('Agent archive did not contain opencode.exe and package.json');
-    if (exe.subarray(0, 2).toString('latin1') !== 'MZ') throw new Error('Extracted opencode.exe is not a PE executable');
-    const info = JSON.parse(meta.toString('utf8'));
-    if (info.name !== pkg.name || info.version !== ENGINE_VERSION) throw new Error(`Unexpected agent package metadata: ${info.name}@${info.version}`);
-    const exeSha256 = createHash('sha256').update(exe).digest('hex');
-    writeFileSync(path.join(staging, 'opencode.exe'), exe);
-    writeFileSync(path.join(staging, 'package.json'), meta);
-    writeFileSync(path.join(staging, 'manifest.json'), JSON.stringify({
-      version: ENGINE_VERSION,
-      package: pkg.name,
-      integrity: pkg.integrity,
-      exeSha256,
-      installedAt: Date.now(),
-    }, null, 2));
-    rmSync(agentDir, { recursive: true, force: true });
-    mkdirSync(path.dirname(agentDir), { recursive: true });
-    const fsRename = await import('node:fs');
-    fsRename.renameSync(staging, agentDir);
-  } finally {
-    rmSync(staging, { recursive: true, force: true });
-  }
 }
 
 function prunePythonTree(dir: string) {
@@ -251,7 +199,6 @@ async function buildDesktopFull() {
   if (clean) rmSync(stageDir, { recursive: true, force: true });
   mkdirSync(stageDir, { recursive: true });
 
-  await downloadCheckedAgent(path.join(stageDir, 'agent', ENGINE_VERSION));
   const pythonExe = await preparePython(root, stageDir);
   preparePlaywright(pythonExe, stageDir);
 
@@ -290,7 +237,6 @@ async function buildDesktopFull() {
     },
     extraResources: [
       ...build.extraResources,
-      { from: 'build/full-bundle/agent', to: 'agent', filter: ['**/*'] },
       { from: 'build/full-bundle/python', to: 'python', filter: ['**/*', '!**/__pycache__/**', '!**/*.pyc'] },
       { from: 'build/full-bundle/ms-playwright', to: 'ms-playwright', filter: ['**/*'] },
     ],

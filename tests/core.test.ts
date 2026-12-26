@@ -412,49 +412,6 @@ test('A request OpenCode refuses only because of its tool list is retried with t
     const off=await chat('remote/toolgate',{tools});await off.text();expect(off.status).toBe(429);
   }finally{settings.trimTools=undefined;__setExitVerifier();settings.routes.find(z=>z.id==='direct')!.exhaustedUntil=0;models.get('remote/toolgate')!.cooldownUntil=0;}
 });});
-// The agent (docs/agent/PLAN.md) runs real OpenCode: its tool list is what its model is told it can call. Trimming it would hide tools the
-// agent then tries to use, so its key never gets the shorter list, neither as a retry nor from what other clients taught Polygate.
-test('The agent key always sends its own tool list: no retry with fewer tools, and no list trimmed for other clients',async()=>{await scoped([remoteProvider()],async()=>{
-  freshModel('remote','toolgate');__resetToolTrim();toolgateSeen.length=0;__setExitVerifier(async()=>'refused');
-  const agent={id:'agent-key-test',name:'Polygate Agent',value:'pg_'+'a'.repeat(48),enabled:true,limit:4,agent:true};settings.keys.push(agent);
-  const tools=['bash','read','edit','agent_manager_models','background_process','suggest'].map(tool);const names=tools.map(t=>t.function.name);
-  const agentChat=()=>call('/v1/chat/completions',{model:'remote/toolgate',stream:true,messages:[{role:'user',content:'x'}],tools,tool_choice:'auto'},agent.value);
-  const clear=()=>{models.get('remote/toolgate')!.cooldownUntil=0;settings.routes.find(z=>z.id==='direct')!.exhaustedUntil=0;};
-  try{
-    const refused=await agentChat();await refused.text();
-    expect(refused.status).toBe(429);expect(refused.headers.get('x-polygate-tools-trimmed')).toBeNull();expect(toolgateSeen).toEqual([names]);
-    clear();const other=await chat('remote/toolgate',{tools,tool_choice:'auto'});await other.text();expect(other.headers.get('x-polygate-tools-trimmed')).toBe('3');
-    clear();toolgateSeen.length=0;
-    const again=await agentChat();await again.text();expect(again.headers.get('x-polygate-tools-trimmed')).toBeNull();expect(toolgateSeen).toEqual([names]);
-  }finally{settings.keys=settings.keys.filter(k=>k.id!==agent.id);__setExitVerifier();clear();__resetToolTrim();}
-});});
-// The bridge passes the agent's tools to OpenCode Free untouched only while it presents the OpenCode version the agent's engine runs.
-// When the gate has moved it on, the agent's OpenCode Free requests are refused with the reason instead of going out with swapped tools.
-test('The agent is refused OpenCode Free, with the reason, while the bridge presents another OpenCode version than the engine runs',async()=>{
-  const {__setPresentedVersion}=await import('../backend/providers');const {ENGINE_VERSION,freeIdentityProblem}=await import('../backend/agent-engine');
-  expect(freeIdentityProblem(ENGINE_VERSION)).toBe('');expect(freeIdentityProblem('')).toBe('');
-  await scoped([remoteProvider(),{id:'freebie',name:'OpenCode Free',kind:'free' as const,enabled:true,baseUrl:'',apiKey:'',models:[] as string[],routeId:'direct'}],async()=>{
-    freshModel('freebie','m');freshModel('remote','plain');
-    const agent={id:'agent-identity-test',name:'Polygate Agent',value:'pg_'+'c'.repeat(48),enabled:true,limit:4,agent:true};settings.keys.push(agent);
-    __setPresentedVersion('9.9.9');
-    try{
-      const r=await call('/v1/chat/completions',{model:'freebie/m',messages:[{role:'user',content:'x'}]},agent.value);const x:any=await r.json();
-      expect(r.status).toBe(403);expect(x.error.type).toBe('agent_engine_outdated');expect(x.error.message).toContain('9.9.9');expect(x.error.message).toContain(ENGINE_VERSION);
-      const other=await call('/v1/chat/completions',{model:'remote/plain',stream:true,messages:[{role:'user',content:'x'}]},agent.value);expect(other.status).toBe(200);await other.text();
-    }finally{__setPresentedVersion();settings.keys=settings.keys.filter(k=>k.id!==agent.id);}
-  });
-});
-// Per-session usage on the Agent page: the engine names its session in every model request; the gateway keeps it for the agent's key only.
-test('The agent\'s requests are recorded with the agent session they belong to, and no other client\'s are',async()=>{await scoped([remoteProvider()],async()=>{
-  freshModel('remote','plain');
-  const agent={id:'agent-session-test',name:'Polygate Agent',value:'pg_'+'d'.repeat(48),enabled:true,limit:4,agent:true};settings.keys.push(agent);
-  const ask=(key:string)=>fetch(base+'/v1/chat/completions',{method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json','x-opencode-session-id':'ses_core_test'},body:JSON.stringify({model:'remote/plain',stream:true,messages:[{role:'user',content:'x'}]})});
-  try{
-    const a=await ask(agent.value);await a.text();const b=await ask(settings.keys[0].value);await b.text();
-    const rows=db.query('SELECT keyId,session FROM requests WHERE keyId IN (?,?) ORDER BY time DESC LIMIT 2').all(agent.id,settings.keys[0].id) as any[];
-    expect(rows.find(r=>r.keyId===agent.id).session).toBe('ses_core_test');expect(rows.find(r=>r.keyId===settings.keys[0].id).session).toBeNull();
-  }finally{settings.keys=settings.keys.filter(k=>k.id!==agent.id);}
-});});
 test('A request that succeeds on its retry is not recorded as a model fault',async()=>{await scoped([remoteProvider()],async()=>{
   freshModel('remote','recover');recoverCalls=0;settings.retries=1;
     const r=await chat('remote/recover',{stream:false});await r.text();expect(r.status).toBe(200);

@@ -2,7 +2,7 @@ import { test, expect, beforeAll, afterAll } from 'bun:test';
 import { preserveTestState } from './setup';
 const restore = preserveTestState();
 // A conversation that once carried an image, sent to a model that takes none: the provider refuses every later message (the image is still in
-// the history), which left an agent session unusable. The gateway now sends it again with each image replaced by a note, and remembers the model.
+// the history), which left a conversation unusable. The gateway now sends it again with each image replaced by a note, and remembers the model.
 // State folder and POLYGATE_NO_DISCOVERY come from tests/setup.ts.
 process.env.POLYGATE_ADMIN_TOKEN = 'image-refusal-secret';
 const { startGateway } = await import('../backend/main');
@@ -58,9 +58,9 @@ test('a session that once sent an image to a text-only model works again: the me
   expect(next.status).toBe(200); expect(seen.length).toBe(1); expect(hasImage(seen[0])).toBe(false);
 });
 
-test('an explicit Agent chain keeps working after learning that its tool model is text-only', async () => {
+test('an explicit client chain keeps working after learning that its tool model is text-only', async () => {
   const m = models.get('txt/ernie')!, oldImages = m.images, oldTools = m.tools;
-  const key = { ...settings.keys[0], id: 'image-agent', value: 'image-agent-token', agent: true, models: [] };
+  const key = { ...settings.keys[0], id: 'image-client', value: 'image-client-token', models: [] };
   const oldChains = settings.chains;
   settings.keys.push(key);
   settings.chains = [{ id: 'image-chain', name: 'Image chain', enabled: true, models: [m.id] }];

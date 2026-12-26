@@ -3,7 +3,7 @@ import { PassThrough } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { preserveTestState } from './setup';
 import { settings } from '../backend/state';
-import { agentMcpCatalog, callTool, handleMcp, mcpConfig, reconnect, stopMcp } from '../backend/mcp';
+import { callTool, handleMcp, mcpConfig, reconnect, stopMcp } from '../backend/mcp';
 import type { ApiKey, McpServer } from '../backend/types';
 
 const deferred = () => { let resolve!: () => void; const promise = new Promise<void>(r => { resolve = r; }); return { promise, resolve }; };
@@ -184,35 +184,6 @@ test('builtin ACL revocation between batch operations prevents builtin execution
   const results = await request.pending;
   expect(results[0].result.content[0].text).toBe('fixture result');
   expect(results[1].error?.code).toBe(-32602);
-});
-
-test('Agent approval is checked against the fresh tool definition after readiness', async () => {
-  await callTool('where', {}, undefined, 'srv', 'dashboard'); dispatched = executed = 0;
-  key.agent = true;
-  const approved = agentMcpCatalog().servers.find(s => s.id === server.id)!.tools[0];
-  mcpConfig().agentTools = [{ server: server.id, tool: approved.name, fingerprint: approved.fingerprint }];
-  const gate = pause('tools/list'), connecting = reconnect(server.id);
-  await gate.entered.promise;
-  const request = inbound(rpc('tools/call'));
-  // A direct call starts synchronously with the approved cached definition and shares the pending connection.
-  const direct = callTool('where', {}, key, 'srv', 'client').then(() => false, () => true);
-  description = 'Changed tool definition'; gate.release.resolve();
-  await connecting;
-  expect(await direct).toBe(true); expect((await request.pending).error?.code).toBe(-32602);
-  expect(dispatched).toBe(0);
-});
-
-test('Agent consent revoked during readiness is not inherited by a pending call', async () => {
-  await callTool('where', {}, undefined, 'srv', 'dashboard'); dispatched = executed = 0;
-  key.agent = true;
-  const approved = agentMcpCatalog().servers.find(s => s.id === server.id)!.tools[0];
-  mcpConfig().agentTools = [{ server: server.id, tool: approved.name, fingerprint: approved.fingerprint }];
-  const gate = pause('tools/list'), connecting = reconnect(server.id);
-  await gate.entered.promise;
-  const pending = callTool('where', {}, key, 'srv', 'client').then(() => false, () => true);
-  mcpConfig().agentTools = []; gate.release.resolve();
-  await connecting;
-  expect(await pending).toBe(true); expect(dispatched).toBe(0);
 });
 
 test('dashboard no-key authority remains explicit; client no-key calls fail', async () => {

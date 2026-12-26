@@ -233,12 +233,6 @@ export async function drainStorage(){
 }
 export const clearRequests=nativeStorage ? nativeClear : ()=>standaloneDatabase().exec('DELETE FROM requests');
 export const record=nativeStorage ? nativeRecord : activityStore(standaloneDatabase());
-// One agent session's model requests, from the request log (kept a week): how many, how many failed, tokens, and the routes they took.
-export function sessionUsage(session: string) {
-  const t = standaloneDatabase().query('SELECT COUNT(*) n, COALESCE(SUM(CASE WHEN status>=400 THEN 1 ELSE 0 END),0) errors, COALESCE(SUM(input),0) input, COALESCE(SUM(output),0) output, MAX(time) last FROM requests WHERE session=?').get(session) as any;
-  const routes = (standaloneDatabase().query('SELECT route, COUNT(*) n FROM requests WHERE session=? GROUP BY route ORDER BY n DESC, MAX(time) DESC').all(session) as any[]).map(r => ({ route: String(r.route || ''), requests: Number(r.n) }));
-  return { requests: Number(t?.n || 0), errors: Number(t?.errors || 0), input: Number(t?.input || 0), output: Number(t?.output || 0), last: Number(t?.last || 0), routes };
-}
 export function logs(limit = 150) { return standaloneDatabase().query('SELECT id,time,model,provider,protocol,route,status,ms,input,output,error,keyId,accountId,(detail IS NOT NULL) AS hasDetail FROM requests ORDER BY time DESC LIMIT ?').all(limit) as LogRow[]; }
 export function requestDetail(id: string) { const r = standaloneDatabase().query('SELECT id,time,model,provider,protocol,route,status,ms,input,output,error,keyId,accountId,detail FROM requests WHERE id=?').get(id) as any; if (!r) return undefined; const { detail, ...row } = r; return { ...row, detail: detail ? JSON.parse(detail) : null }; }
 export function recentFailureDetails(limit = 20) { return (standaloneDatabase().query('SELECT id,time,model,protocol,route,status,ms,error,detail FROM requests WHERE fault=1 AND detail IS NOT NULL ORDER BY time DESC LIMIT ?').all(limit) as any[]).map(({ detail, ...row }) => ({ ...row, detail: JSON.parse(detail) })); }

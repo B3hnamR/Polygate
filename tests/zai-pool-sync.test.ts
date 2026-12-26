@@ -11,7 +11,6 @@ import { AutoGenerateController } from '../backend/providers/zai/autogen';
 import { childGatewayOrigin, startGateway } from '../backend/main';
 import { publicAccount, refreshQuota } from '../backend/providers/zai/auth';
 import * as generator from '../backend/providers/zai/generator';
-import * as engine from '../backend/agent-engine';
 
 let restore: () => void;
 const MODEL = 'GLM-5.4';
@@ -163,7 +162,6 @@ test('child origins use connectable wildcard addresses and bracket IPv6', () => 
 });
 
 test('IPv6 wildcard gateway advertises reachable child origins to both consumers', async () => {
-  const engineSpy = spyOn(engine, 'setEngineGateway');
   const generatorSpy = spyOn(generator, 'setGeneratorGateway');
   const env = { token: process.env.POLYGATE_ADMIN_TOKEN, mode: process.env.POLYGATE_TEST_MODE };
   process.env.POLYGATE_ADMIN_TOKEN = 'ipv6-fixture-only';
@@ -174,14 +172,13 @@ test('IPv6 wildcard gateway advertises reachable child origins to both consumers
   try {
     gateway = await startGateway(0, '::');
     const origin = `http://[::1]:${gateway.port}`;
-    expect(engineSpy).toHaveBeenCalledWith(origin);
     expect(generatorSpy.mock.calls.some(call => call[0] === origin)).toBe(true);
     const response = await fetch(`${origin}/health`);
     expect(response.status).toBe(200);
     expect((await response.json()).ok).toBe(true);
   } finally {
     await gateway?.close();
-    engineSpy.mockRestore(); generatorSpy.mockRestore();
+    generatorSpy.mockRestore();
     for (const [key, value] of [['POLYGATE_ADMIN_TOKEN', env.token], ['POLYGATE_TEST_MODE', env.mode]]) {
       if (value === undefined) delete process.env[key!]; else process.env[key!] = value;
     }
