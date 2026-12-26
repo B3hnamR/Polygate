@@ -58,6 +58,7 @@ impl WorkBuddyService {
             &self.base_url,
             &self.domain,
             None,
+            None,
         )
         .await
     }
@@ -71,6 +72,7 @@ impl WorkBuddyService {
         access_token: &str,
         origin: &str,
         domain: &str,
+        device_token: Option<&str>,
         state_dir: Option<&std::path::Path>,
     ) -> Result<Value, String> {
         let site = super::native_wb_headers::site_for_hosts(origin, domain);
@@ -87,7 +89,7 @@ impl WorkBuddyService {
             account_id,
             access_token,
             refresh_token,
-            None,
+            device_token,
         )
         .json(&serde_json::json!({}));
         let resp = req
@@ -148,7 +150,7 @@ impl WorkBuddyService {
         account_id: &str,
         access_token: &str,
     ) -> Result<Value, String> {
-        self.fetch_resource_summary_via_exit(&Exit::Direct {}, account_id, access_token)
+        self.fetch_resource_summary_via_exit(&Exit::Direct {}, account_id, access_token, None)
             .await
     }
 
@@ -157,6 +159,7 @@ impl WorkBuddyService {
         exit: &Exit,
         account_id: &str,
         access_token: &str,
+        device_token: Option<&str>,
     ) -> Result<Value, String> {
         let site = super::native_wb_headers::site_for_hosts(&self.base_url, &self.domain);
         let url = format!("{}/billing/meter/get-user-resource-summary", self.base_url);
@@ -172,7 +175,7 @@ impl WorkBuddyService {
             account_id,
             access_token,
             true,
-            None,
+            device_token,
         )
         .json(&json!({}));
         let resp = req
@@ -263,6 +266,7 @@ impl WorkBuddyService {
                 .unwrap_or_else(|| (self.base_url.clone(), self.domain.clone()));
             let url = format!("{}/v2/chat/completions", origin.trim_end_matches('/'));
 
+            let device_token = acct_meta.and_then(super::native_wb_headers::account_device_token);
             let mut token = lease.account.access_token.clone();
             if lease
                 .account
@@ -270,7 +274,7 @@ impl WorkBuddyService {
                 && let Some(ref rt) = lease.account.refresh_token
                 && let Ok(refreshed) = self
                     .refresh_account_token_for_site(
-                        exit, &acct_id, rt, &token, &origin, &domain, state_dir,
+                        exit, &acct_id, rt, &token, &origin, &domain, device_token, state_dir,
                     )
                     .await
                 && let Some(fresh) = refreshed
@@ -305,7 +309,7 @@ impl WorkBuddyService {
                     &acct_id,
                     &token,
                     &chat_ids,
-                    acct_meta.and_then(super::native_wb_headers::account_device_token),
+                    device_token,
                 )
                 .json(&payload);
                 let resp = match tokio::time::timeout(timeout, req.send()).await {
@@ -323,7 +327,7 @@ impl WorkBuddyService {
                     && let Some(ref rt) = lease.account.refresh_token
                     && let Ok(refreshed) = self
                         .refresh_account_token_for_site(
-                            exit, &acct_id, rt, &token, &origin, &domain, state_dir,
+                            exit, &acct_id, rt, &token, &origin, &domain, device_token, state_dir,
                         )
                         .await
                     && let Some(fresh) = refreshed
@@ -387,12 +391,18 @@ mod tests {
                 "/v2/plugin/auth/token/refresh",
                 post(|headers: HeaderMap| async move {
                     assert_eq!(headers["x-refresh-token"], "rt-1");
+                    assert_eq!(headers["x-device-token"], "dev-wb1");
+                    assert_eq!(headers["x-domain"], "www.workbuddy.cn");
                     axum::Json(json!({ "accessToken": "fresh-1" }))
                 }),
             )
             .route(
                 "/billing/meter/get-user-resource-summary",
-                post(|| async { axum::Json(json!({ "remaining": 50.0 })) }),
+                post(|headers: HeaderMap| async move {
+                    assert_eq!(headers["x-device-token"], "dev-wb1");
+                    assert_eq!(headers["x-domain"], "www.workbuddy.cn");
+                    axum::Json(json!({ "remaining": 50.0 }))
+                }),
             )
             .route(
                 "/v2/chat/completions",
@@ -448,10 +458,12 @@ mod tests {
             fail_count: 0,
         });
 
-        svc.fetch_resource_summary("wb1", "stale-1").await.unwrap();
+        svc.fetch_resource_summary_via_exit(&Exit::Direct {}, "wb1", "stale-1", Some("dev-wb1"))
+            .await
+            .unwrap();
         let settings = json!({
             "workbuddy": { "accounts": [
-                { "id": "wb1", "uid": "wb1" },
+                { "id": "wb1", "uid": "wb1", "deviceToken": "dev-wb1" },
                 { "id": "wb2", "uid": "wb2" }
             ]}
         });

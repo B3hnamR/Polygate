@@ -420,7 +420,11 @@ pub(super) fn apply_chat_headers(
 
 /// Maps an upstream origin/domain pair back to a WorkBuddy site id.
 pub(super) fn site_for_hosts(origin: &str, domain: &str) -> &'static str {
-    if origin.contains("workbuddy.cn") || domain.contains("workbuddy.cn") {
+    if origin.contains("workbuddy.cn")
+        || domain.contains("workbuddy.cn")
+        || origin.contains("codebuddy.cn")
+        || domain.contains("codebuddy.cn")
+    {
         "cn"
     } else if origin.contains("codebuddy.ai") || domain.contains("codebuddy.ai") {
         "intl"
@@ -708,5 +712,14 @@ mod tests {
         assert_eq!(req.headers()["x-client-version"], "5.13.2");
         assert_eq!(req.headers()["x-user-id"], "u1");
         assert_eq!(req.headers()["x-request-id"].len(), 32);
+    }
+
+    #[test]
+    fn site_for_hosts_detects_codebuddy_and_workbuddy_cn() {
+        assert_eq!(site_for_hosts("https://www.workbuddy.cn", ""), "cn");
+        assert_eq!(site_for_hosts("", "www.codebuddy.cn"), "cn");
+        assert_eq!(site_for_hosts("https://www.codebuddy.cn", "example.com"), "cn");
+        assert_eq!(site_for_hosts("https://www.codebuddy.ai", ""), "intl");
+        assert_eq!(site_for_hosts("https://www.workbuddy.ai", ""), "workbuddy");
     }
 }

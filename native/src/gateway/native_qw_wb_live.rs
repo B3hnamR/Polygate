@@ -473,7 +473,7 @@ pub async fn handle_async_action(
                 Ok(e) => e,
                 Err(e) => return Some(err_json(StatusCode::BAD_GATEWAY, &e)),
             };
-            let Some((mut tok, refresh_tok, expires_at, site)) = settings
+            let Some((mut tok, refresh_tok, expires_at, site, device_tok)) = settings
                 .get(provider)
                 .and_then(|p| p.get("accounts"))
                 .and_then(Value::as_array)
@@ -502,6 +502,7 @@ pub async fn handle_async_action(
                             .and_then(Value::as_str)
                             .unwrap_or("intl")
                             .to_owned(),
+                        super::native_wb_headers::account_device_token(a).map(str::to_owned),
                     )
                 })
             else {
@@ -599,11 +600,12 @@ pub async fn handle_async_action(
                 }
             } else {
                 let origin = wb_origin(&site, base_ov.as_deref());
+                let dev_tok = device_tok.as_deref();
                 if expires_at > 0
                     && expires_at <= now_ms().saturating_add(60_000)
                     && !refresh_tok.is_empty()
                     && let Ok((nt, nr, ne)) =
-                        refresh_wb_token(client, &exit, &origin, &site, &uid, &tok, &refresh_tok, None).await
+                        refresh_wb_token(client, &exit, &origin, &site, &uid, &tok, &refresh_tok, dev_tok).await
                 {
                     tok = nt.clone();
                     if let Some(arr) = settings
@@ -623,12 +625,12 @@ pub async fn handle_async_action(
                         obj.insert("expires".into(), json!(ne));
                     }
                 }
-                let mut wb_res = fetch_wb_balance(client, &exit, &origin, &site, &uid, &tok, None).await;
+                let mut wb_res = fetch_wb_balance(client, &exit, &origin, &site, &uid, &tok, dev_tok).await;
                 if let Err(ref e) = wb_res
                     && e.contains("401")
                     && !refresh_tok.is_empty()
                     && let Ok((nt, nr, ne)) =
-                        refresh_wb_token(client, &exit, &origin, &site, &uid, &tok, &refresh_tok, None).await
+                        refresh_wb_token(client, &exit, &origin, &site, &uid, &tok, &refresh_tok, dev_tok).await
                 {
                     tok = nt.clone();
                     if let Some(arr) = settings
@@ -647,7 +649,7 @@ pub async fn handle_async_action(
                         obj.insert("refresh".into(), json!(nr));
                         obj.insert("expires".into(), json!(ne));
                     }
-                    wb_res = fetch_wb_balance(client, &exit, &origin, &site, &uid, &tok, None).await;
+                    wb_res = fetch_wb_balance(client, &exit, &origin, &site, &uid, &tok, dev_tok).await;
                 }
                 let (rem, total) = match wb_res {
                     Ok(v) => v,
@@ -680,7 +682,7 @@ pub async fn handle_async_action(
                 Ok(e) => e,
                 Err(e) => return Some(err_json(StatusCode::BAD_GATEWAY, &e)),
             };
-            let targets: Vec<(String, String, String, u64, String)> = settings
+            let targets: Vec<(String, String, String, u64, String, Option<String>)> = settings
                 .get(provider)
                 .and_then(|p| p.get("accounts"))
                 .and_then(Value::as_array)
@@ -714,7 +716,9 @@ pub async fn handle_async_action(
                                 .and_then(Value::as_str)
                                 .unwrap_or("intl")
                                 .to_owned();
-                            Some((uid, tok, ref_tok, exp, site))
+                            let dev_tok =
+                                super::native_wb_headers::account_device_token(a).map(str::to_owned);
+                            Some((uid, tok, ref_tok, exp, site, dev_tok))
                         })
                         .collect()
                 })
@@ -722,7 +726,7 @@ pub async fn handle_async_action(
             let total = targets.len();
             let mut refreshed = 0usize;
             let mut failed = 0usize;
-            for (uid, mut tok, ref_tok, exp, site) in targets {
+            for (uid, mut tok, ref_tok, exp, site, dev_tok) in targets {
                 if provider == "qwenwork" {
                     let base = base_ov.as_deref().unwrap_or(QWEN_BASE);
                     if exp > 0
@@ -771,11 +775,12 @@ pub async fn handle_async_action(
                     }
                 } else {
                     let origin = wb_origin(&site, base_ov.as_deref());
+                    let dev = dev_tok.as_deref();
                     if exp > 0
                         && exp <= now_ms().saturating_add(60_000)
                         && !ref_tok.is_empty()
                         && let Ok((nt, nr, ne)) =
-                            refresh_wb_token(client, &exit, &origin, &site, &uid, &tok, &ref_tok, None).await
+                            refresh_wb_token(client, &exit, &origin, &site, &uid, &tok, &ref_tok, dev).await
                     {
                         tok = nt.clone();
                         if let Some(arr) = settings
@@ -795,7 +800,7 @@ pub async fn handle_async_action(
                             obj.insert("expires".into(), json!(ne));
                         }
                     }
-                    match fetch_wb_balance(client, &exit, &origin, &site, &uid, &tok, None).await {
+                    match fetch_wb_balance(client, &exit, &origin, &site, &uid, &tok, dev).await {
                         Ok((rem, tot)) => {
                             if let Some(arr) = settings
                                 .get_mut("workbuddy")
