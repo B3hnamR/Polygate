@@ -26,6 +26,38 @@ fn qwen_usable(a: &Value, now: u64) -> bool {
         && a.get("cooldown").and_then(Value::as_u64).unwrap_or(0) <= now
 }
 
+fn wb_generation_kind(tags: &[Value]) -> &'static str {
+    for t in tags {
+        match t.as_str().map(str::trim).unwrap_or("").to_ascii_lowercase().as_str() {
+            "text-to-image" | "image-to-image" => return "image",
+            "text-to-video" | "image-to-video" => return "video",
+            _ => {}
+        }
+    }
+    ""
+}
+
+fn wb_non_chat(id: &str, m: &Value, tags: &[Value]) -> bool {
+    let lower = id.to_ascii_lowercase();
+    if ["nes-", "completion-", "codewise-"]
+        .iter()
+        .any(|p| lower.starts_with(p))
+    {
+        return true;
+    }
+    if m.get("maxOutputTokens")
+        .and_then(Value::as_u64)
+        .is_some_and(|n| n > 0 && n <= 256)
+    {
+        return true;
+    }
+    if !wb_generation_kind(tags).is_empty() {
+        return true;
+    }
+    m.get("imageGeneration").and_then(Value::as_bool) == Some(true)
+        || m.get("videoGeneration").and_then(Value::as_bool) == Some(true)
+}
+
 fn wb_eligible(a: &Value) -> bool {
     !a.get("paused").and_then(Value::as_bool).unwrap_or(false)
         && !a.get("disabled").and_then(Value::as_bool).unwrap_or(false)
@@ -201,19 +233,32 @@ pub(super) async fn handle_inspect(state: &StandaloneState, provider: &str, now:
                     .and_then(Value::as_array);
                 if let Some(models) = models {
                     let mut ids = Vec::new();
+                    let mut by_raw: Map<String, Value> = Map::new();
                     for m in models {
-                        if m.get("disabled").and_then(Value::as_bool) == Some(true)
-                            || m.get("imageGeneration").and_then(Value::as_bool) == Some(true)
-                            || m.get("videoGeneration").and_then(Value::as_bool) == Some(true)
-                        {
+                        if m.get("disabled").and_then(Value::as_bool) == Some(true) {
                             continue;
                         }
-                        let Some(raw_id) = m.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+                        let Some(raw_id) = m
+                            .get("id")
+                            .or_else(|| m.get("modelId"))
+                            .or_else(|| m.get("model"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
                         else {
                             continue;
                         };
+                        let tags: Vec<Value> = m
+                            .get("tags")
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        if wb_non_chat(raw_id, m, &tags) {
+                            continue;
+                        }
                         let id = format!("{region}:{raw_id}");
                         ids.push(id.clone());
+                        by_raw.insert(raw_id.to_owned(), m.clone());
                         if seen.insert(id.clone()) {
                             catalog.push(json!({
                                 "id": id,
@@ -225,6 +270,49 @@ pub(super) async fn handle_inspect(state: &StandaloneState, provider: &str, now:
                                 "tool_call": m.get("supportsToolCall").and_then(Value::as_bool).unwrap_or(false),
                                 "vendor": m.get("vendor").and_then(Value::as_str).unwrap_or("WorkBuddy"),
                             }));
+                        }
+                    }
+                    // Trial-banner models are absent from data.models but callable.
+                    if let Some(banners) = doc
+                        .pointer("/data/productFeaturesConfig/ModelTrialBanner/banners")
+                        .or_else(|| {
+                            doc.pointer("/data/productFeaturesConfig/modelTrialBanner/banners")
+                        })
+                        .and_then(Value::as_array)
+                    {
+                        for b in banners {
+                            let Some(raw_id) = b
+                                .get("modelId")
+                                .or_else(|| b.get("modelID"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            else {
+                                continue;
+                            };
+                            if by_raw.contains_key(raw_id) {
+                                continue;
+                            }
+                            let target = b
+                                .get("targetModelId")
+                                .and_then(Value::as_str)
+                                .and_then(|t| by_raw.get(t));
+                            let id = format!("{region}:{raw_id}");
+                            ids.push(id.clone());
+                            if seen.insert(id.clone()) {
+                                let src = target;
+                                catalog.push(json!({
+                                    "id": id,
+                                    "name": src.and_then(|m| m.get("name")).and_then(Value::as_str).unwrap_or(&id),
+                                    "region": if region == "cn" { "CN" } else { "Global" },
+                                    "context_length": src.and_then(|m| m.get("maxInputTokens")).and_then(Value::as_u64).unwrap_or(0),
+                                    "maxOutput": src.and_then(|m| m.get("maxOutputTokens")).and_then(Value::as_u64).unwrap_or(0),
+                                    "reasoning": src.and_then(|m| m.get("supportsReasoning")).and_then(Value::as_bool).unwrap_or(false),
+                                    "tool_call": src.and_then(|m| m.get("supportsToolCall")).and_then(Value::as_bool).unwrap_or(false),
+                                    "vendor": src.and_then(|m| m.get("vendor")).and_then(Value::as_str).unwrap_or("WorkBuddy"),
+                                    "trial": true,
+                                }));
+                            }
                         }
                     }
                     account_updates.push((uid, ids, Map::new()));
@@ -342,4 +430,20 @@ pub(super) fn handle_capacity(state: &StandaloneState, provider: &str, model_id:
             .count()
     };
     ok_json(json!({ "available": available, "total": total }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_non_chat_models() {
+        let ok = json!({ "id": "deepseek-v4.1-flash", "maxOutputTokens": 8192 });
+        assert!(!wb_non_chat("deepseek-v4.1-flash", &ok, &[]));
+        assert!(wb_non_chat("nes-embed", &ok, &[]));
+        assert!(wb_non_chat("completion-1", &ok, &[]));
+        assert!(wb_non_chat("tiny", &json!({ "maxOutputTokens": 256 }), &[]));
+        assert!(wb_non_chat("seedance-2.5", &ok, &[json!("text-to-video")]));
+        assert!(wb_non_chat("hy-image", &ok, &[json!("text-to-image")]));
+    }
 }
