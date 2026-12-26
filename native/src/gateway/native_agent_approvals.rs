@@ -197,3 +197,42 @@ fn session_scope_covers_workspace_tool_target_and_input() {
     assert_ne!(approved, key("ws", "read", "b", "1"));
     assert_ne!(approved, key("ws", "read", "a", "2"));
 }
+
+#[tokio::test]
+async fn session_grant_reuses_only_exact_requests_and_expires_on_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let sid = "approval-scope-regression";
+    let canceled = AtomicBool::new(false);
+    let ask = |target: &str| {
+        request_approval(
+            dir.path(),
+            sid,
+            dir.path(),
+            "read",
+            "external_directory",
+            vec![target.into()],
+            "read",
+            json!({}),
+            &canceled,
+        )
+    };
+    let respond = |decision: &'static str| async move {
+        tokio::task::yield_now().await;
+        let pending = list_pending(sid);
+        assert_eq!(pending.len(), 1);
+        assert!(resolve_approval(
+            pending[0]["id"].as_str().unwrap(),
+            decision
+        ));
+    };
+    assert_eq!(tokio::join!(ask("a"), respond("session")).0, "session");
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), ask("a"))
+            .await
+            .unwrap(),
+        "session"
+    );
+    assert_eq!(tokio::join!(ask("b"), respond("deny")).0, "deny");
+    forget_session(sid);
+    assert_eq!(tokio::join!(ask("a"), respond("deny")).0, "deny");
+}

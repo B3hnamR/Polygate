@@ -40,13 +40,13 @@ pub async fn execute_tool_with_access(
                 .get("limit")
                 .and_then(Value::as_u64)
                 .map(|v| v as usize);
-            if allow_external {
+            if state_dir.is_some() || allow_external {
                 native_agent_tools::read_file_with_access(
                     workspace_root,
                     rel,
                     offset,
                     limit,
-                    true,
+                    allow_external,
                     state_dir,
                 )
             } else {
@@ -71,8 +71,13 @@ pub async fn execute_tool_with_access(
         }
         "list_dir" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
-            if allow_external {
-                native_agent_tools::list_dir_with_access(workspace_root, rel, true, state_dir)
+            if state_dir.is_some() || allow_external {
+                native_agent_tools::list_dir_with_access(
+                    workspace_root,
+                    rel,
+                    allow_external,
+                    state_dir,
+                )
             } else {
                 native_agent_tools::list_dir_tool(workspace_root, rel)
             }
@@ -82,13 +87,13 @@ pub async fn execute_tool_with_access(
             let query = args.get("query").and_then(Value::as_str).unwrap_or("");
             let subpath = args.get("path").and_then(Value::as_str).unwrap_or(".");
             let max_hits = args.get("maxHits").and_then(Value::as_u64).unwrap_or(50) as usize;
-            if allow_external {
+            if state_dir.is_some() || allow_external {
                 native_agent_tools::search_text_with_access(
                     workspace_root,
                     subpath,
                     query,
                     max_hits,
-                    true,
+                    allow_external,
                     state_dir,
                 )
             } else {
@@ -281,14 +286,14 @@ pub(super) async fn execute_turn_tool(
     if is_write
         && policy.tool_permitted(tool_name)
         && settings["agentBackups"] == true
-        && let Some(rel) = args["path"].as_str()
+        && args["path"].is_string()
     {
         return super::native_agent_changes::apply_write_with_access(
             &state.backend.state_dir,
             session_id,
             turn_id,
             &root,
-            rel,
+            resource,
             tool_name,
             args,
             true,
@@ -296,12 +301,26 @@ pub(super) async fn execute_turn_tool(
             Some(&state.backend.state_dir),
         );
     }
+    // Resolve only the approved target after the wait, with no external
+    // permission for internal files. Keep the original args for project rules.
+    let mut pinned;
+    let input = if is_file && (!is_write || args["path"].is_string()) {
+        pinned = if args.is_object() {
+            args.clone()
+        } else {
+            json!({})
+        };
+        pinned["path"] = Value::String(resource.to_owned());
+        &pinned
+    } else {
+        args
+    };
     execute_tool_with_access(
         &root,
         policy,
         tool_name,
-        args,
-        is_file,
+        input,
+        is_external,
         Some(&state.backend.state_dir),
     )
     .await
