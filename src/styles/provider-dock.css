@@ -17,8 +17,6 @@
 /* Z.ai area: its own workspace, with its own rail replacing the main one */
 .zai-brand{font-size:var(--fs-d1)}
 .zai-brand .brand-mark{color:var(--rail-ink)}
-/* Leaving the workspace sits where the Agent card sits in the main rail, so
-   the slot that takes you between workspaces is the same in both. */
 .nav-back{transition:background 140ms,transform 140ms}
 .nav-back:active{transform:translateX(-2px)}
 .nav-back>svg:first-child{transition:transform 140ms}

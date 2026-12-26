@@ -90,3 +90,43 @@ fn snapshot_is_independent_and_never_overwritten() {
     .unwrap();
     assert_eq!(load(restore.path()).unwrap().unwrap(), settings(1));
 }
+
+#[tokio::test]
+async fn workspace_upgrade_archives_once_and_restore_cannot_reactivate_the_internal_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ensure_key(root).unwrap();
+    let key = fs::read(root.join("vault.key")).unwrap();
+    let mut old = settings(7);
+    old["agent"] = json!({"trustedFolders":["old"]});
+    old["keys"] = json!([{"id":"internal","agent":true},{"id":"user","value":"client"}]);
+    old["defaultKeyId"] = json!("user");
+    old["mcp"] = json!({"agentTools":[1],"servers":[{"keys":["internal"]}]});
+    let sealed = super::crypto::seal(&key, &serde_json::to_vec(&old).unwrap()).unwrap();
+    fs::write(root.join("settings.vault"), sealed).unwrap();
+
+    super::prepare(root).await.unwrap();
+    let active = load(root).unwrap().unwrap();
+    assert_eq!(active["keys"], json!([{"id":"user","value":"client"}]));
+    assert_eq!(active["defaultKeyId"], "user");
+    assert_eq!(active["zai"], old["zai"]);
+    assert_eq!(active["mcp"], json!({"servers":[{"keys":["internal"]}]}));
+    assert!(active.get("agent").is_none());
+    super::prepare(root).await.unwrap();
+    let backups: Vec<_> = fs::read_dir(root)
+        .unwrap()
+        .flatten()
+        .filter(|f| {
+            f.file_name()
+                .to_string_lossy()
+                .starts_with("settings.vault.before-restore-")
+        })
+        .collect();
+    assert_eq!(backups.len(), 1);
+    let restore = tempfile::tempdir().unwrap();
+    fs::write(restore.path().join("vault.key"), key).unwrap();
+    fs::copy(backups[0].path(), restore.path().join("settings.vault")).unwrap();
+    assert_eq!(load(restore.path()).unwrap().unwrap(), old);
+    save(root, old).unwrap();
+    assert_eq!(load(root).unwrap().unwrap(), active);
+}
