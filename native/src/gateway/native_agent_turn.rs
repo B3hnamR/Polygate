@@ -128,6 +128,29 @@ pub fn spawn_turn_with_mode(
     turn_id
 }
 
+/// Builds the Agent system prompt: optional user instructions plus a real `<env>`
+/// block for the connected workspace so models don't fall back to the bridge's
+/// neutral `C:\workspace` placeholder.
+fn system_prompt(settings: &Value, workspace_folder: Option<&str>) -> Option<String> {
+    let mut prompt = settings["agent"]["library"]["instructions"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if let Some(folder) = workspace_folder.filter(|f| !f.trim().is_empty())
+        && !prompt.contains("<env>")
+    {
+        let tail = super::opencode_tool_defs::env_tail_for(folder);
+        if prompt.is_empty() {
+            prompt = tail;
+        } else {
+            prompt.push_str("\n\n");
+            prompt.push_str(&tail);
+        }
+    }
+    (!prompt.is_empty()).then_some(prompt)
+}
+
 fn available_tools(state: &StandaloneState, settings: &Value, has_workspace: bool) -> Vec<Value> {
     let mut tools = Vec::new();
     if has_workspace {
@@ -401,8 +424,8 @@ async fn run_turn_loop(
         })
         .collect();
 
-    if let Some(instructions)=settings["agent"]["library"]["instructions"].as_str().filter(|v|!v.is_empty()){
-        messages.insert(0,json!({"role":"system","content":instructions}));
+    if let Some(sys) = system_prompt(&settings, workspace_folder) {
+        messages.insert(0, json!({ "role": "system", "content": sys }));
     }
     let tools = available_tools(state, settings, workspace_folder.is_some());
     let policy = AgentPolicy {
@@ -915,5 +938,23 @@ mod tests {
             })
             .collect();
         assert_eq!(filtered, vec![json!({ "role": "user", "content": "hi" })]);
+    }
+
+    #[test]
+    fn system_prompt_includes_connected_workspace_env() {
+        let sys = system_prompt(&json!({}), Some("D:\\JBLEZing")).unwrap();
+        assert!(sys.contains("<env>"));
+        assert!(sys.contains("\n  Working directory: D:\\JBLEZing\n"));
+        assert!(sys.contains("\n  Workspace root folder: D:\\JBLEZing\n"));
+
+        let with_instr = json!({ "agent": { "library": { "instructions": "Be helpful." } } });
+        let sys = system_prompt(&with_instr, Some("D:\\JBLEZing")).unwrap();
+        assert!(sys.starts_with("Be helpful."));
+        assert!(sys.contains("Working directory: D:\\JBLEZing"));
+
+        assert!(system_prompt(&json!({}), None).is_none());
+        assert!(
+            system_prompt(&with_instr, None).unwrap().starts_with("Be helpful.")
+        );
     }
 }

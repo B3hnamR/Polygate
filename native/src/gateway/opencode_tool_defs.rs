@@ -105,11 +105,6 @@ fn format_utc_date(now_secs: i64) -> String {
 /// Returns the generic, OS-matched OpenCode 2.6.7 `<env>` harness tail required by
 /// the upstream gate, using neutral paths so no local username or folder path leaks.
 pub fn default_env_tail() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0i64, |d| d.as_secs() as i64);
-    let date = format_utc_date(secs);
-    let workdir = neutral_workdir();
     let (temp_dir, platform) = if cfg!(windows) {
         ("C:\\Temp\\opencode", "win32")
     } else if cfg!(target_os = "macos") {
@@ -117,6 +112,36 @@ pub fn default_env_tail() -> String {
     } else {
         ("/tmp/opencode", "linux")
     };
+    env_tail(neutral_workdir(), temp_dir, platform, false)
+}
+
+/// Returns the same `<env>` harness tail for a real local workspace folder, used by
+/// the native Agent so the model is told the connected directory instead of `C:\workspace`.
+pub fn env_tail_for(workdir: &str) -> String {
+    if workdir.trim().is_empty() {
+        return default_env_tail();
+    }
+    let platform = if cfg!(windows) {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    let temp_dir = std::env::temp_dir()
+        .join("opencode")
+        .to_string_lossy()
+        .into_owned();
+    let is_git = std::path::Path::new(workdir).join(".git").exists();
+    env_tail(workdir, &temp_dir, platform, is_git)
+}
+
+fn env_tail(workdir: &str, temp_dir: &str, platform: &str, is_git: bool) -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0i64, |d| d.as_secs() as i64);
+    let date = format_utc_date(secs);
+    let git = if is_git { "yes" } else { "no" };
     format!(
         r#"Today's date: {date}
 
@@ -124,7 +149,7 @@ Here is some useful information about the environment you are running in:
 <env>
   Working directory: {workdir}
   Workspace root folder: {workdir}
-  Is directory a git repo: no
+  Is directory a git repo: {git}
   Platform: {platform}
   Prefer {temp_dir} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.
 </env>
@@ -233,5 +258,11 @@ mod tests {
         let appended = with_harness_env_block("Plain prompt");
         assert!(appended.starts_with("Plain prompt\n\nToday's date:"));
         assert!(appended.contains("<env>"));
+
+        let real = env_tail_for("D:\\JBLEZing");
+        assert!(real.contains("\n  Working directory: D:\\JBLEZing\n"));
+        assert!(real.contains("\n  Workspace root folder: D:\\JBLEZing\n"));
+        assert!(real.contains("\n  Is directory a git repo: no\n"));
+        assert_eq!(env_tail_for("   "), default_env_tail());
     }
 }
