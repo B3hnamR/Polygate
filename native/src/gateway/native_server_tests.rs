@@ -141,6 +141,16 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         .header("origin","http://evil.test").header("cookie",set_cookie.split(';').next().unwrap()).send().await.unwrap();
     assert_eq!(blocked.status(),403);
     let cookie_pair = set_cookie.split(';').next().unwrap().to_owned();
+    // Shared admin handlers must remain behind authentication after dispatch changes.
+    for path in ["/admin/oauth/start", "/admin/vpn/start"] {
+        let url = format!("{base}{path}");
+        let denied = client.post(&url).body("{").send().await.unwrap();
+        assert!(matches!(denied.status().as_u16(), 401 | 403), "{path}");
+        let invalid = client.post(&url).header("cookie", &cookie_pair)
+            .body("{").send().await.unwrap();
+        assert_eq!(invalid.status(), 400, "{path}");
+        assert_eq!(invalid.json::<Value>().await.unwrap()["error"], "bad_json");
+    }
 
     assert_eq!(
         client
