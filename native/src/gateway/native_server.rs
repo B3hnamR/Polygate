@@ -947,7 +947,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             if !key.may_use(&m.id, &m.upstream_id) {
                 continue;
             }
-            rows.push(json!({ "id": m.id, "object": "model", "owned_by": m.provider_id }));
+            rows.push(m.openai_json());
         }
         return super::direct::json_response(
             StatusCode::OK,

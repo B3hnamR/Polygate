@@ -56,6 +56,42 @@ pub struct ModelRecord {
     pub last_status: u16,
 }
 
+impl ModelRecord {
+    /// OpenAI/OpenRouter-style per-model metadata for `/v1/models` clients so they know
+    /// each model's real context and output limits before sending or compacting.
+    pub fn openai_json(&self) -> serde_json::Value {
+        let modalities = if self.images == Some(true) {
+            serde_json::json!(["text", "image"])
+        } else {
+            serde_json::json!(["text"])
+        };
+        let mut row = serde_json::json!({
+            "id": self.id,
+            "object": "model",
+            "owned_by": self.provider_id,
+            "name": if self.name.is_empty() { &self.id } else { &self.name },
+            "reasoning": self.reasoning,
+            "tools": self.tools,
+            "input_modalities": modalities,
+        });
+        if self.context > 0 {
+            row["context_length"] = serde_json::json!(self.context);
+            row["context_window"] = serde_json::json!(self.context);
+        }
+        if self.output > 0 {
+            row["max_output_tokens"] = serde_json::json!(self.output);
+            row["max_completion_tokens"] = serde_json::json!(self.output);
+        }
+        if self.context > 0 || self.output > 0 {
+            row["top_provider"] = serde_json::json!({
+                "context_length": self.context,
+                "max_completion_tokens": self.output,
+            });
+        }
+        row
+    }
+}
+
 fn coding_score(id: &str) -> i64 {
     static SIZE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"([0-9]+)b(?:\b|-)").unwrap());

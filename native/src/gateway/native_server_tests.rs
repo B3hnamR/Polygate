@@ -46,6 +46,10 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         upstream_id: "free-1".into(),
         name: "Free 1".into(),
         state: ModelState::Available,
+        context: 200_000,
+        output: 32_000,
+        tools: true,
+        reasoning: true,
         ..ModelRecord::default()
     });
 
@@ -196,6 +200,13 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
     );
     let models_resp: Value = models_http.json().await.unwrap();
     assert_eq!(models_resp["data"].as_array().unwrap().len(), 2);
+    let listed = models_resp["data"].as_array().unwrap().iter()
+        .find(|m| m["id"] == "kilo/free-1").expect("model row");
+    assert_eq!(listed["context_length"], 200_000);
+    assert_eq!(listed["max_output_tokens"], 32_000);
+    assert_eq!(listed["max_completion_tokens"], 32_000);
+    assert_eq!(listed["top_provider"]["context_length"], 200_000);
+    assert_eq!(listed["top_provider"]["max_completion_tokens"], 32_000);
 
     let mcp_options = client
         .request(reqwest::Method::OPTIONS, format!("{base}/mcp"))
