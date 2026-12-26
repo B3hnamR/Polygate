@@ -31,34 +31,13 @@ pub fn matching_wait(status: u16, (observed, seconds): (u16, u64)) -> u64 {
     if status == observed { seconds } else { 0 }
 }
 
-/// Routes whose exits rotate (pool/proxy groups) are IP-scoped for free providers.
-pub fn is_rotating_route(route: &str) -> bool {
-    matches!(route, "surfshark" | "tor" | "psiphon" | "warp" | "proxy-pool")
-}
-
-/// No route exit is a stable IP on rotating pools, so a provider `Retry-After` must
-/// not stall the request or poison the pool for hours; cap it so the next exit is tried.
-pub fn clamp_rotating_wait(route: &str, status: u16, seconds: u64, pool_ready: usize) -> u64 {
-    if is_rotating_route(route) && status == 429 {
-        seconds.min(if pool_ready > 0 { 3 } else { 10 })
-    } else {
-        seconds
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keeps_direct_wait_and_clamps_rotating_exit_waits() {
-        assert_eq!(clamp_rotating_wait("direct", 429, 4343, 0), 4343);
-        assert_eq!(clamp_rotating_wait("surfshark", 429, 4343, 9), 3);
-        assert_eq!(clamp_rotating_wait("tor", 429, 4343, 0), 10);
-        assert_eq!(clamp_rotating_wait("surfshark", 429, 2, 9), 2);
-        assert_eq!(clamp_rotating_wait("surfshark", 503, 60, 9), 60);
-        assert!(is_rotating_route("surfshark"));
-        assert!(is_rotating_route("tor"));
-        assert!(!is_rotating_route("direct"));
-    }
+#[tokio::test]
+async fn keeps_full_provider_wait_and_resets_it_on_a_later_response() {
+    let (_, hint) = observe(async { received(429, Some("4343")); }).await;
+    assert_eq!(matching_wait(429, hint), 4343);
+    let (_, hint) = observe(async {
+        received(429, Some("4343"));
+        received(200, None);
+    }).await;
+    assert_eq!(matching_wait(429, hint), 0);
 }

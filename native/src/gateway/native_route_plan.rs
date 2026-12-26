@@ -8,11 +8,34 @@ use std::sync::{
 };
 
 static KILO_LIMITS: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
-pub(super) fn limit_kilo(id: &str, now: u64) {
+pub(super) fn limit_kilo(id: &str, now: u64, wait: u64) {
     let mut limits = KILO_LIMITS.lock().unwrap_or_else(|e| e.into_inner());
     limits.retain(|_, until| *until > now);
-    limits.insert(id.into(), now + super::kilo_service::KILO_LIMIT_PAUSE_MS);
+    let until = now.saturating_add(super::kilo_service::KILO_LIMIT_PAUSE_MS.max(wait.saturating_mul(1000)));
+    let mark = limits.entry(id.into()).or_default();
+    *mark = (*mark).max(until);
 }
+pub(super) fn mark_free_limit(
+    root: &std::path::Path,
+    snapshot: &Value,
+    id: &str,
+    now: u64,
+    wait: u64,
+) {
+    let Some(old) = snapshot["routes"].as_array().and_then(|a| a.iter().find(|r| r["id"] == id)) else { return };
+    let duration = if wait == 0 { 900_000 } else { wait.saturating_mul(1000) };
+    let until = now.saturating_add(duration);
+    let _ = crate::storage::update_settings(root, |s| {
+        let row = s["routes"].as_array_mut().and_then(|a| a.iter_mut().find(|r| r["id"] == id)).ok_or(())?;
+        if row["url"] != old["url"] || row["kind"] != old["kind"] || row["token"] != old["token"] {
+            return Err(());
+        }
+        let prior = row["exhaustedUntil"].as_u64().unwrap_or_default();
+        row["exhaustedUntil"] = Value::from(prior.max(until));
+        Ok(())
+    });
+}
+
 fn provider_cursor(id: &str, n: usize, peek: bool) -> usize {
     static NEXT: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(Default::default);
     let mut cursors = NEXT.lock().unwrap_or_else(|e| e.into_inner());
@@ -461,4 +484,43 @@ fn preview_spread_and_global_transport_eligibility() {
     s["routes"][0]["enabled"] = Value::Bool(false);
     s["failover"] = Value::Bool(true);
     assert!(first(&s, &Value::Null, "", false).is_err());
+}
+
+#[test]
+fn shared_relays_respect_provider_lists_and_independent_limits() {
+    let settings = serde_json::json!({
+        "routeId":"direct","allowDirect":true,"exhaustedFailover":true,
+        "routes":[{"id":"direct","kind":"direct","exhaustedUntil":100},
+                  {"id":"r-first","kind":"relay"},{"id":"r-next","kind":"relay"}]
+    });
+    let cursor = AtomicUsize::new(0);
+    let list = |kind, p:&Value| plan(&settings,p,kind,10,&cursor,"",true).unwrap();
+    let global = Value::Null;
+    assert_eq!(list("free",&global), ["r-first","r-next"]);
+    for kind in ["kilo","openai","workbuddy","freebuff","deepai","qwenwork","zai"] {
+        assert_eq!(list(kind,&global)[0],"direct");
+        let p = serde_json::json!({"routes":{"ids":["r-next","r-first"],"paused":["r-first"]}});
+        assert_eq!(list(kind,&p),["r-next"]);
+        assert!(!may_advance(&settings,&p,"direct",false));
+    }
+    let p = serde_json::json!({"routes":{"ids":["direct","r-first"],"backups":true}});
+    assert_eq!(list("free",&p),["r-first","r-next"]);
+    assert_eq!(list("openai",&p),["direct","r-first"]);
+    assert!(may_advance(&settings,&p,"r-next",true));
+    assert!(!may_advance(&settings,&p,"r-next",false));
+}
+
+#[test]
+fn exit_wait_persists_without_shortening_or_marking_a_replaced_relay() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("vault.key"),[7u8;32]).unwrap();
+    let mut s = serde_json::json!({"providers":[],"routes":[{"id":"r","kind":"relay","url":"https://old.example"}]});
+    crate::storage::save_settings(root,s.clone()).unwrap();
+    mark_free_limit(root,&s,"r",100,3600);
+    mark_free_limit(root,&s,"r",200,2);
+    assert_eq!(crate::storage::load_settings(root).unwrap()["routes"][0]["exhaustedUntil"],3600100);
+    s["routes"][0]["url"] = Value::from("https://new.example");
+    mark_free_limit(root,&s,"r",200,9000);
+    assert_eq!(crate::storage::load_settings(root).unwrap()["routes"][0]["exhaustedUntil"],3600100);
 }

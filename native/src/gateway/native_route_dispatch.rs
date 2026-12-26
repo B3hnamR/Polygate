@@ -289,7 +289,7 @@ pub(super) async fn send_on_route(
             guard,
         },
         Ok(Sent::Refused(status, raw)) => {
-            let exhausted = is_exhausted_refusal(status, &raw);
+            let exhausted = matches!(kind, "free" | "opencode") && is_exhausted_refusal(status, &raw);
             if exhausted && route == "tor" {
                 super::native_tor::record_burned_current();
             }

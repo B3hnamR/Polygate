@@ -576,31 +576,23 @@ pub(super) async fn handle(
                     }
                     last = upstream_refusal(status, message);
                     let is_oc_limit =
-                        status == 429 && super::native_routing::opencode_free_limit(&text);
+                        matches!(kind, "free" | "opencode") && status == 429 && super::native_routing::opencode_free_limit(&text);
                     let raw_wait = super::native_retry::matching_wait(status, (wait_status, wait));
-                    let rotating = super::native_retry::is_rotating_route(candidate_route);
-                    let pool_ready = rotating_pool_ready(candidate_route);
-                    last.retry_after = super::native_retry::clamp_rotating_wait(
-                        candidate_route, status, raw_wait, pool_ready,
-                    );
+                    let address_limit = super::native_routing::address_limit(kind, status, &text);
+                    // The client must see the full wait if no eligible backup answers.
+                    last.retry_after = raw_wait;
                     attempt.retry_after = last.retry_after;
                     attempt.refused(
                         status,
                         &last.message,
                         &text,
-                        last.retry_after == 0 && (exhausted || kilo_addr_limit || is_oc_limit),
+                        address_limit || (last.retry_after == 0 && (exhausted || kilo_addr_limit || is_oc_limit)),
                     );
-                    if kilo_addr_limit {super::native_route_plan::limit_kilo(candidate_route,now);}
-                    if kilo_addr_limit && route_idx >= route_ids.len() {
-                        state.models.pause_provider(
-                            "kilo",
-                            (now + super::kilo_service::KILO_LIMIT_PAUSE_MS) as f64,
-                            "Kilo free address limit reached",
-                        );
+                    if kilo_addr_limit {
+                        super::native_route_plan::limit_kilo(candidate_route, now_ms(), raw_wait);
                     }
-                    // Respect explicit backoff for stable routes. On rotating pools the exit
-                    // that refused is not the provider; keep trying other exits/routes and trimming.
-                    if last.retry_after > 0 && !rotating {
+                    // Route type alone does not establish that the refusal is address-scoped.
+                    if raw_wait > 0 && !address_limit {
                         limited.insert(model.provider_id.clone());
                         log.lock().unwrap_or_else(|e|e.into_inner()).skip(&model.id,last.status.as_u16(),&last.message);
                         skipped_models.push(model.id.clone());
@@ -618,7 +610,7 @@ pub(super) async fn handle(
                         continue;
                     }
                     // On FreeUsageLimit (including clean-exit 429s) with non-core tools, retry once trimmed.
-                    if should_trim_tools_on_refusal(
+                    if !address_limit && should_trim_tools_on_refusal(
                         exhausted,
                         is_oc_limit,
                         trim_enabled,
@@ -639,10 +631,10 @@ pub(super) async fn handle(
                         && matches!(kind, "free" | "opencode")
                         && !matches!(
                             candidate_route.as_str(),
-                            "psiphon" | "surfshark" | "warp" | "proxy-pool"
+                            "psiphon" | "surfshark" | "warp" | "proxy-pool" | "tor"
                         )
                     {
-                        let confirmed_exhausted = if let Ok((_, exit)) =
+                        let confirmed_exhausted = if address_limit { true } else if let Ok((_, exit)) =
                             super::native_exit_resolver::resolve_exit(
                                 &settings,
                                 Some(candidate_route),
@@ -664,18 +656,9 @@ pub(super) async fn handle(
                             false
                         };
                         if confirmed_exhausted {
-                            let _ = crate::storage::update_settings(root, |s| {
-                                if let Some(arr) = s.get_mut("routes").and_then(Value::as_array_mut)
-                                    && let Some(rt) = arr.iter_mut().find(|r| {
-                                        r.get("id").and_then(Value::as_str)
-                                            == Some(candidate_route.as_str())
-                                    })
-                                    && let Some(obj) = rt.as_object_mut()
-                                {
-                                    obj.insert("exhaustedUntil".into(), json!(now + 15 * 60_000));
-                                }
-                                Ok::<_, std::convert::Infallible>(())
-                            });
+                            super::native_route_plan::mark_free_limit(
+                                root, &settings, candidate_route, now_ms(), raw_wait,
+                            );
                         }
                     }
                     if matches!(status, 400 | 422) {
@@ -805,22 +788,6 @@ pub(super) async fn handle(
     refusal_response(Some(protocol), &last)
 }
 
-fn rotating_pool_ready(route: &str) -> usize {
-    match route {
-        "surfshark" if super::surfshark_opencode_pool::is_active() => {
-            super::surfshark_opencode_pool::ready_count(
-                super::native_vpn_common::ExitScope::OpenCode,
-            )
-        }
-        "tor" if super::tor_opencode_pool::ready_count(
-            super::native_vpn_common::ExitScope::OpenCode,
-        ) > 0 => super::tor_opencode_pool::ready_count(
-            super::native_vpn_common::ExitScope::OpenCode,
-        ),
-        _ => 0,
-    }
-}
-
 fn should_trim_tools_on_refusal(
     exhausted: bool,
     is_oc_limit: bool,
@@ -851,11 +818,4 @@ mod tests {
         assert!(!should_trim_tools_on_refusal(false, false, true, false));
     }
 
-    #[test]
-    fn clamps_rotating_wait_only_for_429_on_rotating_routes() {
-        use super::super::native_retry::clamp_rotating_wait;
-        assert_eq!(clamp_rotating_wait("surfshark", 429, 4343, 9), 3);
-        assert_eq!(clamp_rotating_wait("surfshark", 429, 4343, 0), 10);
-        assert_eq!(clamp_rotating_wait("direct", 429, 4343, 0), 4343);
-    }
 }
