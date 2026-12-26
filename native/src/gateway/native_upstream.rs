@@ -169,6 +169,56 @@ async fn opencode(
 pub(super) async fn send(
     state: &StandaloneState,
     target: Target<'_>,
+    body: Value,
+) -> Result<Sent, String> {
+    let Exit::Relay { url, key, .. } = target.exit.clone() else {
+        return send_inner(state, target, body).await;
+    };
+    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+    let max = settings["relayRotations"]
+        .as_u64()
+        .unwrap_or(4)
+        .min(10) as usize;
+    let mut last = Err("relay request failed".to_owned());
+    for spin in 0..=max {
+        let exit = Exit::Relay {
+            url: url.clone(),
+            key: key.clone(),
+            avoid: super::native_relay_rotate::avoid_header(&url),
+        };
+        let attempt = Target {
+            model: target.model,
+            config: target.config,
+            exit,
+            timeout: target.timeout,
+            now: target.now,
+            incoming_headers: target.incoming_headers.clone(),
+        };
+        let res = send_inner(state, attempt, body.clone()).await;
+        let retryable = matches!(
+            &res,
+            Ok(Sent::Refused(st, _)) if *st == 429 || *st == 409 || matches!(*st, 500 | 502 | 503 | 504)
+        );
+        last = res;
+        if !retryable || spin == max {
+            break;
+        }
+        if !super::native_relay_rotate::rotate(
+            &state.backend.client,
+            &url,
+            key.as_deref().unwrap_or(""),
+        )
+        .await
+        {
+            break;
+        }
+    }
+    last
+}
+
+async fn send_inner(
+    state: &StandaloneState,
+    target: Target<'_>,
     mut body: Value,
 ) -> Result<Sent, String> {
     let upstream = target.model.upstream_id.as_str();
