@@ -503,15 +503,22 @@ async fn run_turn_loop(
                 exhausted_previous=false;
                 let mut route_failed = false;
                 let mut route_refused_stop = false;
-                for tool_try in 0..3usize {
+                let mut stream_retries = 0usize;
+                let mut tool_nudges = 0usize;
+                for _attempt in 0..5usize {
                     if canceled.load(Ordering::SeqCst) { return Err(TURN_CANCELED.to_owned()); }
-                    let (stream, guard) = match native_route_dispatch::send_on_route(
+                    let (stream, guard, region) = match native_route_dispatch::send_on_route(
                         state, settings, model, config, kind, candidate_route, &step_chat, timeout, now, &incoming_headers, Some(canceled),
                     ).await {
-                        RouteSendOutcome::Stream { body, guard, .. } => (body, guard),
-                        RouteSendOutcome::Refused { status, message, exhausted, kilo_limit, .. } => {
+                        RouteSendOutcome::Stream { body, guard, region, .. } => (body, guard, region),
+                        RouteSendOutcome::Refused { status, message, exhausted, kilo_limit, region, .. } => {
                             last_err = message;
                             if matches!(status, 400 | 422) { return Err(last_err); }
+                            if status == 429 && stream_retries < 2 && !canceled.load(Ordering::SeqCst) {
+                                stream_retries += 1;
+                                super::native_agent_retry::rotate_away(state, region.as_deref(), "HTTP 429 refusal");
+                                continue;
+                            }
                             if exhausted || kilo_limit { exhausted_previous = true; } else { route_refused_stop = true; }
                             break;
                         }
@@ -528,19 +535,6 @@ async fn run_turn_loop(
                             step_reply = Some((data, model.id.clone(), text_started.load(Ordering::SeqCst), reasoning_started.load(Ordering::SeqCst)));
                             break;
                         }
-                        Err(e) if tool_try < 2 && super::native_tool_guard::is_unpermitted_tool_error(&e) && !canceled.load(Ordering::SeqCst) => {
-                            if text_started.load(Ordering::SeqCst) {
-                                native_agent_events::publish(&state.backend.state_dir, session_id, "session.text.ended",
-                                    json!({"sessionID":session_id,"assistantMessageID":assistant_msg_id,"ordinal":text_ordinal,"text":""}));
-                            }
-                            if reasoning_started.load(Ordering::SeqCst) {
-                                native_agent_events::publish(&state.backend.state_dir, session_id, "session.reasoning.ended",
-                                    json!({"sessionID":session_id,"assistantMessageID":assistant_msg_id,"ordinal":reasoning_ordinal,"text":""}));
-                            }
-                            last_err = e;
-                            super::native_tool_guard::apply_tool_retry_nudge(&mut step_chat);
-                            continue;
-                        }
                         Err(e) => {
                             if text_started.load(Ordering::SeqCst) {
                                 native_agent_events::publish(&state.backend.state_dir, session_id, "session.text.ended",
@@ -551,6 +545,16 @@ async fn run_turn_loop(
                                     json!({"sessionID":session_id,"assistantMessageID":assistant_msg_id,"ordinal":reasoning_ordinal,"text":""}));
                             }
                             last_err = e;
+                            if tool_nudges < 2 && super::native_tool_guard::is_unpermitted_tool_error(&last_err) && !canceled.load(Ordering::SeqCst) {
+                                tool_nudges += 1;
+                                super::native_tool_guard::apply_tool_retry_nudge(&mut step_chat);
+                                continue;
+                            }
+                            if super::native_agent_retry::is_stream_cut(&last_err) && stream_retries < 2 && !canceled.load(Ordering::SeqCst) {
+                                stream_retries += 1;
+                                super::native_agent_retry::rotate_away(state, region.as_deref(), "stream ended early");
+                                continue;
+                            }
                             break;
                         }
                     }

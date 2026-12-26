@@ -75,6 +75,7 @@ mod native_host;
 mod native_merge;
 mod native_request_log;
 mod native_agent_input;
+mod native_agent_retry;
 mod native_agent_turn;
 mod native_agent_ui_routes;
 #[cfg(test)]
