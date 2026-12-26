@@ -5,8 +5,7 @@
 use super::compatible_exit::Exit;
 use super::native_upstream::Sent;
 use super::native_workbuddy_stream::{
-    account_region, build_workbuddy_headers, inspect_and_stream, is_exhausted_error, site_origin,
-    split_region_model,
+    account_region, inspect_and_stream, is_exhausted_error, site_origin, split_region_model,
 };
 use super::pool_coordinator::{PoolConfig, PoolCoordinator};
 use serde_json::{Value, json};
@@ -217,6 +216,11 @@ impl WorkBuddyService {
         state_dir: Option<&std::path::Path>,
     ) -> Result<Sent, String> {
         let (required_region, wire_model) = split_region_model(upstream_model);
+        let conversation_hint = super::native_wb_headers::body_conversation_id(body);
+        let chat_ids = super::native_wb_headers::ChatIds::new(
+            conversation_hint.as_deref(),
+            affinity_key,
+        );
         let accts_json = settings
             .pointer("/workbuddy/accounts")
             .and_then(Value::as_array);
@@ -280,14 +284,15 @@ impl WorkBuddyService {
 
             let mut retried_auth = false;
             loop {
-                let headers = build_workbuddy_headers(&token, &domain);
                 let req = super::native_exit_resolver::request_for_exit(
                     &self.client,
                     exit,
                     reqwest::Method::POST,
                     &url,
-                )?
-                .headers(headers)
+                )?;
+                let req = super::native_wb_headers::apply_chat_headers(
+                    req, site, &acct_id, &token, &chat_ids,
+                )
                 .json(&payload);
                 let resp = match tokio::time::timeout(timeout, req.send()).await {
                     Ok(Ok(r)) => r,
@@ -515,8 +520,10 @@ mod tests {
         let app = Router::new().route(
             "/v2/chat/completions",
             post(|headers: HeaderMap, body: axum::Json<Value>| async move {
-                assert_eq!(headers["x-domain"], "www.codebuddy.cn");
-                assert_eq!(headers["accept"], "text/event-stream");
+                assert_eq!(headers["x-domain"], "www.workbuddy.ai");
+                assert_eq!(headers["accept"], "application/json");
+                assert_eq!(headers["x-agent-core"], "agent-cli");
+                assert_eq!(headers["x-client-product"], "workbuddy-ai");
                 assert_eq!(body["model"], "glm-5");
                 let sse = if headers["authorization"] == "Bearer empty" {
                     "data: {\"type\":\"error\",\"error\":{\"message\":\"insufficient_credit\"}}\n\n"

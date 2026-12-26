@@ -5,7 +5,7 @@
 //! SSE streaming holding `AccountLease`.
 use super::pool_coordinator::AccountLease;
 use axum::body::{Body, Bytes};
-use axum::http::header::{self, HeaderMap, HeaderName, HeaderValue};
+use axum::http::header;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 
@@ -32,25 +32,6 @@ pub fn split_region_model(upstream_model: &str) -> (Option<&'static str>, &str) 
 
 pub fn account_region(site: &str) -> &'static str {
     if site == "cn" { "cn" } else { "global" }
-}
-
-pub fn build_workbuddy_headers(token: &str, domain: &str) -> HeaderMap {
-    let mut h = HeaderMap::new();
-    let pairs = [
-        ("authorization", format!("Bearer {}", token.trim())),
-        ("content-type", "application/json".to_owned()),
-        ("accept", "text/event-stream".to_owned()),
-        ("x-domain", domain.trim().to_owned()),
-    ];
-    for (k, v) in pairs {
-        if let (Ok(name), Ok(val)) = (
-            HeaderName::from_bytes(k.as_bytes()),
-            HeaderValue::from_str(&v),
-        ) {
-            h.insert(name, val);
-        }
-    }
-    h
 }
 
 pub fn is_exhausted_error(status: u16, text: &str) -> bool {
