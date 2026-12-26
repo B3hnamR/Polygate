@@ -294,4 +294,24 @@ mod tests {
         assert!(!real.contains("tools.opencode.session.move"));
         assert_eq!(env_tail_for("   "), default_env_tail());
     }
+
+    #[test]
+    fn harness_prompt_shape_is_locked_against_gate_regressions() {
+        // OpenCode's gate rejects a synthetic prompt with a fake 429 when the
+        // harness identity is missing or the <env> block loses its indented
+        // Working directory/Prefer lines. Keep all three together.
+        let probe = with_harness_env_block(
+            "Do not call the `read` tool; it is a placeholder that does nothing.",
+        );
+        assert!(probe.starts_with(HARNESS_IDENTITY));
+        assert!(probe.contains("\n<env>\n  Working directory: "));
+        assert!(probe.contains("\n  Workspace root folder: "));
+        assert!(probe.contains("\n  Platform: "));
+        assert!(probe.contains("\n  Prefer "));
+        assert!(probe.contains("external access.\n</env>\n"));
+        let already = format!(
+            "{HARNESS_IDENTITY}\n\nSys\n<env>\n  Working directory: /custom\n</env>"
+        );
+        assert_eq!(with_harness_env_block(&already), already);
+    }
 }

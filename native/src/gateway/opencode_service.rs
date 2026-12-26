@@ -787,7 +787,9 @@ mod tests {
         assert!(chat["max_completion_tokens"].as_u64().unwrap() >= MIN_PLAIN_TOKENS);
         assert_eq!(chat["stream"], true);
         assert_eq!(chat["stream_options"]["include_usage"], true);
-        assert!(chat["messages"][0]["content"].as_str().unwrap().contains("Working directory:"));
+        let chat_sys = chat["messages"][0]["content"].as_str().unwrap();
+        assert!(chat_sys.starts_with(super::super::opencode_tool_defs::HARNESS_IDENTITY));
+        assert!(chat_sys.contains("Working directory:"));
 
         let (patched, _) = svc.prepare_body(
             json!({
@@ -834,6 +836,7 @@ mod tests {
         assert!(flat.get("store").is_none());
         assert!(flat["max_output_tokens"].as_u64().unwrap() >= MIN_PLAIN_TOKENS);
         let inst = flat["instructions"].as_str().unwrap();
+        assert!(inst.starts_with(super::super::opencode_tool_defs::HARNESS_IDENTITY));
         assert!(inst.contains("<env>"));
         assert!(inst.contains("Working directory:"));
     }
