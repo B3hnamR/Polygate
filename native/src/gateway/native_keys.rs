@@ -100,7 +100,6 @@ impl Refusal {
 pub(super) struct ClientKey {
     pub id: String,
     pub name: String,
-    pub agent: bool,
     secret: String,
     limit: u64,
     rpm: u64,
@@ -117,7 +116,6 @@ impl ClientKey {
         Self {
             id: text("id"),
             name: text("name"),
-            agent: saved["agent"] == true,
             secret: text("value"),
             limit: whole(&saved["limit"]),
             rpm: whole(&saved["rpm"]),

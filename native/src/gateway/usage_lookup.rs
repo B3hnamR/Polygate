@@ -14,7 +14,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 enum Request {
     Logs { filter: events::Filter },
     Relays { days: u8 },
-    Agent { id: String },
     Account { id: String },
 }
 
@@ -38,7 +37,6 @@ pub(super) async fn handle(backend: &Backend, headers: &HeaderMap, body: Body) -
         Request::Relays {
             days: days @ (7 | 30),
         } => relay::outcomes(&backend.db, day - i64::from(days) + 1).await,
-        Request::Agent { id } if !id.is_empty() => usage_lookup::agent(&backend.db, &id).await,
         Request::Account { id } if !id.is_empty() => {
             usage_lookup::account(&backend.db, &id, day).await
         }

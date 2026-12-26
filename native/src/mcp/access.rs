@@ -47,7 +47,7 @@ pub(super) struct Grants {
     caller: Option<String>,
     keys: HashSet<String>,
     disabled: HashSet<String>,
-    // None means a normal client. An empty list means no Agent consent.
+    // None means a normal client. An empty list means no permitted tools.
     shared: Option<HashSet<(String, String)>>,
     tools: Vec<(String, String)>,
 }

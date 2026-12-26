@@ -198,6 +198,7 @@ mod opencode_runner;
 mod opencode_service;
 mod opencode_sessions;
 mod opencode_sse;
+#[cfg_attr(not(test), expect(dead_code, reason = "Protected bridge retains env_tail_for for its compatibility tests"))]
 mod opencode_tool_defs;
 mod opencode_tools;
 mod pipe;

@@ -9,7 +9,6 @@ type Report = {selected: number[]; skipped: number[]; extra: number; relaxed: bo
 type Plan = {retry: Retry; picks: number[]; reports: Report[]};
 type Input = {
   steps: Step[];
-  agent: boolean;
   chain: boolean;
   fallback: boolean;
   needs: Needs;

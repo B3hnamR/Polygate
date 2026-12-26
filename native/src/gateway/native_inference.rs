@@ -622,7 +622,6 @@ pub(super) async fn handle(
                         exhausted,
                         is_oc_limit,
                         trim_enabled,
-                        key.agent,
                         trimmed_once,
                     ) && let Some(trimmed) = super::native_routing::core_only_chat(&model_chat)
                     {
@@ -826,10 +825,9 @@ fn should_trim_tools_on_refusal(
     exhausted: bool,
     is_oc_limit: bool,
     trim_enabled: bool,
-    is_agent: bool,
     trimmed_once: bool,
 ) -> bool {
-    (exhausted || is_oc_limit) && trim_enabled && !is_agent && !trimmed_once
+    (exhausted || is_oc_limit) && trim_enabled && !trimmed_once
 }
 
 #[cfg(test)]
@@ -846,12 +844,11 @@ mod tests {
 
     #[test]
     fn trims_tools_on_clean_opencode_limit_refusal() {
-        assert!(should_trim_tools_on_refusal(false, true, true, false, false));
-        assert!(should_trim_tools_on_refusal(true, false, true, false, false));
-        assert!(!should_trim_tools_on_refusal(false, true, true, false, true));
-        assert!(!should_trim_tools_on_refusal(false, true, false, false, false));
-        assert!(!should_trim_tools_on_refusal(false, true, true, true, false));
-        assert!(!should_trim_tools_on_refusal(false, false, true, false, false));
+        assert!(should_trim_tools_on_refusal(false, true, true, false));
+        assert!(should_trim_tools_on_refusal(true, false, true, false));
+        assert!(!should_trim_tools_on_refusal(false, true, true, true));
+        assert!(!should_trim_tools_on_refusal(false, true, false, false));
+        assert!(!should_trim_tools_on_refusal(false, false, true, false));
     }
 
     #[test]

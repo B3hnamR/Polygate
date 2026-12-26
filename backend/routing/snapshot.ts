@@ -39,7 +39,7 @@ export function routingSnapshot(
   const rows = eligible.map(m => candidate(m, penalties?.get(m.id) ?? 0,
     !automatic || routed(providers.get(m.providerId)!, m)));
   const input = {
-    steps, agent: !!key?.agent, chain: !!chain, fallback: !!settings.fallback, needs,
+    steps, chain: !!chain, fallback: !!settings.fallback, needs,
   };
   return {input, rows, eligible};
 }

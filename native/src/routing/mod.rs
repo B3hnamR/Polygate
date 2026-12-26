@@ -53,7 +53,6 @@ struct Candidate {
 #[derive(Deserialize)]
 pub(crate) struct Request {
     pub id: u64,
-    agent: bool,
     fallback: bool,
     chain: bool,
     steps: Vec<Step>,
@@ -84,7 +83,7 @@ impl Request {
                     if self
                         .rows
                         .get(*i)
-                        .is_some_and(|row| !self.agent || row.tools == Some(true))
+                        .is_some()
                         && !plan.picks.contains(i)
                     {
                         plan.picks.push(*i);

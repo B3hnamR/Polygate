@@ -3,7 +3,7 @@ use serde_json::json;
 use sqlx::{Executor, sqlite::SqlitePoolOptions};
 
 #[tokio::test]
-async fn account_days_and_session_groups_stay_isolated() {
+async fn account_days_stay_isolated() {
     let db = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
@@ -25,17 +25,9 @@ async fn account_days_and_session_groups_stay_isolated() {
     .await
     .unwrap();
     assert_eq!(
-        agent(&db, "one").await.unwrap(),
-        json!({
-            "requests":2,"errors":1,"input":5,"output":7,"last":2,
-            "routes":[{"route":"B","requests":1},{"route":"A","requests":1}]
-        })
-    );
-    assert_eq!(
         account(&db, "a", 100).await.unwrap(),
         json!({
             "requests":4,"errors":1,"input":5,"output":6,"ms":90
         })
     );
-    assert_eq!(agent(&db, "missing").await.unwrap()["requests"], 0);
 }

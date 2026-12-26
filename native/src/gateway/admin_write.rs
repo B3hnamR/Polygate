@@ -21,13 +21,10 @@ const BOOL_KEYS: &[&str] = &[
     "relayRecheck",
     "catalogDirect",
     "spreadDirect",
-    "agentBackups",
-    "agentFreeAllowDrift",
 ];
 
 const BOUNDED_KEYS: &[(&str, u64, u64)] = &[
     ("maxConcurrent", 0, 64),
-    ("agentMaxSteps", 1, 128),
     ("maxQueue", 0, 512),
     ("timeoutMs", 1000, 600_000),
     ("retries", 0, 2),

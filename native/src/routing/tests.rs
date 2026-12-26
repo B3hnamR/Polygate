@@ -16,7 +16,6 @@ fn sample() -> Request {
         .collect();
     Request {
         id: 0,
-        agent: false,
         fallback: true,
         chain: false,
         steps: vec![Step::Auto(Mode::Default)],
@@ -43,9 +42,6 @@ fn chain_deduplicates_and_preserves_named_order() {
     let plan = r.select();
     assert_eq!(plan.picks, [3, 4, 2, 1]);
     assert_eq!(plan.reports[0].selected, [4, 3, 2]);
-    r.agent = true;
-    r.rows[1].tools = None;
-    assert_eq!(r.select().picks, [3, 4, 2]);
 }
 
 #[test]

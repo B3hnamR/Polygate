@@ -37,7 +37,7 @@ function reference(requested: string, key: ApiKey | undefined, needs: Needs, ski
       }
     } else {
       const m = modelFor(step);
-      if (m && ranked.includes(m) && !out.includes(m) && (!key?.agent || m.tools === true)) out.push(m);
+      if (m && ranked.includes(m) && !out.includes(m)) out.push(m);
     }
   }
   return out;

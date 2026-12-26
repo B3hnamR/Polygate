@@ -33,7 +33,7 @@ test('export automatic and chain results from an isolated reference catalog', as
       settings.fallback = fallback;
       for (const tokens of [20,3000]) {
         const needs = {tools:true, images:false, tokens};
-        const key = {id:'fixture', name:'Fixture', enabled:true, value:'', limit:0, agent:!fallback,
+        const key = {id:'fixture', name:'Fixture', enabled:true, value:'', limit:0,
           models:catalog.filter(m=>m.id!=='demo/17').map(m=>m.id)};
         const {input,rows,eligible} = routingSnapshot(requested,key,needs,requested==='custom'?chain:undefined);
         const {picks:picked} = await chosenModels(requested,key,needs,[]);

@@ -14,7 +14,7 @@ export async function verifyRouting() {
     {...base, latency:25},
     {...base, latency:10, reasoning:true},
   ];
-  const input = {agent:false, chain:false, fallback:false,
+  const input = {chain:false, fallback:false,
     needs:{tools:true, images:false, tokens:128}};
   const automatic = await selectNative({...input, steps:['auto']}, rows);
   assert.deepEqual(automatic.picks, [3]);
