@@ -1,7 +1,7 @@
 //! Per-session file change snapshots and safe sandboxed undo store
 //! persisted under `state/agent/changes/<session_id>.json`.
 use super::native_agent_events;
-use super::native_agent_tools::{self, resolve_sandboxed};
+use super::native_agent_tools;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
@@ -90,7 +90,18 @@ pub fn apply_write(
     args: &Value,
     backup: bool,
 ) -> Result<Value, String> {
-    apply_write_with_access(dir, sid, turn, root, rel, tool, args, backup, false, None)
+    apply_write_with_access(
+        dir,
+        sid,
+        turn,
+        root,
+        rel,
+        tool,
+        args,
+        backup,
+        false,
+        Some(dir),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -108,7 +119,8 @@ pub fn apply_write_with_access(
 ) -> Result<Value, String> {
     let _guard = WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
-    let (path, is_external) = native_agent_tools::resolve_path(&root, rel, allow_external, state_dir)?;
+    let (path, is_external) =
+        native_agent_tools::resolve_path(&root, rel, allow_external, state_dir)?;
     let before = current(&path)?;
     let replacement;
     let content = if tool == "edit_file" {
@@ -139,6 +151,12 @@ pub fn apply_write_with_access(
         )
         .map_err(str::to_owned);
     }
+    // A single workspace-relative identity for absolute, relative and aliased edits.
+    let rel = path
+        .strip_prefix(&root)
+        .map_err(|_| "escape_denied")?
+        .to_str()
+        .ok_or("invalid_path")?;
     let mut list = load_snapshots(dir, sid);
     let original = list.clone();
     if let Some(s) = list.iter_mut().find(|s| s.turn_id == turn && s.path == rel) {
@@ -161,7 +179,7 @@ pub fn apply_write_with_access(
     let result = if current(&path)? != before {
         Err("File changed before write")
     } else {
-        super::native_agent_tools::write_file_tool(&root, rel, content)
+        native_agent_tools::write_file_with_access(&root, rel, content, false, Some(dir))
     };
     if result.is_err() {
         save_snapshots(dir, sid, &original)?;
@@ -239,7 +257,10 @@ pub fn undo_session(
         if s.root != root || s.after.is_none() || s.existed != s.before_content.is_some() {
             return Err("Snapshot cannot be verified for this folder.".into());
         }
-        let path = resolve_sandboxed(&root, &s.path)?;
+        let (path, _) = native_agent_tools::resolve_path(&root, &s.path, false, Some(dir))?;
+        if Path::new(&s.path).is_absolute() || root.join(&s.path) != path {
+            return Err("Snapshot target changed.".into());
+        }
         let now = current(&path)?;
         if now != s.after && now != s.before_content {
             return Err(format!(
@@ -257,7 +278,7 @@ pub fn undo_session(
                 return Err(format!("{} changed during undo.", s.path));
             }
             if let Some(text) = &s.before_content {
-                super::native_agent_tools::write_file_tool(&root, &s.path, text)?;
+                native_agent_tools::write_file_with_access(&root, &s.path, text, false, Some(dir))?;
             } else {
                 fs::remove_file(path).map_err(|e| e.to_string())?;
             }
@@ -279,11 +300,12 @@ pub fn undo_session(
 fn undo_preflights_every_file_and_preserves_retry() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path();
+    let state = tempfile::tempdir().unwrap();
     let file = p.join("draft");
     fs::write(&file, "before").unwrap();
     for path in ["draft", "created"] {
         apply_write(
-            p,
+            state.path(),
             "s",
             "turn",
             p,
@@ -294,7 +316,7 @@ fn undo_preflights_every_file_and_preserves_retry() {
         )
         .unwrap();
     }
-    let undo = || undo_session(p, "s", Some(p), "turn");
+    let undo = || undo_session(state.path(), "s", Some(p), "turn");
     fs::write(&file, "later edit").unwrap();
     assert!(undo().is_err());
     assert!(p.join("created").exists());
@@ -304,7 +326,7 @@ fn undo_preflights_every_file_and_preserves_retry() {
     assert!(undo().is_err());
     fs::remove_dir(&file).unwrap();
     fs::write(&file, "agent").unwrap();
-    assert!(undo_session(p, "s", Some(p), "other").is_err());
+    assert!(undo_session(state.path(), "s", Some(p), "other").is_err());
     assert_eq!(undo().unwrap()["files"].as_array().unwrap().len(), 2);
     assert_eq!(fs::read_to_string(file).unwrap(), "before");
     assert!(!p.join("created").exists());
@@ -314,11 +336,12 @@ fn undo_preflights_every_file_and_preserves_retry() {
 fn edits_require_unique_text_and_are_undoable() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path();
+    let state = tempfile::tempdir().unwrap();
     let file = p.join("draft");
     fs::write(&file, "aaa\r\nlast").unwrap();
     let edit = |old: &str| {
         apply_write(
-            p,
+            state.path(),
             "s",
             "turn",
             p,
@@ -333,6 +356,32 @@ fn edits_require_unique_text_and_are_undoable() {
     }
     edit("last").unwrap();
     assert_eq!(fs::read_to_string(&file).unwrap(), "aaa\r\ndone");
-    undo_session(p, "s", Some(p), "turn").unwrap();
+    undo_session(state.path(), "s", Some(p), "turn").unwrap();
     assert_eq!(fs::read_to_string(&file).unwrap(), "aaa\r\nlast");
+}
+
+#[test]
+fn absolute_and_relative_edits_share_one_undo_record() {
+    let state = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let target = ws.path().join("draft");
+    fs::write(&target, "original").unwrap();
+    for (name, value) in [(target.to_str().unwrap(), "first"), ("draft", "second")] {
+        apply_write(
+            state.path(),
+            "s",
+            "turn",
+            ws.path(),
+            name,
+            "write",
+            &json!({"content":value}),
+            true,
+        )
+        .unwrap();
+    }
+    let snapshots = load_snapshots(state.path(), "s");
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].path, "draft");
+    undo_session(state.path(), "s", Some(ws.path()), "turn").unwrap();
+    assert_eq!(fs::read_to_string(target).unwrap(), "original");
 }
