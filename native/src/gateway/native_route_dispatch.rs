@@ -442,6 +442,11 @@ async fn send_on_exit_group(
                     }
                     _ => {}
                 }
+                let body = if group == "surfshark" {
+                    super::surfshark_opencode_pool::lease_body(body, &region)
+                } else {
+                    body
+                };
                 return RouteSendOutcome::Stream {
                     route_label,
                     region: Some(region),

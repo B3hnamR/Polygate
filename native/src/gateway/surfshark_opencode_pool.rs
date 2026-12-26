@@ -22,7 +22,7 @@ use deck::{BackoffState, PREFERRED_PROBE_MODEL, RegionDeck, subnet_24};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio::process::Child;
 use tokio::sync::Notify;
 use worker::start_background;
@@ -44,6 +44,100 @@ const SWEEP_DIAGNOSE_AFTER: u32 = 18;
 const ACTIVE_DRAIN_GRACE_MS: u64 = 60_000;
 const HANDSHAKE_COOLDOWN_SHORT_MS: u64 = 20_000;
 const HANDSHAKE_COOLDOWN_LONG_MS: u64 = 45_000;
+
+/// Hard cap on how long a drain can be extended by in-flight requests.
+pub(super) const INFLIGHT_HARD_CAP_MS: u64 = 5 * 60_000;
+
+/// RAII lease that keeps a demoted/draining tunnel alive until its response body ends.
+pub struct ExitLease {
+    region: Option<String>,
+}
+
+impl Drop for ExitLease {
+    fn drop(&mut self) {
+        if let Some(region) = self.region.take() {
+            release_in_flight(&region);
+        }
+    }
+}
+
+pub fn lease_exit(region: &str) -> Option<ExitLease> {
+    let mut rt = runtime().lock().ok()?;
+    let node = rt.nodes.get_mut(region)?;
+    node.in_flight = node.in_flight.saturating_add(1);
+    Some(ExitLease { region: Some(region.to_owned()) })
+}
+
+fn release_in_flight(region: &str) {
+    if let Ok(mut rt) = runtime().lock() {
+        if let Some(node) = rt.nodes.get_mut(region) {
+            node.in_flight = node.in_flight.saturating_sub(1);
+        }
+    }
+}
+
+struct LeasedStream<S> {
+    inner: S,
+    _lease: ExitLease,
+}
+
+impl<S: futures_util::Stream + Unpin> futures_util::Stream for LeasedStream<S> {
+    type Item = S::Item;
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::pin::Pin::new(&mut self.inner).poll_next(cx)
+    }
+}
+
+/// Wraps an upstream response body so the pool sees the exit as in-flight until the
+/// body is fully consumed or the client disconnects.
+pub fn lease_body(body: axum::body::Body, region: &str) -> axum::body::Body {
+    let Some(lease) = lease_exit(region) else {
+        return body;
+    };
+    axum::body::Body::from_stream(LeasedStream {
+        inner: body.into_data_stream(),
+        _lease: lease,
+    })
+}
+
+pub(super) type StderrLog = Arc<Mutex<String>>;
+
+pub fn record_stream_failure(state: &StandaloneState, region: &str, reason: &str) {
+    let Ok(mut rt) = runtime().lock() else {
+        return;
+    };
+    let Some(node) = rt.nodes.get_mut(region) else {
+        return;
+    };
+    if !matches!(node.role, NodeRole::Active | NodeRole::Standby) {
+        return;
+    }
+    node.failures = node.failures.saturating_add(1);
+    node.note = format!("{reason} · rotating away");
+    node.updated_at = now_ms();
+    if demote_to_recycling_locked(&mut rt, region, reason).is_some() {
+        log_event(
+            state,
+            "warn",
+            format!("Rotating away from {region} after {reason} · retrying on next exit"),
+        );
+    }
+}
+
+pub(super) fn log_event(state: &StandaloneState, level: &str, message: String) {
+    state.events.push(super::native_diagnostics::LogEvent {
+        id: 0,
+        ts_ms: now_ms(),
+        level: level.to_owned(),
+        tag: "Surfshark".to_owned(),
+        message: format!("Auto-Pool: {message}"),
+        status: None,
+        provider: None,
+    });
+}
 
 pub(super) fn wake_notify() -> &'static Notify {
     static WAKE: OnceLock<Notify> = OnceLock::new();
@@ -121,6 +215,8 @@ struct PoolNode {
     updated_at: u64,
     conf_path: PathBuf,
     child: Option<Child>,
+    stderr: Option<StderrLog>,
+    in_flight: usize,
 }
 
 impl PoolNode {
@@ -132,6 +228,15 @@ impl PoolNode {
             let _ = std::fs::remove_file(&self.conf_path);
         }
         self.port = 0;
+    }
+
+    fn stderr_tail(&self) -> String {
+        self.stderr
+            .as_ref()
+            .and_then(|b| b.lock().ok().map(|s| s.clone()))
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(" · stderr: {s}"))
+            .unwrap_or_default()
     }
 
     fn to_json(&self) -> Value {
@@ -419,7 +524,7 @@ fn demote_to_recycling_locked(rt: &mut PoolRuntime, region: &str, note: &str) ->
         let exit_ip = node.exit_ip.clone();
         node.role = NodeRole::Recycling;
         node.failures = 0;
-        if was_active && live_tunnel {
+        if live_tunnel && (was_active || node.in_flight > 0) {
             node.drain_until = now.saturating_add(ACTIVE_DRAIN_GRACE_MS);
         } else {
             node.drain_until = 0;

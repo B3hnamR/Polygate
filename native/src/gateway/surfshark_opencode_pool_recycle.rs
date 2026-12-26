@@ -70,9 +70,9 @@ async fn run_canary(
         async move {
             let conn = connect_spec(&wp, &td, &pk, &ad, &spec, epoch).await;
             match conn {
-                Ok((port, ip, child, conf_path)) => {
+                Ok((port, ip, child, conf_path, stderr_log)) => {
                     let outcome = probe_opencode(&st, port, &m).await;
-                    (spec, Some((port, ip, child, conf_path)), outcome)
+                    (spec, Some((port, ip, child, conf_path, stderr_log)), outcome)
                 }
                 Err(note) => (spec, None, ProbeOutcome::Transient { status: 0, note }),
             }
@@ -82,7 +82,7 @@ async fn run_canary(
     let tested = results.len();
     if !same_epoch(epoch) {
         for (_, conn, _) in results {
-            if let Some((port, _, child, conf)) = conn {
+            if let Some((port, _, child, conf, _)) = conn {
                 kill_untracked(child, conf, port);
             }
         }
@@ -94,7 +94,7 @@ async fn run_canary(
     };
     if rt.epoch != epoch {
         for (_, conn, _) in results {
-            if let Some((port, _, child, conf)) = conn {
+            if let Some((port, _, child, conf, _)) = conn {
                 kill_untracked_locked(&mut rt, child, conf, port);
             }
         }
@@ -103,18 +103,19 @@ async fn run_canary(
     let mut failed_outcomes = Vec::new();
     for (spec, conn, outcome) in results {
         match (conn, outcome) {
-            (Some((port, ip, child, conf_path)), ProbeOutcome::Ok { latency_ms }) => {
+            (Some((port, ip, child, conf_path, stderr_log)), ProbeOutcome::Ok { latency_ms }) => {
                 let mut node = new_node(spec.clone(), NodeRole::Testing, "Canary passed".to_owned());
                 node.port = port;
                 node.subnet = subnet_24(&ip).unwrap_or_default();
                 node.exit_ip = ip;
                 node.child = Some(child);
                 node.conf_path = conf_path;
+                node.stderr = Some(stderr_log);
                 rt.nodes.insert(spec.id.clone(), node);
                 insert_working_locked(&mut rt, &spec.id, latency_ms, true);
                 passed += 1;
             }
-            (Some((port, _, child, conf_path)), outcome) => {
+            (Some((port, _, child, conf_path, _)), outcome) => {
                 kill_untracked_locked(&mut rt, child, conf_path, port);
                 failed_outcomes.push(outcome);
             }
@@ -193,28 +194,44 @@ pub(super) async fn recycle_loop(
 
             if let Some(act_id) = rt.active.clone()
                 && let Some(node) = rt.nodes.get_mut(&act_id)
-                && let Some(c) = node.child.as_mut()
-                && matches!(c.try_wait(), Ok(Some(_)))
+                && let Some(status) = node.child.as_mut().and_then(|c| c.try_wait().ok().flatten())
             {
                 let port = node.port;
+                let tail = node.stderr_tail();
                 node.kill_and_clean();
                 if port > 0 {
                     rt.used_ports.remove(&port);
                 }
                 let _ = demote_to_recycling_locked(&mut rt, &act_id, "Tunnel exited · reconnecting");
+                super::super::log_event(
+                    &state,
+                    "warn",
+                    format!("Active tunnel exited on its own: {act_id} ({status}){tail} · promoting standby"),
+                );
             }
 
             let standby_ids: Vec<String> = rt.standby.iter().cloned().collect();
             let mut dead_standby = Vec::new();
             for id in standby_ids {
-                if rt
+                let Some(status) = rt
                     .nodes
                     .get_mut(&id)
                     .and_then(|n| n.child.as_mut())
-                    .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))
-                {
-                    dead_standby.push(id);
-                }
+                    .and_then(|c| c.try_wait().ok().flatten())
+                else {
+                    continue;
+                };
+                let tail = rt
+                    .nodes
+                    .get(&id)
+                    .map(|n| n.stderr_tail())
+                    .unwrap_or_default();
+                super::super::log_event(
+                    &state,
+                    "warn",
+                    format!("Standby tunnel exited on its own: {id} ({status}){tail}"),
+                );
+                dead_standby.push(id);
             }
             for id in dead_standby {
                 rt.standby.retain(|x| x != &id);
@@ -324,6 +341,11 @@ pub(super) async fn recycle_loop(
                             if node.role == NodeRole::Recycling
                                 && node.drain_until > 0
                                 && node.drain_until <= now
+                                && (node.in_flight == 0
+                                    || now
+                                        >= node
+                                            .drain_until
+                                            .saturating_add(super::super::INFLIGHT_HARD_CAP_MS))
                             {
                                 node.drain_until = 0;
                                 if node.child.is_some() || node.port > 0 {
@@ -341,7 +363,14 @@ pub(super) async fn recycle_loop(
                         let mut candidates: Vec<(u64, String)> = rt
                             .nodes
                             .values()
-                            .filter(|n| n.role == NodeRole::Recycling && n.drain_until <= now)
+                            .filter(|n| {
+                            n.role == NodeRole::Recycling
+                                && n.drain_until <= now
+                                && (n.in_flight == 0
+                                    || now
+                                        >= n.drain_until
+                                            .saturating_add(super::super::INFLIGHT_HARD_CAP_MS))
+                        })
                             .map(|n| (n.updated_at, n.spec.id.clone()))
                             .collect();
                         candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -365,6 +394,7 @@ pub(super) async fn recycle_loop(
                                     || node.same_ip_count >= 1;
                                 let old_port = node.port;
                                 node.kill_and_clean();
+                                node.failures = 0;
                                 if old_port > 0 {
                                     freed_ports.push(old_port);
                                 }
@@ -613,7 +643,7 @@ async fn recycle_one(
         old_spec.clone()
     };
 
-    let (port, new_ip, child, conf_path) =
+    let (port, new_ip, child, conf_path, stderr_log) =
         match connect_spec(wireproxy, tmp_dir, private_key, address, &target_spec, epoch).await {
             Ok(t) => t,
             Err(err) => {
@@ -676,6 +706,7 @@ async fn recycle_one(
                 node.subnet = new_sub.clone().unwrap_or_default();
                 node.child = Some(child);
                 node.conf_path = conf_path;
+                node.stderr = Some(stderr_log);
                 node.role = NodeRole::Testing;
                 node.note = format!("Testing new IP with {probe_model}…");
                 node.updated_at = now;

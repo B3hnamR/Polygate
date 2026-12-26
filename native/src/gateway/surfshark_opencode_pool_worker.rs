@@ -65,6 +65,8 @@ pub(super) fn new_node(spec: ServerSpec, role: NodeRole, note: String) -> PoolNo
         updated_at: now_ms(),
         conf_path: PathBuf::new(),
         child: None,
+        stderr: None,
+        in_flight: 0,
     }
 }
 
@@ -109,7 +111,12 @@ pub(super) fn park_recycling_locked(rt: &mut super::PoolRuntime) -> usize {
     let ids: Vec<String> = rt
         .nodes
         .values()
-        .filter(|n| n.role == NodeRole::Recycling && n.drain_until <= now)
+        .filter(|n| {
+            n.role == NodeRole::Recycling
+                && n.drain_until <= now
+                && (n.in_flight == 0
+                    || now >= n.drain_until.saturating_add(super::INFLIGHT_HARD_CAP_MS))
+        })
         .map(|n| n.spec.id.clone())
         .collect();
     let mut parked = 0usize;
@@ -145,7 +152,7 @@ pub(super) async fn connect_spec(
     address: &str,
     spec: &ServerSpec,
     epoch: u64,
-) -> Result<(u16, String, Child, PathBuf), String> {
+) -> Result<(u16, String, Child, PathBuf, super::StderrLog), String> {
     let port = alloc_port(epoch).ok_or_else(|| "no free port or stopped".to_owned())?;
     let conf = build_surfshark_wireproxy_conf(private_key, address, &spec.pub_key, &spec.host, port)
         .map_err(|e| {
@@ -228,7 +235,7 @@ pub(super) async fn connect_spec(
         }
         if let Some(info) = trace_via_socks(port, 4000).await {
             let _ = std::fs::remove_file(&conf_path);
-            return Ok((port, info.ip, child, conf_path));
+            return Ok((port, info.ip, child, conf_path, last_stderr));
         }
         if !deleted && tries >= 2 {
             let _ = std::fs::remove_file(&conf_path);
@@ -528,13 +535,14 @@ pub(super) fn start_background(state: StandaloneState) -> Result<(), String> {
             rt.phase = PoolPhase::Probing;
             for (spec, res) in connected {
                 match res {
-                    Ok((port, ip, child, conf_path)) => {
+                    Ok((port, ip, child, conf_path, stderr_log)) => {
                         if let Some(node) = rt.nodes.get_mut(&spec.id) {
                             node.port = port;
                             node.subnet = subnet_24(&ip).unwrap_or_default();
                             node.exit_ip = ip;
                             node.child = Some(child);
                             node.conf_path = conf_path;
+                            node.stderr = Some(stderr_log);
                             node.role = NodeRole::Testing;
                             node.note = format!("Testing {initial_model}…");
                             node.updated_at = now_ms();
