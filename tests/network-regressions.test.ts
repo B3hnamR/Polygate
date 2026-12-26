@@ -371,3 +371,21 @@ for (const bun of [false, true]) test(`Vercel ${bun ? 'Bun strips decoded' : 'No
   expect(bun ? bytes.toString() : gunzipSync(bytes).toString()).toBe(text);
   if (!bun) expect(bytes).toEqual(zipped);
 });
+
+test('Vercel ignores recycle delivered to a different instance', async () => {
+  let timers = 0;
+  const { relay } = isolated('../relays/vercel-bun/api/relay.js', {
+    crypto, https: {}, Readable, Bun: { version: 'test' },
+    process: { env: { POLYGATE_RELAY_TOKEN: 'secret' }, versions: process.versions },
+    fetch: async () => new Response('ip=192.0.2.1'),
+    setTimeout: () => ++timers,
+  }, ['relay'], true);
+  const control = (id: string) => relay.fetch(new Request('https://relay.example', {
+    headers: { 'x-relay-key': 'secret', 'x-relay-control': 'recycle', 'x-relay-expected-instance': id },
+  }));
+  const other = await (await control('different-instance')).json();
+  expect(other.control).toBe('ping');
+  expect(timers).toBe(0);
+  expect((await (await control(other.instance)).json()).control).toBe('recycle');
+  expect(timers).toBeGreaterThan(0);
+});
