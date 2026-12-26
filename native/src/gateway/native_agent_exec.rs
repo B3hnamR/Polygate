@@ -160,7 +160,11 @@ pub(super) async fn execute_turn_tool(
     };
     let is_write = matches!(tool_name, "write_file" | "write" | "edit_file");
     let is_exec = tool_name == "run_command";
-    let is_file = is_write || matches!(tool_name, "read_file" | "read" | "list_dir" | "search_text" | "grep");
+    let is_file = is_write
+        || matches!(
+            tool_name,
+            "read_file" | "read" | "list_dir" | "search_text" | "grep"
+        );
     if (is_write || is_exec) && mode == "plan" {
         return Err(format!("Tool '{tool_name}' is blocked in Plan mode."));
     }
@@ -186,7 +190,8 @@ pub(super) async fn execute_turn_tool(
     let resource = target.to_str().ok_or("invalid_path")?;
     if is_external && mode != "full" {
         let saved = if mode == "rules" {
-            let latest = crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+            let latest =
+                crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
             super::native_agent_input::rule(&latest, workspace_folder, "external_directory", args)
         } else {
             None
@@ -223,11 +228,21 @@ pub(super) async fn execute_turn_tool(
     let allowed = if let Some(effect) = saved {
         effect
     } else if needs_ask {
-        let res_list = if is_file { vec![resource.to_owned()] } else { Vec::new() };
-        let note = if is_exec {
-            format!("Run command: {}", args.get("program").and_then(Value::as_str).unwrap_or(""))
+        let res_list = if is_file {
+            vec![resource.to_owned()]
         } else {
-            format!("Edit file: {}", args.get("path").and_then(Value::as_str).unwrap_or(""))
+            Vec::new()
+        };
+        let note = if is_exec {
+            format!(
+                "Run command: {}",
+                args.get("program").and_then(Value::as_str).unwrap_or("")
+            )
+        } else {
+            format!(
+                "Edit file: {}",
+                args.get("path").and_then(Value::as_str).unwrap_or("")
+            )
         };
         let dec = super::native_agent_approvals::request_approval(
             &state.backend.state_dir,
@@ -252,18 +267,23 @@ pub(super) async fn execute_turn_tool(
         return Err("Turn canceled".into());
     }
     if std::fs::canonicalize(folder).ok().as_ref() != Some(&root)
-        || (is_file && native_agent_tools::resolve_path(&root, path_arg, is_external,
-            Some(&state.backend.state_dir))?.0 != target)
+        || (is_file
+            && native_agent_tools::resolve_path(
+                &root,
+                path_arg,
+                is_external,
+                Some(&state.backend.state_dir),
+            )?
+            .0 != target)
     {
         return Err("Tool target changed while awaiting permission.".into());
     }
     if is_write
-        && !is_external
         && policy.tool_permitted(tool_name)
         && settings["agentBackups"] == true
         && let Some(rel) = args["path"].as_str()
     {
-        return super::native_agent_changes::apply_write(
+        return super::native_agent_changes::apply_write_with_access(
             &state.backend.state_dir,
             session_id,
             turn_id,
@@ -272,6 +292,8 @@ pub(super) async fn execute_turn_tool(
             tool_name,
             args,
             true,
+            is_external,
+            Some(&state.backend.state_dir),
         );
     }
     execute_tool_with_access(

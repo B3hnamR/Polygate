@@ -41,12 +41,24 @@ fn changes_file(state_dir: &Path, session_id: &str) -> PathBuf {
         .join(format!("{name}.json"))
 }
 
-fn load_snapshots(state_dir: &Path, session_id: &str) -> Vec<FileChangeSnapshot> {
-    let path = changes_file(state_dir, session_id);
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+// Legacy workspace-only snapshots are plain JSON arrays. Only authenticated
+// records may authorize an absolute target during undo.
+fn load_snapshots(dir: &Path, sid: &str) -> Result<Vec<FileChangeSnapshot>, String> {
+    let raw = match fs::read(changes_file(dir, sid)) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let invalid = "Cannot verify Agent backups. Existing snapshots were kept.";
+    if let Some(data) = raw.strip_prefix(b"PGUNDO1\n") {
+        let plain = crate::storage::open_undo(dir, sid, data.to_vec()).map_err(|_| invalid)?;
+        return serde_json::from_slice(&plain).map_err(|_| invalid.into());
+    }
+    let list: Vec<FileChangeSnapshot> = serde_json::from_slice(&raw).map_err(|_| invalid)?;
+    if list.iter().any(|s| Path::new(&s.path).is_absolute()) {
+        return Err(invalid.into());
+    }
+    Ok(list)
 }
 
 static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -55,7 +67,16 @@ fn save_snapshots(dir: &Path, sid: &str, list: &[FileChangeSnapshot]) -> Result<
     let parent = path.parent().ok_or("Missing snapshot directory")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut tmp, list).map_err(|e| e.to_string())?;
+    if list.iter().any(|s| Path::new(&s.path).is_absolute()) {
+        use std::io::Write;
+        let plain = serde_json::to_vec(list).map_err(|e| e.to_string())?;
+        let sealed = crate::storage::seal_undo(dir, sid, &plain).map_err(|e| e.to_string())?;
+        tmp.write_all(b"PGUNDO1\n")
+            .and_then(|_| tmp.write_all(&sealed))
+            .map_err(|e| e.to_string())?;
+    } else {
+        serde_json::to_writer(&mut tmp, list).map_err(|e| e.to_string())?;
+    }
     tmp.as_file().sync_all().map_err(|e| e.to_string())?;
     tmp.persist(path).map_err(|e| e.to_string())?;
     Ok(())
@@ -79,6 +100,7 @@ fn file_row(s: &FileChangeSnapshot) -> Value {
     json!({"file":s.path,"status":if s.existed{"modified"}else{"added"},"additions":new.lines().count(),"deletions":old.lines().count(),"patch":patch})
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn apply_write(
     dir: &Path,
@@ -138,7 +160,7 @@ pub fn apply_write_with_access(
     } else {
         args["content"].as_str().ok_or("Missing file content")?
     };
-    if !backup || is_external {
+    if !backup {
         if current(&path)? != before {
             return Err("File changed before write".into());
         }
@@ -152,12 +174,14 @@ pub fn apply_write_with_access(
         .map_err(str::to_owned);
     }
     // A single workspace-relative identity for absolute, relative and aliased edits.
-    let rel = path
-        .strip_prefix(&root)
-        .map_err(|_| "escape_denied")?
-        .to_str()
-        .ok_or("invalid_path")?;
-    let mut list = load_snapshots(dir, sid);
+    let rel = if is_external {
+        path.as_path()
+    } else {
+        path.strip_prefix(&root).map_err(|_| "escape_denied")?
+    }
+    .to_str()
+    .ok_or("invalid_path")?;
+    let mut list = load_snapshots(dir, sid)?;
     let original = list.clone();
     if let Some(s) = list.iter_mut().find(|s| s.turn_id == turn && s.path == rel) {
         if s.root != root || s.after != before {
@@ -179,7 +203,7 @@ pub fn apply_write_with_access(
     let result = if current(&path)? != before {
         Err("File changed before write")
     } else {
-        native_agent_tools::write_file_with_access(&root, rel, content, false, Some(dir))
+        native_agent_tools::write_file_at(&path, rel, content)
     };
     if result.is_err() {
         save_snapshots(dir, sid, &original)?;
@@ -200,7 +224,10 @@ pub fn apply_write_with_access(
 }
 
 pub fn list_changes(state_dir: &Path, session_id: &str) -> Value {
-    let list = load_snapshots(state_dir, session_id);
+    let list = match load_snapshots(state_dir, session_id) {
+        Ok(list) => list,
+        Err(error) => return json!({"changes":[],"turns":[],"error":error}),
+    };
     let mut turn_ids: Vec<String> = Vec::new();
     for s in &list {
         if !turn_ids.contains(&s.turn_id) {
@@ -243,7 +270,7 @@ pub fn undo_session(
         return Err("Wait for the current turn to finish.".into());
     }
     let root = fs::canonicalize(root.ok_or("No trusted folder")?).map_err(|e| e.to_string())?;
-    let mut list = load_snapshots(dir, sid);
+    let mut list = load_snapshots(dir, sid)?;
     let turn = list
         .last()
         .ok_or("No undo snapshot available")?
@@ -257,8 +284,10 @@ pub fn undo_session(
         if s.root != root || s.after.is_none() || s.existed != s.before_content.is_some() {
             return Err("Snapshot cannot be verified for this folder.".into());
         }
-        let (path, _) = native_agent_tools::resolve_path(&root, &s.path, false, Some(dir))?;
-        if Path::new(&s.path).is_absolute() || root.join(&s.path) != path {
+        let external = Path::new(&s.path).is_absolute();
+        let (path, outside) =
+            native_agent_tools::resolve_path(&root, &s.path, external, Some(dir))?;
+        if outside != external || root.join(&s.path) != path {
             return Err("Snapshot target changed.".into());
         }
         let now = current(&path)?;
@@ -272,13 +301,23 @@ pub fn undo_session(
     }
     let mut files = Vec::new();
     for (s, path) in todo {
+        if native_agent_tools::resolve_path(
+            &root,
+            &s.path,
+            Path::new(&s.path).is_absolute(),
+            Some(dir),
+        )?
+        .0 != path
+        {
+            return Err("Snapshot target changed during undo.".into());
+        }
         let now = current(&path)?;
         if now != s.before_content {
             if now != s.after {
                 return Err(format!("{} changed during undo.", s.path));
             }
             if let Some(text) = &s.before_content {
-                native_agent_tools::write_file_with_access(&root, &s.path, text, false, Some(dir))?;
+                native_agent_tools::write_file_at(&path, &s.path, text)?;
             } else {
                 fs::remove_file(path).map_err(|e| e.to_string())?;
             }
@@ -379,9 +418,68 @@ fn absolute_and_relative_edits_share_one_undo_record() {
         )
         .unwrap();
     }
-    let snapshots = load_snapshots(state.path(), "s");
+    let snapshots = load_snapshots(state.path(), "s").unwrap();
     assert_eq!(snapshots.len(), 1);
     assert_eq!(snapshots[0].path, "draft");
     undo_session(state.path(), "s", Some(ws.path()), "turn").unwrap();
     assert_eq!(fs::read_to_string(target).unwrap(), "original");
+}
+
+#[test]
+fn external_undo_authenticates_targets_and_preflights_the_whole_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let ext = tempfile::tempdir().unwrap();
+    let state = dir.path();
+    let file = ext.path().join("draft");
+    fs::write(&file, "private original").unwrap();
+    let write = || {
+        apply_write_with_access(
+            state,
+            "s",
+            "turn",
+            ws.path(),
+            file.to_str().unwrap(),
+            "write",
+            &json!({"content":"new"}),
+            true,
+            true,
+            Some(state),
+        )
+    };
+    assert!(write().is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "private original");
+    fs::write(state.join("vault.key"), [21u8; 32]).unwrap();
+    write().unwrap();
+    apply_write(
+        state,
+        "s",
+        "turn",
+        ws.path(),
+        "inside",
+        "write",
+        &json!({"content":"test"}),
+        true,
+    )
+    .unwrap();
+    let store = changes_file(state, "s");
+    let bytes = fs::read(&store).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("private original"));
+    let plain = serde_json::to_vec(&load_snapshots(state, "s").unwrap()).unwrap();
+    let undo = || undo_session(state, "s", Some(ws.path()), "turn");
+    fs::write(&store, plain).unwrap();
+    assert!(undo().is_err());
+    let mut broken = bytes.clone();
+    *broken.last_mut().unwrap() ^= 1;
+    fs::write(&store, broken).unwrap();
+    assert!(undo().is_err());
+    assert!(write().is_err());
+    fs::write(&store, bytes).unwrap();
+    fs::write(&file, "later edit").unwrap();
+    assert!(undo().is_err());
+    assert!(ws.path().join("inside").exists());
+    fs::write(&file, "new").unwrap();
+    undo().unwrap();
+    assert!(!ws.path().join("inside").exists());
+    assert_eq!(fs::read_to_string(file).unwrap(), "private original");
 }

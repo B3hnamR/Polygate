@@ -196,8 +196,8 @@ function AgentSettings({section:first,font,onFont,engine,busy,act,folders,reload
         <div className="ag-row ag-row-engine">{engine?<EngineCard engine={engine} busy={busy} act={act} reloadEngine={reloadEngine} reloadModels={reloadModels}/>:<p className="subtle">Checking the agent engine…</p>}</div>
         <div className="ag-row"><div><strong>Allow pinned engine on OpenCode Free</strong><small>Keeps the Agent engine pinned at {engine?.version||'2.3.0'} without forced updates while letting OpenCode Free run through Polygate's bridge translation if the upstream bridge reports a different OpenCode version.</small></div>
           <label className="ag-switch"><input type="checkbox" role="switch" aria-label="Allow pinned engine on OpenCode Free" checked={driftOn} onChange={e=>switchAllowDrift(e.target.checked)}/><span/></label></div>
-        <div className="ag-row"><div><strong>Back up before each message</strong><small>Lets you undo what the agent changed in a turn. Polygate copies files it has not copied yet: up to 20,000 files and 256 MB, 8 MB each. Off: new turns cannot be undone; switching it off removes only the copies it kept.</small></div>
-          <label className="ag-switch"><input type="checkbox" role="switch" aria-label="Back up the working folder before each message" checked={on} onChange={e=>switchBackups(e.target.checked)}/><span/></label></div>
+        <div className="ag-row"><div><strong>Back up Agent file edits</strong><small>Undo edits made with file tools, including approved files outside the working folder. Changes made by shell commands are excluded. Turning this off disables undo for new edits.</small></div>
+          <label className="ag-switch"><input type="checkbox" role="switch" aria-label="Back up Agent file edits" checked={on} onChange={e=>switchBackups(e.target.checked)}/><span/></label></div>
       </>}
       {current==='appearance'&&<>
         <p className="ag-settings-lead">The font for the whole Agent view: the conversation, the message box and the menus. Persian text keeps Vazirmatn. Remembered on this computer.</p>

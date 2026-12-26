@@ -83,7 +83,9 @@ fn canonical_or_ancestor(path: &Path) -> Result<PathBuf, &'static str> {
 
 fn is_protected_path(target: &Path, state_dir: Option<&Path>) -> bool {
     if let Some(sd) = state_dir {
-        let Ok(state) = canonical_or_ancestor(sd) else { return true };
+        let Ok(state) = canonical_or_ancestor(sd) else {
+            return true;
+        };
         if target.starts_with(state) {
             return true;
         }
@@ -215,7 +217,11 @@ pub fn write_file_with_access(
     write_file_at(&path, rel, content)
 }
 
-fn write_file_at(path: &Path, label: &str, content: &str) -> Result<Value, &'static str> {
+pub(super) fn write_file_at(
+    path: &Path,
+    label: &str,
+    content: &str,
+) -> Result<Value, &'static str> {
     let parent = path.parent().ok_or("invalid_path")?;
     fs::create_dir_all(parent).map_err(|_| "mkdir_failed")?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|_| "write_failed")?;
@@ -290,7 +296,9 @@ pub fn search_text_with_access(
     let cap = max_hits.clamp(1, 200);
     let mut seen = std::collections::HashSet::new();
     while let Some(dir) = stack.pop() {
-        if !seen.insert(dir.clone()) { continue; }
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for entry in rd.flatten() {
             let path = entry.path();
@@ -377,10 +385,14 @@ mod tests {
         fs::create_dir(&state).unwrap();
         fs::write(state.join("vault.key"), "secret").unwrap();
         for path in ["state", "state/vault.key", "state/new/file"] {
-            assert_eq!(resolve_path(ws.path(), path, true, Some(&state)), Err("protected_path_denied"));
+            assert_eq!(
+                resolve_path(ws.path(), path, true, Some(&state)),
+                Err("protected_path_denied")
+            );
         }
         assert!(resolve_path(&state, ".", false, Some(&state)).is_err());
-        let result = search_text_with_access(ws.path(), ".", "secret", 5, true, Some(&state)).unwrap();
+        let result =
+            search_text_with_access(ws.path(), ".", "secret", 5, true, Some(&state)).unwrap();
         assert_eq!(result["hits"], json!([]));
     }
 
@@ -412,8 +424,13 @@ mod tests {
 
         // Absolute path inside workspace is NOT external.
         let abs_in = ws.path().join("in.txt");
-        let (_, is_ext) =
-            resolve_path(ws.path(), &abs_in.to_string_lossy(), false, Some(state.path())).unwrap();
+        let (_, is_ext) = resolve_path(
+            ws.path(),
+            &abs_in.to_string_lossy(),
+            false,
+            Some(state.path()),
+        )
+        .unwrap();
         assert!(!is_ext);
 
         // External path denied when allow_external == false.
@@ -434,12 +451,23 @@ mod tests {
             search_text_with_access(ws.path(), &ext_str, "needle", 10, true, Some(state.path()))
                 .unwrap();
         assert_eq!(hits["hits"].as_array().unwrap().len(), 1);
-        let new_ext = ext.path().join("created.txt").to_string_lossy().into_owned();
+        let new_ext = ext
+            .path()
+            .join("created.txt")
+            .to_string_lossy()
+            .into_owned();
         write_file_with_access(ws.path(), &new_ext, "hi ext", true, Some(state.path())).unwrap();
-        assert_eq!(fs::read_to_string(ext.path().join("created.txt")).unwrap(), "hi ext");
+        assert_eq!(
+            fs::read_to_string(ext.path().join("created.txt")).unwrap(),
+            "hi ext"
+        );
 
         // PolyGate's own state/vault directory is ALWAYS denied even when allow_external == true.
-        let vault_path = state.path().join("vault.key").to_string_lossy().into_owned();
+        let vault_path = state
+            .path()
+            .join("vault.key")
+            .to_string_lossy()
+            .into_owned();
         assert_eq!(
             resolve_path(ws.path(), &vault_path, true, Some(state.path())).unwrap_err(),
             "protected_path_denied"
