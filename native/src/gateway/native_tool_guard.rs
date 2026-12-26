@@ -52,7 +52,17 @@ impl ToolGuard {
             .flat_map(BTreeMap::into_values)
             .map(|mut call| {
                 let wire = call["function"]["name"].as_str().unwrap_or_default();
-                let name = self.allowed.get(wire).ok_or(CONTRACT)?;
+                let name = self
+                    .allowed
+                    .get(wire)
+                    .map(String::as_str)
+                    .or_else(|| {
+                        self.allowed
+                            .iter()
+                            .any(|(k, v)| k != wire && v == wire)
+                            .then_some(wire)
+                    })
+                    .ok_or(CONTRACT)?;
                 call["function"]["name"] = json!(name);
                 Ok(call)
             })
@@ -444,5 +454,43 @@ mod tests {
         assert!(sys.contains("glob_client"));
         assert!(sys.contains("bash"));
         assert!(sys.contains("list_dir"));
+    }
+
+    #[test]
+    fn release_accepts_colliding_placeholder_alias_and_rejects_unoffered_tools() {
+        let feed_call = |allowed: BTreeMap<String, String>, name: &str| {
+            let mut guard = ToolGuard::new(allowed);
+            let mut chunk = json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call_1",
+                            "type": "function",
+                            "function": { "name": name, "arguments": "{}" }
+                        }]
+                    },
+                    "finish_reason": "tool_calls"
+                }]
+            });
+            guard.feed(&mut chunk).map(|_| chunk)
+        };
+
+        let aliased = BTreeMap::from([("read_client".to_owned(), "read".to_owned())]);
+        let direct = feed_call(aliased.clone(), "read").unwrap();
+        assert_eq!(
+            direct["choices"][0]["delta"]["tool_calls"][0]["function"]["name"],
+            "read"
+        );
+        let via_alias = feed_call(aliased, "read_client").unwrap();
+        assert_eq!(
+            via_alias["choices"][0]["delta"]["tool_calls"][0]["function"]["name"],
+            "read"
+        );
+
+        let unrelated = BTreeMap::from([("search".to_owned(), "search".to_owned())]);
+        assert_eq!(feed_call(unrelated, "read").unwrap_err(), CONTRACT);
+        assert_eq!(feed_call(BTreeMap::new(), "read").unwrap_err(), CONTRACT);
     }
 }
