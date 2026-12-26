@@ -165,6 +165,7 @@ pub(super) async fn deploy_vercel(
         ));
     }
     let aliases = d.get("alias").and_then(Value::as_array);
+    let production = format!("{name}.vercel.app");
     let alias = aliases
         .and_then(|arr| {
             let is_ephemeral = |a: &str| {
@@ -175,9 +176,17 @@ pub(super) async fn deploy_vercel(
                         && seg.bytes().any(|b| b.is_ascii_lowercase())
                 })
             };
+            // Always prefer the project's clean production domain. Vercel also lists
+            // `<project>-<team>-<id>.vercel.app`, which requires Vercel SSO auth and
+            // breaks relay clients.
             arr.iter()
                 .filter_map(Value::as_str)
-                .find(|a| a.ends_with(".vercel.app") && !is_ephemeral(a))
+                .find(|a| *a == production)
+                .or_else(|| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .find(|a| a.ends_with(".vercel.app") && !is_ephemeral(a))
+                })
                 .or_else(|| {
                     arr.iter()
                         .filter_map(Value::as_str)
@@ -186,7 +195,7 @@ pub(super) async fn deploy_vercel(
                 .or_else(|| arr.first().and_then(Value::as_str))
         })
         .or_else(|| d.get("url").and_then(Value::as_str))
-        .unwrap_or(&name);
+        .unwrap_or(&production);
     let url = format!("https://{alias}");
     let runtime = if node { "node-bun-ciphers" } else { "bun" }.to_owned();
     Ok((name, url, false, runtime, Some(region), None, None))

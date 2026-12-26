@@ -57,7 +57,7 @@ async fn deploys_all_four_platforms_and_removes_over_loopback() {
                     axum::Json(json!({
                         "id": "dep-1",
                         "readyState": "READY",
-                        "alias": ["my-relay.vercel.app"]
+                        "alias": ["my-relay-example-team.vercel.app", "my-relay.vercel.app"]
                     }))
                 }),
             )
