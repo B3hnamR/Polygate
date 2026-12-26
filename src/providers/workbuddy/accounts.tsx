@@ -26,6 +26,8 @@ export function WorkbuddyAccounts({onChange,qwen,onImported,onChanged}:Props){
   const [entries,setEntries]=useState<Entry[]|null>(null);
   const [site,setSite]=useState('intl');
   const [login,setLogin]=useState<{state:string;url:string;timeout?:number}|null>(null);
+  const [importing,setImporting]=useState(false);
+  const [importText,setImportText]=useState('');
   const {confirm,dialog}=useConfirm();
   const selected=accounts?.find(a=>a.uid===uid);
   const healthTools=usePoolControls(qwen?'qwenwork':'workbuddy',load,onChanged);
@@ -104,11 +106,21 @@ export function WorkbuddyAccounts({onChange,qwen,onImported,onChanged}:Props){
       {!qwen&&<Select aria-label="Sign-in site" value={site} disabled={busy||!!login} onChange={setSite}>
         <option value="intl">Global</option><option value="cn">China</option><option value="workbuddy">WorkBuddy legacy</option>
       </Select>}
+      {!qwen&&<Button disabled={busy||!!login} onClick={()=>setImporting(v=>!v)}>Import JSON</Button>}
       {qwen&&<Button disabled={busy||!accounts?.some(a=>!a.selected&&!a.paused&&!a.disabled&&!a.exceeded&&a.credits!==0&&(a.cooldown||0)<=Date.now())} onClick={()=>void run(async()=>{await request('next');await load();setNotice('Next eligible account selected.');})}>Next account</Button>}
       <Button variant="primary" disabled={busy||!!login} onClick={()=>void run(async()=>setLogin(await request('login',{site})))}>Add account</Button>
     </div>
     {login&&<div className="wb-filters"><a href={login.url} target="_blank" rel="noopener noreferrer">Continue in browser <ExternalLink size={14}/></a>
       Waiting for sign-in… <Button onClick={()=>{setLogin(null);void run(async()=>{await request('cancel',{state:login.state});});}}>Cancel</Button></div>}
+    {!qwen&&importing&&<form className="wb-editor" onSubmit={e=>{e.preventDefault();if(!importText.trim())return;void run(async()=>{const r=await request('import',{text:importText.trim()});setImportText('');setImporting(false);const available=await load();bump(x=>x+1);if(r.imported||r.updated){if(onImported)onImported();else onChange(available);}setNotice(`Imported ${r.imported} new, updated ${r.updated}${r.skipped?` (${r.skipped} skipped)`:''}.`);});}}>
+      <Field label="Import WorkBuddy JSON (auth.json, {accounts:[...]}, or single/array JSON)">
+        <textarea rows={4} value={importText} onChange={e=>setImportText(e.target.value)} placeholder='{"auth":{"accessToken":"...","refreshToken":"...","domain":"www.workbuddy.cn"},"account":{"uid":"..."}}' spellCheck={false}/>
+      </Field>
+      <div className="wb-bar">
+        <Button type="submit" variant="primary" disabled={busy||!importText.trim()}>Import</Button>
+        <Button type="button" disabled={busy} onClick={()=>{setImporting(false);setImportText('');}}>Cancel</Button>
+      </div>
+    </form>}
     {error&&<div className="wb-note pg-error" role="alert">{error}</div>}
     {notice&&<div className="wb-note" role="status">{notice}</div>}
     {accounts&&<>
