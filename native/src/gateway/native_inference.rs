@@ -641,6 +641,11 @@ pub(super) async fn handle(
                     {
                         trimmed_once = true;
                         model_chat = trimmed;
+                        if matches!(kind, "free" | "opencode") {
+                            super::native_tool_guard::apply_opencode_tool_steering(
+                                &mut model_chat,
+                            );
+                        }
                         route_idx -= 1;
                         continue;
                     }
