@@ -284,6 +284,10 @@ impl WorkBuddyService {
                 obj.insert("model".into(), Value::String(wire_model.to_owned()));
                 obj.insert("stream".into(), Value::Bool(true));
             }
+            super::native_wb_headers::inject_body_extras(
+                &mut payload,
+                &chat_ids.conversation_id,
+            );
 
             let mut retried_auth = false;
             loop {

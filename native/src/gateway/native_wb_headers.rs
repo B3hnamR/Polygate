@@ -406,6 +406,94 @@ pub(super) fn site_for_hosts(origin: &str, domain: &str) -> &'static str {
     }
 }
 
+fn reasoning_requested(body: &Value) -> bool {
+    if let Some(th) = body.get("thinking").and_then(Value::as_object) {
+        match th.get("type").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase().as_str() {
+            "disabled" => return false,
+            "enabled" => return true,
+            _ => {}
+        }
+    }
+    for key in ["reasoning_effort", "reasoningEffort"] {
+        if let Some(v) = body.get(key).and_then(Value::as_str)
+            && !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "none" | "off" | "disabled" | "disable")
+        {
+            return true;
+        }
+    }
+    body.get("reasoning")
+        .and_then(|r| r.get("effort"))
+        .and_then(Value::as_str)
+        .is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "none" | "off" | "disabled" | "disable"))
+}
+
+fn message_initiator(body: &Value) -> &'static str {
+    if let Some(msgs) = body.get("messages").and_then(Value::as_array) {
+        for msg in msgs.iter().rev() {
+            let role = msg.get("role").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+            if role == "system" {
+                continue;
+            }
+            if role == "tool" || role == "assistant" {
+                return "agent";
+            }
+            if let Some(parts) = msg.get("content").and_then(Value::as_array)
+                && parts.iter().any(|p| {
+                    p.get("type").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase()
+                        == "tool_result"
+                })
+            {
+                return "agent";
+            }
+            return "user";
+        }
+    }
+    "user"
+}
+
+/// Aligns an outbound chat body with desktop 5.13.x: drops client-only hints and
+/// fills `cache_retention`, `reasoning_summary` and `extra_vars` when absent.
+pub(super) fn inject_body_extras(body: &mut Value, conversation_id: &str) {
+    let reasoning = reasoning_requested(body);
+    let initiator = message_initiator(body);
+    let Some(obj) = body.as_object_mut() else {
+        return;
+    };
+    for key in [
+        "metadata",
+        "conversation_id",
+        "conversationId",
+        "previous_response_id",
+        "store",
+        "prompt_cache_retention",
+    ] {
+        obj.remove(key);
+    }
+    if !obj.contains_key("cache_retention") {
+        obj.insert("cache_retention".into(), json!("long"));
+    }
+    if !obj.contains_key("reasoning_summary") && reasoning {
+        obj.insert("reasoning_summary".into(), json!("auto"));
+    }
+    if !obj.contains_key("extra_vars") {
+        let harness = json!({
+            "schemaVersion": 1,
+            "harnessVersion": WB_CLI_VERSION,
+            "stepIndex": 0,
+            "contextWindowId": stable_conversation_id(conversation_id),
+            "agent": { "depth": 0 }
+        });
+        obj.insert(
+            "extra_vars".into(),
+            json!({
+                "initiator": initiator,
+                "interactionType": "chat",
+                "harnessMetadata": harness.to_string(),
+            }),
+        );
+    }
+}
+
 /// Extracts a client-declared conversation id from the outbound chat body.
 pub(super) fn body_conversation_id(body: &Value) -> Option<String> {
     ["conversation_id", "conversationId"]
@@ -480,6 +568,41 @@ mod tests {
         assert_eq!(get("x-private-data"), Some("true"));
         assert_eq!(get("x-client-product"), Some("workbuddy-ai"));
         assert_eq!(get("x-client-version"), Some("5.13.4"));
+    }
+
+    #[test]
+    fn body_extras_align_with_513x() {
+        let mut body = json!({
+            "model": "glm-5",
+            "store": true,
+            "metadata": { "k": "v" },
+            "reasoning_effort": "high",
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+        inject_body_extras(&mut body, "conv-1");
+        assert_eq!(body["cache_retention"], "long");
+        assert_eq!(body["reasoning_summary"], "auto");
+        assert!(body.get("store").is_none());
+        assert!(body.get("metadata").is_none());
+        assert_eq!(body["extra_vars"]["initiator"], "user");
+        assert_eq!(body["extra_vars"]["interactionType"], "chat");
+        let meta: Value = serde_json::from_str(
+            body["extra_vars"]["harnessMetadata"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(meta["harnessVersion"], "2.185.0");
+        assert_eq!(meta["stepIndex"], 0);
+    }
+
+    #[test]
+    fn body_extras_skip_reasoning_summary_when_disabled() {
+        let mut body = json!({
+            "thinking": { "type": "disabled" },
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+        inject_body_extras(&mut body, "conv-2");
+        assert!(body.get("reasoning_summary").is_none());
+        assert_eq!(body["extra_vars"]["initiator"], "user");
     }
 
     #[test]
