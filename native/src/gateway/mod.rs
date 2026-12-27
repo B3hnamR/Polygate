@@ -185,6 +185,8 @@ mod native_mcp_builtin;
 mod native_lantern;
 #[path = "server/native_mcp_client.rs"]
 mod native_mcp_client;
+#[path = "server/mcp_exit.rs"]
+mod mcp_exit;
 #[path = "server/native_mcp_http.rs"]
 mod native_mcp_http;
 #[path = "inference/native_metrics.rs"]

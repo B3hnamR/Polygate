@@ -683,8 +683,12 @@ pub async fn try_handle(
                 return Some(bad_req("server_not_found"));
             };
             let call_res = if entry.url.as_deref().is_some_and(|u| !u.is_empty()) {
+                let client = match super::mcp_exit::client(state, entry.url.as_deref(), entry.route_id.as_deref()) {
+                    Ok(client) => client,
+                    Err(message) => return Some(bad_req(&message)),
+                };
                 native_mcp_client::call_http_entry_tool(
-                    &state.backend.client,
+                    &client,
                     &entry,
                     &resolved_tool,
                     args,
@@ -711,7 +715,11 @@ pub async fn try_handle(
                 Err(r) => return Some(r),
             };
             let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            match native_mcp_client::reconnect_server(&state.backend.client, &state.mcp, id).await {
+            let client = match super::mcp_exit::saved(state, id) {
+                Ok(client) => client,
+                Err(message) => return Some(bad_req(&message)),
+            };
+            match native_mcp_client::reconnect_server(&client, &state.mcp, id).await {
                 Ok(count) => {
                     let view = state
                         .mcp

@@ -272,8 +272,12 @@ async fn dispatch_single_rpc(
                 return err(-32602, "Tool not found or disabled");
             };
             let result = if let Some(entry) = state.mcp.server_entry(&spec.server_id) {
+                let client = match super::mcp_exit::client(state, entry.url.as_deref(), entry.route_id.as_deref()) {
+                    Ok(client) => client,
+                    Err(message) => return err(-32000, &message),
+                };
                 super::native_mcp_client::call_entry_tool(
-                    &state.backend.client, &entry, &spec.name, args,
+                    &client, &entry, &spec.name, args,
                 ).await
             } else {
                 Err("MCP server not found".to_owned())

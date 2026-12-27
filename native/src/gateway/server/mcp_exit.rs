@@ -1,0 +1,138 @@
+//! Resolve one transport for the entire MCP handshake and its RPC.
+//! Never send MCP credentials to an inference-only relay.
+use super::{native_exit_resolver, native_server::StandaloneState, proxy_pool::ProxyPool};
+use reqwest::Client;
+use serde_json::Value;
+
+fn choose<'a>(settings: &'a Value, pin: &'a str) -> Result<&'a str, String> {
+    let routes = settings["routes"].as_array().into_iter().flatten();
+    let usable = |r: &&Value| {
+        r["enabled"] != false
+            && r["paused"] != true
+            && r["ephemeral"] != true
+            && r["only"].as_str().unwrap_or("").is_empty()
+            && matches!(r["kind"].as_str(), Some("proxy" | "warp" | "direct"))
+            && r["id"].as_str().is_some_and(|s| !s.is_empty())
+    };
+    if !pin.is_empty() && pin != "direct" {
+        return routes
+            .filter(usable)
+            .find(|r| r["id"] == pin && r["kind"] != "direct")
+            .map(|_| pin)
+            .ok_or_else(|| "MCP route is disabled, missing or reserved".into());
+    }
+    if routes
+        .clone()
+        .find(|r| r["id"] == "direct")
+        .is_none_or(|r| usable(&r))
+    {
+        return Ok("direct");
+    }
+    let mut allowed = routes.filter(usable).filter(|r| r["kind"] != "direct");
+    allowed
+        .clone()
+        .find(|r| r["id"] == settings["routeId"])
+        .or_else(|| allowed.next())
+        .and_then(|r| r["id"].as_str())
+        .ok_or_else(|| "No eligible MCP route while Direct is off".into())
+}
+
+fn routed(
+    client: &Client,
+    settings: &Value,
+    pin: &str,
+    proxies: &ProxyPool,
+) -> Result<Client, String> {
+    let id = choose(settings, pin)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let (_, exit) = native_exit_resolver::resolve_manual_exit(settings, Some(id), proxies, now)?;
+    native_exit_resolver::reqwest_client_for_exit(client, &exit)
+}
+
+pub(super) fn client(
+    state: &StandaloneState,
+    url: Option<&str>,
+    pin: Option<&str>,
+) -> Result<Client, String> {
+    if url.is_none_or(|u| u.trim().is_empty()) {
+        // Local stdio programs have no HTTP transport.
+        return Ok(state.backend.client.clone());
+    }
+    let settings = crate::storage::load_settings(&state.backend.state_dir)
+        .ok_or("Cannot load MCP routing settings")?;
+    routed(
+        &state.backend.client,
+        &settings,
+        pin.unwrap_or_default(),
+        &state.proxies,
+    )
+}
+
+pub(super) fn saved(state: &StandaloneState, id: &str) -> Result<Client, String> {
+    let entry = state.mcp.server_entry(id).ok_or("missing MCP server")?;
+    client(state, entry.url.as_deref(), entry.route_id.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn disabled_direct_and_server_pins_never_fall_through() {
+        let mut settings = json!({"routeId":"relay","routes":[
+            {"id":"direct","kind":"direct","enabled":false},
+            {"id":"relay","kind":"relay"},{"id":"temp","kind":"proxy","ephemeral":true},
+            {"id":"private","kind":"proxy","only":"zai"},{"id":"disabled","kind":"proxy","enabled":false},
+            {"id":"a","kind":"proxy"},{"id":"b","kind":"proxy"}]});
+        assert_eq!(choose(&settings, "direct").unwrap(), "a");
+        settings["routeId"] = json!("b");
+        assert_eq!(choose(&settings, "").unwrap(), "b");
+        assert_eq!(choose(&settings, "a").unwrap(), "a");
+        for bad in ["relay", "temp", "private", "disabled", "missing"] {
+            assert!(choose(&settings, bad).is_err());
+        }
+        settings["routes"].as_array_mut().unwrap().truncate(5);
+        assert!(choose(&settings, "").is_err());
+        settings["routes"][0]["enabled"] = json!(true);
+        assert_eq!(choose(&settings, "").unwrap(), "direct");
+        assert!(choose(&settings, "a").is_err());
+    }
+
+    #[tokio::test]
+    async fn handshake_and_call_both_use_the_pinned_proxy() {
+        use axum::{Json, Router, http::Uri};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let app = Router::new().fallback(move |uri: Uri, Json(body): Json<Value>| {
+            let n = counter.fetch_add(1, Ordering::SeqCst);
+            async move {
+                assert_eq!(uri.to_string(), "http://mcp.invalid/rpc");
+                assert_eq!(body["method"], ["initialize", "tools/list"][n]);
+                Json(json!({"jsonrpc":"2.0","id":body["id"],"result":{"tools":[]}}))
+            }
+        });
+        let task = tokio::spawn(async move { axum::serve(listener, app).await });
+        let settings = json!({"routes":[{"id":"a","kind":"proxy","url":format!("http://{addr}")}]});
+        let direct = Client::builder().no_proxy().build().unwrap();
+        let client = routed(&direct, &settings, "a", &ProxyPool::default()).unwrap();
+        super::super::native_mcp_client::http_rpc_with_opts(
+            &client,
+            "http://mcp.invalid/rpc",
+            &Default::default(),
+            5,
+            "tools/list",
+            json!({}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        task.abort();
+    }
+}

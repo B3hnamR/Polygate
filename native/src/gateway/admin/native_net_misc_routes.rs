@@ -215,7 +215,15 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            match super::native_mcp_client::probe_server(&state.backend.client, &state.mcp, &val)
+            let saved = val["id"].as_str().and_then(|id| state.mcp.server_entry(id));
+            let url = val["url"].as_str().filter(|s| !s.trim().is_empty())
+                .or_else(|| saved.as_ref()?.url.as_deref());
+            let pin = val["routeId"].as_str().or_else(|| saved.as_ref()?.route_id.as_deref());
+            let client = match super::mcp_exit::client(state, url, pin) {
+                Ok(client) => client,
+                Err(message) => return Some(bad_req(&message)),
+            };
+            match super::native_mcp_client::probe_server(&client, &state.mcp, &val)
                 .await
             {
                 Ok(doc) => Some(ok_json(doc)),

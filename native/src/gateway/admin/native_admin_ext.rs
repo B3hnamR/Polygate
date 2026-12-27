@@ -472,8 +472,12 @@ pub async fn try_handle(
             let Some(url) = state.mcp.server_url(id) else {
                 return Some(bad_req("missing_server_url"));
             };
+            let client = match super::mcp_exit::saved(state, id) {
+                Ok(client) => client,
+                Err(message) => return Some(bad_req(&message)),
+            };
             match native_mcp_client::sync_http_server_tools(
-                &state.backend.client,
+                &client,
                 &state.mcp,
                 id,
                 &url,
