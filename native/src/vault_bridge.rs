@@ -205,3 +205,6 @@ pub unsafe extern "C" fn pg_vault_commit_v1(
 
 #[cfg(test)]
 mod vault_bridge_tests;
+
+#[cfg(test)]
+mod contract_replay;

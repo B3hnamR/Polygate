@@ -13,7 +13,7 @@ mod probe;
 mod session;
 mod signing;
 mod stream;
-mod wire;
+pub(super) mod wire;
 mod wire_args;
 mod wire_to_client;
 mod wire_to_official;

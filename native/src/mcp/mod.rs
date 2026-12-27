@@ -2,7 +2,7 @@
 mod access;
 mod builtins;
 mod client;
-mod decode;
+pub(super) mod decode;
 mod dispatch;
 mod editor;
 mod events;
@@ -13,7 +13,7 @@ mod protocol;
 mod route;
 mod sessions;
 mod stream;
-mod stream_bridge;
+pub(super) mod stream_bridge;
 use serde::Deserialize;
 
 #[derive(Deserialize)]

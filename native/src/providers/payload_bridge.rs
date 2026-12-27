@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 #[path = "qwenwork/blocks.rs"]
 mod blocks;
 #[path = "deepai/mod.rs"]
-mod deepai;
+pub(super) mod deepai;
 #[path = "qwenwork/messages.rs"]
 mod messages;
 #[path = "zai/mod.rs"]
