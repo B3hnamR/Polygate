@@ -1,23 +1,32 @@
 mod access;
 mod account_store;
 mod activity;
+#[path = "admin/admin_crud.rs"]
 mod admin_crud;
+#[path = "admin/admin_read.rs"]
 mod admin_read;
+#[path = "admin/admin_write.rs"]
 mod admin_write;
 mod admission;
+#[path = "server/assets.rs"]
 mod assets;
+#[path = "inference/attempt.rs"]
 mod attempt;
 mod aux_http;
 #[cfg(test)]
 mod aux_http_tests;
+#[path = "admin/backup_service.rs"]
 mod backup_service;
+#[path = "inference/bounds.rs"]
 mod bounds;
 mod catalog;
 mod compatible;
 mod compatible_exit;
 #[cfg(test)]
 mod compatible_tests;
+#[path = "admin/dashboard.rs"]
 mod dashboard;
+#[path = "admin/dashboard_auth.rs"]
 mod dashboard_auth;
 #[path = "../providers/deepai/gateway/deepai_http.rs"]
 mod deepai_http;
@@ -47,6 +56,7 @@ mod freebuff_parity;
 #[path = "../providers/freebuff/gateway/freebuff_service.rs"]
 mod freebuff_service;
 mod grants;
+#[path = "server/health.rs"]
 mod health;
 mod http;
 mod inference;
@@ -54,35 +64,53 @@ mod inference;
 mod input_loopback;
 #[path = "../providers/kilo/gateway/kilo_service.rs"]
 mod kilo_service;
+#[path = "server/mcp_http.rs"]
 mod mcp_http;
 #[cfg(test)]
+#[path = "server/mcp_http_tests.rs"]
 mod mcp_http_tests;
+#[path = "server/mcp_hub.rs"]
 mod mcp_hub;
+#[path = "inference/metering.rs"]
 mod metering;
 #[cfg(test)]
 mod model_loopback;
+#[path = "inference/model_registry.rs"]
 mod model_registry;
+#[path = "admin/native_admin_ext.rs"]
 mod native_admin_ext;
+#[path = "server/native_acme.rs"]
 mod native_acme;
 #[cfg(test)]
+#[path = "server/native_acme_tests.rs"]
 mod native_acme_tests;
+#[path = "admin/native_admin_routes.rs"]
 mod native_admin_routes;
+#[path = "admin/native_ui_dispatch.rs"]
 mod native_ui_dispatch;
 mod checklist_policy;
+#[path = "admin/native_readiness.rs"]
 mod native_readiness;
 #[path = "../providers/freebuff/gateway/native_workspace.rs"]
 mod native_workspace;
+#[path = "admin/native_updates.rs"]
 mod native_updates;
 #[path = "../routing/gateway/native_retry.rs"]
 mod native_retry;
+#[path = "server/native_host.rs"]
 mod native_host;
+#[path = "inference/native_merge.rs"]
 mod native_merge;
+#[path = "inference/native_request_log.rs"]
 mod native_request_log;
 #[cfg(test)]
 mod native_batch2_tests;
 mod native_captcha_cards;
+#[path = "inference/native_catalog_sync.rs"]
 mod native_catalog_sync;
+#[path = "admin/native_client_sync.rs"]
 mod native_client_sync;
+#[path = "admin/native_core_ui_routes.rs"]
 mod native_core_ui_routes;
 #[path = "../providers/deepai/gateway/native_deepai_app.rs"]
 mod native_deepai_app;
@@ -96,6 +124,7 @@ mod native_deepai_proxy_probe;
 mod native_deepai_qwen_routes;
 #[path = "../providers/deepai/gateway/native_deepai_stream.rs"]
 mod native_deepai_stream;
+#[path = "admin/native_diagnostics.rs"]
 mod native_diagnostics;
 #[path = "../routing/gateway/native_exit_resolver.rs"]
 mod native_exit_resolver;
@@ -111,31 +140,48 @@ mod native_freebuff_login;
 mod native_freebuff_routes;
 #[path = "../providers/freebuff/gateway/native_freebuff_stream.rs"]
 mod native_freebuff_stream;
+#[path = "server/native_https.rs"]
 mod native_https;
+#[path = "server/native_https_ops.rs"]
 mod native_https_ops;
+#[path = "inference/native_inference.rs"]
 mod native_inference;
 #[cfg(test)]
 mod native_live_tests;
+#[path = "inference/native_allowance.rs"]
 mod native_allowance;
+#[path = "admin/native_key_routes.rs"]
 mod native_key_routes;
+#[path = "admin/native_keys.rs"]
 mod native_keys;
 #[cfg(test)]
+#[path = "admin/native_key_tests.rs"]
 mod native_key_tests;
 mod native_mail_probe;
 mod native_mail_worker;
 #[cfg(test)]
 mod native_mail_worker_tests;
+#[path = "server/native_mcp_builtin.rs"]
 mod native_mcp_builtin;
 #[path = "../networking/lantern/native_lantern.rs"]
 mod native_lantern;
+#[path = "server/native_mcp_client.rs"]
 mod native_mcp_client;
+#[path = "server/native_mcp_http.rs"]
 mod native_mcp_http;
+#[path = "inference/native_metrics.rs"]
 mod native_metrics;
+#[path = "inference/native_metrics_db.rs"]
 mod native_metrics_db;
+#[path = "server/native_mode.rs"]
 mod native_mode;
+#[path = "admin/native_net_misc_routes.rs"]
 mod native_net_misc_routes;
+#[path = "admin/native_notifications.rs"]
 mod native_notifications;
+#[path = "admin/native_oauth.rs"]
 mod native_oauth;
+#[path = "admin/native_probe_routes.rs"]
 mod native_probe_routes;
 #[path = "../networking/psiphon/native_psiphon.rs"]
 mod native_psiphon;
@@ -144,7 +190,9 @@ mod native_psiphon_group;
 #[path = "../networking/psiphon/psiphon_opencode_pool.rs"]
 mod psiphon_opencode_pool;
 #[cfg(test)]
+#[path = "inference/native_protocol_tests.rs"]
 mod native_protocol_tests;
+#[path = "inference/native_protocols.rs"]
 mod native_protocols;
 #[path = "providers/native_provider_import.rs"]
 mod native_provider_import;
@@ -182,8 +230,10 @@ mod native_surfshark;
 mod native_surfshark_ops;
 #[path = "../networking/surfshark/surfshark_opencode_pool.rs"]
 mod surfshark_opencode_pool;
+#[path = "server/native_tls_server.rs"]
 mod native_tls_server;
 #[cfg(test)]
+#[path = "server/native_tls_tests.rs"]
 mod native_tls_tests;
 #[path = "../networking/tor/native_tor.rs"]
 mod native_tor;
@@ -218,6 +268,7 @@ mod native_relay_rotate;
 mod native_relay_deploy_tests;
 #[path = "../networking/relays/native_relay_platforms.rs"]
 mod native_relay_platforms;
+#[path = "inference/native_reply.rs"]
 mod native_reply;
 #[path = "../routing/gateway/native_route_plan.rs"]
 mod native_route_plan;
@@ -230,13 +281,18 @@ mod native_route_dispatch_tests;
 mod native_route_test;
 #[path = "../routing/gateway/native_routing.rs"]
 mod native_routing;
+#[path = "server/native_server.rs"]
 mod native_server;
 #[cfg(test)]
+#[path = "server/native_server_tests.rs"]
 mod native_server_tests;
 mod native_temp_mail;
+#[path = "inference/native_tool_guard.rs"]
 mod native_tool_guard;
 mod native_opencode_server;
+#[path = "inference/native_upstream.rs"]
 mod native_upstream;
+#[path = "inference/native_v1_ext.rs"]
 mod native_v1_ext;
 #[path = "../networking/common/native_vpn_live.rs"]
 mod native_vpn_live;
@@ -300,7 +356,9 @@ mod relay_deploy_http_tests;
 #[cfg(test)]
 #[path = "../networking/relays/relay_tests.rs"]
 mod relay_tests;
+#[path = "inference/reply_stream.rs"]
 mod reply_stream;
+#[path = "inference/responses.rs"]
 mod responses;
 #[path = "../routing/gateway/route_selector.rs"]
 mod route_selector;

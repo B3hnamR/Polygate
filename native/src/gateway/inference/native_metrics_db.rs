@@ -9,8 +9,8 @@ use sqlx::{
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const BASE_SQL: &str = include_str!("../storage/schema/base.sql");
-const ROLLUPS_SQL: &str = include_str!("../storage/schema/rollups.sql");
+const BASE_SQL: &str = include_str!("../../storage/schema/base.sql");
+const ROLLUPS_SQL: &str = include_str!("../../storage/schema/rollups.sql");
 
 async fn connect(path: &Path) -> sqlx::Result<SqlitePool> {
     if let Some(parent) = path.parent() {
