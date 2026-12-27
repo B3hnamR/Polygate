@@ -635,20 +635,25 @@ pub fn split_links(text: &str) -> (Vec<String>, String) {
     (links, rest.join("\n"))
 }
 
-/// Fetches a single public HTTP(S) proxy list URL with redirect SSRF checks and 8 MiB limit.
+#[path = "list_body.rs"]
+mod list_body;
+
+/// Fetches a single public HTTP(S) proxy list URL with bounded redirects and decoded size.
 pub async fn fetch_list(
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     raw_url: &str,
     hint: &str,
 ) -> (Vec<ProxyCandidate>, Option<String>) {
     let Ok(mut current) = Url::parse(raw_url.trim()) else {
         return (Vec::new(), Some("Not a web address".to_owned()));
     };
-    let no_redirect = reqwest::Client::builder()
+    let Ok(no_redirect) = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("polygate")
         .build()
-        .unwrap_or_else(|_| client.clone());
+    else {
+        return (Vec::new(), Some("Cannot create a safe proxy list client".into()));
+    };
 
     let mut resp_opt = None;
     for _hop in 0..4 {
@@ -671,7 +676,7 @@ pub async fn fetch_list(
                 let msg = if e.is_timeout() {
                     "No answer within 25 s".to_owned()
                 } else {
-                    e.to_string().chars().take(120).collect()
+                    e.without_url().to_string().chars().take(120).collect()
                 };
                 return (Vec::new(), Some(msg));
             }
@@ -695,18 +700,12 @@ pub async fn fetch_list(
     if !resp.status().is_success() {
         return (Vec::new(), Some(format!("HTTP {}", resp.status().as_u16())));
     }
-    let bytes = match resp.bytes().await {
-        Ok(b) => b,
-        Err(e) => {
-            return (Vec::new(), Some(e.to_string().chars().take(120).collect()));
-        }
+    let encoding = resp.headers().get(reqwest::header::CONTENT_ENCODING)
+        .map(|h| h.to_str().unwrap_or("invalid")).unwrap_or("").to_owned();
+    let bytes = match list_body::read(resp.bytes_stream(), &encoding).await {
+        Ok(bytes) => bytes,
+        Err(message) => return (Vec::new(), Some(message)),
     };
-    if bytes.len() > MAX_LIST_BYTES {
-        return (
-            Vec::new(),
-            Some("Refused: proxy list exceeds 8,000,000 decoded bytes".to_owned()),
-        );
-    }
     let text = String::from_utf8_lossy(&bytes);
     let (found, warning) = parse_proxy_text(&text, hint, true);
     let addrs: HashSet<(&str, u16)> = found.iter().map(|c| (c.host.as_str(), c.port)).collect();
