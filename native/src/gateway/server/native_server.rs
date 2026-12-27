@@ -703,20 +703,15 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
                 json!({ "error": "bad_json" }),
             );
         };
-        let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-            return super::direct::json_response(
+        let result = crate::storage::update_settings(&state.backend.state_dir, |settings| {
+            admin_crud::upsert_provider(settings, input)
+        });
+        return match result {
+            Err(_) => super::direct::json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "no_settings" }),
-            );
-        };
-        return match admin_crud::upsert_provider(&mut settings, input) {
-            Ok(mut saved) => {
-                if crate::storage::save_settings(&state.backend.state_dir, settings).is_err() {
-                    return super::direct::json_response(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        json!({ "error": "save_failed" }),
-                    );
-                }
+                json!({ "error": "save_failed" }),
+            ),
+            Ok(Ok(mut saved)) => {
                 let id = saved
                     .get("id")
                     .and_then(Value::as_str)
@@ -735,7 +730,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
                     json!({ "ok": true, "id": id, "provider": saved }),
                 )
             }
-            Err(e) => super::direct::json_response(StatusCode::BAD_REQUEST, json!({ "error": e })),
+            Ok(Err(e)) => super::direct::json_response(StatusCode::BAD_REQUEST, json!({ "error": e })),
         };
     }
     if method == Method::POST && path == "/admin/route-preview" {

@@ -174,6 +174,18 @@ pub fn upsert_provider(
     {
         return Err("Choose a model check interval from the list.");
     }
+    // Do not turn malformed pins into an empty list (follow global).
+    if let Some(routes) = input.get("routes").filter(|r| !r.is_null()) {
+        let ids = routes["ids"].as_array().ok_or("Expected a route list.")?;
+        for id in ids {
+            let id = id.as_str().filter(|v| !v.is_empty()).ok_or("Invalid route ID.")?;
+            if !settings["routes"].as_array().is_some_and(|a| {
+                a.iter().any(|r| r["id"] == id && r["ephemeral"] != true)
+            }) {
+                return Err("Unknown route. Choose a route on the Providers page.");
+            }
+        }
+    }
     let list = ensure_array(settings, "providers")?;
     if let Some(pos) = list
         .iter()
@@ -527,11 +539,17 @@ mod tests {
 
     #[test]
     fn generates_and_stores_ids_and_normalizes_provider_routes() {
-        let mut settings = json!({ "providers": [], "routes": [], "keys": [] });
+        let mut settings = json!({ "providers": [], "routes": [{"id":"r1","kind":"relay"}], "keys": [] });
         let p_in = json!({ "kind": "openai", "baseUrl":"https://example.invalid", "name": "My OpenAI", "routes": { "ids": ["r1"] } })
             .as_object()
             .unwrap()
             .clone();
+        for bad in [json!({"ids":["r1","missing"]}), json!({"ids":[null]}), json!({})] {
+            let mut input = p_in.clone();
+            input.insert("routes".into(),bad);
+            assert!(upsert_provider(&mut settings, &input).is_err());
+            assert_eq!(settings["providers"],json!([]));
+        }
         let saved_p = upsert_provider(&mut settings, &p_in).unwrap();
         let pid = saved_p["id"].as_str().unwrap().to_owned();
         assert!(!pid.is_empty());
@@ -553,6 +571,6 @@ mod tests {
         let saved_r = upsert_route(&mut settings, &r_in).unwrap();
         let rid = saved_r["id"].as_str().unwrap().to_owned();
         assert!(!rid.is_empty());
-        assert_eq!(settings["routes"][0]["id"], rid);
+        assert_eq!(settings["routes"][1]["id"], rid);
     }
 }
