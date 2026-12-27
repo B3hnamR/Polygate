@@ -3,7 +3,7 @@ import {AlertCircle,Bell,Check,CheckCircle2,ChevronLeft,ChevronRight,Cloud,Copy,
 import {api,at,BASE,isCancelled} from './api';
 import {ProxyLists} from './networking/proxy-lists';
 import {useConfirm} from './confirm';
-import {KeyDialog} from './key-dialog';
+import {KeyDialog} from './components/key-dialog';
 import {Logo,Badge,Button,Empty,Field,Toggle,Select,Progress,usePoll,tabKeys,ms,time,when,compact,ApplyTag,useCancel,type Snapshot} from './ui';
 export type Notice=(message:string,kind?:'ok'|'error')=>void;
 const errorOf=(e:unknown)=>String((e as Error)?.message||e);

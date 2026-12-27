@@ -1,14 +1,14 @@
-import { versionLabel } from './version-label';
+import { versionLabel } from '../version-label';
 import {useEffect, useRef, useState} from 'react';
 import {Activity, ArrowUpRight, BarChart3, Box, ChevronDown, ChevronRight, Cloud, FileText,
   Github, Globe, Layers3, ListOrdered, LogOut, PanelLeftClose, PanelLeftOpen, Plug,
   Radio, ScrollText, Search, Server, Settings2, ShieldCheck, Stethoscope, Terminal, Waypoints,
   Flame, Lock, Network, Shield, Wind, Workflow, type LucideIcon} from 'lucide-react';
-import {Logo, NexaLogo, gatewayState, type Snapshot} from './ui';
+import {Logo, NexaLogo, gatewayState, type Snapshot} from '../ui';
 import {NEXAMODEL_URL} from './provider-edit';
-import {recall, remember} from './workspace';
-import type {Page} from './App';
-import './sidebar.css';
+import {recall, remember} from '../workspace';
+import type {Page} from '../App';
+import '../sidebar.css';
 
 type Item = [Page, LucideIcon];
 const routingPages: Item[] = [

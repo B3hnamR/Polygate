@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {Download,TriangleAlert,Upload} from 'lucide-react';
-import {api} from './api';
-import {ApplyTag,Button,Field} from './ui';
+import {api} from '../api';
+import {ApplyTag,Button,Field} from '../ui';
 // Settings backup: one file, protected by a passphrase, that restores on any computer. The file is made by the gateway and saved by this page;
 // the passphrase is sent for that one call and is not kept.
 export function BackupPanel({notice,refresh,needsPassword=false}:{notice:(s:string)=>void;refresh:()=>void;needsPassword?:boolean}){

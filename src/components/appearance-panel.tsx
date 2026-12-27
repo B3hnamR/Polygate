@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Monitor, Moon, Sun } from 'lucide-react';
-import { ApplyTag, Button } from './ui';
-import { applyAppearance, DEFAULT_APPEARANCE, FONTS, followSystem, readAppearance, resolveMode, saveAppearance, TEXT_SIZES, THEMES, type Appearance, type Mode } from './appearance';
+import { ApplyTag, Button } from '../ui';
+import { applyAppearance, DEFAULT_APPEARANCE, FONTS, followSystem, readAppearance, resolveMode, saveAppearance, TEXT_SIZES, THEMES, type Appearance, type Mode } from '../appearance';
 
 const MODES: { id: Mode; label: string; icon: typeof Sun }[] = [
   { id: 'system', label: 'System', icon: Monitor },

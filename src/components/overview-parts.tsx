@@ -1,10 +1,10 @@
-import { versionLabel } from './version-label';
+import { versionLabel } from '../version-label';
 import {PerformanceCharts,type Minute} from './performance-charts';
 import {useState} from 'react';
 import {ChevronRight} from 'lucide-react';
-import {compact,gatewayState,time,type Snapshot} from './ui';
-import {usedUp} from './daypass';
-import type {Model,Provider} from '../shared/contracts/types';
+import {compact,gatewayState,time,type Snapshot} from '../ui';
+import {usedUp} from '../daypass';
+import type {Model,Provider} from '../../shared/contracts/types';
 
 // The Overview's summary. Every number comes from the request log (/admin/metrics) or the live state; nothing is estimated.
 type HealthHour={time:number;observed:number;healthy:number};

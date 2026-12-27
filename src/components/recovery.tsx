@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Check, ListChecks } from 'lucide-react';
-import { Button, type CheckItem, type Snapshot } from './ui';
+import { Button, type CheckItem, type Snapshot } from '../ui';
 
 // The recovery checklist: what is wrong, what it means, and the fix. The gateway works the list out from its current state on every look, so an item
 // stays until its cause is gone. Items that go away while this page is open stay on the list marked as resolved (until dismissed), so it is clear that

@@ -16,7 +16,7 @@ function harness(needsPassword=false){
   const useEffect=(fn:()=>any,deps:any[])=>{const i=at++,old=slots[i];if(!old||deps.some((d,n)=>!Object.is(d,old.deps[n]))){slots[i]={deps,cleanup:old?.cleanup};effects.push(()=>{old?.cleanup?.();slots[i].cleanup=fn();});}};
   const requests:{path:string;body:any;pending:ReturnType<typeof deferred>}[]=[],notices:string[]=[];let refreshes=0;
   const bindings={createElement,Fragment,useState,useRef,useEffect,api:(path:string,body:any)=>{const pending=deferred();requests.push({path,body,pending});return pending.promise;},Button:'button',Field:'label',ApplyTag:'span',Download:()=>null,TriangleAlert:()=>null,Upload:()=>null};
-  const source=readFileSync(new URL('../src/backup.tsx',import.meta.url),'utf8').split('\n').filter(l=>!l.startsWith('import ')).join('\n').replace('export function','function');
+  const source=readFileSync(new URL('../src/pages/backup.tsx',import.meta.url),'utf8').split('\n').filter(l=>!l.startsWith('import ')).join('\n').replace('export function','function');
   const transpiler=new Bun.Transpiler({loader:'tsx',tsconfig:{compilerOptions:{jsx:'react',jsxFactory:'createElement',jsxFragmentFactory:'Fragment'}}});
   const Component=new Function(...Object.keys(bindings),transpiler.transformSync(source)+'\nreturn BackupPanel;')(...Object.values(bindings));
   const render=()=>{at=0;tree=Component({needsPassword,notice:(s:string)=>notices.push(s),refresh:()=>refreshes++});for(const node of nodes(tree))if(node.type==='input'&&node.props.type==='file'&&!node.props.ref.current)node.props.ref.current={value:'chosen'};while(effects.length)effects.shift()!();return tree;};

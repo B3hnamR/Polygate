@@ -1,9 +1,9 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, Check, ChevronRight, Copy, Download, Globe, Loader2, Play, Plug, Plus, RefreshCw, Server, Terminal, Trash2, Upload, X, Pencil, Wrench } from 'lucide-react';
-import { api, BASE, isCancelled } from './api';
-import { Button, Empty, Field, Select, Toggle, tabKeys, useCancel, type Snapshot } from './ui';
-import type { McpServer } from '../shared/contracts/types';
-import { useConfirm } from './confirm';
+import { api, BASE, isCancelled } from '../api';
+import { Button, Empty, Field, Select, Toggle, tabKeys, useCancel, type Snapshot } from '../ui';
+import type { McpServer } from '../../shared/contracts/types';
+import { useConfirm } from '../confirm';
 
 type ToolInfo = { name: string; hubName: string; title?: string; description?: string; inputSchema?: any; readOnly?: boolean; disabled?: boolean };
 type Status = { state: 'off' | 'connecting' | 'ready' | 'error'; error?: string; serverInfo?: { name?: string; version?: string }; protocol?: string; connectedAt?: number; calls: number; failures: number; avgMs: number; lastCallAt?: number; tools: ToolInfo[] };

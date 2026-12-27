@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Eye, TriangleAlert } from 'lucide-react';
 import { api } from '../api';
-import { Dialog } from '../mcp';
+import { Dialog } from '../pages/mcp';
 import { Button, Field, Select, Toggle, type Snapshot } from '../ui';
 
 // Preview routing: which models a request would try, in order, and why each was skipped. Nothing is sent to a model.

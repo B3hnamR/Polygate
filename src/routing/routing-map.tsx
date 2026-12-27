@@ -3,7 +3,7 @@ import {ArrowDown,ArrowUp,Check,ChevronRight,CloudUpload,FlaskConical,Maximize,M
 import {useConfirm} from '../confirm';
 import {Badge,Button,Field,Select,Toggle,compact,ms,time,usePoll,type Snapshot} from '../ui';
 import {Stamp,usedUp} from '../daypass';
-import {shortName,stateCounts} from '../overview-parts';
+import {shortName,stateCounts} from '../components/overview-parts';
 import {platformOf} from '../networking/relay-manage';
 import {ZAI_EXITS,providerRouteText,routeRefusal,routesOf,usedByText} from './provider-routes';
 import {ExitPolicy} from './routing-policy';

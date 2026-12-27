@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import './performance-charts.css';
+import '../performance-charts.css';
 
 export type Minute={time:number;requests:number;speed:number|null;latency:number|null};
 const clock=(time:number)=>new Date(time).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});

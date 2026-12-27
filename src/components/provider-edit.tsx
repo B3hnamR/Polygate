@@ -1,10 +1,10 @@
 import {useEffect,useRef,useState} from 'react';
 import {ArrowUpRight,Loader2,Plus,RefreshCw,Server} from 'lucide-react';
-import {api} from './api';
-import {Dialog} from './mcp';
+import {api} from '../api';
+import {Dialog} from '../pages/mcp';
 import {ModelChecklist} from './model-pick';
-import {Button,Field,NexaLogo,Select,Toggle,type Snapshot} from './ui';
-import type {Provider} from '../shared/contracts/types';
+import {Button,Field,NexaLogo,Select,Toggle,type Snapshot} from '../ui';
+import type {Provider} from '../../shared/contracts/types';
 
 export const NEXAMODEL_URL='https://nexamodel.app/';
 export const NEXAMODEL_BASE='https://api.nexamodel.app/v1';

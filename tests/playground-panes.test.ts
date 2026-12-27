@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 // The Playground's own send and regenerate handlers, run from the source: a prompt sent with one pane must not be added to the second pane,
 // or turning Compare on later would send earlier prompts to the second model without the first model's replies.
-const source = readFileSync(new URL('../src/playground.tsx', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../src/pages/playground.tsx', import.meta.url), 'utf8');
 const between = (start: string, end: string) => { const a = source.indexOf(start), b = source.indexOf(end, a); if (a < 0 || b < 0) throw new Error(`Missing ${start}`); return source.slice(a, b); };
 const transpiler = new Bun.Transpiler({ loader: 'ts' });
 const handlers = (scope: Record<string, unknown>) => {

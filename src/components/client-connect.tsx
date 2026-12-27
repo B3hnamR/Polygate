@@ -1,7 +1,7 @@
 import {useState} from 'react';
 import {Code2} from 'lucide-react';
-import {Dialog} from './mcp';
-import {Button,Field,Select,type Snapshot} from './ui';
+import {Dialog} from '../pages/mcp';
+import {Button,Field,Select,type Snapshot} from '../ui';
 
 const formats=['Claude Code','Cursor / OpenAI','OpenCode','Codex','cURL'];
 export function clientConfig(client:string,shell:string,base:string,key:string,model:string){

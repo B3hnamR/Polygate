@@ -1,7 +1,7 @@
-import {recall,remember} from './workspace';
+import {recall,remember} from '../workspace';
 import {Download} from 'lucide-react';
 import {useState,useEffect} from 'react';
-import {Button,usePoll,compact,ms} from './ui';
+import {Button,usePoll,compact,ms} from '../ui';
 // Usage over time. The request log keeps a week; the daily summary behind this page keeps 400 days (days are UTC days).
 type Group={name:string;requests:number;errors:number;tokens:number;avgMs:number;daily:number[]};
 type Usage={days:number;daily:{day:number;requests:number;errors:number;input:number;output:number}[];models:Group[];routes:Group[];keys?:Group[];accounts?:Group[];totals:{requests:number;errors:number;input:number;output:number;activeDays:number;busiestDay:number;busiestRequests:number}};

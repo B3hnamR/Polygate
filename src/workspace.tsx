@@ -1,6 +1,6 @@
 import {useEffect, useRef, useState} from 'react';
 import {ArrowRight, Check, Search, Keyboard} from 'lucide-react';
-import {Dialog} from './mcp';
+import {Dialog} from './pages/mcp';
 import {Button, Select, type Snapshot} from './ui';
 
 export function recall(key:string) {

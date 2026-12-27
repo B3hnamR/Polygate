@@ -1,6 +1,6 @@
 import {useState} from 'react';
 import {ArrowDown,ArrowUp,Network,Pause,Play} from 'lucide-react';
-import {Dialog} from '../mcp';
+import {Dialog} from '../pages/mcp';
 import {Badge,Button,Select,type Snapshot} from '../ui';
 import {usedUp} from '../daypass';
 import type {Provider,ProviderRoutes,Route} from '../../shared/contracts/types';

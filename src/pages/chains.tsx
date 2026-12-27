@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { ArrowDown, ArrowUp, Copy, Eye, ListOrdered, Pencil, Plus, Terminal, Trash2, X } from 'lucide-react';
-import { RoutePreview } from './routing/route-preview';
-import { api } from './api';
-import { Badge, Button, Empty, Field, Select, Toggle, time, type Snapshot } from './ui';
+import { RoutePreview } from '../routing/route-preview';
+import { api } from '../api';
+import { Badge, Button, Empty, Field, Select, Toggle, time, type Snapshot } from '../ui';
 import { Dialog } from './mcp';
-import { useConfirm } from './confirm';
-import type { Chain } from '../shared/contracts/types';
+import { useConfirm } from '../confirm';
+import type { Chain } from '../../shared/contracts/types';
 
 type Draft = { id?: string; name: string; description: string; models: string[]; enabled: boolean };
 export const AUTO_LABEL: Record<string, string> = { auto: 'Auto · best available', 'auto:smart': 'Auto · coding / reasoning', 'auto:fast': 'Auto · low latency' };

@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useRef,useState,type ReactNode} from 'react';
 import {Trash2} from 'lucide-react';
-import {Dialog} from './mcp';
+import {Dialog} from './pages/mcp';
 import {Button} from './ui';
 
 // A confirmation inside the app, in place of the browser's own box: `const {confirm, dialog} = useConfirm()`, render `{dialog}` once,

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, RefreshCw, Sparkles, Stethoscope, Wrench } from 'lucide-react';
-import { api } from './api';
-import { Badge, Button, usePoll } from './ui';
-import type { Notice } from './panels';
+import { api } from '../api';
+import { Badge, Button, usePoll } from '../ui';
+import type { Notice } from '../panels';
 
 type DoctorCheck = { id: string; label: string; ok: boolean; optional?: boolean; detail: string; fixHint?: string };
 type DoctorReport = {

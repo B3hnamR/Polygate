@@ -1,9 +1,9 @@
 import {useMemo,useState,type ReactNode} from 'react';
 import {Check,Copy,KeyRound} from 'lucide-react';
-import {api} from './api';
-import {Dialog} from './mcp';
+import {api} from '../api';
+import {Dialog} from '../pages/mcp';
 import {ModelChecklist} from './model-pick';
-import {Button,Field,Toggle,type Snapshot} from './ui';
+import {Button,Field,Toggle,type Snapshot} from '../ui';
 
 type KeyInfo=Snapshot['settings']['keys'][number];
 // The expiry is saved as the end of a local day, so it is read back as a local day too (the UTC date can be the next day west of Greenwich).
