@@ -3,7 +3,7 @@ import {Check,RefreshCw,Trash2,TriangleAlert,X} from 'lucide-react';
 import {api,isCancelled} from './api';
 import {Button,Field,usePoll,compact,useCancel} from './ui';
 import {Dialog} from './mcp';
-import type {Route,Settings} from '../backend/types';
+import type {Route,Settings} from '../shared/contracts/types';
 // Looking after relays Polygate deployed: update one to the current relay code, remove one from its platform, and see how each has done lately.
 // A platform token is used for the one call; a token the user chose to remember stays in the gateway and is never sent back to this page.
 type Platform='vercel'|'netlify'|'cloudflare'|'deno';

@@ -7,15 +7,8 @@ export type WorkbuddyFailureDecision = {
   rotate: boolean;
 };
 
-export type WorkbuddyHealth = {
-  healthy: number;
-  total: number;
-  lowCredit: number;
-  zeroCredit: number;
-  reauth: number;
-  cn: boolean;
-  global: boolean;
-};
+import type { WorkbuddyHealth } from '../../../shared/contracts/workbuddy';
+export type { WorkbuddyHealth };
 
 export type WorkbuddyScheduleDecision = {
   ok: boolean;

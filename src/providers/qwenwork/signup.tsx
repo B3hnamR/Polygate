@@ -2,9 +2,9 @@ import {useEffect,useRef,useState} from 'react';
 import {AlertCircle,Bot,ChevronRight,Cpu,Loader2,Pause,Play,ShieldCheck,Square,Terminal,Trash2,Wrench} from 'lucide-react';
 import {Badge,Button,Field,Progress,Select,Toggle,when} from '../../ui';
 import {api} from '../../api';
-import type {QwenAutoGenConfig,QwenExitSource,QwenMailProvider,TempTfSettings} from '../../../backend/types';
-import type {SignupJob,SignupState} from '../../../backend/providers/qwenwork/generator';
-import type {QwenAutoGenSnapshot} from '../../../backend/providers/qwenwork/autogen';
+import type {QwenAutoGenConfig,QwenExitSource,QwenMailProvider,TempTfSettings} from '../../../shared/contracts/types';
+import type {SignupJob,SignupState} from '../../../shared/contracts/qwenwork';
+import type {QwenAutoGenSnapshot} from '../../../shared/contracts/qwenwork';
 
 type BrowserStatus={available:boolean;canInstall:boolean;install:{running:boolean;ok:boolean;error:string}};
 type ExitSummary={psiphon:string[];surfshark:string[];routes:{id:string;name:string}[];poolCount:number;warpReady:boolean};

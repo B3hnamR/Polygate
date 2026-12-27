@@ -7,7 +7,7 @@ import {shortName,stateCounts} from './overview-parts';
 import {platformOf} from './relay-manage';
 import {ZAI_EXITS,providerRouteText,routeRefusal,routesOf,usedByText} from './provider-routes';
 import {ExitPolicy} from './routing-policy';
-import type {Provider,ProviderRoutes,Route} from '../backend/types';
+import type {Provider,ProviderRoutes,Route} from '../shared/contracts/types';
 
 // A second view of the Routing page: providers and exits as tickets joined by lines. Nothing here has settings of its own. A line is a provider's
 // route list (provider.routes), the "Route in use" node is settings.routeId with its spreading and failover switches, and pausing a node is the same

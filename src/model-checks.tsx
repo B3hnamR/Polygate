@@ -2,7 +2,7 @@ import {Activity,Loader2,Square} from 'lucide-react';
 import {useConfirm} from './confirm';
 import {Button,Progress,Select,when,type Snapshot} from './ui';
 import {ModelBar,stateCounts} from './overview-parts';
-import type {Provider} from '../backend/types';
+import type {Provider} from '../shared/contracts/types';
 
 // One row per provider above the model list: how its models stand, a check of all of them, and how often the timer checks them.
 const EVERY:[number,string][]=[[0,'Off'],[60,'Every hour'],[360,'Every 6 hours'],[1440,'Every day']];

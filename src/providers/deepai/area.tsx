@@ -6,7 +6,7 @@ import { api } from '../../api';
 import { DeepaiAccounts } from './accounts';
 import { ApplyTag, Button, Field, Select, Toggle, type Snapshot } from '../../ui';
 import type { Notice } from '../../panels';
-import type { DeepaiProofMode } from '../../../backend/types';
+import type { DeepaiProofMode } from '../../../shared/contracts/types';
 
 export type DeepaiTab = 'Accounts' | 'Inference';
 

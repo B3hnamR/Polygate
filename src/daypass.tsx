@@ -1,4 +1,4 @@
-import type {Route} from '../backend/types';
+import type {Route} from '../shared/contracts/types';
 
 // A used-up exit carries a stamp with the time it is valid again.
 const utc=(t:number)=>new Date(t).toISOString().slice(11,16)+' UTC';

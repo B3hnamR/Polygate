@@ -86,7 +86,7 @@ export async function balance(a:BuddyAccount,route:string){
   }
   a.credits=result.credits;a.total=result.total;a.checked=Date.now();persist();
 }
-function account(a:BuddyAccount){
+function account(a:BuddyAccount): import('../../../shared/contracts/workbuddy').WorkbuddyAccount{
   return {uid:a.uid,name:a.name,group:a.group,remark:a.remark,region:region(a)==='cn'?'CN':'Global',
     paused:a.paused,disabled:a.disabled,active:active.get(a)||0,credits:a.credits,total:a.total};
 }

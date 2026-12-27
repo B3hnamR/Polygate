@@ -31,7 +31,7 @@ import {PsiphonPanel} from './psiphon';
 import {SurfsharkPanel} from './surfshark';
 import {TorPanel,LanternPanel,UrnetworkPanel,VpnClientPanel} from './extra-vpns';
 import {Guide} from './guide';
-import type {Model,Settings,LogRow,Provider,Route as NetworkRoute} from '../backend/types';
+import type {Model,Settings,LogRow,Provider,Route as NetworkRoute} from '../shared/contracts/types';
 
 import {Sidebar,inRouting} from './sidebar';
 export type Page='Overview'|'Models'|'Chains'|'Providers'|'Z.ai'|'DeepAI'|'Freebuff'|'WorkBuddy'|'QwenWork'|'Proxies'|'Relays'|'WARP'|'Psiphon'|'Surfshark'|'Tor'|'Lantern'|'URnetwork'|'Mullvad'|'Windscribe'|'Routing'|'Doctor'|'MCP'|'Playground'|'Requests'|'Usage'|'Logs'|'Settings'|'Guide';

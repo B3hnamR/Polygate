@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } fr
 import { AlertTriangle, Check, ChevronRight, Copy, Download, Globe, Loader2, Play, Plug, Plus, RefreshCw, Server, Terminal, Trash2, Upload, X, Pencil, Wrench } from 'lucide-react';
 import { api, BASE, isCancelled } from './api';
 import { Button, Empty, Field, Select, Toggle, tabKeys, useCancel, type Snapshot } from './ui';
-import type { McpServer } from '../backend/types';
+import type { McpServer } from '../shared/contracts/types';
 import { useConfirm } from './confirm';
 
 type ToolInfo = { name: string; hubName: string; title?: string; description?: string; inputSchema?: any; readOnly?: boolean; disabled?: boolean };

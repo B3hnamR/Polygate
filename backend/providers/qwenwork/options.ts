@@ -7,7 +7,8 @@ import {GatewayError} from '../../queue';
 
 export const qDefaults={paceMs:500,rateSeconds:30,balanceMinutes:10,refreshMinutes:15,loginMinutes:5,
   effort:'auto',fallback:true};
-export type QOptions=typeof qDefaults;
+export type {QOptions} from '../../../shared/contracts/qwenwork';
+import type {QOptions} from '../../../shared/contracts/qwenwork';
 export const options=():QOptions=>({...qDefaults,...settings.qwenwork?.options});
 export function saveOptions(input:any){
   const decision=validateQwenOptionsPolicy(input,qwenPolicy);

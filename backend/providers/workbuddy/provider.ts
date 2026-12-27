@@ -32,7 +32,7 @@ export async function workbuddyCatalog(_p:Provider,route:string){
   persist();
   return [...new Map(rows.map(m=>[m.id,m])).values()];
 }
-export async function inspectWorkbuddy(p:Provider){
+export async function inspectWorkbuddy(p:Provider): Promise<import('../../../shared/contracts/workbuddy').WorkbuddyReport>{
   const catalog=await workbuddyCatalog(p,routeForProvider(p,'',true).id);
   const all=pool().accounts;
   return {catalog,health:computeWorkbuddyHealth(

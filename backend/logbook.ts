@@ -3,8 +3,8 @@ import { logbookPolicy, standaloneDatabase, redactError, nativeStorage } from '.
 import { adminActionPolicy, parseConsoleLinePolicy, parseLogQueryPolicy } from './logbook-policy';
 // The Logs page: one timeline of what the gateway did (requests, model and route changes, dashboard actions, sign-ins, WARP, proxies,
 // HTTPS, start and stop) and anything it printed. Entries are redacted before they are stored and kept for 7 days, at most 50,000 rows.
-export type Level = 'info' | 'warn' | 'error';
-export type LogEntry = { id: number; time: number; level: Level; source: string; message: string; detail: unknown };
+import type { Level, LogEntry } from '../shared/contracts/logbook';
+export type { Level, LogEntry };
 export const LEVELS: Level[] = ['info', 'warn', 'error'];
 const KEEP_MS = 7 * 86400000, KEEP_ROWS = 50000, MAX_PAGE = 500, MAX_EXPORT = 50000;
 if(!nativeStorage)standaloneDatabase().exec('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, level TEXT NOT NULL, source TEXT NOT NULL, message TEXT NOT NULL, detail TEXT); CREATE INDEX IF NOT EXISTS events_time ON events(time);');

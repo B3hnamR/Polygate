@@ -23,7 +23,7 @@ import { api } from '../../api';
 import { useConfirm } from '../../confirm';
 import { Badge, Button, Empty, Field, QuotaRing, when } from '../../ui';
 import type { Notice } from '../../panels';
-import type { DeepaiAllowance } from '../../../backend/types';
+import type { DeepaiAllowance } from '../../../shared/contracts/types';
 
 type PublicDeepaiAccount = {
   id: string;

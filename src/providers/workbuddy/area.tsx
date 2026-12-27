@@ -5,8 +5,8 @@ import {ArrowLeft,Bot,Box,BriefcaseBusiness,ChevronRight,CloudCog,Mail,Network,P
 import {api} from '../../api';
 import {Button,Select,Toggle,type Snapshot} from '../../ui';
 import {ProviderRoutesDialog,providerRouteText} from '../../provider-routes';
-import type {inspectWorkbuddy} from '../../../backend/providers/workbuddy/provider';
-import type {Provider} from '../../../backend/types';
+import type {WorkbuddyReport as BaseReport} from '../../../shared/contracts/workbuddy';
+import type {Provider} from '../../../shared/contracts/types';
 import type {Notice} from '../../panels';
 import {QwenSettings} from '../qwenwork/controls';
 import {QwenSignup} from '../qwenwork/signup';
@@ -15,7 +15,6 @@ import {QwenAccounts} from '../qwenwork/accounts';
 import {WorkbuddyAccounts,PoolScheduling} from './accounts';
 import './workspace.css';
 
-type BaseReport=Awaited<ReturnType<typeof inspectWorkbuddy>>;
 type Report=Omit<BaseReport,'catalog'>&{catalog:(BaseReport['catalog'][number]&{aliases?:string[];toggle?:boolean;effort?:string;source?:string})[]};
 type Props={kind:'qwenwork'|'workbuddy';data:Snapshot;notice?:Notice;act:(name:string,path:string,body:unknown,success:string)=>Promise<boolean>;pending:string;back:()=>void;onRefresh?:()=>void;play:(id:string)=>void};
 

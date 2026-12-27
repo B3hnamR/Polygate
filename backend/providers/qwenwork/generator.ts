@@ -156,24 +156,8 @@ export function generateSignupCredentials(preferredDomain?: string): { name: str
   return { name, email: `${generateEmailLocal(name)}@${domain}`, password: generatePassword(), domain };
 }
 
-export type SignupState = 'starting' | 'waiting' | 'captcha' | 'complete' | 'failed' | 'cancelled';
-
-export type SignupJob = {
-  id: string;
-  kind: 'manual' | 'autogen';
-  mailProvider?: QwenMailProvider;
-  state: SignupState;
-  source: QwenExitSource;
-  exitLabel: string;
-  name: string;
-  email: string;
-  autoCredentials: boolean;
-  message: string;
-  logs: string[];
-  startedAt: number;
-  finishedAt: number;
-  uid?: string;
-};
+import type { SignupState, SignupJob } from '../../../shared/contracts/qwenwork';
+export type { SignupState, SignupJob };
 
 export type SignupOptions = {
   source?: QwenExitSource;

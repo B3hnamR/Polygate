@@ -3,7 +3,7 @@ import { AlertCircle, AlertTriangle, Check, ChevronDown, ChevronRight, Copy, Inf
 import { api, at } from './api';
 import { Button, Empty, Select } from './ui';
 import { useConfirm } from './confirm';
-import type { Level, LogEntry } from '../backend/logbook';
+import type { Level, LogEntry } from '../shared/contracts/logbook';
 
 type Result = { entries: LogEntry[]; more: boolean; levels: Partial<Record<Level, number>>; sources: { source: string; count: number }[]; total: number };
 const LEVEL_INFO: Record<Level, { label: string; icon: typeof Info }> = { error: { label: 'Errors', icon: AlertCircle }, warn: { label: 'Warnings', icon: AlertTriangle }, info: { label: 'Info', icon: Info } };

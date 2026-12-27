@@ -4,7 +4,7 @@ import {useState} from 'react';
 import {ChevronRight} from 'lucide-react';
 import {compact,gatewayState,time,type Snapshot} from './ui';
 import {usedUp} from './daypass';
-import type {Model,Provider} from '../backend/types';
+import type {Model,Provider} from '../shared/contracts/types';
 
 // The Overview's summary. Every number comes from the request log (/admin/metrics) or the live state; nothing is estimated.
 type HealthHour={time:number;observed:number;healthy:number};

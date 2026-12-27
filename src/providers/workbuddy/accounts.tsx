@@ -1,7 +1,7 @@
 import {usePoolControls} from '../../pool-controls';
 import {useEffect,useState} from 'react';
 import {Users,RefreshCw,ExternalLink} from 'lucide-react';
-import type {WorkbuddyAccount as BaseAccount} from '../../../backend/providers/workbuddy/accounts';
+import type {WorkbuddyAccount as BaseAccount} from '../../../shared/contracts/workbuddy';
 import {Button,Field,Select} from '../../ui';
 import {useConfirm} from '../../confirm';
 import {QwenDetails} from '../qwenwork/controls';

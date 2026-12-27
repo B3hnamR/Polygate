@@ -1,7 +1,7 @@
 import {useEffect,useState} from 'react';
 import {Button,Field,Select,Toggle} from '../../ui';
 import {api} from '../../api';
-import type {QOptions} from '../../../backend/providers/qwenwork/options';
+import type {QOptions} from '../../../shared/contracts/qwenwork';
 
 const fields=[
   ['paceMs','Request interval (ms)',100,10000],

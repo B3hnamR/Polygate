@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {Check,TriangleAlert,X,FlaskConical} from 'lucide-react';
 import {api,isCancelled} from './api';
 import {Button,useCancel} from './ui';
-import type {Provider,Route} from '../backend/types';
+import type {Provider,Route} from '../shared/contracts/types';
 // Testing a route means sending something through it, and what is sent depends on the provider: OpenCode Free and Kilo answer different
 // questions and have different limits. The dialog lets the user pick which provider the test goes through.
 type Result={ok:boolean;status:number;latency?:number;chat:string;summary:string;provider?:string;model?:string;regions?:{region:string;exitIp:string;ok:boolean;chat:string;latency?:number;summary:string}[]};

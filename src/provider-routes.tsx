@@ -3,7 +3,7 @@ import {ArrowDown,ArrowUp,Network,Pause,Play} from 'lucide-react';
 import {Dialog} from './mcp';
 import {Badge,Button,Select,type Snapshot} from './ui';
 import {usedUp} from './daypass';
-import type {Provider,ProviderRoutes,Route} from '../backend/types';
+import type {Provider,ProviderRoutes,Route} from '../shared/contracts/types';
 
 // What a provider is allowed to use. No list means it follows the route in use; the old single route reads as a list of one, as the gateway reads it.
 export const routesOf=(p:Provider):ProviderRoutes|undefined=>p.routes?.ids?.length?p.routes:p.routeId?{ids:[p.routeId],backups:p.kind==='free'}:undefined;
