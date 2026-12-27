@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use std::sync::OnceLock;
 
 const OFFICIAL_TOOLS_JSON: &str =
-    include_str!("../../../../backend/providers/freebuff/official-tools.json");
+    include_str!("../../../../shared/providers/freebuff/official-tools.json");
 
 const OFFICIAL_ROOT_PROMPT: &str = "You are Buffy, the coding agent behind Freebuff.\n\
 \n\

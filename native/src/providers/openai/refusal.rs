@@ -13,7 +13,7 @@ struct Rules<T> {
 
 static RULES: LazyLock<Rules<Regex>> = LazyLock::new(|| {
     let patterns: Rules<String> = serde_json::from_str(include_str!(
-        "../../../../backend/providers/openai/refusal-patterns.json"
+        "../../../../shared/providers/openai/refusal-patterns.json"
     ))
     .expect("invalid compatible refusal rules");
     let compile =

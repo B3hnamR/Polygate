@@ -1,6 +1,6 @@
 import {strict as assert} from 'node:assert';
 import {parseQwenModels} from '../backend/providers/qwenwork/catalog';
-import manifest from '../backend/providers/qwenwork/catalog.json';
+import manifest from '../shared/providers/qwenwork/catalog.json';
 import {workbuddyModels} from '../backend/providers/workbuddy/catalog';
 import type {CatalogBridge} from '../backend/providers/native-catalog';
 import {GatewayError} from '../backend/queue';

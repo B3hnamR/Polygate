@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 
-import priorPaths from './provider-layout.json';
+import priorPaths from '../../shared/storage/provider-layout.json';
 export type Integration = keyof typeof priorPaths;
 
 export function dataPath(root: string, kind: Integration) {

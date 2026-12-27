@@ -1,6 +1,6 @@
 import {GatewayError} from '../../queue';
 import {nativeCatalog,type CatalogBridge} from '../native-catalog';
-import defaultsManifest from './catalog.json';
+import defaultsManifest from '../../../shared/providers/qwenwork/catalog.json';
 
 const fallbackModels=defaultsManifest.models;
 const aliases:Record<string,string>=defaultsManifest.aliases;

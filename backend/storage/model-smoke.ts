@@ -1,7 +1,7 @@
 import {Database} from 'bun:sqlite';
 import {join} from 'node:path';
 import {lstatSync} from 'node:fs';
-import layout from './provider-layout.json';
+import layout from '../../shared/storage/provider-layout.json';
 import {dataPath,type Integration} from './provider-paths';
 import {strict as assert} from 'node:assert';
 import type {Model} from '../types';

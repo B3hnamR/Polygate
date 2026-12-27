@@ -1,6 +1,6 @@
 import type {ProviderBridge} from '../native-transform';
 import {nativeList,nativeString} from './policy';
-import defaults from './catalog-defaults.json';
+import defaults from '../../../shared/providers/freebuff/catalog-defaults.json';
 /**
  * Freebuff model catalog, availability windows, fallback chain routing,
  * and v0.2.39 catalog metadata.

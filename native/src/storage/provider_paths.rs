@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const LAYOUT: &str = include_str!("../../../backend/storage/provider-layout.json");
+const LAYOUT: &str = include_str!("../../../shared/storage/provider-layout.json");
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid provider data path")

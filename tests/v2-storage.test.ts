@@ -1,6 +1,6 @@
 import {mkdirSync,existsSync} from 'node:fs';
 import {dirname} from 'node:path';
-import layout from '../backend/storage/provider-layout.json';
+import layout from '../shared/storage/provider-layout.json';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

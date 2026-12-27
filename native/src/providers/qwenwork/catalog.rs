@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 static DEFAULTS: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
-        "../../../../backend/providers/qwenwork/catalog.json"
+        "../../../../shared/providers/qwenwork/catalog.json"
     ))
     .expect("QwenWork model manifest")
 });

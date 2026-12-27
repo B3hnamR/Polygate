@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {transform,type ProviderBridge} from '../providers/native-transform';
-import hub from './hub.json';
+import hub from '../../shared/mcp/hub.json';
 
 export const PROTOCOLS=hub.protocols;
 const invalid=()=>Error('Invalid native MCP protocol result.');

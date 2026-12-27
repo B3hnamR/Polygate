@@ -1,4 +1,4 @@
-import catalog from './catalog.json';
+import catalog from '../../../shared/providers/qwenwork/catalog.json';
 import {readUsage} from '../../storage/usage-lookup';
 import type {QwenAccount,Model} from '../../types';
 import {standaloneDatabase,settings,persist,qwenPolicy} from '../../state';

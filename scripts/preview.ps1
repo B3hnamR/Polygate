@@ -18,7 +18,7 @@ cargo build --manifest-path native/Cargo.toml --release --locked -j 6
 if ($LASTEXITCODE){throw 'Native build failed'}
 New-Item -ItemType Directory -Path $output | Out-Null
 $archive=Join-Path $output 'files.tar'
-git archive -o $archive HEAD backend vendor relays resources LICENSE THIRD_PARTY_NOTICES.md package.json desktop/releases.cjs tests/setup.ts tests/qwenwork-fixture.ts tests/buddy-fixture.ts
+git archive -o $archive HEAD backend shared vendor relays resources LICENSE THIRD_PARTY_NOTICES.md package.json desktop/releases.cjs tests/setup.ts tests/qwenwork-fixture.ts tests/buddy-fixture.ts
 if ($LASTEXITCODE){throw 'Resource selection failed'}
 tar -xf $archive -C $output
 if ($LASTEXITCODE){throw 'Resource extraction failed'}

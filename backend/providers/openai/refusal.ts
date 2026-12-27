@@ -1,4 +1,4 @@
-import patterns from './refusal-patterns.json';
+import patterns from '../../../shared/providers/openai/refusal-patterns.json';
 
 const output=new RegExp(patterns.output,'i');
 const exclude=new RegExp(patterns.exclude,'i');

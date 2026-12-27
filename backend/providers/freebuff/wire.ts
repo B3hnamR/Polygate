@@ -1,4 +1,4 @@
-import OFFICIAL_TOOLS from './official-tools.json';
+import OFFICIAL_TOOLS from '../../../shared/providers/freebuff/official-tools.json';
 import type { ProviderBridge } from '../native-transform';
 import {
   buildOfficialPromptNative,

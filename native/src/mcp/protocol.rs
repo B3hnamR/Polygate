@@ -9,7 +9,7 @@ struct Hub {
 }
 
 static HUB: LazyLock<Hub> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../backend/mcp/hub.json"))
+    serde_json::from_str(include_str!("../../../shared/mcp/hub.json"))
         .expect("MCP protocol manifest")
 });
 

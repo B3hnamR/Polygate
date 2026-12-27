@@ -16,7 +16,7 @@ struct Defaults {
 }
 static DEFAULTS: LazyLock<Defaults> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
-        "../../../../backend/providers/freebuff/catalog-defaults.json"
+        "../../../../shared/providers/freebuff/catalog-defaults.json"
     ))
     .expect("Freebuff model manifest")
 });
