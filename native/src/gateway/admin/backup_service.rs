@@ -257,4 +257,13 @@ mod tests {
             "passphrase_too_short"
         );
     }
+    // Public interoperability vector from Node crypto using the legacy settings
+    // shape. No profile, account or actual backup is involved.
+    #[test]
+    fn legacy_node_envelope_opens_and_rejects_wrong_password() {
+        let envelope = r#"{"format":"polygate-backup","version":1,"kdf":{"N":32768,"r":8,"p":1,"salt":"e3t7e3t7e3t7e3t7e3t7ew=="},"iv":"ODg4ODg4ODg4ODg4","tag":"WxGaLn4OOHV9bqi4d1MD7w==","data":"vT7e5D5W8gjSihsvjQKuJPAT0DG44tZ2UBk/dXaKGTil6IlyegP2bVrUD+QSiHkWXPhfjkB09/DM4oZRO7v1dQ=="}"#;
+        let settings = open_backup(envelope, "synthetic-backup-passphrase").unwrap();
+        assert_eq!(settings,json!({"providers":[{"id":"p1"}],"routes":[{"id":"direct"}],"keys":[]}));
+        assert_eq!(open_backup(envelope, "wrong-password").unwrap_err(),"bad_passphrase");
+    }
 }

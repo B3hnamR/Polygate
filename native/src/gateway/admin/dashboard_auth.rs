@@ -310,4 +310,14 @@ mod tests {
         gate.clear("2001:db8:1:2::1");
         assert_eq!(gate.retry_after_secs("2001:db8:1:2::1", 5000), 0);
     }
+    #[test]
+    fn matches_legacy_node_password_vector() {
+        let salt = "0123456789abcdef0123456789abcdef";
+        let expected = "404e96f075f67f45f194ac81a1bd393a862fc7ee5e5aed253b214590a1df4dff";
+        let (actual_salt, hash) = hash_password("synthetic-password-42",Some(salt)).unwrap();
+        assert_eq!(actual_salt, salt);
+        assert_eq!(hash, expected);
+        assert!(verify_password("synthetic-password-42",salt,expected));
+        assert!(!verify_password("wrong-password",salt,expected));
+    }
 }
