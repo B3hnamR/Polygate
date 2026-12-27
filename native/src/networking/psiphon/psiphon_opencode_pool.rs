@@ -16,7 +16,7 @@ mod deck;
 #[path = "psiphon_opencode_pool_worker.rs"]
 mod worker;
 use super::native_psiphon::{ROUTE_ID, cfg_enabled as psiphon_cfg_enabled};
-use super::native_server::StandaloneState;
+use super::{native_server::StandaloneState, pool_lease};
 use super::native_vpn_common::{ExitScope, GroupExitPick, find_psiphon_bundle, mark_spent, now_ms};
 use axum::{
     body::Body,
@@ -49,8 +49,6 @@ const ACTIVE_DRAIN_GRACE_MS: u64 = 60_000;
 const HANDSHAKE_COOLDOWN_SHORT_MS: u64 = 20_000;
 const HANDSHAKE_COOLDOWN_LONG_MS: u64 = 45_000;
 
-/// Hard cap on how long a drain can be extended by in-flight requests.
-use super::pool_lease;
 #[path = "psiphon_opencode_pool/rotate.rs"]
 mod rotate;
 impl pool_lease::Pool for PoolRuntime {
