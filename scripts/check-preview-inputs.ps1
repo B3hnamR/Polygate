@@ -1,16 +1,10 @@
 # Read-only validation. No packaging, installation, profile access or executable launches.
-param([switch]$IncludeLegacyWorker)
+[CmdletBinding()]
+param()
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $required=@('LICENSE','THIRD_PARTY_NOTICES.md','vendor/licenses','vendor/bridge/LICENSE',
   'vendor/protocols/LICENSE','resources/generator/main.py','resources/generator/qwenwork_signup.py')
-if ($IncludeLegacyWorker) {
-  $required+=@('backend/v2-worker.ts','shared/storage/provider-layout.json','vendor/captcha-mint/bun.lock',
-    'desktop/releases.cjs','package.json','tests/setup.ts','tests/qwenwork-fixture.ts','tests/buddy-fixture.ts')
-  $bun=Join-Path $root 'runtime/bun.exe'
-  if ((Get-FileHash -LiteralPath $bun).Hash -ne 'CB1D8E6564E655E49D30CEAD359750A1CBBD12F42651CAA4B62244D7BD93C244') {throw 'Unexpected Bun runtime'}
-  if (!(Test-Path -LiteralPath (Join-Path $root 'node_modules/playwright-core/package.json'))) {throw 'Restore npm dependencies first'}
-}
 $helpers=@{
   surfshark=@('wireproxy-windows-amd64.exe')
   warp=@('usque-windows-amd64.exe')
