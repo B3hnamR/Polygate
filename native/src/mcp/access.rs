@@ -80,6 +80,68 @@ pub(super) fn visible(g: Grants) -> Vec<usize> {
 mod tests {
     use super::*;
     #[test]
+    fn access_checks_expiry_budget_identity_and_dashboard_authority() {
+        let baseline = || Identity {
+            dashboard: false,
+            admitted: true,
+            presented: true,
+            unchanged: true,
+            enabled: true,
+            expires: 100.0,
+            now: 100.0,
+            used: 1.0,
+            budget: 2.0,
+            hub: true,
+        };
+        assert_eq!(check(baseline()), "allow");
+        assert_eq!(
+            check(Identity {
+                used: 2.0,
+                ..baseline()
+            }),
+            "inactive"
+        );
+        assert_eq!(
+            check(Identity {
+                now: 101.0,
+                ..baseline()
+            }),
+            "inactive"
+        );
+        assert_eq!(
+            check(Identity {
+                unchanged: false,
+                ..baseline()
+            }),
+            "changed"
+        );
+        assert_eq!(
+            check(Identity {
+                admitted: false,
+                dashboard: true,
+                ..baseline()
+            }),
+            "required"
+        );
+        assert_eq!(
+            check(Identity {
+                admitted: false,
+                dashboard: true,
+                presented: false,
+                ..baseline()
+            }),
+            "allow"
+        );
+        assert_eq!(
+            check(Identity {
+                hub: false,
+                ..baseline()
+            }),
+            "off"
+        );
+    }
+
+    #[test]
     fn exact_consent_and_key_grants_intersect() {
         let grants = || Grants {
             enabled: true,
