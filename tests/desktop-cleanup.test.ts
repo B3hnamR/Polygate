@@ -18,7 +18,7 @@ test('a helper handshake timeout revokes the detached worker without deleting it
   const helper = { once() {}, exitCode: 0, kill: () => { killed = true; }, unref() {} };
   runInNewContext(readFileSync(path.join(import.meta.dir, 'fixtures/beta3/desktop/updater.cjs'), 'utf8'), {
     module, __dirname: import.meta.dir, process, AbortSignal, fetch, setTimeout: (fn: () => void) => fn(),
-    require: (name: string) => name === 'node:fs' ? ofs : name === 'node:path' ? path.posix : name === 'node:child_process' ? { spawn: () => helper } : name === '../../../../backend/releases.cjs' ? {} : realRequire(name),
+    require: (name: string) => name === 'node:fs' ? ofs : name === 'node:path' ? path.posix : name === 'node:child_process' ? { spawn: () => helper } : name === './releases.cjs' ? {} : realRequire(name),
   });
   await expect(module.exports.startHelper('/tmp/stage/apply-update.ps1', '/tmp/stage/update.json', '/tmp/stage')).rejects.toThrow('did not start');
   expect(writes).toEqual(['/tmp/stage/cancelled']); expect(killed).toBe(true);
@@ -45,7 +45,7 @@ test('startup staging cleanup removes only old real directories containing real 
   const module = { exports: {} as any }, realRequire = createRequire(import.meta.url);
   runInNewContext(readFileSync(path.join(import.meta.dir, 'fixtures/beta3/desktop/updater.cjs'), 'utf8'), {
     module, __dirname: import.meta.dir, process, AbortSignal, fetch,
-    require: (name: string) => name === 'node:fs' ? ofs : name === 'node:path' ? path.posix : name === '../../../../backend/releases.cjs' ? { createReleaseChecker: () => ({ getState: () => ({}) }) } : realRequire(name),
+    require: (name: string) => name === 'node:fs' ? ofs : name === 'node:path' ? path.posix : name === './releases.cjs' ? { createReleaseChecker: () => ({ getState: () => ({}) }) } : realRequire(name),
   });
   module.exports.createPortableUpdater({ version, target: '/app.exe', tempDir: '/tmp', resultPath: '/result' });
   expect(removed).toEqual(['/tmp/polygate-update-AAAAAA']);

@@ -1,4 +1,4 @@
-import type { UpdateKind, UpdateState } from '../shared/contracts/updates';
+import type { UpdateKind, UpdateState } from '../../../../shared/contracts/updates';
 export type { UpdateKind, UpdateState };
 export type ReleaseAsset = { name: string; url: string; size: number; digest?: string };
 export type ReleaseInfo = { version: string; url: string; assets: ReleaseAsset[] };

@@ -1,4 +1,4 @@
-import type { UpdateState, ReleaseInfo } from '../../../../backend/releases.cjs';
+import type { UpdateState, ReleaseInfo } from './releases.cjs';
 type Fetcher = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 export function portableTarget(file: string | undefined, packaged: boolean, platform?: string): string;
 export function fetchAsset(url: string, fetcher: Fetcher, signal: AbortSignal): Promise<Response>;

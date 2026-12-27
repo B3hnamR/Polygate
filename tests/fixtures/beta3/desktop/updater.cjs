@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { createReleaseChecker, MAX_DOWNLOAD, readLimited } = require('../../../../backend/releases.cjs');
+const { createReleaseChecker, MAX_DOWNLOAD, readLimited } = require('./releases.cjs');
 
 // Only GitHub's release-asset hosts may serve an update, and no cookies or application credentials are sent.
 const GITHUB_HOSTS = ['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com', 'github-releases.githubusercontent.com'];

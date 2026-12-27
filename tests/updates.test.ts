@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { API_URL, createReleaseChecker, isNewer, releaseInfo } from '../backend/releases.cjs';
+import { API_URL, createReleaseChecker, isNewer, releaseInfo } from './fixtures/beta3/desktop/releases.cjs';
 import { createPortableUpdater, downloadRelease, fetchAsset, portableTarget, startHelper } from './fixtures/beta3/desktop/updater.cjs';
 
 const bytes = Buffer.from('MZ harmless update fixture');
