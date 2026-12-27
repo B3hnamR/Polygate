@@ -15,6 +15,7 @@ fn bytes(hex: &str) -> Vec<u8> {
 fn adapter_contracts() {
     let source = include_bytes!("../fixtures/parity/contracts.jsonl.gz");
     let mut count = 0;
+    let mut observed = std::collections::BTreeMap::<String, usize>::new();
     let generated_call = regex::bytes::Regex::new(r#"\"call_id\":\"call_[0-9a-f]{12}\""#).unwrap();
     let mut sessions = std::collections::HashMap::<String, String>::new();
     for (i, line) in BufReader::new(GzDecoder::new(&source[..]))
@@ -24,6 +25,7 @@ fn adapter_contracts() {
         let line = line.unwrap();
         let (name, args, expected, capacity, output): (&str, Vec<&str>, &str, usize, &str) =
             serde_json::from_str(&line).unwrap();
+        *observed.entry(name.into()).or_default() += 1;
         assert!(capacity <= 1 << 20);
         let mut out = vec![0u8; capacity];
         let mut input = bytes_if_session(name, &args);
@@ -75,6 +77,9 @@ fn adapter_contracts() {
         count += 1;
     }
     assert_eq!(count, 13691);
+    let manifest = include_str!("../fixtures/parity/binding-counts.json");
+    let expected: std::collections::BTreeMap<String, usize> = serde_json::from_str(manifest).unwrap();
+    assert_eq!(observed, expected, "adapter coverage changed");
 }
 
 fn bytes_if_session(name: &str, args: &[&str]) -> Option<String> {
