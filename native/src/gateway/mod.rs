@@ -333,6 +333,8 @@ mod opencode_tools;
 mod pipe;
 #[path = "../networking/proxies/pool_coordinator.rs"]
 mod pool_coordinator;
+#[path = "../networking/common/pool_lease.rs"]
+mod pool_lease;
 #[path = "providers/provider_headers.rs"]
 mod provider_headers;
 #[cfg(test)]

@@ -1,44 +1,44 @@
-//! RAII in-flight leases that keep draining tunnel exits alive.
-//! Each pool compiles this against its own runtime, never a shared global pool.
-use super::runtime;
+//! Shared response lifetime tracking. Each tunnel engine owns its runtime.
+use std::sync::Mutex;
 
-/// RAII lease that keeps a demoted/draining tunnel alive until its response body ends.
-pub struct ExitLease {
+pub trait Pool: Send + 'static {
+    fn slot(&mut self, region: &str) -> Option<(u64, &mut usize)>;
+}
+
+pub struct ExitLease<P: Pool> {
+    pool: &'static Mutex<P>,
     region: String,
     epoch: u64,
 }
 
-impl Drop for ExitLease {
+impl<P: Pool> Drop for ExitLease<P> {
     fn drop(&mut self) {
-        release_in_flight(&self.region, self.epoch);
+        if let Ok(mut pool) = self.pool.lock()
+            && let Some((epoch, count)) = pool.slot(&self.region)
+            && epoch == self.epoch
+        {
+            *count = count.saturating_sub(1);
+        }
     }
 }
 
-pub fn lease_exit(region: &str) -> Option<ExitLease> {
-    let mut rt = runtime().lock().ok()?;
-    let node = rt.nodes.get_mut(region)?;
-    node.in_flight = node.in_flight.saturating_add(1);
+pub fn lease_exit<P: Pool>(pool: &'static Mutex<P>, region: &str) -> Option<ExitLease<P>> {
+    let mut rt = pool.lock().ok()?;
+    let (epoch, count) = rt.slot(region)?;
+    *count = count.saturating_add(1);
     Some(ExitLease {
+        pool,
         region: region.to_owned(),
-        epoch: rt.epoch,
+        epoch,
     })
 }
 
-fn release_in_flight(region: &str, epoch: u64) {
-    if let Ok(mut rt) = runtime().lock()
-        && rt.epoch == epoch
-        && let Some(node) = rt.nodes.get_mut(region)
-    {
-        node.in_flight = node.in_flight.saturating_sub(1);
-    }
-}
-
-struct LeasedStream<S> {
+struct LeasedStream<S, P: Pool> {
     inner: S,
-    _lease: ExitLease,
+    _lease: ExitLease<P>,
 }
 
-impl<S: futures_util::Stream + Unpin> futures_util::Stream for LeasedStream<S> {
+impl<P: Pool, S: futures_util::Stream + Unpin> futures_util::Stream for LeasedStream<S, P> {
     type Item = S::Item;
     fn poll_next(
         mut self: std::pin::Pin<&mut Self>,
@@ -50,8 +50,12 @@ impl<S: futures_util::Stream + Unpin> futures_util::Stream for LeasedStream<S> {
 
 /// Wraps an upstream response body so the pool sees the exit as in-flight until the
 /// body is fully consumed or the client disconnects.
-pub fn lease_body(body: axum::body::Body, region: &str) -> axum::body::Body {
-    let Some(lease) = lease_exit(region) else {
+pub fn lease_body<P: Pool>(
+    pool: &'static Mutex<P>,
+    body: axum::body::Body,
+    region: &str,
+) -> axum::body::Body {
+    let Some(lease) = lease_exit(pool, region) else {
         return body;
     };
     axum::body::Body::from_stream(LeasedStream {

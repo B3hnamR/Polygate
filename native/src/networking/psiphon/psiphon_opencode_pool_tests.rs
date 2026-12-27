@@ -245,7 +245,7 @@ fn in_flight_lease_keeps_draining_exit_alive_until_dropped() {
             .insert("US".into(), test_node("US", 47751, "1.1.1.1", NodeRole::Active, 300));
         rt.active = Some("US".into());
     }
-    let lease = lease::lease_exit("US").expect("lease acquired");
+    let lease = pool_lease::lease_exit(runtime(), "US").expect("lease acquired");
     {
         let mut rt = runtime().lock().unwrap();
         assert_eq!(rt.nodes.get("US").unwrap().in_flight, 1);
@@ -274,7 +274,7 @@ fn old_stream_cannot_release_a_restarted_regions_lease() {
         runtime().lock().unwrap().nodes.insert(
             "JP".into(), test_node("JP", 47751, "192.0.2.1", NodeRole::Active, 100),
         );
-        lease::lease_exit("JP").unwrap()
+        pool_lease::lease_exit(runtime(), "JP").unwrap()
     };
     let old = acquire();
     let current = acquire();

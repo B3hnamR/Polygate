@@ -46,11 +46,18 @@ const HANDSHAKE_COOLDOWN_SHORT_MS: u64 = 20_000;
 const HANDSHAKE_COOLDOWN_LONG_MS: u64 = 45_000;
 
 /// Hard cap on how long a drain can be extended by in-flight requests.
-#[path = "../common/pool_lease.rs"]
-mod lease;
+use super::pool_lease;
 #[path = "surfshark_opencode_pool/rotate.rs"]
 mod rotate;
-pub use lease::lease_body;
+impl pool_lease::Pool for PoolRuntime {
+    fn slot(&mut self, region: &str) -> Option<(u64, &mut usize)> {
+        Some((self.epoch, &mut self.nodes.get_mut(region)?.in_flight))
+    }
+}
+
+pub fn lease_body(body: axum::body::Body, region: &str) -> axum::body::Body {
+    pool_lease::lease_body(runtime(), body, region)
+}
 pub use rotate::record_clean_refusal;
 
 pub(super) const INFLIGHT_HARD_CAP_MS: u64 = 5 * 60_000;
