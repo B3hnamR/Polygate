@@ -558,3 +558,31 @@ async fn route_policy_preserves_pauses_and_separate_provider_cursors_after_reloa
     one["routes"]["paused"] = serde_json::json!(["first","second"]);
     assert!(next(&one, false).is_err());
 }
+
+// Former provider-routes.test.ts: a preview sees the same eligible chain
+// as dispatch, without consuming a turn or reviving a paused entry.
+#[test]
+fn pinned_spread_preview_excludes_paused_and_unlisted_routes() {
+    let settings = serde_json::json!({
+        "routeId":"direct", "allowDirect":true, "failover":true,
+        "routes":[{"id":"direct","kind":"direct"},{"id":"a","kind":"proxy"},
+                  {"id":"b","kind":"proxy"},{"id":"c","kind":"proxy"},
+                  {"id":"proxy-pool","kind":"proxy"}]
+    });
+    let mut provider = serde_json::json!({
+        "id":"paused-preview-regression",
+        "routes":{"ids":["a","b","c"],"paused":["b"],"spread":true,"backups":false}
+    });
+    let cursor = AtomicUsize::new(0);
+    let list = |p: &Value, peek| plan(&settings, p, "openai", 10, &cursor, "m", peek);
+    for expected in [["a","c"], ["c","a"], ["a","c"]] {
+        assert_eq!(list(&provider, true).unwrap(), expected);
+        assert_eq!(list(&provider, true).unwrap(), expected);
+        assert_eq!(list(&provider, false).unwrap(), expected);
+    }
+    provider["routes"]["paused"] = serde_json::json!(["a","b","c"]);
+    for peek in [true, false] {
+        assert!(!list(&provider, peek).unwrap_err().is_empty());
+    }
+    assert_eq!(cursor.load(Ordering::Relaxed), 0);
+}
