@@ -20,7 +20,7 @@ const deferred = () => { let resolve!: (value: any) => void, reject!: (reason: E
 const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
 const server = (disabledTools: string[] = []) => ({ id: 'one', name: 'one', enabled: true, disabledTools, status: { state: 'ready', tools: ['a', 'b'].map(name => ({ name, disabled: disabledTools.includes(name) })) } });
 
-const mcpSource = source('mcp.tsx');
+const mcpSource = source('pages/mcp.tsx');
 const createPage = evaluate(between(mcpSource, 'let settingsQueue', 'export function McpPage') + `
   return ({ api, notice, hub, useRef, useCallback, useEffect, setHub, setError }) => {
     ${between(mcpSource, '  const generation =', '  if (!hub)')}
@@ -36,7 +36,7 @@ function mcpHarness() {
   const page = createPage({
     api, notice, hub: state.hub, useRef: (current: unknown) => ({ current }), useCallback: (fn: unknown) => fn, useEffect: (effect: () => void | (() => void)) => effects.push(effect), setHub: setter('hub'), setError: setter('error'),
   });
-  const act = () => evaluate(between(source('mcp.tsx'), '  const act = async', '  const st =') + '\nreturn act;', { api, notice, s: state.hub.servers[0], setBusy: setter('busy'), onChanged: page.changed });
+  const act = () => evaluate(between(source('pages/mcp.tsx'), '  const act = async', '  const st =') + '\nreturn act;', { api, notice, s: state.hub.servers[0], setBusy: setter('busy'), onChanged: page.changed });
   return { state, pending, ...page, act, mount: () => { const cleanup = effects.map(effect => effect()); return () => cleanup.forEach(fn => fn?.()); } };
 }
 
@@ -53,7 +53,7 @@ test('MCP mutations immediately replace parent state, await refresh, and defeat 
   expect(h.state.busy).toBe(''); expect(h.state.error).toBe('Refresh offline'); expect(h.state.hub.servers[0]).toBe(accepted);
 
   // Evaluate the real ToolRows callback after the accepted parent state rerenders the card.
-  const callback = between(source('mcp.tsx'), 'onToggle={(tool, on) => void act(', ' />}');
+  const callback = between(source('pages/mcp.tsx'), 'onToggle={(tool, on) => void act(', ' />}');
   // Strip only the JSX attribute wrapper, retaining the actual tool-toggle expression.
   const toggleCode = callback.slice('onToggle={'.length, -1);
   const onToggle = evaluate(`return (${toggleCode});`, { s: h.state.hub.servers[0], act: h.act() });
@@ -208,9 +208,9 @@ test('tabKeys wraps, supports Home/End, skips native and aria disabled tabs, and
 test('MCP, server kind and Playground snippet callers render one tab stop and share keyboard navigation', () => {
   const tabKeys = () => {}, Icon = () => null;
   const cases = [
-    { file: 'mcp.tsx', start: '<div className="seg mcp-kind"', scope: { local: false, set: () => {}, Globe: Icon, Terminal: Icon } },
-    { file: 'mcp.tsx', start: '<div className="seg mcp-clients"', scope: { list: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], current: { id: 'b' }, setTab: () => {} } },
-    { file: 'playground.tsx', start: '<div className="seg" role="tablist"', scope: { tab: 'python', setTab: () => {} } },
+    { file: 'pages/mcp.tsx', start: '<div className="seg mcp-kind"', scope: { local: false, set: () => {}, Globe: Icon, Terminal: Icon } },
+    { file: 'pages/mcp.tsx', start: '<div className="seg mcp-clients"', scope: { list: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], current: { id: 'b' }, setTab: () => {} } },
+    { file: 'pages/playground.tsx', start: '<div className="seg" role="tablist"', scope: { tab: 'python', setTab: () => {} } },
   ];
   for (const c of cases) {
     const jsx = between(source(c.file), c.start, '</div>') + '</div>';

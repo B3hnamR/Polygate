@@ -15,7 +15,7 @@ function evaluate(code: string, bindings: Record<string, unknown>) {
 const deferred = <T,>() => { let resolve!: (value: T) => void; let reject!: (reason: Error) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 
 test('removing the final provider line invokes the existing follow confirmation, not an empty route policy', () => {
-  const code = between(source('routing-map.tsx'), '  const disconnect=', '  // A line');
+  const code = between(source('routing/routing-map.tsx'), '  const disconnect=', '  // A line');
   const saved: unknown[][] = [], followed: unknown[] = [];
   const disconnect = evaluate(code + '\nreturn disconnect;', { routesOf: (p: any) => p.routes, follow: (p: unknown) => followed.push(p), saveRoutes: (...args: unknown[]) => saved.push(args) });
   const p = { name: 'Provider', routes: { ids: ['direct'], paused: ['direct'] } };
@@ -24,7 +24,7 @@ test('removing the final provider line invokes the existing follow confirmation,
   const multiple = { routes: { ids: ['direct', 'proxy'], paused: ['direct'], backups: true } };
   disconnect(multiple, 'direct');
   expect(saved[0]).toEqual([multiple, { ids: ['proxy'], paused: [], backups: true }, 'Line removed']);
-  const followCode = between(source('routing-map.tsx'), '  const follow=async', '  const toggleProvider=');
+  const followCode = between(source('routing/routing-map.tsx'), '  const follow=async', '  const toggleProvider=');
   expect(followCode).toContain('await confirm('); expect(followCode).toContain('saveRoutes(p,null,');
 });
 
@@ -39,7 +39,7 @@ function dialogHarness() {
     matches(selector: string): boolean { return selector.split(',').some(s => s === ':disabled' ? this.disabled : s === '[tabindex]' ? this.explicitTabIndex : s === this.tag); },
     closest() { return this.hidden; }, getClientRects() { return [1]; }, hasAttribute() { return this.autofocus; }, ...extra });
   const makeBox = () => { const box: any = element('dialog', undefined, { parentElement: { style: {} }, children: [] }); box.contains = (el: any): boolean => el === box || !!el && box.contains(el.parent); box.querySelectorAll = (selector: string) => box.children.filter((el: any) => el.matches(selector)); return box; };
-  const code = between(source('mcp.tsx'), 'const dialogs:', 'function Pairs(').replace('export function Dialog', 'function Dialog') + '\nreturn Dialog;';
+  const code = between(source('pages/mcp.tsx'), 'const dialogs:', 'function Pairs(').replace('export function Dialog', 'function Dialog') + '\nreturn Dialog;';
   const Dialog = evaluate(code, { createElement, X: () => null, document, getComputedStyle: (el: any) => ({ visibility: el.visibility }), useRef: (value: unknown) => ({ current: value === null ? currentBox : value }), useEffect: (effect: any) => effects.push(effect) });
   return { document, element, makeBox, dispatch,
     mount(box: any, onClose: () => void, busy = false) { currentBox = box; effects = []; const tree = Dialog({ title: 'Test', icon: null, children: null, onClose, busy }); const cleanup = effects.map(effect => effect()); return { tree, unmount: () => { tree.props.children.props.ref.current = null; cleanup.forEach(fn => fn?.()); } }; },
@@ -73,7 +73,7 @@ test('removing an underlying dialog first still restores the original connected 
   const lower = h.makeBox(), input = h.element('input', lower); lower.children = [input];
   const a = h.mount(lower, () => {}), upper = h.makeBox(), b = h.mount(upper, () => {});
   a.unmount(); input.isConnected = false; b.unmount(); expect(h.document.activeElement).toBe(opener);
-  const relay = source('relay-manage.tsx'); expect(relay).toContain("import {Dialog} from './mcp'"); expect(relay).not.toContain("addEventListener('keydown'");
+  const relay = source('networking/relay-manage.tsx'); expect(relay).toContain("import {Dialog} from '../pages/mcp'"); expect(relay).not.toContain("addEventListener('keydown'");
 });
 
 test('native summary without tabindex participates in the dialog trap, but invisible controls do not', () => {
@@ -100,7 +100,7 @@ function logsHarness() {
   let tick: (() => Promise<void>) | undefined;
   const cleanups: (() => void)[] = [];
   const setter = (key: string) => (value: any) => { state[key] = typeof value === 'function' ? value(state[key]) : value; };
-  const code = between(source('logs.tsx'), '  const load = useCallback', '  const clearAll =') + '\nreturn { load, loadOlder };';
+  const code = between(source('pages/logs.tsx'), '  const load = useCallback', '  const clearAll =') + '\nreturn { load, loadOlder };';
   const handlers = evaluate(code, { generation, liveGeneration, newest, loadingNow, olderNow, rows: state.rows, params: () => '', PAGE: 200, MAX_ROWS: 2000, LIVE_MS: 2500, live: true, document: { hidden: false },
     api: () => { const request = deferred<any>(); pending.push(request); return request.promise; }, useCallback: (fn: any) => fn,
     useEffect: (fn: any) => { const cleanup = fn(); if (cleanup) cleanups.push(cleanup); }, setInterval: (fn: any) => { tick = fn; return 1; }, clearInterval: () => {},
@@ -131,12 +131,12 @@ test('live responses cannot cross a refresh or pause, and stale older pages cann
   const older = h.loadOlder(), filtered = h.load(); h.pending[5].resolve(logResult(50)); await filtered;
   h.pending[4].resolve(logResult(9, true)); await older;
   expect(h.state.rows).toEqual([{ id: 50 }]); expect(h.state.data.more).toBe(false); expect(h.state.older).toBe(false);
-  expect(source('logs.tsx')).toContain('liveGeneration.current++; setLive(!live)');
+  expect(source('pages/logs.tsx')).toContain('liveGeneration.current++; setLive(!live)');
   h.unmount();
 });
 
 test('MCP connection snippets only choose enabled, unexpired, unspent client keys, matching App', () => {
-  const mcp = source('mcp.tsx'); const start = mcp.indexOf('  const keys =', mcp.indexOf('function ConnectPanel('));
+  const mcp = source('pages/mcp.tsx'); const start = mcp.indexOf('  const keys =', mcp.indexOf('function ConnectPanel('));
   const code = mcp.slice(start, mcp.indexOf('\n', start)) + '\nreturn keys;';
   const now = Date.now(); const key = { enabled: true, expiresAt: 0, budget: 0, used: 0 };
   const keys = [{ ...key, id: 'off', enabled: false }, { ...key, id: 'expired', expiresAt: now - 1 }, { ...key, id: 'spent', budget: 100, used: 100 }, { ...key, id: 'ready', expiresAt: now + 60_000, budget: 100, used: 99 }];
@@ -156,7 +156,7 @@ test('HTTPS explicit handoff wins over a stale certificate job and initial-load 
 test('daily usage values are available as exact text in a semantic keyboard-accessible table', () => {
   const daily = [{ day: Date.UTC(2026, 10, 8), requests: 12, errors: 2, input: 12345, output: 6789 }];
   const data = { days: 1, daily, models: [], totals: { requests: 12, errors: 2, input: 12345, output: 6789, activeDays: 1, busiestDay: daily[0].day, busiestRequests: 12 } };
-  const code = source('usage.tsx').split('\n').filter(line => !line.startsWith('import ')).join('\n').replace('export function UsagePage', 'function UsagePage') + '\nreturn UsagePage;';
+  const code = source('pages/usage.tsx').split('\n').filter(line => !line.startsWith('import ')).join('\n').replace('export function UsagePage', 'function UsagePage') + '\nreturn UsagePage;';
   const Usage = evaluate(code, { createElement, Fragment, recall:()=>'', remember:()=>{}, useEffect:()=>{}, useState: (value: unknown) => [typeof value==='function'?value():value, () => {}], usePoll: (path:string) => ({ data:path.startsWith('/admin/metrics')?{requests:62,successRate:100,errors:0}:data }), Download: 'svg', Button: 'button', compact: String, ms: String });
   const html = renderToStaticMarkup(createElement(Usage));
   expect(html).toContain('<strong data-tone="success">100%</strong>');
@@ -175,7 +175,7 @@ test('chain and request grids fit their container and rail focus uses contrastin
 });
 
 test('client templates keep provider prefixes and distinguish the Anthropic root from the OpenAI URL',()=>{
-  const text=between(source('client-connect.tsx'),'export function clientConfig','export function ClientConnect').replace('export function','function');
+  const text=between(source('components/client-connect.tsx'),'export function clientConfig','export function ClientConnect').replace('export function','function');
   const template=evaluate(text+'\nreturn clientConfig;', {});
   const make=(client:string,shell='PowerShell')=>template(client,shell,'http://localhost:9999/root/v1','test-only','sample/my-model');
   expect(make('Claude Code').config).toContain("ANTHROPIC_BASE_URL='http://localhost:9999/root'");
