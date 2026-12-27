@@ -44,21 +44,6 @@ async fn check(method: Method, uri: Uri, headers: HeaderMap) -> StatusCode {
 }
 
 #[tokio::test]
-#[ignore = "requires the compatibility Bun runtime"]
-async fn freebuff_transport_parity() {
-    let dir = tempfile::tempdir().unwrap();
-    let status = std::process::Command::new("bun")
-        .current_dir("..")
-        .args(["test", "./tests/freebuff-transport.test.ts"])
-        .env("PG_FREEBUFF_PARITY_DIR", dir.path())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let shapes = std::fs::read_to_string(dir.path().join("freebuff.ndjson")).unwrap();
-    replay(&shapes).await;
-}
-
-#[tokio::test]
 async fn offline_freebuff_shapes() {
     replay(include_str!("../../../../fixtures/parity/freebuff.ndjson")).await;
 }
