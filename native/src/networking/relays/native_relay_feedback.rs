@@ -41,6 +41,22 @@ impl Feedback {
 
     pub fn capture(&mut self, headers: &HeaderMap, status: u16, url: &str) -> Result<(), String> {
         *self = Self::read(headers);
+        if !self.runtime && status >= 400 {
+            let code = headers.get("x-vercel-error").and_then(|h| h.to_str().ok());
+            let reason = match code {
+                Some("DEPLOYMENT_DISABLED") => {
+                    Some("Vercel has switched off this deployment. Check the project status.")
+                }
+                Some("DEPLOYMENT_NOT_FOUND") => Some(
+                    "Vercel no longer has this deployment. Check the public URL or update the relay.",
+                ),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                self.platform_status = Some(status);
+                return Err(reason.into());
+            }
+        }
         if !self.runtime
             && status == 200
             && headers
@@ -56,6 +72,24 @@ impl Feedback {
         }
         if let Some(reason) = self.platform_error(status, url) {
             self.platform_status = Some(status);
+            if matches!(status, 301 | 302 | 303 | 307 | 308)
+                && let Some(location) = headers.get("location").and_then(|h| h.to_str().ok())
+            {
+                // Keep credentials, query tokens and fragments out of the dashboard.
+                let destination = if location.starts_with('/') && !location.starts_with("//") {
+                    "a path on the same address".to_string()
+                } else if let Ok(to) = url::Url::parse(location)
+                    && matches!(to.scheme(), "https" | "http")
+                    && let Some(host) = to.host_str()
+                {
+                    format!("{host}{}", to.path()).chars().take(200).collect()
+                } else {
+                    return Err(reason);
+                };
+                return Err(format!(
+                    "The site sent the request to {destination} (HTTP {status}) instead of answering it. {reason}"
+                ));
+            }
             return Err(reason);
         }
         Ok(())
@@ -91,7 +125,7 @@ impl Feedback {
             return None;
         }
         match status {
-            300..=399 | 401 | 403
+            301 | 302 | 303 | 307 | 308 | 401 | 403
                 if url::Url::parse(url)
                     .ok()
                     .and_then(|u| u.domain().map(|d| d.ends_with(".vercel.app")))
@@ -101,7 +135,7 @@ impl Feedback {
                     "Relay access failed (HTTP {status}). Check the public deployment URL, access token and deployment protection. Use Update for an old Vercel alias."
                 ))
             }
-            300..=399 => Some(format!(
+            301 | 302 | 303 | 307 | 308 => Some(format!(
                 "Relay returned an unexpected redirect (HTTP {status}). Check its public URL."
             )),
             500..=599 => Some(format!(
@@ -172,16 +206,74 @@ mod tests {
         h.insert("x-relay-runtime", "bun 1.4".parse().unwrap());
         let mut runtime_wait = Feedback::read(&h);
         runtime_wait.confirmed = true;
-        assert!(runtime_wait.platform_error(503, "https://demo.vercel.app").is_none());
+        assert!(
+            runtime_wait
+                .platform_error(503, "https://demo.vercel.app")
+                .is_none()
+        );
         let mut edge_wait = HeaderMap::new();
         edge_wait.insert("retry-after", "60".parse().unwrap());
         let edge = Feedback::read(&edge_wait);
-        assert!(edge.platform_error(503, "https://demo.vercel.app").is_some());
-        assert!(edge.platform_error(302, "https://demo.vercel.app").is_some());
+        assert!(
+            edge.platform_error(503, "https://demo.vercel.app")
+                .is_some()
+        );
+        assert!(
+            edge.platform_error(302, "https://demo.vercel.app")
+                .is_some()
+        );
         assert!(
             reply
                 .platform_error(403, "https://demo.vercel.app")
                 .is_none()
         );
+    }
+}
+
+#[test]
+fn relay_redirect_messages_strip_sensitive_components() {
+    let mut feedback = Feedback::default();
+    let mut headers = HeaderMap::new();
+    let url = "https://demo.vercel.app";
+    for status in [200, 429, 304] {
+        assert!(feedback.capture(&headers, status, url).is_ok());
+    }
+    headers.insert(
+        "location",
+        "https://private:secret@blocked.example.net/denied?token=private#secret"
+            .parse()
+            .unwrap(),
+    );
+    let message = feedback.capture(&headers, 302, url).unwrap_err();
+    assert!(message.contains("blocked.example.net/denied (HTTP 302)"));
+    assert!(!message.contains("private") && !message.contains("secret"));
+    headers.insert("location", "/elsewhere?secret".parse().unwrap());
+    let message = feedback.capture(&headers, 308, url).unwrap_err();
+    assert!(message.contains("a path on the same address (HTTP 308)"));
+    assert!(!message.contains("secret"));
+}
+
+#[test]
+fn deployment_codes_require_edge_evidence() {
+    let mut headers = HeaderMap::new();
+    let mut feedback = Feedback::default();
+    let url = "https://example.vercel.app";
+    for (status, code, hint) in [
+        (402, "DEPLOYMENT_DISABLED", "switched off"),
+        (404, "DEPLOYMENT_NOT_FOUND", "no longer has"),
+    ] {
+        headers.insert("x-vercel-error", code.parse().unwrap());
+        assert!(
+            feedback
+                .capture(&headers, status, url)
+                .unwrap_err()
+                .contains(hint)
+        );
+        assert_eq!(feedback.platform_status, Some(status));
+        assert!(feedback.capture(&headers, 200, url).is_ok());
+        headers.insert("x-relay-runtime", "vercel-bun".parse().unwrap());
+        assert!(feedback.capture(&headers, status, url).is_ok());
+        assert!(feedback.platform_status.is_none());
+        headers.remove("x-relay-runtime");
     }
 }
