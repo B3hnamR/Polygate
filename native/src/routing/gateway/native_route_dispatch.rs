@@ -148,7 +148,7 @@ pub(super) fn group_ready_count(settings: &Value, group: &str, scope: ExitScope)
 
 pub(super) fn group_live_count(group: &str, scope: ExitScope) -> usize {
     match group {
-        "surfshark" => native_surfshark::live_count(),
+        "surfshark" => native_surfshark::live_count_for(scope),
         "psiphon" => native_psiphon::live_count_for(scope),
         "tor" => tor_opencode_pool::live_count(),
         _ => 0,
@@ -446,7 +446,7 @@ async fn send_on_exit_group(
                     }
                     _ => {}
                 }
-                let body = if group == "surfshark" {
+                let body = if group == "surfshark" && scope == ExitScope::OpenCode {
                     super::surfshark_opencode_pool::lease_body(body, &region)
                 } else if group == "psiphon" && scope == ExitScope::OpenCode {
                     super::psiphon_opencode_pool::lease_body(body, &region)
@@ -602,6 +602,7 @@ async fn send_on_exit_group(
                         &state.backend.state_dir,
                         &latest_settings,
                         &region,
+                        scope,
                     ),
                     "psiphon" => {
                         native_psiphon::record_failed(&state.backend.state_dir, &region, scope);

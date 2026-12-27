@@ -340,7 +340,7 @@ fn resolve_signup_proxy(state: &StandaloneState, settings: &Value, val: &Value) 
                 }
             }
             "surfshark" => {
-                let rows = super::native_surfshark::ready_regions_with_info();
+                let rows = super::native_surfshark::regions_for(super::native_vpn_common::ExitScope::Other);
                 if let Some((region, p, _)) = rows.first() {
                     return (
                         format!("surfshark · {region}"),

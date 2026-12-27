@@ -317,7 +317,8 @@ fn resolve_managed_vpn(
                 )
             })
             .ok_or_else(|| "Selected VPN route 'psiphon' is not connected".to_owned()),
-        "surfshark" => super::native_surfshark::pick_live_port(settings)
+        "surfshark" => super::native_surfshark::pick_exit(settings, &HashSet::new(), scope)
+            .map(|pick| pick.port)
             .map(|p| {
                 (
                     route_id.to_owned(),

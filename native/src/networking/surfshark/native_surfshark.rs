@@ -494,12 +494,16 @@ fn wanted_regions(settings: &Value) -> Vec<String> {
     }
 }
 
+fn uses_pool(scope: ExitScope) -> bool {
+    scope == ExitScope::OpenCode && super::surfshark_opencode_pool::is_active()
+}
+
 pub fn pick_exit(
     settings: &Value,
     tried: &HashSet<String>,
     scope: ExitScope,
 ) -> Option<GroupExitPick> {
-    if super::surfshark_opencode_pool::is_active() {
+    if uses_pool(scope) {
         return super::surfshark_opencode_pool::pick_exit(tried, scope);
     }
     let mut rt = runtime().lock().ok()?;
@@ -546,12 +550,12 @@ pub fn pick_exit(
     Some(ready[idx % ready.len()].clone())
 }
 
-pub fn pick_live_port(settings: &Value) -> Option<u16> {
-    pick_exit(settings, &HashSet::new(), ExitScope::OpenCode).map(|p| p.port)
+pub fn live_count() -> usize {
+    live_count_for(ExitScope::OpenCode)
 }
 
-pub fn live_count() -> usize {
-    if super::surfshark_opencode_pool::is_active() {
+pub fn live_count_for(scope: ExitScope) -> usize {
+    if uses_pool(scope) {
         return super::surfshark_opencode_pool::live_count();
     }
     runtime()
@@ -566,7 +570,7 @@ pub fn live_count() -> usize {
 }
 
 pub fn ready_count(settings: &Value, scope: ExitScope) -> usize {
-    if super::surfshark_opencode_pool::is_active() {
+    if uses_pool(scope) {
         return super::surfshark_opencode_pool::ready_count(scope);
     }
     let Ok(rt) = runtime().lock() else {
@@ -608,7 +612,7 @@ fn location_label(settings: &Value, region: &str) -> String {
 }
 
 pub fn unavailable_reason(settings: &Value, scope: ExitScope) -> String {
-    if super::surfshark_opencode_pool::is_active() {
+    if uses_pool(scope) {
         return super::surfshark_opencode_pool::unavailable_reason();
     }
     if !cfg_enabled(settings) {
@@ -664,7 +668,7 @@ pub fn unavailable_reason(settings: &Value, scope: ExitScope) -> String {
 }
 
 pub fn record_ok(state_dir: &Path, region: &str, scope: ExitScope) {
-    if super::surfshark_opencode_pool::is_active() {
+    if uses_pool(scope) {
         super::surfshark_opencode_pool::record_ok(region);
         return;
     }
@@ -690,10 +694,8 @@ pub fn record_spent(
     ttl_ms: u64,
     now: u64,
 ) {
-    if super::surfshark_opencode_pool::is_active() {
-        if scope == ExitScope::OpenCode {
-            super::surfshark_opencode_pool::record_spent(state_dir, region, ttl_ms, now);
-        }
+    if uses_pool(scope) {
+        super::surfshark_opencode_pool::record_spent(state_dir, region, ttl_ms, now);
         return;
     }
     let (ip, epoch, should_renew) = {
@@ -743,8 +745,8 @@ pub fn record_spent(
     }
 }
 
-pub fn record_failed(state_dir: &Path, settings: &Value, region: &str) {
-    if super::surfshark_opencode_pool::is_active() {
+pub fn record_failed(state_dir: &Path, settings: &Value, region: &str, scope: ExitScope) {
+    if uses_pool(scope) {
         super::surfshark_opencode_pool::record_failed(region);
         return;
     }
@@ -779,7 +781,11 @@ pub fn record_failed(state_dir: &Path, settings: &Value, region: &str) {
 
 /// Returns sorted `(region, port, exit_ip)` for all ready Surfshark instances.
 pub fn ready_regions_with_info() -> Vec<(String, u16, String)> {
-    if super::surfshark_opencode_pool::is_active() {
+    regions_for(ExitScope::OpenCode)
+}
+
+pub fn regions_for(scope: ExitScope) -> Vec<(String, u16, String)> {
+    if uses_pool(scope) {
         return super::surfshark_opencode_pool::ready_regions_with_info();
     }
     let Ok(rt) = runtime().lock() else {

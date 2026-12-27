@@ -431,6 +431,7 @@ impl Drop for Gateway {
 }
 impl Gateway {
     fn stop_vpns(&self) {
+        surfshark_opencode_pool::stop_sync();
         psiphon_opencode_pool::stop_sync();
         native_psiphon::stop_all_sync();
         native_warp::stop_all_sync();

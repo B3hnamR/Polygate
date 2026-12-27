@@ -748,3 +748,29 @@ fn clean_refusal_rotates_active_to_bench_back_without_killing_tunnel() {
     }
     stop_sync();
 }
+
+#[test]
+fn providers_use_manual_surfshark_and_respect_their_own_limits() {
+    use crate::gateway::native_surfshark as manual;
+    let _guard = VPN_TEST_LOCK.blocking_lock();
+    stop_sync();
+    manual::set_test_instances(vec![("de-fra".into(), 41001, "192.0.2.1".into())]);
+    {
+        let mut rt = runtime().lock().unwrap();
+        rt.running = true;
+        rt.phase = PoolPhase::Running;
+        rt.nodes.insert("de-fra".into(), test_node("de-fra", 47601, "192.0.2.2", NodeRole::Testing, 0));
+        insert_working_locked(&mut rt, "de-fra", 100, false);
+    }
+    let settings = json!({"surfshark":{"enabled":true, "regions":["de-fra"],
+        "kiloSpent":{"192.0.2.1":now_ms()+60_000}}});
+    let port = |scope| manual::pick_exit(&settings, &HashSet::new(), scope).map(|p| p.port);
+    assert_eq!(port(ExitScope::OpenCode), Some(47601));
+    assert_eq!(port(ExitScope::Other), Some(41001));
+    assert_eq!(port(ExitScope::Kilo), None);
+    assert_eq!(manual::ready_count(&settings, ExitScope::Kilo), 0);
+    assert_eq!(manual::regions_for(ExitScope::Other)[0].1, 41001);
+    stop_sync();
+    assert_eq!(port(ExitScope::Other), Some(41001));
+    manual::clear_test_instances();
+}

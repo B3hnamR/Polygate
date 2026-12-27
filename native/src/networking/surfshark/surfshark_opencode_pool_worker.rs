@@ -18,7 +18,7 @@ use crate::gateway::native_reply::{self, Observer};
 use crate::gateway::native_routing::opencode_free_limit;
 use crate::gateway::native_server::StandaloneState;
 use crate::gateway::native_surfshark::{
-    LIST_URLS, ROUTE_ID, build_surfshark_wireproxy_conf, parse_servers, stop_all_sync,
+    LIST_URLS, ROUTE_ID, build_surfshark_wireproxy_conf, parse_servers,
 };
 use crate::gateway::native_tool_guard::ToolGuard;
 use crate::gateway::native_vpn_common::{
@@ -440,7 +440,6 @@ pub(super) fn start_background(state: StandaloneState) -> Result<(), String> {
     let active_models = state.providers.opencode.active_free_models();
     let initial_model = pick_probe_model(&active_models, &[]);
 
-    stop_all_sync(&state.backend.state_dir);
     stop_sync();
     let tmp_dir = state.backend.state_dir.join("surfshark-oc-pool");
     cleanup_stale_confs(&tmp_dir);

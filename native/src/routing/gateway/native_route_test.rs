@@ -407,13 +407,12 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
     } else {
         None
     };
+    let scope = super::native_vpn_common::ExitScope::for_provider(prov_kind, prov_cfg.unwrap_or(&Value::Null));
     if let Some(vk) = vpn_kind {
         let rows = if vk == "psiphon" {
-            super::native_psiphon::regions_for(super::native_vpn_common::ExitScope::for_provider(
-                prov_kind, prov_cfg.unwrap_or(&Value::Null),
-            ))
+            super::native_psiphon::regions_for(scope)
         } else {
-            super::native_surfshark::ready_regions_with_info()
+            super::native_surfshark::regions_for(scope)
         };
         if !rows.is_empty() {
             let futs = rows.into_iter().map(|(region, port, exit_ip)| {
@@ -448,7 +447,6 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
             // not renew the tunnels or assign speculative six-hour IP penalties.
             let uniform_limit = used_cnt == total;
             let root = &state.backend.state_dir;
-            let scope = super::native_vpn_common::ExitScope::for_provider(prov_kind, prov_cfg.unwrap_or(&Value::Null));
             for reg in &mut regions {
                 if uniform_limit {
                     reg["chat"] = json!("provider-limit");
@@ -537,11 +535,12 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
         }
     }
 
-    let exit = match super::native_exit_resolver::resolve_exit(
+    let exit = match super::native_exit_resolver::resolve_scoped_exit(
         &settings,
         Some(route_id),
         &state.proxies,
         now,
+        scope,
     ) {
         Ok((_, e)) => e,
         Err(e) => {
