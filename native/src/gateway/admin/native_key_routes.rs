@@ -288,4 +288,79 @@ mod tests {
         assert!(key["id"] != "mine" && key["name"] == "API key");
         assert_eq!(settings["keys"].as_array().unwrap().len(), 2);
     }
+
+    // model-grant-metadata.test.ts at cf81e39. Exercise both the admin writer
+    // and permission evaluator after serializing and reloading the saved key.
+    fn permitted(key: &Value, id: &str, upstream: Option<&str>) -> bool {
+        let grants: Vec<String> = serde_json::from_value(key["models"].clone()).unwrap();
+        let kinds = serde_json::from_value(key["modelGrantKinds"].clone()).unwrap();
+        crate::gateway::grants::allowed(id, upstream, &grants, &kinds)
+    }
+
+    #[test]
+    fn legacy_aliases_match_exactly_and_invalid_kinds_stay_qualified() {
+        let bare = json!({"models":["model"],"modelGrantKinds":{}});
+        assert!(permitted(&bare, "a/model", Some("model")));
+        assert!(!permitted(&bare, "b/vendor/model", Some("vendor/model")));
+        assert!(!permitted(&bare, "missing/model", None));
+        assert!(permitted(&bare, "auto", None));
+        assert!(permitted(&bare, "auto:smart", None));
+        for kinds in [json!({}), json!({"a/model":"typo"})] {
+            let key = json!({"models":["a/model"],"modelGrantKinds":kinds});
+            assert!(!permitted(&key, "b/a/model", Some("a/model")));
+            assert!(permitted(&key, "a/model", None));
+        }
+    }
+
+    #[test]
+    fn catalog_collisions_do_not_change_retained_grants_after_reload() {
+        let registry = ModelRegistry::default();
+        for upstream in ["vendor/model", "__proto__", "constructor"] {
+            registry.upsert(ModelRecord {
+                id: format!("a/{upstream}"),
+                upstream_id: upstream.into(),
+                ..Default::default()
+            });
+        }
+        let mut settings = json!({"keys":[{"id":"k","models":[]}]});
+        let body = json!({"id":"k","models":["vendor/model","__proto__","constructor","missing/x"]});
+        let saved = update(&mut settings, &body, &registry).unwrap();
+        assert_eq!(saved["models"], body["models"]);
+        assert_eq!(saved["modelGrantKinds"], json!({
+            "vendor/model":"upstream","__proto__":"upstream","constructor":"upstream","missing/x":"qualified"
+        }));
+        settings = serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        registry.upsert(ModelRecord {
+            id: "vendor/model".into(), upstream_id: "missing/x".into(), ..Default::default()
+        });
+        let saved = update(&mut settings, &body, &registry).unwrap();
+        for upstream in ["vendor/model", "__proto__", "constructor"] {
+            assert!(permitted(&saved, &format!("a/{upstream}"), Some(upstream)));
+        }
+        assert!(!permitted(&saved, "vendor/model", Some("missing/x")));
+        let fresh = create(&mut settings, &body, &registry).unwrap();
+        assert_eq!(fresh["modelGrantKinds"]["vendor/model"], "qualified");
+        assert!(!permitted(&fresh, "a/vendor/model", Some("vendor/model")));
+    }
+
+    #[test]
+    fn edits_reject_untrusted_grant_metadata_and_remove_stale_kinds() {
+        let models = ModelRegistry::default();
+        let mut settings = json!({"keys":[{"id":"k","models":["a/model"],
+            "modelGrantKinds":{"a/model":"qualified"}}]});
+        let change = json!({"id":"k","enabled":false,"modelGrantKinds":{"a/model":"upstream"}});
+        let saved = update(&mut settings, &change, &models).unwrap();
+        assert_eq!(saved["modelGrantKinds"]["a/model"], "qualified");
+        let before = settings.clone();
+        let invalid = json!({"id":"k","models":["model"],"expiresAt":-1});
+        assert!(update(&mut settings, &invalid, &models).is_err());
+        assert_eq!(settings, before);
+        let replace = json!({"id":"k","models":["model"]});
+        let saved = update(&mut settings, &replace, &models).unwrap();
+        assert_eq!(saved["modelGrantKinds"], json!({"model":"upstream"}));
+        let cleared = update(&mut settings, &json!({"id":"k","models":[]}), &models).unwrap();
+        assert_eq!(cleared["modelGrantKinds"], json!({}));
+        assert_eq!(cleared["models"], json!([]));
+        assert!(permitted(&cleared, "anything", None));
+    }
 }
