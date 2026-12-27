@@ -591,13 +591,6 @@ pub(super) async fn handle(
                     if kilo_addr_limit {
                         super::native_route_plan::limit_kilo(candidate_route, now_ms(), raw_wait);
                     }
-                    // Route type alone does not establish that the refusal is address-scoped.
-                    if raw_wait > 0 && !address_limit {
-                        limited.insert(model.provider_id.clone());
-                        log.lock().unwrap_or_else(|e|e.into_inner()).skip(&model.id,last.status.as_u16(),&last.message);
-                        skipped_models.push(model.id.clone());
-                        break;
-                    }
                     // If the model rejects images, retry once with image parts replaced by a note.
                     if needs.images
                         && !images_dropped
@@ -626,6 +619,14 @@ pub(super) async fn handle(
                         }
                         route_idx -= 1;
                         continue;
+                    }
+                    // Route type alone does not establish that the refusal is address-scoped.
+                    // Give shape-reducing retries (image drop / tool trim) a chance first.
+                    if raw_wait > 0 && !address_limit {
+                        limited.insert(model.provider_id.clone());
+                        log.lock().unwrap_or_else(|e|e.into_inner()).skip(&model.id,last.status.as_u16(),&last.message);
+                        skipped_models.push(model.id.clone());
+                        break;
                     }
                     if exhausted
                         && matches!(kind, "free" | "opencode")
