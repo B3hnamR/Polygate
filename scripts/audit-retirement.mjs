@@ -189,9 +189,6 @@ tested('ported','multi_attempt_rollup_is_atomic_and_rejects_duplicate_debits','a
 tested('ported','upstream_error_stops_before_success_in_same_or_next_chunk','stream-backpressure:35')
 tested('partial','idle_timeout_closes_each_protocol_with_one_failure','stream-timeout-error:25 stream-timeout-error:29 stream-timeout-error:33 stream-timeout-error:37 stream-backpressure:104')
 tested('partial','disabled_direct_and_server_pins_never_fall_through','direct-off:49 direct-off:61 mcp-native-route:5')
-tested('partial','handles_mcp_initialize_list_and_disabled_tool_rejection','mcp-revocation:125')
-tested('partial','handles_mcp_initialize_list_and_disabled_tool_rejection','mcp-revocation:68')
-tested('partial','revoked_while_initializing_never_sends_the_tool_call','mcp-revocation:76 mcp-revocation:106')
 tested('partial','relay_redirect_messages_strip_sensitive_components','relay-redirect:13')
 tested('ported','relay_redirect_messages_strip_sensitive_components','relay-redirect:24 relay-redirect:30')
 tested('partial','deployment_codes_require_edge_evidence','relay-platform-off:22 relay-platform-off:34')
@@ -212,6 +209,10 @@ tested('ported','protocol_tool_results_retain_original_call_ids','core:55')
 tested('ported','unrelated_status_and_retry_after_never_confirm_a_limit','exit-confirmation:23')
 tested('ported','missing_failed_and_stalled_probes_are_inconclusive','exit-confirmation:29 exit-confirmation:56')
 tested('partial','confirmation_needs_bounded_positive_evidence','exit-confirmation:42 exit-confirmation:46 exit-confirmation:49')
+tested('ported','stale_servers_are_hidden_and_calls_stop_during_initialization_or_between_batch_items','mcp-revocation:68 mcp-revocation:76 mcp-revocation:84 mcp-revocation:106 mcp-revocation:114 mcp-revocation:125 mcp-revocation:142 mcp-revocation:156 mcp-revocation:169')
+tested('ported','negotiated_session_expires_once_and_builtin_grants_are_rechecked','mcp-revocation:132 mcp-revocation:150 mcp-revocation:179')
+tested('ported','invalid_rpc_does_not_dispatch_or_increment_counters','mcp-revocation:205')
+tested('partial','a_valid_key_is_always_required','mcp-revocation:189')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
@@ -236,7 +237,9 @@ const casesTable = cases.map(c=>{
   let verdict=decisions.get(c.id)
   if (c.params==='kilo' && /^catalog-reconciliation:(22|32|37)$/.test(c.id))
     verdict=[c.id.endsWith(':37')?'ported':'partial',kiloTest]
-  if (/^mcp-revocation:(68|76)$/.test(c.id) && /budget|same-ID/.test(c.params)) verdict=undefined
+  // JS object identity has no equivalent in a vault decoded on every request.
+  if(c.id.startsWith('mcp-revocation:') && (/(same-ID|\breplacement$)/.test(c.params)||c.id==='mcp-revocation:199'))
+    verdict=['difference','JS object identity vs persisted value equality. Identical replacements remain authorized in Rust.']
   if(!verdict && verifierOnly(c)) verdict=['covered','adapter_contracts + check-retired-contracts / '+c.checks.join(', ')]
   if (!verdict && c.checks.length) verdict=['partial','adapter_contracts / '+c.checks.map(f=>f+' ('+bindings.get(f)+')').join(', ')]
   if(!verdict && (/^(?:internal-bridge|test-isolation-regressions|vault-client):/.test(c.id)
