@@ -4,11 +4,11 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const cwd = fileURLToPath(new URL('../', import.meta.url))
-const files = execFileSync('git', ['ls-files', '-z', '--', 'native/src', 'backend', 'src'], {
+const files = execFileSync('git', ['ls-files', '-z', '--', 'native/src', 'shared', 'src'], {
   cwd, encoding: 'utf8',
 }).split('\0')
 
-for (const area of ['native/src', 'backend', 'src']) {
+for (const area of ['native/src', 'shared', 'src']) {
   const rows = files
     .filter(file => file.startsWith(area + '/') && /\.(rs|sql|[jt]sx?|css)$/.test(file))
     .map(file => {
