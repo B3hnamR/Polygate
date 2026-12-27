@@ -282,7 +282,7 @@ async fn dispatch_single_rpc(
                     let pin = entry.route_id.as_deref().unwrap_or_default();
                     let client = match super::mcp_exit::routed(
                         &state.backend.client,
-                        &settings,
+                        settings,
                         pin,
                         &state.proxies,
                     ) {
@@ -308,7 +308,7 @@ async fn dispatch_single_rpc(
                                 || latest.route_id != entry.route_id
                                 || latest.disabled_tools.contains(&spec.name)
                                 || latest.keys != entry.keys
-                                || !super::mcp_exit::same_route(&settings, &current, pin)
+                                || !super::mcp_exit::same_route(settings, &current, pin)
                             {
                                 return Err(denied());
                             }
