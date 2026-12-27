@@ -48,7 +48,11 @@ fn tls_request(args: &[String]) -> Result<Value> {
     let port = |key, default| std::env::var(key).map_or(Ok(default), |v| v.parse::<u16>());
     let mut body = json!({"mode":mode,"port":port("POLYGATE_HTTPS_PORT",443)?,
         "httpPort":port("POLYGATE_HTTP_PORT",80)?,"staging":std::env::var("POLYGATE_HTTPS_STAGING").as_deref()==Ok("1")});
+    if body["port"] == 0 || body["httpPort"] == 0 || body["port"] == body["httpPort"] {
+        return Err("Use distinct nonzero HTTP and HTTPS ports".into());
+    }
     match mode.as_str() {
+        "domain" if value.trim().is_empty() => return Err("Expected a domain".into()),
         "domain" | "ip" => {
             if !value.is_empty() {
                 body[mode.as_str()] = json!(value);
@@ -71,6 +75,11 @@ fn tls_request(args: &[String]) -> Result<Value> {
                 "(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
             )?;
             let key = re.find(&pem).ok_or("Missing PEM private key")?;
+            if !pem.contains("-----BEGIN CERTIFICATE-----")
+                || !pem.contains("-----END CERTIFICATE-----")
+            {
+                return Err("Missing PEM certificate".into());
+            }
             body["keyPem"] = json!(key.as_str());
             body["certPem"] = json!(re.replace(&pem, "").trim());
         }
@@ -139,21 +148,37 @@ async fn mcp(c: &reqwest::Client, args: &[String]) -> Result<Value> {
 
 async fn reset(profile: &Path, client: &reqwest::Client, args: &[String]) -> Result<()> {
     use std::io::Write;
-    let password = if args.iter().any(|a| a == "--stdin") {
-        stdin()?.trim().to_owned()
-    } else {
-        uuid::Uuid::new_v4().simple().to_string()
+    let password = match args {
+        [] => uuid::Uuid::new_v4().simple().to_string(),
+        [flag] if flag == "--stdin" => stdin()?.trim_end_matches(['\r', '\n']).to_owned(),
+        _ => return Err("Usage: password [--stdin]".into()),
     };
     if !(12..=512).contains(&password.chars().count()) {
         return Err("Expected a password of 12 to 512 characters".into());
     }
+    if password.trim().is_empty() || password.contains(['\r', '\n']) {
+        return Err("Expected one non-empty password line".into());
+    }
+    let destination = profile.join("admin-password.txt");
+    match destination.symlink_metadata() {
+        Ok(meta) if !meta.is_file() => return Err("Unexpected password output path".into()),
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+        _ => {}
+    }
     let mut output = tempfile::NamedTempFile::new_in(profile)?;
     writeln!(output, "{password}")?;
     output.as_file().sync_all()?;
-    match control::exclusive(profile) {
-        Ok(_lock) => {
+    let lock = control::exclusive(profile);
+    match &lock {
+        Ok(_) => {
             let (salt, hash) = dashboard_auth::hash_password(&password, None)?;
             storage::update_settings(&profile.join("state"), |s| {
+                if !s.is_object()
+                    || s.get("admin")
+                        .is_some_and(|v| !v.is_object() && !v.is_null())
+                {
+                    return Err("Invalid administrative settings");
+                }
                 dashboard_auth::bump_epoch(s);
                 s["admin"]["password"] = json!({"salt":salt,"hash":hash});
                 Ok::<_, &str>(())
@@ -168,14 +193,16 @@ async fn reset(profile: &Path, client: &reqwest::Client, args: &[String]) -> Res
             .await?;
         }
     }
-    output.persist(profile.join("admin-password.txt"))?;
+    output.persist(destination)?;
     Ok(())
 }
 
 fn doctor_report(ready: Value, tls: &Value) -> Result<Value> {
     let https_ready = tls["mode"] == "off"
         || (tls["active"] == true
-            && tls["boundAddr"].as_str().is_some_and(|addr| !addr.is_empty()));
+            && tls["boundAddr"]
+                .as_str()
+                .is_some_and(|addr| !addr.is_empty()));
     if ready["ready"] != true || !https_ready {
         return Err("Gateway or configured HTTPS listener is not ready".into());
     }
@@ -259,6 +286,42 @@ mod tests {
         assert!(doctor_report(ready, &json!({"mode":"off"})).is_ok());
     }
 
+    #[tokio::test]
+    async fn offline_password_reset_uses_private_file_and_keeps_unrelated_settings() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path().join("profile");
+        control::private_profile(&profile).unwrap();
+        let state = profile.join("state");
+        fs::create_dir(&state).unwrap();
+        storage::prepare(&state).await.unwrap();
+        storage::save_settings(&state, json!({"providers":[],"admin":{"epoch":3},"routeId":"test"})).unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .unix_socket(profile.join("control.sock"))
+            .build()
+            .unwrap();
+        let output = profile.join("admin-password.txt");
+        assert!(reset(&profile, &client, &["--typo".into()]).await.is_err());
+        fs::create_dir(&output).unwrap();
+        assert!(reset(&profile, &client, &[]).await.is_err());
+        fs::remove_dir(&output).unwrap();
+        reset(&profile, &client, &[]).await.unwrap();
+        assert_eq!(
+            fs::metadata(&output).unwrap().permissions().mode() & 0o077,
+            0
+        );
+        let saved = storage::load_settings(&state).unwrap();
+        assert_eq!(saved["admin"]["epoch"], 4);
+        assert_eq!(saved["routeId"], "test");
+        let cred = &saved["admin"]["password"];
+        assert!(dashboard_auth::verify_password(
+            fs::read_to_string(output).unwrap().trim_end(),
+            cred["salt"].as_str().unwrap(),
+            cred["hash"].as_str().unwrap()
+        ));
+    }
+
     #[test]
     fn management_payloads() {
         let args = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
@@ -271,5 +334,6 @@ mod tests {
             "example.org"
         );
         assert!(tls_request(&args("other")).is_err());
+        assert!(tls_request(&args("domain")).is_err());
     }
 }
