@@ -383,6 +383,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn catalog_preferences_and_cooldowns_survive_concurrent_provider_refresh() {
+        let reg = ModelRegistry::default();
+        let model = |provider: &str| ModelRecord {
+            id: format!("{provider}/same"),
+            provider_id: provider.into(),
+            upstream_id: "same".into(),
+            context: 8192,
+            ..Default::default()
+        };
+        reg.refresh(model("first"));
+        reg.refresh(model("second"));
+        reg.apply_preferences(&serde_json::json!({
+            "modelPreferences":{"first/same":{"priority":88,"score":91}}
+        }));
+        reg.record_outcome("first/same", 429, false, true, 500, 3000.0, 1000);
+        std::thread::scope(|scope| {
+            for id in ["first", "second"] {
+                let registry = &reg;
+                scope.spawn(move || {
+                    for _ in 0..32 {
+                        registry.refresh(ModelRecord {
+                            context: 0,
+                            tools: true,
+                            ..model(id)
+                        });
+                    }
+                });
+            }
+        });
+        let saved = reg.get("first/same").unwrap();
+        assert_eq!((saved.priority, saved.score, saved.context), (88, 91, 8192));
+        assert!(saved.tools);
+        assert_eq!(saved.cooldown_until, 4000.0);
+        let visible = reg.usable_for_providers(&["first", "second"], 3999.0);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, "second/same");
+        assert_eq!(reg.usable_for_providers(&["first"], 4000.0).len(), 1);
+        assert_eq!(reg.retain_provider_models("second", &Default::default()), 1);
+        assert!(reg.get("first/same").is_some());
+    }
+
+    #[test]
     fn tracks_health_backoff_provider_pause_and_reset() {
         let reg = ModelRegistry::default();
         for (id, prov) in [("kilo/a", "kilo"), ("kilo/b", "kilo"), ("other/c", "other")] {
