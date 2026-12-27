@@ -225,7 +225,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             });
     }
     if method == Method::POST && path == "/admin/login" {
-        let ip = "127.0.0.1".to_owned();
+        let ip = super::password_edit::LOGIN_BUCKET.to_owned();
         let now = now_ms();
         let wait = state
             .login_gate

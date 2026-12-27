@@ -7,6 +7,8 @@ mod activity;
 mod admin_crud;
 #[path = "admin/route_edit.rs"]
 mod route_edit;
+#[path = "admin/password_edit.rs"]
+mod password_edit;
 #[path = "admin/admin_read.rs"]
 pub(crate) mod admin_read;
 #[path = "admin/admin_write.rs"]

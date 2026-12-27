@@ -512,32 +512,13 @@ pub async fn try_handle(
             };
             let current = val.get("current").and_then(Value::as_str).unwrap_or("");
             let next = val.get("next").and_then(Value::as_str).unwrap_or("");
-            if next.chars().count() < 12 {
-                return Some(bad_req("Use a password of at least 12 characters"));
-            }
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            if !dashboard_auth::verify_admin_credentials(
-                &settings,
-                current,
-                &state.backend.admin_token,
+            let epoch = match super::password_edit::change(
+                &state.backend.state_dir, &state.login_gate, &state.backend.admin_token,
+                current, next, now,
             ) {
-                return Some(super::direct::json_response(
-                    StatusCode::FORBIDDEN,
-                    json!({ "error": "Current password is incorrect" }),
-                ));
-            }
-            let Ok((salt, hash)) = dashboard_auth::hash_password(next, None) else {
-                return Some(bad_req("hash_failed"));
+                Ok(epoch) => epoch,
+                Err(response) => return Some(*response),
             };
-            let epoch = dashboard_auth::bump_epoch(&mut settings);
-            if let Some(admin) = settings.get_mut("admin").and_then(Value::as_object_mut) {
-                admin.insert("password".into(), json!({ "salt": salt, "hash": hash }));
-            }
-            if let Some(err) = save_or_500(state, settings) {
-                return Some(err);
-            }
             let tok = dashboard_auth::issue_session(
                 &state.session_key,
                 now + 7 * dashboard_auth::DAY_MS,
