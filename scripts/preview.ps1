@@ -19,7 +19,7 @@ if ($IncludeLegacyWorker -and (Get-FileHash $runtime).Hash -ne 'CB1D8E6564E655E4
 npm.cmd run build:ui
 if ($LASTEXITCODE){throw 'UI build failed'}
 $targets=@('--bin','polygate-v2')
-if ($IncludeLegacyWorker) {$targets+='--lib'}
+if ($IncludeLegacyWorker) {$targets+=@('--lib','--features','legacy-worker')}
 cargo build --manifest-path native/Cargo.toml --release --locked -j 6 @targets
 if ($LASTEXITCODE){throw 'Native build failed'}
 New-Item -ItemType Directory -Path $output | Out-Null

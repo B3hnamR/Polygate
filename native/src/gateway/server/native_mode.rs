@@ -1,6 +1,6 @@
 //! Feature-flag bootstrap for switching the desktop gateway from hybrid Bun-worker
 //! proxying to the standalone Bun-free Rust server (`native_server::router`).
-//! Defaults to `true` (Bun-free native Rust); set `POLYGATE_NATIVE_ONLY=0` to opt out.
+//! Only compatibility builds accept POLYGATE_NATIVE_ONLY=0.
 #![allow(dead_code)]
 use super::account_store;
 use super::dashboard_auth::LoginGate;
@@ -20,7 +20,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use std::sync::{Arc, Mutex};
 
 pub fn native_only_enabled() -> bool {
-    !matches!(
+    !cfg!(all(feature = "legacy-worker", feature = "desktop")) || !matches!(
         std::env::var("POLYGATE_NATIVE_ONLY").as_deref(),
         Ok("0") | Ok("false")
     )

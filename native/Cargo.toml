@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 
 [features]
 default = ["desktop"]
+legacy-worker = ["desktop"]
 desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-single-instance", "dep:rfd"]
 
 [build-dependencies]
