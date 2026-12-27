@@ -140,7 +140,7 @@ function confirmStarted(resultPath){
 async function confirmDashboardStartup(win,resultPath){
   if(!portableTarget(process.env.PORTABLE_EXECUTABLE_FILE,app.isPackaged))return;
   const probe=`(async()=>{
-    const view=()=>document.querySelector('#root .page-content, #root .mini, #root .ag-app');
+    const view=()=>document.querySelector('#root .page-content, #root .mini');
     if(!view())return false;
     const state=await fetch('/admin/state',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(2000)});
     if(!state.ok)return false;
