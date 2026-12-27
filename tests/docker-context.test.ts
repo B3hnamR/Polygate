@@ -36,7 +36,7 @@ function relativeImports(entries: string[]) {
   const seen = new Set<string>(); const queue = [...entries];
   while (queue.length) {
     const file = queue.shift()!; if (seen.has(file)) continue; seen.add(file);
-    if (!/^(?:backend|src|shared)\/.*\.tsx?$/.test(file)) continue;
+    if (!/^(?:src|shared)\/.*\.tsx?$/.test(file)) continue;
     for (const m of readFileSync(path.join(root, file), 'utf8').matchAll(SPECIFIER)) {
       const target = posix.join(posix.dirname(file), m[2]); found.push({ file, specifier: m[2], target });
       const resolved = resolveFile(target); if (resolved) queue.push(resolved);
@@ -61,11 +61,6 @@ function problemsIn(stage: ReturnType<typeof dockerStage>, imports: ReturnType<t
 
 const filesIn = (dir: string): string[] => readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap(e => e.isDirectory() ? filesIn(posix.join(dir, e.name)) : [posix.join(dir, e.name)]);
 
-test('The Docker gateway stage copies every file that backend/ imports', () => {
-  const imports = relativeImports(readdirSync(path.join(root, 'backend')).filter(n => n.endsWith('.ts')).map(n => 'backend/' + n));
-  expect(imports.length).toBeGreaterThan(0);
-  expect(problemsIn(dockerStage(/\bbun build backend\/main\.ts\b/), imports)).toEqual([]);
-});
 
 test('The Docker dashboard stage copies every file the dashboard imports, without the legacy backend', () => {
   const imports = relativeImports(filesIn('src').filter(f => /\.(?:tsx?|jsx?)$/.test(f)));

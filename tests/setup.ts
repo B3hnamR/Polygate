@@ -1,6 +1,4 @@
-// Loaded before every test file (bunfig.toml). Test files share one process, so backend/state is loaded once with whichever
-// POLYGATE_STATE is set first; a per-file folder that one file deletes would break every later file. One temporary folder for the
-// whole run, with best-effort cleanup at process exit, also keeps tests away from the real state under %LOCALAPPDATA% or ~/.local/state.
+// Shared loopback-only guard for frontend and fixture tests. No gateway startup.
 import { lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -91,62 +89,11 @@ for (const name of ['resolve', 'resolve4', 'resolve6', 'resolveAny', 'resolveCna
   (dns.promises as any)[name] = async (host: string) => { throw denied(`DNS ${host}`); };
 }
 
-// The harness must verify the empty directory before native schema creation.
-if (harness && process.env.POLYGATE_V2_QUEUE) await (await import('../backend/storage/native-init')).prepareDatabase();
-const state = await import('../backend/state');
-const { __capturePoolTestState } = await import('../backend/pool');
-const { __captureKeyTestState } = await import('../backend/keys');
-if (harness) {
-  for (const provider of state.settings.providers) provider.enabled = false;
-  state.settings.warp = { engine: 'disabled', autoStart: false, pool: 1, rotateMinutes: 0, helperPath: '', endpoint: '' };
-  state.persist();
-}
-
-// Explicit file scopes preserve sequential integration tests, but do not leak their settings,
-// models, activity, key windows, pool fixtures or environment into another file. This is not a
-// concurrent-test sandbox: close gateways, stop maintenance and await requests/jobs before restoring.
-export function preserveTestState() {
-  const db=state.standaloneDatabase();
-  const restorePool = __capturePoolTestState();
-  const restoreKeys = __captureKeyTestState();
-  const settings = structuredClone(state.settings);
-  const models = structuredClone([...state.models]);
-  const env = { ...process.env };
-  const tables = ['models', 'requests', 'usage_daily', 'usage_keys_daily', 'usage_hourly', 'route_outcomes', 'events'] as const;
-  const rows = tables.map(table => ({ table, rows: db.query(`SELECT * FROM ${table}`).all() as Record<string, any>[] }));
-  const eventSequence = db.query("SELECT seq FROM sqlite_sequence WHERE name='events'").get() as { seq: number } | null;
-  return () => {
-    // Fail before changing settings or tables when a pool worker can still write into this scope.
-    restorePool.assertIdle(); restoreKeys.assertIdle();
-    restorePool(); restoreKeys();
-    db.transaction(() => {
-      for (const snapshot of rows) {
-        db.exec(`DELETE FROM ${snapshot.table}`);
-        if (!snapshot.rows.length) continue;
-        const columns = Object.keys(snapshot.rows[0]);
-        const insert = db.query(`INSERT INTO ${snapshot.table} (${columns.map(c => `"${c}"`).join(',')}) VALUES (${columns.map(() => '?').join(',')})`);
-        for (const row of snapshot.rows) insert.run(...columns.map(c => row[c]));
-      }
-      db.exec("DELETE FROM sqlite_sequence WHERE name='events'");
-      if (eventSequence) db.query("INSERT INTO sqlite_sequence(name,seq) VALUES ('events',?)").run(eventSequence.seq);
-    })();
-    for (const key of Object.keys(state.settings)) delete (state.settings as any)[key];
-    Object.assign(state.settings, structuredClone(settings));
-    state.models.clear();
-    for (const [id, model] of models) state.models.set(id, structuredClone(model));
-    state.persist();
-    for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
-    Object.assign(process.env, env);
-  };
-}
-
 // A stray process.exit (for example a relay's recycle timer outliving its test) used to end the run early with code 0, so CI passed
 // with half the tests unrun. During tests it is an error instead; a test that expects an exit replaces it for its own duration.
 if (!harness) process.exit = ((code?: number) => { throw new Error(`process.exit(${code ?? ''}) was called during the test run`); }) as typeof process.exit;
 
-// A preload afterAll can run at a file boundary. The process exit hook is the only
-// place where closing the shared database cannot invalidate a later test file. Harness state is owned by the harness.
+// The harness owns its temporary root. Other test roots live until process exit.
 if (!harness) process.once('exit', () => {
-  state.standaloneDatabase().close();
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* the folder is in the temp directory */ }
 });
