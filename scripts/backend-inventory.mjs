@@ -54,7 +54,6 @@ const backend = [...files].filter(f => f.startsWith('backend/'))
 const roots = {
   dashboard: ['src/'],
   types: ['src/'],
-  worker: ['backend/v2-worker.ts'],
   linux: ['backend/main.ts', 'backend/manage.ts'],
   checks: ['scripts/', 'tests/'],
 }

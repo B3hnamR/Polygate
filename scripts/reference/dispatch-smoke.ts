@@ -1,6 +1,6 @@
-import {nativeHealth} from './native-health';
+import {nativeHealth} from '../../backend/dispatch/native-health';
 import {strict as assert} from 'node:assert';
-import {failureDecision, type Failure} from './failure';
+import {failureDecision, type Failure} from '../../backend/dispatch/failure';
 
 export async function verifyDispatch(){
   const fresh={state:'available' as const,failCount:0,cooldownUntil:0,model:'private-model'};

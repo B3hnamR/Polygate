@@ -1,9 +1,9 @@
-import {signals} from './capabilities';
-import { advance } from './retry';
-import { lookupNative } from './lookup';
-import { absent, reconciliation } from './reconcile';
+import {signals} from '../../backend/routing/capabilities';
+import { advance } from '../../backend/routing/retry';
+import { lookupNative } from '../../backend/routing/lookup';
+import { absent, reconciliation } from '../../backend/routing/reconcile';
 import { strict as assert } from 'node:assert';
-import { selectNative } from './native';
+import { selectNative } from '../../backend/routing/native';
 
 export async function verifyRouting() {
   const base = {priority:1, latency:50, reasoning:false, tools:true, images:true,

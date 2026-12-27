@@ -1,7 +1,7 @@
-import {AttemptUsage} from './dispatch/usage';
+import {AttemptUsage} from '../../backend/dispatch/usage';
 import { strict as assert } from 'node:assert';
-import { checkNativeRate, reserveNative } from './native-tokens';
-import type { ApiKey } from './types';
+import { checkNativeRate, reserveNative } from '../../backend/native-tokens';
+import type { ApiKey } from '../../backend/types';
 
 // Only the isolated smoke worker calls this. Never add keys to the user's settings.
 export async function verifyTokenLedger() {

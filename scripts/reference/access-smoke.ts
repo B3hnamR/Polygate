@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
-import { nativeAccess } from './native-access';
-import type { ApiKey } from './types';
+import { nativeAccess } from '../../backend/native-access';
+import type { ApiKey } from '../../backend/types';
 
 // Synthetic credentials exist only in this smoke process.
 export async function verifyAccess() {
