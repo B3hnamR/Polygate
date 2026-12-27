@@ -1,0 +1,250 @@
+// Read source blobs only. No imports from the old checkout and no test execution.
+import { execFileSync } from 'node:child_process'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { gunzipSync } from 'node:zlib'
+import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
+
+process.chdir(fileURLToPath(new URL('../', import.meta.url)))
+const base = 'cf81e39016ca0e762a36c0be4136bafab7432616'
+const git = (args, input) => execFileSync('git', args, { input, maxBuffer: 32e6 })
+const paths = git(['diff', '--name-only', '--diff-filter=D', base, '6f9cd04', '--',
+  'tests/*.test.ts', 'scripts/*.ts']).toString().trim().split('\n')
+const blobs = git(['cat-file', '--batch'], paths.map(f => base + ':' + f + '\n').join(''))
+const sources = new Map()
+let offset = 0
+for (const path of paths) {
+  const end = blobs.indexOf(10, offset)
+  const length = Number(blobs.subarray(offset, end).toString().split(' ')[2])
+  if (!length) throw Error(path)
+  const text = blobs.subarray(end + 1, end + 1 + length).toString()
+  offset = end + 2 + length
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true)
+  if (source.parseDiagnostics.length) throw Error('Parse failed for ' + path)
+  sources.set(path, source)
+}
+
+const recorded = new Set(gunzipSync(readFileSync('native/fixtures/parity/contracts.jsonl.gz'))
+  .toString().trim().split('\n').map(line => JSON.parse(line)[0]))
+const checker = sources.get('scripts/check-vault-library.ts').text
+const bindings = new Map()
+for (const [, fn, args] of checker.matchAll(/^(?:await )?(verify\w+)\((bindings\.[^)]+)\)/gm)) {
+  const names = args.split(',').map(s => s.trim().replace(/^bindings\./, ''))
+  if (names.every(n => recorded.has(n))) bindings.set(fn, names.join('+'))
+}
+function walk(node, visit) {
+  visit(node)
+  ts.forEachChild(node, child => { walk(child, visit) })
+}
+// Parameter labels come from static arrays. Do not execute legacy callbacks.
+function variants(expression, source) {
+  while (ts.isAsExpression(expression)) expression = expression.expression
+  const key = expression.getText()
+  const labels = name => {
+    const found = source.statements.flatMap(s => ts.isVariableStatement(s)
+      ? [...s.declarationList.declarations] : []).find(d => d.name.getText() === name)
+    return found.initializer.elements.map(e => e.elements[0].text)
+  }
+  if (key.startsWith('[...keyRevocations')) return ['key','server'].flatMap(n =>
+    labels(n + 'Revocations').map(l => n + ' ' + l))
+  if (key.startsWith('serverRevocations.filter')) return labels('serverRevocations').filter(l => key.includes("'" + l + "'"))
+  if (key.endsWith('Revocations')) return labels(key)
+  if (!ts.isArrayLiteralExpression(expression)) throw Error('Unresolved variants ' + key)
+  return expression.elements.map(e => {
+    const v = ts.isArrayLiteralExpression(e) ? e.elements[0] : e
+    return ts.isStringLiteral(v) ? v.text : v.getText()
+  })
+}
+const cases = []
+const scripts = []
+for (const [file, source] of sources) {
+  const script = file.startsWith('scripts/')
+  const name = file.replace(/^(tests|scripts)\//, '').replace(/(?:\.test)?\.ts$/, '')
+  const line = n => source.getLineAndCharacterOfPosition(n.getStart()).line + 1
+  const calls = new Set()
+  let assertions = 0
+  let tests = 0
+  walk(source, node => {
+    if (!ts.isCallExpression(node)) return
+    const callee = node.expression.getText()
+    if (/^(?:expect|assert(?:\.\w+)?)$/.test(callee)) assertions++
+    if (bindings.has(callee)) calls.add(callee)
+    if (!/^(?:test|it|signupTest)$/.test(callee) && !(ts.isCallExpression(node.expression)
+      && /^test\.(?:if|skipIf|each)$/.test(node.expression.expression.getText()))) return
+    const [title, body] = node.arguments
+    if (!body) throw Error(file + ':' + line(node))
+    const checks = new Set()
+    let count = 0
+    walk(body, n => {
+      if (!ts.isCallExpression(n)) return
+      const fn = n.expression.getText()
+      if (bindings.has(fn)) checks.add(fn)
+      if (/^(?:expect|assert(?:\.\w+)?)$/.test(fn)) count++
+    })
+    let axes = []
+    for (let p = node.parent; p; p = p.parent) {
+      if (ts.isForOfStatement(p)) axes.unshift(variants(p.expression, source))
+    }
+    if (callee.startsWith('test.each')) axes.push(variants(node.expression.arguments[0],source))
+    const params = axes.reduce((rows, axis) => rows.flatMap(r => axis.map(v => [...r,v])), [[]])
+    tests++
+    if (!script) {
+      for (const row of params) {
+        const label = title.text ?? title.getText().slice(1,-1)
+        cases.push({ id: name + ':' + line(node), label, params: row.join(' / '),
+          count, checks: [...checks], body: body.getText() })
+      }
+    }
+  })
+  if (!script && !tests) throw Error('No cases ' + file)
+  if (script) {
+    for (const m of source.text.matchAll(/export\s+(?:async )?function\s+(verify\w+)/g)) {
+      if (bindings.has(m[1])) calls.add(m[1])
+    }
+    scripts.push({file, tests, assertions, calls: [...calls]})
+  }
+}
+if (scripts.length !== 98 || new Set(cases.map(c => c.id.split(':')[0])).size !== 200) throw Error('Inventory mismatch')
+
+// Keep explicit decisions separate from search results. A search hit can never
+// promote an item to covered. Validate named tests against the current tree.
+const rust = git(['ls-files', 'native/src/*.rs']).toString().trim().split('\n')
+const targets = new Map()
+const words = text => new Set(text.replace(/([a-z])([A-Z])/g,'$1 $2').toLowerCase()
+  .split(/[^a-z0-9]+/).filter(w => w.length>2 && !/^(?:test|native|tests|the|and|with|for|that|from|are|has|but|can|when|without|does|not|its|let|assert|true|false|new|json|unwrap|use|super|mut|await|async|into|none|some|value|default|expect|const|this|only|return)$/.test(w)))
+const freq = new Map()
+for (const path of rust) {
+  const lines=readFileSync(path,'utf8').replaceAll('\r','').split('\n')
+  for (let i=0;i<lines.length;i++) {
+    if (!/^\s*#\[(tokio::)?test(?:\(|\])/.test(lines[i])) continue
+    let j=i
+    while (j<i+10 && j<lines.length && !/\bfn\s+(\w+)/.test(lines[j])) j++
+    const fn=lines[j]?.match(/\bfn\s+(\w+)/)?.[1]
+    if (!fn || j>=i+10) continue
+    const indent=lines[j].match(/^\s*/)[0]
+    let end=j+1
+    while (end<lines.length && end<j+400 && !lines[end].startsWith(indent+'}')) end++
+    const name=words(fn+' '+path.slice(11,-3).split('/').pop())
+    const body=words(lines.slice(j,end).join(' '))
+    for(const word of body) freq.set(word,(freq.get(word)??0)+1)
+    targets.set(path.slice(11)+':'+(j+1),{fn,body,name})
+  }
+}
+function candidate(c) {
+  const title=words(c.id+' '+c.label)
+  const terms=words(c.body)
+  let top=0, hit=''
+  for (const [location,t] of targets) {
+    let score=0, matches=0
+    for(const w of title) if(t.name.has(w)||t.body.has(w)) {
+      score+=(t.name.has(w)?2:1)*Math.log(1+targets.size/(1+(freq.get(w)??0)))
+      matches++
+    }
+    if(matches<2) continue
+    for(const w of terms) if(t.body.has(w)) score+=0.18*Math.log(1+targets.size/(1+freq.get(w)))
+    if(score>top){top=score;hit=location+' '+t.fn}
+  }
+  return hit
+}
+const decisions = new Map()
+function tested(status,fn,ids) {
+  const found=[...targets].filter(([,t])=>t.fn===fn)
+  if (found.length!==1) throw Error('Rust target not unique: '+fn)
+  for(const id of ids.split(' ')) {
+    if(!cases.some(c=>c.id===id)||decisions.has(id)) throw Error('Invalid mapping '+id)
+    decisions.set(id,[status,found[0][0]+' '+fn])
+  }
+}
+tested('ported','collect_preserves_line_endings_across_chunks','sse-framing:13')
+tested('ported','relay_preserves_protocol_across_line_endings','sse-framing:27')
+tested('ported','interleaved_choices_keep_independent_text_and_finish_reasons','sse-framing:33')
+tested('ported','current_password_checks_share_login_failures_and_clear_only_on_commit','password-throttle:10 password-throttle:21 password-throttle:30 password-throttle:41')
+tested('ported','protect_last_provider_exit_including_legacy_and_paused_pins','direct-off:56')
+tested('partial','protect_last_provider_exit_including_legacy_and_paused_pins','provider-routes:118')
+tested('ported','active_and_last_permanent_exits_cannot_be_disabled','direct-off:28')
+tested('partial','active_and_last_permanent_exits_cannot_be_disabled','direct-off:36')
+tested('partial','remove_spare_exit_from_pins_but_keep_mcp_route','provider-routes:128')
+tested('ported','pinned_order_refusal_and_legacy_backup_scope','provider-routes:17')
+tested('partial','pinned_order_refusal_and_legacy_backup_scope','provider-routes:25 provider-routes:48 provider-routes:78 provider-routes:86')
+tested('partial','generates_and_stores_ids_and_normalizes_provider_routes','provider-routes:103')
+tested('partial','pinned_spread_preview_excludes_paused_and_unlisted_routes','provider-routes:69 provider-routes:140')
+tested('partial','shared_relays_respect_provider_lists_and_independent_limits','provider-routes:93')
+tested('covered','legacy_aliases_match_exactly_and_invalid_kinds_stay_qualified','model-grant-metadata:86 model-grant-metadata:155')
+tested('partial','catalog_collisions_do_not_change_retained_grants_after_reload','model-grant-metadata:28 model-grant-metadata:36 model-grant-metadata:48 model-grant-metadata:59 model-grant-metadata:71 model-grant-metadata:127 model-grant-metadata:136 model-grant-metadata:146')
+tested('partial','edits_reject_untrusted_grant_metadata_and_remove_stale_kinds','model-grant-metadata:96 model-grant-metadata:108 model-grant-metadata:118')
+tested('ported','matches_legacy_node_password_vector','native-kdf-crypto:17')
+tested('partial','legacy_node_envelope_opens_and_rejects_wrong_password','native-kdf-crypto:29')
+tested('partial','seals_opens_strips_admin_and_ephemeral_routes','backup:18')
+tested('partial','readyz_settings_validation_and_backup_roundtrip_work_on_real_vault','backup:35')
+tested('ported','performance_weights_tokens_by_time_and_omits_empty_minutes','metrics-route:83')
+tested('ported','uptime_uses_observed_minutes_and_separates_provider_failures','metrics-route:100')
+tested('partial','usage_windows_labels_and_ties','usage:8 usage:23')
+tested('ported','access_checks_expiry_budget_identity_and_dashboard_authority','mcp-access-policy:5')
+tested('partial','exact_consent_and_key_grants_intersect','mcp-access-policy:17')
+tested('partial','program_preserves_literal_arguments_and_working_directory','mcp-program:4 mcp-program:16')
+tested('partial','retirement_is_idempotent_and_preserves_external_clients','retired-workspace:5')
+tested('partial','model_loopback','model-writer:19 model-writer:39')
+tested('partial','catalog_preferences_and_cooldowns_survive_concurrent_provider_refresh','catalog-reconciliation:22')
+tested('ported','multi_attempt_rollup_is_atomic_and_rejects_duplicate_debits','activity-transaction:6')
+tested('ported','upstream_error_stops_before_success_in_same_or_next_chunk','stream-backpressure:35')
+tested('partial','idle_timeout_closes_each_protocol_with_one_failure','stream-timeout-error:25 stream-timeout-error:29 stream-timeout-error:33 stream-timeout-error:37 stream-backpressure:104')
+tested('partial','disabled_direct_and_server_pins_never_fall_through','direct-off:49 direct-off:61 mcp-native-route:5')
+tested('partial','handles_mcp_initialize_list_and_disabled_tool_rejection','mcp-revocation:125')
+tested('partial','handles_mcp_initialize_list_and_disabled_tool_rejection','mcp-revocation:68')
+tested('partial','revoked_while_initializing_never_sends_the_tool_call','mcp-revocation:76 mcp-revocation:106')
+tested('partial','relay_does_not_follow_redirect_or_forward_private_headers','relay-redirect:13 relay-redirect:30')
+tested('partial','relay_targets_are_public_https_domains_only','relay-reach:6')
+tested('partial','remove_spare_exit_from_pins_but_keep_mcp_route','relay-manage:48')
+tested('partial','unavailable_and_tried_rows_do_not_take_turns','network-choice:10')
+tested('partial','pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal','proxy-engine:47')
+tested('partial','kilo_refresh_reconciles_only_successful_catalogs','catalog-reconciliation:43 catalog-reconciliation:47')
+const kiloTest = decisions.get('catalog-reconciliation:43')[1]
+const casesTable = cases.map(c=>{
+  let verdict=decisions.get(c.id)
+  if (c.params==='kilo' && /^catalog-reconciliation:(22|32|37)$/.test(c.id))
+    verdict=[c.id.endsWith(':37')?'ported':'partial',kiloTest]
+  if (/^mcp-revocation:(68|76)$/.test(c.id) && /budget|same-ID/.test(c.params)) verdict=undefined
+  if (!verdict && c.checks.length) verdict=['partial','adapter_contracts / '+c.checks.map(f=>f+' ('+bindings.get(f)+')').join(', ')]
+  if(!verdict && (/^(?:internal-bridge|test-isolation-regressions|vault-client):/.test(c.id)
+      || (c.body.includes('Invalid native') && /^rejects (?:invalid|malformed) native/.test(c.label))))
+    verdict=['obsolete','Removed worker, TS test harness or DLL client validation']
+  return [c.id,c.params,c.label,c.count,...(verdict??['unverified','']),verdict?'':candidate(c)]
+})
+
+const extraScripts = {
+  'catalog-replies.fixture':'catalog_parity / scripted worker responses retired',
+  'check-mcp-program':'supervisor_pipe_environment_and_tree / ignored until launch approved',
+  'compatible-loopback.test':'compatible_redirect_drops_credentials_and_refuses_chat_replay',
+  'opencode-production.fixture':'adapter_contracts / worker injection retired',
+  'pool-selection.fixture':'pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal',
+  'preview-reference.fixture':'provider_route_policy_controls_real_socks_destinations / preview only partially checked',
+  'reference/access-smoke':'serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow',
+  'reference/dispatch-smoke':'dispatch_parity',
+  'reference/mail-contract':'obsolete / worker-only TypeScript type compatibility',
+  'reference/routing-smoke':'routing_parity',
+  'reference/token-smoke':'input_loopback / token accounting still requires review',
+  'vault-contract':'vault_parity / disk commit and rollback tests',
+  'vault-reader.fixture':'offline_provider_snapshot',
+  'verify-pool':'pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal'
+}
+const scriptTable = scripts.map(s=>{
+  const id=s.file.slice(8,-3)
+  const ref = id.match(/^(\w+)-reference\.test$/)
+  const link = extraScripts[id] || (ref ? (ref[1]==='metrics'?'offline_metrics_parity':ref[1]+'_parity') :
+    s.calls.length ? 'adapter_contracts / '+s.calls.map(f=>f+' ('+bindings.get(f)+')').join(', '):'')
+  if(!link) throw Error('Unassigned script '+id)
+  const action = link.startsWith('obsolete') ? 'obsolete':'partial'
+  return [s.file,s.tests,s.assertions,action,link]
+})
+function report(name,header,rows,index) {
+  const file='docs/'+name+'.tsv'
+  const out=[header,...rows].map(row=>row.map(v=>(String(v).replace(/[\t\r\n]+/g,' ').trim() || '-')).join('\t')).join('\n')+'\n'
+  if(process.argv.includes('--write')) writeFileSync(file,out)
+  else if(readFileSync(file,'utf8').replaceAll('\r\n','\n')!==out) throw Error('Outdated '+file)
+  const counts={}
+  for(const row of rows) counts[row[index]]=(counts[row[index]]??0)+1
+  console.log(file,rows.length,counts)
+}
+console.log(new Set(cases.map(c=>c.id)).size,'test declarations,',targets.size,'Rust test locations')
+report('RETIRED-CASES',['Source and line','Parameters','Legacy test','Direct assertion sites','Verdict','Evidence','Unverified search hint'],casesTable,4)
+report('RETIRED-TOOLS',['File','Test declarations','Direct assertion sites','Verdict','Replacement or remaining gap'],scriptTable,3)
