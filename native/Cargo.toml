@@ -3,8 +3,10 @@ name = "polygate-v2"
 version = "2.0.0"
 edition = "2024"
 license = "AGPL-3.0-only"
-[lib]
+# Optional contract fixture. Normal cargo builds emit only the gateway.
+[[example]]
 name = "polygate_vault"
+test = true
 path = "src/vault_bridge.rs"
 crate-type = ["cdylib"]
 

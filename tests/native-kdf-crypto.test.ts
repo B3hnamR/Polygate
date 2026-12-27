@@ -10,7 +10,7 @@ import {
   verifyPasswordNative,
 } from '../backend/kdf-crypto';
 
-const dllPath = join(import.meta.dir, '..', 'native', 'target', 'debug', 'polygate_vault.dll');
+const dllPath = join(import.meta.dir, '..', 'native', 'target', 'debug', 'examples', 'polygate_vault.dll');
 const hasDll = existsSync(dllPath);
 
 describe('native scrypt KDF and AES-256-GCM backup crypto', () => {
