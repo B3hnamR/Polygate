@@ -907,19 +907,22 @@ pub async fn try_handle(
                 || cfg_standby_target(&current),
                 |n| (n as usize).clamp(MIN_STANDBY_TARGET, MAX_STANDBY_TARGET),
             );
-            let _ = crate::storage::update_settings(dir, |s| {
-                if let Some(root) = s.as_object_mut() {
-                    root.insert(
-                        "psiphonOpencodePool".into(),
-                        json!({
-                            "enabled": want_enabled,
-                            "size": want_size,
-                            "standbyTarget": want_target,
-                        }),
-                    );
-                }
-                Ok::<_, ()>(())
-            });
+            let save = |enabled: bool| {
+                crate::storage::update_settings(dir, |s| {
+                    let root = s.as_object_mut().ok_or(())?;
+                    root.insert("psiphonOpencodePool".into(), json!({
+                        "enabled": enabled, "size": want_size, "standbyTarget": want_target,
+                    }));
+                    Ok::<_, ()>(())
+                })
+            };
+            let storage_error = || super::direct::json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"ok":false,"error":"Could not save Psiphon pool settings. Check the vault and available disk space."}),
+            );
+            if !matches!(save(want_enabled), Ok(Ok(()))) {
+                return Some(storage_error());
+            }
             if want_enabled {
                 let was_running = is_active();
                 if was_running {
@@ -933,19 +936,9 @@ pub async fn try_handle(
                     }
                     wake_notify().notify_one();
                 } else if let Err(err) = start_background(state.clone()) {
-                    let _ = crate::storage::update_settings(dir, |s| {
-                        if let Some(root) = s.as_object_mut() {
-                            root.insert(
-                                "psiphonOpencodePool".into(),
-                                json!({
-                                    "enabled": false,
-                                    "size": want_size,
-                                    "standbyTarget": want_target,
-                                }),
-                            );
-                        }
-                        Ok::<_, ()>(())
-                    });
+                    if !matches!(save(false), Ok(Ok(()))) {
+                        return Some(storage_error());
+                    }
                     return Some(super::direct::json_response(
                         StatusCode::BAD_REQUEST,
                         json!({ "ok": false, "error": err }),

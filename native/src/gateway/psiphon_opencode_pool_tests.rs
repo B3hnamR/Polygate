@@ -404,6 +404,15 @@ async fn status_and_toggle_http_routes_validate_and_persist() {
         MIN_STANDBY_TARGET
     );
 
+    // A missing vault must never be reported as a successful update.
+    let mut broken = st.clone();
+    broken.backend.state_dir = st.backend.state_dir.join("missing");
+    let failed = try_handle(
+        &broken, &Method::POST, "/admin/psiphon/opencode-pool/toggle",
+        Body::from(r#"{"enabled":false}"#),
+    ).await.unwrap();
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
     // Rotate/retry while stopped return 409 Conflict.
     for path in [
         "/admin/psiphon/opencode-pool/rotate",
