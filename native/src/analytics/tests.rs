@@ -82,3 +82,82 @@ async fn summary_preserves_time_bounds_percentiles_and_failure_groups() {
     assert_eq!(day["requests"], 6);
     assert_eq!(day["hourly"][1]["hour"], 50 * HOUR);
 }
+
+#[tokio::test]
+async fn performance_weights_tokens_by_time_and_omits_empty_minutes() {
+    let db = fixture().await;
+    let now = 1_800_000_000_000_i64;
+    for (ago, status, ms, output) in [
+        (0, 200, 1000, 20),
+        (0, 200, 3000, 20),
+        (0, 500, 7000, 100),
+        (60000, 200, 50, 0),
+        (-1, 200, 1, 1),
+        (1800000, 200, 1, 1),
+    ] {
+        sqlx::query("INSERT INTO requests VALUES(?,'m',?,?,?,0)")
+            .bind(now - ago)
+            .bind(ms)
+            .bind(output)
+            .bind(status)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+    let mut out = json!({});
+    history(&db, now, &mut out).await.unwrap();
+    let rows = out["performance"].as_array().unwrap();
+    assert_eq!(rows.len(), 30);
+    assert_eq!(
+        rows[29],
+        json!({"time":now,"requests":2,"latency":2000,"speed":10.0})
+    );
+    assert_eq!(
+        rows[28],
+        json!({"time":now-MINUTE,"requests":1,"latency":50,"speed":null})
+    );
+    assert_eq!(
+        rows[0],
+        json!({"time":now-29*MINUTE,"requests":0,"latency":null,"speed":null})
+    );
+}
+
+#[tokio::test]
+async fn uptime_uses_observed_minutes_and_separates_provider_failures() {
+    let db = fixture().await;
+    let now = 1_800_000_000_000_i64;
+    for (ago, status, fault, provider) in [
+        (0_i64, 200, 0, "a"),
+        (0, 503, 1, "a"),
+        (1, 499, 1, "a"),
+        (2, 429, 0, "a"),
+        (60, 502, 1, "a"),
+        (1439, 200, 0, "a"),
+        (1440, 200, 0, "a"),
+        (0, 503, 1, "b"),
+    ] {
+        sqlx::query("INSERT INTO requests VALUES(?,?,50,0,?,?)")
+            .bind(now - ago * MINUTE)
+            .bind(provider)
+            .bind(status)
+            .bind(fault)
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+    let mut out = json!({});
+    history(&db, now, &mut out).await.unwrap();
+    let a = &out["providerHistory"][0];
+    let b = &out["providerHistory"][1];
+    assert_eq!(a["provider"], "a");
+    assert_eq!(a["healthy"], 2);
+    assert_eq!(a["observed"], 3);
+    assert_eq!(a["hours"].as_array().unwrap().len(), 24);
+    for (i, healthy) in [(0, 1), (22, 0), (23, 1)] {
+        assert_eq!(a["hours"][i]["healthy"], healthy);
+        assert_eq!(a["hours"][i]["observed"], 1);
+    }
+    assert_eq!(b["provider"], "b");
+    assert_eq!(b["healthy"], 0);
+    assert_eq!(b["observed"], 1);
+}
