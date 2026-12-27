@@ -228,6 +228,10 @@ tested('ported','restored_pool_distinguishes_local_and_remote_dns','proxy-safety
 tested('ported','socks4a_domain_and_literal_have_distinct_wire_forms','proxy-safety:165')
 tested('ported','socks5_ipv4_mapped_ipv6_retains_all_sixteen_octets','network-regressions:293')
 tested('ported','tls_separators_preserve_peers_without_exposing_login_fragments','proxy-safety:101')
+tested('ported','unique_aliases_repair_only_missing_matching_fields','toolargs:22 toolargs:25 toolargs:29 toolargs:32 toolargs:35 toolargs:38 toolargs:41')
+tested('ported','raw_text_and_optional_tools_keep_bytes','toolargs:45 toolargs:103')
+tested('ported','fragmented_args_flush_before_finish_and_at_eof','toolargs:60 toolargs:73 toolargs:99')
+tested('ported','parallel_and_inline_calls_keep_indices_order_and_usage','toolargs:77 toolargs:86')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
