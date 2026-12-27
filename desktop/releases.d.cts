@@ -1,9 +1,5 @@
-export type UpdateKind = 'windows' | 'linux' | 'docker' | 'manual';
-export type UpdateState = {
-  currentVersion: string; latestVersion: string; available: boolean; releaseUrl: string; checkedAt: number;
-  status: 'idle' | 'checking' | 'current' | 'available' | 'error' | 'downloading' | 'installing';
-  error: string; kind: UpdateKind; canInstall: boolean; progress?: number;
-};
+import type { UpdateKind, UpdateState } from '../shared/contracts/updates';
+export type { UpdateKind, UpdateState };
 export type ReleaseAsset = { name: string; url: string; size: number; digest?: string };
 export type ReleaseInfo = { version: string; url: string; assets: ReleaseAsset[] };
 export const REPO: string;

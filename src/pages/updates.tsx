@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ArrowDownToLine, Check, Copy, ExternalLink, Loader2, RefreshCw, X } from 'lucide-react';
 import { api } from '../api';
 import { Button } from '../ui';
-import type { UpdateState } from '../../desktop/releases.cjs';
+import type { UpdateState } from '../../shared/contracts/updates';
 
 type DesktopUpdates = {
   getState(): Promise<UpdateState>; check(): Promise<UpdateState>; install(): Promise<UpdateState>; cancel?(): Promise<UpdateState>;
