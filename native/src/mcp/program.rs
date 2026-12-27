@@ -195,3 +195,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "supervisor_test.rs"]
+mod supervisor_test;
