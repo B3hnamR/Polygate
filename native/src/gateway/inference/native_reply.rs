@@ -32,12 +32,13 @@ pub(super) enum Ending {
 
 pub(super) type OnEnd = Box<dyn FnOnce(Ending, Usage) + Send>;
 
-/// Line-based observer: bytes pass through unchanged unless a tool guard has to
+/// Line-based observer: normalize SSE endings before a tool guard may
 /// restore names. It holds partial lines so split UTF-8 survives framing.
 pub(super) struct Observer {
     pub(super) on_text: Option<Box<TextSink>>,
     pub(super) on_reasoning: Option<Box<TextSink>>,
     public_model:Option<String>,
+    endings: crate::protocol::sse::LineEndings,
     line: Vec<u8>,
     guard: Option<ToolGuard>,
     asked: usize,
@@ -62,6 +63,7 @@ impl Observer {
             on_text: None,
             on_reasoning: None,
             public_model:None,
+            endings: Default::default(),
             line: Vec::new(),
             guard,
             asked: asked.max(1),
@@ -187,6 +189,7 @@ impl Observer {
 
     pub fn push(&mut self, bytes: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(bytes.len());
+        let bytes = self.endings.normalize(bytes);
         for part in bytes.split_inclusive(|b| *b == b'\n') {
             if self.stopped() {
                 break;
@@ -577,3 +580,7 @@ async fn chat_relay_reports_public_model_in_sse(){
  let result=std::str::from_utf8(&bytes).unwrap();
  assert!(result.contains("p/model")&&!result.contains("remote"));
 }
+
+#[cfg(test)]
+#[path = "framing_tests.rs"]
+mod framing_tests;

@@ -1,10 +1,41 @@
-//! The worker normalizes CR/LF before relaying chat chunks. Hold bytes until
+//! Normalize SSE line breaks and hold bytes until
 //! a complete data event so split UTF-8 code points survive network framing.
 use super::{Format, completions::completion, transcript::Transcript};
 use serde_json::Value;
 
+/// EventSource accepts LF, CR and CRLF, including CRLF split between reads.
+/// A trailing CR completes a line immediately. Suppress only the following LF.
+#[derive(Default)]
+pub(crate) struct LineEndings {
+    after_cr: bool,
+}
+
+impl LineEndings {
+    pub(crate) fn normalize<'a>(&mut self, mut bytes: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        if bytes.is_empty() {
+            return bytes.into();
+        }
+        if self.after_cr {
+            bytes = bytes.strip_prefix(b"\n").unwrap_or(bytes);
+            self.after_cr = false;
+        }
+        if !bytes.contains(&b'\r') {
+            return bytes.into();
+        }
+        let mut out = Vec::with_capacity(bytes.len());
+        for &b in bytes {
+            if !(self.after_cr && b == b'\n') {
+                out.push(if b == b'\r' { b'\n' } else { b });
+            }
+            self.after_cr = b == b'\r';
+        }
+        out.into()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Decoder {
+    endings: LineEndings,
     line: Vec<u8>,
     data: Vec<u8>,
     done: bool,
@@ -42,6 +73,7 @@ impl Decoder {
         if let Some(t) = &mut self.transcript {
             t.begin(model, &mut out);
         }
+        let bytes = self.endings.normalize(bytes);
         for part in bytes.split_inclusive(|b| *b == b'\n') {
             if self.done {
                 break;
@@ -68,9 +100,6 @@ impl Decoder {
     }
 
     fn consume(&mut self, model: &str, out: &mut Vec<u8>) {
-        if self.line.last() == Some(&b'\r') {
-            self.line.pop();
-        }
         if self.line.is_empty() {
             self.emit(model, out);
         } else if let Some(payload) = self.line.strip_prefix(b"data:") {
