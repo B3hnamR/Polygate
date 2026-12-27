@@ -36,7 +36,13 @@ function imports(file, runtime) {
     const base = path.join(path.dirname(file), node.text)
     const candidates = [base, base.replace(/\.js$/, '.ts'), ...['.ts', '.tsx', '.js', '.mjs', '.json', '/index.ts', '/index.tsx'].map(ext => base + ext)]
     const target = candidates.find(name => files.has(name))
-    if (target) refs.add(target)
+    if (target) {
+      refs.add(target)
+      if (!runtime && target.endsWith('.cjs')) {
+        const declaration = target.replace(/\.cjs$/, '.d.cts')
+        if (files.has(declaration)) refs.add(declaration)
+      }
+    }
     else if (base.startsWith('backend/')) throw Error(`Unresolved import from ${file}: ${node.text}`)
   }
   function visit(node) {
@@ -54,7 +60,7 @@ const backend = [...files].filter(f => f.startsWith('backend/'))
 const roots = {
   dashboard: ['src/'],
   types: ['src/'],
-  linux: ['backend/main.ts', 'backend/manage.ts'],
+  legacy: ['backend/main.ts', 'backend/manage.ts'],
   checks: ['scripts/', 'tests/'],
 }
 const usage = new Map(backend.map(f => [f, []]))
@@ -67,6 +73,12 @@ for (const [label, entries] of Object.entries(roots)) {
     for (const ref of imports(file, label === 'dashboard')) trace(ref)
   }
   for (const file of files) if (entries.some(e => e.endsWith('/') ? file.startsWith(e) : file === e)) trace(file)
+}
+// A type-only import used to pull the legacy server into dashboard checks.
+const allowed = new Set(['backend/providers/zai/reasoning.ts', 'backend/providers/zai/guidance.json'])
+for (const [file, groups] of usage) {
+  if (groups.includes('dashboard') && !allowed.has(file)) throw Error('New dashboard runtime dependency: ' + file)
+  if (groups.includes('types') && file !== 'backend/types.ts') throw Error('New dashboard type dependency: ' + file)
 }
 const totals = new Map()
 for (const [file, groups] of usage) {
