@@ -79,3 +79,68 @@ async fn preserves_failure_details_and_latest_fifty_successes() {
     .unwrap();
     assert_eq!(result, (54, 51, 1));
 }
+
+#[tokio::test]
+async fn multi_attempt_rollup_is_atomic_and_rejects_duplicate_debits() {
+    let mut db = db().await;
+    let mut last = 0;
+    let request = || {
+        let mut item = entry(1, NOW, 200);
+        let row = &mut item.row;
+        row.model = "second".into();
+        row.route = "final".into();
+        row.input = 12;
+        row.output = 4;
+        row.spent = vec![
+            Attempt {
+                model: "first".into(),
+                route: "failed".into(),
+                input: 5,
+                output: 1,
+            },
+            Attempt {
+                model: "second".into(),
+                route: "final".into(),
+                input: 7,
+                output: 3,
+            },
+        ];
+        item
+    };
+    db.execute("CREATE TRIGGER stop_account BEFORE INSERT ON usage_accounts_daily BEGIN SELECT RAISE(ABORT,'disk error'); END").await.unwrap();
+    let error = request().commit(&mut db, &mut last).await.unwrap_err();
+    assert!(error.to_string().contains("disk error"));
+    for table in [
+        "requests",
+        "usage_daily",
+        "usage_hourly",
+        "usage_keys_daily",
+        "usage_accounts_daily",
+    ] {
+        let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
+        assert_eq!(n, 0, "{table}");
+    }
+    db.execute("DROP TRIGGER stop_account").await.unwrap();
+    request().commit(&mut db, &mut last).await.unwrap();
+    let rows: Vec<(String, String, i64, i64, i64)> =
+        sqlx::query_as("SELECT model,route,requests,input,output FROM usage_daily ORDER BY model")
+            .fetch_all(&mut db)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("first".into(), "failed".into(), 0, 5, 1),
+            ("second".into(), "final".into(), 1, 7, 3)
+        ]
+    );
+    assert!(request().commit(&mut db, &mut last).await.is_err());
+    let totals: (i64, i64, i64) = sqlx::query_as("SELECT requests,input,output FROM usage_hourly")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(totals, (1, 12, 4));
+}
