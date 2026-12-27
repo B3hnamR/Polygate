@@ -52,6 +52,14 @@ pub fn serve(
         .management
         .take()
         .ok_or("Management requires the native gateway")?;
+    bind(dir, router, &gateway.token)
+}
+
+fn bind(
+    dir: &Path,
+    router: axum::Router,
+    token: &str,
+) -> Result<tokio::task::JoinHandle<std::io::Result<()>>> {
     let socket = dir.join("control.sock");
     if let Ok(meta) = socket.symlink_metadata() {
         if !meta.file_type().is_socket() {
@@ -60,7 +68,7 @@ pub fn serve(
         fs::remove_file(&socket)?;
     }
     let listener = tokio::net::UnixListener::bind(&socket)?;
-    let mut auth = HeaderValue::from_str(&format!("Bearer {}", gateway.token))?;
+    let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))?;
     auth.set_sensitive(true);
     let local = router.layer(middleware::from_fn(move |mut req: Request, next: Next| {
         let auth = auth.clone();
@@ -84,6 +92,39 @@ pub fn serve(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    #[tokio::test]
+    async fn only_local_management_paths_receive_service_authorization() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("profile");
+        private_profile(&dir).unwrap();
+        let router = axum::Router::new().fallback(|headers: axum::http::HeaderMap| async move {
+            assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture");
+            "ok"
+        });
+        let socket = dir.join("control.sock");
+        fs::write(&socket, b"preserve").unwrap();
+        assert!(bind(&dir, router.clone(), "fixture").is_err());
+        assert_eq!(fs::read(&socket).unwrap(), b"preserve");
+        fs::remove_file(&socket).unwrap();
+        let server = bind(&dir, router, "fixture").unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .unix_socket(socket)
+            .timeout(std::time::Duration::from_secs(3))
+            .build()
+            .unwrap();
+        for (path, status) in [("/admin/settings", 200), ("/v1/models", 404)] {
+            let res = client
+                .get(format!("http://localhost{path}"))
+                .bearer_auth("other")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status().as_u16(), status);
+        }
+        server.abort();
+    }
+
     #[test]
     fn management_requires_private_directory_and_exclusive_writer() {
         let t = tempfile::tempdir().unwrap();
