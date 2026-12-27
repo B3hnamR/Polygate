@@ -3,7 +3,7 @@ import net from 'node:net';
 import tls from 'node:tls';
 import dns from 'node:dns/promises';
 import { readFileSync } from 'node:fs';
-import { isFixtureHost, preserveTestState } from './setup';
+import { isFixtureHost } from './setup';
 import { navigateUI } from '../scripts/ui-navigation.mjs';
 
 test('network guard accepts only literal loopback fixtures', () => {
@@ -32,17 +32,16 @@ test('a loopback redirect cannot escape through native fetch', async () => {
   finally { fixture.stop(true); }
 });
 
-test('file state restoration removes additions as well as restoring changed values', async () => {
-  const { settings, models, saveModel } = await import('../backend/state');
-  const enabled = settings.enabled, notify = settings.notify;
-  const restore = preserveTestState();
-  settings.enabled = !enabled; settings.notify = { webhookUrl: 'https://unconfigured.invalid' };
-  saveModel({ id: 'harness/restoration-fixture', upstreamId: 'restoration-fixture', providerId: 'harness', name: 'Fixture', context: 0, output: 0, tools: false, reasoning: false, state: 'unchecked', latency: 0, score: 50, priority: 100, failCount: 0, cooldownUntil: 0, checkedAt: 0, error: '' });
-  try {
-    restore();
-    expect(settings.enabled).toBe(enabled); expect(JSON.stringify(settings.notify)).toBe(JSON.stringify(notify));
-    expect(models.has('harness/restoration-fixture')).toBe(false);
-  } finally { restore(); }
+test('browser tools share the native temporary-profile fixture', () => {
+  for (const script of ['ui-scenarios', 'ui-crawl', 'verify-ui']) {
+    const source = readFileSync(new URL('../scripts/' + script + '.mjs', import.meta.url), 'utf8');
+    expect(source).toContain('startFixture(');
+    expect(source).toContain('await stopFixture(child)');
+    expect(source).not.toContain('backend/main.ts');
+  }
+  const fixture = readFileSync(new URL('../scripts/ui-fixture.mjs', import.meta.url), 'utf8');
+  expect(fixture).toContain("['--fixture']");
+  expect(fixture).toContain('child.stdin.end()');
 });
 
 test('UI harnesses fail closed and the crawler does not select controls by index', () => {

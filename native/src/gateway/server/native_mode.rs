@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 pub fn build_native_router(
     backend: Backend,
     keys: KeyGate,
+    background: bool,
 ) -> std::io::Result<Router> {
     let mut session_key = [0u8; 32];
     if let Ok(vk) = std::fs::read(backend.state_dir.join("vault.key"))
@@ -138,7 +139,7 @@ pub fn build_native_router(
         keys,
     };
     let bg_state = state.clone();
-    if spawn_bg && tokio::runtime::Handle::try_current().is_ok() {
+    if background && spawn_bg && tokio::runtime::Handle::try_current().is_ok() {
         tokio::spawn(super::native_probe_routes::schedule(state.clone()));
         let hydrate_metrics = state.metrics.clone();
         tokio::spawn(async move {
@@ -196,7 +197,7 @@ mod tests {
             url: "http://127.0.0.1:1".into(),
             client: reqwest::Client::new(),
         };
-        let _router = build_native_router(backend, KeyGate::default())
+        let _router = build_native_router(backend, KeyGate::default(), false)
             .unwrap();
     }
 }

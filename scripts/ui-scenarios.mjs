@@ -1,8 +1,8 @@
 // Drives the real UI through the forms a person uses (provider, models, playground, routes, keys, settings, relays, proxies) against a throwaway
-// gateway and a mock OpenAI-compatible server, and reports every step that fails. Usage: node scripts/ui-scenarios.mjs (after `bun run build:ui`)
-import { chromium, expect } from '@playwright/test'; import { spawn } from 'node:child_process'; import { mkdtempSync, rmSync } from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import http from 'node:http';
+// gateway and a mock OpenAI-compatible server, and reports every step that fails. Usage: node scripts/ui-scenarios.mjs (after `compiling the debug desktop host`)
+import { chromium, expect } from '@playwright/test'; import { startFixture, stopFixture } from './ui-fixture.mjs'; import http from 'node:http';
 import { navigateUI } from './ui-navigation.mjs';
-const state = mkdtempSync(path.join(os.tmpdir(), 'polygate-scen-')); const token = crypto.randomUUID();
+const token = crypto.randomUUID();
 let child, browser, mock; let failures = 0;
 try {
 mock = http.createServer((req, res) => { const chunks = []; req.on('data', d => chunks.push(d)); req.on('end', () => {
@@ -11,8 +11,9 @@ mock = http.createServer((req, res) => { const chunks = []; req.on('data', d => 
   if (body.stream) { res.write('data: ' + JSON.stringify({ id: 'x', choices: [{ index: 0, delta: { role: 'assistant', content: 'mock says hi' } }] }) + '\n\n'); res.write('data: ' + JSON.stringify({ id: 'x', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 4 } }) + '\n\ndata: [DONE]\n\n'); return res.end(); }
   res.end(JSON.stringify({ id: 'x', choices: [{ index: 0, message: { role: 'assistant', content: 'mock says hi' }, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 4 } })); }); });
 await new Promise(r => mock.listen(0, '127.0.0.1', r)); const mport = mock.address().port;
-child = process.env.PG_V2==='1' ? spawn(path.resolve('native/target/debug/polygate-v2.exe'),['--fixture'],{env:{...process.env,V2_TEST_TOKEN:token},windowsHide:true,stdio:['pipe','pipe','inherit']}) : spawn(process.env.BUN_EXE || 'bun', ['--preload', './tests/setup.ts', 'backend/main.ts'], { env: { ...process.env, POLYGATE_HARNESS: '1', POLYGATE_STATE: state, POLYGATE_NO_DISCOVERY: '1', POLYGATE_ADMIN_TOKEN: token, POLYGATE_PORT: '0', POLYGATE_HOST: '127.0.0.1', POLYGATE_UI_DIST: path.resolve(process.env.POLYGATE_UI_DIST || 'dist') }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-const port = await new Promise((resolve, reject) => { let b = ''; const timer = setTimeout(() => reject(new Error('Gateway startup timeout')), 30000); const fail = e => { clearTimeout(timer); reject(e); }; child.on('error', fail); child.on('exit', () => fail(new Error('Gateway exited before readiness'))); child.stdout.on('data', d => { b += d; const m = /"polygateReady":true,"port":(\d+)/.exec(b); if (m) { clearTimeout(timer); resolve(Number(m[1])); } }); });
+  const fixture = await startFixture(token);
+  child = fixture.child;
+  const port = fixture.port;
 browser = await chromium.launch(); const context = await browser.newContext({ viewport: { width: 1360, height: 1000 }, serviceWorkers: 'block' });
 await context.route('**/*', route => { const request = route.request(); const u = new URL(request.url()); if (u.origin !== `http://127.0.0.1:${port}` || (u.pathname.startsWith('/admin/surfshark/') && (request.method() !== 'GET' || u.pathname !== '/admin/surfshark/status')) || (request.method() !== 'GET' && /\/admin\/(?:https\/(?:apply|renew)|relays\/(?:deploy|update|delete)|warp\/|proxies\/scan)/.test(u.pathname))) { failures++; return route.abort('blockedbyclient'); } return route.continue(); });
 const page = await context.newPage();
@@ -370,8 +371,7 @@ failures += errs.length;
 } catch (error) { failures++; console.error(error); }
 finally {
   try { await browser?.close(); } catch (error) { failures++; console.error(error); }
-  if (child && child.exitCode === null) await new Promise(resolve => { child.once('exit', resolve); if(process.env.PG_V2==='1')child.stdin.end();else child.kill(); setTimeout(resolve, 5000).unref(); });
+  await stopFixture(child);
   if (mock) { mock.closeAllConnections(); await new Promise(resolve => mock.close(resolve)); }
-  try { rmSync(state, { recursive: true, force: true }); } catch (error) { failures++; console.error(error); }
 }
 process.exitCode = failures ? 1 : 0;

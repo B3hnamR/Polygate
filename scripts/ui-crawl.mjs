@@ -1,13 +1,9 @@
 // Read-only UI crawl. Controls are explicitly allowlisted, never selected by a stale index.
 // Usage: node scripts/ui-crawl.mjs (requires a built UI and Playwright Chromium).
 import { chromium } from '@playwright/test';
-import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { startFixture, stopFixture } from './ui-fixture.mjs';
 import { navigateUI } from './ui-navigation.mjs';
-const state = mkdtempSync(path.join(os.tmpdir(), 'polygate-crawl-'));
-const token = 'crawl-admin-token';
+const token = crypto.randomUUID();
 const problems = [], log = [];
 let child, browser, current = 'Sign in';
 const pages = ['Overview', 'Models', 'Chains', 'Providers', 'Relays', 'Routing', 'WARP', 'Surfshark', 'Playground', 'Requests', 'Proxies', 'Settings'];
@@ -36,13 +32,10 @@ async function exerciseControl(page, loc, control) {
   return errors;
 }
 try {
-  child = spawn(process.env.BUN_EXE || 'bun', ['--preload', './tests/setup.ts', 'backend/main.ts'], { env: { ...process.env, POLYGATE_HARNESS: '1', POLYGATE_STATE: state, POLYGATE_NO_DISCOVERY: '1', POLYGATE_ADMIN_TOKEN: token, POLYGATE_PORT: '0', POLYGATE_HOST: '127.0.0.1', POLYGATE_UI_DIST: path.resolve('dist') }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-  const port = await new Promise((resolve, reject) => {
-    let buf = ''; const timer = setTimeout(() => reject(new Error('gateway did not start')), 30000);
-    const fail = error => { clearTimeout(timer); reject(error); };
-    child.on('error', fail); child.on('exit', () => fail(new Error('gateway exited')));
-    child.stdout.on('data', d => { buf += d; const m = /"polygateReady":true,"port":(\d+)/.exec(buf); if (m) { clearTimeout(timer); resolve(Number(m[1])); } });
-  });
+  const fixture = await startFixture(token);
+  child = fixture.child;
+  const port = fixture.port;
+
   const base = `http://127.0.0.1:${port}`;
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1360, height: 900 }, serviceWorkers: 'block' });
@@ -99,10 +92,7 @@ try {
 } catch (error) { problems.push(`[${current}] ${error.stack || error}`); }
 finally {
   try { await browser?.close(); } catch (error) { problems.push(`browser cleanup: ${error}`); }
-  if (child && child.exitCode === null) {
-    await new Promise(resolve => { child.once('exit', resolve); child.kill(); setTimeout(resolve, 5000).unref(); });
-  }
-  try { rmSync(state, { recursive: true, force: true }); } catch (error) { problems.push(`state cleanup: ${error}`); }
+  await stopFixture(child);
 }
 console.log(log.join('\n'));
 console.log(problems.length ? `\nPROBLEMS (${problems.length}):\n${[...new Set(problems)].join('\n')}` : '\nno problems found');

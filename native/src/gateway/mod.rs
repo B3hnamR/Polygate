@@ -513,7 +513,7 @@ impl Gateway {
             url: format!("http://{address}"),
             client,
         };
-        let router = native_mode::build_native_router(backend, keys)?;
+        let router = native_mode::build_native_router(backend, keys, !fixture)?;
         #[cfg(all(unix, not(feature = "desktop")))]
         let management = Some(router.clone());
         native_tls_server::register_router(router.clone());

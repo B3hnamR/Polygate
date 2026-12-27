@@ -1,20 +1,21 @@
 import {chromium} from '@playwright/test';
 import assert from 'node:assert/strict';
-import {spawn,execFileSync} from 'node:child_process';
+import { startFixture, stopFixture } from './ui-fixture.mjs';
+import {execFileSync} from 'node:child_process';
 import {mkdtempSync,mkdirSync,rmSync,readFileSync,writeFileSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import http from 'node:http';
-import https from 'node:https';
 import {navigateUI} from './ui-navigation.mjs';
 const state=mkdtempSync(path.join(os.tmpdir(),'polygate-ui-'));const evidence=path.resolve('build/verification/ui');mkdirSync(evidence,{recursive:true});
-const adminToken='ui-verification-initial';const errors=[];let child,browser,base,page;
+const adminToken=crypto.randomUUID();const errors=[];let child,browser,base,page;
 const port=async()=>{const s=net.createServer();await new Promise(r=>s.listen(0,'127.0.0.1',r));const n=s.address().port;await new Promise(r=>s.close(r));return n;};
 const webhook=http.createServer((req,res)=>{req.resume();req.on('end',()=>{webhook.received=true;res.writeHead(204);res.end();});});await new Promise(r=>webhook.listen(0,'127.0.0.1',r));
 try{
- child=spawn(process.env.BUN_EXE||'bun',['--preload','./tests/setup.ts','backend/main.ts'],{windowsHide:true,env:{...process.env,POLYGATE_HARNESS:'1',POLYGATE_STATE:state,POLYGATE_ADMIN_TOKEN:adminToken,POLYGATE_NO_DISCOVERY:'1',POLYGATE_PUBLIC_IP:'198.51.100.20',POLYGATE_HOST:'127.0.0.1',POLYGATE_UI_DIST:path.resolve('dist'),POLYGATE_PORT:'0',POLYGATE_PROXY_EXE:path.join(state,'not-bundled.exe')},stdio:['ignore','pipe','pipe']});
- base=await new Promise((resolve,reject)=>{let b='';const t=setTimeout(()=>reject(Error('UI gateway startup timeout')),15000);const fail=e=>{clearTimeout(t);reject(e);};child.on('error',fail);child.on('exit',()=>fail(Error('UI gateway exited before readiness')));child.stdout.on('data',c=>{b+=String(c);for(const line of b.split('\n')){try{const x=JSON.parse(line);if(x.polygateReady){clearTimeout(t);resolve('http://127.0.0.1:'+x.port);}}catch{}}});});
+ const fixture=await startFixture(adminToken);
+ child=fixture.child;
+ base='http://127.0.0.1:'+fixture.port;
   browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width:1440,height:980},ignoreHTTPSErrors:true,serviceWorkers:'block'});await context.route('**/*',route=>{const request=route.request(),u=new URL(request.url());if(u.pathname.startsWith('/admin/surfshark/')&&(request.method()!=='GET'||u.pathname!=='/admin/surfshark/status')){errors.push('Blocked unsafe Surfshark request: '+request.method()+' '+u.pathname);return route.abort('blockedbyclient');}if(!['127.0.0.1','[::1]'].includes(u.hostname)){errors.push('Blocked external browser request: '+u.href);return route.abort('blockedbyclient');}return route.continue();});page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
  let expectedLoginFailure=true;page.on('response',r=>{if(r.status()<400)return;if(expectedLoginFailure&&r.status()===401&&new URL(r.url()).pathname==='/admin/login'){expectedLoginFailure=false;return;}errors.push(`HTTP ${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`);});
  await page.goto(base);await page.getByLabel('Password',{exact:true}).fill('incorrect');await page.getByRole('button',{name:'Sign in',exact:true}).click();await page.getByRole('alert').filter({hasText:/^Incorrect password$/}).waitFor();assert.equal(expectedLoginFailure,false);
@@ -45,5 +46,5 @@ try{
  const response=await context.request.post(target+'admin/session',{headers:{authorization:'Bearer '+adminToken,'content-type':'application/json'},data:{}});assert(response.headers()['set-cookie'].includes('Secure'));
    assert.deepEqual(errors,[]);const summary={ok:true,pages:pages.length,login:true,passwordChange:true,scopedKeyCreation:true,webhookDelivery:true,notifications:true,proxiesPage:true,chainsPage:true,warpPage:true,surfsharkPage:true,responsive:true,customCertificateUi:true,secureCookie:true};writeFileSync(path.join(evidence,'result.json'),JSON.stringify(summary,null,2));console.log(JSON.stringify(summary));
 }catch(e){if(page){await page.screenshot({path:path.join(evidence,'failure.png'),fullPage:true}).catch(()=>{});console.error((await page.locator('body').innerText()).slice(0,1200));}throw e;}finally{
-  try{await browser?.close();}finally{if(child){if(base)await new Promise(resolve=>{const r=(base.startsWith('https:')?https:http).request(base+'/admin/shutdown',{method:'POST',rejectUnauthorized:false,headers:{authorization:'Bearer '+adminToken,'content-type':'application/json'}},reply=>{reply.resume();reply.on('end',resolve);});r.on('error',resolve);r.setTimeout(5000,()=>{r.destroy();resolve();});r.end('{}');});await new Promise(r=>{if(child.exitCode!==null)return r();child.once('exit',r);setTimeout(()=>{child.kill();r();},8000).unref();});}webhook.closeAllConnections();webhook.close();try{rmSync(state,{recursive:true,force:true});}catch{}}
+  try{await browser?.close();}finally{await stopFixture(child);webhook.closeAllConnections();webhook.close();try{rmSync(state,{recursive:true,force:true});}catch{}}
 }
