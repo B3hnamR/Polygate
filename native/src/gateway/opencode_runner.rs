@@ -65,11 +65,23 @@ fn clone_exit(exit: &Exit) -> Exit {
     }
 }
 
+/// Netlify's Lambda event body is UTF-8 text and corrupts binary gzip bytes
+/// (replacing 0x8b with U+FFFD), so Netlify relay requests must carry plain JSON.
+fn is_netlify_relay(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains(".netlify.app") || lower.contains("/.netlify/functions/")
+}
+
+fn uses_gzip(exit: &Exit) -> bool {
+    !matches!(exit, Exit::Relay { url, .. } if is_netlify_relay(url))
+}
+
 fn build_transport(
     identity: &IdentityState,
     spec: &RequestSpec,
     session_id: &str,
-    gzip_bytes: &[u8],
+    payload: &[u8],
+    gzip: bool,
 ) -> Transport {
     let (mut gate_headers, _) = identity.build_gate_headers(
         &spec.user_agent,
@@ -80,14 +92,16 @@ fn build_transport(
     let (b3, traceparent) = build_trace_headers();
     gate_headers.insert("authorization".into(), "Bearer public".into());
     gate_headers.insert("content-type".into(), "application/json".into());
-    gate_headers.insert("content-encoding".into(), "gzip".into());
+    if gzip {
+        gate_headers.insert("content-encoding".into(), "gzip".into());
+    }
     gate_headers.insert("accept".into(), "*/*".into());
     gate_headers.insert("b3".into(), b3);
     gate_headers.insert("traceparent".into(), traceparent);
     serde_json::from_value(serde_json::json!({
         "method": "POST",
         "headers": gate_headers,
-        "bodyBase64": b64_encode(gzip_bytes),
+        "bodyBase64": b64_encode(payload),
     }))
     .expect("valid opencode transport")
 }
@@ -100,18 +114,24 @@ pub async fn send_chat_with_retry(
     spec: RequestSpec,
 ) -> Result<(Response, String, bool), StatusCode> {
     let json_bytes = serde_json::to_vec(&spec.body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let use_gzip = uses_gzip(&spec.exit);
     // Compression is CPU-bound and the debug deflater builds large stack buffers.
-    let gzip_bytes = tokio::task::spawn_blocking(move || gzip_body(&json_bytes))
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let (payload, gzip) = if use_gzip {
+        let gz = tokio::task::spawn_blocking(move || gzip_body(&json_bytes))
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        (gz, true)
+    } else {
+        (json_bytes, false)
+    };
     let mut session_id = {
         let mut cache = sessions
             .lock()
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         cache.get_or_create(&spec.incoming_headers, Some(&spec.body), spec.now_ms)
     };
-    let transport = build_transport(identity, &spec, &session_id, &gzip_bytes);
+    let transport = build_transport(identity, &spec, &session_id, &payload, gzip);
     let first = opencode_http::send(clone_exit(&spec.exit), spec.url.clone(), transport).await?;
     #[cfg(test)]
     if SINGLE_ATTEMPT.try_with(|_| ()).is_ok() {
@@ -131,7 +151,7 @@ pub async fn send_chat_with_retry(
             spec.now_ms,
         )
     };
-    let retry_transport = build_transport(identity, &spec, &session_id, &gzip_bytes);
+    let retry_transport = build_transport(identity, &spec, &session_id, &payload, gzip);
     let second = opencode_http::send(spec.exit, spec.url, retry_transport).await?;
     Ok((second, session_id, true))
 }
@@ -223,5 +243,20 @@ mod tests {
         assert_eq!(seen.len(), 2);
         assert_ne!(seen[0], seen[1]);
         assert_eq!(seen[1], final_sid);
+    }
+
+    #[test]
+    fn netlify_relay_uses_plain_payload_without_content_encoding() {
+        assert!(is_netlify_relay("https://example-relay.netlify.app/.netlify/functions/relay"));
+        assert!(is_netlify_relay("https://custom.example/.netlify/functions/relay"));
+        assert!(!is_netlify_relay("https://relay.vercel.app/api/relay"));
+        let netlify = Exit::Relay {
+            url: "https://relay.netlify.app/.netlify/functions/relay".into(),
+            key: None, avoid: None,
+        };
+        assert!(!uses_gzip(&netlify));
+        assert!(uses_gzip(&Exit::Direct {}));
+        let vercel = Exit::Relay { url: "https://relay.vercel.app/api/relay".into(), key: None, avoid: None };
+        assert!(uses_gzip(&vercel));
     }
 }
