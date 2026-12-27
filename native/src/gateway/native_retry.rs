@@ -41,3 +41,13 @@ async fn keeps_full_provider_wait_and_resets_it_on_a_later_response() {
     }).await;
     assert_eq!(matching_wait(429, hint), 0);
 }
+
+#[tokio::test]
+async fn nested_observe_does_not_clobber_the_outer_retry_after() {
+    let (_, outer) = observe(async {
+        received(429, Some("321"));
+        let (_, inner) = observe(async { received(200, None); }).await;
+        assert_eq!(inner, (200, 0));
+    }).await;
+    assert_eq!(matching_wait(429, outer), 321);
+}

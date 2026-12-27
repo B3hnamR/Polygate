@@ -348,7 +348,10 @@ async fn canary_check_exit(
         now,
         incoming_headers,
     };
-    match native_upstream::send(state, target, probe).await {
+    let (outcome, _) = super::native_retry::observe(
+        Box::pin(native_upstream::send(state, target, probe))
+    ).await;
+    match outcome {
         Ok(Sent::Stream(..)) => CanaryVerdict::Clean,
         Ok(Sent::Refused(st, text)) if is_exhausted_refusal(st, &text) => CanaryVerdict::Exhausted,
         _ => CanaryVerdict::Unknown,
