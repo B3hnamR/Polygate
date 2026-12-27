@@ -311,17 +311,33 @@ fn candidate_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// Locates the Psiphon bundle (`core` executable + folder containing `psiphon.json` & `server-list.dat`).
-pub fn find_psiphon_bundle() -> Option<(PathBuf, PathBuf)> {
-    let names: &[&str] = if cfg!(windows) {
-        &[
+pub(super) fn psiphon_names(windows: bool, arch: &str) -> &'static [&'static str] {
+    if windows {
+        return &[
             "psiphon-tunnel-core-windows-i686.exe",
             "psiphon-tunnel-core-windows-amd64.exe",
             "psiphon-tunnel-core.exe",
-        ]
-    } else {
-        &["psiphon-tunnel-core-linux-amd64", "psiphon-tunnel-core"]
-    };
+        ];
+    }
+    match arch {
+        "x86_64" => &["psiphon-tunnel-core-linux-amd64", "psiphon-tunnel-core"],
+        "aarch64" => &["psiphon-tunnel-core-linux-arm64", "psiphon-tunnel-core"],
+        _ => &["psiphon-tunnel-core"],
+    }
+}
+
+#[test]
+fn psiphon_names_match_linux_architecture() {
+    for (arch, suffix) in [("aarch64", "arm64"), ("x86_64", "amd64")] {
+        let names = psiphon_names(false, arch);
+        assert_eq!(names[0], format!("psiphon-tunnel-core-linux-{suffix}"));
+        assert_eq!(names[1..], ["psiphon-tunnel-core"]);
+    }
+}
+
+/// Locates the Psiphon bundle (`core` executable + folder containing `psiphon.json` & `server-list.dat`).
+pub fn find_psiphon_bundle() -> Option<(PathBuf, PathBuf)> {
+    let names = psiphon_names(cfg!(windows), std::env::consts::ARCH);
     let mut dirs = Vec::new();
     if let Some(env_dir) = std::env::var_os("POLYGATE_PSIPHON_DIR") {
         dirs.push(PathBuf::from(env_dir));

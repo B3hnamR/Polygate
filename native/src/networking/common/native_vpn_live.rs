@@ -50,15 +50,7 @@ fn service_subdir_and_aliases(binary: &str) -> (&'static str, &'static [&'static
     } else if lower.starts_with("psiphon") {
         (
             "psiphon",
-            if cfg!(windows) {
-                &[
-                    "psiphon-tunnel-core-windows-i686.exe",
-                    "psiphon-tunnel-core-windows-amd64.exe",
-                    "psiphon-tunnel-core.exe",
-                ]
-            } else {
-                &["psiphon-tunnel-core-linux-amd64", "psiphon-tunnel-core"]
-            },
+            super::native_vpn_common::psiphon_names(cfg!(windows), std::env::consts::ARCH),
         )
     } else if lower.starts_with("wireproxy") {
         (
