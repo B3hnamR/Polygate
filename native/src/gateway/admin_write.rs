@@ -327,6 +327,8 @@ pub(super) fn handle_backup_restore(backend: &Backend, raw: &[u8]) -> Response {
             }
         }
     }
+    // Count only the keys that will survive the vault's retirement policy.
+    crate::storage::clean_retired_settings(&mut restored);
     let providers = restored
         .get("providers")
         .and_then(Value::as_array)
@@ -402,6 +404,29 @@ mod tests {
             .await
             .unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn backup_restore_reports_only_retained_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = setup_vault_backend(tmp.path()).await;
+        let mut legacy = crate::storage::load_settings(&backend.state_dir).unwrap();
+        legacy["keys"] = json!([
+            {"id":"client","name":"Polygate Agent","value":"pg-client"},
+            {"id":"internal","agent":true,"value":"pg-old"}
+        ]);
+        legacy["defaultKeyId"] = json!("internal");
+        let pass = "synthetic-passphrase";
+        let backup = backup_service::create_backup(&legacy, pass, "2.0.0").unwrap();
+        assert_eq!(backup["keys"], 2);
+        let request = json!({"content": backup["content"], "passphrase": pass});
+        let response = handle_backup_restore(&backend, &serde_json::to_vec(&request).unwrap());
+        assert_eq!(response.status(), StatusCode::OK);
+        let result = body_json(response).await;
+        let saved = crate::storage::load_settings(&backend.state_dir).unwrap();
+        assert_eq!(saved["keys"], json!([legacy["keys"][0]]));
+        assert_eq!(result["keys"], saved["keys"].as_array().unwrap().len());
+        assert!(saved.get("defaultKeyId").is_none());
     }
 
     #[tokio::test]

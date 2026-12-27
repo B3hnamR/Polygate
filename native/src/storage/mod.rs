@@ -59,8 +59,12 @@ pub(crate) fn load_settings(root: &Path) -> Option<serde_json::Value> {
     Some(value)
 }
 
+pub(crate) fn clean_retired_settings(settings: &mut serde_json::Value) {
+    retired::clean(settings);
+}
+
 pub(crate) fn save_settings(root: &Path, mut settings: serde_json::Value) -> io::Result<()> {
-    retired::clean(&mut settings);
+    clean_retired_settings(&mut settings);
     let _guard = VAULT.write().unwrap_or_else(PoisonError::into_inner);
     if let Ok(result)=ADMIN_READ.try_with(|cell|->io::Result<()>{
         let mut read=cell.borrow_mut();
