@@ -168,6 +168,22 @@ mod tests {
         assert_eq!(bytes, b"{\"jsonrpc\":\"2.0\"}\n");
     }
     #[test]
+    fn program_preserves_literal_arguments_and_working_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = ["literal %PATH%", "a & b", "工具"];
+        let command = program(Program {
+            command: env::current_exe().unwrap().to_string_lossy().into_owned(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            cwd: Some(dir.path().into()),
+            env: BTreeMap::from([("FIXTURE".into(), "test".into())]),
+        }).unwrap();
+        assert_eq!(command.get_current_dir(), Some(dir.path()));
+        assert!(command.get_args().eq(args));
+        assert!(command.get_envs().any(|(k, v)| k == "FIXTURE" && v == Some("test".as_ref())));
+        assert!(command.get_envs().all(|(k, _)| !k.to_string_lossy().to_ascii_uppercase().starts_with("POLYGATE_")));
+    }
+
+    #[test]
     fn invalid_or_truncated_config_is_rejected() {
         for value in [
             r#"{"command":"app","args":[],"env":{}}"#,

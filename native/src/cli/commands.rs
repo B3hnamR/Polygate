@@ -312,6 +312,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn disabling_https_offline_keeps_certificates_and_requires_stopped_service() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path().join("profile");
+        control::private_profile(&profile).unwrap();
+        let state = profile.join("state");
+        fs::create_dir(&state).unwrap();
+        storage::prepare(&state).await.unwrap();
+        let settings = json!({"providers":[],"routeId":"test",
+            "https":{"mode":"custom","cert":"fixture","key":"synthetic","lastError":"failed"}});
+        storage::save_settings(&state, settings.clone()).unwrap();
+        let mut args = vec!["https-disable-offline".to_owned()];
+        assert!(run(&profile, &args).await.is_err());
+        assert_eq!(storage::load_settings(&state).unwrap()["https"], settings["https"]);
+        args.push("--service-stopped".into());
+        run(&profile, &args).await.unwrap();
+        let saved = storage::load_settings(&state).unwrap();
+        assert_eq!(saved["https"], json!({"mode":"off","cert":"fixture","key":"synthetic","lastError":""}));
+        assert_eq!(saved["routeId"], "test");
+    }
+
+    #[tokio::test]
     async fn offline_password_reset_uses_private_file_and_keeps_unrelated_settings() {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();

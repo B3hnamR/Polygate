@@ -137,18 +137,7 @@ test('fresh non-TLS choices reconcile retained HTTPS before any service startup,
   expect(installer).toContain('MODE=; FW_PORTS=');
 });
 
-test('offline HTTPS reconciliation changes only the HTTPS mode and preserves stored certificates', () => {
-  const manager = read('backend/manage.ts');
-  const start = manager.indexOf("if(command==='https-disable-offline')");
-  expect(start).toBeGreaterThan(0);
-  const end = manager.indexOf('\n  if(', start + 1);
-  const disable = manager.slice(start, end === -1 ? undefined : end);
-  expect(disable).toContain("mode:'off'");
-  expect(disable).toContain('persist()');
-  expect(disable).toContain('settings.https');
-  expect(disable).toContain('--service-stopped');
-  expect(disable).not.toMatch(/unlink|rmSync|settings\s*=\s*initialSettings/);
-});
+// The corresponding CLI behavior is exercised in native/src/cli/commands.rs.
 
 // docs/ is kept out of git on purpose (.gitignore): these documents exist only in a developer's checkout, so a clean checkout skips them.
 const localDocs = ['docs/LINUX.md', 'docs/BUILD.md', 'docs/VERIFICATION.md', 'docs/README.md'].every(f => existsSync(path.join(root, f)));
