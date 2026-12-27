@@ -528,3 +528,33 @@ fn exit_wait_persists_without_shortening_or_marking_a_replaced_relay() {
     mark_free_limit(root,&s,"r",200,9000);
     assert_eq!(crate::storage::load_settings(root).unwrap()["routes"][0]["exhaustedUntil"],3600100);
 }
+
+#[tokio::test]
+async fn route_policy_preserves_pauses_and_separate_provider_cursors_after_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::storage::prepare(dir.path()).await.unwrap();
+    let config = |id: &str| serde_json::json!({
+        "id":id, "kind":"openai", "enabled":true,
+        "routes":{"ids":["first","second"], "spread":true}
+    });
+    let settings = serde_json::json!({
+        "providers":[config("reload-one"),config("reload-two")],
+        "routeId":"direct", "allowDirect":true,
+        "routes":[{"id":"direct","kind":"direct"},{"id":"first","kind":"proxy"},
+                  {"id":"second","kind":"proxy"}]
+    });
+    crate::storage::save_settings(dir.path(), settings).unwrap();
+    let settings = crate::storage::load_settings(dir.path()).unwrap();
+    let cursor = AtomicUsize::new(0);
+    let next = |config: &Value, peek| plan(&settings, config, "openai", 10, &cursor, "", peek)
+        .map(|routes| routes[0].clone());
+    let mut one = settings["providers"][0].clone();
+    assert_eq!(next(&one, true).unwrap(), "first");
+    assert_eq!(next(&one, false).unwrap(), "first");
+    assert_eq!(next(&one, false).unwrap(), "second");
+    assert_eq!(next(&settings["providers"][1], false).unwrap(), "first");
+    one["routes"]["paused"] = serde_json::json!(["first"]);
+    assert_eq!(next(&one, false).unwrap(), "second");
+    one["routes"]["paused"] = serde_json::json!(["first","second"]);
+    assert!(next(&one, false).is_err());
+}
