@@ -347,12 +347,20 @@ async fn canary_check_exit(
         now,
         incoming_headers,
     };
-    let (outcome, _) = super::native_retry::observe(
-        Box::pin(native_upstream::send(state, target, probe))
-    ).await;
-    match outcome {
-        Ok(Sent::Stream(..)) => CanaryVerdict::Clean,
-        Ok(Sent::Refused(st, text)) if is_exhausted_refusal(st, &text) => CanaryVerdict::Exhausted,
+    verify_result(target.timeout, Box::pin(native_upstream::send(state, target, probe))).await
+}
+
+// The outer deadline also covers a refusal that sends headers and stalls mid-body.
+// A countdown, missing reply or oversized explanation is inconclusive on its own.
+async fn verify_result(
+    timeout: Duration,
+    request: impl std::future::Future<Output = Result<Sent, String>>,
+) -> CanaryVerdict {
+    let observed = super::native_retry::observe(request);
+    match tokio::time::timeout(timeout, observed).await {
+        Ok((Ok(Sent::Stream(..)), _)) => CanaryVerdict::Clean,
+        Ok((Ok(Sent::Refused(st, text)), _))
+            if text.len() <= 2048 && is_exhausted_refusal(st, &text) => CanaryVerdict::Exhausted,
         _ => CanaryVerdict::Unknown,
     }
 }
@@ -807,3 +815,7 @@ async fn send_on_proxy_pool(
         region: None,
     }
 }
+
+#[cfg(test)]
+#[path = "confirmation_tests.rs"]
+mod confirmation_tests;
