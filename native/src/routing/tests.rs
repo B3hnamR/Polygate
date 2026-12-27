@@ -76,16 +76,7 @@ fn skip_reasons_stop_at_final_pick() {
 }
 
 #[test]
-#[ignore = "requires the compatibility Bun runtime"]
 fn routing_parity() {
-    let dir = tempfile::tempdir().unwrap();
-    let status = std::process::Command::new("bun")
-        .current_dir("..")
-        .args(["test", "./scripts/routing-reference.test.ts"])
-        .env("PG_PARITY_DIR", dir.path())
-        .status()
-        .unwrap();
-    assert!(status.success());
     #[derive(serde::Deserialize)]
     struct Case {
         request: Request,
@@ -96,8 +87,8 @@ fn routing_parity() {
         request: super::exact::Lookup,
         expected: Option<usize>,
     }
-    let bytes = std::fs::read(dir.path().join("exact.json")).unwrap();
-    let lookups: Vec<ExactCase> = serde_json::from_slice(&bytes).unwrap();
+    let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/parity/exact.json"));
+    let lookups: Vec<ExactCase> = serde_json::from_slice(bytes).unwrap();
     assert_eq!(lookups.len(), 10);
     for case in lookups {
         assert_eq!(
@@ -107,8 +98,8 @@ fn routing_parity() {
             case.request.id
         );
     }
-    let bytes = std::fs::read(dir.path().join("routing.json")).unwrap();
-    let cases: Vec<Case> = serde_json::from_slice(&bytes).unwrap();
+    let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/parity/routing.json"));
+    let cases: Vec<Case> = serde_json::from_slice(bytes).unwrap();
     assert_eq!(cases.len(), 16);
     for case in cases {
         assert_eq!(

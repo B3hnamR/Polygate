@@ -35,18 +35,9 @@ async fn private_conversion_limits_body_and_marks_compatibility_cases() {
 }
 
 #[tokio::test]
-#[ignore = "requires the compatibility Bun runtime"]
 async fn input_parity() {
-    let dir = tempfile::tempdir().unwrap();
-    let status = std::process::Command::new("bun")
-        .current_dir("..")
-        .args(["test", "./scripts/input-reference.test.ts"])
-        .env("PG_PARITY_DIR", dir.path())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let bytes = std::fs::read(dir.path().join("inputs.json")).unwrap();
-    let cases: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+    let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/parity/inputs.json"));
+    let cases: Vec<Value> = serde_json::from_slice(bytes).unwrap();
     assert_eq!(cases.len(), 22);
     for (i, c) in cases.into_iter().enumerate() {
         let kind = c["kind"].as_str().unwrap();

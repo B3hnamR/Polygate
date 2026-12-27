@@ -19,18 +19,9 @@ fn manual_entries_are_independent_of_selected_ids() {
 }
 
 #[test]
-#[ignore = "compares compatible discovery against standalone worker selections"]
 fn compatible_parity() {
-    let temp = tempfile::tempdir().unwrap();
-    let result = std::process::Command::new("bun")
-        .current_dir("..")
-        .args(["test", "./scripts/compatible-reference.test.ts"])
-        .env("PG_PARITY_DIR", temp.path())
-        .status()
-        .unwrap();
-    assert!(result.success());
-    let bytes = std::fs::read(temp.path().join("compatible.json")).unwrap();
-    let cases: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+    let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/parity/compatible.json"));
+    let cases: Vec<Value> = serde_json::from_slice(bytes).unwrap();
     assert_eq!(cases.len(), 85);
     for (i, case) in cases.into_iter().enumerate() {
         let mut input = case["input"].clone();

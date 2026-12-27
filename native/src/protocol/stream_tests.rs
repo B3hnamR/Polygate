@@ -67,18 +67,9 @@ fn events(text: &str) -> Vec<Value> {
 }
 
 #[test]
-#[ignore = "requires the compatibility Bun runtime"]
 fn stream_parity() {
-    let dir = tempfile::tempdir().unwrap();
-    let status = std::process::Command::new("bun")
-        .current_dir("..")
-        .args(["test", "./scripts/stream-reference.test.ts"])
-        .env("PG_PARITY_DIR", dir.path())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let bytes = std::fs::read(dir.path().join("streams.json")).unwrap();
-    let cases: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+    let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/parity/streams.json"));
+    let cases: Vec<Value> = serde_json::from_slice(bytes).unwrap();
     assert_eq!(cases.len(), 16);
     for (i, case) in cases.iter().enumerate() {
         let format = Format::route(case["path"].as_str().unwrap()).unwrap();

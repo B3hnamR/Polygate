@@ -9,18 +9,9 @@ struct Case {
 }
 
 #[test]
-#[ignore = "compares native metadata with the standalone worker"]
 fn catalog_parity() {
-    let temp = tempfile::tempdir().unwrap();
-    let result = std::process::Command::new("bun")
-        .current_dir("..")
-        .args(["test", "./scripts/catalog-reference.test.ts"])
-        .env("PG_PARITY_DIR", temp.path())
-        .status()
-        .unwrap();
-    assert!(result.success());
-    let bytes = std::fs::read(temp.path().join("catalog.json")).unwrap();
-    let cases: Vec<Case> = serde_json::from_slice(&bytes).unwrap();
+    let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/parity/catalog.json"));
+    let cases: Vec<Case> = serde_json::from_slice(bytes).unwrap();
     assert_eq!(cases.len(), 864);
     for (i, case) in cases.into_iter().enumerate() {
         assert_eq!(

@@ -2,18 +2,9 @@ use super::{Format, sse::Decoder};
 use serde_json::{Value, json};
 
 #[test]
-#[ignore = "requires the compatibility Bun runtime"]
 fn protocol_parity() {
-    let dir = tempfile::tempdir().unwrap();
-    let status = std::process::Command::new("bun")
-        .current_dir("..")
-        .args(["test", "./scripts/protocol-reference.test.ts"])
-        .env("PG_PARITY_DIR", dir.path())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let data = std::fs::read(dir.path().join("protocol.json")).unwrap();
-    let cases: Vec<Value> = serde_json::from_slice(&data).unwrap();
+    let data = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/parity/protocol.json"));
+    let cases: Vec<Value> = serde_json::from_slice(data).unwrap();
     assert_eq!(cases.len(), 18);
     for case in cases {
         let path = case["path"].as_str().unwrap();

@@ -1,26 +1,22 @@
 use super::*;
-use sqlx::sqlite::SqliteConnectOptions;
 
 #[tokio::test]
-#[ignore = "uses standalone logbook reference fixtures"]
 async fn events_parity() {
-    let temp = tempfile::tempdir().unwrap();
-    let status = std::process::Command::new("bun")
-        .current_dir("..")
-        .args(["test", "./scripts/events-reference.test.ts"])
-        .env("PG_PARITY_DIR", temp.path())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let bytes = std::fs::read(temp.path().join("events.json")).unwrap();
-    let cases: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
-    let db = SqlitePool::connect_with(
-        SqliteConnectOptions::new()
-            .filename(temp.path().join("events.sqlite"))
-            .read_only(true),
-    )
-    .await
-    .unwrap();
+    let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/parity/events.json"));
+    let cases: Vec<Value> = serde_json::from_slice(bytes).unwrap();
+    let db = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1)
+        .connect("sqlite::memory:").await.unwrap();
+    sqlx::query("CREATE TABLE events(id INTEGER PRIMARY KEY,time INTEGER,level TEXT,source TEXT,message TEXT,detail TEXT)")
+        .execute(&db).await.unwrap();
+    for i in 0..12usize {
+        let detail = [None, Some("false"), Some("0"), Some(r#"{"key":"模型"}"#), Some("malformed")][i % 5];
+        let message = if i == 5 { r"100%_done\ok".to_owned() } else { format!("event {i}") };
+        sqlx::query("INSERT INTO events(time,level,source,message,detail) VALUES (?,?,?,?,?)")
+            .bind(1_700_000_000_000_i64 + i as i64)
+            .bind(["info", "warn", "error"][i % 3])
+            .bind(["gateway", "routes"][i % 2])
+            .bind(message).bind(detail).execute(&db).await.unwrap();
+    }
     assert_eq!(cases.len(), 12);
     for (i, sample) in cases.iter().enumerate() {
         let filter: Filter = serde_json::from_value(sample["filter"].clone()).unwrap();
