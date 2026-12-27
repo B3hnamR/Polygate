@@ -154,7 +154,10 @@ fn credentials_round_trip_once_without_changing_the_host() {
             assert!(u.query().is_none() && u.fragment().is_none());
             assert_eq!(decode_once(u.username()), user);
             assert_eq!(decode_once(u.password().unwrap()), password);
-            assert_eq!(urls(&items[0].proxy, "http"), [items[0].proxy.clone()]);
+            assert_eq!(
+                urls(&items[0].proxy, "http"),
+                std::slice::from_ref(&items[0].proxy)
+            );
         }
     }
     for (encoded, plain) in [
@@ -163,7 +166,7 @@ fn credentials_round_trip_once_without_changing_the_host() {
         ("p%2540ss", "p%40ss"),
     ] {
         let proxy = format!("http://user:{encoded}@8.8.8.8:8080");
-        assert_eq!(urls(&proxy, "http"), [proxy.clone()]);
+        assert_eq!(urls(&proxy, "http"), std::slice::from_ref(&proxy));
         assert_eq!(
             decode_once(Url::parse(&proxy).unwrap().password().unwrap()),
             plain
@@ -233,4 +236,29 @@ fn source_links_are_deduplicated_and_kept_separate_from_endpoints() {
         ]
     );
     assert_eq!(text, "1.2.3.4:80\nhttp://8.8.8.8:3128");
+}
+
+#[test]
+fn tls_separators_preserve_peers_without_exposing_login_fragments() {
+    for sep in [",", ";", "|", "\n", "\r\n"] {
+        let input = format!("https://8.8.4.4:443{sep}http://9.9.9.9:80");
+        assert_eq!(urls(&input, "https"), ["http://9.9.9.9:80"]);
+        assert!(super::split_links(&input).0.is_empty());
+        let v6 = format!("https://alice:secret@8.8.4.4:443{sep}http://[2606:4700::1111]:80");
+        assert_eq!(urls(&v6, "https"), ["http://[2606:4700::1111]:80"]);
+    }
+    for sep in [",", ";", "|"] {
+        for tail in ["http://9.9.9.9:80@8.8.4.4:443", "8.8.4.4:443@1.1.1.1:443"] {
+            assert!(urls(&format!("https://u:123{sep}{tail}"), "http").is_empty());
+        }
+    }
+    assert_eq!(
+        urls("https://8.8.4.4:443\nhttp://bob:other@9.9.9.9:80", "https"),
+        ["http://bob:other@9.9.9.9:80"]
+    );
+    let chain = "https://8.8.4.4:443,".repeat(20000) + "http://9.9.9.9:80;socks4a://1.1.1.1:1080";
+    assert_eq!(
+        urls(&chain, "https"),
+        ["http://9.9.9.9:80", "socks4a://1.1.1.1:1080"]
+    );
 }

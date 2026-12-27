@@ -297,27 +297,35 @@ fn re_list_link() -> &'static Regex {
 }
 
 fn strip_tls_tokens(input: &str, rejected_tls: &mut bool) -> String {
+    // A delimiter before the final @ may still be part of a credential.
+    // Scan each token once, even for long sequences of adjacent TLS URLs.
+    static START: OnceLock<Regex> = OnceLock::new();
+    let starts = START.get_or_init(|| {
+        Regex::new(r"(?i)[,;|](?:https?|socks4a?|socks5h?)://").expect("proxy separator")
+    });
     re_https_token()
         .replace_all(input, |caps: &regex::Captures<'_>| {
             *rejected_tls = true;
             let tok = &caps[0];
-            for (idx, ch) in tok.char_indices() {
-                if matches!(ch, ',' | ';' | '|') {
-                    let rest = &tok[idx + 1..];
-                    let lower = rest.to_ascii_lowercase();
-                    if (lower.starts_with("http://")
-                        || lower.starts_with("https://")
-                        || lower.starts_with("socks4://")
-                        || lower.starts_with("socks4a://")
-                        || lower.starts_with("socks5://")
-                        || lower.starts_with("socks5h://"))
-                        && !rest.contains('@')
-                    {
-                        return format!("\n{}", strip_tls_tokens(rest, rejected_tls));
-                    }
+            let after_login = tok.rfind('@').map_or(0, |i| i + 1);
+            let mut out = String::new();
+            let mut keep = None;
+            for m in starts.find_iter(&tok[after_login..]) {
+                let pos = after_login + m.start();
+                if let Some(start) = keep {
+                    out.push_str(&tok[start..pos]);
                 }
+                keep = if m.as_str()[1..].eq_ignore_ascii_case("https://") {
+                    None
+                } else {
+                    out.push('\n');
+                    Some(pos + 1)
+                };
             }
-            String::new()
+            if let Some(start) = keep {
+                out.push_str(&tok[start..]);
+            }
+            out
         })
         .into_owned()
 }
