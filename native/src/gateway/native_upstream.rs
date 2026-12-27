@@ -200,9 +200,12 @@ async fn checked_attempt(
         && super::native_routing::unscoped_free_limit(*status, raw)
     {
         let relay = matches!(exit, Exit::Relay { .. });
-        if !relay || feedback.instance.is_some() {
+        // Relays without an instance header (Netlify/Deno/edge) can still be verified
+        // by a canary through the same relay URL; skip the same-instance comparison.
+        if !relay || feedback.instance.is_some() || feedback.runtime {
+            let original = (relay && feedback.instance.is_some()).then_some(&*feedback);
             let check = super::native_route_test::verify_opencode_exit(
-                state, exit, config, &model.provider_id, now, relay.then_some(&*feedback),
+                state, exit, config, &model.provider_id, now, original,
             );
             feedback.confirmed = matches!(
                 tokio::time::timeout(timeout.min(Duration::from_secs(5)), Box::pin(check)).await,

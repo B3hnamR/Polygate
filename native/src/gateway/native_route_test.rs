@@ -656,8 +656,13 @@ async fn probe_once(
             {
                 (st, "limited", "reached the free limit on this address")
             }
-            Ok(Sent::Refused(429, _)) if is_relay && prov_kind == "free" && feedback.instance.is_none() => {
-                (429, "provider-limit", "returned a limit without a verifiable relay instance")
+            Ok(Sent::Refused(429, text)) if is_relay && prov_kind == "free" && feedback.instance.is_none() => {
+                if feedback.runtime && (super::native_routing::unscoped_free_limit(429, &text)
+                    || super::native_routing::address_limit("free",429,&text)) {
+                    (429, "used-up", "reached the OpenCode Free limit")
+                } else {
+                    (429, "provider-limit", "returned a limit without a verifiable relay instance")
+                }
             }
             Ok(Sent::Refused(429, text)) if prov_kind == "free" && (super::native_routing::unscoped_free_limit(429, &text)
                 || super::native_routing::address_limit("free",429,&text)) => {
