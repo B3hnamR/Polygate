@@ -400,6 +400,7 @@ pub fn handle_status(state: &StandaloneState) -> Response {
             "mode": mode,
             "active": rt_active && rt_addr.is_some(),
             "boundAddr": rt_addr.unwrap_or_default(),
+            "challengeServer": super::native_tls_server::http_listener_active(),
             "domain": domain,
             "ip": ip,
             "email": raw.get("email").and_then(Value::as_str).unwrap_or(""),

@@ -206,6 +206,16 @@ fn doctor_report(ready: Value, tls: &Value) -> Result<Value> {
     if ready["ready"] != true || !https_ready {
         return Err("Gateway or configured HTTPS listener is not ready".into());
     }
+    if tls["mode"] != "off" {
+        if tls["daysLeft"].as_u64().is_none_or(|days| days <= 5) {
+            return Err(
+                "Check the HTTPS certificate. Its expiry is unknown or within five days.".into(),
+            );
+        }
+        if tls["redirect"] == true && tls["challengeServer"] != true {
+            return Err("The configured HTTP redirect listener is unavailable".into());
+        }
+    }
     Ok(json!({"readiness":ready,"httpsMode":tls["mode"],"daysLeft":tls["daysLeft"]}))
 }
 
@@ -246,9 +256,16 @@ pub async fn run(profile: &Path, args: &[String]) -> Result<()> {
             .await?
         }
         "doctor" => {
+            let health = call(&client, "/healthz", None).await?;
+            if health["ok"] != true {
+                return Err("Gateway health check failed".into());
+            }
             let tls = call(&client, "/admin/https", None).await?;
             let ready = call(&client, "/readyz", None).await?;
-            doctor_report(ready, &tls)?
+            let mut report = doctor_report(ready, &tls)?;
+            report["version"] = health["version"].clone();
+            report["uptime"] = health["uptime"].clone();
+            report
         }
         "password" => {
             reset(profile, &client, rest).await?;
@@ -277,9 +294,17 @@ mod tests {
     #[test]
     fn doctor_requires_a_bound_listener_when_https_is_configured() {
         let ready = json!({"ready":true});
-        let mut tls = json!({"mode":"custom","certSet":true,"active":true,"boundAddr":""});
+        let mut tls =
+            json!({"mode":"custom","daysLeft":30,"certSet":true,"active":true,"boundAddr":""});
         assert!(doctor_report(ready.clone(), &tls).is_err());
         tls["boundAddr"] = json!("127.0.0.1:8443");
+        assert!(doctor_report(ready.clone(), &tls).is_ok());
+        tls["daysLeft"] = json!(5);
+        assert!(doctor_report(ready.clone(), &tls).is_err());
+        tls["daysLeft"] = json!(6);
+        tls["redirect"] = json!(true);
+        assert!(doctor_report(ready.clone(), &tls).is_err());
+        tls["challengeServer"] = json!(true);
         assert!(doctor_report(ready.clone(), &tls).is_ok());
         tls["active"] = json!(false);
         assert!(doctor_report(ready.clone(), &tls).is_err());
@@ -295,7 +320,11 @@ mod tests {
         let state = profile.join("state");
         fs::create_dir(&state).unwrap();
         storage::prepare(&state).await.unwrap();
-        storage::save_settings(&state, json!({"providers":[],"admin":{"epoch":3},"routeId":"test"})).unwrap();
+        storage::save_settings(
+            &state,
+            json!({"providers":[],"admin":{"epoch":3},"routeId":"test"}),
+        )
+        .unwrap();
         let client = reqwest::Client::builder()
             .no_proxy()
             .unix_socket(profile.join("control.sock"))

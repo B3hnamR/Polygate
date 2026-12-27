@@ -84,12 +84,18 @@ pub fn stop() {
     }
 }
 
+pub(super) fn http_listener_active() -> bool {
+    runtime().lock().is_ok_and(|rt| {
+        rt.http_task.as_ref().is_some_and(|task| !task.is_finished())
+    })
+}
+
 pub fn runtime_status() -> (bool, Option<String>, String) {
     runtime()
         .lock()
         .map(|rt| {
             (
-                rt.active,
+                rt.active && rt.tls_task.as_ref().is_some_and(|task| !task.is_finished()),
                 rt.bound_addr.map(|a| a.to_string()),
                 rt.last_error.clone(),
             )
