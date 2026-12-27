@@ -141,3 +141,29 @@ async fn quota_error_after_paused_output_releases_source_before_drain() {
         assert_eq!(*probe.endings.lock().unwrap(), [Ending::Exceeded]);
     }
 }
+
+#[tokio::test]
+async fn immediate_error_without_payload_stops_reads_and_never_completes() {
+    for format in FORMATS {
+        for (code, kind) in [(429, "insufficient_quota"), (504, "timeout")] {
+            let error = json!({"error":{"type":kind,"message":"specific failure","code":code}});
+            let (mut body, probe) = stream(
+                format,
+                vec![format!("data: {error}\n\n"), frame("late", Some("stop"))],
+                None,
+            );
+            let output = through(&mut body, "specific failure").await;
+            assert!(output.contains(kind));
+            for forbidden in ["response.completed", "message_stop", "late"] {
+                assert!(!output.contains(forbidden));
+            }
+            assert_eq!(probe.drops.load(Ordering::SeqCst), 1);
+            assert_eq!(probe.reads.load(Ordering::SeqCst), 1);
+            assert!(body.next().await.is_none());
+            assert_eq!(
+                *probe.endings.lock().unwrap(),
+                [Ending::Failed("specific failure".into())]
+            );
+        }
+    }
+}

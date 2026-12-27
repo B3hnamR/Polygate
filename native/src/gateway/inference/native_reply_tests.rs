@@ -194,7 +194,7 @@ async fn idle_timeout_closes_each_protocol_with_one_failure() {
         let bytes = axum::body::to_bytes(reply, 65536).await.unwrap();
         let text = std::str::from_utf8(&bytes).unwrap();
         assert!(
-            text.contains("partial") && text.contains("Upstream stopped responding"),
+            text.contains("partial") && text.contains("Upstream stopped responding") && text.contains("\"timeout\""),
             "{text}"
         );
         if format.is_none() {
