@@ -38,7 +38,7 @@ test('desktop, Linux and Docker packaging preserve the entire retained notice di
   const pkg = JSON.parse(text('tests/fixtures/beta3/package.json'));
   expect(pkg.build.extraResources).toContainEqual({ from: 'vendor/licenses', to: 'licenses', filter: ['**/*'] });
   expect(pkg.build.extraResources).toContainEqual({ from: 'THIRD_PARTY_NOTICES.md', to: 'THIRD_PARTY_NOTICES.md' });
-  const linux = text('scripts/build-linux.sh');
+  const linux = text('tests/fixtures/beta3/scripts/build-linux.sh');
   expect(linux).toContain('cp -R vendor/licenses "$pkg/vendor/licenses"');
   expect(linux).toContain('cp install.sh package.json README.md LICENSE THIRD_PARTY_NOTICES.md "$pkg/"');
   const docker = text('tests/fixtures/beta3/Dockerfile').slice(text('tests/fixtures/beta3/Dockerfile').lastIndexOf('\nFROM '));

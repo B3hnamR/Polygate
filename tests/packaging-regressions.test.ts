@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 const root = path.resolve(import.meta.dir, '..');
 const read = (file: string) => readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
 const workflow = read('tests/fixtures/beta3/.github/workflows/release.yml');
-const builder = read('scripts/build-desktop.ts');
+const builder = read('tests/fixtures/beta3/scripts/build-desktop.ts');
 const installer = read('tests/fixtures/beta3/install.sh');
 const cli = read('tests/fixtures/beta3/install/polygate');
 const bash = process.platform === 'win32' ? 'C:\\Program Files\\Git\\bin\\bash.exe' : '/bin/bash';

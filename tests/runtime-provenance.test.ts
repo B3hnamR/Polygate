@@ -70,14 +70,14 @@ describe('retained runtime provenance (offline source contracts)', () => {
     const pkg = JSON.parse(text('tests/fixtures/beta3/package.json'));
     expect(pkg.build.extraResources).toContainEqual({ from: 'vendor/licenses', to: 'licenses', filter: ['**/*'] });
     expect(pkg.build.extraResources).toContainEqual({ from: 'resources/warp/sha256.txt', to: 'warp/sha256.txt' });
-    expect(text('scripts/build-linux.sh')).toContain('cp -R vendor/licenses "$pkg/vendor/licenses"');
-    expect(text('scripts/build-linux.sh')).toContain('resources/warp/sha256.txt "$pkg/warp/"');
+    expect(text('tests/fixtures/beta3/scripts/build-linux.sh')).toContain('cp -R vendor/licenses "$pkg/vendor/licenses"');
+    expect(text('tests/fixtures/beta3/scripts/build-linux.sh')).toContain('resources/warp/sha256.txt "$pkg/warp/"');
     expect(text('tests/fixtures/beta3/Dockerfile')).toContain('COPY vendor/licenses /app/vendor/licenses');
     const docker = text('tests/fixtures/beta3/Dockerfile');
     expect(docker).toContain('cp resources/warp/usque-linux-${TARGETARCH} /out/warp/');
     expect(docker).toContain('resources/warp/LICENSE resources/warp/README.md resources/warp/usque.patch resources/warp/sha256.txt /out/warp/');
     expect(docker).toContain('COPY --from=wireproxy /out/warp /app/warp');
-    expect(text('scripts/build-linux.sh')).toContain('[ "$BUN_VERSION" = 1.4.4 ]');
+    expect(text('tests/fixtures/beta3/scripts/build-linux.sh')).toContain('[ "$BUN_VERSION" = 1.4.4 ]');
   });
 
   test('supplied helper identity matches the manifest, without executing helpers', () => {

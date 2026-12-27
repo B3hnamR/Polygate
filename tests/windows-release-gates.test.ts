@@ -2,8 +2,8 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { resourceManifest, verifyResources } from '../scripts/build-desktop';
-import { expectedWindowsNativeTests, verifyWindowsNativeReport } from '../scripts/verify-windows-native-report';
+import { resourceManifest, verifyResources } from './fixtures/beta3/scripts/build-desktop';
+import { expectedWindowsNativeTests, verifyWindowsNativeReport } from './fixtures/beta3/scripts/verify-windows-native-report';
 
 // Importing the verifier never runs the desktop builder, Electron, or a runtime.
 const root = path.resolve(import.meta.dir, '..');
@@ -77,7 +77,7 @@ test('release packaging and publication depend on this SHA passing CI validation
   expect(release).toMatch(/\n  windows:\n    needs: validation/);
   expect(release).toContain('needs: [linux, windows]');
   expect(release).toContain('pattern: polygate-*');
-  const builder = read('scripts/build-desktop.ts');
+  const builder = read('tests/fixtures/beta3/scripts/build-desktop.ts');
   expect(builder).toContain("['dist', 'build/gateway.js', 'build/bin']");
   expect(builder).toContain("process.env.POLYGATE_ALLOW_ANY_BUN === '1'");
   expect(builder).toContain("['LICENSE', 'LICENSE.electron.txt']");

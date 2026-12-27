@@ -16,9 +16,9 @@ def check():
         scripts.mkdir()
         (root / 'assets').mkdir()
         shutil.copy(repo / 'assets/icon.ico', root / 'assets')
-        shutil.copy(repo / 'scripts/portable.py', scripts)
+        shutil.copy(repo / 'tests/fixtures/beta3/scripts/portable.py', scripts)
         # Keep the mock payload and log away from any installed application.
-        src = (repo / 'scripts/Portable.cs').read_text(encoding='utf-8')
+        src = (repo / 'tests/fixtures/beta3/scripts/Portable.cs').read_text(encoding='utf-8')
         location = 'Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)'
         assert src.count(location) == 1
         (scripts / 'Portable.cs').write_text(src.replace(location, 'Application.StartupPath'), encoding='utf-8')

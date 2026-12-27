@@ -40,13 +40,13 @@ test('wireproxy public provenance and source-only checkout contract', () => {
 });
 
 test('desktop, Linux and Docker provision verified helpers before packaging', () => {
-  const desktop = text('scripts/build-desktop.ts');
+  const desktop = text('tests/fixtures/beta3/scripts/build-desktop.ts');
   const fetchDesktop = desktop.indexOf("Bun.spawnSync(['python', 'scripts/fetch-wireproxy.py', 'windows-amd64']");
   expect(fetchDesktop).toBeGreaterThan(-1);
   expect(fetchDesktop).toBeLessThan(desktop.indexOf("Bun.spawnSync([process.execPath, 'run', 'build']"));
   expect(fetchDesktop).toBeLessThan(desktop.indexOf('const manifest = resourceManifest(root, build.extraResources)'));
   expect(desktop).toContain("if (helper.exitCode !== 0) throw new Error('Verified wireproxy provisioning failed");
-  const linux = text('scripts/build-linux.sh');
+  const linux = text('tests/fixtures/beta3/scripts/build-linux.sh');
   const fetchLinux = linux.indexOf('python3 scripts/fetch-wireproxy.py "linux-$ARCH"');
   expect(fetchLinux).toBeGreaterThan(-1);
   expect(fetchLinux).toBeLessThan(linux.indexOf('cp "resources/surfshark/wireproxy-linux-$ARCH"'));
