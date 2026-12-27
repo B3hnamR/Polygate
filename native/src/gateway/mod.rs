@@ -97,6 +97,7 @@ mod native_deepai_qwen_routes;
 mod native_deepai_stream;
 mod native_diagnostics;
 mod native_exit_resolver;
+#[path = "../networking/common/native_extra_vpn_routes.rs"]
 mod native_extra_vpn_routes;
 #[path = "../providers/freebuff/gateway/native_freebuff_actions.rs"]
 mod native_freebuff_actions;
@@ -123,6 +124,7 @@ mod native_mail_worker;
 #[cfg(test)]
 mod native_mail_worker_tests;
 mod native_mcp_builtin;
+#[path = "../networking/lantern/native_lantern.rs"]
 mod native_lantern;
 mod native_mcp_client;
 mod native_mcp_http;
@@ -148,9 +150,13 @@ mod native_provider_import;
 mod native_provider_snapshots;
 #[path = "providers/native_provider_ui_routes.rs"]
 mod native_provider_ui_routes;
+#[path = "../networking/proxies/native_pool_funnel.rs"]
 mod native_pool_funnel;
+#[path = "../networking/proxies/native_proxy_parser.rs"]
 mod native_proxy_parser;
+#[path = "../networking/proxies/native_proxy_routes.rs"]
 mod native_proxy_routes;
+#[path = "../networking/proxies/native_proxy_scan.rs"]
 mod native_proxy_scan;
 #[path = "../providers/qwenwork/gateway/native_qw_signup.rs"]
 mod native_qw_signup;
@@ -166,6 +172,7 @@ mod native_qw_wb_live;
 mod native_wb_headers;
 #[path = "../providers/workbuddy/gateway/native_wb_import.rs"]
 mod native_wb_import;
+#[path = "../networking/proxies/native_socks_bridge.rs"]
 mod native_socks_bridge;
 #[path = "../networking/surfshark/native_surfshark.rs"]
 mod native_surfshark;
@@ -180,23 +187,34 @@ mod native_tls_tests;
 mod native_tor;
 #[path = "../networking/tor/tor_opencode_pool.rs"]
 mod tor_opencode_pool;
+#[path = "../networking/urnetwork/native_urnetwork.rs"]
 mod native_urnetwork;
+#[path = "../networking/common/native_vpn_clients.rs"]
 mod native_vpn_clients;
+#[path = "../networking/common/native_vpn_common.rs"]
 mod native_vpn_common;
 #[cfg(test)]
+#[path = "../networking/common/native_vpn_tests.rs"]
 mod native_vpn_tests;
+#[path = "../networking/warp/native_warp.rs"]
 mod native_warp;
 #[path = "../providers/qwenwork/gateway/native_qwenwork_stream.rs"]
 mod native_qwenwork_stream;
 #[cfg(test)]
 #[path = "providers/native_qw_wb_live_tests.rs"]
 mod native_qw_wb_live_tests;
+#[path = "../networking/relays/native_relay.rs"]
 mod native_relay;
+#[path = "../networking/relays/native_relay_deploy.rs"]
 mod native_relay_deploy;
+#[path = "../networking/relays/native_relay_feedback.rs"]
 mod native_relay_feedback;
+#[path = "../networking/relays/native_relay_rotate.rs"]
 mod native_relay_rotate;
 #[cfg(test)]
+#[path = "../networking/relays/native_relay_deploy_tests.rs"]
 mod native_relay_deploy_tests;
+#[path = "../networking/relays/native_relay_platforms.rs"]
 mod native_relay_platforms;
 mod native_reply;
 mod native_route_plan;
@@ -213,7 +231,9 @@ mod native_tool_guard;
 mod native_opencode_server;
 mod native_upstream;
 mod native_v1_ext;
+#[path = "../networking/common/native_vpn_live.rs"]
 mod native_vpn_live;
+#[path = "../networking/common/native_vpn_status.rs"]
 mod native_vpn_status;
 #[path = "../providers/workbuddy/gateway/native_workbuddy_stream.rs"]
 mod native_workbuddy_stream;
@@ -248,6 +268,7 @@ mod opencode_sse;
 mod opencode_tool_defs;
 mod opencode_tools;
 mod pipe;
+#[path = "../networking/proxies/pool_coordinator.rs"]
 mod pool_coordinator;
 #[path = "providers/provider_headers.rs"]
 mod provider_headers;
@@ -256,16 +277,21 @@ mod provider_headers;
 mod provider_http_tests;
 #[path = "providers/provider_registry.rs"]
 mod provider_registry;
+#[path = "../networking/proxies/proxy_pool.rs"]
 mod proxy_pool;
+#[path = "../networking/proxies/proxy_sources.rs"]
 mod proxy_sources;
 #[path = "../providers/qwenwork/gateway/qwenwork_http.rs"]
 mod qwenwork_http;
 #[path = "../providers/qwenwork/gateway/qwenwork_service.rs"]
 mod qwenwork_service;
+#[path = "../networking/relays/relay_deploy_http.rs"]
 mod relay_deploy_http;
 #[cfg(test)]
+#[path = "../networking/relays/relay_deploy_http_tests.rs"]
 mod relay_deploy_http_tests;
 #[cfg(test)]
+#[path = "../networking/relays/relay_tests.rs"]
 mod relay_tests;
 mod reply_stream;
 mod responses;
@@ -273,7 +299,9 @@ mod route_selector;
 mod storage_writer;
 mod tokens;
 mod usage_lookup;
+#[path = "../networking/common/vpn_config.rs"]
 mod vpn_config;
+#[path = "../networking/common/vpn_supervisor.rs"]
 mod vpn_supervisor;
 #[path = "../providers/workbuddy/gateway/workbuddy_http.rs"]
 mod workbuddy_http;

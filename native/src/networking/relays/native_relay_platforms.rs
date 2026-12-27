@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-const VERCEL_SRC: &str = include_str!("../../../relays/vercel-bun/api/relay.js");
-const NETLIFY_SRC: &str = include_str!("../../../relays/netlify-relay.js");
-const CLOUDFLARE_SRC: &str = include_str!("../../../relays/cloudflare-worker.js");
-const DENO_SRC: &str = include_str!("../../../relays/deno-relay.js");
+const VERCEL_SRC: &str = include_str!("../../../../relays/vercel-bun/api/relay.js");
+const NETLIFY_SRC: &str = include_str!("../../../../relays/netlify-relay.js");
+const CLOUDFLARE_SRC: &str = include_str!("../../../../relays/cloudflare-worker.js");
+const DENO_SRC: &str = include_str!("../../../../relays/deno-relay.js");
 
 fn valid_region(raw: Option<&str>) -> String {
     let r = raw.unwrap_or("");
