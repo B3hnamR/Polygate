@@ -152,12 +152,15 @@ async fn pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal(
         .await
         .unwrap();
         assert_eq!(response.status(), status);
-        assert_eq!(
-            to_bytes(response.into_body(), 1024).await.unwrap().as_ref(),
-            id.as_bytes()
+        let code = response.status().as_u16();
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(body.as_ref(), id.as_bytes());
+        let (health, reason) = super::native_pool_funnel::classify_opencode_status(
+            code, std::str::from_utf8(&body).unwrap(),
         );
-        if status == StatusCode::FORBIDDEN {
-            restored.set_health(&exit.url, "blocked", 10, false, "refused", 500, 0, 200);
+        assert_eq!(health, if id == "first" { "blocked" } else { "ready" });
+        if health != "ready" {
+            restored.set_health(&exit.url, health, 10, false, &reason, 500, 0, 200);
         }
     }
     assert_eq!(restored.ready_count(201), 1);

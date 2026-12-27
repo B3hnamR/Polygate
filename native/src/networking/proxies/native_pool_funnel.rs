@@ -14,7 +14,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
-fn classify_opencode_status(status: u16, text: &str) -> (&'static str, String) {
+pub(super) fn classify_opencode_status(status: u16, text: &str) -> (&'static str, String) {
     if status < 400 {
         return ("ready", String::new());
     }
