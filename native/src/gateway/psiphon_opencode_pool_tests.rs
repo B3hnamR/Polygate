@@ -287,6 +287,15 @@ fn native_psiphon_delegates_to_auto_pool_when_active() {
     let pick = native_psiphon::pick_exit(&settings, &HashSet::new(), ExitScope::OpenCode).unwrap();
     assert_eq!(pick.region, "NL");
     assert_eq!(pick.port, 47759);
+    assert_eq!(native_psiphon::live_count_for(ExitScope::Kilo), 0);
+    native_psiphon::set_test_instances(vec![("JP".into(), 47760, "192.0.2.1".into())]);
+    for scope in [ExitScope::Kilo, ExitScope::Other] {
+        let manual = native_psiphon::pick_exit(&settings, &HashSet::new(), scope).unwrap();
+        assert_eq!(manual.region, "JP");
+        assert_eq!(native_psiphon::regions_for(scope)[0].1, 47760);
+        assert_eq!(native_psiphon::ready_count(&settings, scope), 1);
+    }
+    native_psiphon::clear_test_instances();
     assert_eq!(
         native_psiphon::ready_regions_with_info(),
         vec![("NL".to_owned(), 47759, "9.9.9.9".to_owned())]

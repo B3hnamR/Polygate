@@ -402,7 +402,6 @@ pub async fn connect(state: &StandaloneState) -> (u16, Value) {
             json!({ "ok": false, "error": "Choose at least one region." }),
         );
     }
-    super::psiphon_opencode_pool::stop_sync();
     if let Ok(mut rt) = runtime().lock() {
         if !rt.busy.is_empty() {
             return (

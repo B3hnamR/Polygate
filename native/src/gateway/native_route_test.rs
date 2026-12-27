@@ -409,7 +409,9 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
     };
     if let Some(vk) = vpn_kind {
         let rows = if vk == "psiphon" {
-            super::native_psiphon::ready_regions_with_info()
+            super::native_psiphon::regions_for(super::native_vpn_common::ExitScope::for_provider(
+                prov_kind, prov_cfg.unwrap_or(&Value::Null),
+            ))
         } else {
             super::native_surfshark::ready_regions_with_info()
         };

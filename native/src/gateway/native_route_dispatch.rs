@@ -146,10 +146,10 @@ pub(super) fn group_ready_count(settings: &Value, group: &str, scope: ExitScope)
     }
 }
 
-pub(super) fn group_live_count(group: &str) -> usize {
+pub(super) fn group_live_count(group: &str, scope: ExitScope) -> usize {
     match group {
         "surfshark" => native_surfshark::live_count(),
-        "psiphon" => native_psiphon::live_count(),
+        "psiphon" => native_psiphon::live_count_for(scope),
         "tor" => tor_opencode_pool::live_count(),
         _ => 0,
     }
@@ -380,7 +380,7 @@ async fn send_on_exit_group(
             region: None,
         };
     }
-    let max_tries = group_live_count(group).max(1);
+    let max_tries = group_live_count(group, scope).max(1);
     let mut tried: HashSet<String> = HashSet::new();
     let mut last_refused: Option<(u16, String, String, String)> = None;
     let mut last_clean_refusal: Option<(String, String, String)> = None;
@@ -448,7 +448,7 @@ async fn send_on_exit_group(
                 }
                 let body = if group == "surfshark" {
                     super::surfshark_opencode_pool::lease_body(body, &region)
-                } else if group == "psiphon" {
+                } else if group == "psiphon" && scope == ExitScope::OpenCode {
                     super::psiphon_opencode_pool::lease_body(body, &region)
                 } else {
                     body
@@ -604,7 +604,7 @@ async fn send_on_exit_group(
                         &region,
                     ),
                     "psiphon" => {
-                        native_psiphon::record_failed(&state.backend.state_dir, &region);
+                        native_psiphon::record_failed(&state.backend.state_dir, &region, scope);
                     }
                     "tor" => {
                         tor_opencode_pool::record_failed(&region);

@@ -320,7 +320,7 @@ pub(super) fn plan(
             && !exp.is_empty()
             && exp.iter().all(|rid| {
                 native_exit_resolver::exit_group_of(settings, rid)
-                    .is_some_and(|g| group_live_count(g) == 0)
+                    .is_some_and(|g| group_live_count(g, scope) == 0)
                     || disconnected_managed_vpn(settings, rid).is_some()
             });
         if all_groups_disconnected {

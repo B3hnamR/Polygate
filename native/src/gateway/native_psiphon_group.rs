@@ -41,6 +41,11 @@ fn wanted_regions(settings: &Value) -> Vec<String> {
     }
 }
 
+// OpenCode automation and manual regions have independent processes and limits.
+fn uses_pool(scope: ExitScope) -> bool {
+    scope == ExitScope::OpenCode && super::psiphon_opencode_pool::is_active()
+}
+
 pub fn pick_exit(
     settings: &Value,
     tried: &HashSet<String>,
@@ -56,7 +61,7 @@ pub fn pick_exit(
             exit_ip: String::new(),
         });
     }
-    if super::psiphon_opencode_pool::is_active() {
+    if uses_pool(scope) {
         return super::psiphon_opencode_pool::pick_exit(tried, scope);
     }
     let mut rt = runtime().lock().ok()?;
@@ -100,7 +105,11 @@ pub fn pick_live_port(settings: &Value) -> Option<u16> {
 }
 
 pub fn live_count() -> usize {
-    if super::psiphon_opencode_pool::is_active() {
+    live_count_for(ExitScope::OpenCode)
+}
+
+pub fn live_count_for(scope: ExitScope) -> usize {
+    if uses_pool(scope) {
         return super::psiphon_opencode_pool::live_count();
     }
     runtime().lock().ok().map_or(0, |rt| {
@@ -118,7 +127,7 @@ pub fn ready_count(settings: &Value, scope: ExitScope) -> usize {
     {
         return 1;
     }
-    if super::psiphon_opencode_pool::is_active() {
+    if uses_pool(scope) {
         return super::psiphon_opencode_pool::ready_count(scope);
     }
     let Ok(rt) = runtime().lock() else {
@@ -143,7 +152,7 @@ pub fn ready_count(settings: &Value, scope: ExitScope) -> usize {
 }
 
 pub fn unavailable_reason(settings: &Value, scope: ExitScope) -> String {
-    if super::psiphon_opencode_pool::is_active() {
+    if uses_pool(scope) {
         return super::psiphon_opencode_pool::unavailable_reason();
     }
     if !cfg_enabled(settings) {
@@ -201,7 +210,7 @@ pub fn unavailable_reason(settings: &Value, scope: ExitScope) -> String {
 }
 
 pub fn record_ok(state_dir: &Path, region: &str, scope: ExitScope) {
-    if super::psiphon_opencode_pool::is_active() {
+    if uses_pool(scope) {
         super::psiphon_opencode_pool::record_ok(region);
         return;
     }
@@ -227,10 +236,8 @@ pub fn record_spent(
     ttl_ms: u64,
     now: u64,
 ) {
-    if super::psiphon_opencode_pool::is_active() {
-        if scope == ExitScope::OpenCode {
-            super::psiphon_opencode_pool::record_spent(state_dir, region, ttl_ms, now);
-        }
+    if uses_pool(scope) {
+        super::psiphon_opencode_pool::record_spent(state_dir, region, ttl_ms, now);
         return;
     }
     let (ip, epoch, should_renew) = {
@@ -280,8 +287,8 @@ pub fn record_spent(
     }
 }
 
-pub fn record_failed(state_dir: &Path, region: &str) {
-    if super::psiphon_opencode_pool::is_active() {
+pub fn record_failed(state_dir: &Path, region: &str, scope: ExitScope) {
+    if uses_pool(scope) {
         super::psiphon_opencode_pool::record_failed(region);
         return;
     }
@@ -315,7 +322,11 @@ pub fn record_failed(state_dir: &Path, region: &str) {
 
 /// Returns sorted `(region, port, exit_ip)` for all ready Psiphon instances.
 pub fn ready_regions_with_info() -> Vec<(String, u16, String)> {
-    if super::psiphon_opencode_pool::is_active() {
+    regions_for(ExitScope::OpenCode)
+}
+
+pub fn regions_for(scope: ExitScope) -> Vec<(String, u16, String)> {
+    if uses_pool(scope) {
         return super::psiphon_opencode_pool::ready_regions_with_info();
     }
     let Ok(rt) = runtime().lock() else {

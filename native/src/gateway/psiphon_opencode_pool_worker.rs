@@ -15,7 +15,7 @@ use super::{
 use crate::gateway::compatible_exit::Exit;
 use crate::gateway::native_psiphon::{
     PSIPHON_KNOWN, ROUTE_ID, build_merged_psiphon_config, cfg_enabled as psiphon_cfg_enabled,
-    copy_dir_recursive, is_valid_region, save_available_regions, stop_all_sync, store_dir,
+    copy_dir_recursive, is_valid_region, save_available_regions, store_dir,
 };
 use crate::gateway::native_reply::{self, Observer};
 use crate::gateway::native_routing::opencode_free_limit;
@@ -506,7 +506,6 @@ pub(super) fn start_background(state: StandaloneState) -> Result<(), String> {
     let active_models = state.providers.opencode.active_free_models();
     let initial_model = pick_probe_model(&active_models, &[]);
 
-    stop_all_sync();
     stop_sync();
     let tmp_dir = state.backend.state_dir.join("psiphon-oc-pool");
     cleanup_stale_dirs(&tmp_dir);
