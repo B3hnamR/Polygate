@@ -38,7 +38,8 @@ fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
     let body: Value = serde_json::from_slice(&plain).unwrap();
     seen.lock().unwrap().push(body.clone());
     assert_eq!(body["stream"], true);
-    let usage = json!({"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":6,"total_tokens":17}});
+    let usage =
+        json!({"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":6,"total_tokens":17}});
     match body["model"].as_str().unwrap() {
         "busy" => (
             StatusCode::TOO_MANY_REQUESTS,
@@ -103,26 +104,37 @@ async fn serve(app: Router) -> String {
 }
 
 pub(super) async fn fixture() -> Fixture {
+    fixture_with_pause(None).await
+}
+
+type Pause = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
+pub(super) async fn fixture_with_pause(pause: Option<Pause>) -> Fixture {
+    let pause = Arc::new(Mutex::new(pause));
     let seen = Requests::default();
     let log = seen.clone();
-    let handler =
-        post(
-            move |headers: HeaderMap, bytes: Bytes| async move { provider(&headers, &bytes, &log) },
-        );
-    let up = serve(
-        Router::new()
-            .route("/v1/chat/completions", handler)
-            .route(
-                "/api/desktop-sessions",
-                post(|| async {
-                    axum::Json(json!({
-                        "session_id": "sess-test",
-                        "access_token": "maas-tok",
-                        "ttl_ms": 7_200_000
-                    }))
-                }),
-            ),
-    )
+    let handler = post(move |headers: HeaderMap, bytes: Bytes| async move {
+        let response = provider(&headers, &bytes, &log);
+        let first = pause.lock().unwrap().take();
+        if let Some((started, release)) = first {
+            let _ = started.send(());
+            let _ = release.await;
+        }
+        response
+    });
+    let up = serve(Router::new().route("/v1/chat/completions", handler).route(
+        "/api/desktop-sessions",
+        post(|| async {
+            axum::Json(json!({
+                "session_id": "sess-test",
+                "access_token": "maas-tok",
+                "ttl_ms": 7_200_000
+            }))
+        }),
+    ))
     .await;
     let dir = tempfile::tempdir().unwrap();
     let state_dir = dir.path().join("state");

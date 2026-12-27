@@ -335,9 +335,14 @@ async fn restore_requires_idle_holds_and_failure_preserves_pending_usage() {
         };
         let first = reserve(&key).unwrap();
         assert_eq!(first.allowance, Some(100));
-        assert_eq!(reserve(&key).err().unwrap().status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            reserve(&key).err().unwrap().status,
+            StatusCode::TOO_MANY_REQUESTS
+        );
         assert_eq!(used(), 0);
-        let busy = f.keys.replacing(|| panic!("must not attempt a restore during dispatch"));
+        let busy = f
+            .keys
+            .replacing(|| panic!("must not attempt a restore during dispatch"));
         assert_eq!(busy.status(), StatusCode::CONFLICT);
         first.settle(5);
         assert_eq!(used(), 5);
@@ -375,7 +380,11 @@ async fn multi_choice_and_unbounded_requests_check_before_dispatch() {
     for (model, fields, message) in [
         ("oa/text", json!({}), "max_completion_tokens"),
         ("oa/text", json!({"max_output_tokens":1}), "Responses-only"),
-        ("oa/text", json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://image.invalid/tiny-url"}}]}],"max_tokens":1}), "text-only"),
+        (
+            "oa/text",
+            json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://image.invalid/tiny-url"}}]}],"max_tokens":1}),
+            "text-only",
+        ),
         ("opencode/tool", json!({"max_tokens":1}), "bridge retries"),
     ] {
         let (status, error) = f.send(CHAT, chat(model, fields)).await;
@@ -408,4 +417,36 @@ async fn model_defaults_bound_usage_without_rewriting_completion_limits() {
     assert_eq!(f.call_count(), 2);
     assert!(f.last().get("max_tokens").is_none());
     assert!(f.last().get("max_completion_tokens").is_none());
+}
+
+#[tokio::test]
+async fn concurrent_budget_and_rate_requests_only_bill_actual_usage() {
+    for field in ["budget", "tpm"] {
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, proceed) = tokio::sync::oneshot::channel();
+        let f = super::native_protocol_tests::fixture_with_pause(Some((started, proceed))).await;
+        let ask = chat("oa/text", json!({"max_tokens":100}));
+        let limit = normalized_input_tokens(&ask) + 100;
+        set(&f, json!({ (field):limit }));
+        let race = async {
+            let competing = async {
+                ready.await.unwrap();
+                let (status, error) = f.send(CHAT, ask.clone()).await;
+                assert_eq!(status, 429, "{error}");
+                assert_eq!(f.call_count(), 1);
+                assert_eq!(saved(&f)["used"].as_u64().unwrap_or_default(), 0);
+                assert_eq!(f.keys.replacing(|| panic!()).status(), 409);
+                release.send(()).unwrap();
+            };
+            tokio::join!(f.json(CHAT, ask.clone()), competing);
+        };
+        tokio::time::timeout(Duration::from_secs(10), race)
+            .await
+            .unwrap();
+        assert_eq!(saved(&f)["used"], 17);
+        set(&f, json!({ (field):limit + 17 }));
+        f.json(CHAT, ask).await;
+        assert_eq!(f.call_count(), 2);
+        assert_eq!(saved(&f)["used"], 34);
+    }
 }
