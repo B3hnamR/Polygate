@@ -217,11 +217,12 @@ pub async fn handle(state: &StandaloneState, path: &str, val: &Value) -> Respons
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
-        let exit = match super::native_exit_resolver::resolve_manual_exit(
+        let exit = match super::native_exit_resolver::resolve_scoped_exit(
             &settings,
             route_id,
             &state.proxies,
             now,
+            super::native_exit_resolver::catalog_scope(&settings, provider_id),
         ) {
             Ok((_, e)) => e,
             Err(e) => return ok_json(json!({ "ok": false, "error": e })),

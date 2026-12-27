@@ -99,7 +99,34 @@ pub fn resolve_exit(
     resolve_scoped_exit(settings, provider_route_id, proxies, now_ms, ExitScope::OpenCode)
 }
 
-/// Account and catalog operations for providers without an OpenCode exit pool.
+/// Use the saved provider kind for catalog requests, including custom OpenCode servers.
+pub fn catalog_scope(settings: &Value, id: &str) -> ExitScope {
+    let provider = settings["providers"].as_array()
+        .and_then(|rows| rows.iter().find(|p| p["id"].as_str() == Some(id)))
+        .unwrap_or(&Value::Null);
+    match provider["kind"].as_str().filter(|kind| !kind.is_empty()) {
+        Some(kind) => ExitScope::for_provider(kind, provider),
+        None if id == "kilo" => ExitScope::Kilo,
+        None if id == "opencode" => ExitScope::OpenCode,
+        None => ExitScope::Other,
+    }
+}
+
+#[test]
+fn discovery_uses_the_same_provider_scope_as_inference() {
+    let settings = serde_json::json!({"providers":[
+        {"id":"local","kind":"opencode","baseUrl":"http://localhost"},
+        {"id":"alias","kind":"kilo"},{"id":"free-id","kind":"free"}
+    ]});
+    for (id, expected) in [
+        ("local", ExitScope::Other), ("new", ExitScope::Other),
+        ("alias", ExitScope::Kilo), ("kilo", ExitScope::Kilo),
+        ("free-id", ExitScope::OpenCode), ("opencode", ExitScope::OpenCode)
+    ] {
+        assert_eq!(catalog_scope(&settings, id), expected);
+    }
+}
+
 pub fn resolve_manual_exit(
     settings: &Value,
     provider_route_id: Option<&str>,

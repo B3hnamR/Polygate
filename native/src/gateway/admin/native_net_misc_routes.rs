@@ -609,11 +609,12 @@ pub async fn try_handle(
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
-            let (_, exit) = match super::native_exit_resolver::resolve_exit(
+            let (_, exit) = match super::native_exit_resolver::resolve_scoped_exit(
                 &settings,
                 route_id,
                 &state.proxies,
                 now,
+                super::native_exit_resolver::catalog_scope(&settings, val["providerId"].as_str().unwrap_or("")),
             ) {
                 Ok(pair) => pair,
                 Err(e) => return Some(ok_json(json!({ "ok": false, "error": e, "models": [] }))),

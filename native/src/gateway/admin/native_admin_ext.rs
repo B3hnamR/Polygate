@@ -571,11 +571,12 @@ pub async fn try_handle(
                                 .and_then(|p| p.get("routeId").and_then(Value::as_str))
                         })
                 });
-                let exit = match super::native_exit_resolver::resolve_exit(
+                let exit = match super::native_exit_resolver::resolve_scoped_exit(
                     &settings,
                     route_id,
                     &state.proxies,
                     now_ms(),
+                    super::native_exit_resolver::catalog_scope(&settings, pid),
                 ) {
                     Ok((_, e)) => e,
                     Err(e) => return Some(bad_req(&e)),
