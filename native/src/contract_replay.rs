@@ -214,3 +214,49 @@ fn invoke(name: &str, args: &[&str], out: &mut [u8]) -> String {
         }
     }
 }
+
+fn policy_reply(binding: &str, request: serde_json::Value) -> serde_json::Value {
+    let encoded = request
+        .to_string()
+        .bytes()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join("");
+    let mut buffer = [0; 512];
+    let len = invoke(binding, &[&encoded], &mut buffer)
+        .parse::<usize>()
+        .unwrap();
+    assert!(len > 0 && len <= buffer.len());
+    serde_json::from_slice(&buffer[..len]).unwrap()
+}
+
+#[test]
+fn external_provider_boundaries_preserve_quota_and_tool_semantics() {
+    use serde_json::json;
+    for (starts, remaining, resets, eligible) in [
+        (31_000, 1, 2000, true),
+        (31_001, 1, 2000, false),
+        (0, 0, 1000, true),
+        (0, 0, 1001, false),
+    ] {
+        let reply = policy_reply(
+            "zaiPolicy",
+            json!({
+                "op":"model_eligible", "now":1000, "plans":[{"status":"active","startsAt":1000,"endsAt":1001}],
+                "hasQuotas":true, "quota":{"startsAt":starts,"remaining":remaining,"resetsAt":resets}
+            }),
+        );
+        assert_eq!(reply, json!({"eligible":eligible}));
+    }
+    for (tool, name) in [
+        (json!({"function":{"name":"  read  "}}), "read"),
+        (json!({"name":" lookup "}), "lookup"),
+        (json!({"function":{"name":false}}), ""),
+    ] {
+        let reply = policy_reply(
+            "opencodeServerPolicy",
+            json!({"op":"get_tool_name","tool":tool}),
+        );
+        assert_eq!(reply, json!({"name":name}));
+    }
+}
