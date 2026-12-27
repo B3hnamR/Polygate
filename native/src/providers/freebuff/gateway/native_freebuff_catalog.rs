@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 const CATALOG_DEFAULTS_JSON: &str =
-    include_str!("../../../shared/providers/freebuff/catalog-defaults.json");
+    include_str!("../../../../../shared/providers/freebuff/catalog-defaults.json");
 const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 pub fn b64url_encode(input: &[u8]) -> String {

@@ -19,22 +19,32 @@ mod compatible_exit;
 mod compatible_tests;
 mod dashboard;
 mod dashboard_auth;
+#[path = "../providers/deepai/gateway/deepai_http.rs"]
 mod deepai_http;
+#[path = "../providers/deepai/gateway/deepai_service.rs"]
 mod deepai_service;
 mod direct;
 #[cfg(test)]
 mod dispatch_tests;
 mod events;
+#[path = "../providers/freebuff/gateway/freebuff_body.rs"]
 mod freebuff_body;
+#[path = "../providers/freebuff/gateway/freebuff_control_http.rs"]
 mod freebuff_control_http;
 #[cfg(test)]
+#[path = "../providers/freebuff/gateway/freebuff_control_http_tests.rs"]
 mod freebuff_control_http_tests;
+#[path = "../providers/freebuff/gateway/freebuff_events.rs"]
 mod freebuff_events;
+#[path = "../providers/freebuff/gateway/freebuff_http.rs"]
 mod freebuff_http;
 #[cfg(test)]
+#[path = "../providers/freebuff/gateway/freebuff_http_tests.rs"]
 mod freebuff_http_tests;
 #[cfg(test)]
+#[path = "../providers/freebuff/gateway/freebuff_parity.rs"]
 mod freebuff_parity;
+#[path = "../providers/freebuff/gateway/freebuff_service.rs"]
 mod freebuff_service;
 mod grants;
 mod health;
@@ -42,6 +52,7 @@ mod http;
 mod inference;
 #[cfg(test)]
 mod input_loopback;
+#[path = "../providers/kilo/gateway/kilo_service.rs"]
 mod kilo_service;
 mod mcp_http;
 #[cfg(test)]
@@ -59,6 +70,7 @@ mod native_admin_routes;
 mod native_ui_dispatch;
 mod checklist_policy;
 mod native_readiness;
+#[path = "../providers/freebuff/gateway/native_workspace.rs"]
 mod native_workspace;
 mod native_updates;
 mod native_retry;
@@ -71,19 +83,29 @@ mod native_captcha_cards;
 mod native_catalog_sync;
 mod native_client_sync;
 mod native_core_ui_routes;
+#[path = "../providers/deepai/gateway/native_deepai_app.rs"]
 mod native_deepai_app;
+#[path = "../providers/deepai/gateway/native_deepai_login.rs"]
 mod native_deepai_login;
+#[path = "../providers/deepai/gateway/native_deepai_proxies.rs"]
 mod native_deepai_proxies;
+#[path = "../providers/deepai/gateway/native_deepai_proxy_probe.rs"]
 mod native_deepai_proxy_probe;
 mod native_deepai_qwen_routes;
+#[path = "../providers/deepai/gateway/native_deepai_stream.rs"]
 mod native_deepai_stream;
 mod native_diagnostics;
 mod native_exit_resolver;
 mod native_extra_vpn_routes;
+#[path = "../providers/freebuff/gateway/native_freebuff_actions.rs"]
 mod native_freebuff_actions;
+#[path = "../providers/freebuff/gateway/native_freebuff_catalog.rs"]
 mod native_freebuff_catalog;
+#[path = "../providers/freebuff/gateway/native_freebuff_login.rs"]
 mod native_freebuff_login;
+#[path = "../providers/freebuff/gateway/native_freebuff_routes.rs"]
 mod native_freebuff_routes;
+#[path = "../providers/freebuff/gateway/native_freebuff_stream.rs"]
 mod native_freebuff_stream;
 mod native_https;
 mod native_https_ops;
