@@ -1,0 +1,20 @@
+[Unit]
+Description=PolyGate v2 native gateway
+After=network-online.target
+
+[Service]
+Type=simple
+User=polygate
+Group=polygate
+StateDirectory=polygate-v2
+StateDirectoryMode=0700
+Environment=POLYGATE_PROFILE=/var/lib/polygate-v2
+WorkingDirectory=/opt/polygate-v2
+ExecStart=/opt/polygate-v2/polygate-v2 serve
+UMask=0077
+NoNewPrivileges=true
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
