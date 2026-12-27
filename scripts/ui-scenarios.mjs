@@ -17,6 +17,10 @@ await new Promise(r => mock.listen(0, '127.0.0.1', r)); const mport = mock.addre
 browser = await chromium.launch(); const context = await browser.newContext({ viewport: { width: 1360, height: 1000 }, serviceWorkers: 'block' });
 await context.route('**/*', route => { const request = route.request(); const u = new URL(request.url()); if (u.origin !== `http://127.0.0.1:${port}` || (u.pathname.startsWith('/admin/surfshark/') && (request.method() !== 'GET' || u.pathname !== '/admin/surfshark/status')) || (request.method() !== 'GET' && /\/admin\/(?:https\/(?:apply|renew)|relays\/(?:deploy|update|delete)|warp\/|proxies\/scan)/.test(u.pathname))) { failures++; return route.abort('blockedbyclient'); } return route.continue(); });
 const page = await context.newPage();
+// Exercise the dialog's error state without forwarding a token to a deployment service.
+await page.route(`http://127.0.0.1:${port}/admin/relays/inspect`, route => route.fulfill({
+  status: 400, json: {error: {message: 'Vercel refused the request (HTTP 403)'}}
+}));
 page.setDefaultTimeout(9000);const results = []; const errs = [];
 const expectedFailures = new Set();
 page.on('pageerror', e => errs.push('PAGE ERROR ' + String(e).slice(0, 160))); page.on('response', r => { if (r.status() >= 400 && !expectedFailures.delete(`${r.status()} ${new URL(r.url()).pathname}`)) errs.push(`${r.status()} ${r.request().method()} ${r.url().replace(/^.*?:\d+/, '')}`); });
