@@ -263,8 +263,11 @@ pub(super) async fn send_with_feedback(
         ).await.unwrap_or(false);
         control_time = control_time.saturating_sub(started.elapsed());
         if !recovered {
+            // A guarded 409 (x-relay-rotate) means this relay instance's address is
+            // used up. Keep that evidence so normal failover/backups can run instead
+            // of collapsing it into a generic 502.
             if matches!(&res, Ok(Sent::Refused(st,_)) if feedback.local_conflict(*st)) {
-                return Err("Relay instance unavailable before upstream dispatch".into());
+                feedback.confirmed = true;
             }
             return res;
         }

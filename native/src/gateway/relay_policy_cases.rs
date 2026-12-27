@@ -119,3 +119,51 @@ async fn direct_free_wait_requires_a_matching_check_before_switching() {
         task.abort();
     }
 }
+
+#[tokio::test]
+async fn relay_instance_conflict_with_failed_rotate_still_marks_exhausted_for_backup() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let backup_hits = Arc::new(AtomicUsize::new(0));
+    let hits = backup_hits.clone();
+    let app = Router::new()
+        .route(
+            "/one",
+            axum::routing::get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "rotate failed") })
+                .post(|| async {
+                    (
+                        StatusCode::CONFLICT,
+                        [
+                            ("x-relay-runtime", "bun 1.4"),
+                            ("x-relay-instance", "inst-a"),
+                            ("x-relay-rotate", "1"),
+                            ("x-relay-egress", "1.2.3.4"),
+                        ],
+                        axum::Json(json!({"error":"The address of this instance is used up"})),
+                    )
+                }),
+        )
+        .route(
+            "/two",
+            post(move || {
+                let hits = hits.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(json!({"choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}))
+                }
+            }),
+        );
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let key = json!({"id":"test","value":"pg-fixture","enabled":true});
+    let (st, _tmp) = make_test_state(json!({
+        "enabled":true,"routeId":"r-one","retries":0,"relayRotations":1,
+        "keys":[key],"cooldowns":true,
+        "providers":[{"id":"opencode","kind":"free","enabled":true,"routes":{"ids":["r-one"],"backups":true}}],
+        "routes":[{"id":"r-one","enabled":true,"kind":"relay","url":format!("{base}/one"),"token":"fixture"},
+                  {"id":"r-two","enabled":true,"kind":"relay","url":format!("{base}/two"),"token":"fixture"}]
+    })).await;
+    let resp = relay_policy_request(&st, &key, "opencode/fixture").await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(backup_hits.load(Ordering::SeqCst), 1);
+    task.abort();
+}
