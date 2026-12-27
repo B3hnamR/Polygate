@@ -3,12 +3,14 @@ import {AlertCircle,Info,Loader2,Power,RefreshCw,Route as RouteIcon,ShieldHalf,X
 import {api,isCancelled} from './api';
 import {Badge,Button,Select,Toggle,usePoll,useCancel} from './ui';
 import type {Notice} from './panels';
+import {PsiphonOpenCodePool} from './psiphon-opencode-pool';
 
 // The Psiphon route (backend/psiphon.ts): one client per chosen region, together one route that takes turns or stays on one region.
 type Region={region:string;state:'stopped'|'starting'|'ready'|'reconnecting'|'failed';port:number;exitIp:string;location:string;since:number;usedUpUntil:number;kiloUntil:number;checking:''|'opencode'|'kilo'|'other';error:string};
+type AutoPoolSummary={running:boolean;phase:string;active:number;standby:number;size:number;standbyTarget:number;backoffSec:number};
 type PsiphonInfo={installed:boolean;problem:string;platform:string;busy:string;lastError:string;running:boolean;live:number;
   config:{enabled:boolean;autoStart:boolean;regions:string[];mode:'spread'|'single';pinned:string;skip:boolean;renew:boolean};
-  available:string[];updatedAt:number;regions:Region[];spent:number;route:{exists:boolean;enabled:boolean;inUse:boolean}};
+  available:string[];updatedAt:number;regions:Region[];spent:number;autoPool?:AutoPoolSummary|null;route:{exists:boolean;enabled:boolean;inUse:boolean}};
 const NAMES:Record<string,string>={AE:'United Arab Emirates',AR:'Argentina',AT:'Austria',AU:'Australia',BE:'Belgium',BG:'Bulgaria',BR:'Brazil',CA:'Canada',CH:'Switzerland',CL:'Chile',CO:'Colombia',CZ:'Czechia',DE:'Germany',DK:'Denmark',EE:'Estonia',ES:'Spain',FI:'Finland',FR:'France',GB:'United Kingdom',GR:'Greece',HK:'Hong Kong',HR:'Croatia',HU:'Hungary',ID:'Indonesia',IE:'Ireland',IL:'Israel',IN:'India',IS:'Iceland',IT:'Italy',JP:'Japan',KR:'South Korea',LT:'Lithuania',LU:'Luxembourg',LV:'Latvia',MD:'Moldova',MX:'Mexico',MY:'Malaysia',NL:'Netherlands',NO:'Norway',NZ:'New Zealand',PH:'Philippines',PL:'Poland',PT:'Portugal',RO:'Romania',RS:'Serbia',SE:'Sweden',SG:'Singapore',SI:'Slovenia',SK:'Slovakia',TH:'Thailand',TR:'Türkiye',TW:'Taiwan',UA:'Ukraine',US:'United States',VN:'Vietnam',ZA:'South Africa'};
 const nameOf=(r:string)=>NAMES[r]||r;
 const stateLabel:Record<Region['state'],[string,string]>={ready:['healthy','Connected'],starting:['neutral','Connecting'],reconnecting:['cooldown','Reconnecting'],failed:['error','Failed'],stopped:['neutral','Not running']};
@@ -28,7 +30,9 @@ if(done)notice(done);await reload();onChanged();return true;}catch(e){if(isCance
   if(!s)return <section className="section-block form-section psiphon-panel"><div className="section-top"><div className="section-title"><ShieldHalf size={19}/><h2>Psiphon</h2></div></div>
     {error?<div className="error-banner" role="alert"><AlertCircle size={16}/><span>{error}</span><Button onClick={()=>void reload()}>Try again</Button></div>:<div className="loading"><Loader2 className="spin"/> Checking Psiphon…</div>}</section>;
   const c=s.config;const working=!!busy||!!s.busy;const regionsChanged=dirty&&JSON.stringify([...picked].sort())!==JSON.stringify([...c.regions].sort());
-  const [tone,label]=!s.installed?['neutral','Not available']:!c.enabled?['neutral','Off']:s.live?['healthy',`${s.live} of ${c.regions.length} connected`]:s.running?['cooldown','Connecting']:['neutral','Not running'];
+  const ap=s.autoPool?.running?s.autoPool:null;
+  const apBadge=():[string,string]=>!ap?['neutral','Off']:ap.phase==='backoff'?['error',`Auto-Pool · Backoff ${ap.backoffSec}s`]:ap.phase==='connecting'?['cooldown',`Auto-Pool · Connecting`]:ap.phase==='probing'?['cooldown',`Auto-Pool · Testing`]:ap.phase==='sweeping'?['cooldown',`Auto-Pool · Sweeping`]:ap.phase==='standby_full'?['healthy',`Auto-Pool · Standby full (${ap.standby})`]:ap.active?['healthy',`Auto-Pool · 1 active, ${ap.standby} waiting`]:['cooldown',`Auto-Pool · Refilling`];
+  const [tone,label]=!s.installed?['neutral','Not available']:!c.enabled?['neutral','Off']:ap?apBadge():s.live?['healthy',`${s.live} of ${c.regions.length} connected`]:s.running?['cooldown','Connecting']:['neutral','Not running'];
   // Connect starts what is not running: everything at first, later only regions that stopped after repeated failures.
   const down=s.regions.filter(r=>r.state==='stopped'||r.state==='failed').length;const connectLabel=!s.running?'Connect':down?`Restart ${down} stopped region${down>1?'s':''}`:'Connected';
   const toggleRegion=(r:string)=>{setDirty(true);setPicked(p=>p.includes(r)?p.filter(x=>x!==r):[...p,r]);};
@@ -37,6 +41,7 @@ if(done)notice(done);await reload();onChanged();return true;}catch(e){if(isCance
     <div className="section-top"><div className="section-title"><ShieldHalf size={19}/><h2>Psiphon</h2></div><Badge state={tone}>{label}</Badge></div>
     <p className="muted">Send model traffic through Psiphon's network. Polygate runs Psiphon's own client once for each region you choose, and they work together as one route named <b>Psiphon</b>. Only the gateway's own requests use it, never the rest of this computer.</p>
     {!s.installed?<div className="error-banner" role="alert"><AlertCircle size={16}/><span>{s.problem}</span></div>:<>
+      <PsiphonOpenCodePool notice={notice} onChanged={()=>{void reload();onChanged();}}/>
       <div className="psi-head">
         <div><strong>Regions</strong><small>{s.updatedAt?`Servers updated ${ago(s.updatedAt)}`:'Servers from the bundled list'} · {s.available.length} regions offered{picked.length>0?` · ${picked.length} chosen`:''}</small></div>
         <div className="token-row"><Button disabled={working||!picked.length} title="Clear all chosen regions" onClick={()=>{setDirty(true);setPicked([]);}}>Deselect all</Button><Button disabled={working} onClick={()=>run('update','/admin/psiphon/update',{},'Psiphon servers updated')} title="Connects once without a region; Psiphon's handshake brings its current servers and regions">{busy==='update'||s.busy==='updating nodes'?<Loader2 size={15} className="spin"/>:<RefreshCw size={15}/>}Update servers</Button>{busy==='update'&&<Button onClick={cancel}><X size={15}/>Cancel</Button>}</div>
