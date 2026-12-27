@@ -4,7 +4,7 @@ mod activity;
 #[path = "admin/admin_crud.rs"]
 mod admin_crud;
 #[path = "admin/admin_read.rs"]
-mod admin_read;
+pub(crate) mod admin_read;
 #[path = "admin/admin_write.rs"]
 mod admin_write;
 mod admission;
@@ -27,7 +27,7 @@ mod compatible_tests;
 #[path = "admin/dashboard.rs"]
 mod dashboard;
 #[path = "admin/dashboard_auth.rs"]
-mod dashboard_auth;
+pub(crate) mod dashboard_auth;
 #[path = "../providers/deepai/gateway/deepai_http.rs"]
 mod deepai_http;
 #[path = "../providers/deepai/gateway/deepai_service.rs"]
@@ -406,7 +406,10 @@ pub struct Gateway {
     pipe: Option<tokio::task::JoinHandle<()>>,
     server: tokio::task::JoinHandle<()>,
     usage: Option<(native_keys::KeyGate, std::path::PathBuf)>,
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
     pub token: String,
+    #[cfg(all(unix, not(feature = "desktop")))]
+    pub(crate) management: Option<Router>,
 }
 impl Drop for Gateway {
     fn drop(&mut self) {
@@ -515,6 +518,8 @@ impl Gateway {
                 client,
             };
             let router = native_mode::build_native_router(backend, keys)?;
+            #[cfg(all(unix, not(feature = "desktop")))]
+            let management = Some(router.clone());
             native_tls_server::register_router(router.clone());
             if !smoke {
                 let tls_state_dir = profile.join("state");
@@ -529,6 +534,8 @@ impl Gateway {
                 }
             });
             return Ok(Self {
+                #[cfg(all(unix, not(feature = "desktop")))]
+                management,
                 worker: None,
                 shutdown: None,
                 pipe: None,
@@ -635,6 +642,8 @@ impl Gateway {
             }
         });
         Ok(Self {
+            #[cfg(all(unix, not(feature = "desktop")))]
+            management: None,
             worker: Some(worker),
             shutdown: Some(shutdown),
             pipe: Some(pipe),
