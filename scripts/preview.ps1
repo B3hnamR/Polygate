@@ -24,7 +24,7 @@ cargo build --manifest-path native/Cargo.toml --release --locked -j 6 @targets
 if ($LASTEXITCODE){throw 'Native build failed'}
 New-Item -ItemType Directory -Path $output | Out-Null
 $archive=Join-Path $output 'files.tar'
-$files=@('resources','LICENSE','THIRD_PARTY_NOTICES.md')
+$files=@('resources','vendor/licenses','vendor/bridge/LICENSE','vendor/protocols/LICENSE','LICENSE','THIRD_PARTY_NOTICES.md')
 if ($IncludeLegacyWorker) {
   $files+=@('backend','shared','vendor','relays','desktop/releases.cjs','package.json','tests/setup.ts','tests/qwenwork-fixture.ts','tests/buddy-fixture.ts')
 }
@@ -33,6 +33,13 @@ if ($LASTEXITCODE){throw 'Resource selection failed'}
 tar -xf $archive -C $output
 if ($LASTEXITCODE){throw 'Resource extraction failed'}
 Remove-Item -LiteralPath $archive
+# wireproxy is intentionally not tracked. Verify against the archived manifest.
+$wire='wireproxy-windows-amd64.exe'
+$wireDir=Join-Path $output 'resources/surfshark'
+$expected=Get-Content (Join-Path $wireDir 'sha256.txt') | Where-Object { $_ -match '^[a-f0-9]{64}  wireproxy-windows-amd64\.exe$' }
+if (!$expected) { throw 'Missing Surfshark checksum' }
+Copy-Item -LiteralPath (Join-Path 'resources/surfshark' $wire) -Destination $wireDir
+if ((Get-FileHash (Join-Path $wireDir $wire)).Hash -ne $expected.Substring(0,64)) { throw 'Unexpected wireproxy build' }
 if ($IncludeLegacyWorker) {
   New-Item -ItemType Directory -Path "$output\runtime","$output\node_modules" | Out-Null
   Copy-Item -LiteralPath $runtime -Destination "$output\runtime\bun.exe"
