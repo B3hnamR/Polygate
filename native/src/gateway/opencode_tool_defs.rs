@@ -112,7 +112,17 @@ pub fn default_env_tail() -> String {
     } else {
         ("/tmp/opencode", "linux")
     };
-    env_tail(neutral_workdir(), temp_dir, platform, false, true)
+    env_tail(&current_workdir(), temp_dir, platform, false, true)
+}
+
+/// OpenCode's gate rejects the synthetic placeholder path `C:\workspace`; the `<env>`
+/// block must carry a real existing working directory.
+fn current_workdir() -> String {
+    std::env::current_dir()
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| neutral_workdir().to_owned())
 }
 
 /// Returns the same `<env>` harness tail for a real local workspace folder, used by
@@ -188,7 +198,7 @@ pub fn with_harness_env_block(system_text: &str) -> String {
     let mut found = false;
     let mut out = String::with_capacity(system_text.len() + 128);
     let mut rest = system_text;
-    let workdir = neutral_workdir();
+    let workdir = current_workdir();
     while let Some(open) = rest.find("<env>") {
         let after_open = open + "<env>".len();
         let Some(rel_close) = rest[after_open..].find("</env>") else {
@@ -309,6 +319,9 @@ mod tests {
         assert!(probe.contains("\n  Platform: "));
         assert!(probe.contains("\n  Prefer "));
         assert!(probe.contains("external access.\n</env>\n"));
+        let cwd = std::env::current_dir().unwrap().display().to_string();
+        assert!(probe.contains(&format!("Working directory: {cwd}")));
+        assert!(!probe.contains("Working directory: C:\\workspace"));
         let already = format!(
             "{HARNESS_IDENTITY}\n\nSys\n<env>\n  Working directory: /custom\n</env>"
         );
