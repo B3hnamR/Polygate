@@ -4,9 +4,9 @@ import {CommandMenu,ShortcutHelp,Setup,SettingsSearch,sections,recall,remember} 
 import {Star,Stethoscope} from 'lucide-react';
 import {AppearancePanel} from './appearance-panel';
 import {useState,useEffect,useCallback,useRef,type ReactNode,type CSSProperties} from 'react';
-import {RelayDeployBar} from './relay-deploy';
-import {RelayUpdateDialog,RelayRemoveDialog,RelayResults,platformOf} from './relay-manage';
-import {RouteTestDialog} from './route-test';
+import {RelayDeployBar} from './networking/relay-deploy';
+import {RelayUpdateDialog,RelayRemoveDialog,RelayResults,platformOf} from './networking/relay-manage';
+import {RouteTestDialog} from './routing/route-test';
 import {useUpdates,UpdateBanner,UpdatesPanel} from './updates';
 import {DesktopPanel,useDesktopView} from './desktop';
 import {MiniView} from './mini';
@@ -27,9 +27,9 @@ import {Activity,ArrowRight,ArrowUpRight,Bot,Check,CheckCircle2,ChevronRight,Cli
 import {api,at,BASE,hasToken,dropToken,isCancelled} from './api';
 import {RecoveryChecklist} from './recovery';
 import {Login,NotificationsMenu,WarpPanel,PoolPanel,KeysPanel,SecurityPanel,NotifySettings,HttpsPanel,MetricsPanel,RequestDetail,type Notice} from './panels';
-import {PsiphonPanel} from './psiphon';
-import {SurfsharkPanel} from './surfshark';
-import {TorPanel,LanternPanel,UrnetworkPanel,VpnClientPanel} from './extra-vpns';
+import {PsiphonPanel} from './networking/psiphon';
+import {SurfsharkPanel} from './networking/surfshark';
+import {TorPanel,LanternPanel,UrnetworkPanel,VpnClientPanel} from './networking/extra-vpns';
 import {Guide} from './guide';
 import type {Model,Settings,LogRow,Provider,Route as NetworkRoute} from '../shared/contracts/types';
 
@@ -44,7 +44,7 @@ const descriptions:Record<Page,string>={Overview:'Your models. One local endpoin
   Doctor:'Inspect Python genenv, Playwright Chromium, and sync Kilo reasoning metadata.',
   Proxies:'Find a working route. Keep the good ones.',Relays:'Connect an edge relay using the shared forwarding contract.',WARP:'Cloudflare WARP as a local exit: connect it, choose its engine and port.',Psiphon:'Psiphon regions as one exit: pick regions, connect, and choose how they take turns.',Surfshark:'Your Surfshark account as one exit: save your WireGuard key pair, pick locations, and choose how they take turns.',Tor:'Local Tor daemon with cookie-authenticated control port rotation and excluded exit tracking.',Lantern:'Official Lantern desktop proxy or headless lantern-radiance with server-tag rotation.',URnetwork:'Zero-binary residential HTTP proxy provisioned automatically via api.bringyour.com.',Mullvad:'Control your installed Mullvad VPN CLI system-wide with ownership-safe disconnect.',Windscribe:'Control your installed Windscribe CLI system-wide with ownership-safe disconnect.',Routing:'Choose the exit requests use, and what happens when one is used up or fails.',Playground:'Make a real request through your gateway.',Requests:'Request outcomes and timing. Prompts stay out of the log.',Usage:'How much you used, day by day, for as long as a year.',Logs:'Everything the gateway did, searchable and filterable.',MCP:'One MCP address for all your tool servers, through your own routes.',Settings:'Local credentials, limits, and application preferences.',Guide:'Everything Polygate does, in plain words. Search it, and open the page where each part lives.'};
 import {useConfirm} from './confirm';
-import {ProviderRoutesDialog,ZaiRoutePick,providerRouteText,usedByText} from './provider-routes';
+import {ProviderRoutesDialog,ZaiRoutePick,providerRouteText,usedByText} from './routing/provider-routes';
 import {ProviderAddDialog,ProviderEditDialog,NEXAMODEL_URL,nextNexaModelPreset,type ProviderPreset} from './provider-edit';
 import {KeyDialog} from './key-dialog';
 import {Pencil,Settings as Cog} from 'lucide-react';
@@ -52,8 +52,8 @@ import {NexaLogo,ms,time,when,statusState,tickWhileVisible,usePoll,useCancel,tab
 import {Stamp,usedUp} from './daypass';
 import {DayTicket,ProviderHealth,Failures,ExitsSummary,ClientsSummary,GatewayFacts,type OverviewMetrics} from './overview-parts';
 import {ProviderChecks} from './model-checks';
-import {ExitPolicy,ModelPolicy} from './routing-policy';
-import {RoutingMap} from './routing-map';
+import {ExitPolicy,ModelPolicy} from './routing/routing-policy';
+import {RoutingMap} from './routing/routing-map';
 
 export function App(){
   const [page,setPage]=useState<Page>(()=>{

@@ -1,8 +1,8 @@
 import {useEffect,useRef,useState} from 'react';
 import {AlertCircle,Info,Loader2,Power,RefreshCw,Route as RouteIcon,ShieldHalf,X} from 'lucide-react';
-import {api,isCancelled} from './api';
-import {Badge,Button,Select,Toggle,usePoll,useCancel} from './ui';
-import type {Notice} from './panels';
+import {api,isCancelled} from '../api';
+import {Badge,Button,Select,Toggle,usePoll,useCancel} from '../ui';
+import type {Notice} from '../panels';
 import {PsiphonOpenCodePool} from './psiphon-opencode-pool';
 
 // The Psiphon route (backend/psiphon.ts): one client per chosen region, together one route that takes turns or stays on one region.

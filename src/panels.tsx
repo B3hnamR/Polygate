@@ -1,7 +1,7 @@
 import {useState,useEffect,useRef,type FormEvent} from 'react';
 import {AlertCircle,Bell,Check,CheckCircle2,ChevronLeft,ChevronRight,Cloud,Copy,ExternalLink,Eye,EyeOff,Gauge,Globe,Info,KeyRound,Loader2,Lock,LogOut,Play,Plus,Power,RefreshCw,RotateCcw,Search,Shield,ShieldCheck,Square,Terminal,Trash2,X,Radar} from 'lucide-react';
 import {api,at,BASE,isCancelled} from './api';
-import {ProxyLists} from './proxy-lists';
+import {ProxyLists} from './networking/proxy-lists';
 import {useConfirm} from './confirm';
 import {KeyDialog} from './key-dialog';
 import {Logo,Badge,Button,Empty,Field,Toggle,Select,Progress,usePoll,tabKeys,ms,time,when,compact,ApplyTag,useCancel,type Snapshot} from './ui';

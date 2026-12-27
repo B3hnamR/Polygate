@@ -4,7 +4,7 @@ import {useEffect,useRef,useState} from 'react';
 import {ArrowLeft,Bot,Box,BriefcaseBusiness,ChevronRight,CloudCog,Mail,Network,Play,RefreshCw,Settings,Users,Workflow,Wrench} from 'lucide-react';
 import {api} from '../../api';
 import {Button,Select,Toggle,type Snapshot} from '../../ui';
-import {ProviderRoutesDialog,providerRouteText} from '../../provider-routes';
+import {ProviderRoutesDialog,providerRouteText} from '../../routing/provider-routes';
 import type {WorkbuddyReport as BaseReport} from '../../../shared/contracts/workbuddy';
 import type {Provider} from '../../../shared/contracts/types';
 import type {Notice} from '../../panels';

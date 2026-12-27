@@ -1,8 +1,8 @@
 import {useRef,useState} from 'react';
 import {AlertCircle,Loader2,RefreshCw,RotateCw,Zap} from 'lucide-react';
-import {api} from './api';
-import {Badge,Button,Select,Toggle,usePoll} from './ui';
-import type {Notice} from './panels';
+import {api} from '../api';
+import {Badge,Button,Select,Toggle,usePoll} from '../ui';
+import type {Notice} from '../panels';
 
 type TorPoolNode={id:string;circuitSeq:number;exitIp:string;subnet:string;loc:string;colo:string;role:string;latencyMs:number;verifiedAt:number;note:string;updatedAt:number};
 type TorPoolPhase='idle'|'booting'|'probing'|'running'|'standby_full'|'sweeping'|'backoff';

@@ -1,9 +1,9 @@
 import {Clock3,Globe} from 'lucide-react';
 import type {ReactNode} from 'react';
-import {Button,Field,Select,Toggle,type Snapshot} from './ui';
-import {usedUp} from './daypass';
+import {Button,Field,Select,Toggle,type Snapshot} from '../ui';
+import {usedUp} from '../daypass';
 import {routesOf} from './provider-routes';
-import type {Provider} from '../shared/contracts/types';
+import type {Provider} from '../../shared/contracts/types';
 
 // The routing switches, shown in the list view and in the map's panel: the same component, so both views always show the same settings.
 // `act` is the page's action helper: it shows the success text or the error, refreshes, and resolves to whether it worked.

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Eye, TriangleAlert } from 'lucide-react';
-import { api } from './api';
-import { Dialog } from './mcp';
-import { Button, Field, Select, Toggle, type Snapshot } from './ui';
+import { api } from '../api';
+import { Dialog } from '../mcp';
+import { Button, Field, Select, Toggle, type Snapshot } from '../ui';
 
 // Preview routing: which models a request would try, in order, and why each was skipped. Nothing is sent to a model.
 type Step = { model: string; provider: string; status: 'try' | 'backup' | 'skip' | 'later'; reason: string; via?: string; from?: string };

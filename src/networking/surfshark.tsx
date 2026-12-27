@@ -1,8 +1,8 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {AlertCircle,Check,Info,KeyRound,Loader2,Power,RefreshCw,Route as RouteIcon,Search,ShieldCheck,X} from 'lucide-react';
-import {api,isCancelled} from './api';
-import {Badge,Button,Field,Select,Toggle,usePoll,useCancel} from './ui';
-import type {Notice} from './panels';
+import {api,isCancelled} from '../api';
+import {Badge,Button,Field,Select,Toggle,usePoll,useCancel} from '../ui';
+import type {Notice} from '../panels';
 import {SurfsharkOpenCodePool} from './surfshark-opencode-pool';
 
 // The Surfshark route (backend/surfshark.ts): the account's WireGuard key pair, Surfshark's server list, and one client per chosen location,

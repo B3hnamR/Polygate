@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {Check,Cloud,Diamond,ExternalLink,CloudUpload,TriangleAlert,X,Zap} from 'lucide-react';
-import {api,isCancelled} from './api';
-import {Button,Field,Select,useCancel} from './ui';
+import {api,isCancelled} from '../api';
+import {Button,Field,Select,useCancel} from '../ui';
 // One-click relay deployment. The platform's API token goes to the local gateway for this one call; the gateway deploys the bundled relay,
 // stores a freshly generated access token as the relay's secret, and saves the relay as a route. Nothing here keeps the API token.
 type Platform='vercel'|'netlify'|'cloudflare'|'deno';

@@ -1,9 +1,9 @@
 import {useState,useEffect} from 'react';
 import {AlertCircle,Download,Flame,Info,Loader2,Lock,Network,Power,RefreshCw,Search,Shield,Wind,X} from 'lucide-react';
-import {api,isCancelled} from './api';
-import {Badge,Button,Field,Toggle,useCancel,usePoll} from './ui';
+import {api,isCancelled} from '../api';
+import {Badge,Button,Field,Toggle,useCancel,usePoll} from '../ui';
 import {TorOpenCodePool} from './tor-opencode-pool';
-import type {Notice} from './panels';
+import type {Notice} from '../panels';
 
 const errorOf=(e:unknown)=>String((e as Error)?.message||e);
 

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, Download, Link2, Loader2, Plus, Save, Trash2, Activity } from 'lucide-react';
-import { api } from './api';
-import { Button, Select, Toggle, when } from './ui';
-import type { Notice } from './panels';
-import type { ProxySource } from '../shared/contracts/types';
-import { useConfirm } from './confirm';
+import { api } from '../api';
+import { Button, Select, Toggle, when } from '../ui';
+import type { Notice } from '../panels';
+import type { ProxySource } from '../../shared/contracts/types';
+import { useConfirm } from '../confirm';
 
 type Sources = { builtin: boolean; builtinCount: number; sources: ProxySource[] };
 type Proto = ProxySource['proto'];
