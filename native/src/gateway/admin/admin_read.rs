@@ -85,6 +85,26 @@ pub fn public_settings(raw: &Value) -> Value {
             continue;
         }
         match k.as_str() {
+            "https" => {
+                // The vault can contain inline private keys. Only project public TLS fields.
+                let mut tls = Map::new();
+                for field in [
+                    "mode", "domain", "ip", "port", "httpPort", "redirect", "staging",
+                    "hsts", "bindHost", "email", "issuedAt", "expiresAt", "issuer",
+                ] {
+                    if let Some(value) = v.get(field)
+                        && (value.is_string() || value.is_boolean() || value.is_number())
+                    {
+                        tls.insert(field.into(), value.clone());
+                    }
+                }
+                for field in ["certPem", "keyPem"] {
+                    if let Some(pem) = v.get(field).and_then(Value::as_str) {
+                        tls.insert(field.into(), Value::from(if pem.is_empty() { "" } else { MASK }));
+                    }
+                }
+                out.insert(k.clone(), Value::Object(tls));
+            }
             "deployTokens" => {
                 if let Some(obj) = v.as_object() {
                     let mut masked = Map::new();
@@ -201,6 +221,19 @@ pub fn public_settings(raw: &Value) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn public_tls_settings_never_include_inline_key_material() {
+        let input = serde_json::json!({"https":{
+            "mode":"custom", "port":8443, "keyPem":"private-fixture", "certPem":"cert-fixture",
+            "futureField":{"secret":"unknown-fixture"}
+        }});
+        let view = public_settings(&input);
+        assert_eq!(view["https"]["port"], 8443);
+        assert_eq!(view["https"]["keyPem"], MASK);
+        assert!(!view.to_string().contains("fixture"));
+        assert_eq!(input["https"]["keyPem"], "private-fixture");
+    }
 
     #[test]
     fn strips_private_pools_and_masks_all_secrets() {
