@@ -25,6 +25,8 @@ exports.handler = async (event) => {
   const required = process.env.POLYGATE_RELAY_TOKEN;
   if (!required) return json(503, { error: "Set POLYGATE_RELAY_TOKEN on the function" });
   if (!sameKey(headers["x-relay-key"], required)) return json(401, { error: "Unauthorized relay request" });
+  // Netlify/Lambda has no instance headers or process-level recycle; report runtime only.
+  if (headers["x-relay-control"] === "ping") return json(200, { runtime: RUNTIME, control: "ping" });
   const target = headers["x-relay-target"];
   const relayPath = headers["x-relay-path"] || "/";
   if (!target) return json(400, { error: "Missing x-relay-target header" });
