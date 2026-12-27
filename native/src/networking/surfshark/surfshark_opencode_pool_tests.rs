@@ -31,7 +31,7 @@ fn test_node(id: &str, port: u16, ip: &str, role: NodeRole, latency_ms: u64) -> 
         conf_path: PathBuf::new(),
         child: None,
         stderr: None,
-        in_flight: 0,
+        leases: Default::default(),
     }
 }
 

@@ -408,15 +408,20 @@ async fn send_on_exit_group(
         }
         let picked = match group {
             "surfshark" => native_surfshark::pick_exit(&latest_settings, &tried, scope)
-                .map(|p| (p.region, format!("socks5h://127.0.0.1:{}", p.port))),
+                .map(|p| (p.region, format!("socks5h://127.0.0.1:{}", p.port), p.port)),
             "psiphon" => native_psiphon::pick_exit(&latest_settings, &tried, scope)
-                .map(|p| (p.region, format!("socks5h://127.0.0.1:{}", p.port))),
+                .map(|p| (p.region, format!("socks5h://127.0.0.1:{}", p.port), p.port)),
             "tor" => tor_opencode_pool::pick_exit(&tried, scope)
-                .map(|p| (p.slot_id, p.socks_url)),
+                .map(|p| (p.slot_id, p.socks_url, 0)),
             _ => None,
         };
-        let Some((region, exit_url)) = picked else {
+        let Some((region, exit_url, port)) = picked else {
             break;
+        };
+        let lease = match (scope, group) {
+            (ExitScope::OpenCode, "surfshark") => super::surfshark_opencode_pool::lease_exit(&region, port),
+            (ExitScope::OpenCode, "psiphon") => super::psiphon_opencode_pool::lease_exit(&region, port),
+            _ => None,
         };
         let skips = group_skips(&latest_settings, group);
         let route_label = format!("{candidate_route}:{region}");
@@ -446,12 +451,9 @@ async fn send_on_exit_group(
                     }
                     _ => {}
                 }
-                let body = if group == "surfshark" && scope == ExitScope::OpenCode {
-                    super::surfshark_opencode_pool::lease_body(body, &region)
-                } else if group == "psiphon" && scope == ExitScope::OpenCode {
-                    super::psiphon_opencode_pool::lease_body(body, &region)
-                } else {
-                    body
+                let body = match lease {
+                    Some(lease) => lease.wrap(body),
+                    None => body,
                 };
                 return RouteSendOutcome::Stream {
                     route_label,

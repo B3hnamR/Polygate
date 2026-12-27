@@ -82,7 +82,7 @@ pub(super) fn new_node(spec: RegionSpec, role: NodeRole, note: String) -> PoolNo
         work_dir: PathBuf::new(),
         child: None,
         stderr: None,
-        in_flight: 0,
+        leases: Default::default(),
     }
 }
 
@@ -132,7 +132,7 @@ pub(super) fn park_recycling_locked(rt: &mut super::PoolRuntime) -> usize {
         .filter(|n| {
             n.role == NodeRole::Recycling
                 && n.drain_until <= now
-                && (n.in_flight == 0
+                && (n.leases.count() == 0
                     || now >= n.drain_until.saturating_add(super::INFLIGHT_HARD_CAP_MS))
         })
         .map(|n| n.spec.id.clone())
@@ -594,6 +594,7 @@ pub(super) fn start_background(state: StandaloneState) -> Result<(), String> {
                             node.subnet = subnet_24(&ip).unwrap_or_default();
                             node.exit_ip = ip;
                             node.location = loc;
+                            node.leases = Default::default();
                             node.child = Some(child);
                             node.work_dir = work_dir;
                             node.stderr = Some(stderr_log);

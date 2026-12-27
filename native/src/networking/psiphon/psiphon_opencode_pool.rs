@@ -51,14 +51,10 @@ const HANDSHAKE_COOLDOWN_LONG_MS: u64 = 45_000;
 
 #[path = "psiphon_opencode_pool/rotate.rs"]
 mod rotate;
-impl pool_lease::Pool for PoolRuntime {
-    fn slot(&mut self, region: &str) -> Option<(u64, &mut usize)> {
-        Some((self.epoch, &mut self.nodes.get_mut(region)?.in_flight))
-    }
-}
-
-pub fn lease_body(body: axum::body::Body, region: &str) -> axum::body::Body {
-    pool_lease::lease_body(runtime(), body, region)
+pub fn lease_exit(region: &str, port: u16) -> Option<pool_lease::ExitLease> {
+    let rt = runtime().lock().ok()?;
+    let node = rt.nodes.get(region)?;
+    (node.port == port).then(|| node.leases.acquire())
 }
 pub use rotate::record_clean_refusal;
 
@@ -177,7 +173,7 @@ struct PoolNode {
     work_dir: PathBuf,
     child: Option<Child>,
     stderr: Option<StderrLog>,
-    in_flight: usize,
+    leases: pool_lease::Leases,
 }
 
 impl PoolNode {
@@ -499,7 +495,7 @@ fn demote_to_recycling_locked(rt: &mut PoolRuntime, region: &str, note: &str) ->
         let exit_ip = node.exit_ip.clone();
         node.role = NodeRole::Recycling;
         node.failures = 0;
-        if live_tunnel && (was_active || node.in_flight > 0) {
+        if live_tunnel && (was_active || node.leases.count() > 0) {
             node.drain_until = now.saturating_add(ACTIVE_DRAIN_GRACE_MS);
         } else {
             node.drain_until = 0;

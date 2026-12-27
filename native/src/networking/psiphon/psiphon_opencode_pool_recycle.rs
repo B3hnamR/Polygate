@@ -124,6 +124,7 @@ async fn run_canary(
                 node.subnet = subnet_24(&ip).unwrap_or_default();
                 node.exit_ip = ip;
                 node.location = loc;
+                node.leases = Default::default();
                 node.child = Some(child);
                 node.work_dir = work_dir;
                 node.stderr = Some(stderr_log);
@@ -386,7 +387,7 @@ pub(super) async fn recycle_loop(
                             if node.role == NodeRole::Recycling
                                 && node.drain_until > 0
                                 && node.drain_until <= now
-                                && (node.in_flight == 0
+                                && (node.leases.count() == 0
                                     || now
                                         >= node
                                             .drain_until
@@ -411,7 +412,7 @@ pub(super) async fn recycle_loop(
                             .filter(|n| {
                                 n.role == NodeRole::Recycling
                                     && n.drain_until <= now
-                                    && (n.in_flight == 0
+                                    && (n.leases.count() == 0
                                         || now
                                             >= n.drain_until
                                                 .saturating_add(super::super::INFLIGHT_HARD_CAP_MS))
@@ -773,6 +774,7 @@ async fn recycle_one(
                 node.exit_ip = new_ip.clone();
                 node.location = new_loc;
                 node.subnet = new_sub.clone().unwrap_or_default();
+                node.leases = Default::default();
                 node.child = Some(child);
                 node.work_dir = work_dir;
                 node.stderr = Some(stderr_log);

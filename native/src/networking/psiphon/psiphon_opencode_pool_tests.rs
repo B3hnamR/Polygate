@@ -30,7 +30,7 @@ fn test_node(id: &str, port: u16, ip: &str, role: NodeRole, latency_ms: u64) -> 
         work_dir: PathBuf::new(),
         child: None,
         stderr: None,
-        in_flight: 0,
+        leases: Default::default(),
     }
 }
 
@@ -245,10 +245,10 @@ fn in_flight_lease_keeps_draining_exit_alive_until_dropped() {
             .insert("US".into(), test_node("US", 47751, "1.1.1.1", NodeRole::Active, 300));
         rt.active = Some("US".into());
     }
-    let lease = pool_lease::lease_exit(runtime(), "US").expect("lease acquired");
+    let lease = lease_exit("US", 47751).expect("lease acquired");
     {
         let mut rt = runtime().lock().unwrap();
-        assert_eq!(rt.nodes.get("US").unwrap().in_flight, 1);
+        assert_eq!(rt.nodes.get("US").unwrap().leases.count(), 1);
         assert_eq!(worker::park_recycling_locked(&mut rt), 0);
         rt.nodes.get_mut("US").unwrap().role = NodeRole::Recycling;
         rt.nodes.get_mut("US").unwrap().drain_until = now_ms() + 60_000;
@@ -259,7 +259,7 @@ fn in_flight_lease_keeps_draining_exit_alive_until_dropped() {
     drop(lease);
     {
         let mut rt = runtime().lock().unwrap();
-        assert_eq!(rt.nodes.get("US").unwrap().in_flight, 0);
+        assert_eq!(rt.nodes.get("US").unwrap().leases.count(), 0);
         assert_eq!(worker::park_recycling_locked(&mut rt), 1);
         assert!(!rt.nodes.contains_key("US"));
     }
@@ -274,14 +274,14 @@ fn old_stream_cannot_release_a_restarted_regions_lease() {
         runtime().lock().unwrap().nodes.insert(
             "JP".into(), test_node("JP", 47751, "192.0.2.1", NodeRole::Active, 100),
         );
-        pool_lease::lease_exit(runtime(), "JP").unwrap()
+        lease_exit("JP", 47751).unwrap()
     };
     let old = acquire();
     let current = acquire();
     drop(old);
-    assert_eq!(runtime().lock().unwrap().nodes["JP"].in_flight, 1);
+    assert_eq!(runtime().lock().unwrap().nodes["JP"].leases.count(), 1);
     drop(current);
-    assert_eq!(runtime().lock().unwrap().nodes["JP"].in_flight, 0);
+    assert_eq!(runtime().lock().unwrap().nodes["JP"].leases.count(), 0);
     stop_sync();
 }
 
