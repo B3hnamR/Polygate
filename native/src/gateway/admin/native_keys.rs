@@ -500,7 +500,8 @@ impl KeyGate {
         let decision = {
             let mut guard = lock(&self.0.books);
             let books = &mut *guard;
-            let used = books.counters.get(&key.id).map_or(0, |c| c.used);
+            // A restore may have invalidated this authorization before dispatch.
+            let used = books.counters.get(&key.id).ok_or_else(unavailable)?.used;
             books.ledger.apply(Frame::Reserve {
                 id,
                 key: key.id.clone(),
@@ -620,10 +621,24 @@ impl KeyGate {
     }
 
     /// Runs a restore. The totals in the restored settings replace the live ones.
-    pub fn replacing<T>(&self, restore: impl FnOnce() -> T) -> T {
+    pub fn replacing(
+        &self,
+        restore: impl FnOnce() -> axum::response::Response,
+    ) -> axum::response::Response {
         let _saving = lock(&self.0.saving);
+        // Serialize admission with the restore so no hold can appear between
+        // checking for in-flight work and installing the replacement totals.
+        let mut books = lock(&self.0.books);
+        if books.ledger.has_holds() {
+            return super::direct::json_response(
+                StatusCode::CONFLICT,
+                json!({"error":{"message":"Wait for active requests to finish before restoring a backup.","type":"conflict"}}),
+            );
+        }
         let out = restore();
-        lock(&self.0.books).counters.clear();
+        if out.status().is_success() {
+            books.counters.clear();
+        }
         out
     }
 

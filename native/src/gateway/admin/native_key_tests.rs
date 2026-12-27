@@ -310,3 +310,48 @@ fn every_profile_gets_one_client_key_and_no_old_default_limits() {
     let again = crate::storage::load_settings(root).unwrap();
     assert_eq!(first["keys"], again["keys"]);
 }
+
+#[tokio::test]
+async fn restore_requires_idle_holds_and_failure_preserves_pending_usage() {
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    for field in ["budget", "tpm"] {
+        let f = fixture().await;
+        set(&f, json!({ (field): 100 }));
+        let mut headers = HeaderMap::new();
+        headers.insert("x-api-key", SECRET.parse().unwrap());
+        let authorize = || f.keys.authorize(&f.state_dir, &headers, false).unwrap();
+        let key = authorize();
+        let reserve = |key: &ClientKey| {
+            let names = ("oa/text", "text");
+            let ask = json!({ "max_tokens": 90, "messages": [] });
+            let bound = super::native_allowance::bound("openai", names, 0, &ask, 10).unwrap();
+            f.keys.reserve(&f.state_dir, key, names, 10, Some(bound))
+        };
+        let used = || {
+            let mut view = crate::storage::load_settings(&f.state_dir).unwrap();
+            f.keys.overlay(&mut view);
+            view["keys"][0]["used"].as_u64().unwrap_or_default()
+        };
+        let first = reserve(&key).unwrap();
+        assert_eq!(first.allowance, Some(100));
+        assert_eq!(reserve(&key).err().unwrap().status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(used(), 0);
+        let busy = f.keys.replacing(|| panic!("must not attempt a restore during dispatch"));
+        assert_eq!(busy.status(), StatusCode::CONFLICT);
+        first.settle(5);
+        assert_eq!(used(), 5);
+        let failed = f.keys.replacing(|| StatusCode::BAD_REQUEST.into_response());
+        assert_eq!(failed.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(used(), 5);
+        f.keys.check_rate(&key).unwrap();
+        set(&f, json!({ (field): 105 }));
+        let current = authorize();
+        reserve(&current).unwrap().settle(5);
+        assert_eq!(used(), 10);
+        assert_eq!(saved(&f)["used"], 10);
+        let replaced = f.keys.replacing(|| StatusCode::OK.into_response());
+        assert!(replaced.status().is_success());
+        assert!(reserve(&current).is_err());
+    }
+}

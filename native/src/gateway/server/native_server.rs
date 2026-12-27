@@ -654,6 +654,9 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         } else {
             super::direct::handle_post(&state.backend, &path, body).await
         };
+        if path == "/admin/backup/restore" && !response.status().is_success() {
+            return response;
+        }
         if let Some(saved) = crate::storage::load_settings(&state.backend.state_dir) {
             state.keys.resize(&saved);
             if path == "/admin/backup/restore" {

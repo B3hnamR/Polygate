@@ -81,6 +81,10 @@ pub(super) struct Ledger {
 }
 
 impl Ledger {
+    pub(super) fn has_holds(&self) -> bool {
+        !self.holds.is_empty()
+    }
+
     pub(super) fn apply(&mut self, frame: Frame) -> Option<(u64, String)> {
         use Frame::*;
         // Keep charge timestamps ordered when the wall clock moves backwards.
