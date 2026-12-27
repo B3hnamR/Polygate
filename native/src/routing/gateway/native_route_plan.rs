@@ -350,6 +350,13 @@ pub(super) fn plan(
             {
                 return Err(group_unavailable_reason(settings, group, scope));
             }
+            if let Some(id) = exp.iter().find(|id| {
+                routes_arr.is_some_and(|routes| routes.iter().any(|r| {
+                    r["id"].as_str() == Some(id.as_str()) && r["enabled"] == false
+                }))
+            }) {
+                return Err(format!("Route {id} is switched off. Choose another route on the Providers page."));
+            }
             return Err(
                 "None of the routes chosen for this provider can take this request right now."
                     .to_owned(),
@@ -585,4 +592,25 @@ fn pinned_spread_preview_excludes_paused_and_unlisted_routes() {
         assert!(!list(&provider, peek).unwrap_err().is_empty());
     }
     assert_eq!(cursor.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn pinned_order_refusal_and_legacy_backup_scope() {
+    let mut s = serde_json::json!({"routeId":"outside","routes":[
+        {"id":"direct","kind":"direct"},{"id":"a","kind":"proxy"},
+        {"id":"outside","kind":"proxy"},{"id":"proxy-pool","kind":"proxy"}]});
+    let cursor = AtomicUsize::new(0);
+    let list = |settings: &Value, config: &Value, kind: &str| plan(settings, config, kind, 100, &cursor, "m", true);
+    let p = serde_json::json!({"routes":{"ids":["a","direct"]}});
+    let single = serde_json::json!({"routeId":"a"});
+    assert_eq!(list(&s, &p, "openai").unwrap(), ["a","direct"]);
+    assert_eq!(list(&s, &single, "openai").unwrap(), ["a"]);
+    assert!(list(&s, &single, "free").unwrap().iter().any(|id| id=="outside"));
+    let unpinned = list(&s, &Value::Null, "openai").unwrap();
+    assert_eq!(unpinned[0], "outside");
+    assert!(!unpinned.iter().any(|id| id=="proxy-pool"));
+    s["routes"][1]["enabled"] = Value::Bool(false);
+    assert_eq!(list(&s, &p, "openai").unwrap(), ["direct"]);
+    let reason = list(&s, &single, "openai").unwrap_err();
+    assert!(reason.contains("a is switched off") && reason.contains("Providers page"));
 }
