@@ -22,7 +22,12 @@ export type ZaiAccount = { id: string; email: string; name: string; deviceMid: s
   modelCaps?: Record<string, ZaiModelCap>; errorHistory?: ZaiErrorEntry[]; hasPlan?: boolean; planCheckedAt?: number;
   generatorRunId?: string; generatorAttemptId?: string; generatorRegisteredAt?: number };
 export type ZaiStrategy = 'drain_first' | 'quota_aware' | 'least_in_flight' | 'lru' | 'round_robin';
-export type ZaiMailDomain = { domain: string; enabled: boolean; routingStatus?: string; zoneId?: string; catchAllTag?: string; lastCheckedAt?: number; delivery?: import('../../backend/providers/zai/mail').MailDeliveryStatus; deliveryFingerprint?: string };
+export type MailDeliveryStatus = {
+  domain: string; ok: boolean; zoneOk: boolean; catchAllOk: boolean; checkedAt: number;
+  zone?: string; zoneStatus?: string; error?: string;
+  mx: { ok: boolean | null; hosts: string[]; missing?: string[]; foreign?: string[]; error?: string } | null;
+};
+export type ZaiMailDomain = { domain: string; enabled: boolean; routingStatus?: string; zoneId?: string; catchAllTag?: string; lastCheckedAt?: number; delivery?: MailDeliveryStatus; deliveryFingerprint?: string };
 export type ZaiMailSettings = {
   cfAuthMode?: 'token' | 'global'; cfApiToken?: string; cfEmail?: string; cfGlobalKey?: string; cfAccountId?: string;
   workerName?: string; workerUrl?: string; inboxUrl?: string; inboxSecret?: string; inboxOk?: boolean;
