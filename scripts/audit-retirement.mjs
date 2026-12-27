@@ -201,11 +201,31 @@ tested('partial','unavailable_and_tried_rows_do_not_take_turns','network-choice:
 tested('partial','pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal','proxy-engine:47')
 tested('partial','kilo_refresh_reconciles_only_successful_catalogs','catalog-reconciliation:43 catalog-reconciliation:47')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
+const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
+const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
+// Accept only a complete body made up of verified calls and literal count checks.
+// Wrappers that also inspect inputs, side effects or error paths stay partial.
+function verifierOnly(c) {
+  if(!c.checks.length) return false
+  let body=c.body.replace(/^(?:async\s*)?\(\s*\)\s*=>\s*/, '').replace(/\s+/g,'').replace(/^\{(.*)\}$/,'$1')
+  for(const name of c.checks) {
+    if(!verifiedCounts.has(name)) return false
+    const n=verifiedCounts.get(name)
+    const direct=body.match(/^expect\((?:await)?(verify\w+)\((?:referenceBridge\(\))?\)\)\.(toBe|toBeGreaterThan)\((\d+)\);?/)
+    if(direct && direct[1]===name) {
+      if(n===null || !(direct[2]==='toBe'?n===Number(direct[3]):n>Number(direct[3]))) throw Error(c.id)
+      body=body.slice(direct[0].length)
+    } else if(body===name+'()'||body===name+'();') body=''
+    else return false
+  }
+  return !body
+}
 const casesTable = cases.map(c=>{
   let verdict=decisions.get(c.id)
   if (c.params==='kilo' && /^catalog-reconciliation:(22|32|37)$/.test(c.id))
     verdict=[c.id.endsWith(':37')?'ported':'partial',kiloTest]
   if (/^mcp-revocation:(68|76)$/.test(c.id) && /budget|same-ID/.test(c.params)) verdict=undefined
+  if(!verdict && verifierOnly(c)) verdict=['covered','adapter_contracts + check-retired-contracts / '+c.checks.join(', ')]
   if (!verdict && c.checks.length) verdict=['partial','adapter_contracts / '+c.checks.map(f=>f+' ('+bindings.get(f)+')').join(', ')]
   if(!verdict && (/^(?:internal-bridge|test-isolation-regressions|vault-client):/.test(c.id)
       || (c.body.includes('Invalid native') && /^rejects (?:invalid|malformed) native/.test(c.label))))
@@ -235,6 +255,10 @@ const scriptTable = scripts.map(s=>{
   const link = extraScripts[id] || (ref ? (ref[1]==='metrics'?'offline_metrics_parity':ref[1]+'_parity') :
     s.calls.length ? 'adapter_contracts / '+s.calls.map(f=>f+' ('+bindings.get(f)+')').join(', '):'')
   if(!link) throw Error('Unassigned script '+id)
+  const matched=verifiers.filter(([,path])=>path==='./'+id)
+  if(matched.length && s.calls.length===matched.length && matched.every(([fn])=>s.calls.includes(fn))){
+    return [s.file,s.tests,s.assertions,'replayed',matched.map(([fn,,start,end])=>fn+' rows '+start+'-'+end).join(', ')]
+  }
   const action = link.startsWith('obsolete') ? 'obsolete':'partial'
   return [s.file,s.tests,s.assertions,action,link]
 })
