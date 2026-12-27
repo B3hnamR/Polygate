@@ -73,6 +73,7 @@ mod native_readiness;
 #[path = "../providers/freebuff/gateway/native_workspace.rs"]
 mod native_workspace;
 mod native_updates;
+#[path = "../routing/gateway/native_retry.rs"]
 mod native_retry;
 mod native_host;
 mod native_merge;
@@ -96,6 +97,7 @@ mod native_deepai_qwen_routes;
 #[path = "../providers/deepai/gateway/native_deepai_stream.rs"]
 mod native_deepai_stream;
 mod native_diagnostics;
+#[path = "../routing/gateway/native_exit_resolver.rs"]
 mod native_exit_resolver;
 #[path = "../networking/common/native_extra_vpn_routes.rs"]
 mod native_extra_vpn_routes;
@@ -217,11 +219,16 @@ mod native_relay_deploy_tests;
 #[path = "../networking/relays/native_relay_platforms.rs"]
 mod native_relay_platforms;
 mod native_reply;
+#[path = "../routing/gateway/native_route_plan.rs"]
 mod native_route_plan;
+#[path = "../routing/gateway/native_route_dispatch.rs"]
 mod native_route_dispatch;
 #[cfg(test)]
+#[path = "../routing/gateway/native_route_dispatch_tests.rs"]
 mod native_route_dispatch_tests;
+#[path = "../routing/gateway/native_route_test.rs"]
 mod native_route_test;
+#[path = "../routing/gateway/native_routing.rs"]
 mod native_routing;
 mod native_server;
 #[cfg(test)]
@@ -295,6 +302,7 @@ mod relay_deploy_http_tests;
 mod relay_tests;
 mod reply_stream;
 mod responses;
+#[path = "../routing/gateway/route_selector.rs"]
 mod route_selector;
 mod storage_writer;
 mod tokens;
