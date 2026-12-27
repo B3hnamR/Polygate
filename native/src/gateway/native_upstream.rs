@@ -232,7 +232,7 @@ pub(super) async fn send_with_feedback(
         .unwrap_or(4)
         .min(10) as usize;
     let provider = target.model.provider_id.as_str();
-    let mut control_time = Duration::from_secs(3).min(target.timeout);
+    let mut control_time = Duration::from_secs(6).min(target.timeout);
     loop {
         let exit = Exit::Relay {
             url: url.clone(),

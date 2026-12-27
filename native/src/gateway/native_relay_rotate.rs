@@ -81,7 +81,7 @@ async fn control(
         .header("x-relay-key", key)
         .header("x-relay-control", control)
         .header("x-relay-expected-instance", expected)
-        .timeout(Duration::from_millis(1200))
+        .timeout(Duration::from_millis(2500))
         .send()
         .await
         .ok()?;
@@ -132,7 +132,7 @@ pub(super) async fn rotate(
         };
         // A guarded recycle that landed elsewhere reports the live instance unchanged.
         let mut next = (ack.instance != current).then_some(ack);
-        for delay in [200, 350] {
+        for delay in [250, 600, 1100] {
             if next.is_some() {
                 break;
             }
