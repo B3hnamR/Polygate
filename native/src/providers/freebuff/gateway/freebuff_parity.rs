@@ -55,6 +55,15 @@ async fn freebuff_transport_parity() {
         .unwrap();
     assert!(status.success());
     let shapes = std::fs::read_to_string(dir.path().join("freebuff.ndjson")).unwrap();
+    replay(&shapes).await;
+}
+
+#[tokio::test]
+async fn offline_freebuff_shapes() {
+    replay(include_str!("../../../../fixtures/parity/freebuff.ndjson")).await;
+}
+
+async fn replay(shapes: &str) {
     assert_eq!(shapes.lines().count(), 22);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
