@@ -112,6 +112,7 @@ mod native_oauth;
 mod native_probe_routes;
 mod native_psiphon;
 mod native_psiphon_group;
+mod psiphon_opencode_pool;
 #[cfg(test)]
 mod native_protocol_tests;
 mod native_protocols;
@@ -277,6 +278,7 @@ impl Drop for Gateway {
 }
 impl Gateway {
     fn stop_vpns(&self) {
+        psiphon_opencode_pool::stop_sync();
         native_psiphon::stop_all_sync();
         native_warp::stop_all_sync();
         native_tor::stop_all_sync();

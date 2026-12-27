@@ -448,6 +448,8 @@ async fn send_on_exit_group(
                 }
                 let body = if group == "surfshark" {
                     super::surfshark_opencode_pool::lease_body(body, &region)
+                } else if group == "psiphon" {
+                    super::psiphon_opencode_pool::lease_body(body, &region)
                 } else {
                     body
                 };
@@ -508,6 +510,10 @@ async fn send_on_exit_group(
                         CanaryVerdict::Clean => {
                             if group == "surfshark" {
                                 super::surfshark_opencode_pool::record_clean_refusal(
+                                    state, &region,
+                                );
+                            } else if group == "psiphon" {
+                                super::psiphon_opencode_pool::record_clean_refusal(
                                     state, &region,
                                 );
                             } else if group == "tor" {

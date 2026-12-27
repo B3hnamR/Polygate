@@ -69,11 +69,11 @@ fn region_dir(state_dir: &Path, region: &str) -> PathBuf {
     state_dir.join("psiphon").join(region.to_ascii_lowercase())
 }
 
-fn store_dir(dir: &Path) -> PathBuf {
+pub(super) fn store_dir(dir: &Path) -> PathBuf {
     dir.join("ca.psiphon.PsiphonTunnel.tunnel-core")
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) {
+pub(super) fn copy_dir_recursive(src: &Path, dst: &Path) {
     let Ok(entries) = std::fs::read_dir(src) else {
         return;
     };
@@ -133,7 +133,7 @@ pub(super) fn cfg_pinned(settings: &Value) -> String {
         .unwrap_or_default()
 }
 
-fn save_available_regions(state_dir: &Path, reported: &[String], replace: bool) {
+pub(super) fn save_available_regions(state_dir: &Path, reported: &[String], replace: bool) {
     let valid: Vec<String> = reported
         .iter()
         .map(|r| r.trim().to_ascii_uppercase())
@@ -402,6 +402,7 @@ pub async fn connect(state: &StandaloneState) -> (u16, Value) {
             json!({ "ok": false, "error": "Choose at least one region." }),
         );
     }
+    super::psiphon_opencode_pool::stop_sync();
     if let Ok(mut rt) = runtime().lock() {
         if !rt.busy.is_empty() {
             return (
@@ -464,6 +465,7 @@ pub async fn connect(state: &StandaloneState) -> (u16, Value) {
 }
 
 pub fn disconnect(state: &StandaloneState) -> Value {
+    super::psiphon_opencode_pool::stop_sync();
     stop_all_sync();
     ensure_managed_route(
         &state.backend.state_dir,
@@ -739,6 +741,7 @@ pub fn apply_settings(state: &StandaloneState, patch: Value) -> (u16, Value) {
     match res {
         Ok(Ok(())) => {
             if !next_enabled {
+                super::psiphon_opencode_pool::stop_sync();
                 stop_all_sync();
                 ensure_managed_route(
                     &state.backend.state_dir,

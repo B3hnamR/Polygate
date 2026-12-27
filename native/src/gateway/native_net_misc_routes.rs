@@ -305,6 +305,13 @@ pub async fn try_handle(
         | (&Method::POST, "/admin/surfshark/opencode-pool/retry") => {
             super::surfshark_opencode_pool::try_handle(state, method, path, body).await
         }
+        (&Method::GET, "/admin/psiphon/opencode-pool/status")
+        | (&Method::POST, "/admin/psiphon/opencode-pool/toggle")
+        | (&Method::POST, "/admin/psiphon/opencode-pool/rotate")
+        | (&Method::POST, "/admin/psiphon/opencode-pool/rescan")
+        | (&Method::POST, "/admin/psiphon/opencode-pool/retry") => {
+            super::psiphon_opencode_pool::try_handle(state, method, path, body).await
+        }
         // --- Proxies, pool, relays ---
         (&Method::POST, "/admin/proxies/import")
         | (&Method::GET, "/admin/proxies/sources")

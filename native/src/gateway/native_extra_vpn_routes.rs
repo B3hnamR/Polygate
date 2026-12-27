@@ -32,6 +32,7 @@ fn ok_json(v: Value) -> Response {
 
 pub fn stop_all_on_shutdown(state: &StandaloneState) {
     super::surfshark_opencode_pool::stop_sync();
+    super::psiphon_opencode_pool::stop_sync();
     super::tor_opencode_pool::stop_sync();
     super::native_tor::stop_all_sync();
     super::native_lantern::stop_all_sync();
@@ -42,6 +43,7 @@ pub fn spawn_auto_start(state: StandaloneState) {
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         super::surfshark_opencode_pool::maybe_auto_start(state.clone());
+        super::psiphon_opencode_pool::maybe_auto_start(state.clone());
         super::tor_opencode_pool::maybe_auto_start(state.clone());
         let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
         let auto = |id: &str| s.pointer(&format!("/{id}/autoStart")).and_then(Value::as_bool) == Some(true);

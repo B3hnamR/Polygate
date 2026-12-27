@@ -46,15 +46,20 @@ pub fn pick_exit(
     tried: &HashSet<String>,
     scope: ExitScope,
 ) -> Option<GroupExitPick> {
-    let mut rt = runtime().lock().ok()?;
     #[cfg(test)]
-    if let Some(p) = rt.test_port {
+    if let Ok(rt) = runtime().lock()
+        && let Some(p) = rt.test_port
+    {
         return (!tried.contains("test")).then(|| GroupExitPick {
             region: "test".to_owned(),
             port: p,
             exit_ip: String::new(),
         });
     }
+    if super::psiphon_opencode_pool::is_active() {
+        return super::psiphon_opencode_pool::pick_exit(tried, scope);
+    }
+    let mut rt = runtime().lock().ok()?;
     if !cfg_enabled(settings) {
         return None;
     }
@@ -95,6 +100,9 @@ pub fn pick_live_port(settings: &Value) -> Option<u16> {
 }
 
 pub fn live_count() -> usize {
+    if super::psiphon_opencode_pool::is_active() {
+        return super::psiphon_opencode_pool::live_count();
+    }
     runtime().lock().ok().map_or(0, |rt| {
         rt.instances
             .values()
@@ -104,13 +112,18 @@ pub fn live_count() -> usize {
 }
 
 pub fn ready_count(settings: &Value, scope: ExitScope) -> usize {
+    #[cfg(test)]
+    if let Ok(rt) = runtime().lock()
+        && rt.test_port.is_some()
+    {
+        return 1;
+    }
+    if super::psiphon_opencode_pool::is_active() {
+        return super::psiphon_opencode_pool::ready_count(scope);
+    }
     let Ok(rt) = runtime().lock() else {
         return 0;
     };
-    #[cfg(test)]
-    if rt.test_port.is_some() {
-        return 1;
-    }
     if !cfg_enabled(settings) {
         return 0;
     }
@@ -130,6 +143,9 @@ pub fn ready_count(settings: &Value, scope: ExitScope) -> usize {
 }
 
 pub fn unavailable_reason(settings: &Value, scope: ExitScope) -> String {
+    if super::psiphon_opencode_pool::is_active() {
+        return super::psiphon_opencode_pool::unavailable_reason();
+    }
     if !cfg_enabled(settings) {
         return "Psiphon is turned off. Turn it on under Routing → Psiphon.".to_owned();
     }
@@ -185,6 +201,10 @@ pub fn unavailable_reason(settings: &Value, scope: ExitScope) -> String {
 }
 
 pub fn record_ok(state_dir: &Path, region: &str, scope: ExitScope) {
+    if super::psiphon_opencode_pool::is_active() {
+        super::psiphon_opencode_pool::record_ok(region);
+        return;
+    }
     let ip = runtime()
         .lock()
         .ok()
@@ -207,6 +227,12 @@ pub fn record_spent(
     ttl_ms: u64,
     now: u64,
 ) {
+    if super::psiphon_opencode_pool::is_active() {
+        if scope == ExitScope::OpenCode {
+            super::psiphon_opencode_pool::record_spent(state_dir, region, ttl_ms, now);
+        }
+        return;
+    }
     let (ip, epoch, should_renew) = {
         let Ok(mut rt) = runtime().lock() else {
             return;
@@ -255,6 +281,10 @@ pub fn record_spent(
 }
 
 pub fn record_failed(state_dir: &Path, region: &str) {
+    if super::psiphon_opencode_pool::is_active() {
+        super::psiphon_opencode_pool::record_failed(region);
+        return;
+    }
     let should_restart = runtime().lock().ok().and_then(|mut rt| {
         let epoch = rt.epoch;
         let inst = rt.instances.get_mut(region)?;
@@ -285,6 +315,9 @@ pub fn record_failed(state_dir: &Path, region: &str) {
 
 /// Returns sorted `(region, port, exit_ip)` for all ready Psiphon instances.
 pub fn ready_regions_with_info() -> Vec<(String, u16, String)> {
+    if super::psiphon_opencode_pool::is_active() {
+        return super::psiphon_opencode_pool::ready_regions_with_info();
+    }
     let Ok(rt) = runtime().lock() else {
         return Vec::new();
     };
@@ -462,6 +495,7 @@ pub fn status(settings: &Value) -> Value {
         "updatedAt": cfg.and_then(|c| c.get("updatedAt")).and_then(Value::as_u64).unwrap_or(0),
         "regions": region_rows,
         "spent": spent_count_for(settings, "psiphon", now),
+        "autoPool": super::psiphon_opencode_pool::header_summary(),
         "route": {
             "exists": route.is_some(),
             "enabled": route.is_some_and(|r| r.get("enabled").and_then(Value::as_bool).unwrap_or(false)),

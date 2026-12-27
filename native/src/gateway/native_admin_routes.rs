@@ -281,6 +281,9 @@ pub async fn try_handle(
                         ("neutral", "Not tested")
                     };
                     let detail = match rid {
+                        "psiphon" if super::psiphon_opencode_pool::is_active() => {
+                            super::psiphon_opencode_pool::route_detail()
+                        }
                         "psiphon" => format!("{psi_ready}/{psi_live} regions ready for OpenCode Free"),
                         "surfshark" if super::surfshark_opencode_pool::is_active() => {
                             super::surfshark_opencode_pool::route_detail()
