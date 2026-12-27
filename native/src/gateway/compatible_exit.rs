@@ -93,6 +93,29 @@ impl Exit {
 mod tests {
     use super::*;
     #[test]
+    fn relay_targets_are_public_https_domains_only() {
+        let relay = Exit::Relay {
+            url: "https://relay.example.org/".into(),
+            key: None,
+            avoid: None,
+        };
+        for url in ["https://api.example.org/v1", "https://models.corp.example.com:8443/x"] {
+            let mut target = Url::parse(url).unwrap();
+            let headers = relay.relay(&mut target).unwrap().unwrap();
+            assert_eq!(format!("{}{}", headers["x-relay-target"].to_str().unwrap(), headers["x-relay-path"].to_str().unwrap()), url);
+            assert_eq!(target.host_str(), Some("relay.example.org"));
+        }
+        for url in [
+            "http://api.example.org/v1", "https://127.0.0.1/v1", "https://192.168.1.5:9000",
+            "https://[::1]/v1", "https://localhost:3000", "https://box.local/v1",
+            "https://db.internal", "https://nas.lan",
+        ] {
+            let mut target = Url::parse(url).unwrap();
+            assert!(relay.relay(&mut target).is_err(), "{url}");
+        }
+    }
+
+    #[test]
     fn rejects_incomplete_and_conflicting_exits() {
         for value in [
             r#"{}"#,
