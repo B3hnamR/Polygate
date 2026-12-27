@@ -2,13 +2,12 @@ use super::admission::{Command, Queue};
 use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{ChildStdin, ChildStdout},
     sync::oneshot,
 };
 
 pub(super) async fn serve(
-    stdout: ChildStdout,
-    mut stdin: ChildStdin,
+    stdout: impl tokio::io::AsyncRead + Unpin,
+    mut stdin: impl tokio::io::AsyncWrite + Unpin,
     secret: String,
     ready: oneshot::Sender<std::io::Result<u16>>,
     state_dir: std::path::PathBuf,
