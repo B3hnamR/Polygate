@@ -91,6 +91,7 @@ mod native_deepai_login;
 mod native_deepai_proxies;
 #[path = "../providers/deepai/gateway/native_deepai_proxy_probe.rs"]
 mod native_deepai_proxy_probe;
+#[path = "providers/native_deepai_qwen_routes.rs"]
 mod native_deepai_qwen_routes;
 #[path = "../providers/deepai/gateway/native_deepai_stream.rs"]
 mod native_deepai_stream;
@@ -138,19 +139,29 @@ mod psiphon_opencode_pool;
 #[cfg(test)]
 mod native_protocol_tests;
 mod native_protocols;
+#[path = "providers/native_provider_import.rs"]
 mod native_provider_import;
+#[path = "providers/native_provider_snapshots.rs"]
 mod native_provider_snapshots;
+#[path = "providers/native_provider_ui_routes.rs"]
 mod native_provider_ui_routes;
 mod native_pool_funnel;
 mod native_proxy_parser;
 mod native_proxy_routes;
 mod native_proxy_scan;
+#[path = "../providers/qwenwork/gateway/native_qw_signup.rs"]
 mod native_qw_signup;
+#[path = "providers/native_qw_wb_accounts.rs"]
 mod native_qw_wb_accounts;
+#[path = "providers/native_qw_wb_hubs.rs"]
 mod native_qw_wb_hubs;
+#[path = "providers/native_qw_wb_inspect.rs"]
 mod native_qw_wb_inspect;
+#[path = "providers/native_qw_wb_live.rs"]
 mod native_qw_wb_live;
+#[path = "../providers/workbuddy/gateway/native_wb_headers.rs"]
 mod native_wb_headers;
+#[path = "../providers/workbuddy/gateway/native_wb_import.rs"]
 mod native_wb_import;
 mod native_socks_bridge;
 mod native_surfshark;
@@ -167,8 +178,10 @@ mod native_vpn_common;
 #[cfg(test)]
 mod native_vpn_tests;
 mod native_warp;
+#[path = "../providers/qwenwork/gateway/native_qwenwork_stream.rs"]
 mod native_qwenwork_stream;
 #[cfg(test)]
+#[path = "providers/native_qw_wb_live_tests.rs"]
 mod native_qw_wb_live_tests;
 mod native_relay;
 mod native_relay_deploy;
@@ -194,6 +207,7 @@ mod native_upstream;
 mod native_v1_ext;
 mod native_vpn_live;
 mod native_vpn_status;
+#[path = "../providers/workbuddy/gateway/native_workbuddy_stream.rs"]
 mod native_workbuddy_stream;
 mod native_zai_batch;
 mod native_zai_balance;
@@ -227,13 +241,18 @@ mod opencode_tool_defs;
 mod opencode_tools;
 mod pipe;
 mod pool_coordinator;
+#[path = "providers/provider_headers.rs"]
 mod provider_headers;
 #[cfg(test)]
+#[path = "providers/provider_http_tests.rs"]
 mod provider_http_tests;
+#[path = "providers/provider_registry.rs"]
 mod provider_registry;
 mod proxy_pool;
 mod proxy_sources;
+#[path = "../providers/qwenwork/gateway/qwenwork_http.rs"]
 mod qwenwork_http;
+#[path = "../providers/qwenwork/gateway/qwenwork_service.rs"]
 mod qwenwork_service;
 mod relay_deploy_http;
 #[cfg(test)]
@@ -248,7 +267,9 @@ mod tokens;
 mod usage_lookup;
 mod vpn_config;
 mod vpn_supervisor;
+#[path = "../providers/workbuddy/gateway/workbuddy_http.rs"]
 mod workbuddy_http;
+#[path = "../providers/workbuddy/gateway/workbuddy_service.rs"]
 mod workbuddy_service;
 mod zai_http;
 #[cfg(test)]
