@@ -79,6 +79,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sequential_limits_escalate_then_success_clears_the_pause() {
+        let mut current = serde_json::json!({"state":"available","failCount":0,"cooldownUntil":0});
+        for (status, failures, until) in [(429,1,900100.),(429,2,3600100.),(429,3,3600100.),(200,0,0.)] {
+            let frame = serde_json::json!({
+                "id": 7, "current": current,
+                "event":{"status":status,"quota":false,"cooldowns":true,
+                    "retryAfter":0,"firstPause":900000,"now":100}
+            });
+            let line = reply(&frame.to_string()).unwrap();
+            current = serde_json::from_str(line.strip_prefix("H7 ").unwrap()).unwrap();
+            assert_eq!(current["failCount"], failures);
+            assert_eq!(current["cooldownUntil"], until);
+        }
+    }
+
+    #[test]
     fn fractional_retry_after_survives_pipe() {
         let request = serde_json::json!({
             "id": 8,

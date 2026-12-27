@@ -54,3 +54,16 @@ async fn model_loopback() {
         pipe.await.unwrap().unwrap();
     }).await.expect("model pipe stalled");
 }
+
+#[tokio::test]
+async fn model_pipe_refuses_uninitialized_writes() {
+    for frame in ["PGM synthetic {}", "PGW synthetic {}"] {
+        let temp = tempfile::tempdir().unwrap();
+        let (ready, _port) = oneshot::channel();
+        let (_shutdown, stopping) = oneshot::channel();
+        let result = super::pipe::serve(frame.as_bytes(), tokio::io::sink(), "synthetic".into(), ready,
+            temp.path().to_owned(), stopping).await;
+        assert!(result.is_err());
+        assert!(!temp.path().join("activity.sqlite").exists());
+    }
+}

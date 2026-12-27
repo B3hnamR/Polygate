@@ -33,3 +33,17 @@ fn compatible_parity() {
         assert_eq!(result, case["expected"], "case {i}");
     }
 }
+
+#[test]
+fn discovery_frames_preserve_metadata_positions_and_deduplicate_picker_ids() {
+    for (detect, rows, manual) in [(false, vec![0,3], vec![0]), (true, vec![0,1], vec![])] {
+        let frame = serde_json::json!({
+            "id":12, "detect":detect, "selected":[1], "manual":[2,2],
+            "rows":[{"key":1,"units":9},{"key":2,"units":9},null,{"key":1,"units":9}]
+        });
+        let result=super::reply(&frame.to_string()).unwrap();
+        let data:serde_json::Value=serde_json::from_str(result.strip_prefix("C12 ").unwrap()).unwrap();
+        assert_eq!(data,serde_json::json!({"rows":rows,"manual":manual}));
+    }
+    assert!(super::reply("null").is_err());
+}
