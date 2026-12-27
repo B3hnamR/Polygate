@@ -3,8 +3,7 @@ param([switch]$IncludeLegacyWorker)
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $root=(Get-Location).Path
-$env:CARGO_TARGET_DIR=Join-Path $root 'native/target'
-$env:PATH=(Split-Path (rustup which --toolchain stable rustc))+';'+$root+'\runtime;'+$env:PATH
+. (Join-Path $PSScriptRoot 'windows-toolchain.ps1')
 if((git status --porcelain --untracked-files=no)){throw 'Commit changes before producing a reproducible preview.'}
 $revision=git rev-parse --short HEAD
 if ($LASTEXITCODE){throw 'Cannot determine revision'}
@@ -15,7 +14,7 @@ if (!$IncludeLegacyWorker -and $env:POLYGATE_NATIVE_ONLY -in @('0','false')) {
   throw 'Use -IncludeLegacyWorker for a legacy preview or unset POLYGATE_NATIVE_ONLY.'
 }
 $runtime=Join-Path $root 'runtime/bun.exe'
-if ($IncludeLegacyWorker -and (Get-FileHash $runtime).Hash -ne 'CB1D8E6564E655E49D30CEAD359750A1CBBD12F42651CAA4B62244D7BD93C244'){throw 'Unexpected Bun runtime'}
+& (Join-Path $PSScriptRoot 'check-preview-inputs.ps1') -IncludeLegacyWorker:$IncludeLegacyWorker
 npm.cmd run build:ui
 if ($LASTEXITCODE){throw 'UI build failed'}
 $targets=@('--bin','polygate-v2')
