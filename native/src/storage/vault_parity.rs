@@ -27,20 +27,7 @@ fn vault_parity() {
     fs::copy(root.join("restore.vault"), restored.join("settings.vault")).unwrap();
     assert_eq!(load(&restored).unwrap().unwrap(), expected["settings"]);
 
-    let native = temp.path().join("native");
-    fs::create_dir(&native).unwrap();
-    ensure_key(&native).unwrap();
-    save(&native, expected["changed"].clone()).unwrap();
-    snapshot(&native, 1).unwrap();
-    save(&native, expected["settings"].clone()).unwrap();
-    let standalone = temp.path().join("snapshot");
-    fs::create_dir(&standalone).unwrap();
-    fs::copy(native.join("vault.key"), standalone.join("vault.key")).unwrap();
-    fs::copy(
-        native.join("settings.vault.before-restore-1"),
-        standalone.join("settings.vault"),
-    )
-    .unwrap();
+    verify_native_snapshot(temp.path(), &expected);
     let reader = Command::new("bun")
         .current_dir("..")
         .args(["test", "./scripts/vault-reader.fixture.ts"])
@@ -48,4 +35,30 @@ fn vault_parity() {
         .status()
         .unwrap();
     assert!(reader.success());
+}
+
+#[test]
+fn offline_provider_snapshot() {
+    let temp = tempfile::tempdir().unwrap();
+    let expected = serde_json::from_str(include_str!("../../fixtures/parity/vault.json")).unwrap();
+    verify_native_snapshot(temp.path(), &expected);
+}
+
+fn verify_native_snapshot(temp: &std::path::Path, expected: &serde_json::Value) {
+    let native = temp.join("native");
+    fs::create_dir(&native).unwrap();
+    ensure_key(&native).unwrap();
+    save(&native, expected["changed"].clone()).unwrap();
+    snapshot(&native, 1).unwrap();
+    save(&native, expected["settings"].clone()).unwrap();
+    let standalone = temp.join("snapshot");
+    fs::create_dir(&standalone).unwrap();
+    fs::copy(native.join("vault.key"), standalone.join("vault.key")).unwrap();
+    fs::copy(
+        native.join("settings.vault.before-restore-1"),
+        standalone.join("settings.vault"),
+    )
+    .unwrap();
+    assert_eq!(load(&native).unwrap().unwrap(), expected["settings"]);
+    assert_eq!(load(&standalone).unwrap().unwrap(), expected["changed"]);
 }
