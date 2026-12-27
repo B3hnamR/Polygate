@@ -398,7 +398,7 @@ pub fn handle_status(state: &StandaloneState) -> Response {
         StatusCode::OK,
         json!({
             "mode": mode,
-            "active": rt_active || (mode != "off" && has_cert),
+            "active": rt_active && rt_addr.is_some(),
             "boundAddr": rt_addr.unwrap_or_default(),
             "domain": domain,
             "ip": ip,

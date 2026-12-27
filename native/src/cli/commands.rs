@@ -172,6 +172,16 @@ async fn reset(profile: &Path, client: &reqwest::Client, args: &[String]) -> Res
     Ok(())
 }
 
+fn doctor_report(ready: Value, tls: &Value) -> Result<Value> {
+    let https_ready = tls["mode"] == "off"
+        || (tls["active"] == true
+            && tls["boundAddr"].as_str().is_some_and(|addr| !addr.is_empty()));
+    if ready["ready"] != true || !https_ready {
+        return Err("Gateway or configured HTTPS listener is not ready".into());
+    }
+    Ok(json!({"readiness":ready,"httpsMode":tls["mode"],"daysLeft":tls["daysLeft"]}))
+}
+
 pub async fn run(profile: &Path, args: &[String]) -> Result<()> {
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -211,10 +221,7 @@ pub async fn run(profile: &Path, args: &[String]) -> Result<()> {
         "doctor" => {
             let tls = call(&client, "/admin/https", None).await?;
             let ready = call(&client, "/readyz", None).await?;
-            if ready["ready"] != true || (tls["mode"] != "off" && tls["active"] != true) {
-                return Err("Gateway or configured HTTPS listener is not ready".into());
-            }
-            json!({"readiness":ready,"httpsMode":tls["mode"],"daysLeft":tls["daysLeft"]})
+            doctor_report(ready, &tls)?
         }
         "password" => {
             reset(profile, &client, rest).await?;
@@ -240,6 +247,18 @@ pub async fn run(profile: &Path, args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn doctor_requires_a_bound_listener_when_https_is_configured() {
+        let ready = json!({"ready":true});
+        let mut tls = json!({"mode":"custom","certSet":true,"active":true,"boundAddr":""});
+        assert!(doctor_report(ready.clone(), &tls).is_err());
+        tls["boundAddr"] = json!("127.0.0.1:8443");
+        assert!(doctor_report(ready.clone(), &tls).is_ok());
+        tls["active"] = json!(false);
+        assert!(doctor_report(ready.clone(), &tls).is_err());
+        assert!(doctor_report(ready, &json!({"mode":"off"})).is_ok());
+    }
+
     #[test]
     fn management_payloads() {
         let args = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
