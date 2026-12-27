@@ -10,7 +10,6 @@ pub(super) struct Feedback {
     pub instance: Option<String>,
     pub egress: Option<IpAddr>,
     pub recycle: bool,
-    pub backoff: bool,
 }
 
 impl Feedback {
@@ -37,7 +36,6 @@ impl Feedback {
                 .map(str::to_owned),
             egress: field("x-relay-egress").and_then(|s| s.parse().ok()),
             recycle: field("x-relay-rotate") == Some("1"),
-            backoff: field("retry-after").is_some_and(|s| s != "0"),
         }
     }
 
