@@ -3,12 +3,10 @@ name = "polygate-v2"
 version = "2.0.0"
 edition = "2024"
 license = "AGPL-3.0-only"
-# Optional contract fixture. Normal cargo builds emit only the gateway.
-[[example]]
-name = "polygate_vault"
-test = true
+# Test the Rust contracts directly, with no external library or runtime.
+[[test]]
+name = "native_contracts"
 path = "src/vault_bridge.rs"
-crate-type = ["cdylib"]
 
 [features]
 default = ["desktop"]
