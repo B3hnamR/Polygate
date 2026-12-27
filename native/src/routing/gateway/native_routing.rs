@@ -516,7 +516,7 @@ pub fn wrap_stream_arg_repair(body: axum::body::Body, tools: Option<&Value>) -> 
         schemas: HashMap<String, (Map<String, Value>, Vec<String>)>,
         calls: BTreeMap<u64, BTreeMap<u64, (String, String)>>,
         meta: Map<String, Value>,
-        scan: String,
+        scan: Vec<u8>,
         pending: Vec<u8>,
         done: bool,
     }
@@ -703,7 +703,7 @@ pub fn wrap_stream_arg_repair(body: axum::body::Body, tools: Option<&Value>) -> 
         schemas,
         calls: BTreeMap::new(),
         meta: Map::new(),
-        scan: String::new(),
+        scan: Vec::new(),
         pending: Vec::new(),
         done: false,
     };
@@ -720,13 +720,24 @@ pub fn wrap_stream_arg_repair(body: axum::body::Body, tools: Option<&Value>) -> 
             }
             match st.source.next().await {
                 Some(Ok(chunk)) => {
-                    st.scan.push_str(&String::from_utf8_lossy(&chunk));
-                    st.scan = st.scan.replace("\r\n", "\n");
-                    while let Some(pos) = st.scan.find("\n\n") {
-                        let block = st.scan[..pos].to_owned();
-                        st.scan = st.scan[pos + 2..].to_owned();
-                        if !block.is_empty() {
-                            process_block(&mut st, &block);
+                    // HTTP chunks may split either a CRLF or a UTF-8 code point.
+                    // Decode only complete events and never rescan the prior prefix.
+                    for &byte in chunk.iter() {
+                        if byte == b'\n' && st.scan.last() == Some(&b'\r') {
+                            st.scan.pop();
+                        }
+                        if byte == b'\n' && st.scan.last() == Some(&b'\n') {
+                            let mut block = std::mem::take(&mut st.scan);
+                            block.pop();
+                            if !block.is_empty() {
+                                process_block(&mut st, &String::from_utf8_lossy(&block));
+                            }
+                            if block.capacity() <= 65536 {
+                                block.clear();
+                                st.scan = block;
+                            }
+                        } else {
+                            st.scan.push(byte);
                         }
                     }
                 }
@@ -737,6 +748,7 @@ pub fn wrap_stream_arg_repair(body: axum::body::Body, tools: Option<&Value>) -> 
                 None => {
                     st.done = true;
                     let rem = std::mem::take(&mut st.scan);
+                    let rem = String::from_utf8_lossy(&rem);
                     if !rem.trim().is_empty() {
                         process_block(&mut st, rem.trim_end_matches('\n'));
                     }
@@ -886,3 +898,7 @@ mod tests {
         assert!(out.contains("[DONE]"));
     }
 }
+
+#[cfg(test)]
+#[path = "tool_repair_tests.rs"]
+mod tool_repair_tests;
