@@ -46,7 +46,9 @@ const HANDSHAKE_COOLDOWN_SHORT_MS: u64 = 20_000;
 const HANDSHAKE_COOLDOWN_LONG_MS: u64 = 45_000;
 
 /// Hard cap on how long a drain can be extended by in-flight requests.
+#[path = "surfshark_opencode_pool/lease.rs"]
 mod lease;
+#[path = "surfshark_opencode_pool/rotate.rs"]
 mod rotate;
 pub use lease::lease_body;
 pub use rotate::record_clean_refusal;

@@ -133,8 +133,11 @@ mod native_net_misc_routes;
 mod native_notifications;
 mod native_oauth;
 mod native_probe_routes;
+#[path = "../networking/psiphon/native_psiphon.rs"]
 mod native_psiphon;
+#[path = "../networking/psiphon/native_psiphon_group.rs"]
 mod native_psiphon_group;
+#[path = "../networking/psiphon/psiphon_opencode_pool.rs"]
 mod psiphon_opencode_pool;
 #[cfg(test)]
 mod native_protocol_tests;
@@ -164,13 +167,18 @@ mod native_wb_headers;
 #[path = "../providers/workbuddy/gateway/native_wb_import.rs"]
 mod native_wb_import;
 mod native_socks_bridge;
+#[path = "../networking/surfshark/native_surfshark.rs"]
 mod native_surfshark;
+#[path = "../networking/surfshark/native_surfshark_ops.rs"]
 mod native_surfshark_ops;
+#[path = "../networking/surfshark/surfshark_opencode_pool.rs"]
 mod surfshark_opencode_pool;
 mod native_tls_server;
 #[cfg(test)]
 mod native_tls_tests;
+#[path = "../networking/tor/native_tor.rs"]
 mod native_tor;
+#[path = "../networking/tor/tor_opencode_pool.rs"]
 mod tor_opencode_pool;
 mod native_urnetwork;
 mod native_vpn_clients;
