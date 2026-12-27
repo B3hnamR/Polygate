@@ -102,3 +102,64 @@ async fn selected_proxy_receives_absolute_target_and_no_bridge_secret() {
     );
     task.abort();
 }
+
+#[tokio::test]
+async fn pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal() {
+    use super::proxy_pool::{ProxyPool, is_entry_usable};
+    let pool = ProxyPool::default();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pool.json");
+    let mut tasks = tokio::task::JoinSet::new();
+    for (id, status, latency) in [
+        ("first", StatusCode::FORBIDDEN, 10),
+        ("second", StatusCode::OK, 20),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        pool.add(id, url.clone()).unwrap();
+        pool.set_health(&url, "ready", latency, true, "", 0, 0, 100);
+        let router = Router::new().fallback(move |uri: axum::http::Uri| async move {
+            assert_eq!(uri.to_string(), "http://example.invalid/v1/models");
+            (status, id)
+        });
+        tasks.spawn(async move { axum::serve(listener, router).await });
+    }
+    pool.save_to_file(&file).unwrap();
+    let restored = ProxyPool::default();
+    assert_eq!(restored.load_from_file(&file), 2);
+    assert!(
+        restored
+            .list()
+            .iter()
+            .all(|p| is_entry_usable(p, true, 200))
+    );
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("x-pg-input", "fixture".parse().unwrap());
+    for (id, status) in [("first", StatusCode::FORBIDDEN), ("second", StatusCode::OK)] {
+        let exit = restored.select_fastest(200).unwrap();
+        assert_eq!(exit.id, id);
+        let request = serde_json::json!({
+            "exit":{"kind":"proxy","url":exit.url},
+            "url":"http://example.invalid/v1/models","token":"synthetic"
+        });
+        let response = handle(
+            &client,
+            "fixture",
+            &headers,
+            Body::from(request.to_string()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(
+            to_bytes(response.into_body(), 1024).await.unwrap().as_ref(),
+            id.as_bytes()
+        );
+        if status == StatusCode::FORBIDDEN {
+            restored.set_health(&exit.url, "blocked", 10, false, "refused", 500, 0, 200);
+        }
+    }
+    assert_eq!(restored.ready_count(201), 1);
+    tasks.shutdown().await;
+}
