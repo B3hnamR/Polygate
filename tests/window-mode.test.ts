@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { COMPACT, cleanBounds, defaultCompact, placeCompact, placeFull, reachable } from '../desktop/window-mode.cjs';
+import { COMPACT, cleanBounds, defaultCompact, placeCompact, placeFull, reachable } from './fixtures/beta3/desktop/window-mode.cjs';
 
 const screen = { x: 0, y: 0, width: 1920, height: 1040 };
 const second = { x: 1920, y: 0, width: 1280, height: 1024 };
@@ -51,12 +51,12 @@ describe('compact window placement', () => {
 describe('windows that do not fit the screen', () => {
   const laptop = { x: 0, y: 0, width: 1366, height: 728 };
   test('the first full window never exceeds the work area, and is centred in it', async () => {
-    const { defaultFull } = await import('../desktop/window-mode.cjs');
+    const { defaultFull } = await import('./fixtures/beta3/desktop/window-mode.cjs');
     expect(defaultFull(screen)).toEqual({ x: Math.round((1920 - 1430) / 2), y: Math.round((1040 - 970) / 2), width: 1430, height: 970 });
     const small = defaultFull(laptop); expect(small.width).toBe(1366); expect(small.height).toBe(728); expect(small.x).toBe(0); expect(small.y).toBe(0);
   });
   test('a saved window taller than its display is shrunk, and one hanging below it is moved back up', async () => {
-    const { fitToArea } = await import('../desktop/window-mode.cjs');
+    const { fitToArea } = await import('./fixtures/beta3/desktop/window-mode.cjs');
     expect(fitToArea({ x: 0, y: 0, width: 1430, height: 970 }, [laptop])).toEqual({ x: 0, y: 0, width: 1366, height: 728 });
     expect(fitToArea({ x: 100, y: 500, width: 1000, height: 600 }, [laptop])).toEqual({ x: 100, y: 128, width: 1000, height: 600 });
     expect(fitToArea({ x: 100, y: 50, width: 1000, height: 600 }, [laptop])).toEqual({ x: 100, y: 50, width: 1000, height: 600 }); // already inside

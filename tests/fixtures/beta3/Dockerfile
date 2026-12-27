@@ -15,7 +15,6 @@ WORKDIR /src
 COPY package.json ./
 COPY backend ./backend
 COPY shared ./shared
-COPY desktop/releases.cjs ./desktop/releases.cjs
 COPY vendor/bridge ./vendor/bridge
 COPY vendor/protocols ./vendor/protocols
 COPY relays ./relays

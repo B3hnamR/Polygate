@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const files = new Set(execFileSync('git', ['ls-files', '-z', '--', 'src', 'backend', 'shared', 'scripts', 'tests', 'desktop'], {
+const files = new Set(execFileSync('git', ['ls-files', '-z', '--', 'src', 'backend', 'shared', 'scripts', 'tests'], {
   cwd: root, encoding: 'utf8',
 }).split('\0').filter(f => /\.(?:[cm]?[jt]sx?|json)$/.test(f)))
 const edges = new Map()

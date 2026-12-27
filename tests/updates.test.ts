@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { API_URL, createReleaseChecker, isNewer, releaseInfo } from '../desktop/releases.cjs';
-import { createPortableUpdater, downloadRelease, fetchAsset, portableTarget, startHelper } from '../desktop/updater.cjs';
+import { API_URL, createReleaseChecker, isNewer, releaseInfo } from '../backend/releases.cjs';
+import { createPortableUpdater, downloadRelease, fetchAsset, portableTarget, startHelper } from './fixtures/beta3/desktop/updater.cjs';
 
 const bytes = Buffer.from('MZ harmless update fixture');
 const sha = createHash('sha256').update(bytes).digest('hex');
@@ -192,7 +192,7 @@ for (const failure of ['result', 'ack', 'launch', 'pre-ready'] as const) windows
   writeFileSync(target, 'old executable'); writeFileSync(staged, bytes);
   if (failure === 'ack') mkdirSync(path.join(directory, 'update-started.json'));
   writeFileSync(configPath, JSON.stringify({ target, staged, expectedHash: failure === 'pre-ready' ? '0'.repeat(64) : sha, parentPid: 0, resultPath, version: '0.3.0' }));
-  const script = path.join(staging, 'apply-update.ps1'); writeFileSync(script, readFileSync(path.resolve('desktop/apply-update.ps1')));
+  const script = path.join(staging, 'apply-update.ps1'); writeFileSync(script, readFileSync(path.resolve('tests/fixtures/beta3/desktop/apply-update.ps1')));
   const quote = (s: string) => "'" + s.replaceAll("'", "''") + "'";
   const code = `function Start-Process { param($FilePath, $WorkingDirectory); [IO.File]::AppendAllText(${quote(launches)}, 'launch'); throw 'fixture launch failure' }; & ${quote(script)} -ConfigPath ${quote(configPath)} ${failure === 'result' ? '-NoLaunch' : ''}`;
   try {
@@ -211,7 +211,7 @@ describe('real Windows replacement helper', () => {
     writeFileSync(target, 'old executable'); writeFileSync(staged, bytes);
     const configPath = path.join(staging, 'update.json');
     writeFileSync(configPath, JSON.stringify({ target, staged, expectedHash: badHash ? '0'.repeat(64) : sha, parentPid: 0, resultPath, version: '0.3.0' }));
-    const script = path.join(staging, 'apply-update.ps1'); writeFileSync(script, readFileSync(path.resolve('desktop/apply-update.ps1')));
+    const script = path.join(staging, 'apply-update.ps1'); writeFileSync(script, readFileSync(path.resolve('tests/fixtures/beta3/desktop/apply-update.ps1')));
     try {
       const run = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-ConfigPath', configPath, '-NoLaunch'], { windowsHide: true, encoding: 'utf8', timeout: 15000 });
       expect(run.error).toBeUndefined();
@@ -235,7 +235,7 @@ windowsTest('a portable executable named after its version is renamed to the new
     const target = path.join(directory, name), staged = path.join(staging, 'update.exe'), resultPath = path.join(directory, 'result.json'), configPath = path.join(staging, 'update.json');
     writeFileSync(target, 'old executable'); writeFileSync(staged, bytes); if (existing) writeFileSync(path.join(directory, existing), 'someone else');
     writeFileSync(configPath, JSON.stringify({ target, staged, expectedHash: sha, parentPid: 0, resultPath, version }));
-    const script = path.join(staging, 'apply-update.ps1'); writeFileSync(script, readFileSync(path.resolve('desktop/apply-update.ps1')));
+    const script = path.join(staging, 'apply-update.ps1'); writeFileSync(script, readFileSync(path.resolve('tests/fixtures/beta3/desktop/apply-update.ps1')));
     try {
       const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-ConfigPath', configPath, '-NoLaunch'], { windowsHide: true, encoding: 'utf8', timeout: 30000 });
       expect(r.status, r.stdout + r.stderr).toBe(0);
@@ -323,7 +323,7 @@ restartTest('one click downloads, verifies, closes the old process, replaces the
 // The old app quits as soon as the helper says it is ready, so it can vanish between the helper's checks. That used to fail the update with
 // "Cannot find a process"; a process that is already gone now counts as closed, and one that stays open is still a failure.
 windowsTest('the helper waits for the old app without failing when it has already gone', async () => {
-  const script = readFileSync(path.join(import.meta.dir, '..', 'desktop', 'apply-update.ps1'), 'utf8').replace(/\r\n/g, '\n'); // the script may be checked out with Windows line endings
+  const script = readFileSync(path.join(import.meta.dir, 'fixtures/beta3/desktop', 'apply-update.ps1'), 'utf8').replace(/\r\n/g, '\n'); // the script may be checked out with Windows line endings
   const fn = script.match(/function Wait-ForOldApp[\s\S]*?\n}\n/)![0];
   const run = (code: string) => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', fn + '\n$ErrorActionPreference = "Stop"\n' + code], { encoding: 'utf8', timeout: 60000 });
   expect(run(`Wait-ForOldApp 0 5; 'finished'`).stdout).toContain('finished');
@@ -343,7 +343,7 @@ windowsTest('the helper waits for the old app without failing when it has alread
 }, 60000);
 
 test('the helper requires acknowledgement from the exact version and executable', () => {
-  const helper = readFileSync(path.join(import.meta.dir, '..', 'desktop', 'apply-update.ps1'), 'utf8');
+  const helper = readFileSync(path.join(import.meta.dir, 'fixtures/beta3/desktop', 'apply-update.ps1'), 'utf8');
   expect(helper).toContain('$started.version -eq $config.version -and $started.exe');
   expect(helper).toContain('-eq [IO.Path]::GetFullPath($final)');
   expect(helper).toContain('if ($confirmed) { Remove-Item -LiteralPath $backup');

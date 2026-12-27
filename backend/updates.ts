@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { createReleaseChecker, type UpdateKind } from '../desktop/releases.cjs';
+import { createReleaseChecker, type UpdateKind } from './releases.cjs';
 import { version } from './version';
 
 function installKind(): UpdateKind {

@@ -1,5 +1,5 @@
 import {expect, test} from 'bun:test';
-const {windowsLogin} = require('../desktop/login.cjs');
+const {windowsLogin} = require('./fixtures/beta3/desktop/login.cjs');
 
 test('login is opt-in and uses the portable executable for both launch modes', async () => {
   let approved=false, prompts=0, active='', writes=0;
