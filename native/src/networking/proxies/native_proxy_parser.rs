@@ -888,3 +888,7 @@ mod tests {
         assert!(is_public_host("8.8.8.8"));
     }
 }
+
+#[cfg(test)]
+#[path = "list_tests.rs"]
+mod list_tests;
