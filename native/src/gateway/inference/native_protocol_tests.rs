@@ -87,7 +87,10 @@ impl Fixture {
         assert_eq!(status, 200, "{text}");
         serde_json::from_str(&text).unwrap()
     }
-    fn last(&self) -> Value {
+    pub(super) fn call_count(&self) -> usize {
+        self.seen.lock().unwrap().len()
+    }
+    pub(super) fn last(&self) -> Value {
         self.seen.lock().unwrap().last().unwrap().clone()
     }
 }
@@ -152,6 +155,7 @@ pub(super) async fn fixture() -> Fixture {
     let models = ModelRegistry::default();
     let ids = [
         "oa/text",
+        "oa/bounded",
         "oa/tool",
         "oa/busy",
         "qwenwork/tool",
@@ -162,7 +166,8 @@ pub(super) async fn fixture() -> Fixture {
         models.upsert(ModelRecord {
             id: id.into(),
             provider_id: provider.into(),
-            upstream_id: upstream.into(),
+            upstream_id: if id == "oa/bounded" { "text" } else { upstream }.into(),
+            output: if id == "oa/bounded" { 256 } else { 0 },
             state: ModelState::Available,
             tools: true,
             ..Default::default()

@@ -355,3 +355,57 @@ async fn restore_requires_idle_holds_and_failure_preserves_pending_usage() {
         assert!(reserve(&current).is_err());
     }
 }
+
+fn normalized_input_tokens(request: &Value) -> u64 {
+    let mut body = request.clone();
+    body["stream"] = json!(true);
+    body["stream_options"] = json!({"include_usage":true});
+    body.to_string().encode_utf16().count().div_ceil(4) as u64
+}
+
+#[tokio::test]
+async fn multi_choice_and_unbounded_requests_check_before_dispatch() {
+    let f = fixture().await;
+    let ask = chat("oa/text", json!({"n":2,"best_of":3,"max_tokens":100}));
+    let tokens = normalized_input_tokens(&ask);
+    set(&f, json!({"budget":tokens + 299}));
+    refused(&f, ask, 429, "insufficient_quota").await;
+    assert_eq!(f.call_count(), 0);
+    set(&f, json!({"budget":1_000_000}));
+    for (model, fields, message) in [
+        ("oa/text", json!({}), "max_completion_tokens"),
+        ("oa/text", json!({"max_output_tokens":1}), "Responses-only"),
+        ("oa/text", json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://image.invalid/tiny-url"}}]}],"max_tokens":1}), "text-only"),
+        ("opencode/tool", json!({"max_tokens":1}), "bridge retries"),
+    ] {
+        let (status, error) = f.send(CHAT, chat(model, fields)).await;
+        assert_eq!(status, 400, "{error}");
+        assert!(error.contains(message), "{error}");
+        assert_eq!(f.call_count(), 0);
+        assert_eq!(saved(&f)["used"].as_u64().unwrap_or_default(), 0);
+    }
+    set(&f, json!({"budget":0}));
+    f.json(CHAT, chat("oa/text", json!({}))).await;
+    assert_eq!(f.call_count(), 1);
+}
+
+#[tokio::test]
+async fn model_defaults_bound_usage_without_rewriting_completion_limits() {
+    let f = fixture().await;
+    let ask = chat("oa/bounded", json!({"max_completion_tokens":12}));
+    let tokens = normalized_input_tokens(&ask);
+    set(&f, json!({"budget":tokens + 12}));
+    f.json(CHAT, ask).await;
+    assert_eq!(f.last()["max_completion_tokens"], 12);
+    let used = saved(&f)["used"].as_u64().unwrap();
+    let defaults = chat("oa/bounded", json!({}));
+    let total = used + normalized_input_tokens(&defaults) + 256;
+    set(&f, json!({"budget":total - 1}));
+    refused(&f, defaults.clone(), 429, "insufficient_quota").await;
+    assert_eq!(f.call_count(), 1);
+    set(&f, json!({"budget":total}));
+    f.json(CHAT, defaults).await;
+    assert_eq!(f.call_count(), 2);
+    assert!(f.last().get("max_tokens").is_none());
+    assert!(f.last().get("max_completion_tokens").is_none());
+}
