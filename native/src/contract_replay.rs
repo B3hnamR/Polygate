@@ -277,3 +277,6 @@ fn external_provider_boundaries_preserve_quota_and_tool_semantics() {
         assert_eq!(reply, json!({"name":name}));
     }
 }
+
+#[path = "reference_inventory.rs"]
+mod reference_inventory;

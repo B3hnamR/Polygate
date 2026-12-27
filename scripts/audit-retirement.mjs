@@ -289,6 +289,15 @@ const scriptTable = scripts.map(s=>{
   if(matched.length && s.calls.length===matched.length && matched.every(([fn])=>s.calls.includes(fn))){
     return [s.file,s.tests,s.assertions,'replayed',matched.map(([fn,,start,end])=>fn+' rows '+start+'-'+end).join(', ')]
   }
+  if(ref){
+    const fixture=({stream:'streams',input:'inputs'})[ref[1]]??ref[1]
+    const path='native/fixtures/parity/'+fixture+'.json'
+    JSON.parse(readFileSync(path,'utf8'))
+    for(const name of [link,'reference_fixture_dimensions_are_stable']){
+      if([...targets.values()].filter(t=>t.fn===name).length!==1) throw Error('Missing fixture check '+name)
+    }
+    return [s.file,s.tests,s.assertions,'snapshot',link+' / '+path+' / generation and independent assertions require historical review']
+  }
   const action = link.startsWith('obsolete') ? 'obsolete':'partial'
   return [s.file,s.tests,s.assertions,action,link]
 })
