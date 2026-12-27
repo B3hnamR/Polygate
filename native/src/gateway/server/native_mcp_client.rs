@@ -98,6 +98,20 @@ pub async fn http_rpc_with_opts(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
+    checked_rpc(client, url, headers, timeout_sec, method, params, || Ok(())).await
+}
+
+/// A remote initialization may take seconds. Recheck the admitted request
+/// before sending a tool call, even when initialization was unsupported.
+pub(super) async fn checked_rpc(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    timeout_sec: u64,
+    method: &str,
+    params: Value,
+    recheck: impl FnOnce() -> Result<(), String>,
+) -> Result<Value, String> {
     let timeout = Duration::from_secs(timeout_sec.clamp(5, 600));
     let mut sid: Option<String> = None;
     if method != "initialize" {
@@ -118,14 +132,14 @@ pub async fn http_rpc_with_opts(
             sid = init_sid;
         }
     }
+    recheck()?;
     let payload = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": method,
         "params": params,
     });
-    let (_, doc) =
-        send_http_once(client, url, headers, timeout, sid.as_deref(), &payload).await?;
+    let (_, doc) = send_http_once(client, url, headers, timeout, sid.as_deref(), &payload).await?;
     if let Some(err) = doc.get("error") {
         let msg = err
             .get("message")
@@ -145,7 +159,11 @@ pub async fn sync_http_server_tools(
     url: &str,
 ) -> Result<usize, String> {
     let entry = hub.server_entry(server_id);
-    let headers = entry.as_ref().map(|e| &e.headers).cloned().unwrap_or_default();
+    let headers = entry
+        .as_ref()
+        .map(|e| &e.headers)
+        .cloned()
+        .unwrap_or_default();
     let timeout_sec = entry.and_then(|e| e.timeout_sec).unwrap_or(30);
     let res = http_rpc_with_opts(client, url, &headers, timeout_sec, "tools/list", json!({})).await;
     match res {
@@ -212,7 +230,12 @@ pub async fn call_entry_tool(
     if entry.url.as_deref().is_some_and(|url| !url.is_empty()) {
         call_http_entry_tool(client, entry, name, args).await
     } else if entry.command.as_deref().is_some_and(|cmd| !cmd.is_empty()) {
-        stdio_rpc_entry(entry, "tools/call", json!({"name": name, "arguments": args})).await
+        stdio_rpc_entry(
+            entry,
+            "tools/call",
+            json!({"name": name, "arguments": args}),
+        )
+        .await
     } else {
         Err("MCP server has no endpoint".to_owned())
     }
@@ -295,13 +318,25 @@ pub async fn probe_server(
     val: &Value,
 ) -> Result<Value, &'static str> {
     let explicit_url = val.get("url").and_then(Value::as_str).unwrap_or("").trim();
-    let explicit_cmd = val.get("command").and_then(Value::as_str).unwrap_or("").trim();
+    let explicit_cmd = val
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     let explicit_args: Vec<String> = val
         .get("args")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
         .unwrap_or_default();
-    let id_opt = val.get("id").and_then(Value::as_str).filter(|s| !s.is_empty());
+    let id_opt = val
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
     let entry_opt = id_opt.and_then(|id| mcp.server_entry(id));
     let resolved_url = if !explicit_url.is_empty() {
         explicit_url.to_owned()
@@ -464,9 +499,11 @@ pub async fn stdio_rpc_entry(
     let mut req_id = 1u64;
     if method != "initialize" {
         let _ = write_stdio_msg(&mut stdin, init_line).await;
-        if let Ok(init_doc) =
-            tokio::time::timeout(Duration::from_secs(5), read_stdio_for_id(&mut reader, 1, timeout))
-                .await
+        if let Ok(init_doc) = tokio::time::timeout(
+            Duration::from_secs(5),
+            read_stdio_for_id(&mut reader, 1, timeout),
+        )
+        .await
             && init_doc.is_ok()
         {
             let _ = write_stdio_msg(
@@ -569,4 +606,42 @@ mod tests {
             .unwrap();
         assert_eq!(called["content"][0]["text"], "pong");
     }
+}
+
+#[tokio::test]
+async fn revoked_while_initializing_never_sends_the_tool_call() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/rpc", listener.local_addr().unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    let app = axum::Router::new().fallback(move |axum::Json(body): axum::Json<Value>| {
+        observed.fetch_add(1, Ordering::SeqCst);
+        async move {
+            assert_eq!(body["method"], "initialize");
+            axum::Json(json!({"jsonrpc":"2.0","id":0,"result":{}}))
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let err = checked_rpc(
+        &client,
+        &url,
+        &BTreeMap::new(),
+        5,
+        "tools/call",
+        json!({}),
+        || {
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            Err("revoked".into())
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err, "revoked");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    server.abort();
 }

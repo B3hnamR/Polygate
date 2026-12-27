@@ -65,10 +65,7 @@ pub(super) async fn handle_mcp_post(
     handle_mcp_scoped_post(state, key, headers, "", body).await
 }
 
-pub(super) async fn handle_mcp_delete(
-    state: &StandaloneState,
-    headers: &HeaderMap,
-) -> Response {
+pub(super) async fn handle_mcp_delete(state: &StandaloneState, headers: &HeaderMap) -> Response {
     let _ = (state, headers);
     let mut resp = Response::new(Body::empty());
     *resp.status_mut() = StatusCode::NO_CONTENT;
@@ -88,11 +85,6 @@ pub(super) async fn handle_mcp_scoped_post(
     let Ok(raw) = serde_json::from_slice::<Value>(&bytes) else {
         return rpc_error(Value::Null, -32700, "Invalid JSON");
     };
-    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-    if settings.pointer("/mcp/enabled").and_then(Value::as_bool) == Some(false) {
-        let id = raw.get("id").cloned().unwrap_or(Value::Null);
-        return rpc_error(id, -32001, "MCP Hub is disabled");
-    }
     if let Value::Array(batch) = raw {
         if batch.is_empty() || batch.len() > 100 {
             return rpc_error(Value::Null, -32600, "A batch must contain 1-100 requests");
@@ -100,8 +92,7 @@ pub(super) async fn handle_mcp_scoped_post(
         let mut results = Vec::with_capacity(batch.len());
         let mut out_sid: Option<String> = None;
         for item in batch {
-            let (resp_val, sid) =
-                dispatch_single_rpc(state, key, &settings, headers, scope, item).await;
+            let (resp_val, sid) = dispatch_single_rpc(state, key, headers, scope, item).await;
             if sid.is_some() {
                 out_sid = sid;
             }
@@ -122,8 +113,7 @@ pub(super) async fn handle_mcp_scoped_post(
         }
         return resp;
     }
-    let (resp_val, out_sid) =
-        dispatch_single_rpc(state, key, &settings, headers, scope, raw).await;
+    let (resp_val, out_sid) = dispatch_single_rpc(state, key, headers, scope, raw).await;
     match resp_val {
         Some(v) => {
             let mut resp = super::direct::json_response(StatusCode::OK, v);
@@ -142,24 +132,37 @@ pub(super) async fn handle_mcp_scoped_post(
     }
 }
 
+/// Re-read authority after the request body and between batch items.
+fn live_settings(state: &StandaloneState, key: &ClientKey) -> Option<Value> {
+    let root = &state.backend.state_dir;
+    let renewed = state.keys.renew(root, key).ok()?;
+    if renewed.id != key.id {
+        return None;
+    }
+    let settings = crate::storage::load_settings(root)?;
+    (settings["mcp"]["enabled"] != false).then_some(settings)
+}
+
 async fn dispatch_single_rpc(
     state: &StandaloneState,
     key: &ClientKey,
-    settings: &Value,
     headers: &HeaderMap,
     scope: &str,
     req: Value,
 ) -> (Option<Value>, Option<String>) {
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
-    let permitted = permitted_servers(settings, key);
+
     let now = now_ms();
     let incoming_sid = headers
         .get("mcp-session-id")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     let ok = |res: Value, sid: Option<String>| {
-        (Some(json!({ "jsonrpc": "2.0", "id": id, "result": res })), sid)
+        (
+            Some(json!({ "jsonrpc": "2.0", "id": id, "result": res })),
+            sid,
+        )
     };
     let err = |code: i64, msg: &str| {
         (
@@ -167,6 +170,11 @@ async fn dispatch_single_rpc(
             None,
         )
     };
+
+    let Some(ref settings) = live_settings(state, key) else {
+        return err(-32001, "MCP access changed or the hub is disabled");
+    };
+    let permitted = permitted_servers(settings, key);
 
     match method {
         "initialize" => {
@@ -203,8 +211,7 @@ async fn dispatch_single_rpc(
                         settings,
                         Some(&key.id),
                         &spec.name,
-                    )
-                    {
+                    ) {
                         tools.push(json!({
                             "name": if scope.is_empty() { spec.exposed_name } else { spec.name },
                             "description": spec.description,
@@ -230,7 +237,10 @@ async fn dispatch_single_rpc(
         "tools/call" => {
             let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
             let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             let builtin_name = if scope == "polygate" {
                 Some(tool_name)
             } else {
@@ -240,11 +250,7 @@ async fn dispatch_single_rpc(
                 && super::native_mcp_builtin::builtin_tool_specs()
                     .iter()
                     .any(|s| s.name == bn)
-                && super::native_mcp_builtin::builtin_enabled_for_tool(
-                    settings,
-                    Some(&key.id),
-                    bn,
-                )
+                && super::native_mcp_builtin::builtin_enabled_for_tool(settings, Some(&key.id), bn)
             {
                 let res = super::native_mcp_builtin::call_builtin_tool(state, bn, args).await;
                 state.mcp.record_call(super::mcp_hub::McpCallLog {
@@ -272,13 +278,53 @@ async fn dispatch_single_rpc(
                 return err(-32602, "Tool not found or disabled");
             };
             let result = if let Some(entry) = state.mcp.server_entry(&spec.server_id) {
-                let client = match super::mcp_exit::client(state, entry.url.as_deref(), entry.route_id.as_deref()) {
-                    Ok(client) => client,
-                    Err(message) => return err(-32000, &message),
-                };
-                super::native_mcp_client::call_entry_tool(
-                    &client, &entry, &spec.name, args,
-                ).await
+                if let Some(url) = entry.url.as_deref().filter(|u| !u.is_empty()) {
+                    let pin = entry.route_id.as_deref().unwrap_or_default();
+                    let client = match super::mcp_exit::routed(
+                        &state.backend.client,
+                        &settings,
+                        pin,
+                        &state.proxies,
+                    ) {
+                        Ok(client) => client,
+                        Err(message) => return err(-32000, &message),
+                    };
+                    super::native_mcp_client::checked_rpc(
+                        &client,
+                        url,
+                        &entry.headers,
+                        entry.timeout_sec.unwrap_or(60),
+                        "tools/call",
+                        json!({"name":spec.name,"arguments":args}),
+                        || {
+                            let denied = || "MCP access changed during initialization".to_owned();
+                            let current = live_settings(state, key).ok_or_else(denied)?;
+                            let latest =
+                                state.mcp.server_entry(&spec.server_id).ok_or_else(denied)?;
+                            if !permitted_servers(&current, key)(&spec.server_id)
+                                || !latest.enabled
+                                || latest.url != entry.url
+                                || latest.headers != entry.headers
+                                || latest.route_id != entry.route_id
+                                || latest.disabled_tools.contains(&spec.name)
+                                || latest.keys != entry.keys
+                                || !super::mcp_exit::same_route(&settings, &current, pin)
+                            {
+                                return Err(denied());
+                            }
+                            Ok(())
+                        },
+                    )
+                    .await
+                } else {
+                    super::native_mcp_client::call_entry_tool(
+                        &state.backend.client,
+                        &entry,
+                        &spec.name,
+                        args,
+                    )
+                    .await
+                }
             } else {
                 Err("MCP server not found".to_owned())
             };
@@ -371,7 +417,12 @@ mod tests {
             zai_generator: crate::gateway::native_zai_generator::ZaiGeneratorHub::default(),
             keys: Default::default(),
         };
-        let key = ClientKey::read(&json!({ "id": "k1" }));
+        std::fs::write(dir.path().join("vault.key"), [0x76; 32]).unwrap();
+        let saved_key = json!({"id":"k1","value":"pg-fixture","enabled":true});
+        let baseline =
+            json!({"providers":[],"keys":[saved_key],"mcp":{"enabled":true,"builtin":false}});
+        crate::storage::save_settings(dir.path(), baseline.clone()).unwrap();
+        let key = ClientKey::read(&saved_key);
 
         let init = handle_mcp_post(
             &state,
@@ -386,9 +437,14 @@ mod tests {
             .unwrap()
             .to_owned();
         assert!(!sid.is_empty());
-        let hello: Value = serde_json::from_slice(&axum::body::to_bytes(init.into_body(),65536).await.unwrap()).unwrap();
+        let hello: Value =
+            serde_json::from_slice(&axum::body::to_bytes(init.into_body(), 65536).await.unwrap())
+                .unwrap();
         assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
-        assert_eq!(hello["result"]["capabilities"]["tools"]["listChanged"], false);
+        assert_eq!(
+            hello["result"]["capabilities"]["tools"]["listChanged"],
+            false
+        );
 
         let mut hdrs = HeaderMap::new();
         hdrs.insert("mcp-session-id", HeaderValue::from_str(&sid).unwrap());
@@ -424,6 +480,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(blk_json["error"]["code"], -32602);
+
+        // Change the saved key while the request body is still being read.
+        for patch in [
+            json!({"keys":[]}),
+            json!({"keys":[{"id":"other","value":"pg-fixture","enabled":true}]}),
+            json!({"keys":[{"id":"k1","value":"changed","enabled":true}]}),
+            json!({"keys":[{"id":"k1","value":"pg-fixture","enabled":false}]}),
+            json!({"keys":[{"id":"k1","value":"pg-fixture","enabled":true,"expiresAt":1}]}),
+            json!({"keys":[saved_key],"mcp":{"enabled":false}}),
+        ] {
+            let root = dir.path().to_owned();
+            let input = Body::from_stream(futures_util::stream::once(async move {
+                let mut patch = patch;
+                patch["providers"] = json!([]);
+                crate::storage::save_settings(&root, patch).unwrap();
+                Ok::<_, std::io::Error>(r#"{"jsonrpc":"2.0","id":8,"method":"tools/list"}"#)
+            }));
+            let reply = handle_mcp_post(&state, &key, &hdrs, input).await;
+            let block: Value = serde_json::from_slice(
+                &axum::body::to_bytes(reply.into_body(), 65536)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(block["error"]["code"], -32001, "{block}");
+            crate::storage::save_settings(dir.path(), baseline.clone()).unwrap();
+        }
 
         let settings = json!({ "mcp": { "servers": [
             { "id": "fs", "keys": ["other"] }, { "id": "web", "keys": [] }

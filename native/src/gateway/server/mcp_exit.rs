@@ -37,7 +37,23 @@ fn choose<'a>(settings: &'a Value, pin: &'a str) -> Result<&'a str, String> {
         .ok_or_else(|| "No eligible MCP route while Direct is off".into())
 }
 
-fn routed(
+pub(super) fn same_route(before: &Value, after: &Value, pin: &str) -> bool {
+    let identity = |settings: &Value| {
+        let id = choose(settings, pin).ok()?;
+        let route = settings["routes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|r| r["id"] == id);
+        Some((
+            id.to_owned(),
+            route.map(|r| (r["kind"].clone(), r["url"].clone())),
+        ))
+    };
+    identity(before).is_some_and(|prior| Some(prior) == identity(after))
+}
+
+pub(super) fn routed(
     client: &Client,
     settings: &Value,
     pin: &str,
@@ -81,6 +97,18 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn recheck_ignores_telemetry_but_rejects_replaced_or_disabled_exit() {
+        let before = json!({"routes":[{"kind":"proxy","id":"p","url":"http://a"}]});
+        let mut after = before.clone();
+        after["routes"][0]["latency"] = json!(150);
+        after["routeId"] = json!("p");
+        assert!(same_route(&before, &after, "p"));
+        after["routes"][0]["url"] = json!("http://b");
+        assert!(!same_route(&before, &after, "p"));
+        after["routes"][0]["enabled"] = json!(false);
+        assert!(!same_route(&before, &after, "p"));
+    }
+    #[test]
     fn disabled_direct_and_server_pins_never_fall_through() {
         let mut settings = json!({"routeId":"relay","routes":[
             {"id":"direct","kind":"direct","enabled":false},
@@ -103,9 +131,9 @@ mod tests {
 
     #[tokio::test]
     async fn handshake_and_call_both_use_the_pinned_proxy() {
-        use axum::{Json, Router, http::Uri};
-        use std::sync::Arc;
+        use axum::{http::Uri, Json, Router};
         use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let hits = Arc::new(AtomicUsize::new(0));
