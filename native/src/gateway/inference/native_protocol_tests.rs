@@ -38,7 +38,7 @@ fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
     let body: Value = serde_json::from_slice(&plain).unwrap();
     seen.lock().unwrap().push(body.clone());
     assert_eq!(body["stream"], true);
-    let usage = json!({"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":6}});
+    let usage = json!({"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":6,"total_tokens":17}});
     match body["model"].as_str().unwrap() {
         "busy" => (
             StatusCode::TOO_MANY_REQUESTS,
@@ -378,3 +378,6 @@ async fn streamed_answers_are_metered() {
         (&json!(11), &json!(6))
     );
 }
+
+#[path = "core_http_tests.rs"]
+mod core_http_tests;
