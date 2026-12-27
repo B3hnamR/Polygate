@@ -91,10 +91,15 @@ pub fn is_entry_usable(p: &ProxyEntry, deep_test: bool, now_ms: u64) -> bool {
 pub fn validate_proxy_url(raw: &str) -> Result<(), &'static str> {
     let parsed = Url::parse(raw).map_err(|_| "invalid_url")?;
     match parsed.scheme() {
-        "http" | "https" | "socks4" | "socks5" | "socks5h" => {}
+        "http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h" => {}
         _ => return Err("unsupported_scheme"),
     }
-    if parsed.host_str().is_none() || parsed.port().is_none() {
+    if [parsed.username(), parsed.password().unwrap_or_default()].iter()
+        .any(|value| super::native_socks_bridge::pct_decode(value).is_none())
+    {
+        return Err("invalid_credentials");
+    }
+    if parsed.host_str().is_none() || parsed.port_or_known_default().is_none_or(|p| p == 0) {
         return Err("missing_host_or_port");
     }
     Ok(())

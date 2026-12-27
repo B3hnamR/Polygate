@@ -1,0 +1,146 @@
+use super::super::proxy_pool::{ProxyPool, validate_proxy_url};
+use super::*;
+
+#[test]
+fn malformed_percent_credentials_fail_before_connect() {
+    for login in ["bad%:pass", "user:bad%ZZ", "bad%E0%A4:pass"] {
+        for scheme in ["http", "socks4a", "socks5"] {
+            let raw = format!("{scheme}://{login}@127.0.0.1:8080");
+            assert_eq!(validate_proxy_url(&raw), Err("invalid_credentials"));
+            assert!(parse_socks_url(&raw).is_none());
+        }
+    }
+    let parsed = parse_socks_url("socks5://u:p%2540@localhost:1080").unwrap();
+    assert_eq!(parsed.password.as_deref(), Some("p%40"));
+}
+
+#[test]
+fn restored_pool_distinguishes_local_and_remote_dns() {
+    let pool = ProxyPool::default();
+    for scheme in ["http", "socks4", "socks4a", "socks5"] {
+        pool.add(scheme, format!("{scheme}://8.8.8.8:1080"))
+            .unwrap();
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("pool.json");
+    pool.save_to_file(&file).unwrap();
+    let restored = ProxyPool::default();
+    assert_eq!(restored.load_from_file(&file), 4);
+    for item in restored.list() {
+        assert_eq!(item.url, format!("{}://8.8.8.8:1080", item.id));
+    }
+    let items = super::super::native_proxy_parser::parse_proxy_text(
+        "socks4a://u:p@8.8.8.8:1080\nsocks4://8.8.8.8:1080",
+        "all",
+        false,
+    )
+    .0;
+    assert_eq!(items.len(), 2);
+    for item in items {
+        let parsed = parse_socks_url(&item.proxy).unwrap();
+        assert_eq!(parsed.version, 4);
+        assert_eq!(parsed.remote_dns, item.proto == "socks4a");
+        if parsed.remote_dns {
+            assert_eq!(parsed.username.as_deref(), Some("u"));
+            assert_eq!(parsed.password.as_deref(), Some("p"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn socks4a_domain_and_literal_have_distinct_wire_forms() {
+    let listen = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listen.local_addr().unwrap();
+    let remote = parse_socks_url(&format!("socks4a://user@{addr}")).unwrap();
+    let local = parse_socks_url(&format!("socks4://user@{addr}")).unwrap();
+    assert_ne!(key_of(&remote), key_of(&local));
+    let wait = Duration::from_secs(3);
+    for (up, host, port, expected) in [
+        (
+            &remote,
+            "service.invalid",
+            443,
+            &b"\x04\x01\x01\xbb\0\0\0\x01user\0service.invalid\0"[..],
+        ),
+        (
+            &local,
+            "localhost",
+            80,
+            &b"\x04\x01\0P\x7f\0\0\x01user\0"[..],
+        ),
+        (
+            &remote,
+            "203.0.113.8",
+            80,
+            &b"\x04\x01\0P\xcb\0\x71\x08user\0"[..],
+        ),
+    ] {
+        let serve = async {
+            let (mut client, _) = listen.accept().await.unwrap();
+            let mut raw = vec![0; expected.len()];
+            client.read_exact(&mut raw).await.unwrap();
+            assert_eq!(raw, expected);
+            client.write_all(&[0, 90, 0, 0, 0, 0, 0, 0]).await.unwrap();
+        };
+        let request = async { tokio::join!(serve, socks_connect(up, host, port, wait)) };
+        tokio::time::timeout(wait, request)
+            .await
+            .unwrap()
+            .1
+            .unwrap();
+    }
+    for host in [
+        "bad\0host",
+        "::1",
+        "[::1]",
+        "",
+        "bad host",
+        "bad/host",
+        &"a".repeat(254),
+        "999.1.1.1",
+        "0.0.0.1",
+    ] {
+        assert!(socks_connect(&remote, host, 443, wait).await.is_err());
+    }
+    assert!(
+        socks_connect(&remote, "service.invalid", 0, wait)
+            .await
+            .is_err()
+    );
+    let mut bad = remote.clone();
+    bad.username = Some("bad\0user".to_owned());
+    assert!(
+        socks_connect(&bad, "service.invalid", 443, wait)
+            .await
+            .is_err()
+    );
+    assert!(futures_util::FutureExt::now_or_never(listen.accept()).is_none());
+}
+
+#[tokio::test]
+async fn socks5_ipv4_mapped_ipv6_retains_all_sixteen_octets() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up = parse_socks_url(&format!("socks5://{}", listener.local_addr().unwrap())).unwrap();
+    let wait = Duration::from_secs(3);
+    let serve = async {
+        let (mut client, _) = listener.accept().await.unwrap();
+        let mut greeting = [0; 3];
+        client.read_exact(&mut greeting).await.unwrap();
+        assert_eq!(greeting, [5, 1, 0]);
+        client.write_all(&[5, 0]).await.unwrap();
+        let mut raw = [0; 22];
+        client.read_exact(&mut raw).await.unwrap();
+        assert_eq!(&raw[..4], &[5, 1, 0, 4]);
+        assert_eq!(
+            &raw[4..20],
+            &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 0, 2, 1]
+        );
+        assert_eq!(&raw[20..], &[1, 187]);
+        client
+            .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+            .await
+            .unwrap();
+    };
+    let pair = async { tokio::join!(serve, socks_connect(&up, "::ffff:192.0.2.1", 443, wait)) };
+    tokio::time::timeout(wait, pair).await.unwrap().1.unwrap();
+}

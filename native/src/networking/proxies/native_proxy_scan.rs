@@ -293,6 +293,7 @@ pub(super) async fn check_alive_one(
     target: &str,
     timeout: Duration,
 ) -> Option<(u64, Option<String>)> {
+    super::proxy_pool::validate_proxy_url(proxy_url).ok()?;
     let started = Instant::now();
     let exit = super::compatible_exit::Exit::Proxy {
         url: proxy_url.to_owned(),

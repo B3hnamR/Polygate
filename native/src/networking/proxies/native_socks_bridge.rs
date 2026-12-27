@@ -54,7 +54,7 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-fn pct_decode(raw: &str) -> String {
+pub(super) fn pct_decode(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -69,11 +69,12 @@ fn pct_decode(raw: &str) -> String {
             out.push(((hi << 4) | lo) as u8);
             i += 3;
         } else {
+            if bytes[i]==b'%' { return None; }
             out.push(bytes[i]);
             i += 1;
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).ok()
 }
 
 fn key_of(up: &SocksUpstream) -> String {
@@ -126,11 +127,15 @@ pub fn parse_socks_url(raw: &str) -> Option<SocksUpstream> {
         return None;
     }
     let port = url.port().unwrap_or(1080);
-    let username = (!url.username().is_empty()).then(|| pct_decode(url.username()));
-    let password = url
-        .password()
-        .filter(|s| !s.is_empty())
-        .map(pct_decode);
+    let username = if url.username().is_empty() {
+        None
+    } else {
+        Some(pct_decode(url.username())?)
+    };
+    let password = match url.password().filter(|s| !s.is_empty()) {
+        Some(raw) => Some(pct_decode(raw)?),
+        None => None,
+    };
     Some(SocksUpstream {
         version,
         remote_dns,
@@ -781,3 +786,7 @@ mod tests {
         assert!(out2.contains("tunnel-ok"), "unexpected tunnel resp: {out2}");
     }
 }
+
+#[cfg(test)]
+#[path = "socks_wire_tests.rs"]
+mod wire_tests;
