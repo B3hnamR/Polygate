@@ -186,7 +186,14 @@ impl Observer {
             return;
         }
         self.error = Some(message.to_owned());
-        let frame = json!({"error":{"message":message,"type":"upstream_error","code":502}});
+        let (kind, code) = if self.exceeded {
+            ("insufficient_quota", 429)
+        } else if self.timed_out {
+            ("timeout", 504)
+        } else {
+            ("upstream_error", 502)
+        };
+        let frame = json!({"error":{"message":message,"type":kind,"code":code}});
         // A blank line first closes any event the upstream left unfinished.
         out.extend_from_slice(format!("\n\ndata: {frame}\n\n").as_bytes());
     }
@@ -352,6 +359,9 @@ impl Relay {
                 None => chat,
             };
             if self.ended {
+                // The downstream may hold its final frame without ever polling EOF.
+                // Release the provider connection before handing over that frame.
+                self.source = Body::empty().into_data_stream();
                 self.observer.settle();
             }
             if !out.is_empty() {
@@ -595,3 +605,7 @@ async fn chat_relay_reports_public_model_in_sse(){
 #[cfg(test)]
 #[path = "framing_tests.rs"]
 mod framing_tests;
+
+#[cfg(test)]
+#[path = "pressure_tests.rs"]
+mod pressure_tests;
