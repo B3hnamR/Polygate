@@ -14,6 +14,11 @@ fn bytes(hex: &str) -> Vec<u8> {
 #[test]
 fn adapter_contracts() {
     let source = include_bytes!("../fixtures/parity/contracts.jsonl.gz");
+    // The historical recorder interpreted a count of u32 positions as bytes.
+    // Supplement the captured prefix with independent reference permutations.
+    let orders: Vec<Vec<u32>> =
+        serde_json::from_str(include_str!("../fixtures/parity/model-order.json")).unwrap();
+    let mut orders = orders.into_iter();
     let mut count = 0;
     let mut observed = std::collections::BTreeMap::<String, usize>::new();
     let generated_call = regex::bytes::Regex::new(r#"\"call_id\":\"call_[0-9a-f]{12}\""#).unwrap();
@@ -48,6 +53,11 @@ fn adapter_contracts() {
         }
         let actual = invoke(name, &args, &mut out);
         assert_eq!(actual, expected, "{name} contract {}", i + 1);
+        if name == "order" {
+            let positions = orders.next().expect("unrecorded model ranking");
+            let full: Vec<u8> = positions.into_iter().flat_map(u32::to_le_bytes).collect();
+            assert_eq!(out, full, "model positions at contract {}", i + 1);
+        }
         let mut reference = bytes(output);
         if input.is_some() && !opening {
             let mut expected = String::from_utf8(reference).unwrap();
@@ -76,9 +86,11 @@ fn adapter_contracts() {
         }
         count += 1;
     }
+    assert!(orders.next().is_none());
     assert_eq!(count, 13691);
     let manifest = include_str!("../fixtures/parity/binding-counts.json");
-    let expected: std::collections::BTreeMap<String, usize> = serde_json::from_str(manifest).unwrap();
+    let expected: std::collections::BTreeMap<String, usize> =
+        serde_json::from_str(manifest).unwrap();
     assert_eq!(observed, expected, "adapter coverage changed");
 }
 
