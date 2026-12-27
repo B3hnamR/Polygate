@@ -79,15 +79,17 @@ impl Feedback {
     }
 
     pub fn should_rotate(&self, kind: &str, status: u16, raw: &str) -> bool {
-        !self.backoff
-            && self.instance.is_some()
+        self.instance.is_some()
             && (self.local_conflict(status)
                 || (status == 429
                     && (self.confirmed || super::native_routing::address_limit(kind, status, raw))))
     }
 
     pub fn platform_error(&self, status: u16, url: &str) -> Option<String> {
-        if self.runtime || self.backoff {
+        // Only a relay runtime marker proves the request reached our relay code.
+        // A Retry-After on an edge error (no x-relay-runtime) must not hide a
+        // platform/SSO failure from failover.
+        if self.runtime {
             return None;
         }
         match status {
@@ -165,7 +167,19 @@ mod tests {
         assert!(!reply.should_rotate("free", 429, "Free usage limit reached"));
         assert!(reply.should_rotate("free", 429, "ip_blocked"));
         h.insert("retry-after", "300".parse().unwrap());
-        assert!(!Feedback::read(&h).should_rotate("free", 429, "ip_blocked"));
+        assert!(Feedback::read(&h).should_rotate("free", 429, "ip_blocked"));
+        let mut confirmed = Feedback::read(&h);
+        confirmed.confirmed = true;
+        assert!(confirmed.should_rotate("free", 429, "Free usage limit reached"));
+        h.insert("x-relay-runtime", "bun 1.4".parse().unwrap());
+        let mut runtime_wait = Feedback::read(&h);
+        runtime_wait.confirmed = true;
+        assert!(runtime_wait.platform_error(503, "https://demo.vercel.app").is_none());
+        let mut edge_wait = HeaderMap::new();
+        edge_wait.insert("retry-after", "60".parse().unwrap());
+        let edge = Feedback::read(&edge_wait);
+        assert!(edge.platform_error(503, "https://demo.vercel.app").is_some());
+        assert!(edge.platform_error(302, "https://demo.vercel.app").is_some());
         assert!(
             reply
                 .platform_error(403, "https://demo.vercel.app")
