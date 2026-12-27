@@ -5,6 +5,8 @@ mod account_store;
 mod activity;
 #[path = "admin/admin_crud.rs"]
 mod admin_crud;
+#[path = "admin/route_edit.rs"]
+mod route_edit;
 #[path = "admin/admin_read.rs"]
 pub(crate) mod admin_read;
 #[path = "admin/admin_write.rs"]

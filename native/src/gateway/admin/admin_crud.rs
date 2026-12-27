@@ -355,21 +355,8 @@ pub fn delete_route(settings: &mut Value, id: &str) -> Result<(), &'static str> 
     }) {
         return Err("protected_route");
     }
-    if settings["providers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|p| {
-            let r = &p["routes"];
-            r["ids"]
-                .as_array()
-                .is_some_and(|ids| ids.len() == 1 && ids[0] == id)
-                && r["paused"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|x| x == id))
-        })
-    {
-        return Err("only_paused_route");
+    if !super::route_edit::sole_users(settings, id).is_empty() {
+        return Err("only_provider_route");
     }
     let list = ensure_array(settings, "routes")?;
     let before = list.len();

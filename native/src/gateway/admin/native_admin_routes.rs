@@ -473,44 +473,12 @@ pub async fn try_handle(
             state.models.remove_provider(id);
             Some(ok_json(json!({ "ok": true })))
         }
-        (&Method::POST, "/admin/routes") => {
+        (&Method::POST, "/admin/routes" | "/admin/routes/delete" | "/admin/routes/toggle" | "/admin/routes/resume") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let Some(obj) = val.as_object() else {
-                return Some(bad_req("bad_json"));
-            };
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            match admin_crud::upsert_route(&mut settings, obj) {
-                Ok(route) => {
-                    let id = route.get("id").cloned().unwrap_or(json!(""));
-                    if let Some(err) = save_or_500(state, settings) {
-                        return Some(err);
-                    }
-                    Some(ok_json(json!({ "ok": true, "id": id, "route": route })))
-                }
-                Err(e) => Some(bad_req(e)),
-            }
-        }
-        (&Method::POST, "/admin/routes/delete") => {
-            let val = match read_json(body).await {
-                Ok(v) => v,
-                Err(r) => return Some(r),
-            };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
-                return Some(bad_req("no_settings"));
-            };
-            if let Err(e) = admin_crud::delete_route(&mut settings, id) {
-                return Some(bad_req(e));
-            }
-            if let Some(err) = save_or_500(state, settings) {
-                return Some(err);
-            }
-            Some(ok_json(json!({ "ok": true })))
+            Some(super::route_edit::save(&state.backend.state_dir, path, &val))
         }
         (&Method::POST, "/admin/keys/delete") => {
             let val = match read_json(body).await {
