@@ -194,8 +194,11 @@ async fn dispatch_single_rpc(
         )
     };
 
+    if req["jsonrpc"] != "2.0" || method.is_empty() {
+        return err(-32600, "Invalid JSON-RPC request");
+    }
     let Some(ref settings) = live_settings(state, key) else {
-        return err(-32001, "MCP access changed or the hub is disabled");
+        return err(-32602, "MCP access changed or the hub is disabled");
     };
 
     match method {
@@ -314,7 +317,8 @@ async fn dispatch_single_rpc(
                         Ok(client) => client,
                         Err(message) => return err(-32000, &message),
                     };
-                    super::native_mcp_client::checked_rpc(
+                    let mut revoked = false;
+                    let result = super::native_mcp_client::checked_rpc(
                         &client,
                         url,
                         &entry.headers,
@@ -323,6 +327,7 @@ async fn dispatch_single_rpc(
                         json!({"name":spec.name,"arguments":args}),
                         || {
                             let denied = || "MCP access changed during initialization".to_owned();
+                            revoked = true;
                             let current = live_settings(state, key).ok_or_else(denied)?;
                             let latest =
                                 state.mcp.server_entry(&spec.server_id).ok_or_else(denied)?;
@@ -337,10 +342,15 @@ async fn dispatch_single_rpc(
                             {
                                 return Err(denied());
                             }
+                            revoked = false;
                             Ok(())
                         },
                     )
-                    .await
+                    .await;
+                    if revoked {
+                        return err(-32602, "MCP access changed during initialization");
+                    }
+                    result
                 } else {
                     super::native_mcp_client::call_entry_tool(
                         &state.backend.client,
@@ -534,7 +544,7 @@ mod tests {
                     .unwrap(),
             )
             .unwrap();
-            assert_eq!(block["error"]["code"], -32001, "{block}");
+            assert_eq!(block["error"]["code"], -32602, "{block}");
             crate::storage::save_settings(dir.path(), baseline.clone()).unwrap();
         }
 

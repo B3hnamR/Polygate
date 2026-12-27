@@ -35,7 +35,7 @@ fn mutations(saved: &Value) -> Vec<Value> {
 
 #[tokio::test]
 async fn stale_servers_are_hidden_and_calls_stop_during_initialization_or_between_batch_items() {
-    for phase in ["body", "initialize", "tools/call"] {
+    for phase in ["body", "initialize", "tools/call", "expiry", "reconnect"] {
         let (dir, state, _, mut saved) = tests::fixture().await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server = &mut saved["mcp"]["servers"][0];
@@ -52,18 +52,40 @@ async fn stale_servers_are_hidden_and_calls_stop_during_initialization_or_betwee
         let root = dir.path().to_owned();
         let changing = next.clone();
         let reached = calls.clone();
+        let inits = Arc::new(AtomicUsize::new(0));
+        let opened = inits.clone();
         let router = axum::Router::new().fallback(move |axum::Json(body): axum::Json<Value>| {
-            if body["method"] == "tools/call" {
+            use axum::response::IntoResponse;
+            let rpc = body["method"].as_str().unwrap();
+            let init = rpc == "initialize";
+            let expired = rpc == "tools/call" && matches!(phase, "expiry" | "reconnect");
+            if init {
+                opened.fetch_add(1, Ordering::SeqCst);
+            }
+            if rpc == "tools/call" {
                 reached.fetch_add(1, Ordering::SeqCst);
             }
-            if body["method"] == phase {
+            if rpc == phase
+                || (phase == "expiry" && expired)
+                || (phase == "reconnect" && init && opened.load(Ordering::SeqCst) == 2)
+            {
                 crate::storage::save_settings(&root, changing.lock().unwrap().clone()).unwrap();
             }
-            async move { axum::Json(json!({"jsonrpc":"2.0","id":body["id"],"result":{"ok":true}})) }
+            async move {
+                if expired {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+                (
+                    [("mcp-session-id", "fixture-session")],
+                    axum::Json(json!({"jsonrpc":"2.0","id":body["id"],"result":{"ok":true}})),
+                )
+                    .into_response()
+            }
         });
         let task = tokio::spawn(async move { axum::serve(listener, router).await });
         for (i, patch) in cases.into_iter().enumerate() {
             calls.store(0, Ordering::SeqCst);
+            inits.store(0, Ordering::SeqCst);
             crate::storage::save_settings(dir.path(), saved.clone()).unwrap();
             *next.lock().unwrap() = patch.clone();
             let root = dir.path().to_owned();
@@ -87,7 +109,7 @@ async fn stale_servers_are_hidden_and_calls_stop_during_initialization_or_betwee
             let once = phase == "tools/call";
             assert_eq!(
                 calls.load(Ordering::SeqCst),
-                usize::from(once),
+                usize::from(once || matches!(phase, "expiry" | "reconnect")),
                 "{phase} case {i}: {out}"
             );
             assert_eq!(
@@ -95,7 +117,24 @@ async fn stale_servers_are_hidden_and_calls_stop_during_initialization_or_betwee
                 once,
                 "{phase} case {i}: {out}"
             );
-            assert!(out[1]["error"].is_object());
+            assert_eq!(out[1]["error"]["code"], -32602, "{phase} {i}: {out}");
+            if !once {
+                assert_eq!(out[0]["error"]["code"], -32602);
+            }
+            if out[2]["error"].is_object() {
+                assert_eq!(out[2]["error"]["code"], -32602);
+            } else {
+                assert!(out[2]["result"]["tools"].as_array().unwrap().is_empty());
+            }
+            assert_eq!(
+                inits.load(Ordering::SeqCst),
+                match phase {
+                    "body" => 0,
+                    "reconnect" => 2,
+                    _ => 1,
+                },
+                "{phase}: {out}"
+            );
             assert!(
                 !out.to_string().contains("fs__read") && !out.to_string().contains("pg-fixture")
             );
@@ -108,5 +147,131 @@ async fn stale_servers_are_hidden_and_calls_stop_during_initialization_or_betwee
             );
         }
         task.abort();
+    }
+}
+
+#[tokio::test]
+async fn negotiated_session_expires_once_and_builtin_grants_are_rechecked() {
+    use axum::response::IntoResponse;
+    for scenario in ["retry", "repeat", "stateless", "builtin"] {
+        let (dir, state, key, mut saved) = tests::fixture().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        saved["mcp"]["builtin"] = json!(true);
+        let entry = &mut saved["mcp"]["servers"][0];
+        entry["command"] = Value::Null;
+        entry["url"] = json!(format!("http://{}/rpc", listener.local_addr().unwrap()));
+        state
+            .mcp
+            .upsert_server(serde_json::from_value(entry.clone()).unwrap());
+        crate::storage::save_settings(dir.path(), saved.clone()).unwrap();
+        let counts = Arc::new(std::sync::Mutex::new((0, 0, 0)));
+        let hits = counts.clone();
+        let root = dir.path().to_owned();
+        let router = axum::Router::new().fallback(
+            move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| {
+                let mut hits = hits.lock().unwrap();
+                let response =
+                    axum::Json(json!({"jsonrpc":"2.0","id":body["id"],"result":{"ok":true}}));
+                let out = if body["method"] == "initialize" {
+                    hits.0 += 1;
+                    if scenario == "stateless" {
+                        response.into_response()
+                    } else {
+                        (
+                            [("mcp-session-id", format!("session-{}", hits.0))],
+                            response,
+                        )
+                            .into_response()
+                    }
+                } else {
+                    hits.1 += 1;
+                    if scenario != "stateless" {
+                        assert_eq!(headers["mcp-session-id"], format!("session-{}", hits.0));
+                    }
+                    if scenario == "repeat" || (scenario != "builtin" && hits.1 == 1) {
+                        StatusCode::NOT_FOUND.into_response()
+                    } else {
+                        hits.2 += 1;
+                        if scenario == "builtin" {
+                            crate::storage::update_settings(&root, |s| {
+                                s["mcp"]["builtinKeys"] = json!(["other"]);
+                                Ok::<_, ()>(())
+                            })
+                            .unwrap()
+                            .unwrap();
+                        }
+                        response.into_response()
+                    }
+                };
+                async move { out }
+            },
+        );
+        let task = tokio::spawn(async move { axum::serve(listener, router).await });
+        let call = |name: &str, id| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name}});
+        let mut batch = vec![call("fs__read", 1)];
+        if scenario == "builtin" {
+            batch.push(call("polygate__gateway_status", 2));
+            batch.push(json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}));
+        }
+        let reply = handle_mcp_post(
+            &state,
+            &key,
+            &HeaderMap::new(),
+            Body::from(json!(batch).to_string()),
+        )
+        .await;
+        let out: Value = serde_json::from_slice(
+            &axum::body::to_bytes(reply.into_body(), 65536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let expected = match scenario {
+            "repeat" => (2, 2, 0),
+            "stateless" => (1, 1, 0),
+            "builtin" => (1, 1, 1),
+            _ => (2, 2, 1),
+        };
+        assert_eq!(*counts.lock().unwrap(), expected, "{scenario}: {out}");
+        assert_eq!(out[0]["result"]["ok"] == true, expected.2 == 1);
+        if scenario == "builtin" {
+            assert_eq!(out[1]["error"]["code"], -32602);
+            let tools = out[2]["result"]["tools"].as_array().unwrap();
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0]["name"], "fs__read");
+        }
+        state.keys.overlay(&mut saved);
+        for field in ["used", "requests", "lastUsed"] {
+            assert_eq!(saved["keys"][0][field].as_u64().unwrap_or_default(), 0);
+        }
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn invalid_rpc_does_not_dispatch_or_increment_counters() {
+    let (_dir, state, key, mut saved) = tests::fixture().await;
+    for request in [
+        json!({"jsonrpc":"2.0","id":1,"method":"unknown-method"}),
+        json!({"jsonrpc":"invalid","id":2,"method":"tools/call"}),
+    ] {
+        let reply = handle_mcp_post(
+            &state,
+            &key,
+            &HeaderMap::new(),
+            Body::from(request.to_string()),
+        )
+        .await;
+        let out: Value = serde_json::from_slice(
+            &axum::body::to_bytes(reply.into_body(), 65536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(out["error"].is_object());
+        state.keys.overlay(&mut saved);
+        for field in ["used", "requests", "lastUsed"] {
+            assert_eq!(saved["keys"][0][field].as_u64().unwrap_or_default(), 0);
+        }
     }
 }

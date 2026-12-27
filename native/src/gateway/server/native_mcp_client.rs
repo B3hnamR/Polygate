@@ -44,7 +44,7 @@ async fn send_http_once(
     timeout: Duration,
     session_id: Option<&str>,
     payload: &Value,
-) -> Result<(Option<String>, Value), String> {
+) -> Result<Option<(Option<String>, Value)>, String> {
     let mut req = client
         .post(url)
         .timeout(timeout)
@@ -64,6 +64,9 @@ async fn send_http_once(
         .get("mcp-session-id")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
+    if session_id.is_some() && resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
     if !resp.status().is_success() {
         return Err(format!("MCP HTTP {}", resp.status().as_u16()));
     }
@@ -75,10 +78,10 @@ async fn send_http_once(
         .to_ascii_lowercase();
     let text = resp.text().await.map_err(|e| e.to_string())?;
     if text.trim().is_empty() {
-        return Ok((next_sid, json!({})));
+        return Ok(Some((next_sid, json!({}))));
     }
     let doc = parse_sse_or_json(&ct, &text)?;
-    Ok((next_sid, doc))
+    Ok(Some((next_sid, doc)))
 }
 
 pub async fn http_rpc(
@@ -110,36 +113,52 @@ pub(super) async fn checked_rpc(
     timeout_sec: u64,
     method: &str,
     params: Value,
-    recheck: impl FnOnce() -> Result<(), String>,
+    mut recheck: impl FnMut() -> Result<(), String>,
 ) -> Result<Value, String> {
     let timeout = Duration::from_secs(timeout_sec.clamp(5, 600));
-    let mut sid: Option<String> = None;
-    if method != "initialize" {
-        let init_payload = json!({
-            "jsonrpc": "2.0",
-            "id": 0,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {},
-                "clientInfo": { "name": "polygate", "version": env!("CARGO_PKG_VERSION") }
+    let mut retry = false;
+    let doc = loop {
+        let mut sid: Option<String> = None;
+        if method != "initialize" {
+            let init_payload = json!({
+                "jsonrpc": "2.0",
+                "id": 0,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": { "name": "polygate", "version": env!("CARGO_PKG_VERSION") }
+                }
+            });
+            if let Ok(Some((init_sid, init_doc))) =
+                send_http_once(client, url, headers, timeout, None, &init_payload).await
+                && init_doc.get("error").is_none()
+            {
+                sid = init_sid.filter(|s| !s.trim().is_empty());
             }
-        });
-        if let Ok((init_sid, init_doc)) =
-            send_http_once(client, url, headers, timeout, None, &init_payload).await
-            && init_doc.get("error").is_none()
-        {
-            sid = init_sid;
+            if retry && sid.is_none() {
+                return Err("MCP session could not be renewed".to_owned());
+            }
         }
-    }
-    recheck()?;
-    let payload = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": method,
-        "params": params,
-    });
-    let (_, doc) = send_http_once(client, url, headers, timeout, sid.as_deref(), &payload).await?;
+        recheck()?;
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params,
+        });
+        match send_http_once(client, url, headers, timeout, sid.as_deref(), &payload).await {
+            // Only a missing negotiated session authorizes a single reinitialization.
+            // Never repeat a tool call on transport errors or an application refusal.
+            Ok(None) if !retry => {
+                recheck()?;
+                retry = true;
+            }
+            Err(err) => return Err(err),
+            Ok(None) => return Err("MCP session expired again".into()),
+            Ok(Some((_, doc))) => break doc,
+        }
+    };
     if let Some(err) = doc.get("error") {
         let msg = err
             .get("message")
