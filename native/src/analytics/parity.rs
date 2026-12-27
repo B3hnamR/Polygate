@@ -37,8 +37,6 @@ async fn worker_parity() {
     assert!(status.success());
     let data: Value =
         serde_json::from_slice(&std::fs::read(dir.path().join("expected.json")).unwrap()).unwrap();
-    let labels = &data["labels"];
-    let now = labels["sampleAt"].as_i64().unwrap();
     let db = SqlitePool::connect_with(
         SqliteConnectOptions::new()
             .filename(dir.path().join("sample.sqlite"))
@@ -46,6 +44,22 @@ async fn worker_parity() {
     )
     .await
     .unwrap();
+    verify(db, data).await;
+}
+
+#[tokio::test]
+async fn offline_metrics_parity() {
+    let db = SqlitePoolOptions::new().max_connections(1)
+        .connect("sqlite::memory:").await.unwrap();
+    sqlx::raw_sql(include_str!("../../fixtures/parity/metrics.sql"))
+        .execute(&db).await.unwrap();
+    let data = serde_json::from_str(include_str!("../../fixtures/parity/metrics.json")).unwrap();
+    verify(db, data).await;
+}
+
+async fn verify(db: SqlitePool, data: Value) {
+    let labels = &data["labels"];
+    let now = labels["sampleAt"].as_i64().unwrap();
     for (i, h) in [1, 6, 24].into_iter().enumerate() {
         let mut result = summary(&db, h, now, labels).await.unwrap();
         history(&db, now, &mut result).await.unwrap();
