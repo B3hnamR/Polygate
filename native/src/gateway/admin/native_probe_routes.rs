@@ -234,6 +234,7 @@ pub async fn handle(state: &StandaloneState, path: &str, val: &Value) -> Respons
                 &state.models,
                 base_url,
                 api_key,
+                &super::native_catalog_sync::kilo_selection(&settings),
             )
             .await
         } else {

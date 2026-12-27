@@ -94,16 +94,24 @@ pub async fn sync_opencode_models(
     ids.len()
 }
 
+pub(super) fn kilo_selection(settings: &Value) -> Vec<String> {
+    let provider = settings["providers"].as_array().into_iter().flatten()
+        .find(|p| p["id"] == "kilo");
+    extract_string_list(provider.and_then(|p| p.get("selected")))
+}
+
 pub(super) async fn sync_kilo_models_via_exit(
     client: &reqwest::Client,
     exit: &Exit,
     models: &ModelRegistry,
     base_url: &str,
     api_key: Option<&str>,
+    selected: &[String],
 ) -> Result<usize, String> {
     let found = kilo_service::fetch_catalog_via_exit(client, exit, base_url, api_key).await?;
-    for m in &found {
-        models.refresh(ModelRecord {
+    let records = found.iter()
+        .filter(|m| is_selected("kilo", &m.id, selected))
+        .map(|m| ModelRecord {
             id: format!("kilo/{}", m.id),
             provider_id: "kilo".to_owned(),
             upstream_id: m.id.clone(),
@@ -115,9 +123,9 @@ pub(super) async fn sync_kilo_models_via_exit(
             output: m.max_output,
             priority: 100,
             ..ModelRecord::default()
-        });
-    }
-    Ok(found.len())
+        })
+        .collect();
+    Ok(models.replace_catalog("kilo", records))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -294,22 +302,8 @@ pub async fn sync_from_settings(
                 } else {
                     base_url
                 };
-                match sync_kilo_models_via_exit(client, &exit, models, url, api_key).await {
-                    Ok(n) => {
-                        if n > 0 && !selected.is_empty() {
-                            let keep: HashSet<String> = models
-                                .all()
-                                .into_iter()
-                                .filter(|m| {
-                                    m.provider_id == "kilo"
-                                        && is_selected("kilo", &m.upstream_id, &selected)
-                                })
-                                .map(|m| m.id)
-                                .collect();
-                            models.retain_provider_models("kilo", &keep);
-                        }
-                        total += n;
-                    }
+                match sync_kilo_models_via_exit(client, &exit, models, url, api_key, &selected).await {
+                    Ok(n) => total += n,
                     Err(e) => errors.push(format!("{id}: {e}")),
                 }
             }
@@ -773,6 +767,7 @@ mod tests {
                 &reg,
                 &format!("http://{addr}/kilo"),
                 None,
+                &[],
             )
             .await
             .unwrap(),
@@ -839,3 +834,7 @@ mod tests {
         assert!(reg.get("zai/GLM-5.4").is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "catalog_refresh_tests.rs"]
+mod catalog_refresh_tests;

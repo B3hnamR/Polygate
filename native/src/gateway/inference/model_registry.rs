@@ -148,31 +148,48 @@ impl ModelRegistry {
         }
     }
 
-    pub fn refresh(&self, mut record: ModelRecord) {
+    pub fn refresh(&self, record: ModelRecord) {
         if let Ok(mut guard) = self.models.write() {
-            record.score = coding_score(&record.id);
-            record.state = ModelState::Unchecked;
-            if let Some(old) = guard.get(&record.id) {
-                record.priority = old.priority;
-                record.score = old.score;
-                record.penalty = old.penalty;
-                record.state = old.state;
-                record.cooldown_until = old.cooldown_until;
-                record.error.clone_from(&old.error);
-                record.fail_count = old.fail_count;
-                record.latency = old.latency;
-                record.checked_at = old.checked_at;
-                record.ok_at = old.ok_at;
-                record.last_status = old.last_status;
-                if record.context == 0 {
-                    record.context = old.context;
-                }
-                if record.output == 0 {
-                    record.output = old.output;
-                }
-            }
-            guard.insert(record.id.clone(), record);
+            Self::merge(&mut guard, record);
         }
+    }
+
+    /// Publish an authoritative catalog under one lock. Fetch and validate
+    /// first so a transport or parse error never clears a working catalog.
+    pub(super) fn replace_catalog(&self, provider: &str, records: Vec<ModelRecord>) -> usize {
+        let Ok(mut guard) = self.models.write() else { return 0 };
+        let mut keep = std::collections::HashSet::new();
+        for record in records {
+            keep.insert(record.id.clone());
+            Self::merge(&mut guard, record);
+        }
+        guard.retain(|id, m| m.provider_id != provider || keep.contains(id));
+        keep.len()
+    }
+
+    fn merge(guard: &mut BTreeMap<String, ModelRecord>, mut record: ModelRecord) {
+        record.score = coding_score(&record.id);
+        record.state = ModelState::Unchecked;
+        if let Some(old) = guard.get(&record.id) {
+            record.priority = old.priority;
+            record.score = old.score;
+            record.penalty = old.penalty;
+            record.state = old.state;
+            record.cooldown_until = old.cooldown_until;
+            record.error.clone_from(&old.error);
+            record.fail_count = old.fail_count;
+            record.latency = old.latency;
+            record.checked_at = old.checked_at;
+            record.ok_at = old.ok_at;
+            record.last_status = old.last_status;
+            if record.context == 0 {
+                record.context = old.context;
+            }
+            if record.output == 0 {
+                record.output = old.output;
+            }
+        }
+        guard.insert(record.id.clone(), record);
     }
 
     pub fn apply_preferences(&self, settings: &serde_json::Value) {

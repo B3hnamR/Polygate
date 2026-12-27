@@ -588,6 +588,7 @@ pub async fn try_handle(
                         &state.models,
                         base_url,
                         api_key,
+                        &super::native_catalog_sync::kilo_selection(&settings),
                     )
                     .await
                 } else {
