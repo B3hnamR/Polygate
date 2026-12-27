@@ -304,6 +304,7 @@ impl KeyGate {
             })
             .collect();
         let request = Request {
+            #[cfg(test)]
             id: 0,
             now,
             count,

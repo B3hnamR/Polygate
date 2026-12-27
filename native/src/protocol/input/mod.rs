@@ -1,4 +1,6 @@
+#[cfg(test)]
 mod needs;
+#[cfg(test)]
 pub(crate) use needs::requirements;
 mod anthropic;
 mod parts;

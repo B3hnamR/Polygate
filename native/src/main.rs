@@ -16,6 +16,7 @@ mod gateway;
 mod mcp_program;
 mod protocol;
 mod providers;
+#[cfg(test)]
 mod routing;
 mod storage;
 

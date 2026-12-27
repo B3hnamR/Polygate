@@ -6,6 +6,7 @@ use subtle::ConstantTimeEq;
 
 #[derive(Deserialize)]
 pub(super) struct Request {
+    #[cfg(test)]
     pub id: u64,
     pub now: u64,
     pub count: bool,

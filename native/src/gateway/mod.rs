@@ -1,5 +1,7 @@
+//! Worker protocol adapters remain only for offline parity tests.
 mod access;
 mod account_store;
+#[cfg(test)]
 mod activity;
 #[path = "admin/admin_crud.rs"]
 mod admin_crud;
@@ -10,8 +12,10 @@ mod admin_write;
 mod admission;
 #[path = "server/assets.rs"]
 mod assets;
+#[cfg(test)]
 #[path = "inference/attempt.rs"]
 mod attempt;
+#[cfg(test)]
 mod aux_http;
 #[cfg(test)]
 mod aux_http_tests;
@@ -20,10 +24,12 @@ mod backup_service;
 #[path = "inference/bounds.rs"]
 mod bounds;
 mod catalog;
+#[cfg(test)]
 mod compatible;
 mod compatible_exit;
 #[cfg(test)]
 mod compatible_tests;
+#[cfg(test)]
 #[path = "admin/dashboard.rs"]
 mod dashboard;
 #[path = "admin/dashboard_auth.rs"]
@@ -35,16 +41,21 @@ mod deepai_service;
 mod direct;
 #[cfg(test)]
 mod dispatch_tests;
+#[cfg(test)]
 mod events;
+#[cfg(test)]
 #[path = "../providers/freebuff/gateway/freebuff_body.rs"]
 mod freebuff_body;
+#[cfg(test)]
 #[path = "../providers/freebuff/gateway/freebuff_control_http.rs"]
 mod freebuff_control_http;
 #[cfg(test)]
 #[path = "../providers/freebuff/gateway/freebuff_control_http_tests.rs"]
 mod freebuff_control_http_tests;
+#[cfg(test)]
 #[path = "../providers/freebuff/gateway/freebuff_events.rs"]
 mod freebuff_events;
+#[cfg(test)]
 #[path = "../providers/freebuff/gateway/freebuff_http.rs"]
 mod freebuff_http;
 #[cfg(test)]
@@ -56,14 +67,17 @@ mod freebuff_parity;
 #[path = "../providers/freebuff/gateway/freebuff_service.rs"]
 mod freebuff_service;
 mod grants;
+#[cfg(test)]
 #[path = "server/health.rs"]
 mod health;
 mod http;
+#[cfg(test)]
 mod inference;
 #[cfg(test)]
 mod input_loopback;
 #[path = "../providers/kilo/gateway/kilo_service.rs"]
 mod kilo_service;
+#[cfg(test)]
 #[path = "server/mcp_http.rs"]
 mod mcp_http;
 #[cfg(test)]
@@ -314,6 +328,7 @@ mod native_zai_login;
 mod native_zai_proxies;
 mod native_zai_stream;
 mod native_zai_routes;
+#[cfg(test)]
 mod normalize;
 // Protected bridge. Read OpenCode guidance in AGENTS.md before changing these modules.
 mod opencode_catalog;
@@ -330,11 +345,13 @@ mod opencode_sse;
 #[cfg_attr(not(test), expect(dead_code, reason = "Protected bridge retains env_tail_for for its compatibility tests"))]
 mod opencode_tool_defs;
 mod opencode_tools;
+#[cfg(test)]
 mod pipe;
 #[path = "../networking/proxies/pool_coordinator.rs"]
 mod pool_coordinator;
 #[path = "../networking/common/pool_lease.rs"]
 mod pool_lease;
+#[cfg(test)]
 #[path = "providers/provider_headers.rs"]
 mod provider_headers;
 #[cfg(test)]
@@ -358,23 +375,29 @@ mod relay_deploy_http_tests;
 #[cfg(test)]
 #[path = "../networking/relays/relay_tests.rs"]
 mod relay_tests;
+#[cfg(test)]
 #[path = "inference/reply_stream.rs"]
 mod reply_stream;
+#[cfg(test)]
 #[path = "inference/responses.rs"]
 mod responses;
 #[path = "../routing/gateway/route_selector.rs"]
 mod route_selector;
+#[cfg(test)]
 mod storage_writer;
 mod tokens;
+#[cfg(test)]
 mod usage_lookup;
 #[path = "../networking/common/vpn_config.rs"]
 mod vpn_config;
 #[path = "../networking/common/vpn_supervisor.rs"]
 mod vpn_supervisor;
+#[cfg(test)]
 #[path = "../providers/workbuddy/gateway/workbuddy_http.rs"]
 mod workbuddy_http;
 #[path = "../providers/workbuddy/gateway/workbuddy_service.rs"]
 mod workbuddy_service;
+#[cfg(test)]
 mod zai_http;
 #[cfg(test)]
 mod zai_http_tests;
@@ -382,15 +405,10 @@ mod zai_mail_http;
 mod zai_service;
 #[cfg(all(unix, not(feature = "desktop")))]
 use axum::Router;
-mod legacy_worker;
 use http::Backend;
 
-use std::{path::Path, time::Duration};
-use tokio::{
-    net::TcpListener,
-    process::Child,
-    time::timeout,
-};
+use std::path::Path;
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 #[cfg(feature = "desktop")]
@@ -405,9 +423,6 @@ pub const ADDRESS: &str = "127.0.0.1:14317";
 pub const ORIGIN: &str = "http://127.0.0.1:14317";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub struct Gateway {
-    worker: Option<Child>,
-    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
-    pipe: Option<tokio::task::JoinHandle<()>>,
     server: tokio::task::JoinHandle<()>,
     usage: Option<(native_keys::KeyGate, std::path::PathBuf)>,
     #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
@@ -421,12 +436,6 @@ impl Drop for Gateway {
         native_tls_server::stop();
         self.server.abort();
         self.save_usage();
-        if let Some(ref pipe) = self.pipe {
-            pipe.abort();
-        }
-        if let Some(ref mut worker) = self.worker {
-            let _ = worker.start_kill();
-        }
     }
 }
 impl Gateway {
@@ -448,26 +457,7 @@ impl Gateway {
             keys.save(state_dir);
         }
     }
-    pub async fn stop(&mut self) {
-        self.stop_vpns();
-        native_tls_server::stop();
-        self.server.abort();
-        // Keep the pipe serving outstanding SQLite and ledger replies until exit.
-        if let Some(shutdown) = self.shutdown.take() {
-            let _ = shutdown.send(());
-        }
-        if let Some(ref mut worker) = self.worker
-            && timeout(Duration::from_secs(5), worker.wait())
-                .await
-                .is_err()
-        {
-            let _ = worker.kill().await;
-        }
-        if let Some(ref pipe) = self.pipe {
-            pipe.abort();
-        }
-    }
-    pub async fn start(root: &Path, profile: &Path, smoke: bool) -> Result<Self> {
+    pub async fn start(profile: &Path, smoke: bool) -> Result<Self> {
         let address = if smoke { "127.0.0.1:14318" } else { ADDRESS };
         let listener = TcpListener::bind(address)
             .await
@@ -479,9 +469,6 @@ impl Gateway {
         } else {
             format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
         };
-        if !native_mode::native_only_enabled() {
-            return legacy_worker::start(root, profile, smoke, fixture, address, listener, token).await;
-        }
         let state_dir = profile.join("state");
         crate::storage::prepare(&state_dir).await?;
         if crate::storage::load_settings(&state_dir).is_none()
@@ -515,7 +502,9 @@ impl Gateway {
             .build()?;
         let backend = Backend {
             address: address.into(),
+            #[cfg(test)]
             projection: Uuid::new_v4().simple().to_string(),
+            #[cfg(test)]
             input_secret: Uuid::new_v4().simple().to_string(),
             admin_token: token.clone(),
             state_dir,
@@ -543,9 +532,6 @@ impl Gateway {
         Ok(Self {
             #[cfg(all(unix, not(feature = "desktop")))]
             management,
-            worker: None,
-            shutdown: None,
-            pipe: None,
             server,
             usage,
             token,

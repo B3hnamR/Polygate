@@ -1,7 +1,4 @@
-//! Feature-flag bootstrap for switching the desktop gateway from hybrid Bun-worker
-//! proxying to the standalone Bun-free Rust server (`native_server::router`).
-//! Only compatibility builds accept POLYGATE_NATIVE_ONLY=0.
-#![allow(dead_code)]
+//! Build the shared native desktop and headless gateway.
 use super::account_store;
 use super::dashboard_auth::LoginGate;
 use super::http::Backend;
@@ -18,13 +15,6 @@ use super::route_selector::RouteSelector;
 use axum::Router;
 use ring::rand::{SecureRandom, SystemRandom};
 use std::sync::{Arc, Mutex};
-
-pub fn native_only_enabled() -> bool {
-    !cfg!(all(feature = "legacy-worker", feature = "desktop")) || !matches!(
-        std::env::var("POLYGATE_NATIVE_ONLY").as_deref(),
-        Ok("0") | Ok("false")
-    )
-}
 
 /// Constructs the standalone Bun-free Axum router with isolated per-provider state.
 pub fn build_native_router(
@@ -208,6 +198,5 @@ mod tests {
         };
         let _router = build_native_router(backend, KeyGate::default())
             .unwrap();
-        assert!(native_only_enabled());
     }
 }

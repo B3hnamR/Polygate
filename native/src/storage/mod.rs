@@ -1,7 +1,9 @@
+#[cfg(test)]
 pub(crate) mod activity;
 mod crypto;
 mod database;
 mod layout;
+#[cfg(test)]
 pub(crate) mod models;
 #[cfg(test)]
 mod provider_path_tests;

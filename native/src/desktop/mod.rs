@@ -51,20 +51,20 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .build()?;
     if fixture {
         return rt.block_on(async {
-            let mut g = Gateway::start(&root, &profile, true).await?;
+            let g = Gateway::start(&profile, true).await?;
             println!(r#"{{"polygateReady":true,"port":14318}}"#);
             let mut input = tokio::io::stdin();
             let _ = tokio::io::copy(&mut input, &mut tokio::io::sink()).await;
-            g.stop().await;
+            drop(g);
             Ok(())
         });
     }
     if has("--headless") {
         return rt.block_on(async {
-            let mut g = Gateway::start(&root, &profile, false).await?;
+            let g = Gateway::start(&profile, false).await?;
             println!("Serving {ORIGIN}/v1. Press Ctrl+C to stop.");
             tokio::signal::ctrl_c().await?;
-            g.stop().await;
+            drop(g);
             Ok(())
         });
     }
@@ -83,7 +83,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .invoke_handler(tauri::generate_handler![window::desktop])
         .setup(move |app| {
             let gateway = handle
-                .block_on(Gateway::start(&root, &profile, smoke))
+                .block_on(Gateway::start(&profile, smoke))
                 .map_err(|e| {
                     if !smoke {
                         rfd::MessageDialog::new()
@@ -150,9 +150,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let code = app.run_return(move |app, event| {
         if matches!(event, tauri::RunEvent::Exit)
             && let Some(g) = app.try_state::<Mutex<Option<Gateway>>>()
-            && let Some(mut g) = g.lock().unwrap().take()
+            && let Some(g) = g.lock().unwrap().take()
         {
-            rt.block_on(g.stop());
+            let _runtime = rt.enter();
+            drop(g);
         }
     });
     if code != 0 {

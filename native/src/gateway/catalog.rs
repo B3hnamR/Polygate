@@ -1,6 +1,9 @@
+#[cfg(test)]
 use serde::Deserialize;
 use serde_json::{Value, json};
+#[cfg(test)]
 use std::collections::{HashMap, HashSet};
+#[cfg(test)]
 #[derive(Deserialize)]
 pub struct Catalog {
     providers: HashSet<String>,
@@ -9,6 +12,7 @@ pub struct Catalog {
     kinds: HashMap<String, String>,
     models: Vec<Model>,
 }
+#[cfg(test)]
 #[derive(Deserialize)]
 struct Model {
     id: String,
@@ -16,6 +20,7 @@ struct Model {
     upstream: String,
     unavailable: bool,
 }
+#[cfg(test)]
 impl Catalog {
     fn permitted(&self, m: &Model) -> bool {
         self.providers.contains(&m.provider)

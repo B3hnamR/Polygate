@@ -1,6 +1,5 @@
 //! Standalone Bun-free Axum router assembling native Rust gateway, auth, settings,
 //! CRUD, backup, model registry, and route preview services.
-//! Exercised end-to-end without spawning `backend/v2-worker.ts`.
 #![allow(dead_code)]
 use super::admin_crud;
 use super::admin_read;

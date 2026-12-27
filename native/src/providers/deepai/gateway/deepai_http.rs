@@ -1,12 +1,18 @@
 //! DeepAI catalog, Theos check-in, usage summary, auth exchange, and extension HTTP transport.
 //! Validates method, path, header allow-list, and payload shape before applying the exit.
 //! Never forwards credentials across redirects or retries a transport failure here.
+#[cfg(test)]
 use super::compatible_exit::Exit;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+#[cfg(test)]
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
+#[cfg(test)]
 use serde::Deserialize;
+#[cfg(test)]
 use std::collections::BTreeMap;
+#[cfg(test)]
 use url::Url;
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Operation {
@@ -19,6 +25,7 @@ pub(super) enum Operation {
     SpeechToText,
 }
 
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Transport {
@@ -27,6 +34,8 @@ pub(super) struct Transport {
     body: Option<String>,
     body_base64: Option<String>,
 }
+
+use axum::http::StatusCode;
 
 fn decode_b64_val(b: u8) -> Option<u8> {
     match b {
@@ -70,6 +79,7 @@ pub(super) fn decode_base64(input: &str) -> Result<Vec<u8>, StatusCode> {
     Ok(out)
 }
 
+#[cfg(test)]
 impl Transport {
     fn validate(&self, url: &Url) -> Result<(Method, HeaderMap, Option<Vec<u8>>), StatusCode> {
         use Operation::*;
@@ -187,6 +197,7 @@ impl Transport {
     }
 }
 
+#[cfg(test)]
 pub(super) async fn send(
     client: &reqwest::Client,
     exit: Exit,

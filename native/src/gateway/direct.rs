@@ -161,8 +161,6 @@ pub(super) fn try_handle(
     None
 }
 
-// Activated at Bun-free cutover (kept out of live proxy dispatch while `backend/v2-worker.ts`
-// still holds in-memory `settings`, `queue`, MCP, and model-cooldown state).
 #[allow(dead_code)]
 pub(super) fn is_direct_post(
     backend: &Backend,
@@ -225,6 +223,17 @@ mod tests {
             url: "http://127.0.0.1:1".into(),
             client: reqwest::Client::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn reference_dispatch_rejects_an_untrusted_host_before_forwarding() {
+        let backend = fixture_backend("test").await;
+        let req = axum::http::Request::builder()
+            .header("host", "untrusted.invalid")
+            .body(Body::empty())
+            .unwrap();
+        let result = super::super::http::dispatch(axum::extract::State(backend), req).await;
+        assert_eq!(result.unwrap_err(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

@@ -31,17 +31,12 @@ pub fn run() -> Result<()> {
             }
             #[cfg(unix)]
             let _lock = control::exclusive(&profile)?;
-            let exe = std::env::current_exe()?;
             std::fs::create_dir_all(&profile)?;
-            let mut gateway = Gateway::start(
-                exe.parent().ok_or("Missing executable directory")?,
-                &profile,
-                false,
-            )
-            .await?;
+            let gateway = Gateway::start(&profile, false).await?;
             println!("Serving {}/v1", crate::gateway::ORIGIN);
             #[cfg(unix)]
             {
+                let mut gateway = gateway;
                 let control = control::serve(&profile, &mut gateway)?;
                 use tokio::signal::unix::{SignalKind, signal};
                 let mut term = signal(SignalKind::terminate())?;
@@ -53,7 +48,8 @@ pub fn run() -> Result<()> {
             }
             #[cfg(not(unix))]
             tokio::signal::ctrl_c().await?;
-            gateway.stop().await;
+            #[cfg(not(unix))]
+            drop(gateway);
             Ok(())
         })
 }

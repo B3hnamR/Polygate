@@ -20,6 +20,7 @@ impl Decoder {
     }
 
     // A broken worker connection is not a clean EOF, even after a finish reason.
+    #[cfg(test)]
     pub fn disconnected(&mut self) -> Option<Vec<u8>> {
         self.transcript.as_ref()?;
         let mut out = Vec::new();

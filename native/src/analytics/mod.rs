@@ -7,6 +7,7 @@ use sqlx::{
 use std::{path::Path, time::Duration};
 
 const DAY: i64 = 86_400_000;
+#[cfg(test)]
 const MINUTE: i64 = 60_000;
 pub async fn open(profile: &Path) -> sqlx::Result<SqlitePool> {
     let options = SqliteConnectOptions::new()
@@ -36,28 +37,40 @@ pub(crate) fn display_name(kind: &str, id: &str, labels: &Value) -> String {
     }
 }
 
+#[cfg(test)]
 mod buckets;
 mod daily;
+#[cfg(test)]
 pub(crate) mod events;
+#[cfg(test)]
 mod failures;
+#[cfg(test)]
 mod history;
 #[cfg(test)]
 mod request_tests;
+#[cfg(test)]
 pub(crate) mod requests;
+#[cfg(test)]
 mod summary;
 #[cfg(test)]
 mod tests;
 pub use daily::usage;
+#[cfg(test)]
 pub use history::history;
+#[cfg(test)]
 pub use summary::summary;
 
 #[cfg(test)]
 mod parity;
 
+#[cfg(test)]
 pub mod prometheus;
+#[cfg(test)]
 pub(crate) mod usage_lookup;
 #[cfg(test)]
 mod usage_lookup_tests;
+#[cfg(test)]
 mod window;
 
+#[cfg(test)]
 pub(crate) mod relay;

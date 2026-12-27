@@ -1,14 +1,19 @@
+use axum::http::HeaderMap;
+#[cfg(test)]
 use super::responses;
+#[cfg(test)]
 use axum::{
     body::{Body, HttpBody},
     extract::{Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{StatusCode, header},
     response::Response,
 };
 #[derive(Clone)]
 pub(super) struct Backend {
     pub(super) address: String,
+    #[cfg(test)]
     pub(super) input_secret: String,
+    #[cfg(test)]
     pub(super) projection: String,
     pub(super) admin_token: String,
     pub(super) state_dir: std::path::PathBuf,
@@ -32,6 +37,7 @@ pub(super) fn strip(headers: &mut HeaderMap) {
         headers.remove(name);
     }
 }
+#[cfg(test)]
 pub(super) async fn dispatch(
     State(backend): State<Backend>,
     req: Request,
