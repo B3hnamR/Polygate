@@ -22,8 +22,7 @@ const OPENCODE_SPENT_TTL_MS: u64 = 6 * 3_600_000;
 const KILO_SPENT_TTL_MS: u64 = 30 * 60_000;
 
 /// Extracts a human-readable message from upstream JSON or HTML error bodies
-/// without ever slicing raw JSON mid-object (parity with `backend/gateway.ts:formatModelError`
-/// and `backend/plain-error.ts`).
+/// without ever slicing raw JSON mid-object (parity with `backend/gateway.ts:formatModelError`).
 pub(super) fn format_upstream_error(model: &str, status: u16, raw: &str) -> String {
     let extracted = extract_plain_text(raw, 0);
     if status == 429 && is_exhausted_refusal(status, raw) {

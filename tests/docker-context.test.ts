@@ -36,7 +36,7 @@ function relativeImports(entries: string[]) {
   const seen = new Set<string>(); const queue = [...entries];
   while (queue.length) {
     const file = queue.shift()!; if (seen.has(file)) continue; seen.add(file);
-    if (!/^(?:backend|src)\/.*\.tsx?$/.test(file)) continue;
+    if (!/^(?:backend|src|shared)\/.*\.tsx?$/.test(file)) continue;
     for (const m of readFileSync(path.join(root, file), 'utf8').matchAll(SPECIFIER)) {
       const target = posix.join(posix.dirname(file), m[2]); found.push({ file, specifier: m[2], target });
       const resolved = resolveFile(target); if (resolved) queue.push(resolved);

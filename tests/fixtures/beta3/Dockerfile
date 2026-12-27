@@ -6,7 +6,7 @@ COPY index.html vite.config.ts tsconfig.json ./
 COPY src ./src
 COPY public ./public
 # Browser-safe modules the dashboard shares with the gateway (tests/docker-context.test.ts checks this list).
-COPY backend/agent-attachments.ts backend/plain-error.ts ./backend/
+COPY shared ./shared
 COPY backend/providers/zai/reasoning.ts backend/providers/zai/guidance.json ./backend/providers/zai/
 RUN npm run build:ui
 
@@ -14,6 +14,7 @@ FROM oven/bun:1.4.4 AS gateway
 WORKDIR /src
 COPY package.json ./
 COPY backend ./backend
+COPY shared ./shared
 COPY desktop/releases.cjs ./desktop/releases.cjs
 COPY vendor/bridge ./vendor/bridge
 COPY vendor/protocols ./vendor/protocols
