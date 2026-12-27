@@ -1,16 +1,16 @@
-//! RAII in-flight leases that keep draining Surfshark pool exits alive.
+//! RAII in-flight leases that keep draining tunnel exits alive.
+//! Each pool compiles this against its own runtime, never a shared global pool.
 use super::runtime;
 
 /// RAII lease that keeps a demoted/draining tunnel alive until its response body ends.
 pub struct ExitLease {
-    region: Option<String>,
+    region: String,
+    epoch: u64,
 }
 
 impl Drop for ExitLease {
     fn drop(&mut self) {
-        if let Some(region) = self.region.take() {
-            release_in_flight(&region);
-        }
+        release_in_flight(&self.region, self.epoch);
     }
 }
 
@@ -18,11 +18,15 @@ pub fn lease_exit(region: &str) -> Option<ExitLease> {
     let mut rt = runtime().lock().ok()?;
     let node = rt.nodes.get_mut(region)?;
     node.in_flight = node.in_flight.saturating_add(1);
-    Some(ExitLease { region: Some(region.to_owned()) })
+    Some(ExitLease {
+        region: region.to_owned(),
+        epoch: rt.epoch,
+    })
 }
 
-fn release_in_flight(region: &str) {
+fn release_in_flight(region: &str, epoch: u64) {
     if let Ok(mut rt) = runtime().lock()
+        && rt.epoch == epoch
         && let Some(node) = rt.nodes.get_mut(region)
     {
         node.in_flight = node.in_flight.saturating_sub(1);
@@ -55,4 +59,3 @@ pub fn lease_body(body: axum::body::Body, region: &str) -> axum::body::Body {
         _lease: lease,
     })
 }
-

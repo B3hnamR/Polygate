@@ -267,6 +267,25 @@ fn in_flight_lease_keeps_draining_exit_alive_until_dropped() {
 }
 
 #[test]
+fn old_stream_cannot_release_a_restarted_regions_lease() {
+    let _guard = VPN_TEST_LOCK.blocking_lock();
+    let acquire = || {
+        stop_sync();
+        runtime().lock().unwrap().nodes.insert(
+            "JP".into(), test_node("JP", 47751, "192.0.2.1", NodeRole::Active, 100),
+        );
+        lease::lease_exit("JP").unwrap()
+    };
+    let old = acquire();
+    let current = acquire();
+    drop(old);
+    assert_eq!(runtime().lock().unwrap().nodes["JP"].in_flight, 1);
+    drop(current);
+    assert_eq!(runtime().lock().unwrap().nodes["JP"].in_flight, 0);
+    stop_sync();
+}
+
+#[test]
 fn native_psiphon_delegates_to_auto_pool_when_active() {
     let _guard = VPN_TEST_LOCK.blocking_lock();
     stop_sync();
