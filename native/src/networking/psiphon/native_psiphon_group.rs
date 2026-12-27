@@ -100,10 +100,6 @@ pub fn pick_exit(
     Some(ready[idx % ready.len()].clone())
 }
 
-pub fn pick_live_port(settings: &Value) -> Option<u16> {
-    pick_exit(settings, &HashSet::new(), ExitScope::OpenCode).map(|p| p.port)
-}
-
 pub fn live_count() -> usize {
     live_count_for(ExitScope::OpenCode)
 }

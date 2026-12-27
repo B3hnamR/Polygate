@@ -342,7 +342,7 @@ pub(super) async fn probe_freebuff_accounts(
     state: &StandaloneState,
     target_id: Option<&str>,
     now: u64,
-) -> Value {
+) -> Result<Value, String> {
     let mut settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let base = super::native_freebuff_stream::normalize_codebuff_base(
         settings
@@ -362,10 +362,9 @@ pub(super) async fn probe_freebuff_accounts(
         .pointer("/freebuff/routeId")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let exit =
-        super::native_exit_resolver::resolve_exit(&settings, route_id.as_deref(), &state.proxies, now)
-            .map(|(_, e)| e)
-            .unwrap_or(super::compatible_exit::Exit::Direct {});
+    let (_, exit) = super::native_exit_resolver::resolve_manual_exit(
+        &settings, route_id.as_deref(), &state.proxies, now,
+    )?;
 
     let mut probed = 0usize;
     let mut succeeded = 0usize;
@@ -562,7 +561,7 @@ pub(super) async fn probe_freebuff_accounts(
     if probed > 0 && crate::storage::save_settings(&state.backend.state_dir, settings).is_ok() {
         account_store::sync_into_pool(&snap, "freebuff", &state.providers.freebuff.pool);
     }
-    merge_snapshot(
+    Ok(merge_snapshot(
         freebuff_snapshot(state, &snap),
         json!({
             "ok": failed == 0,
@@ -575,5 +574,5 @@ pub(super) async fn probe_freebuff_accounts(
                 "failed": failed,
             },
         }),
-    )
+    ))
 }

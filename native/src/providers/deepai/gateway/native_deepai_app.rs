@@ -250,10 +250,12 @@ pub async fn probe_accounts(
         .pointer("/deepai/routeId")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let exit =
-        super::native_exit_resolver::resolve_exit(&settings, route_id.as_deref(), &state.proxies, now)
-            .map(|(_, e)| e)
-            .unwrap_or(super::compatible_exit::Exit::Direct {});
+    let exit = match super::native_exit_resolver::resolve_manual_exit(
+        &settings, route_id.as_deref(), &state.proxies, now,
+    ) {
+        Ok((_, exit)) => exit,
+        Err(message) => return super::direct::json_response(StatusCode::SERVICE_UNAVAILABLE, json!({"ok":false,"error":message})),
+    };
     let theos_url = super::native_deepai_stream::deepai_model_url(&base, "/theos");
     let mut probed = 0usize;
     let mut ok_count = 0usize;

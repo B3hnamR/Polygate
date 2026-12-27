@@ -173,7 +173,7 @@ pub async fn try_handle(
                     .unwrap_or("https://www.codebuff.com");
                 let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
                 if let Ok((_, exit)) =
-                    super::native_exit_resolver::resolve_exit(&settings, route_id, &state.proxies, now)
+                    super::native_exit_resolver::resolve_manual_exit(&settings, route_id, &state.proxies, now)
                 {
                     super::native_freebuff_catalog::logout_cli_via_exit(
                         &state.backend.client,
@@ -246,7 +246,7 @@ pub async fn try_handle(
                 .unwrap_or("https://www.codebuff.com")
                 .trim_end_matches('/');
             let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
-            let exit = match super::native_exit_resolver::resolve_exit(
+            let exit = match super::native_exit_resolver::resolve_manual_exit(
                 &settings,
                 route_id,
                 &state.proxies,
@@ -365,7 +365,7 @@ pub async fn try_handle(
                     .unwrap_or("https://www.codebuff.com")
                     .trim_end_matches('/');
                 let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
-                let Ok((_, exit)) = super::native_exit_resolver::resolve_exit(&settings, route_id, &state.proxies, now) else {
+                let Ok((_, exit)) = super::native_exit_resolver::resolve_manual_exit(&settings, route_id, &state.proxies, now) else {
                     return Some(super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": "route_unavailable" })));
                 };
                 let Ok(req) = super::native_exit_resolver::request_for_exit(
@@ -441,7 +441,7 @@ pub async fn try_handle(
                 .get("freebuff")
                 .and_then(|f| f.get("routeId"))
                 .and_then(Value::as_str);
-            let exit = match super::native_exit_resolver::resolve_exit(
+            let exit = match super::native_exit_resolver::resolve_manual_exit(
                 &settings,
                 prov_route,
                 &state.proxies,
@@ -480,7 +480,13 @@ pub async fn try_handle(
                 .get("id")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty());
-            Some(ok_json(probe_freebuff_accounts(state, target_id, now).await))
+            Some(match probe_freebuff_accounts(state, target_id, now).await {
+                Ok(snapshot) => ok_json(snapshot),
+                Err(message) => super::direct::json_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    json!({"ok":false,"error":message}),
+                ),
+            })
         }
         (&Method::GET, "/admin/freebuff/proposals") => {
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
@@ -529,7 +535,7 @@ pub async fn try_handle(
                 format!("surface=cli&repo={}", super::native_relay_deploy::pct_encode(repo))
             };
             let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
-            let Ok((_, exit)) = super::native_exit_resolver::resolve_exit(&settings, route_id, &state.proxies, now) else {
+            let Ok((_, exit)) = super::native_exit_resolver::resolve_manual_exit(&settings, route_id, &state.proxies, now) else {
                 return Some(super::direct::json_response(StatusCode::BAD_GATEWAY, json!({ "ok": false, "error": "route_unavailable" })));
             };
             let Ok(req) = super::native_exit_resolver::request_for_exit(
@@ -616,7 +622,7 @@ pub async fn try_handle(
                 .get("freebuff")
                 .and_then(|f| f.get("routeId"))
                 .and_then(Value::as_str);
-            let exit = match super::native_exit_resolver::resolve_exit(
+            let exit = match super::native_exit_resolver::resolve_manual_exit(
                 &settings,
                 route_id,
                 &state.proxies,

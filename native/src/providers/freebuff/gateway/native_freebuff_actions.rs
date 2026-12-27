@@ -59,7 +59,7 @@ pub(super) async fn ad_refresh(state: &StandaloneState, val: &Value, now: u64) -
             .unwrap_or("https://www.codebuff.com"),
     );
     let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
-    let exit = match super::native_exit_resolver::resolve_exit(
+    let exit = match super::native_exit_resolver::resolve_manual_exit(
         &settings,
         route_id,
         &state.proxies,
@@ -171,7 +171,7 @@ pub(super) async fn catalog_refresh(state: &StandaloneState, val: &Value, now: u
         ));
     };
     let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
-    let exit = match super::native_exit_resolver::resolve_exit(
+    let exit = match super::native_exit_resolver::resolve_manual_exit(
         &settings,
         route_id,
         &state.proxies,
@@ -232,7 +232,7 @@ pub(super) async fn device_key_rotate(state: &StandaloneState, now: u64) -> Resp
         );
         let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
         if let Ok((_, exit)) =
-            super::native_exit_resolver::resolve_exit(&settings, route_id, &state.proxies, now)
+            super::native_exit_resolver::resolve_manual_exit(&settings, route_id, &state.proxies, now)
             && let Some(key_id) =
                 register_device_key_via_exit(&state.backend.client, &exit, &base, &tok, &pub_b64)
                     .await
@@ -439,7 +439,7 @@ pub(super) async fn threads_list(state: &StandaloneState, val: &Value, now: u64)
     let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
     if !cookie.is_empty()
         && let Ok((_, exit)) =
-            super::native_exit_resolver::resolve_exit(&settings, route_id, &state.proxies, now)
+            super::native_exit_resolver::resolve_manual_exit(&settings, route_id, &state.proxies, now)
         && let Ok(live) =
             fetch_web_threads_via_exit(&state.backend.client, &exit, web_base, &cookie).await
     {
@@ -497,7 +497,7 @@ pub(super) async fn threads_delete(state: &StandaloneState, val: &Value, now: u6
             .unwrap_or(WEB_HOST);
         let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
         if let Ok((_, exit)) =
-            super::native_exit_resolver::resolve_exit(&settings, route_id, &state.proxies, now)
+            super::native_exit_resolver::resolve_manual_exit(&settings, route_id, &state.proxies, now)
         {
             let _ =
                 delete_web_thread_via_exit(&state.backend.client, &exit, web_base, &cookie, tid)

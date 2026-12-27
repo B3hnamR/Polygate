@@ -331,7 +331,7 @@ fn resolve_signup_proxy(state: &StandaloneState, settings: &Value, val: &Value) 
     for src in &sources {
         match src.as_str() {
             "psiphon" => {
-                let rows = super::native_psiphon::ready_regions_with_info();
+                let rows = super::native_psiphon::regions_for(super::native_vpn_common::ExitScope::Other);
                 if let Some((region, p, _)) = rows.first() {
                     return (
                         format!("psiphon · {region}"),

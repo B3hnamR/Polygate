@@ -70,7 +70,7 @@ pub(super) async fn handle_inspect(state: &StandaloneState, provider: &str, now:
         .get(provider)
         .and_then(|p| p.get("routeId"))
         .and_then(Value::as_str);
-    let exit = match native_exit_resolver::resolve_exit(&settings, route_id, &state.proxies, now) {
+    let exit = match native_exit_resolver::resolve_manual_exit(&settings, route_id, &state.proxies, now) {
         Ok((_, e)) => e,
         Err(e) => return err_json(StatusCode::BAD_GATEWAY, &e),
     };

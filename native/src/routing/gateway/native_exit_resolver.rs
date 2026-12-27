@@ -2,6 +2,7 @@
 //! with strict isolation: a disabled, missing, or unhealthy route NEVER falls back to Direct.
 #![allow(dead_code)]
 use super::compatible_exit::Exit;
+use super::native_vpn_common::ExitScope;
 use super::proxy_pool::ProxyPool;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -95,6 +96,26 @@ pub fn resolve_exit(
     proxies: &ProxyPool,
     now_ms: u64,
 ) -> Result<(String, Exit), String> {
+    resolve_scoped_exit(settings, provider_route_id, proxies, now_ms, ExitScope::OpenCode)
+}
+
+/// Account and catalog operations for providers without an OpenCode exit pool.
+pub fn resolve_manual_exit(
+    settings: &Value,
+    provider_route_id: Option<&str>,
+    proxies: &ProxyPool,
+    now_ms: u64,
+) -> Result<(String, Exit), String> {
+    resolve_scoped_exit(settings, provider_route_id, proxies, now_ms, ExitScope::Other)
+}
+
+pub fn resolve_scoped_exit(
+    settings: &Value,
+    provider_route_id: Option<&str>,
+    proxies: &ProxyPool,
+    now_ms: u64,
+    scope: ExitScope,
+) -> Result<(String, Exit), String> {
     let route_id = provider_route_id
         .filter(|s| !s.is_empty())
         .or_else(|| settings.get("routeId").and_then(Value::as_str))
@@ -180,7 +201,7 @@ pub fn resolve_exit(
         if disabled_in_routes {
             return Err(format!("Selected route '{route_id}' is disabled"));
         }
-        return resolve_managed_vpn(settings, route_id, route_id);
+        return resolve_managed_vpn(settings, route_id, route_id, scope);
     }
 
     let routes = settings.get("routes").and_then(Value::as_array);
@@ -212,7 +233,7 @@ pub fn resolve_exit(
             .iter()
             .find_map(|(prefix, name)| url.starts_with(prefix).then_some(*name))
             {
-                return resolve_managed_vpn(settings, route_id, label);
+                return resolve_managed_vpn(settings, route_id, label, scope);
             }
             match kind {
                 "direct" => Ok((route_id.to_owned(), Exit::Direct {})),
@@ -255,9 +276,11 @@ fn resolve_managed_vpn(
     settings: &Value,
     route_id: &str,
     label: &str,
+    scope: ExitScope,
 ) -> Result<(String, Exit), String> {
     match label {
-        "psiphon" => super::native_psiphon::pick_live_port(settings)
+        "psiphon" => super::native_psiphon::pick_exit(settings, &HashSet::new(), scope)
+            .map(|pick| pick.port)
             .map(|p| {
                 (
                     route_id.to_owned(),

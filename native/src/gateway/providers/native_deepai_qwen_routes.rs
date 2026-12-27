@@ -224,7 +224,7 @@ pub async fn try_handle(
                 .and_then(|d| d.get("routeId"))
                 .and_then(Value::as_str);
             let lane = super::native_deepai_app::effective_deepai_lane(&settings);
-            let exit = match super::native_exit_resolver::resolve_exit(
+            let exit = match super::native_exit_resolver::resolve_manual_exit(
                 &settings,
                 route_id,
                 &state.proxies,
@@ -292,7 +292,7 @@ pub async fn try_handle(
                 .map(str::to_owned);
             let before=settings["deepai"].clone();
             let current_lane = super::native_deepai_app::effective_deepai_lane(&settings);
-            let exit = match super::native_exit_resolver::resolve_exit(
+            let exit = match super::native_exit_resolver::resolve_manual_exit(
                 &settings,
                 route_id.as_deref(),
                 &state.proxies,
@@ -356,7 +356,7 @@ pub async fn try_handle(
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let prov_route = deepai_route_id(&settings);
-            let exit = match super::native_exit_resolver::resolve_exit(
+            let exit = match super::native_exit_resolver::resolve_manual_exit(
                 &settings,
                 prov_route,
                 &state.proxies,
@@ -410,7 +410,7 @@ pub async fn try_handle(
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let prov_route = deepai_route_id(&settings);
-            let exit = match super::native_exit_resolver::resolve_exit(
+            let exit = match super::native_exit_resolver::resolve_manual_exit(
                 &settings,
                 prov_route,
                 &state.proxies,
@@ -588,7 +588,7 @@ pub async fn try_handle(
                 .get("qwenwork")
                 .and_then(|q| q.get("mailRouteId"))
                 .and_then(Value::as_str);
-            let exit = match super::native_exit_resolver::resolve_exit(
+            let exit = match super::native_exit_resolver::resolve_manual_exit(
                 &settings,
                 route_id,
                 &state.proxies,
@@ -649,7 +649,7 @@ pub async fn try_handle(
                 .get("qwenwork")
                 .and_then(|q| q.get("mailRouteId"))
                 .and_then(Value::as_str);
-            let exit = match super::native_exit_resolver::resolve_exit(
+            let exit = match super::native_exit_resolver::resolve_manual_exit(
                 &settings,
                 route_id,
                 &state.proxies,

@@ -403,7 +403,7 @@ pub(super) fn resolve_provider_exit(
             .and_then(|p| p.get("routeId"))
             .and_then(Value::as_str)
     });
-    native_exit_resolver::resolve_exit(settings, route_id, &state.proxies, now_ms()).map(|(_, e)| e)
+    native_exit_resolver::resolve_manual_exit(settings, route_id, &state.proxies, now_ms()).map(|(_, e)| e)
 }
 
 pub(super) fn upsert_account_preserving(

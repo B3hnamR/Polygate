@@ -308,6 +308,11 @@ fn native_psiphon_delegates_to_auto_pool_when_active() {
     assert_eq!(pick.port, 47759);
     assert_eq!(native_psiphon::live_count_for(ExitScope::Kilo), 0);
     native_psiphon::set_test_instances(vec![("JP".into(), 47760, "192.0.2.1".into())]);
+    let proxies = crate::gateway::proxy_pool::ProxyPool::default();
+    let (_, manual_exit) = crate::gateway::native_exit_resolver::resolve_manual_exit(
+        &settings, Some("psiphon"), &proxies, 0,
+    ).unwrap();
+    assert!(matches!(manual_exit, crate::gateway::compatible_exit::Exit::Proxy {url} if url.ends_with(":47760")));
     for scope in [ExitScope::Kilo, ExitScope::Other] {
         let manual = native_psiphon::pick_exit(&settings, &HashSet::new(), scope).unwrap();
         assert_eq!(manual.region, "JP");
@@ -453,4 +458,19 @@ async fn status_and_toggle_http_routes_validate_and_persist() {
     }
 
     stop_sync();
+}
+
+#[tokio::test]
+async fn account_probes_do_not_fall_back_to_direct_on_missing_exit() {
+    use crate::gateway::{native_deepai_app, native_provider_snapshots};
+    let (state, _tmp) = make_test_state(json!({
+        "providers": [], "routes": [],
+        "deepai": {"routeId": "missing"},
+        "freebuff": {"routeId": "missing"}
+    })).await;
+    assert!(native_provider_snapshots::probe_freebuff_accounts(&state, None, 0).await.is_err());
+    assert_eq!(
+        native_deepai_app::probe_accounts(&state, None, 0).await.status(),
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
 }

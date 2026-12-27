@@ -458,7 +458,9 @@ pub(super) fn provider_exit(
     }
     let ids = plan(settings, config, kind, now, &SPREAD_CURSOR, "", false)?;
     let id = ids.first().ok_or("No usable route")?;
-    native_exit_resolver::resolve_exit(settings, Some(id), proxies, now)
+    native_exit_resolver::resolve_scoped_exit(
+        settings, Some(id), proxies, now, ExitScope::for_provider(kind, config),
+    )
 }
 
 #[test]
