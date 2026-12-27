@@ -156,11 +156,84 @@ fn incremental_text_precedes_done_and_handles_split_utf8() {
     let chunks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let output = chunks.clone();
     let mut observer = Observer::new(1, None);
-    observer.on_text = Some(Box::new(move |text| output.lock().unwrap().push(text.to_owned())));
+    observer.on_text = Some(Box::new(move |text| {
+        output.lock().unwrap().push(text.to_owned())
+    }));
     for part in ["hé", "🦀"] {
-        let line = format!("data: {}\n\n", serde_json::json!({"choices":[{"index":0,"delta":{"content":part}}]}));
-        for byte in line.bytes() { observer.push(&[byte]); }
+        let line = format!(
+            "data: {}\n\n",
+            serde_json::json!({"choices":[{"index":0,"delta":{"content":part}}]})
+        );
+        for byte in line.bytes() {
+            observer.push(&[byte]);
+        }
         assert_eq!(chunks.lock().unwrap().last().unwrap(), part);
     }
     assert_eq!(chunks.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn idle_timeout_closes_each_protocol_with_one_failure() {
+    for format in [None, Some(Format::Responses), Some(Format::Anthropic)] {
+        let start =
+            body(&["data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n"]);
+        let input = Body::from_stream(
+            start
+                .into_data_stream()
+                .chain(futures_util::stream::pending()),
+        );
+        let (seen, on_end) = recorder();
+        let reply = relay(
+            input,
+            Observer::new(1, None),
+            format,
+            "m",
+            Duration::from_millis(15),
+            on_end,
+        );
+        let bytes = axum::body::to_bytes(reply, 65536).await.unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(
+            text.contains("partial") && text.contains("Upstream stopped responding"),
+            "{text}"
+        );
+        if format.is_none() {
+            assert!(text.trim_end().ends_with("data: [DONE]"));
+            assert_eq!(text.matches("[DONE]").count(), 1);
+        } else {
+            assert_eq!(text.matches("event: error").count(), 1);
+            assert!(!text.contains("response.completed"));
+        }
+        assert_eq!(seen.lock().unwrap().as_ref().unwrap().0, Ending::Timeout);
+    }
+}
+
+#[tokio::test]
+async fn upstream_error_stops_before_success_in_same_or_next_chunk() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let failed = "data: {\"error\":{\"message\":\"provider failed\"}}\n\n";
+    let success = "data: {\"choices\":[{\"delta\":{\"content\":\"forbidden\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    for parts in [
+        vec![failed.to_owned() + success],
+        vec![failed.into(), success.into()],
+    ] {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let n = reads.clone();
+        let upstream = Body::from_stream(futures_util::stream::iter(parts).map(move |part| {
+            n.fetch_add(1, Ordering::SeqCst);
+            Ok::<_, std::io::Error>(part)
+        }));
+        let (seen, on_end) = recorder();
+        let reply = relay(upstream, Observer::new(1, None), None, "m", IDLE, on_end);
+        let bytes = axum::body::to_bytes(reply, 4096).await.unwrap();
+        assert_eq!(
+            std::str::from_utf8(&bytes).unwrap(),
+            format!("{failed}data: [DONE]\n\n")
+        );
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            seen.lock().unwrap().as_ref().unwrap().0,
+            Ending::Failed(_)
+        ));
+    }
 }

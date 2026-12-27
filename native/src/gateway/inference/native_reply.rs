@@ -25,6 +25,7 @@ pub(super) struct Usage {
 pub(super) enum Ending {
     Complete,
     Failed(String),
+    Timeout,
     /// Stopped by the gateway: the answer outgrew what the key set aside.
     Exceeded,
     Cancelled,
@@ -46,6 +47,7 @@ pub(super) struct Observer {
     done: bool,
     error: Option<String>,
     exceeded: bool,
+    timed_out: bool,
     /// Estimated input, used when the provider does not report a final count.
     estimated: u64,
     characters: u64,
@@ -71,6 +73,7 @@ impl Observer {
             done: false,
             error: None,
             exceeded: false,
+            timed_out: false,
             estimated: 0,
             characters: 0,
             reported: Usage::default(),
@@ -118,6 +121,7 @@ impl Observer {
         };
         let ending = match &self.error {
             Some(_) if self.exceeded => Ending::Exceeded,
+            Some(_) if self.timed_out => Ending::Timeout,
             Some(message) => Ending::Failed(message.clone()),
             None if self.complete() => Ending::Complete,
             None => Ending::Cancelled,
@@ -330,6 +334,7 @@ impl Relay {
                     };
                     let mut out = Vec::new();
                     if !self.observer.complete() {
+                        self.observer.timed_out = failure.is_err();
                         self.observer.fail(message, &mut out);
                     }
                     out
@@ -339,6 +344,11 @@ impl Relay {
             self.ended |= self.observer.stopped();
             let out = match &mut self.encoder {
                 Some(encoder) => encoder.push(&self.model, &chat, self.ended),
+                None if self.observer.error.is_some() => {
+                    let mut out = chat;
+                    out.extend_from_slice(b"data: [DONE]\n\n");
+                    out
+                }
                 None => chat,
             };
             if self.ended {
@@ -398,6 +408,7 @@ pub(super) async fn collect(
             Ok(None) => break,
             Ok(Some(Err(_))) => break,
             Err(_) => {
+                observer.timed_out = true;
                 observer.fail("Upstream stopped responding", &mut Vec::new());
             }
         }

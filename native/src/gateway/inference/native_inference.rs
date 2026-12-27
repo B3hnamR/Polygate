@@ -141,6 +141,7 @@ impl Attempt {
     fn ended(self, ending: Ending, usage: Usage) {
         match ending {
             Ending::Complete => self.record(200, "", usage),
+            Ending::Timeout => self.record(504, "Upstream stopped responding", usage),
             Ending::Failed(message) => self.record(502, &message, usage),
             Ending::Exceeded => self.record(429, EXCEEDED, usage),
             Ending::Cancelled => self.record(499, "Request cancelled", usage),
