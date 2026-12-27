@@ -39,21 +39,44 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Response {
     )
 }
 
-/// Servers and exact tools this key may use. An empty `keys` list on a server
-/// means every client key.
-fn permitted_servers(settings: &Value, key: &ClientKey) -> impl Fn(&str) -> bool {
-    let closed: Vec<String> = settings["mcp"]["servers"]
+// Compare the saved authorization and connection with the loaded tool registry.
+// Removal or replacement in either place must fail closed during synchronization.
+fn permitted(
+    settings: &Value,
+    key: &ClientKey,
+    entry: &super::mcp_hub::McpServerEntry,
+    tool: &str,
+) -> bool {
+    use super::mcp_hub::McpServerEntry;
+    let mut matching = settings["mcp"]["servers"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|s| {
-            s["keys"]
-                .as_array()
-                .is_some_and(|keys| !keys.is_empty() && !keys.iter().any(|id| *id == key.id))
-        })
-        .filter_map(|s| s["id"].as_str().map(str::to_owned))
-        .collect();
-    move |id| !closed.iter().any(|c| c == id)
+        .filter(|s| s["id"] == entry.id);
+    let Some(server) = matching.next() else {
+        return false;
+    };
+    let Ok(saved) = serde_json::from_value::<McpServerEntry>(server.clone()) else {
+        return false;
+    };
+    matching.next().is_none()
+        && settings["mcp"]["enabled"] != false
+        && entry.enabled
+        && saved.enabled
+        && (saved.keys.is_empty() || saved.keys.contains(&key.id))
+        && (entry.keys.is_empty() || entry.keys.contains(&key.id))
+        && !saved
+            .disabled_tools
+            .iter()
+            .chain(&entry.disabled_tools)
+            .any(|t| t == tool)
+        && saved.url == entry.url
+        && saved.headers == entry.headers
+        && saved.route_id == entry.route_id
+        && saved.command == entry.command
+        && saved.args == entry.args
+        && saved.env == entry.env
+        && saved.cwd == entry.cwd
 }
 
 pub(super) async fn handle_mcp_post(
@@ -135,11 +158,11 @@ pub(super) async fn handle_mcp_scoped_post(
 /// Re-read authority after the request body and between batch items.
 fn live_settings(state: &StandaloneState, key: &ClientKey) -> Option<Value> {
     let root = &state.backend.state_dir;
-    let renewed = state.keys.renew(root, key).ok()?;
+    let settings = crate::storage::load_settings(root)?;
+    let renewed = state.keys.renew_saved(root, &settings, key).ok()?;
     if renewed.id != key.id {
         return None;
     }
-    let settings = crate::storage::load_settings(root)?;
     (settings["mcp"]["enabled"] != false).then_some(settings)
 }
 
@@ -174,7 +197,6 @@ async fn dispatch_single_rpc(
     let Some(ref settings) = live_settings(state, key) else {
         return err(-32001, "MCP access changed or the hub is disabled");
     };
-    let permitted = permitted_servers(settings, key);
 
     match method {
         "initialize" => {
@@ -224,7 +246,11 @@ async fn dispatch_single_rpc(
                 if !scope.is_empty() && t.server_id != scope {
                     continue;
                 }
-                if permitted(&t.server_id) {
+                if state
+                    .mcp
+                    .server_entry(&t.server_id)
+                    .is_some_and(|entry| permitted(settings, key, &entry, &t.name))
+                {
                     tools.push(json!({
                         "name": if scope.is_empty() { t.exposed_name } else { t.name },
                         "description": t.description,
@@ -270,14 +296,13 @@ async fn dispatch_single_rpc(
             } else {
                 format!("{scope}__{tool_name}")
             };
-            let Some(spec) = state
-                .mcp
-                .resolve_tool(&target_exposed)
-                .filter(|t| permitted(&t.server_id))
-            else {
+            let Some(spec) = state.mcp.resolve_tool(&target_exposed) else {
                 return err(-32602, "Tool not found or disabled");
             };
             let result = if let Some(entry) = state.mcp.server_entry(&spec.server_id) {
+                if !permitted(settings, key, &entry, &spec.name) {
+                    return err(-32602, "Tool not found or disabled");
+                }
                 if let Some(url) = entry.url.as_deref().filter(|u| !u.is_empty()) {
                     let pin = entry.route_id.as_deref().unwrap_or_default();
                     let client = match super::mcp_exit::routed(
@@ -301,7 +326,7 @@ async fn dispatch_single_rpc(
                             let current = live_settings(state, key).ok_or_else(denied)?;
                             let latest =
                                 state.mcp.server_entry(&spec.server_id).ok_or_else(denied)?;
-                            if !permitted_servers(&current, key)(&spec.server_id)
+                            if !permitted(&current, key, &latest, &spec.name)
                                 || !latest.enabled
                                 || latest.url != entry.url
                                 || latest.headers != entry.headers
@@ -357,8 +382,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
-    #[tokio::test]
-    async fn handles_mcp_initialize_list_and_disabled_tool_rejection() {
+    pub(super) async fn fixture() -> (tempfile::TempDir, StandaloneState, ClientKey, Value) {
         let dir = tempfile::tempdir().unwrap();
         let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
         let mcp = Arc::new(McpHub::default());
@@ -419,11 +443,17 @@ mod tests {
         };
         std::fs::write(dir.path().join("vault.key"), [0x76; 32]).unwrap();
         let saved_key = json!({"id":"k1","value":"pg-fixture","enabled":true});
-        let baseline =
-            json!({"providers":[],"keys":[saved_key],"mcp":{"enabled":true,"builtin":false}});
+        let baseline = json!({"providers":[],"keys":[saved_key],"mcp":{"enabled":true,"builtin":false,"servers":[state.mcp.server_entry("fs").unwrap()]}});
         crate::storage::save_settings(dir.path(), baseline.clone()).unwrap();
         let key = ClientKey::read(&saved_key);
 
+        (dir, state, key, baseline)
+    }
+
+    #[tokio::test]
+    async fn handles_mcp_initialize_list_and_disabled_tool_rejection() {
+        let (dir, state, key, baseline) = fixture().await;
+        let saved_key = baseline["keys"][0].clone();
         let init = handle_mcp_post(
             &state,
             &key,
@@ -511,9 +541,24 @@ mod tests {
         let settings = json!({ "mcp": { "servers": [
             { "id": "fs", "keys": ["other"] }, { "id": "web", "keys": [] }
         ] } });
-        let permitted = permitted_servers(&settings, &key);
-        assert!(!permitted("fs") && permitted("web") && permitted("new"));
+        let can = |key: &ClientKey, id: &str| {
+            permitted(
+                &settings,
+                key,
+                &McpServerEntry {
+                    id: id.into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+                "read",
+            )
+        };
+        assert!(!can(&key, "fs") && can(&key, "web") && !can(&key, "new"));
         let other = ClientKey::read(&json!({ "id": "other" }));
-        assert!(permitted_servers(&settings, &other)("fs"));
+        assert!(can(&other, "fs"));
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_revoke_tests.rs"]
+mod revocations;

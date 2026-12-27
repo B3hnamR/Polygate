@@ -273,6 +273,14 @@ impl KeyGate {
                 "Polygate cannot read its settings",
             )
         })?;
+        self.check_saved(root, &settings, secret, count)
+    }
+
+    pub(super) fn renew_saved(&self, root: &Path, settings: &Value, key: &ClientKey) -> Result<ClientKey, Refusal> {
+        self.check_saved(root, settings, &key.secret, false)
+    }
+
+    fn check_saved(&self, root: &Path, settings: &Value, secret: &str, count: bool) -> Result<ClientKey, Refusal> {
         let saved: Vec<&Value> = settings["keys"]
             .as_array()
             .into_iter()
