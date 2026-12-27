@@ -2,6 +2,7 @@ use std::{env, fs, path::Path};
 mod bridge_lock;
 fn main() {
     bridge_lock::enforce();
+    #[cfg(feature = "desktop")]
     tauri_build::build();
     let root = Path::new("../dist");
     println!("cargo:rerun-if-changed=../dist");

@@ -10,6 +10,7 @@ mod vault;
 mod retired;
 #[cfg(test)]
 mod vault_parity;
+#[cfg(feature = "desktop")]
 pub(crate) mod vault_smoke;
 mod vault_write;
 

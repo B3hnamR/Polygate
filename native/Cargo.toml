@@ -8,9 +8,13 @@ name = "polygate_vault"
 path = "src/vault_bridge.rs"
 crate-type = ["cdylib"]
 
+[features]
+default = ["desktop"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-single-instance", "dep:rfd"]
+
 [build-dependencies]
 ring = "0.17.14"
-tauri-build = "2"
+tauri-build = { version = "2", optional = true }
 [dependencies]
 brotli-decompressor="6.4"
 flate2="1"
@@ -19,7 +23,7 @@ httpdate = "1"
 futures-util = {version="0.3",default-features=false,features=["std"]}
 ring="0.17.14"
 subtle="2.6.1"
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { optional = true, version = "2", features = ["tray-icon"] }
 serde = {version="1",features=["derive"]}
 serde_json={version="1",features=["preserve_order","raw_value","float_roundtrip"]}
 tokio={version="1",features=["full"]}
@@ -39,12 +43,14 @@ tower = { version = "0.5", default-features = false }
 debug=0
 
 [dependencies.rfd]
+optional=true
 version='0.15'
 [dependencies.open]
 version='5'
 [dependencies.tempfile]
 version='3'
 [dependencies.tauri-plugin-single-instance]
+optional=true
 version='2'
 
 

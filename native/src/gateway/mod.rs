@@ -389,6 +389,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[cfg(feature = "desktop")]
 pub fn origin(test: bool) -> &'static str {
     if test {
         "http://127.0.0.1:14318"

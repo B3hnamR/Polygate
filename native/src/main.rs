@@ -1,9 +1,16 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, feature = "desktop", not(debug_assertions)), windows_subsystem = "windows")]
 mod analytics;
 #[cfg(test)]
 #[path = "../bridge_lock.rs"]
 mod bridge_lock;
+#[cfg(feature = "desktop")]
 mod desktop;
+#[cfg(not(feature = "desktop"))]
+mod desktop {
+    pub(crate) mod chromium;
+}
+#[cfg(not(feature = "desktop"))]
+mod cli;
 mod gateway;
 #[path = "mcp/program.rs"]
 mod mcp_program;
@@ -23,5 +30,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         mcp_program::run()?;
         return Ok(());
     }
-    desktop::run()
+    #[cfg(feature = "desktop")]
+    { desktop::run() }
+    #[cfg(not(feature = "desktop"))]
+    cli::run()
 }
