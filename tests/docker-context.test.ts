@@ -67,8 +67,9 @@ test('The Docker gateway stage copies every file that backend/ imports', () => {
   expect(problemsIn(dockerStage(/\bbun build backend\/main\.ts\b/), imports)).toEqual([]);
 });
 
-test('The Docker dashboard stage copies every file the dashboard imports, including shared backend modules', () => {
+test('The Docker dashboard stage copies every file the dashboard imports, without the legacy backend', () => {
   const imports = relativeImports(filesIn('src').filter(f => /\.(?:tsx?|jsx?)$/.test(f)));
-  expect(imports.some(i => i.target.startsWith('backend/'))).toBe(true);
+  expect(imports.some(i => i.target.startsWith('shared/zai/'))).toBe(true);
+  expect(imports.filter(i => i.target.startsWith('backend/'))).toEqual([]);
   expect(problemsIn(dockerStage(/\bnpm run build:ui\b/), imports)).toEqual([]);
 });

@@ -7,7 +7,6 @@ COPY src ./src
 COPY public ./public
 # Browser-safe modules the dashboard shares with the gateway (tests/docker-context.test.ts checks this list).
 COPY shared ./shared
-COPY backend/providers/zai/reasoning.ts backend/providers/zai/guidance.json ./backend/providers/zai/
 RUN npm run build:ui
 
 FROM oven/bun:1.4.4 AS gateway

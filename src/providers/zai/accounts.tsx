@@ -6,7 +6,7 @@ import {AlertCircle,Check,CheckCircle2,Copy,Download,Gift,KeyRound,Laptop,Loader
 import {api} from '../../api';
 import {useConfirm} from '../../confirm';
 import {Badge,Button,Empty,Field,QuotaRing,Select,when} from '../../ui';
-import type {ZaiErrorEntry,ZaiModelCap,ZaiStrategy} from '../../../backend/types';
+import type {ZaiErrorEntry,ZaiModelCap,ZaiStrategy} from '../../../shared/contracts/types';
 
 type Quota={remaining:number;total:number;used:number;resetsAt:number;startsAt?:number;pendingRemaining?:number;pendingTotal?:number;pendingStartsAt?:number};
 type Account={

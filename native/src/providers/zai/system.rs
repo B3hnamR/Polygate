@@ -4,14 +4,14 @@ use std::sync::LazyLock;
 
 static PROMPTS: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
-        "../../../../backend/providers/zai/prompts.json"
+        "../../../../shared/zai/prompts.json"
     ))
     .expect("Z.ai system prompts")
 });
 
 static GUIDANCE: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
-        "../../../../backend/providers/zai/guidance.json"
+        "../../../../shared/zai/guidance.json"
     ))
     .expect("Z.ai guidance")
 });

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { api } from '../../api';
 import { ApplyTag, Button, Field, Select, Toggle } from '../../ui';
-import { DEFAULT_GLM54_REASONING, DISCUSS_BEFORE_DIVERGING, EXECUTION_PACING, type Glm54ReasoningPolicy } from '../../../backend/providers/zai/reasoning';
+import { DEFAULT_GLM54_REASONING, DISCUSS_BEFORE_DIVERGING, EXECUTION_PACING, type Glm54ReasoningPolicy } from '../../../shared/zai/reasoning';
 
 type PoolPrefs = {
   maxInFlightPerAccount: string;

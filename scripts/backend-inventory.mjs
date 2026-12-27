@@ -75,10 +75,9 @@ for (const [label, entries] of Object.entries(roots)) {
   for (const file of files) if (entries.some(e => e.endsWith('/') ? file.startsWith(e) : file === e)) trace(file)
 }
 // A type-only import used to pull the legacy server into dashboard checks.
-const allowed = new Set(['backend/providers/zai/reasoning.ts', 'backend/providers/zai/guidance.json'])
 for (const [file, groups] of usage) {
-  if (groups.includes('dashboard') && !allowed.has(file)) throw Error('New dashboard runtime dependency: ' + file)
-  if (groups.includes('types') && file !== 'backend/types.ts') throw Error('New dashboard type dependency: ' + file)
+  if (groups.includes('dashboard')) throw Error('New dashboard runtime dependency: ' + file)
+  if (groups.includes('types')) throw Error('New dashboard type dependency: ' + file)
 }
 const totals = new Map()
 for (const [file, groups] of usage) {

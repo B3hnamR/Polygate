@@ -1,5 +1,5 @@
 import {transform,type ProviderBridge} from '../native-transform';
-import prompts from './prompts.json';
+import prompts from '../../../shared/zai/prompts.json';
 import {chatMessages,annotateMessages} from './messages';
 import { applyReasoningPolicy, applyReasoningGuidance, type Glm54ReasoningPolicy } from './reasoning';
 
