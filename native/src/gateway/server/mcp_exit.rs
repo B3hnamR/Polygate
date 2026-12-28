@@ -130,10 +130,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saved_direct_toggle_and_disabled_mcp_pin_never_leak_to_direct() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("vault.key"), [48u8; 32]).unwrap();
+        let initial = json!({"routeId":"relay","allowDirect":true,"providers":[],"routes":[
+            {"id":"direct","kind":"direct","enabled":true},
+            {"id":"relay","kind":"relay","url":"https://relay.invalid","enabled":true},
+            {"id":"backup","kind":"proxy","enabled":true,"url":"http://127.0.0.1:9"}
+        ]});
+        crate::storage::save_settings(root, initial).unwrap();
+        let toggle = |id: &str, enabled: bool| {
+            assert_eq!(
+                crate::gateway::route_edit::save(
+                    root,
+                    "/admin/routes/toggle",
+                    &json!({"id":id,"enabled":enabled})
+                )
+                .status(),
+                200
+            );
+            crate::storage::load_settings(root).unwrap()
+        };
+        let off = toggle("direct", false);
+        assert_eq!(choose(&off, "direct").unwrap(), "backup");
+        assert_eq!(choose(&off, "").unwrap(), "backup");
+        let proxies = ProxyPool::default();
+        assert!(
+            native_exit_resolver::resolve_manual_exit(&off, Some("direct"), &proxies, 0).is_err()
+        );
+        let client = Client::builder().no_proxy().build().unwrap();
+        assert!(routed(&client, &off, "backup", &proxies).is_ok());
+        let on = toggle("direct", true);
+        assert_eq!(choose(&on, "").unwrap(), "direct");
+        let disabled = toggle("backup", false);
+        assert!(
+            routed(&client, &disabled, "backup", &proxies)
+                .unwrap_err()
+                .contains("disabled")
+        );
+        assert_eq!(choose(&disabled, "direct").unwrap(), "direct");
+    }
+
+    #[tokio::test]
     async fn handshake_and_call_both_use_the_pinned_proxy() {
-        use axum::{http::Uri, Json, Router};
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use axum::{Json, Router, http::Uri};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let hits = Arc::new(AtomicUsize::new(0));
