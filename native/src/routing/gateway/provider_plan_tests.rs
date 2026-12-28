@@ -135,3 +135,77 @@ fn paused_routes_keep_their_saved_order_even_when_backups_are_enabled() {
             .contains("Every route of Check provider is paused")
     );
 }
+
+#[test]
+fn global_rotation_honors_latency_scope_and_direct_consent() {
+    let mut s = json!({"routeId":"direct","allowDirect":false,"spreadDirect":false,"routes":[
+        {"id":"direct","kind":"direct","enabled":true},
+        {"id":"p1","kind":"proxy","enabled":true,"latency":150},
+        {"id":"p2","kind":"proxy","enabled":true,"latency":50},
+        {"id":"p3","kind":"proxy","enabled":false,"latency":10},
+        {"id":"p4","kind":"proxy","enabled":true,"latency":20,"models":["special-model"]},
+        {"id":"p5","kind":"proxy","enabled":true,"latency":100,"cooldownUntil":60000}
+    ]});
+    let cursor = AtomicUsize::new(0);
+    let list = |s: &Value, p: &Value, model: &str| plan(s, p, "openai", 100, &cursor, model, false);
+    assert_eq!(list(&s, &Value::Null, "").unwrap()[0], "direct");
+    assert_eq!(list(&s, &json!({"routeId":"p1"}), "").unwrap()[0], "p1");
+    assert!(list(&s, &json!({"routeId":"missing"}), "").is_err());
+    s["rotate"] = json!(true);
+    s["strategy"] = json!("fastest");
+    assert_eq!(list(&s, &Value::Null, "general-model").unwrap()[0], "p2");
+    assert_eq!(list(&s, &Value::Null, "special-model").unwrap()[0], "p4");
+    s["strategy"] = json!("round_robin");
+    for id in ["p1", "p2"] {
+        assert_eq!(list(&s, &Value::Null, "general-model").unwrap()[0], id);
+    }
+    for r in &mut s["routes"].as_array_mut().unwrap()[1..] {
+        r["cooldownUntil"] = json!(60000);
+    }
+    assert!(
+        list(&s, &Value::Null, "general-model")
+            .unwrap_err()
+            .contains("Direct fallback is disabled")
+    );
+}
+
+#[test]
+fn incompatible_selected_and_explicit_exits_never_reach_free_provider() {
+    let mut s = json!({"routeId":"worker","routes":[
+        {"id":"worker","kind":"relay","enabled":true,"only":"kilo"},
+        {"id":"direct","kind":"direct","enabled":true}
+    ]});
+    let cursor = AtomicUsize::new(0);
+    let select = |s: &Value, p: &Value, kind: &str| plan(s, p, kind, 100, &cursor, "", true);
+    let pinned = json!({"routeId":"worker"});
+    assert!(select(&s, &Value::Null, "free").is_err());
+    assert!(select(&s, &pinned, "free").is_err());
+    for kind in ["kilo", "openai"] {
+        assert_eq!(select(&s, &Value::Null, kind).unwrap()[0], "worker");
+    }
+    s["rotate"] = json!(true);
+    assert!(select(&s, &pinned, "free").is_err());
+}
+
+#[test]
+fn paused_pool_and_paused_pins_stay_out_of_provider_standby() {
+    let mut s = json!({"routeId":"b","exhaustedFailover":true,"routes":[
+        {"id":"a","kind":"relay","enabled":true},
+        {"id":"b","kind":"relay","enabled":true,"exhaustedUntil":60000},
+        {"id":"proxy-pool","kind":"proxy","enabled":true},
+        {"id":"backup","kind":"relay","enabled":true}
+    ]});
+    let mut p =
+        json!({"id":"free","routes":{"ids":["a","b"],"paused":["a","proxy-pool"],"backups":true}});
+    let list = |s: &Value, p: &Value| plan(s, p, "free", 100, &AtomicUsize::new(0), "x", true);
+    assert_eq!(list(&s, &p).unwrap(), ["backup"]);
+    assert!(
+        list(&s, &Value::Null)
+            .unwrap()
+            .contains(&"proxy-pool".into())
+    );
+    s["routes"].as_array_mut().unwrap().pop();
+    assert!(list(&s, &p).unwrap_err().contains("None of the routes"));
+    p["routes"]["paused"] = json!(["a", "b"]);
+    assert!(list(&s, &p).unwrap_err().contains("Every provider route"));
+}

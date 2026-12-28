@@ -434,7 +434,16 @@ pub(super) fn plan(
         } else if allow_direct && route_usable("direct") {
             route_ids.push("direct".into());
         } else {
-            return Err("No eligible route in the rotation".into());
+            let reason = if routes_arr.is_some_and(|routes| {
+                routes.iter().any(|r| r["id"] == "direct" && r["enabled"] == false)
+            }) {
+                "Direct is switched off."
+            } else if !allow_direct {
+                "Direct fallback is disabled. Check Your own address on the Routing page."
+            } else {
+                "Direct is also unavailable."
+            };
+            return Err(format!("No eligible route in the rotation. {reason}"));
         }
     } else if route_usable(selected) {
         route_ids.push(selected.into());
