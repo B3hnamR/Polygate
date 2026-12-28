@@ -543,7 +543,9 @@ pub(super) async fn handle(
                 retry_after:0,
                 detail,
             };
-            let ((outcome,account_id),(wait_status,wait))=super::native_retry::observe(super::pool_coordinator::track_account(native_route_dispatch::send_on_route(
+            // Box before composing task-local observers. Moving the full dispatch
+            // future through each wrapper can overflow a Windows debug worker.
+            let dispatch = Box::pin(native_route_dispatch::send_on_route(
                 state,
                 &settings,
                 model,
@@ -555,8 +557,12 @@ pub(super) async fn handle(
                 now,
                 &incoming_headers,
                 None,
-            ))).await;
-            attempt.account_id=account_id;
+            ));
+            let tracked = super::pool_coordinator::track_account(dispatch);
+            let observed = super::native_retry::observe(tracked);
+            let (((outcome, account_id), (wait_status, wait)), dispatched) =
+                super::native_retry::track_send(observed).await;
+            attempt.account_id = account_id;
             let (upstream,guard,route)=match outcome {
                 RouteSendOutcome::Stream {
                     route_label,
@@ -706,7 +712,8 @@ pub(super) async fn handle(
                     if message.starts_with("No eligible") {
                         attempt.record_inner(502,&message,Usage::default(),true);
                     } else {
-                        attempt.record(502, &message, Usage::default());
+                        let input = if dispatched && key.metered() { estimate } else { 0 };
+                        attempt.record(502, &message, Usage { input, output: 0 });
                     }
                     last = upstream_refusal(502, message);
                     if retries_left > 0 && route_idx == route_ids.len() {

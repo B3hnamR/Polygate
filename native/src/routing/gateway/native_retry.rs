@@ -1,6 +1,20 @@
 //! Capture the final HTTP wait hint inside one dispatch. Internal retries replace stale hints.
 use std::{cell::Cell, time::SystemTime};
 tokio::task_local! {static WAIT:Cell<(u16,u64)>;}
+// A failed local route lookup must not bill an upstream generation. Track
+// actual compatible sends in the request task, separately from response hints.
+tokio::task_local! {static DISPATCHED:Cell<bool>;}
+pub(super) async fn track_send<F: std::future::Future>(future: F) -> (F::Output, bool) {
+    DISPATCHED.scope(Cell::new(false), async {
+        let out = future.await;
+        (out, DISPATCHED.with(Cell::get))
+    }).await
+}
+
+pub(super) fn sent() {
+    let _ = DISPATCHED.try_with(|v| v.set(true));
+}
+
 pub async fn observe<F: std::future::Future>(future: F) -> (F::Output, (u16, u64)) {
     WAIT.scope(Cell::default(), async {
         let out = future.await;

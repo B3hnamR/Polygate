@@ -178,3 +178,120 @@ async fn multiple_choices_keep_the_full_hold_until_the_last_choice_finishes() {
     assert_eq!(saved(&f)["used"], 6);
     assert_eq!(f.call_count(), 1);
 }
+
+#[tokio::test]
+async fn active_edits_release_holds_and_charge_only_surviving_keys() {
+    for edit in ["disable", "regenerate", "reset", "delete"] {
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, proceed) = tokio::sync::oneshot::channel();
+        let f =
+            super::super::native_protocol_tests::fixture_with_pause(Some((started, proceed))).await;
+        let ask = chat("oa/text", json!({"max_tokens":40}));
+        let limit = normalized_input_tokens(&ask) + 40;
+        set(&f, json!({"budget":limit}));
+        let original = saved(&f);
+        let race = async {
+            let change = async {
+                ready.await.unwrap();
+                match edit {
+                    "disable" => set(&f, json!({"enabled":false})),
+                    "regenerate" => set(&f, json!({"value":"replacement"})),
+                    "reset" => f.keys.reset(&f.state_dir, "k"),
+                    "delete" => {
+                        crate::storage::update_settings(&f.state_dir, |s| {
+                            s["keys"] = json!([]);
+                            Ok::<_, ()>(())
+                        })
+                        .unwrap()
+                        .unwrap();
+                        f.keys.forget("k");
+                    }
+                    _ => unreachable!(),
+                }
+                release.send(()).unwrap();
+            };
+            tokio::join!(f.json(CHAT, ask.clone()), change);
+        };
+        tokio::time::timeout(Duration::from_secs(8), race)
+            .await
+            .unwrap();
+        if edit == "delete" {
+            assert!(saved(&f).is_null());
+            crate::storage::update_settings(&f.state_dir, |s| {
+                s["keys"] = json!([original]);
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .unwrap();
+            f.json(CHAT, ask).await;
+        }
+        assert_eq!(saved(&f)["used"], 17, "{edit}");
+        assert_eq!(
+            f.keys
+                .replacing(|| axum::response::Response::default())
+                .status(),
+            200
+        );
+    }
+}
+
+#[tokio::test]
+async fn broken_connection_charges_one_estimate_and_releases_capacity() {
+    let f = fixture().await;
+    let ask = chat("oa/text", json!({"max_tokens":40}));
+    let cost = normalized_input_tokens(&ask);
+    // The local socket closes without returning HTTP headers.
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", socket.local_addr().unwrap());
+    crate::storage::update_settings(&f.state_dir, |s| {
+        s["providers"][0]["baseUrl"] = json!(base);
+        s["retries"] = json!(0);
+        s["keys"][0]["budget"] = json!(cost + 40);
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    let close = async {
+        let (peer, _) = socket.accept().await.unwrap();
+        peer.readable().await.unwrap();
+        drop(peer);
+    };
+    let ((status, reply), _) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(f.send(CHAT, ask), close)
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 502, "{reply}");
+    assert_eq!(saved(&f)["used"], cost);
+    assert_eq!(
+        f.keys
+            .replacing(|| axum::response::Response::default())
+            .status(),
+        200
+    );
+}
+
+#[tokio::test]
+async fn invalid_local_endpoint_releases_the_hold_without_billing_input() {
+    let f = fixture().await;
+    crate::storage::update_settings(&f.state_dir, |s| {
+        s["providers"][0]["baseUrl"] = json!("http://[");
+        s["retries"] = json!(0);
+        s["keys"][0]["budget"] = json!(1000);
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    let (status, reply) = f
+        .send(CHAT, chat("oa/text", json!({"max_tokens":40})))
+        .await;
+    assert_eq!(status, 502, "{reply}");
+    assert_eq!(f.call_count(), 0);
+    assert_eq!(saved(&f)["used"].as_u64().unwrap_or_default(), 0);
+    assert_eq!(
+        f.keys
+            .replacing(|| axum::response::Response::default())
+            .status(),
+        200
+    );
+}

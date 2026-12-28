@@ -73,7 +73,10 @@ async fn compatible(
         request = request.bearer_auth(key);
     }
     // The limit covers the wait for headers only; the relay times the stream.
-    let response = tokio::time::timeout(target.timeout, request.send())
+    let (client, request) = request.build_split();
+    let request = request.map_err(|e| e.without_url().to_string())?;
+    super::native_retry::sent();
+    let response = tokio::time::timeout(target.timeout, client.execute(request))
         .await
         .map_err(|_| "Upstream stopped responding".to_owned())?
         .map_err(|e| e.without_url().to_string())?;
