@@ -114,7 +114,7 @@ pub async fn try_handle(
                 obj.entry("cooldowns").or_insert(json!(true));
                 obj.entry("autoProbe").or_insert(json!(false));
                 obj.entry("failover").or_insert(json!(true));
-                obj.entry("allowDirect").or_insert(json!(true));
+                obj.entry("allowDirect").or_insert(json!(false));
                 obj.entry("maxConcurrent").or_insert(json!(0));
                 obj.entry("maxQueue").or_insert(json!(32));
                 obj.entry("queueWaitMs").or_insert(json!(0));
@@ -204,7 +204,7 @@ pub async fn try_handle(
             let allow_direct = public
                 .get("allowDirect")
                 .and_then(Value::as_bool)
-                .unwrap_or(true);
+                .unwrap_or(false);
             let rotate_on = public
                 .get("rotate")
                 .and_then(Value::as_bool)

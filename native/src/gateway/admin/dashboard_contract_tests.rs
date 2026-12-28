@@ -386,3 +386,79 @@ fn dashboard_login_and_key_windows_expire_independently() {
     assert_eq!(keys.retry_after_secs("2001:db8:0:1::1", now + 299_999), 1);
     assert_eq!(keys.retry_after_secs("2001:db8:0:1::1", now + 300_000), 0);
 }
+
+#[tokio::test]
+async fn dashboard_and_planner_agree_on_direct_backup_permission() {
+    let f = fixture().await;
+    crate::storage::update_settings(&f.state_dir, |s| {
+        s["routeId"] = json!("p");
+        s["routes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"p","kind":"proxy","enabled":true,"url":"http://127.0.0.1:9"}));
+        s.as_object_mut().unwrap().remove("allowDirect");
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    for (enabled, allowed) in [(true, false), (false, true), (true, true)] {
+        if allowed {
+            crate::storage::update_settings(&f.state_dir, |s| {
+                s["allowDirect"] = json!(true);
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .unwrap();
+            let response = f
+                .client
+                .post(format!("{}/admin/routes/toggle", f.base))
+                .bearer_auth("synthetic")
+                .json(&json!({"id":"direct","enabled":enabled}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+        }
+        let state = f
+            .client
+            .get(format!("{}/admin/state", f.base))
+            .bearer_auth("synthetic")
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        let s = crate::storage::load_settings(&f.state_dir).unwrap();
+        let plan = |p: &Value| {
+            crate::gateway::native_route_plan::plan(
+                &s,
+                p,
+                "openai",
+                0,
+                &std::sync::atomic::AtomicUsize::new(0),
+                "oa/text",
+                true,
+            )
+        };
+        let ids = plan(&Value::Null).unwrap();
+        assert_eq!(ids[0], "p");
+        assert_eq!(ids.contains(&"direct".to_owned()), enabled && allowed);
+        assert_eq!(plan(&json!({"routeId":"direct"})).is_ok(), enabled);
+        let backup = state["backup"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "direct")
+            .unwrap();
+        assert_eq!(state["settings"]["allowDirect"], allowed);
+        assert_eq!(backup["usable"], enabled && allowed);
+        assert_eq!(
+            state["routeInfo"]["direct"]["role"],
+            if enabled && allowed { "backup" } else { "off" }
+        );
+        if !enabled {
+            assert_eq!(backup["why"], "switched off");
+        }
+    }
+}
