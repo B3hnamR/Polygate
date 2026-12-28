@@ -434,6 +434,13 @@ use std::path::Path;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+fn gateway_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
+
 #[cfg(feature = "desktop")]
 pub fn origin(test: bool) -> &'static str {
     if test {
@@ -519,10 +526,7 @@ impl Gateway {
         native_keys::prepare(&state_dir)?;
         let keys = native_keys::KeyGate::default();
         let usage = Some((keys.clone(), state_dir.clone()));
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let client = gateway_client()?;
         let backend = Backend {
             address: address.into(),
             #[cfg(test)]

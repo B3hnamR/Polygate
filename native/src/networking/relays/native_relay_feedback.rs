@@ -82,7 +82,7 @@ impl Feedback {
                     return Err(reason);
                 };
                 return Err(format!(
-                    "The site sent the request to {destination} (HTTP {status}) instead of answering it. {reason}"
+                    "The site sent the request to {destination} (HTTP {status}) instead of answering it. The relay may be blocked. {reason}"
                 ));
             }
             return Err(reason);

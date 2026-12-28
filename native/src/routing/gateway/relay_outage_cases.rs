@@ -149,3 +149,46 @@ fn resting_relay_obeys_provider_restrictions_and_explicit_pins() {
     settings["failover"] = json!(false);
     assert!(plan(&settings, json!({}), "kilo").is_err());
 }
+
+#[tokio::test]
+async fn relay_redirect_is_not_followed_and_only_reports_public_destination() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let location = format!("{base}/blocked?private=example#token");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let calls = hits.clone();
+    let redirects = hits.clone();
+    let app = Router::new()
+        .route(
+            "/one",
+            post(move |headers: axum::http::HeaderMap| async move {
+                assert_eq!(headers["x-relay-key"], "fixture");
+                calls.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::FOUND, [("location", location)])
+            }),
+        )
+        .fallback(move || async move {
+            redirects.fetch_add(1, Ordering::SeqCst);
+            "unexpected redirect"
+        });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let key = json!({"id":"test","value":"pg-fixture","enabled":true});
+    let (st,_tmp)=make_test_state(json!({
+        "enabled":true,"routeId":"one","retries":0,"keys":[key],
+        "providers":[{"id":"own","kind":"openai","enabled":true,"baseUrl":"https://provider.invalid/v1"}],
+        "routes":[{"id":"one","kind":"relay","url":format!("{base}/one"),"enabled":true,"token":"fixture"}]
+    })).await;
+    let response = relay_policy_request(&st, &key, "own/fixture").await;
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(response.status(), 503);
+    let bytes = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap();
+    let message = String::from_utf8_lossy(&bytes);
+    assert!(
+        message.contains("127.0.0.1/blocked (HTTP 302)") && message.contains("may be blocked"),
+        "{message}"
+    );
+    assert!(!message.contains("private") && !message.contains("#token"));
+    server.abort();
+}

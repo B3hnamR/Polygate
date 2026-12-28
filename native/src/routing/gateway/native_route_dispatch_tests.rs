@@ -56,7 +56,7 @@ async fn make_test_state(settings: serde_json::Value) -> (StandaloneState, tempf
             started: Instant::now(),
             db,
             url: "http://127.0.0.1:1".into(),
-            client: reqwest::Client::new(),
+            client: super::gateway_client().unwrap(),
         },
         session_key: [0x22u8; 32],
         login_gate: Arc::new(Mutex::new(LoginGate::default())),
