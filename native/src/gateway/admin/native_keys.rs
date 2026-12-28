@@ -764,7 +764,12 @@ pub(super) struct Hold {
 
 impl Hold {
     pub fn settle(mut self, tokens: u64) {
-        self.close(tokens);
+        // A malformed usage total must not turn into a maximum-size debit.
+        self.close(if tokens > MAX_TOKENS {
+            self.allowance.unwrap_or(self.estimate)
+        } else {
+            tokens
+        });
     }
 
     fn close(&mut self, tokens: u64) {

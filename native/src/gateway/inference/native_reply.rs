@@ -153,7 +153,9 @@ impl Observer {
         if chunk["usage"].is_object() {
             let count = |field: &str| {
                 let n = chunk["usage"][field].as_f64()?;
-                (n >= 0.0).then(|| n.ceil() as u64)
+                (0.0..=super::tokens::MAX_TOKENS as f64)
+                    .contains(&n)
+                    .then(|| n.ceil() as u64)
             };
             let (input, output) = (count("prompt_tokens"), count("completion_tokens"));
             self.reported.input = self.reported.input.max(input.unwrap_or(0));

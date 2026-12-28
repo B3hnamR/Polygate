@@ -73,3 +73,108 @@ async fn fallback_reserves_its_own_output_default_after_a_paid_refusal() {
     assert_eq!(f.last()["model"], "text");
     assert_eq!(saved(&f)["used"], cost + 17);
 }
+
+#[tokio::test]
+async fn unsafe_provider_usage_cannot_consume_the_whole_key() {
+    let f = fixture().await;
+    set(&f, json!({"budget":1000}));
+    let ask = chat("oa/unsafe", json!({"max_tokens":40}));
+    let cost = normalized_input_tokens(&ask);
+    let (status, reply) = f.send(CHAT, ask).await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(saved(&f)["used"], cost + 1);
+    f.json(CHAT, chat("oa/text", json!({"max_tokens":40})))
+        .await;
+    assert_eq!(saved(&f)["used"], cost + 18);
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("x-api-key", SECRET.parse().unwrap());
+    let key = f.keys.authorize(&f.state_dir, &headers, false).unwrap();
+    let names = ("oa/text", "text");
+    let ask = json!({"max_tokens":9,"messages":[]});
+    let bound = native_allowance::bound("openai", names, 0, &ask, 1).unwrap();
+    f.keys
+        .reserve(&f.state_dir, &key, names, 1, Some(bound))
+        .unwrap()
+        .settle(u64::MAX);
+    assert_eq!(saved(&f)["used"], cost + 28);
+}
+
+#[tokio::test]
+async fn overrun_charges_observed_content_without_forwarding_the_excess() {
+    let f = fixture().await;
+    let ask = chat("oa/large", json!({"max_tokens":40,"stream":true}));
+    let cost = normalized_input_tokens(&ask);
+    set(&f, json!({"budget":cost+40}));
+    let (_, reply) = f.send(CHAT, ask).await;
+    assert!(!reply.contains(&"x".repeat(400)));
+    assert!(
+        reply.contains("insufficient_quota") && reply.contains("reserved token allowance"),
+        "{reply}"
+    );
+    assert_eq!(saved(&f)["used"], cost + 100);
+    assert_eq!(
+        f.keys
+            .replacing(|| axum::response::Response::default())
+            .status(),
+        200
+    );
+}
+
+#[tokio::test]
+async fn cancelled_stream_debits_partial_text_and_frees_the_unused_hold() {
+    let f = fixture().await;
+    let ask = chat("oa/pending", json!({"max_tokens":40,"stream":true}));
+    let cost = normalized_input_tokens(&ask);
+    set(&f, json!({"budget":2*(cost+40)}));
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let mut response = f
+            .client
+            .post(format!("{}{CHAT}", f.base))
+            .json(&ask)
+            .send()
+            .await
+            .unwrap();
+        let mut received = Vec::new();
+        while let Some(bytes) = response.chunk().await.unwrap() {
+            received.extend(bytes);
+            if String::from_utf8_lossy(&received).contains("partial") {
+                break;
+            }
+        }
+        assert!(String::from_utf8_lossy(&received).contains("partial"));
+        drop(response);
+        while f.keys.counts() != (0, 0) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(saved(&f)["used"], cost + 2);
+    f.json(CHAT, chat("oa/text", json!({"max_tokens":40})))
+        .await;
+    assert_eq!(saved(&f)["used"], cost + 19);
+}
+
+#[tokio::test]
+async fn multiple_choices_keep_the_full_hold_until_the_last_choice_finishes() {
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (release, proceed) = tokio::sync::oneshot::channel();
+    let f = super::super::native_protocol_tests::fixture_with_pause(Some((started, proceed))).await;
+    let ask = chat("oa/pair", json!({"max_tokens":40,"n":2}));
+    set(&f, json!({"budget":normalized_input_tokens(&ask)+80}));
+    let race = async {
+        let compete = async {
+            ready.await.unwrap();
+            refused(&f, ask.clone(), 429, "insufficient_quota").await;
+            assert_eq!(saved(&f)["used"].as_u64().unwrap_or_default(), 0);
+            release.send(()).unwrap();
+        };
+        let (answer, _) = tokio::join!(f.json(CHAT, ask.clone()), compete);
+        assert_eq!(answer["choices"].as_array().unwrap().len(), 2);
+    };
+    tokio::time::timeout(Duration::from_secs(8), race)
+        .await
+        .unwrap();
+    assert_eq!(saved(&f)["used"], 6);
+    assert_eq!(f.call_count(), 1);
+}

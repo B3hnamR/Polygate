@@ -99,7 +99,7 @@ fn refused_usage(raw: &str, estimate: u64) -> Usage {
     let count = |names: [&str; 2]| {
         names
             .into_iter()
-            .find_map(|name| parsed["usage"][name].as_u64())
+            .find_map(|name| parsed["usage"][name].as_u64().filter(|n| *n <= super::tokens::MAX_TOKENS))
     };
     Usage {
         input: count(["prompt_tokens", "input_tokens"]).unwrap_or(estimate),

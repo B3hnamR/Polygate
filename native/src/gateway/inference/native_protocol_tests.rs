@@ -41,6 +41,26 @@ fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
     let usage =
         json!({"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":6,"total_tokens":17}});
     match body["model"].as_str().unwrap() {
+        "unsafe" => sse(&[
+            json!({"choices":[{"index":0,"delta":{"content":"ok"}}]}),
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1e100,"completion_tokens":1e100}}),
+        ]),
+        "large" => sse(&[
+            json!({"choices":[{"index":0,"delta":{"content":"x".repeat(400)}}]}),
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+        ]),
+        "pending" => {
+            use futures_util::{StreamExt,stream};
+            let first = json!({"choices":[{"index":0,"delta":{"content":"partial"}}]});
+            let body = stream::once(async move {
+                Ok::<_,std::convert::Infallible>(format!("data: {first}\n\n"))
+            }).chain(stream::pending());
+            ([(header::CONTENT_TYPE, "text/event-stream")], axum::body::Body::from_stream(body)).into_response()
+        }
+        "pair" => sse(&[
+            json!({"choices":[{"index":0,"delta":{"content":"one"}},{"index":1,"delta":{"content":"two"}}]}),
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"},{"index":1,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":4}}),
+        ]),
         "temporary" => (StatusCode::SERVICE_UNAVAILABLE, r#"{"error":{"message":"temporary"}}"#).into_response(),
         "busy" => (
             StatusCode::TOO_MANY_REQUESTS,
@@ -203,6 +223,10 @@ async fn fixture_with_response(pause: Option<Pause>, responses: Option<String>) 
         "oa/tool",
         "oa/busy",
         "oa/temporary",
+        "oa/unsafe",
+        "oa/large",
+        "oa/pending",
+        "oa/pair",
         "qwenwork/tool",
         "opencode/tool",
     ];
