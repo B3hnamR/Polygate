@@ -240,7 +240,8 @@ tested('partial','holds_survive_minute_and_settle_once','token-reservation:64')
 tested('ported','concurrent_budget_and_rate_requests_only_bill_actual_usage','token-reservation:51')
 tested('covered','current_password_checks_share_login_failures_and_clear_only_on_commit','core:762')
 tested('partial','normalizes_socket_addresses','core:780')
-tested('difference','validates_paths_hosts_proxy_chain_and_password_rules','core:795')
+tested('ported','trusted_chain_counts_from_the_right_and_defaults_to_peer','core:795')
+tested('ported','copied_key_fields_are_not_admission_and_edits_revoke_identical_keys','mcp-revocation:199')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
@@ -265,9 +266,6 @@ const casesTable = cases.map(c=>{
   let verdict=decisions.get(c.id)
   if (c.params==='kilo' && /^catalog-reconciliation:(22|32|37)$/.test(c.id))
     verdict=[c.id.endsWith(':37')?'ported':'partial',kiloTest]
-  // JS object identity has no equivalent in a vault decoded on every request.
-  if(c.id.startsWith('mcp-revocation:') && (/(same-ID|\breplacement$)/.test(c.params)||c.id==='mcp-revocation:199'))
-    verdict=['difference','JS object identity vs persisted value equality. Identical replacements remain authorized in Rust.']
   if(!verdict && verifierOnly(c)) verdict=['covered','adapter_contracts + check-retired-contracts / '+c.checks.join(', ')]
   if (!verdict && c.checks.length) verdict=['partial','adapter_contracts / '+c.checks.map(f=>f+' ('+bindings.get(f)+')').join(', ')]
   if(!verdict && (/^(?:internal-bridge|test-isolation-regressions|vault-client):/.test(c.id)
