@@ -31,7 +31,7 @@ async fn rotation_keeps_the_dispatched_hold_and_settles_against_the_same_key_id(
     assert_eq!(next["enabled"], false);
     assert_eq!(
         f.keys
-            .replacing(|| axum::response::Response::default())
+            .replacing(axum::response::Response::default)
             .status(),
         200
     );
@@ -114,7 +114,7 @@ async fn overrun_charges_observed_content_without_forwarding_the_excess() {
     assert_eq!(saved(&f)["used"], cost + 100);
     assert_eq!(
         f.keys
-            .replacing(|| axum::response::Response::default())
+            .replacing(axum::response::Response::default)
             .status(),
         200
     );
@@ -228,7 +228,7 @@ async fn active_edits_release_holds_and_charge_only_surviving_keys() {
         assert_eq!(saved(&f)["used"], 17, "{edit}");
         assert_eq!(
             f.keys
-                .replacing(|| axum::response::Response::default())
+                .replacing(axum::response::Response::default)
                 .status(),
             200
         );
@@ -265,7 +265,7 @@ async fn broken_connection_charges_one_estimate_and_releases_capacity() {
     assert_eq!(saved(&f)["used"], cost);
     assert_eq!(
         f.keys
-            .replacing(|| axum::response::Response::default())
+            .replacing(axum::response::Response::default)
             .status(),
         200
     );
@@ -290,7 +290,7 @@ async fn invalid_local_endpoint_releases_the_hold_without_billing_input() {
     assert_eq!(saved(&f)["used"].as_u64().unwrap_or_default(), 0);
     assert_eq!(
         f.keys
-            .replacing(|| axum::response::Response::default())
+            .replacing(axum::response::Response::default)
             .status(),
         200
     );
