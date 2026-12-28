@@ -357,6 +357,20 @@ pub(super) fn plan(
             }) {
                 return Err(format!("Route {id} is switched off. Choose another route on the Providers page."));
             }
+            // Only explain a specific cooldown when it is the sole selected exit.
+            if let [id] = exp.as_slice()
+                && let Some(route) = routes_arr.and_then(|rows| rows.iter().find(|r| r["id"] == *id))
+                && carries(route, kind) && route["paused"] != true
+                && let Some(until) = route["cooldownUntil"].as_u64().filter(|&t| t > now)
+            {
+                let name = route["name"].as_str().filter(|s| !s.is_empty())
+                    .unwrap_or(if id == "direct" { "Direct connection" } else { id });
+                let seconds = (until / 1000) % 86400;
+                return Err(format!(
+                    "{name} is resting after errors until {:02}:{:02}:{:02} UTC ({} s remaining). Resume it on the Routes page.",
+                    seconds / 3600, seconds / 60 % 60, seconds % 60, (until - now).div_ceil(1000)
+                ));
+            }
             return Err(
                 "None of the routes chosen for this provider can take this request right now."
                     .to_owned(),
@@ -614,3 +628,7 @@ fn pinned_order_refusal_and_legacy_backup_scope() {
     let reason = list(&s, &single, "openai").unwrap_err();
     assert!(reason.contains("a is switched off") && reason.contains("Providers page"));
 }
+
+#[cfg(test)]
+#[path = "provider_plan_tests.rs"]
+mod provider_plan_tests;
