@@ -442,7 +442,7 @@ pub async fn try_handle(
                     "queue": { "active": active, "waiting": waiting },
                 },
                 "notices": unread_notices,
-                "server": { "platform": platform, "mode": "desktop" },
+                "server": { "platform": platform, "mode": super::DASHBOARD_MODE },
                 "version": env!("CARGO_PKG_VERSION"),
                 "label": "v2-Rust",
                 "runtime": "native-rust",

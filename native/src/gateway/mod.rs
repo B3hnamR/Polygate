@@ -23,6 +23,9 @@ mod attempt;
 mod aux_http;
 #[cfg(test)]
 mod aux_http_tests;
+pub(super) const DASHBOARD_MODE: &str = if cfg!(feature = "desktop") { "desktop" } else { "server" };
+#[path = "admin/backup_access.rs"]
+mod backup_access;
 #[path = "admin/backup_service.rs"]
 mod backup_service;
 #[path = "inference/bounds.rs"]

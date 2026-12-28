@@ -285,7 +285,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             StatusCode::OK,
             json!({
                 "authenticated": is_authed(&state, &headers),
-                "mode": "desktop",
+                "mode": super::DASHBOARD_MODE,
                 "passwordManagedByEnv": false,
             }),
         );
@@ -638,16 +638,24 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         )
     {
         // Usage totals must not be written over a backup that is being restored.
-        let response = if path == "/admin/backup/restore" {
-            let Ok(bytes) = axum::body::to_bytes(body, 16 * 1024 * 1024).await else {
+        let response = if matches!(path.as_str(), "/admin/backup/restore" | "/admin/backup/export") {
+            let restore = path == "/admin/backup/restore";
+            let limit = if restore { 16 * 1024 * 1024 } else { 1024 * 1024 };
+            let Ok(bytes) = axum::body::to_bytes(body, limit).await else {
                 return super::direct::json_response(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     json!({ "error": { "message": "Request body too large", "type": "invalid_request_error" } }),
                 );
             };
-            state
-                .keys
-                .replacing(|| admin_write::handle_backup_restore(&state.backend, &bytes))
+            let manager = cfg!(feature = "desktop") || is_bearer_manager(&state, &headers);
+            if !manager && let Err(reply) = super::backup_access::confirm(&state, &bytes, now_ms()) {
+                return *reply;
+            }
+            if restore {
+                state.keys.replacing(|| admin_write::handle_backup_restore(&state.backend, &bytes, manager))
+            } else {
+                return admin_write::handle_backup_export(&state.backend, &bytes);
+            }
         } else {
             super::direct::handle_post(&state.backend, &path, body).await
         };

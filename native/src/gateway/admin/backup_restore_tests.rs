@@ -123,3 +123,88 @@ async fn forbidden_backup_properties_leave_the_profile_and_vault_unchanged() {
         assert_eq!(std::fs::read(&file).unwrap(), bytes);
     }
 }
+
+#[test]
+fn remote_restore_keeps_local_programs_and_rejects_machine_setting_injection() {
+    let old = json!({"warp":{"helperPath":"current"},"mcp":{"servers":[{"id":"local","name":"here","transport":"stdio","command":"present"}]}});
+    let source = json!({"admin":{"epoch":8},"https":{"enabled":true},"warp":{"helperPath":"different"},
+    "mcp":{"servers":[
+        {"id":"import","name":"import","transport":"stdio","command":"fixture"},
+        {"id":"remote","name":"remote","transport":"http","url":"https://example.invalid","command":"ignored"},
+        {"id":"local","name":"collision","transport":"sse"},
+        {"id":"other","name":"here","transport":"sse"}
+    ]}});
+    for manager in [false, true] {
+        let mut next = source.clone();
+        super::super::backup_access::preserve_local(&mut next, &old, manager);
+        assert!(next.get("admin").is_none() && next.get("https").is_none());
+        if manager {
+            assert_eq!(next["mcp"], source["mcp"]);
+            assert_eq!(next["warp"]["helperPath"], "different");
+        } else {
+            assert_eq!(next["warp"]["helperPath"], "current");
+            let list = next["mcp"]["servers"].as_array().unwrap();
+            assert_eq!(list.len(), 2);
+            assert_eq!(list[0]["id"], "remote");
+            assert!(list[0].get("command").is_none());
+            assert_eq!(list[1], old["mcp"]["servers"][0]);
+        }
+    }
+}
+
+#[cfg(not(feature = "desktop"))]
+#[tokio::test]
+async fn server_cookie_requires_fresh_password_for_both_backup_actions() {
+    let f = fixture().await;
+    let client = reqwest::Client::new();
+    let login = client
+        .post(format!("{}/admin/login", f.base))
+        .json(&json!({"password":"synthetic"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login.status(), 200);
+    let cookie = login.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let call = |op: &str, data: Value| {
+        client
+            .post(format!("{}/admin/backup/{op}", f.base))
+            .header("cookie", cookie)
+            .json(&data)
+            .send()
+    };
+    for password in ["", "wrong"] {
+        let r = call("export", json!({"password":password,"passphrase":PASS}))
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 403);
+        assert!(r.text().await.unwrap().contains("dashboard password"));
+    }
+    let export = call("export", json!({"password":"synthetic","passphrase":PASS}))
+        .await
+        .unwrap();
+    assert_eq!(export.status(), 200);
+    let backup: Value = export.json().await.unwrap();
+    assert!(backup["content"]
+        .as_str()
+        .unwrap()
+        .contains("polygate-backup"));
+    let restore = call(
+        "restore",
+        json!({"content":backup["content"],"passphrase":PASS}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(restore.status(), 403);
+    let restore = call(
+        "restore",
+        json!({"password":"synthetic","content":backup["content"],"passphrase":PASS}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(restore.status(), 200);
+}

@@ -104,7 +104,7 @@ pub(super) fn try_handle(
             StatusCode::OK,
             json!({
                 "authenticated": true,
-                "mode": "desktop",
+                "mode": super::DASHBOARD_MODE,
                 "passwordManagedByEnv": false,
             }),
         ));
@@ -196,7 +196,7 @@ pub(super) async fn handle_post(backend: &Backend, path: &str, body: Body) -> Re
         "/admin/settings" => super::admin_write::handle_settings(backend, &bytes),
         "/admin/checklist/ack" => super::admin_write::handle_checklist_ack(backend, &bytes),
         "/admin/backup/export" => super::admin_write::handle_backup_export(backend, &bytes),
-        "/admin/backup/restore" => super::admin_write::handle_backup_restore(backend, &bytes),
+        "/admin/backup/restore" => super::admin_write::handle_backup_restore(backend, &bytes, true),
         _ => json_response(
             StatusCode::NOT_FOUND,
             json!({ "error": { "message": "Endpoint not found", "type": "invalid_request_error" } }),
@@ -264,7 +264,7 @@ mod tests {
             .unwrap();
         let data: serde_json::Value = serde_json::from_slice(&raw).unwrap();
         assert_eq!(data["authenticated"], true);
-        assert_eq!(data["mode"], "desktop");
+        assert_eq!(data["mode"], super::super::DASHBOARD_MODE);
 
         // Unauthenticated whoami falls through to worker cookie check
         assert!(try_handle(&backend, &Method::GET, "/admin/whoami", &HeaderMap::new()).is_none());

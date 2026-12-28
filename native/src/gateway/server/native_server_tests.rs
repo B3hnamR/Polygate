@@ -342,7 +342,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
         .await
         .unwrap();
     assert_eq!(dash["label"], "v2-Rust");
-    assert_eq!(dash["server"]["mode"], "desktop");
+    assert_eq!(dash["server"]["mode"], super::DASHBOARD_MODE);
     assert!(dash["models"].is_array());
     assert!(dash["logs"].is_array());
     assert!(dash["ready"]["issues"].is_array());
@@ -521,7 +521,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
             "state" => {
                 assert!(body["checks"].is_object());
                 assert!(body["routeInfo"].is_object());
-                assert_eq!(body["server"]["mode"], "desktop");
+                assert_eq!(body["server"]["mode"], super::DASHBOARD_MODE);
                 assert!(body["ready"]["checklist"].is_array());
             }
             "pool" => {

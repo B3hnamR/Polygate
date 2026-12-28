@@ -258,7 +258,7 @@ pub(super) fn handle_backup_export(backend: &Backend, raw: &[u8]) -> Response {
     }
 }
 
-pub(super) fn handle_backup_restore(backend: &Backend, raw: &[u8]) -> Response {
+pub(super) fn handle_backup_restore(backend: &Backend, raw: &[u8], manager: bool) -> Response {
     let body = match parse_body(raw) {
         Ok(b) => b,
         Err(resp) => return resp,
@@ -298,14 +298,8 @@ pub(super) fn handle_backup_restore(backend: &Backend, raw: &[u8]) -> Response {
             "Failed to snapshot existing settings",
         );
     }
-    // Preserve local dashboard password hash/salt and HTTPS config when restoring on this machine.
+    super::backup_access::preserve_local(&mut restored, previous.as_ref().unwrap_or(&Value::Null), manager);
     if let Some(obj) = restored.as_object_mut() {
-        if let Some(admin) = previous.as_ref().and_then(|p| p.get("admin")).cloned() {
-            obj.insert("admin".into(), admin);
-        }
-        if let Some(https) = previous.as_ref().and_then(|p| p.get("https")).cloned() {
-            obj.insert("https".into(), https);
-        }
         let routes = obj
             .entry("routes")
             .or_insert_with(|| Value::Array(Vec::new()));
@@ -420,7 +414,7 @@ mod tests {
         let backup = backup_service::create_backup(&legacy, pass, "2.0.0").unwrap();
         assert_eq!(backup["keys"], 2);
         let request = json!({"content": backup["content"], "passphrase": pass});
-        let response = handle_backup_restore(&backend, &serde_json::to_vec(&request).unwrap());
+        let response = handle_backup_restore(&backend, &serde_json::to_vec(&request).unwrap(), true);
         assert_eq!(response.status(), StatusCode::OK);
         let result = body_json(response).await;
         let saved = crate::storage::load_settings(&backend.state_dir).unwrap();
@@ -474,7 +468,7 @@ mod tests {
         let restore_req =
             serde_json::to_vec(&json!({ "content": content, "passphrase": "strong-passphrase" }))
                 .unwrap();
-        let restored = handle_backup_restore(&backend, &restore_req);
+        let restored = handle_backup_restore(&backend, &restore_req, true);
         assert_eq!(restored.status(), StatusCode::OK);
         let res_json = body_json(restored).await;
         assert_eq!(res_json["ok"], true);
