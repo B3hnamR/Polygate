@@ -30,17 +30,23 @@ async fn kilo_refresh_reconciles_only_successful_catalogs() {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let exit = Exit::Direct {};
     for case in ["error", "broken"] {
+        let error = sync_kilo_models_via_exit(
+            &client,
+            &exit,
+            &models,
+            &format!("{base}/{case}"),
+            None,
+            &[],
+        )
+        .await
+        .unwrap_err();
         assert!(
-            sync_kilo_models_via_exit(
-                &client,
-                &exit,
-                &models,
-                &format!("{base}/{case}"),
-                None,
-                &[]
-            )
-            .await
-            .is_err()
+            error.contains(if case == "broken" {
+                "invalid_entry"
+            } else {
+                "503"
+            }),
+            "{error}"
         );
         assert_eq!(models.get("kilo/old").unwrap().state, ModelState::Available);
         assert!(models.get("kilo/new").is_none());
@@ -73,12 +79,29 @@ async fn kilo_refresh_reconciles_only_successful_catalogs() {
         assert!(models.get("kilo/current").is_some());
     }
     assert_eq!(
-        sync_kilo_models_via_exit(&client, &exit, &models, &format!("{base}/empty"), None, &[])
-            .await
-            .unwrap(),
+        sync_kilo_models_via_exit(
+            &client,
+            &exit,
+            &models,
+            &format!("{base}/empty"),
+            None,
+            &["current".into()]
+        )
+        .await
+        .unwrap(),
         0
     );
     assert_eq!(models.all().len(), 1);
     assert!(models.get("other/keep").is_some());
+    // A completion arriving after retirement must not reinsert the old model.
+    models.record_outcome("kilo/current", 200, false, true, 0, 0.0, 100);
+    assert!(models.get("kilo/current").is_none());
+    sync_kilo_models_via_exit(&client, &exit, &models, &url, None, &[])
+        .await
+        .unwrap();
+    let restored = models.get("kilo/current").unwrap();
+    assert_eq!(restored.state, ModelState::Unchecked);
+    assert_eq!(restored.latency, 0);
+    assert_ne!(restored.priority, current.priority);
     server.abort();
 }
