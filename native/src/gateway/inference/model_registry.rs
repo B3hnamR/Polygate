@@ -167,6 +167,37 @@ impl ModelRegistry {
         keep.len()
     }
 
+    /// Compatible servers can return a partial catalog. Keep a recently
+    /// working model, and revive only rows marked missing by discovery.
+    pub(super) fn publish_compatible(&self, provider: &str, records: Vec<ModelRecord>,
+        selected: bool, authoritative: bool, now: u64) -> Result<usize, String> {
+        const ABSENT: &str = "Absent from latest provider catalog";
+        let mut guard = self.models.write().map_err(|_| "Model registry unavailable")?;
+        let mut keep = std::collections::HashSet::new();
+        for record in records {
+            keep.insert(record.id.clone());
+            if let Some(old) = guard.get_mut(&record.id)
+                && old.state == ModelState::Unavailable && old.error.as_deref() == Some(ABSENT) {
+                old.state = ModelState::Unchecked;
+                old.error = None;
+            }
+            Self::merge(&mut guard, record);
+        }
+        guard.retain(|id, m| {
+            if m.provider_id != provider || keep.contains(id) { return true; }
+            if selected { return false; }
+            // Same grace period as the frozen routing reconciliation contract.
+            let recent = m.state == ModelState::Available
+                && m.checked_at.saturating_add(7 * 86_400_000) > now;
+            if authoritative && !recent {
+                m.state = ModelState::Unavailable;
+                m.error = Some(ABSENT.into());
+            }
+            true
+        });
+        Ok(keep.len())
+    }
+
     fn merge(guard: &mut BTreeMap<String, ModelRecord>, mut record: ModelRecord) {
         record.score = coding_score(&record.id);
         record.state = ModelState::Unchecked;

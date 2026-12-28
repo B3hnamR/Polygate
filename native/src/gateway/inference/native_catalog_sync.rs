@@ -162,7 +162,7 @@ pub(super) async fn sync_openai_compat_models_via_exit(
                                 .and_then(Value::as_array)
                             {
                                 for entry in list {
-                                    if let Some(id) = entry.get("id").and_then(Value::as_str)
+                                    if let Some(id) = entry.get("id").and_then(Value::as_str).or_else(||entry.as_str())
                                         && !id.trim().is_empty()
                                         && seen.insert(id.to_owned())
                                     {
@@ -181,7 +181,7 @@ pub(super) async fn sync_openai_compat_models_via_exit(
                         }
                         Err(e) => upstream_err = Some(e.to_string()),
                     },
-                    Ok(resp) => upstream_err = Some(format!("HTTP {}", resp.status().as_u16())),
+                    Ok(resp) => upstream_err = Some(format!("Catalog HTTP {}", resp.status().as_u16())),
                     Err(e) => upstream_err = Some(e.to_string()),
                 }
             }
@@ -189,6 +189,7 @@ pub(super) async fn sync_openai_compat_models_via_exit(
         }
     }
 
+    let authoritative = !entries.is_empty();
     for mid in manual {
         if !mid.trim().is_empty() && seen.insert(mid.clone()) {
             entries.push((mid.clone(), mid.clone(),Value::Null));
@@ -196,18 +197,17 @@ pub(super) async fn sync_openai_compat_models_via_exit(
     }
 
     if entries.is_empty() {
-        return Err(upstream_err.unwrap_or_else(|| "Missing model list".to_owned()));
+        return Err(upstream_err.unwrap_or_else(|| "Provider returned an empty catalog. Existing models were kept.".to_owned()));
     }
 
-    let mut keep_ids = HashSet::new();
-    let mut count = 0usize;
+    let mut records = Vec::new();
     for (id, name,facts) in entries {
         if !is_selected(provider_id, &id, sel) {
             continue;
         }
         let full = format!("{provider_id}/{id}");
-        models.refresh(ModelRecord {
-            id: full.clone(),
+        records.push(ModelRecord {
+            id: full,
             provider_id: provider_id.to_owned(),
             upstream_id: id,
             name,
@@ -219,11 +219,8 @@ pub(super) async fn sync_openai_compat_models_via_exit(
             priority: 100,
             ..ModelRecord::default()
         });
-        keep_ids.insert(full);
-        count += 1;
     }
-    models.retain_provider_models(provider_id, &keep_ids);
-    Ok(count)
+    models.publish_compatible(provider_id, records, !sel.is_empty(), authoritative, super::native_keys::now_ms())
 }
 
 /// Discovers models for all enabled providers (or a single `provider_filter`) from `settings`.

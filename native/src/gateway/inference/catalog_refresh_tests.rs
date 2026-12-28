@@ -105,3 +105,86 @@ async fn kilo_refresh_reconciles_only_successful_catalogs() {
     assert_ne!(restored.priority, current.priority);
     server.abort();
 }
+
+#[tokio::test]
+async fn compatible_omissions_keep_recent_success_and_revive_absent_models() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new()
+        .route(
+            "/all/models",
+            get(|| async {
+                Json(json!({"data":[{"id":"a","name":"A","context_length":32000},"b"]}))
+            }),
+        )
+        .route(
+            "/part/models",
+            get(|| async { Json(json!({"data":[{"id":"a"}]})) }),
+        )
+        .route("/empty/models", get(|| async { Json(json!({"data":[]})) }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let models = ModelRegistry::default();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let sync = async |path: &str, manual: &[String]| {
+        sync_openai_compat_models_via_exit(
+            &client,
+            &Exit::Direct {},
+            &models,
+            "remote",
+            &format!("{base}/{path}"),
+            None,
+            None,
+            Some(manual),
+        )
+        .await
+    };
+    assert_eq!(sync("all", &[]).await.unwrap(), 2);
+    let mut a = models.get("remote/a").unwrap();
+    assert_eq!((a.name.as_str(), a.context), ("A", 32000));
+    a.priority = 7;
+    models.upsert(a);
+    assert!(
+        sync("empty", &[])
+            .await
+            .unwrap_err()
+            .contains("empty catalog")
+    );
+    for id in ["remote/a", "remote/b"] {
+        assert_eq!(models.get(id).unwrap().state, ModelState::Unchecked);
+    }
+    sync("part", &[]).await.unwrap();
+    let b = || models.get("remote/b").unwrap();
+    assert_eq!(b().state, ModelState::Unavailable);
+    assert!(b().error.unwrap().contains("Absent"));
+    assert_eq!(models.get("remote/a").unwrap().priority, 7);
+    sync("all", &[]).await.unwrap();
+    assert_eq!(b().state, ModelState::Unchecked);
+    assert!(b().error.is_none());
+    let now = crate::gateway::native_keys::now_ms();
+    for (age, expected) in [
+        (0, ModelState::Available),
+        (8 * 86_400_000, ModelState::Unavailable),
+    ] {
+        let mut row = b();
+        row.state = ModelState::Available;
+        row.checked_at = now - age;
+        models.upsert(row);
+        sync("part", &[]).await.unwrap();
+        assert_eq!(b().state, expected);
+        if age == 0 {
+            assert!(b().error.is_none());
+        }
+    }
+    sync("all", &[]).await.unwrap();
+    assert_eq!(sync("no-catalog", &["custom".into()]).await.unwrap(), 1);
+    assert!(models.get("remote/custom").is_some());
+    assert_eq!(b().state, ModelState::Unchecked);
+    assert!(
+        sync("no-catalog", &[])
+            .await
+            .unwrap_err()
+            .contains("Catalog HTTP 404")
+    );
+    assert_eq!(models.all().len(), 3);
+    server.abort();
+}
