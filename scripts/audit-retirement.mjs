@@ -265,6 +265,25 @@ tested('ported','refusal_usage_blocks_the_reduced_retry_before_dispatch','token-
 tested('ported','unrestricted_retry_is_bounded_and_unrelated_400_is_terminal','token-reservation:328 compatible-refusal:43')
 tested('ported','broken_connection_charges_one_estimate_and_releases_capacity','token-reservation:96')
 tested('ported','active_edits_release_holds_and_charge_only_surviving_keys','token-reservation:191')
+// Each of these fixtures injected a faulty response into a deleted TS-to-DLL
+// callback. No RPC, provider or wire response was the source of the bad data.
+const retiredCallbacks = {
+  'dashboard-session:15':'invalid byte count, exception or non-boolean validator',
+  'dashboard-throttle:22':'non-integer or negative DesktopGate callback',
+  'deepai-request-bridge:13':'substituted model, storage or stream flag from converter',
+  'freebuff-catalog-cache:31':'substituted handle or opening time from catalog callback',
+  'freebuff-native:21':'empty resolver or array instead of list envelope',
+  'mcp-dispatch:16':'forged server index or tool from resolver callback',
+  'mcp-native-batch:15':'forged method or notification promotion from planner',
+  'mcp-native-names:25':'duplicate, malformed or truncated callback name list',
+  'mcp-stream:47':'invalid decoder frame and TS close-once callback order',
+  'model-order:16':'invalid u32 output permutation from injected ranker',
+  'provider-payload:19':'substituted model, stream, messages or output from converter'
+}
+for (const [id,reason] of Object.entries(retiredCallbacks)) {
+  if (!cases.some(c=>c.id===id) || decisions.has(id)) throw Error('Invalid callback case '+id)
+  decisions.set(id,['obsolete','Retired TS/DLL boundary only / '+reason])
+}
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
