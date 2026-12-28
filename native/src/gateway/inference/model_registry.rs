@@ -115,6 +115,7 @@ fn default_priority() -> i64 {
 
 #[derive(Default)]
 pub struct ModelRegistry {
+    pub(super) refreshes: super::catalog_generation::Refreshes,
     catalog_errors: RwLock<BTreeMap<String,String>>,
     models: RwLock<BTreeMap<String, ModelRecord>>,
 }
@@ -261,6 +262,7 @@ impl ModelRegistry {
     }
 
     pub fn remove_provider(&self, provider_id: &str) -> usize {
+        self.refreshes.invalidate(provider_id);
         let Ok(mut guard) = self.models.write() else {
             return 0;
         };

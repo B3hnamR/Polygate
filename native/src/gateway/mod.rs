@@ -106,6 +106,8 @@ mod metering;
 mod model_loopback;
 #[path = "inference/model_registry.rs"]
 mod model_registry;
+#[path = "inference/catalog_generation.rs"]
+mod catalog_generation;
 #[path = "admin/native_admin_ext.rs"]
 mod native_admin_ext;
 #[path = "server/native_acme.rs"]

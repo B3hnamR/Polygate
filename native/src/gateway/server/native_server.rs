@@ -725,6 +725,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned();
+                state.models.refreshes.invalidate(&id);
                 if let Some(obj) = saved.as_object_mut()
                     && obj
                         .get("apiKey")

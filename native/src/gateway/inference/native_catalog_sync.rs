@@ -108,6 +108,7 @@ pub(super) async fn sync_kilo_models_via_exit(
     api_key: Option<&str>,
     selected: &[String],
 ) -> Result<usize, String> {
+    let pending = models.refreshes.begin("kilo");
     let found = kilo_service::fetch_catalog_via_exit(client, exit, base_url, api_key).await?;
     let records = found.iter()
         .filter(|m| is_selected("kilo", &m.id, selected))
@@ -125,7 +126,7 @@ pub(super) async fn sync_kilo_models_via_exit(
             ..ModelRecord::default()
         })
         .collect();
-    Ok(models.replace_catalog("kilo", records))
+    pending.publish(|| Ok(models.replace_catalog("kilo", records)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -139,6 +140,7 @@ pub(super) async fn sync_openai_compat_models_via_exit(
     selected: Option<&[String]>,
     manual_models: Option<&[String]>,
 ) -> Result<usize, String> {
+    let pending = models.refreshes.begin(provider_id);
     let manual = manual_models.unwrap_or(&[]);
     let sel = selected.unwrap_or(&[]);
     let mut entries: Vec<(String, String,Value)> = Vec::new();
@@ -220,7 +222,7 @@ pub(super) async fn sync_openai_compat_models_via_exit(
             ..ModelRecord::default()
         });
     }
-    models.publish_compatible(provider_id, records, !sel.is_empty(), authoritative, super::native_keys::now_ms())
+    pending.publish(|| models.publish_compatible(provider_id, records, !sel.is_empty(), authoritative, super::native_keys::now_ms()))
 }
 
 /// Discovers models for all enabled providers (or a single `provider_filter`) from `settings`.

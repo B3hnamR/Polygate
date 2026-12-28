@@ -220,3 +220,120 @@ fn refresh_keeps_learned_limits_and_ranking_without_freezing_advertised_limits()
     models.refresh(row(8192));
     assert_eq!(models.get("sample/old").unwrap().output, 8192);
 }
+
+#[tokio::test]
+async fn overlapping_discoveries_and_dashboard_edits_discard_stale_responses() {
+    use crate::gateway::native_protocol_tests::fixture;
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+    let f = fixture().await;
+    let models = &f.state.models;
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (a, b) = (entered.clone(), release.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new()
+        .route(
+            "/slow/models",
+            get(move || async move {
+                a.notify_one();
+                b.notified().await;
+                Json(json!({"data":[{"id":"stale"},{"id":"text","maxOutput":8192}]}))
+            }),
+        )
+        .route(
+            "/fast/models",
+            get(|| async { Json(json!({"data":["latest"]})) }),
+        )
+        .route(
+            "/invalid/models",
+            get(|| async { Json(json!({"data":[null,{}]})) }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let sync = async |path: &str| {
+        sync_openai_compat_models_via_exit(
+            &f.state.backend.client,
+            &Exit::Direct {},
+            models,
+            "oa",
+            &format!("{base}/{path}"),
+            None,
+            None,
+            None,
+        )
+        .await
+    };
+    let original = models.get("oa/text").unwrap();
+    assert!(sync("invalid").await.unwrap_err().contains("empty catalog"));
+    assert_eq!(models.get("oa/text").unwrap().state, original.state);
+    for action in ["edit", "newer", "route", "delete"] {
+        let change = async {
+            entered.notified().await;
+            match action {
+                "newer" => assert_eq!(sync("fast").await.unwrap(), 1),
+                "delete" => {
+                    models.remove_provider("oa");
+                }
+                _ => {
+                    let mut patch = json!({"id":"oa","kind":"openai","name":"Fixture","baseUrl":format!("{base}/slow")});
+                    if action == "edit" {
+                        patch["selected"] = json!(["text"]);
+                    } else {
+                        patch["routes"] = json!({"ids":["direct"]});
+                    }
+                    let res = f
+                        .client
+                        .post(format!("{}/admin/providers", f.base))
+                        .bearer_auth("synthetic")
+                        .json(&patch)
+                        .send()
+                        .await
+                        .unwrap();
+                    assert_eq!(res.status(), 200, "{}", res.text().await.unwrap());
+                }
+            }
+            release.notify_one();
+        };
+        let (result, _) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(sync("slow"), change)
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.unwrap(), 0);
+        assert!(models.get("oa/stale").is_none());
+        if action == "edit" {
+            assert_eq!(models.get("oa/text").unwrap().state, original.state);
+        }
+        if action == "newer" {
+            assert!(models.get("oa/latest").is_some());
+        }
+        if action == "delete" {
+            assert!(models.get("oa/text").is_none());
+        }
+    }
+    models.upsert(original);
+    let learn = async {
+        entered.notified().await;
+        models.learn_output("oa/text", "text", 1024);
+        models.upsert(ModelRecord {
+            id: "oa/old".into(),
+            provider_id: "oa".into(),
+            upstream_id: "old".into(),
+            state: ModelState::Available,
+            checked_at: crate::gateway::native_keys::now_ms(),
+            ..Default::default()
+        });
+        release.notify_one();
+    };
+    let (result, _) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(sync("slow"), learn)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap(), 2);
+    assert_eq!(models.get("oa/text").unwrap().output, 1024);
+    assert_eq!(models.get("oa/old").unwrap().state, ModelState::Available);
+    assert!(models.get("oa/stale").is_some());
+    server.abort();
+}
