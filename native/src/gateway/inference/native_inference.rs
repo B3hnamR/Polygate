@@ -705,6 +705,21 @@ pub(super) async fn handle(
                     skipped_models.push(model.id.clone());
                     break;
                 }
+                RouteSendOutcome::RelayError { message, outage } => {
+                    // A platform page proves nothing about the model. Never retry
+                    // a suspended deployment or debit the client for its error.
+                    attempt.record_inner(503, &message, Usage::default(), true);
+                    let standby = route_ids.get(route_idx).filter(|id|
+                        super::native_route_plan::may_advance(&settings,config,id,false));
+                    if let (Some(reason), Some(next)) = (outage, standby) {
+                        reason.rest(root, &settings, candidate_route, next, now_ms());
+                    }
+                    last = Refusal::new(StatusCode::SERVICE_UNAVAILABLE,"route_unavailable",message);
+                    if standby.is_some() { continue; }
+                    log.lock().unwrap_or_else(|e|e.into_inner()).skip(&model.id,last.status.as_u16(),&last.message);
+                    skipped_models.push(model.id.clone());
+                    break;
+                }
                 RouteSendOutcome::Failed {
                     message,
                     route_label,

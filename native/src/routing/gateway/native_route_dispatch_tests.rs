@@ -329,7 +329,7 @@ async fn surfshark_clean_canary_does_not_mark_locations_spent_and_caps_retries()
             assert!(message.contains("is working (a small check passed)"), "unexpected: {message}");
         }
         RouteSendOutcome::Stream { .. } => panic!("expected refusal"),
-        RouteSendOutcome::Failed { message, .. } => panic!("unexpected failure: {message}"),
+        RouteSendOutcome::RelayError { message, .. } | RouteSendOutcome::Failed { message, .. } => panic!("unexpected failure: {message}"),
     }
     let total_hits: usize = hits.iter().map(|h| h.load(Ordering::SeqCst)).sum();
     let total_canaries: usize = canaries.iter().map(|c| c.load(Ordering::SeqCst)).sum();
@@ -480,7 +480,7 @@ async fn surfshark_live_request_tries_all_connected_locations_and_marks_spent_un
             assert_eq!(region.as_deref(), Some("de-fra"));
         }
         RouteSendOutcome::Refused { message, .. } => panic!("unexpected refusal: {message}"),
-        RouteSendOutcome::Failed { message, .. } => panic!("unexpected failure: {message}"),
+        RouteSendOutcome::RelayError { message, .. } | RouteSendOutcome::Failed { message, .. } => panic!("unexpected failure: {message}"),
     }
     // Round-robin starts at de-ber (429 -> marked spent), skips straight to de-fra (200 OK),
     // and stops as soon as a working location answers.
@@ -565,7 +565,7 @@ async fn surfshark_reports_clean_error_when_every_connected_location_is_spent() 
             assert!(!message.contains('{'));
         }
         RouteSendOutcome::Stream { .. } => panic!("expected refusal"),
-        RouteSendOutcome::Failed { message, .. } => panic!("unexpected failure: {message}"),
+        RouteSendOutcome::RelayError { message, .. } | RouteSendOutcome::Failed { message, .. } => panic!("unexpected failure: {message}"),
     }
     // Each location receives 1 real request + 1 canary confirmation request.
     assert_eq!(h1.load(Ordering::SeqCst), 2);
@@ -576,3 +576,5 @@ include!("route_parity_cases.rs");
 include!("relay_policy_cases.rs");
 
 include!("vpn_probe_cases.rs");
+
+include!("relay_outage_cases.rs");

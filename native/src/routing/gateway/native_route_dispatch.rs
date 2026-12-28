@@ -191,6 +191,10 @@ pub(super) enum RouteSendOutcome {
         route_label: String,
         region: Option<String>,
     },
+    RelayError {
+        message: String,
+        outage: Option<super::platform_outage::Outage>,
+    },
     Failed {
         message: String,
         route_label: String,
@@ -305,6 +309,10 @@ pub(super) async fn send_on_route(
                 region: None,
             }
         }
+        Err(message) if feedback.platform_status.is_some() => RouteSendOutcome::RelayError {
+            message,
+            outage: feedback.outage,
+        },
         Err(message) => RouteSendOutcome::Failed {
             message,
             route_label: route,

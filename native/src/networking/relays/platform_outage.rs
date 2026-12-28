@@ -73,3 +73,50 @@ impl Outage {
         None
     }
 }
+
+impl Outage {
+    // Only rest a selected relay while a permitted standby can take over.
+    // Re-read the route identity under the settings writer lock. A response
+    // from an old deployment must never disable its replacement.
+    pub fn rest(
+        self,
+        root: &std::path::Path,
+        snapshot: &serde_json::Value,
+        id: &str,
+        standby: &str,
+        now: u64,
+    ) {
+        let Some(old) = snapshot["routes"]
+            .as_array()
+            .and_then(|a| a.iter().find(|r| r["id"] == id && r["kind"] == "relay"))
+        else {
+            return;
+        };
+        let _ = crate::storage::update_settings(root, |settings| {
+            let routes = settings["routes"].as_array_mut().ok_or(())?;
+            if !routes.iter().any(|r| {
+                r["id"] == standby
+                    && r["id"] != id
+                    && r["enabled"] != false
+                    && r["paused"] != true
+                    && r["cooldownUntil"].as_u64().unwrap_or_default() <= now
+            }) {
+                return Err(());
+            }
+            let row = routes.iter_mut().find(|r| r["id"] == id).ok_or(())?;
+            if ["kind", "url", "token", "enabled"]
+                .iter()
+                .any(|k| row[*k] != old[*k])
+            {
+                return Err(());
+            }
+            let until = self.until(now);
+            if row["cooldownUntil"].as_u64().unwrap_or_default() >= until {
+                return Err(());
+            }
+            row["cooldownUntil"] = until.into();
+            row["status"] = self.message().into();
+            Ok(())
+        });
+    }
+}
