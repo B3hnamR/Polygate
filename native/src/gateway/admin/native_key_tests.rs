@@ -461,3 +461,6 @@ mod attempt_accounting_tests;
 
 #[path = "output_retry_tests.rs"]
 mod output_retry_tests;
+
+#[path = "stream_debit_tests.rs"]
+mod stream_debit_tests;

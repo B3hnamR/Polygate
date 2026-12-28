@@ -40,6 +40,9 @@ fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
     assert_eq!(body["stream"], true);
     let usage =
         json!({"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":6,"total_tokens":17}});
+    if body["model"] == "text" && let Some(scenario) = body["messages"][0]["content"].as_str().and_then(|v| v.strip_prefix("meter/")) {
+        return metering_fixture::reply(scenario);
+    }
     match body["model"].as_str().unwrap() {
         "model-only" => (StatusCode::TOO_MANY_REQUESTS,axum::Json(json!({"error":{"scope":"model"}}))).into_response(),
         "unknown-limit" => (StatusCode::TOO_MANY_REQUESTS,"busy").into_response(),
@@ -559,3 +562,6 @@ async fn responses_upstream_requires_a_terminal_for_stream_and_collection() {
 
 #[path = "activity_protocol_tests.rs"]
 mod activity_protocol_tests;
+
+#[path = "metering_fixture.rs"]
+mod metering_fixture;

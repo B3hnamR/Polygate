@@ -1,0 +1,135 @@
+use super::*;
+
+fn metered(scenario: &str, stream: bool) -> Value {
+    let mut body = chat("oa/text", json!({"stream":stream,"max_tokens":500}));
+    body["messages"][0]["content"] = json!(format!("meter/{scenario}"));
+    if scenario == "one-of-two" {
+        body["n"] = json!(2);
+    }
+    body
+}
+
+#[tokio::test]
+async fn usage_debits_only_answer_fields_and_accepts_explicit_terminal_zero() {
+    let f = fixture().await;
+    set(&f, json!({"budget":10000}));
+    let mut total = 0;
+    for (scenario, stream, output) in [
+        ("metadata", true, 6),
+        ("metadata", true, 6),
+        ("collected", false, 2),
+        ("zero", true, 0),
+    ] {
+        let body = metered(scenario, stream);
+        if output != 0 {
+            total += normalized_input_tokens(&body) + output;
+        }
+        let (status, result) = f.send(CHAT, body).await;
+        assert_eq!(status, 200, "{result}");
+        assert_eq!(saved(&f)["used"], total, "{scenario}");
+    }
+    assert_eq!(saved(&f)["requests"], 4);
+}
+
+#[tokio::test]
+async fn only_complete_final_usage_replaces_observed_estimates() {
+    for scenario in ["final", "early", "partial", "incomplete", "one-of-two"] {
+        let f = fixture().await;
+        set(&f, json!({"budget":10000}));
+        let body = metered(scenario, true);
+        let expected = match scenario {
+            "final" => 5,
+            "incomplete" => 800,
+            _ => normalized_input_tokens(&body) + 100,
+        };
+        let (status, result) = f.send(CHAT, body).await;
+        assert_eq!(status, 200, "{result}");
+        assert_eq!(saved(&f)["used"], expected, "{scenario}");
+    }
+}
+
+#[tokio::test]
+async fn cancelled_answers_debit_both_limits_once_per_attempt() {
+    for scenario in ["cancel", "cancel-early"] {
+        let f = fixture().await;
+        set(&f, json!({"budget":10000,"tpm":10000}));
+        let body = metered(scenario, true);
+        let cost = normalized_input_tokens(&body) + 100;
+        for i in 1..=3 {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                let mut response = f
+                    .client
+                    .post(format!("{}{CHAT}", f.base))
+                    .json(&body)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 200);
+                let mut bytes = Vec::new();
+                while !String::from_utf8_lossy(&bytes).contains(&"x".repeat(400)) {
+                    bytes.extend(response.chunk().await.unwrap().unwrap());
+                }
+                drop(response);
+                while f.keys.counts() != (0, 0) || f.state.metrics.recent_logs(5).len() < i {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            let logs = f.state.metrics.recent_logs(5);
+            assert!(
+                logs.iter()
+                    .all(|row| row.status == 499 && row.output_tokens == 100)
+            );
+            assert_eq!(saved(&f)["used"], i as u64 * cost);
+            assert_eq!(saved(&f)["requests"], i);
+        }
+        set(&f, json!({"tpm":cost*3}));
+        refused(
+            &f,
+            chat("oa/text", json!({"max_tokens":1})),
+            429,
+            "rate_limit_error",
+        )
+        .await;
+        set(&f, json!({"tpm":0,"budget":cost*3}));
+        refused(
+            &f,
+            chat("oa/text", json!({"max_tokens":1})),
+            429,
+            "insufficient_quota",
+        )
+        .await;
+        assert_eq!(f.call_count(), 3);
+    }
+}
+
+#[tokio::test]
+async fn next_waiter_sees_previous_charge_before_dispatch() {
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (release, proceed) = tokio::sync::oneshot::channel();
+    let f = super::super::native_protocol_tests::fixture_with_pause(Some((started, proceed))).await;
+    let ask = chat("oa/text", json!({"max_tokens":40}));
+    set(
+        &f,
+        json!({"limit":1,"budget":normalized_input_tokens(&ask)+40}),
+    );
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let next = async {
+            ready.await.unwrap();
+            refused(&f, ask.clone(), 429, "insufficient_quota").await;
+        };
+        let resume = async {
+            while f.keys.counts() != (1, 1) {
+                tokio::task::yield_now().await;
+            }
+            release.send(()).unwrap();
+        };
+        tokio::join!(f.json(CHAT, ask.clone()), next, resume);
+    })
+    .await
+    .unwrap();
+    assert_eq!(saved(&f)["requests"], 2);
+    assert_eq!(saved(&f)["used"], 17);
+    assert_eq!(f.call_count(), 1);
+}
