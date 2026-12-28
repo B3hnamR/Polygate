@@ -249,6 +249,9 @@ pub(super) fn plan(
         .as_ref()
         .is_some_and(|ids| ids.iter().all(|id| paused_set.contains(id)))
     {
+        if let Some(name) = config["name"].as_str().filter(|name| !name.trim().is_empty()) {
+            return Err(format!("Every route of {name} is paused. Resume a route in Routing."));
+        }
         return Err("Every provider route is paused. Resume a route in Routing.".into());
     }
     if kind == "zai" && settings.pointer("/zai/poolMode").and_then(Value::as_str) == Some("single")
