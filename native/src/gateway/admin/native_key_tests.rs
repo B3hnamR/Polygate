@@ -256,6 +256,8 @@ async fn waiting_requests_start_in_turn_or_give_up() {
     );
     let full = gate.admit(&key, &patient, long).await.err().unwrap();
     assert_eq!(full.kind, "queue_full");
+    assert_eq!((full.status.as_u16(), full.retry_after), (429, 3));
+    assert_eq!(late.status.as_u16(), 429);
     drop(first);
     let second = waiting.await.unwrap();
     drop(second);
@@ -450,3 +452,6 @@ async fn concurrent_budget_and_rate_requests_only_bill_actual_usage() {
         assert_eq!(saved(&f)["used"], 34);
     }
 }
+
+#[path = "queued_key_tests.rs"]
+mod queued_key_tests;
