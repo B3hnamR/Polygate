@@ -93,3 +93,20 @@ async fn relay_preserves_protocol_across_line_endings() {
         }
     }
 }
+
+#[test]
+fn split_crlf_and_unterminated_done_are_observed_exactly_once() {
+    let mut observer = Observer::new(1, None);
+    let mut out = observer.push(b"data: {\"a\":1}\r");
+    out.extend(observer.push(b"\n\r\ndata: [DONE]"));
+    assert!(!observer.done);
+    out.extend(observer.end());
+    assert!(observer.done);
+    assert_eq!(out, b"data: {\"a\":1}\n\ndata: [DONE]\n\n");
+    assert!(observer.end().is_empty());
+
+    let mut observer = Observer::new(1, None);
+    let mut out = observer.push(b"data: x\n\n");
+    out.extend(observer.push(b"data: y\n\n"));
+    assert_eq!(out, b"data: x\n\ndata: y\n\n");
+}

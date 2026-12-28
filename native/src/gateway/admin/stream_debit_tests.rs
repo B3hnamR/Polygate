@@ -158,3 +158,40 @@ async fn limited_keys_refuse_unbounded_sessions_and_reserve_default_output() {
         assert_eq!(f.call_count(), 0);
     }
 }
+
+#[tokio::test]
+async fn cancelling_queued_inference_does_not_consume_the_active_hold() {
+    use crate::gateway::native_inference as inference;
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (release, proceed) = tokio::sync::oneshot::channel();
+    let f = super::super::native_protocol_tests::fixture_with_pause(Some((started, proceed))).await;
+    let ask = chat("oa/text", json!({"max_tokens":40}));
+    set(&f, json!({"budget":1000,"limit":1}));
+    let cancel = async {
+        ready.await.unwrap();
+        let key = ClientKey::read(&saved(&f));
+        let headers = axum::http::HeaderMap::new();
+        let pending = inference::handle(
+            &f.state, inference::Protocol::route(CHAT).unwrap(), key, &headers,
+            axum::body::Body::from(ask.to_string()),
+        );
+        tokio::select! {
+            result = pending => panic!("unexpected status {}", result.status()),
+            _ = async {
+                while f.keys.counts() != (1, 1) {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+        assert_eq!(f.keys.counts(), (1, 0));
+        assert_eq!(saved(&f)["used"].as_u64().unwrap_or_default(), 0);
+        release.send(()).unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(f.json(CHAT, ask.clone()), cancel);
+    }).await.unwrap();
+    assert_eq!(f.keys.counts(), (0, 0));
+    assert_eq!(saved(&f)["used"], 17);
+    assert_eq!(f.call_count(), 1);
+    assert_eq!(f.keys.replacing(axum::response::Response::default).status(), 200);
+}
