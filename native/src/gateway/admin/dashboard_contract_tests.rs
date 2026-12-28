@@ -321,3 +321,68 @@ async fn scoped_keys_from_admin_crud_enforce_limits_and_rotation() {
         );
     }
 }
+
+#[test]
+fn dashboard_cookie_matches_legacy_vectors_at_expiry_and_revocation() {
+    use crate::gateway::dashboard_auth::{check_session, issue_session};
+    // Independent Node createHmac fixtures from the retired session contract.
+    let key = [7; 32];
+    let expiry = 1_900_000_000_000;
+    for (epoch, tag) in [
+        (
+            0,
+            "268091b5beb5c9d88248fa1623f2038461dd5de5599e58f5bd2d75d6720b2118",
+        ),
+        (
+            1,
+            "b1eea82d2615e1985587184196d43ef31b66b25d5959dd585fe18ba72ae62e9a",
+        ),
+        (
+            123456,
+            "f07210d1f76ccf76dc356d13f9874ce10bf49fbd29a0ca9615e5f4a5e38c69b4",
+        ),
+    ] {
+        let value = format!("{expiry}.{epoch}.{tag}");
+        assert_eq!(issue_session(&key, expiry, epoch), value);
+        assert!(check_session(&key, &value, expiry - 1, epoch));
+        assert!(!check_session(&key, &value, expiry, epoch));
+        assert!(!check_session(&key, &value, expiry - 1, epoch + 1));
+        assert!(!check_session(&[8; 32], &value, expiry - 1, epoch));
+        assert!(!check_session(
+            &key,
+            &format!("{value}.extra"),
+            expiry - 1,
+            epoch
+        ));
+        assert!(!check_session(
+            &key,
+            &format!("0{value}"),
+            expiry - 1,
+            epoch
+        ));
+    }
+}
+
+#[test]
+fn dashboard_login_and_key_windows_expire_independently() {
+    use crate::gateway::dashboard_auth::LoginGate;
+    let mut login = LoginGate::default();
+    let mut keys = LoginGate::new(30, 300_000, 5000);
+    let now = 1_900_000_000_000;
+    let ip = "192.0.2.7";
+    for _ in 0..5 {
+        assert_eq!(login.retry_after_secs(ip, now), 0);
+        login.fail(ip, now);
+    }
+    assert_eq!(login.retry_after_secs("::ffff:192.0.2.7", now), 600);
+    assert_eq!(keys.retry_after_secs(ip, now), 0);
+    for _ in 0..30 {
+        keys.fail("2001:db8:0:1::1", now);
+    }
+    assert_eq!(keys.retry_after_secs("2001:db8:0:1::2", now), 300);
+    assert_eq!(keys.retry_after_secs("2001:db8:0:2::1", now), 0);
+    login.clear(ip);
+    assert_eq!(login.retry_after_secs(ip, now), 0);
+    assert_eq!(keys.retry_after_secs("2001:db8:0:1::1", now + 299_999), 1);
+    assert_eq!(keys.retry_after_secs("2001:db8:0:1::1", now + 300_000), 0);
+}
