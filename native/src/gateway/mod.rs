@@ -42,6 +42,7 @@ mod compatible_refusal;
 #[path = "inference/output_retry.rs"]
 mod output_retry;
 mod compatible_exit;
+mod local_host;
 #[cfg(test)]
 mod compatible_tests;
 #[cfg(test)]

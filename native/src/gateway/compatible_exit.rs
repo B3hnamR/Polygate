@@ -28,10 +28,7 @@ impl Exit {
         let relay = Url::parse(url).map_err(|_| StatusCode::BAD_REQUEST)?;
         let host = target.domain().ok_or(StatusCode::BAD_REQUEST)?;
         if target.scheme() != "https"
-            || host == "localhost"
-            || [".localhost", ".local", ".internal", ".lan"]
-                .iter()
-                .any(|suffix| host.ends_with(*suffix))
+            || super::local_host::is_local(host)
             || !matches!(relay.scheme(), "http" | "https")
             || !relay.username().is_empty()
             || relay.password().is_some()
@@ -99,7 +96,7 @@ mod tests {
             key: None,
             avoid: None,
         };
-        for url in ["https://api.example.org/v1", "https://models.corp.example.com:8443/x"] {
+        for url in ["https://api.example.org/v1", "https://models.corp.example.com:8443/x", "https://opencode.ai/zen/v1"] {
             let mut target = Url::parse(url).unwrap();
             let headers = relay.relay(&mut target).unwrap().unwrap();
             assert_eq!(format!("{}{}", headers["x-relay-target"].to_str().unwrap(), headers["x-relay-path"].to_str().unwrap()), url);
@@ -108,7 +105,8 @@ mod tests {
         for url in [
             "http://api.example.org/v1", "https://127.0.0.1/v1", "https://192.168.1.5:9000",
             "https://[::1]/v1", "https://localhost:3000", "https://box.local/v1",
-            "https://db.internal", "https://nas.lan",
+            "https://db.internal", "https://nas.lan", "https://localhost./v1",
+            "https://printer.home.arpa./", "https://box.local./", "https://intranet/",
         ] {
             let mut target = Url::parse(url).unwrap();
             assert!(relay.relay(&mut target).is_err(), "{url}");

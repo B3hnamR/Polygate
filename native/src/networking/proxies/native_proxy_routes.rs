@@ -28,30 +28,12 @@ fn ok_json(v: Value) -> Response {
 }
 
 fn is_private_host(host: &str) -> bool {
-    let h = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
-    if h.is_empty() {
-        return true;
-    }
+    let h = host.trim().trim_end_matches('.').trim_matches(['[', ']']).to_ascii_lowercase();
     #[cfg(test)]
     if h == "127.0.0.1" || h == "::1" || h == "localhost" {
         return false;
     }
-    if h == "localhost" || h.ends_with(".local") {
-        return true;
-    }
-    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
-        return match ip {
-            std::net::IpAddr::V4(v4) => {
-                v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_multicast()
-            }
-            std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || v6.is_multicast(),
-        };
-    }
-    false
+    super::local_host::is_local(&h)
 }
 
 fn normalize_proxy_candidate(raw: &str, default_proto: &str) -> String {
