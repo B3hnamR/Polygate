@@ -166,3 +166,158 @@ async fn metrics_and_prometheus_require_dashboard_credentials() {
         text.contains("# TYPE polygate_requests_24h gauge") && text.contains("polygate_ready 1")
     );
 }
+
+#[tokio::test]
+async fn scoped_keys_from_admin_crud_enforce_limits_and_rotation() {
+    let f = fixture().await;
+    let edit = |suffix: &str, body: Value| {
+        f.client
+            .post(format!("{}/admin/keys{suffix}", f.base))
+            .bearer_auth("synthetic")
+            .json(&body)
+            .send()
+    };
+    let ask = chat("oa/text", json!({"max_tokens":40}));
+    let invoke = |key: &Value, body: &Value| {
+        f.client
+            .post(format!("{}{CHAT}", f.base))
+            .bearer_auth(key["value"].as_str().unwrap())
+            .json(body)
+            .send()
+    };
+    assert_eq!(
+        edit("", json!({"name":"past","expiresAt":"2001-01-01"}))
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    for (name, fields) in [
+        ("rpm", json!({"rpm":2})),
+        ("budget", json!({"budget":normalized_input_tokens(&ask)+40})),
+        ("scope", json!({"models":["oa/text"]})),
+        ("expiry", json!({})),
+    ] {
+        let mut create = fields;
+        create["name"] = json!(name);
+        let key = edit("", create)
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["key"]
+            .take();
+        let id = &key["id"];
+        match name {
+            "rpm" => {
+                for _ in 0..2 {
+                    assert_eq!(invoke(&key, &ask).await.unwrap().status(), 200);
+                }
+                let denied = invoke(&key, &ask).await.unwrap();
+                assert_eq!(denied.status(), 429);
+                assert!(
+                    denied.headers()["retry-after"]
+                        .to_str()
+                        .unwrap()
+                        .parse::<u64>()
+                        .unwrap()
+                        > 0
+                );
+                let changed = edit(
+                    "/update",
+                    json!({"id":id,"rpm":100,"resetUsage":true,"regenerate":true}),
+                )
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()["key"]
+                    .take();
+                assert_ne!(key["value"], changed["value"]);
+                assert_eq!(changed["requests"], 0);
+                assert_eq!(invoke(&key, &ask).await.unwrap().status(), 401);
+                assert_eq!(invoke(&changed, &ask).await.unwrap().status(), 200);
+            }
+            "budget" => {
+                assert_eq!(invoke(&key, &ask).await.unwrap().status(), 200);
+                let denied = invoke(&key, &ask).await.unwrap();
+                assert_eq!(denied.status(), 429);
+                assert_eq!(
+                    denied.json::<Value>().await.unwrap()["error"]["type"],
+                    "insufficient_quota"
+                );
+                f.keys.save(&f.state_dir);
+                let settings = crate::storage::load_settings(&f.state_dir).unwrap();
+                assert_eq!(
+                    settings["keys"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|k| k["id"] == *id)
+                        .unwrap()["used"],
+                    17
+                );
+            }
+            "scope" => {
+                assert_eq!(
+                    invoke(&key, &chat("oa/tool", json!({})))
+                        .await
+                        .unwrap()
+                        .status(),
+                    403
+                );
+                assert_eq!(invoke(&key, &ask).await.unwrap().status(), 200);
+                let catalog: Value = f
+                    .client
+                    .get(format!("{}/v1/models", f.base))
+                    .bearer_auth(key["value"].as_str().unwrap())
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                let ids: Vec<_> = catalog["data"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|m| m["id"].as_str())
+                    .filter(|id| !id.starts_with("auto"))
+                    .collect();
+                assert_eq!(ids, ["oa/text"]);
+                assert_eq!(
+                    edit("/update", json!({"id":id,"enabled":false}))
+                        .await
+                        .unwrap()
+                        .status(),
+                    200
+                );
+                assert_eq!(invoke(&key, &ask).await.unwrap().status(), 403);
+            }
+            _ => {
+                crate::storage::update_settings(&f.state_dir, |s| {
+                    let row = s["keys"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|k| k["id"] == *id)
+                        .unwrap();
+                    row["expiresAt"] = json!(1);
+                    Ok::<_, ()>(())
+                })
+                .unwrap()
+                .unwrap();
+                let denied = invoke(&key, &ask).await.unwrap();
+                assert_eq!(denied.status(), 403);
+                assert_eq!(
+                    denied.json::<Value>().await.unwrap()["error"]["type"],
+                    "key_expired"
+                );
+            }
+        }
+        assert_eq!(
+            edit("/delete", json!({"id":id})).await.unwrap().status(),
+            200
+        );
+    }
+}
