@@ -48,7 +48,6 @@ mod failures;
 mod history;
 #[cfg(test)]
 mod request_tests;
-#[cfg(test)]
 pub(crate) mod requests;
 #[cfg(test)]
 mod summary;

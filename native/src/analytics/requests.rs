@@ -24,6 +24,7 @@ fn project(row: &SqliteRow, with_detail: bool) -> sqlx::Result<Value> {
     Ok(entry)
 }
 
+#[cfg(test)]
 pub async fn snapshot(pool: &SqlitePool, now: i64, state: &mut Value) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     let rows=sqlx::query("SELECT id,time,model,provider,protocol,route,status,ms,input,output,error,
@@ -53,6 +54,7 @@ pub async fn snapshot(pool: &SqlitePool, now: i64, state: &mut Value) -> sqlx::R
     Ok(())
 }
 
+#[cfg(test)]
 pub async fn detail(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<Value>> {
     sqlx::query(
         "SELECT id,time,model,provider,protocol,route,status,ms,input,output,error,keyId,
