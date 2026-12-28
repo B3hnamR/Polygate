@@ -82,7 +82,23 @@ async fn compatible(
         .map_err(|e| e.without_url().to_string())?;
     let status = response.status().as_u16();
     if let Exit::Relay { url, .. } = &target.exit {
-        feedback.capture(response.headers(), status, url)?;
+        // Inspect short platform error pages before treating them as provider
+        // refusals. Header evidence and marked provider replies take precedence.
+        let edge = feedback.capture(response.headers(), status, url);
+        if !feedback.runtime && feedback.outage.is_none() && status >= 400 {
+            let server = response.headers().get(header::SERVER).and_then(|v|v.to_str().ok()).unwrap_or_default().to_owned();
+            let retry = response.headers().get("retry-after").and_then(|v|v.to_str().ok()).map(str::to_owned);
+            let limit = if edge.is_err() { Duration::from_secs(2).min(target.timeout) } else { target.timeout };
+            let bytes=tokio::time::timeout(limit, to_bytes(Body::from_stream(response.bytes_stream()), MAX_ERROR)).await;
+            if let Ok(Ok(data))=&bytes {
+                feedback.inspect_page(status,&server,&String::from_utf8_lossy(data))?;
+            }
+            edge?;
+            super::native_retry::received(status,retry.as_deref());
+            let bytes=bytes.map_err(|_|"Relay stopped responding")?.map_err(|_|"Unable to read relay error")?;
+            return from_text(status,String::from_utf8_lossy(&bytes).into_owned());
+        }
+        edge?;
     }
     super::native_retry::received(status,response.headers().get("retry-after").and_then(|v|v.to_str().ok()));
     let sse = response

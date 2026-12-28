@@ -292,6 +292,8 @@ mod native_qw_wb_live_tests;
 mod native_relay;
 #[path = "../networking/relays/native_relay_deploy.rs"]
 mod native_relay_deploy;
+#[path = "../networking/relays/platform_outage.rs"]
+mod platform_outage;
 #[path = "../networking/relays/native_relay_feedback.rs"]
 mod native_relay_feedback;
 #[path = "../networking/relays/native_relay_rotate.rs"]

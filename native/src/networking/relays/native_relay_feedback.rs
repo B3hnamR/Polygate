@@ -1,9 +1,11 @@
 //! Evidence belongs to one HTTP response. Never attribute it to a later ping.
+use super::platform_outage::Outage;
 use axum::http::HeaderMap;
 use std::net::IpAddr;
 
 #[derive(Default, Debug)]
 pub(super) struct Feedback {
+    pub outage: Option<Outage>,
     pub platform_status: Option<u16>,
     pub confirmed: bool,
     pub runtime: bool,
@@ -28,6 +30,7 @@ impl Feedback {
             Some("bun" | "node-bun-ciphers")
         );
         Self {
+            outage: None,
             platform_status: None,
             confirmed: false,
             runtime: runtime.is_some(),
@@ -43,18 +46,10 @@ impl Feedback {
         *self = Self::read(headers);
         if !self.runtime && status >= 400 {
             let code = headers.get("x-vercel-error").and_then(|h| h.to_str().ok());
-            let reason = match code {
-                Some("DEPLOYMENT_DISABLED") => {
-                    Some("Vercel has switched off this deployment. Check the project status.")
-                }
-                Some("DEPLOYMENT_NOT_FOUND") => Some(
-                    "Vercel no longer has this deployment. Check the public URL or update the relay.",
-                ),
-                _ => None,
-            };
-            if let Some(reason) = reason {
+            if let Some(outage) = code.and_then(Outage::vercel) {
+                self.outage = Some(outage);
                 self.platform_status = Some(status);
-                return Err(reason.into());
+                return Err(outage.message().into());
             }
         }
         if !self.runtime
@@ -91,6 +86,18 @@ impl Feedback {
                 ));
             }
             return Err(reason);
+        }
+        Ok(())
+    }
+
+    pub fn inspect_page(&mut self, status: u16, server: &str, text: &str) -> Result<(), String> {
+        if status >= 400
+            && !self.runtime
+            && let Some(outage) = Outage::page(server, text)
+        {
+            self.outage = Some(outage);
+            self.platform_status = Some(status);
+            return Err(outage.message().into());
         }
         Ok(())
     }
@@ -275,5 +282,70 @@ fn deployment_codes_require_edge_evidence() {
         assert!(feedback.capture(&headers, status, url).is_ok());
         assert!(feedback.platform_status.is_none());
         headers.remove("x-relay-runtime");
+    }
+}
+
+#[test]
+fn platform_pages_respect_runtime_evidence_and_expiry() {
+    let now = 86_400_000 + 12345;
+    for (status, server, page, expected) in [
+        (
+            402,
+            "",
+            "Payment required\nDEPLOYMENT_DISABLED\nfra1::private",
+            Some(Outage::Disabled),
+        ),
+        (404, "", "DEPLOYMENT_DELETED", Some(Outage::Gone)),
+        (429, "", "error code: 1027", Some(Outage::Daily)),
+        (
+            503,
+            "Netlify",
+            "<h1>Site not available</h1><p>This site was paused as it reached its usage limits.</p>",
+            Some(Outage::SitePaused),
+        ),
+        (503, "", "Usage limits reached. Unrelated site paused", None),
+        (429, "", "error code: 10270", None),
+        (402, "", "NOT_DEPLOYMENT_DISABLED", None),
+        (429, "", "rate limited", None),
+        (200, "", "DEPLOYMENT_DISABLED", None),
+    ] {
+        for runtime in [false, true] {
+            let mut feedback = Feedback {
+                runtime,
+                ..Default::default()
+            };
+            let result = feedback.inspect_page(status, server, page);
+            assert_eq!(feedback.outage, expected.filter(|_| !runtime));
+            if let Some(outage) = feedback.outage {
+                let reason = result.unwrap_err();
+                assert!(!reason.contains("private"));
+                assert_eq!(
+                    outage.until(now),
+                    if outage == Outage::Daily {
+                        172_800_000
+                    } else {
+                        now + 21_600_000
+                    }
+                );
+            } else {
+                assert!(result.is_ok());
+            }
+        }
+    }
+    assert_eq!(Outage::Daily.until(86_400_000), 172_800_000);
+    let mut feedback = Feedback::default();
+    for code in [
+        "DEPLOYMENT_PAUSED",
+        "DEPLOYMENT_BLOCKED",
+        "DEPLOYMENT_DELETED",
+        "FUNCTION_INVOCATION_FAILED",
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-vercel-error", code.parse().unwrap());
+        let _ = feedback.capture(&headers, 500, "https://relay.invalid");
+        assert_eq!(
+            feedback.outage.is_some(),
+            code != "FUNCTION_INVOCATION_FAILED"
+        );
     }
 }
