@@ -3,6 +3,8 @@ use super::*;
 use flate2::read::GzDecoder;
 use std::io::{BufRead, BufReader};
 
+mod assertions;
+
 fn bytes(hex: &str) -> Vec<u8> {
     assert!(hex.len().is_multiple_of(2));
     (0..hex.len())
@@ -19,6 +21,7 @@ fn adapter_contracts() {
     let orders: Vec<Vec<u32>> =
         serde_json::from_str(include_str!("../fixtures/parity/model-order.json")).unwrap();
     let mut orders = orders.into_iter();
+    let mut audit = assertions::Audit::new();
     let mut count = 0;
     let mut observed = std::collections::BTreeMap::<String, usize>::new();
     let generated_call = regex::bytes::Regex::new(r#"\"call_id\":\"call_[0-9a-f]{12}\""#).unwrap();
@@ -53,6 +56,7 @@ fn adapter_contracts() {
         }
         let actual = invoke(name, &args, &mut out);
         assert_eq!(actual, expected, "{name} contract {}", i + 1);
+        audit.inspect(i + 1, &args, &actual, capacity, &out);
         if name == "order" {
             let positions = orders.next().expect("unrecorded model ranking");
             let full: Vec<u8> = positions.into_iter().flat_map(u32::to_le_bytes).collect();
@@ -86,6 +90,7 @@ fn adapter_contracts() {
         }
         count += 1;
     }
+    audit.finish();
     assert!(orders.next().is_none());
     assert_eq!(count, 13691);
     let manifest = include_str!("../fixtures/parity/binding-counts.json");
