@@ -183,7 +183,7 @@ tested('partial','catalog_preferences_and_cooldowns_survive_concurrent_provider_
 tested('ported','multi_attempt_rollup_is_atomic_and_rejects_duplicate_debits','activity-transaction:6')
 tested('ported','upstream_error_stops_before_success_in_same_or_next_chunk','stream-backpressure:35')
 tested('partial','idle_timeout_closes_each_protocol_with_one_failure','stream-timeout-error:25 stream-timeout-error:29 stream-timeout-error:33 stream-timeout-error:37 stream-backpressure:104')
-tested('partial','disabled_direct_and_server_pins_never_fall_through','direct-off:49 direct-off:61 mcp-native-route:5')
+tested('partial','disabled_direct_and_server_pins_never_fall_through','mcp-native-route:5')
 tested('partial','relay_redirect_messages_strip_sensitive_components','relay-redirect:13')
 tested('ported','relay_redirect_messages_strip_sensitive_components','relay-redirect:24 relay-redirect:30')
 tested('partial','deployment_codes_require_edge_evidence','relay-platform-off:22 relay-platform-off:34')
@@ -191,7 +191,9 @@ tested('partial','relay_targets_are_public_https_domains_only','relay-reach:6')
 tested('partial','remove_spare_exit_from_pins_but_keep_mcp_route','relay-manage:48')
 tested('partial','unavailable_and_tried_rows_do_not_take_turns','network-choice:10')
 tested('partial','pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal','proxy-engine:47')
-tested('partial','kilo_refresh_reconciles_only_successful_catalogs','catalog-reconciliation:43 catalog-reconciliation:47')
+tested('ported','kilo_refresh_reconciles_only_successful_catalogs','catalog-reconciliation:43')
+tested('partial','kilo_refresh_reconciles_only_successful_catalogs','catalog-reconciliation:47')
+tested('ported','saved_direct_toggle_and_disabled_mcp_pin_never_leak_to_direct','direct-off:49 direct-off:61')
 tested('ported','demand_controls_reads_until_one_terminal_frame','stream-backpressure:48 stream-backpressure:74 stream-backpressure:191')
 tested('ported','dropping_paused_or_pending_body_cancels_once','stream-backpressure:86 stream-backpressure:97')
 tested('ported','quota_error_after_paused_output_releases_source_before_drain','stream-backpressure:125')
@@ -294,6 +296,7 @@ tested('ported','explicit_quota_stops_retries_until_the_dashboard_disables_coold
 tested('ported','remote_restore_keeps_local_programs_and_rejects_machine_setting_injection','backup:77 backup:89')
 tested('ported','forbidden_backup_properties_leave_the_profile_and_vault_unchanged','backup:113')
 tested('ported','server_cookie_requires_fresh_password_for_both_backup_actions','backup:139')
+tested('ported','restored_idle_surfshark_stays_selected_without_dispatching_direct','backup:50')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
@@ -318,7 +321,7 @@ const casesTable = cases.map(c=>{
   let verdict=decisions.get(c.id)
   if(c.id==='model-grant-metadata:162') verdict=['obsolete','Removed __captureKeyTestState JS test harness. Rust fixtures allocate isolated KeyGate instances.']
   if (c.params==='kilo' && /^catalog-reconciliation:(22|32|37)$/.test(c.id))
-    verdict=[c.id.endsWith(':37')?'ported':'partial',kiloTest]
+    verdict=[c.id.endsWith(':22')?'partial':'ported',kiloTest]
   if(!verdict && verifierOnly(c)) verdict=['covered','adapter_contracts + check-retired-contracts / '+c.checks.join(', ')]
   if (!verdict && c.checks.length) verdict=['partial','adapter_contracts / '+c.checks.map(f=>f+' ('+bindings.get(f)+')').join(', ')]
   if(!verdict && (/^(?:internal-bridge|test-isolation-regressions|vault-client):/.test(c.id)
