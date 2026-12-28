@@ -116,6 +116,7 @@ async fn one_model_failure_after_retries_creates_one_fault_and_one_cooldown() {
     assert_eq!(model.state, ModelState::Cooldown);
     assert_eq!(model.fail_count, 1);
     let s = crate::storage::load_settings(&f.state_dir).unwrap();
+    assert_eq!(s["routes"][0]["status"], "healthy");
     assert_eq!(
         s["routes"][0]["cooldownUntil"].as_u64().unwrap_or_default(),
         0
@@ -161,6 +162,8 @@ async fn failed_proxy_then_direct_bills_two_routes_but_only_one_request() {
     f.keys.save(&f.state_dir);
     let saved = crate::storage::load_settings(&f.state_dir).unwrap();
     assert_eq!(saved["keys"][0]["used"], input + 17);
+    assert_eq!(saved["routes"][1]["failures"], 1);
+    assert_eq!(saved["routes"][0]["status"], "healthy");
     let pool = persisted(&f).await;
     let rows = sqlx::query_as::<_, (String, i64, i64, i64)>(
         "SELECT route,requests,input,output FROM usage_daily ORDER BY route",
@@ -267,10 +270,12 @@ async fn dashboard_reports_client_and_compatible_shapes_without_messages_or_keys
         assert_eq!(client["body"]["stream"], false);
         assert_eq!(client["body"]["env"]["blocks"], 1);
         assert_eq!(client["body"]["env"]["blocksWithWorkingDirectory"], 0);
-        assert!(client["headers"]["auth"]
-            .as_str()
-            .unwrap()
-            .starts_with("Bearer key"));
+        assert!(
+            client["headers"]["auth"]
+                .as_str()
+                .unwrap()
+                .starts_with("Bearer key")
+        );
         let attempt = &d["attempts"][0];
         assert_eq!(attempt["response"]["status"], expected);
         assert_eq!(attempt["method"], "POST");
@@ -292,4 +297,108 @@ async fn dashboard_reports_client_and_compatible_shapes_without_messages_or_keys
             assert!(!text.contains(secret));
         }
     }
+}
+
+#[tokio::test]
+async fn cancelled_delivery_and_background_catalog_never_open_the_circuit() {
+    let (notify, started) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let f = fixture_with_pause(Some((notify, wait))).await;
+    let before = crate::storage::load_settings(&f.state_dir).unwrap()["routes"].clone();
+    let call = async {
+        use super::super::{native_inference as inf, native_keys::ClientKey};
+        let settings = crate::storage::load_settings(&f.state_dir).unwrap();
+        inf::handle(
+            &f.state,
+            inf::Protocol::route("/v1/chat/completions").unwrap(),
+            ClientKey::read(&settings["keys"][0]),
+            &HeaderMap::new(),
+            axum::body::Body::from(
+                json!({"model":"oa/text","messages":[{"role":"user","content":"hi"}]}).to_string(),
+            ),
+        )
+        .await
+    };
+    tokio::select! {
+        result=call=>panic!("returned early: {}",result.status()),
+        ready=tokio::time::timeout(std::time::Duration::from_secs(5),started)=>ready.unwrap().unwrap(),
+    }
+    let _ = release.send(());
+    let local = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", local.local_addr().unwrap());
+    let close = async {
+        drop(local.accept().await.unwrap());
+    };
+    let fetch = super::super::native_catalog_sync::sync_openai_compat_models_via_exit(
+        &f.state.backend.client,
+        &super::super::compatible_exit::Exit::Direct {},
+        &f.models,
+        "oa",
+        &base,
+        None,
+        None,
+        None,
+    );
+    let (result, _) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(fetch, close)
+    })
+    .await
+    .unwrap();
+    assert!(result.is_err());
+    assert_eq!(
+        crate::storage::load_settings(&f.state_dir).unwrap()["routes"],
+        before
+    );
+}
+
+#[tokio::test]
+async fn repeated_transport_failures_rest_the_proxy_and_recover_on_direct() {
+    let f = fixture().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    crate::storage::update_settings(&f.state_dir, |s| {
+        s["failover"] = json!(true);
+        s["retries"] = json!(0);
+        s["providers"][0]["routes"] = json!({"ids":["first","direct"]});
+        s["routes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"first","kind":"proxy","enabled":true,"url":url}));
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    let close = async {
+        for _ in 0..3 {
+            drop(listener.accept().await.unwrap());
+        }
+    };
+    let chat = async {
+        for i in 1..=4 {
+            let (status, reply) = f
+                .send(
+                    "/v1/chat/completions",
+                    json!({"model":"oa/text","messages":[{"role":"user","content":"hi"}]}),
+                )
+                .await;
+            assert_eq!(status, 200, "{reply}");
+            let saved = crate::storage::load_settings(&f.state_dir).unwrap();
+            let proxy = &saved["routes"][1];
+            if i < 3 {
+                assert_eq!(proxy["failures"], i);
+            } else {
+                assert_eq!(proxy["opened"], 1);
+                assert!(
+                    proxy["cooldownUntil"].as_u64().unwrap()
+                        > super::super::native_keys::now_ms() + 20_000
+                );
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(9), async {
+        tokio::join!(chat, close)
+    })
+    .await
+    .unwrap();
+    assert_eq!(f.call_count(), 4);
 }

@@ -567,6 +567,15 @@ pub(super) async fn handle(
             let (((outcome, account_id), (wait_status, wait)), outbound) =
                 super::native_retry::track_send(observed).await;
             let dispatched = outbound.is_some();
+            if dispatched && matches!(kind, "openai" | "kilo") {
+                let standby = route_ids.iter().skip(route_idx).find(|id|
+                    super::native_route_plan::may_advance(&settings,config,id,false)
+                    && (*id != "proxy-pool" || state.proxies.ready_count(now_ms()) > 0));
+                super::route_health::Delivery {
+                    root, snapshot:&settings, id:candidate_route, standby:standby.map(String::as_str),
+                    now:now_ms(), ms:attempt.clock.elapsed().as_millis() as u64,
+                }.record(&outcome,wait_status);
+            }
             if let Some(info) = outbound {
                 attempt.detail["outbound"] = info;
             }

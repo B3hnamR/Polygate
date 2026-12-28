@@ -311,6 +311,8 @@ mod native_reply;
 mod native_route_plan;
 #[path = "../routing/gateway/native_route_dispatch.rs"]
 mod native_route_dispatch;
+#[path = "../routing/gateway/route_health.rs"]
+mod route_health;
 #[cfg(test)]
 #[path = "../routing/gateway/native_route_dispatch_tests.rs"]
 mod native_route_dispatch_tests;
