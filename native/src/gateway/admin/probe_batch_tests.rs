@@ -260,3 +260,78 @@ fn oldest_check_first_and_legacy_opt_in_never_enables_kilo() {
     p["kind"] = json!("openai");
     assert!(next(&p, &legacy, &HashMap::new()).is_none());
 }
+
+#[tokio::test]
+async fn dashboard_checks_save_pins_interval_and_visible_stop_state() {
+    let (notify, started) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let f = fixture_with_pause(Some((notify, wait))).await;
+    let id = "batch-admin";
+    prepare(&f, id, &["text"]);
+    let post = |path: &str, body: Value| {
+        f.client
+            .post(format!("{}{path}", f.base))
+            .bearer_auth("synthetic")
+            .json(&body)
+            .send()
+    };
+    let config = || {
+        crate::storage::load_settings(&f.state_dir).unwrap()["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    let mut p = config();
+    p["name"] = json!("Batch admin");
+    p["routes"] = json!({"ids":["direct"],"paused":["direct","unlisted"]});
+    p["autoCheckMinutes"] = json!(360);
+    let response = post("/admin/providers", p.clone()).await.unwrap();
+    assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+    assert_eq!(config()["routes"]["paused"], json!(["direct"]));
+    p["routes"] = json!({"ids":["direct"]});
+    p.as_object_mut().unwrap().remove("autoCheckMinutes");
+    assert_eq!(
+        post("/admin/providers", p.clone()).await.unwrap().status(),
+        200
+    );
+    assert!(config()["routes"].get("paused").is_none());
+    assert_eq!(config()["autoCheckMinutes"], 360);
+    p["autoCheckMinutes"] = json!(7);
+    assert_eq!(post("/admin/providers", p).await.unwrap().status(), 400);
+    assert_eq!(config()["autoCheckMinutes"], 360);
+    let path = "/admin/probe/provider";
+    let response = post(path, json!({"id":id})).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.json::<Value>().await.unwrap()["total"], 1);
+    timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap()
+        .unwrap();
+    let dashboard = f
+        .client
+        .get(format!("{}/admin/state", f.base))
+        .bearer_auth("synthetic")
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(dashboard["checks"][id]["running"], true);
+    assert_eq!(
+        post(path, json!({"id":id,"stop":true}))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    release.send(()).unwrap();
+    finished(id).await;
+    assert_eq!(
+        post(path, json!({"id":"nobody"})).await.unwrap().status(),
+        404
+    );
+}

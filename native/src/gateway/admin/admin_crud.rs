@@ -56,6 +56,13 @@ fn normalize_provider_routes(obj: &mut Map<String, Value>) {
         routes.entry("spread").or_insert(json!(false));
         routes.insert("backups".into(), json!(false));
     }
+    // A pause belongs to this provider's saved list, never a future route.
+    if let Some(Value::Object(routes)) = obj.get_mut("routes") {
+        let ids = routes.get("ids").and_then(Value::as_array).cloned().unwrap_or_default();
+        if let Some(Value::Array(paused)) = routes.get_mut("paused") {
+            paused.retain(|id| ids.contains(id));
+        }
+    }
     match obj.get("routes").cloned() {
         Some(Value::Null) => {
             obj.remove("routes");
