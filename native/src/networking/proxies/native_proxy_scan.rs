@@ -615,3 +615,7 @@ pub fn start_import_scan(
         "total": state.proxies.total_count(),
     })
 }
+
+#[cfg(test)]
+#[path = "alive_tests.rs"]
+mod alive_tests;
