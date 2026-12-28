@@ -509,6 +509,8 @@ pub(super) async fn handle(
                 Err(refusal) => return refusal_response(Some(protocol), &refusal),
             };
             let allowance = hold.allowance;
+            let route_kind = settings["routes"].as_array().into_iter().flatten().find(|r| r["id"] == route)
+                .and_then(|r|r["kind"].as_str()).unwrap_or(&route);
             let detail = json!({
                 "v":1, "client":client_detail,
                 "cooldownsEnabled": cooldowns,
@@ -520,7 +522,7 @@ pub(super) async fn handle(
                     "images": needs.images,
                     "estimatedTokens": estimate,
                 },
-                "route": { "id": route, "name": route, "kind": route },
+                "route": { "id": route, "name": route, "kind": route_kind },
 
             });
             let mut attempt = Attempt {
@@ -705,7 +707,8 @@ pub(super) async fn handle(
                     skipped_models.push(model.id.clone());
                     break;
                 }
-                RouteSendOutcome::RelayError { message, outage } => {
+                RouteSendOutcome::RelayError { status, message, outage } => {
+                    attempt.detail["route"]["platformStatus"] = json!(status);
                     // A platform page proves nothing about the model. Never retry
                     // a suspended deployment or debit the client for its error.
                     attempt.record_inner(503, &message, Usage::default(), true);

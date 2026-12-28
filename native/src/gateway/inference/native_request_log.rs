@@ -38,6 +38,13 @@ impl RequestLog {
         let region = row.detail.as_ref().and_then(|d| d.pointer("/route/region"));
         let info = json!({"model":row.model,"accountId":row.account_id,"route":row.route,"region":region,"ms":row.ms,"error":row.error,"response":{"status":row.status},"input":row.input_tokens,"output":row.output_tokens});
         attempt.as_object_mut().unwrap().extend(info.as_object().unwrap().clone());
+        if let Some(route) = row.detail.as_ref().and_then(|d| d.get("route"))
+            && route["kind"] == "relay" {
+            attempt["relay"] = json!(true);
+            if let Some(status) = route.get("platformStatus") {
+                attempt["platformStatus"] = status.clone();
+            }
+        }
         self.attempts.push(attempt);
         row.input_tokens = row.input_tokens.saturating_add(self.row.input_tokens);
         row.output_tokens = row.output_tokens.saturating_add(self.row.output_tokens);

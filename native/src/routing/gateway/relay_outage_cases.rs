@@ -76,6 +76,11 @@ async fn relay_platform_outages_rest_only_with_an_eligible_backup() {
         let body = String::from_utf8_lossy(&bytes);
         let settings = crate::storage::load_settings(&st.backend.state_dir).unwrap();
         assert_eq!(settings["routeId"], "one");
+        let records = st.metrics.recent_logs(1);
+        let attempts = &records[0].detail.as_ref().unwrap()["attempts"];
+        assert_eq!(attempts[0]["relay"],true);
+        assert_eq!(attempts[0]["platformStatus"].is_number(),!matches!(case,"working"|"marked"));
+        if standby { assert_eq!(attempts[1]["route"], "two"); }
         let row = &settings["routes"][0];
         let until = row["cooldownUntil"].as_u64().unwrap_or_default();
         assert_eq!(first.load(Ordering::SeqCst), 1, "{case} {body}");
