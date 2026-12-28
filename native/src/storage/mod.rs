@@ -1,4 +1,3 @@
-#[cfg(test)]
 pub(crate) mod activity;
 mod crypto;
 mod database;

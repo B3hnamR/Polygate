@@ -1,12 +1,18 @@
 use serde::Deserialize;
-use sqlx::{Connection, SqliteConnection};
+use sqlx::SqliteConnection;
+#[cfg(test)]
+use sqlx::Connection;
 
+#[cfg(test)]
 pub(crate) mod history;
+#[cfg(test)]
 pub(crate) mod penalties;
+#[cfg(test)]
 mod retention;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
 #[derive(Deserialize)]
 pub(crate) struct Entry {
     pub id: u64,
@@ -16,40 +22,57 @@ pub(crate) struct Entry {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Row {
-    id: String,
-    time: i64,
-    model: String,
-    provider: String,
-    protocol: String,
-    route: String,
-    status: i64,
-    ms: i64,
-    input: i64,
-    output: i64,
-    error: String,
-    key_id: String,
+pub(crate) struct Row {
+    pub(crate) id: String,
+    pub(crate) time: i64,
+    pub(crate) model: String,
+    pub(crate) provider: String,
+    pub(crate) protocol: String,
+    pub(crate) route: String,
+    pub(crate) status: i64,
+    pub(crate) ms: i64,
+    pub(crate) input: i64,
+    pub(crate) output: i64,
+    pub(crate) error: String,
+    pub(crate) key_id: String,
     #[serde(default)]
-    fault: bool,
-    detail: Option<String>,
-    session: Option<String>,
-    account_id: Option<String>,
+    pub(crate) fault: bool,
+    pub(crate) detail: Option<String>,
+    pub(crate) session: Option<String>,
+    pub(crate) account_id: Option<String>,
     #[serde(default)]
-    spent: Vec<Attempt>,
+    pub(crate) spent: Vec<Attempt>,
 }
 
 #[derive(Deserialize)]
-struct Attempt {
-    model: String,
-    route: String,
-    input: i64,
-    output: i64,
+pub(crate) struct Attempt {
+    pub(crate) model: String,
+    pub(crate) route: String,
+    pub(crate) input: i64,
+    pub(crate) output: i64,
 }
 
+#[cfg(test)]
 impl Entry {
     pub async fn commit(self, db: &mut SqliteConnection, last_prune: &mut i64) -> sqlx::Result<()> {
         let mut tx = db.begin().await?;
         let r = self.row;
+        r.insert(&mut tx).await?;
+        let prune = self.now.saturating_sub(*last_prune) > 60_000;
+        if prune {
+            retention::prune(&mut tx, self.now).await?;
+        }
+        tx.commit().await?;
+        if prune {
+            *last_prune = self.now;
+        }
+        Ok(())
+    }
+}
+
+impl Row {
+    pub(crate) async fn insert(self, db: &mut SqliteConnection) -> sqlx::Result<()> {
+        let r = self;
         let day = r.time.div_euclid(86_400_000);
         let hour = r.time.div_euclid(3_600_000);
         let failed = i64::from(r.status >= 400);
@@ -71,7 +94,7 @@ impl Entry {
             .bind(r.detail.as_deref())
             .bind(r.session.as_deref().filter(|v| !v.is_empty()))
             .bind(account)
-            .execute(&mut *tx)
+            .execute(&mut *db)
             .await?;
 
         // Attribute one request to the final route and tokens to each attempt.
@@ -89,7 +112,7 @@ impl Entry {
             .bind(input)
             .bind(output)
             .bind(r.ms)
-            .execute(&mut *tx)
+            .execute(&mut *db)
             .await?;
         for part in r.spent {
             if part.input == 0 && part.output == 0 {
@@ -104,7 +127,7 @@ impl Entry {
                 .bind(part.input)
                 .bind(part.output)
                 .bind(0_i64)
-                .execute(&mut *tx)
+                .execute(&mut *db)
                 .await?;
         }
         sqlx::query(include_str!("usage_hourly.sql"))
@@ -113,12 +136,12 @@ impl Entry {
             .bind(r.input)
             .bind(r.output)
             .bind(r.ms)
-            .execute(&mut *tx)
+            .execute(&mut *db)
             .await?;
         for (sql, key) in [
             (
                 include_str!("usage_keys_daily.sql"),
-                Some(r.key_id.as_str()),
+                (!r.key_id.is_empty()).then_some(r.key_id.as_str()),
             ),
             (include_str!("usage_accounts_daily.sql"), account),
         ] {
@@ -130,17 +153,9 @@ impl Entry {
                     .bind(r.input)
                     .bind(r.output)
                     .bind(r.ms)
-                    .execute(&mut *tx)
+                    .execute(&mut *db)
                     .await?;
             }
-        }
-        let prune = self.now.saturating_sub(*last_prune) > 60_000;
-        if prune {
-            retention::prune(&mut tx, self.now).await?;
-        }
-        tx.commit().await?;
-        if prune {
-            *last_prune = self.now;
         }
         Ok(())
     }

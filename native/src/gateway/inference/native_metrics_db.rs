@@ -113,106 +113,38 @@ pub async fn persist_record(path: PathBuf, rec: RequestRecord) {
     let Ok(pool) = connect(&path).await else {
         return;
     };
-    let time = rec.time as i64;
-    let day = time.div_euclid(86_400_000);
-    let hour = time.div_euclid(3_600_000);
-    let failed = i64::from(rec.status >= 400);
-    let fault = i64::from(rec.status >= 500 || rec.status == 0);
-    let detail_text = rec
-        .detail
-        .as_ref()
-        .and_then(|d| serde_json::to_string(d).ok());
-    let account_opt = (!rec.account_id.is_empty()).then_some(rec.account_id.as_str());
-    let _ = sqlx::query(
-        "INSERT OR REPLACE INTO requests (id, time, model, provider, protocol, route, status, ms, input, output, error, keyId, fault, detail, accountId) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&rec.id)
-    .bind(time)
-    .bind(&rec.model)
-    .bind(&rec.provider)
-    .bind(&rec.protocol)
-    .bind(&rec.route)
-    .bind(rec.status as i64)
-    .bind(rec.ms as i64)
-    .bind(rec.input_tokens as i64)
-    .bind(rec.output_tokens as i64)
-    .bind(&rec.error)
-    .bind(&rec.key)
-    .bind(fault)
-    .bind(detail_text.as_deref())
-    .bind(account_opt)
-    .execute(&pool)
-    .await;
-
-    let _ = sqlx::query(
-        "INSERT INTO usage_daily (day, model, route, requests, errors, input, output, ms) \
-         VALUES (?, ?, ?, 1, ?, ?, ?, ?) \
-         ON CONFLICT(day, model, route) DO UPDATE SET \
-         requests = requests + 1, errors = errors + excluded.errors, \
-         input = input + excluded.input, output = output + excluded.output, ms = ms + excluded.ms",
-    )
-    .bind(day)
-    .bind(&rec.model)
-    .bind(&rec.route)
-    .bind(failed)
-    .bind(rec.input_tokens as i64)
-    .bind(rec.output_tokens as i64)
-    .bind(rec.ms as i64)
-    .execute(&pool)
-    .await;
-
-    let _ = sqlx::query(
-        "INSERT INTO usage_hourly (hour, requests, errors, input, output, ms) \
-         VALUES (?, 1, ?, ?, ?, ?) \
-         ON CONFLICT(hour) DO UPDATE SET \
-         requests = requests + 1, errors = errors + excluded.errors, \
-         input = input + excluded.input, output = output + excluded.output, ms = ms + excluded.ms",
-    )
-    .bind(hour)
-    .bind(failed)
-    .bind(rec.input_tokens as i64)
-    .bind(rec.output_tokens as i64)
-    .bind(rec.ms as i64)
-    .execute(&pool)
-    .await;
-
-    if !rec.key.is_empty() {
-        let _ = sqlx::query(
-            "INSERT INTO usage_keys_daily (day, key, requests, errors, input, output, ms) \
-             VALUES (?, ?, 1, ?, ?, ?, ?) \
-             ON CONFLICT(day, key) DO UPDATE SET \
-             requests = requests + 1, errors = errors + excluded.errors, \
-             input = input + excluded.input, output = output + excluded.output, ms = ms + excluded.ms",
-        )
-        .bind(day)
-        .bind(&rec.key)
-        .bind(failed)
-        .bind(rec.input_tokens as i64)
-        .bind(rec.output_tokens as i64)
-        .bind(rec.ms as i64)
-        .execute(&pool)
-        .await;
-    }
-
-    if let Some(acct) = account_opt {
-        let _ = sqlx::query(
-            "INSERT INTO usage_accounts_daily (day, account, requests, errors, input, output, ms) \
-             VALUES (?, ?, 1, ?, ?, ?, ?) \
-             ON CONFLICT(day, account) DO UPDATE SET \
-             requests = requests + 1, errors = errors + excluded.errors, \
-             input = input + excluded.input, output = output + excluded.output, ms = ms + excluded.ms",
-        )
-        .bind(day)
-        .bind(acct)
-        .bind(failed)
-        .bind(rec.input_tokens as i64)
-        .bind(rec.output_tokens as i64)
-        .bind(rec.ms as i64)
-        .execute(&pool)
-        .await;
+    if let Err(error) = store(&pool, rec).await {
+        // Never log the request or provider text.
+        eprintln!("Activity transaction failed ({:?})", error.as_database_error().and_then(|e| e.code()));
     }
     pool.close().await;
+}
+
+async fn store(pool: &SqlitePool, rec: RequestRecord) -> sqlx::Result<()> {
+    use crate::storage::activity::{Attempt, Row};
+    // Older records may have no per-attempt usage. Fall back to the request
+    // total unless the complete breakdown reconciles on both counters.
+    let mut spent: Vec<Attempt> = rec.detail.as_ref()
+        .and_then(|d| d.get("attempts"))
+        .and_then(|a| serde_json::from_value(a.clone()).ok())
+        .unwrap_or_default();
+    let totals = spent.iter().try_fold((0u64, 0u64), |(i, o), part| {
+        Some((i.checked_add(part.input.try_into().ok()?)?, o.checked_add(part.output.try_into().ok()?)?))
+    });
+    if totals != Some((rec.input_tokens, rec.output_tokens)) {
+        spent.clear();
+    }
+    let row = Row {
+        id: rec.id, time: rec.time as i64, model: rec.model, provider: rec.provider,
+        protocol: rec.protocol, route: rec.route, status: rec.status.into(), ms: rec.ms as i64,
+        input: rec.input_tokens as i64, output: rec.output_tokens as i64, error: rec.error,
+        key_id: rec.key, fault: rec.status >= 500 || rec.status == 0,
+        detail: rec.detail.map(|d| d.to_string()), session: None,
+        account_id: Some(rec.account_id), spent,
+    };
+    let mut tx = pool.begin().await?;
+    row.insert(&mut tx).await?;
+    tx.commit().await
 }
 
 pub async fn clear_requests(path: PathBuf) {
@@ -538,3 +470,7 @@ mod tests {
         assert_eq!(store.recent_logs(10).len(), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "activity_write_tests.rs"]
+mod activity_write_tests;
