@@ -458,3 +458,6 @@ mod queued_key_tests;
 
 #[path = "attempt_accounting_tests.rs"]
 mod attempt_accounting_tests;
+
+#[path = "output_retry_tests.rs"]
+mod output_retry_tests;

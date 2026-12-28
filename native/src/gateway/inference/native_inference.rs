@@ -96,10 +96,11 @@ fn upstream_refusal(status: u16, message: String) -> Refusal {
 /// estimated input.
 fn refused_usage(raw: &str, estimate: u64) -> Usage {
     let parsed = serde_json::from_str::<Value>(raw).unwrap_or_default();
+    let usage = if parsed["usage"].is_null() { &parsed["error"]["usage"] } else { &parsed["usage"] };
     let count = |names: [&str; 2]| {
         names
             .into_iter()
-            .find_map(|name| parsed["usage"][name].as_u64().filter(|n| *n <= super::tokens::MAX_TOKENS))
+            .find_map(|name| usage[name].as_u64().filter(|n| *n <= super::tokens::MAX_TOKENS))
     };
     Usage {
         input: count(["prompt_tokens", "input_tokens"]).unwrap_or(estimate),
@@ -128,6 +129,7 @@ struct Attempt {
     clock: Instant,
     log:Arc<Mutex<RequestLog>>,
     hold: Hold,
+    learned_output: Option<(String, u64)>,
     retry_after:u64,
     detail: Value,
 }
@@ -140,7 +142,12 @@ impl Attempt {
 
     fn ended(self, ending: Ending, usage: Usage) {
         match ending {
-            Ending::Complete => self.record(200, "", usage),
+            Ending::Complete => {
+                if let Some((upstream, next)) = &self.learned_output {
+                    self.state.models.learn_output(&self.model, upstream, *next);
+                }
+                self.record(200, "", usage);
+            }
             Ending::Timeout => self.record(504, "Upstream stopped responding", usage),
             Ending::Failed(message) => self.record(502, &message, usage),
             Ending::Exceeded => self.record(429, EXCEEDED, usage),
@@ -442,7 +449,7 @@ pub(super) async fn handle(
             if candidates.len()>1 {continue}
             return invalid("Workspace chat accepts a single user text message and optional matching workspace_id");
         }
-        let bound = if key.metered() {
+        let mut bound = if key.metered() {
             let names = (model.id.as_str(), model.upstream_id.as_str());
             match native_allowance::bound(kind, names, model.output, &chat, estimate) {
                 Ok(bound) => Some(bound),
@@ -475,6 +482,10 @@ pub(super) async fn handle(
 
         attempted+=1;
         let mut model_chat = chat.clone();
+        let mut reduced_output = None;
+        if kind == "openai" {
+            super::output_retry::clamp(&mut model_chat, model.output);
+        }
         if matches!(kind, "free" | "opencode") {
             super::native_tool_guard::apply_opencode_tool_steering(&mut model_chat);
         }
@@ -528,6 +539,7 @@ pub(super) async fn handle(
                 clock: Instant::now(),
                 log:log.clone(),
                 hold,
+                learned_output: None,
                 retry_after:0,
                 detail,
             };
@@ -583,6 +595,28 @@ pub(super) async fn handle(
                     // The client must see the full wait if no eligible backup answers.
                     last.retry_after = raw_wait;
                     attempt.retry_after = last.retry_after;
+                    if status == 400 && raw_wait == 0 && reduced_output.is_none()
+                        && let Some(next) = super::output_retry::reduced(kind, &model_chat, &text)
+                    {
+                        // Legacy unrestricted keys count only the final generation
+                        // for this internal output correction.
+                        if key.metered() {
+                            attempt.refused(status, &last.message, &text, true);
+                        } else {
+                            attempt.record_inner(status, &last.message, Usage::default(), true);
+                        }
+                        super::output_retry::clamp(&mut model_chat, next);
+                        if key.metered() {
+                            let names = (model.id.as_str(), model.upstream_id.as_str());
+                            bound = match native_allowance::bound(kind, names, model.output, &model_chat, estimate) {
+                                Ok(new) => Some(new),
+                                Err(message) => return invalid(&message),
+                            };
+                        }
+                        reduced_output = Some(next);
+                        route_idx -= 1;
+                        continue;
+                    }
                     attempt.refused(
                         status,
                         &last.message,
@@ -695,6 +729,9 @@ pub(super) async fn handle(
                     return error_response(Some(protocol), status, "upstream_error", message);
                 }
             };
+            if kind == "openai" && let Some(next) = reduced_output {
+                attempt.learned_output = Some((model.upstream_id.clone(), next));
+            }
             let observer = Observer::new(asked, guard).metered(estimate, allowance);
             if streaming {
                 let permit = permit.take();

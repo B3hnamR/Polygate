@@ -349,6 +349,17 @@ impl ModelRegistry {
         count
     }
 
+    // A concurrent refresh may have deleted the model or lowered its ceiling.
+    pub(super) fn learn_output(&self, id: &str, upstream: &str, limit: u64) {
+        if let Ok(mut guard) = self.models.write()
+            && let Some(m) = guard.get_mut(id)
+            && m.upstream_id == upstream
+            && (m.output == 0 || m.output > limit)
+        {
+            m.output = limit;
+        }
+    }
+
     pub fn set_priority(&self, id: &str, priority: i64) -> bool {
         let Ok(mut guard) = self.models.write() else {
             return false;

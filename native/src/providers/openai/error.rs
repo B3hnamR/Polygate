@@ -8,8 +8,8 @@ use std::collections::HashMap;
 type Fields<'a> = HashMap<String, &'a RawValue>;
 
 #[derive(Serialize)]
-struct Decision<'a> {
-    ceiling: i32,
+pub(super) struct Decision<'a> {
+    pub(super) ceiling: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     usage: Option<&'a RawValue>,
 }
@@ -22,7 +22,7 @@ fn string(raw: &RawValue) -> Option<String> {
     serde_json::from_str(raw.get()).ok()
 }
 
-fn inspect(text: &str) -> Decision<'_> {
+pub(super) fn inspect(text: &str) -> Decision<'_> {
     let Ok(payload) = serde_json::from_str::<&RawValue>(text) else {
         let first = text
             .trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')

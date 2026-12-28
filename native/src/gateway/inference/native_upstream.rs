@@ -104,7 +104,7 @@ async fn kilo(
     state: &StandaloneState,
     target: &Target<'_>,
     base: &str,
-    mut body: Value,
+    body: Value,
     feedback: &mut Feedback,
 ) -> Result<Sent, String> {
     let base = if base.is_empty() {
@@ -112,18 +112,8 @@ async fn kilo(
     } else {
         base
     };
-    let mut sent = compatible(state, target, base, &body, feedback).await?;
-    let keys = kilo_service::clamp_keys(&body);
-    if matches!(sent, Sent::Refused(400, _)) && !keys.is_empty() {
-        for key in keys {
-            body[key] = json!(kilo_service::KILO_CLAMPED_TOKENS);
-        }
-        // Keep the original refusal unless the smaller allowance is accepted.
-        if let Ok(retry @ Sent::Stream(..)) = compatible(state, target, base, &body, feedback).await {
-            sent = retry;
-        }
-    }
-    Ok(match sent {
+    // A reduced retry needs a new key reservation in native_inference.
+    Ok(match compatible(state, target, base, &body, feedback).await? {
         Sent::Refused(status, text) => {
             Sent::Refused(kilo_service::normalize_status(status, &text), text)
         }

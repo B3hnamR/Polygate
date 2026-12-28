@@ -67,7 +67,20 @@ fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
             r#"{"error":{"message":"slow down"}}"#,
         )
             .into_response(),
-        "text" => sse(&[
+        "reduce" | "repeat" | "denied" if body["model"] != "reduce"
+            || body["max_tokens"] == 9000 || body["max_completion_tokens"] == 9000 => {
+            let message = if body["model"] == "denied" {
+                "unsupported parameter max_tokens"
+            } else {
+                "max_completion_tokens maximum is 8192"
+            };
+            let input = if body["messages"][0]["content"] == "exhaust" {9498} else {60};
+            (StatusCode::BAD_REQUEST, axum::Json(json!({
+                "error":{"message":message},
+                "usage":{"prompt_tokens":input,"completion_tokens":2}
+            }))).into_response()
+        }
+        "text" | "reduce" => sse(&[
             json!({"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"hello"}}]}),
             json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
             usage,
@@ -108,6 +121,9 @@ impl Fixture {
         let (status, text) = self.send(path, body).await;
         assert_eq!(status, 200, "{text}");
         serde_json::from_str(&text).unwrap()
+    }
+    pub(super) fn requests(&self) -> Vec<Value> {
+        self.seen.lock().unwrap().clone()
     }
     pub(super) fn call_count(&self) -> usize {
         self.seen.lock().unwrap().len()
@@ -227,6 +243,9 @@ async fn fixture_with_response(pause: Option<Pause>, responses: Option<String>) 
         "oa/large",
         "oa/pending",
         "oa/pair",
+        "oa/reduce",
+        "oa/denied",
+        "oa/repeat",
         "qwenwork/tool",
         "opencode/tool",
     ];

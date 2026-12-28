@@ -30,6 +30,14 @@ mod bounds;
 mod catalog;
 #[cfg(test)]
 mod compatible;
+#[path = "../providers/openai/error.rs"]
+mod compatible_error;
+#[path = "../providers/openai/limits.rs"]
+mod compatible_limits;
+#[path = "../providers/openai/refusal.rs"]
+mod compatible_refusal;
+#[path = "inference/output_retry.rs"]
+mod output_retry;
 mod compatible_exit;
 #[cfg(test)]
 mod compatible_tests;
