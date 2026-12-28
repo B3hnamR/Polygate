@@ -113,6 +113,11 @@ type Pause = (
 );
 
 pub(super) async fn fixture_with_pause(pause: Option<Pause>) -> Fixture {
+    fixture_with_response(pause, None).await
+}
+
+async fn fixture_with_response(pause: Option<Pause>, responses: Option<String>) -> Fixture {
+    let use_responses = responses.is_some();
     let pause = Arc::new(Mutex::new(pause));
     let seen = Requests::default();
     let log = seen.clone();
@@ -125,16 +130,29 @@ pub(super) async fn fixture_with_pause(pause: Option<Pause>) -> Fixture {
         }
         response
     });
-    let up = serve(Router::new().route("/v1/chat/completions", handler).route(
-        "/api/desktop-sessions",
-        post(|| async {
-            axum::Json(json!({
-                "session_id": "sess-test",
-                "access_token": "maas-tok",
-                "ttl_ms": 7_200_000
-            }))
-        }),
-    ))
+    let up = serve(
+        Router::new()
+            .route("/v1/chat/completions", handler)
+            .route(
+                "/v1/responses",
+                post(move || async move {
+                    (
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        responses.unwrap(),
+                    )
+                }),
+            )
+            .route(
+                "/api/desktop-sessions",
+                post(|| async {
+                    axum::Json(json!({
+                        "session_id": "sess-test",
+                        "access_token": "maas-tok",
+                        "ttl_ms": 7_200_000
+                    }))
+                }),
+            ),
+    )
     .await;
     let dir = tempfile::tempdir().unwrap();
     let state_dir = dir.path().join("state");
@@ -154,13 +172,26 @@ pub(super) async fn fixture_with_pause(pause: Option<Pause>) -> Fixture {
     crate::storage::save_settings(&state_dir, settings.clone()).unwrap();
 
     let cache = state_dir.join("opencode-identity.json");
-    let identity = json!({ "version": "2.6.6", "userAgent": "opencode/latest/2.6.6/cli",
+    let mut identity = json!({ "version": "2.6.6", "userAgent": "opencode/latest/2.6.6/cli",
         "chatUrl": format!("{up}/v1/chat/completions"), "responsesUrl": null, "modelsUrl": null });
+    if use_responses {
+        identity["responsesUrl"] = json!(format!("{up}/v1/responses"));
+        identity["models"] = json!({"tool":{"id":"tool","free":true,"recommendedApi":"responses"}});
+    }
     std::fs::write(&cache, identity.to_string()).unwrap();
     let mut providers = ProviderRegistry::new(ServiceConfig {
         cache_file: Some(cache),
         ..Default::default()
     });
+    let snap = providers.opencode.snapshot();
+    assert_eq!(snap.chat_url, Some(format!("{up}/v1/chat/completions")));
+    if use_responses {
+        assert_eq!(snap.responses_url, Some(format!("{up}/v1/responses")));
+        assert_eq!(
+            snap.model_facts("tool").unwrap().recommended_api.as_deref(),
+            Some("responses")
+        );
+    }
     Arc::get_mut(&mut providers.qwenwork).unwrap().base_url = up;
     super::account_store::sync_into_pool(&settings, "qwenwork", &providers.qwenwork.pool);
 
@@ -398,3 +429,65 @@ async fn streamed_answers_are_metered() {
 
 #[path = "core_http_tests.rs"]
 mod core_http_tests;
+
+#[tokio::test]
+async fn responses_upstream_requires_a_terminal_for_stream_and_collection() {
+    let mut failures = Vec::new();
+    for stream in [false, true] {
+        for kind in [
+            "empty",
+            "partial",
+            "done-only",
+            "completed",
+            "incomplete",
+            "failed",
+        ] {
+            let frame = |value: Value| format!("data: {value}\n\n");
+            let mut input = match kind {
+                "empty" => String::new(),
+                "done-only" => "data: [DONE]\n\n".to_string(),
+                _ => frame(json!({"type":"response.output_text.delta","delta":"partial"})),
+            };
+            match kind {
+                "completed" => {
+                    input += &frame(
+                        json!({"type":"response.completed","response":{"status":"completed"}}),
+                    )
+                }
+                "incomplete" => {
+                    input += &frame(
+                        json!({"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"content_filter"}}}),
+                    )
+                }
+                "failed" => {
+                    input += &frame(
+                        json!({"type":"response.failed","response":{"error":{"message":"provider failed"}}}),
+                    )
+                }
+                _ => {}
+            }
+            let f = fixture_with_response(None, Some(input)).await;
+            let (status,out)=f.send("/v1/chat/completions",json!({"model":"opencode/tool","stream":stream,"messages":[{"role":"user","content":"test"}]})).await;
+            let ok = match kind {
+                "completed" => status == 200 && out.contains(r#""finish_reason":"stop""#),
+                "incomplete" => {
+                    status == 200 && out.contains(r#""finish_reason":"content_filter""#)
+                }
+                _ => {
+                    out.contains(r#""error""#)
+                        && !out.contains(r#""finish_reason":"stop""#)
+                        && ((stream && !matches!(kind, "empty" | "done-only")) || status == 502)
+                }
+            };
+            if !ok {
+                failures.push((
+                    stream,
+                    kind,
+                    status,
+                    out.chars().take(180).collect::<String>(),
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}

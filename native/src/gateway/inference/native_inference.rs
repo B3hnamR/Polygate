@@ -688,6 +688,13 @@ pub(super) async fn handle(
                     break;
                 }
             };
+            let upstream = match native_reply::check_buffered_reply(upstream, timeout).await {
+                Ok(body) => body,
+                Err((status, message)) => {
+                    attempt.refused(status.as_u16(), message, "", false);
+                    return error_response(Some(protocol), status, "upstream_error", message);
+                }
+            };
             let observer = Observer::new(asked, guard).metered(estimate, allowance);
             if streaming {
                 let permit = permit.take();

@@ -589,6 +589,34 @@ pub(super) fn json_as_stream(raw: &str) -> Result<String, String> {
     Ok(out)
 }
 
+// Only inspect small bodies of known length. Live streams must not be polled
+// before the relay owns their cancellation, idle timer and backpressure.
+pub(super) async fn check_buffered_reply(
+    body: Body,
+    timeout: Duration,
+) -> Result<Body, (axum::http::StatusCode, &'static str)> {
+    use axum::http::StatusCode;
+    use axum::body::HttpBody;
+    const MAX: usize = 64;
+    if !matches!(body.size_hint().exact(), Some(n) if n <= MAX as u64) {
+        return Ok(body);
+    }
+    let bytes = tokio::time::timeout(timeout, axum::body::to_bytes(body, MAX))
+        .await
+        .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, "Upstream stopped responding"))?
+        .map_err(|_| (StatusCode::BAD_GATEWAY, "Could not read the upstream reply"))?;
+    let has_payload = bytes.split(|&b| b == b'\n' || b == b'\r').any(|line| {
+        line.trim_ascii().strip_prefix(b"data:").is_some_and(|data| {
+            let data = data.trim_ascii();
+            !data.is_empty() && data != b"[DONE]"
+        })
+    });
+    if !has_payload {
+        return Err((StatusCode::BAD_GATEWAY, "Upstream stream ended without a response"));
+    }
+    Ok(Body::from(bytes))
+}
+
 #[cfg(test)]
 #[path = "native_reply_tests.rs"]
 mod tests;
