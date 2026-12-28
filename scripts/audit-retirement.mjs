@@ -148,11 +148,14 @@ function candidate(c) {
 }
 const decisions = new Map()
 function tested(status,fn,ids) {
-  const found=[...targets].filter(([,t])=>t.fn===fn)
-  if (found.length!==1) throw Error('Rust target not unique: '+fn)
+  const evidence=[fn].flat().map(name=>{
+    const found=[...targets].filter(([,t])=>t.fn===name)
+    if (found.length!==1) throw Error('Rust target not unique: '+name)
+    return found[0][0]+' '+name
+  }).join(' + ')
   for(const id of ids.split(' ')) {
     if(!cases.some(c=>c.id===id)||decisions.has(id)) throw Error('Invalid mapping '+id)
-    decisions.set(id,[status,found[0][0]+' '+fn])
+    decisions.set(id,[status,evidence])
   }
 }
 tested('ported','collect_preserves_line_endings_across_chunks','sse-framing:13')
@@ -300,11 +303,13 @@ tested('ported','restored_idle_surfshark_stays_selected_without_dispatching_dire
 tested('ported','model_checks_count_answers_and_skip_only_resting_models','model-checks:21 model-checks:31')
 tested('ported','model_only_checks_continue_but_unknown_limits_stop','model-checks:36 model-checks:44 model-checks:55')
 tested('ported','joining_stopping_and_disabling_a_batch','model-checks:73')
-tested('partial','paused_routes_stop_checks_before_dispatch','model-checks:63')
+tested('ported',['paused_routes_stop_checks_before_dispatch','joining_stopping_and_disabling_a_batch'],'model-checks:63')
 tested('ported','oldest_check_first_and_legacy_opt_in_never_enables_kilo','model-checks:80 model-checks:108 kilo:181')
 tested('ported','automatic_checks_wait_for_provider_limits_but_not_model_limits','model-checks:90 model-checks:101')
 tested('ported','paused_routes_keep_their_saved_order_even_when_backups_are_enabled','model-checks:124')
-tested('partial','paused_routes_keep_their_saved_order_even_when_backups_are_enabled','model-checks:130')
+tested('ported','paused_routes_keep_their_saved_order_even_when_backups_are_enabled','model-checks:130')
+tested('ported','dashboard_checks_save_pins_interval_and_visible_stop_state','model-checks:137')
+tested('ported','compatible_omissions_keep_recent_success_and_revive_absent_models','core:212 core:220 core:225')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
