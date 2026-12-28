@@ -80,7 +80,15 @@ fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
                 "usage":{"prompt_tokens":input,"completion_tokens":2}
             }))).into_response()
         }
-        "text" | "reduce" => sse(&[
+        "recover" if seen.lock().unwrap().len() == 1 => {
+            (StatusCode::SERVICE_UNAVAILABLE, "Bearer upstream-secret").into_response()
+        }
+        "crlf" | "cut" => {
+            let frame = json!({"choices":[{"index":0,"delta":{"content":"partial"}}]});
+            let end = if body["model"] == "crlf" { "data: [DONE]\r\n\r\n" } else { "" };
+            ([(header::CONTENT_TYPE, "text/event-stream")], format!("data: {frame}\r\n\r\n{end}")).into_response()
+        }
+        "text" | "reduce" | "recover" => sse(&[
             json!({"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"hello"}}]}),
             json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
             usage,
@@ -105,6 +113,8 @@ pub(super) struct Fixture {
     pub base: String,
     pub state_dir: std::path::PathBuf,
     pub keys: super::native_keys::KeyGate,
+    metrics: super::native_metrics::MetricsStore,
+    models: Arc<ModelRegistry>,
     seen: Requests,
     pub client: reqwest::Client,
     _dir: tempfile::TempDir,
@@ -246,6 +256,9 @@ async fn fixture_with_response(pause: Option<Pause>, responses: Option<String>) 
         "oa/reduce",
         "oa/denied",
         "oa/repeat",
+        "oa/cut",
+        "oa/recover",
+        "oa/crlf",
         "qwenwork/tool",
         "opencode/tool",
     ];
@@ -294,6 +307,8 @@ async fn fixture_with_response(pause: Option<Pause>, responses: Option<String>) 
         format!("Bearer {SECRET}").parse().unwrap(),
     )]);
     Fixture {
+        metrics: state.metrics.clone(),
+        models: state.models.clone(),
         base: serve(native_server::router(state)).await,
         seen,
         client: reqwest::Client::builder()
@@ -536,3 +551,6 @@ async fn responses_upstream_requires_a_terminal_for_stream_and_collection() {
     }
     assert!(failures.is_empty(), "{failures:?}");
 }
+
+#[path = "activity_protocol_tests.rs"]
+mod activity_protocol_tests;

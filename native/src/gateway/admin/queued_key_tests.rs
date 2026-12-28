@@ -80,3 +80,26 @@ async fn queued_edits_are_revalidated_before_dispatch_without_double_counting() 
         }
     }
 }
+
+#[tokio::test]
+async fn cancelling_one_waiter_leaves_the_other_key_active() {
+    let gate = KeyGate::default();
+    let settings = json!({"maxConcurrent":2,"maxQueue":2});
+    let key = |id: &str| ClientKey::read(&json!({"id":id,"limit":1,"enabled":true}));
+    let a = key("a");
+    let b = key("b");
+    let timeout = Duration::from_secs(5);
+    let first = gate.admit(&a, &settings, timeout).await.unwrap();
+    let mut pending = Box::pin(gate.admit(&a, &settings, timeout));
+    tokio::select! {
+        biased;
+        _=&mut pending=>panic!("second call bypassed the per-key limit"),
+        _=tokio::task::yield_now()=>{}
+    }
+    let other = gate.admit(&b, &settings, timeout).await.unwrap();
+    assert_eq!(gate.counts(), (2, 1));
+    drop(pending);
+    assert_eq!(gate.counts(), (2, 0));
+    drop((first, other));
+    assert_eq!(gate.counts(), (0, 0));
+}
