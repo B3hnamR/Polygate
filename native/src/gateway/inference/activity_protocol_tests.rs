@@ -431,3 +431,39 @@ async fn stalled_upstream_ends_each_client_protocol_and_records_timeout() {
         assert_eq!(f.keys.counts(), (0, 0));
     }
 }
+
+#[tokio::test]
+async fn global_proxy_failure_only_reaches_direct_when_permitted() {
+    for allow in [false, true] {
+        let f = fixture().await;
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", proxy.local_addr().unwrap());
+        crate::storage::update_settings(&f.state_dir, |s| {
+            s["routeId"] = json!("broken");
+            s["rotate"] = json!(false);
+            s["allowDirect"] = json!(allow);
+            s["retries"] = json!(0);
+            s["routes"].as_array_mut().unwrap().push(json!({
+                "id":"broken","name":"Broken proxy","kind":"proxy","enabled":true,"url":url
+            }));
+            Ok::<_, ()>(())
+        }).unwrap().unwrap();
+        let request = f.client.post(format!("{}/v1/chat/completions", f.base))
+            .json(&json!({"model":"oa/text","messages":[{"role":"user","content":"hi"}]})).send();
+        let close = async {
+            let (peer, _) = proxy.accept().await.unwrap();
+            peer.readable().await.unwrap();
+            drop(peer);
+        };
+        let (response, _) = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            tokio::join!(request, close)
+        }).await.unwrap();
+        let response = response.unwrap();
+        assert_eq!(response.status(), if allow { 200 } else { 502 }, "{allow}");
+        if allow {
+            assert_eq!(response.headers()["x-polygate-route"], "Direct%20connection");
+        }
+        let _ = response.bytes().await.unwrap();
+        assert_eq!(f.call_count(), usize::from(allow));
+    }
+}

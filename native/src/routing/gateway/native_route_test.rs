@@ -35,7 +35,7 @@ pub(super) fn extract_error_detail(raw: &str) -> String {
     trimmed.chars().take(240).collect()
 }
 
-fn route_display_name(settings: &Value, route_id: &str) -> String {
+pub(super) fn route_display_name(settings: &Value, route_id: &str) -> String {
     if route_id == "direct" {
         return "Direct connection".to_owned();
     }

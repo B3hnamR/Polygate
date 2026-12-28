@@ -191,6 +191,14 @@ impl Attempt {
     }
 }
 
+fn route_label_header(settings: &Value, id: &str) -> String {
+    let name = super::native_route_test::route_display_name(settings, id);
+    let label = super::native_diagnostics::redact(&name);
+    url::form_urlencoded::byte_serialize(label.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
+}
+
 fn answer(
     body: Body,
     streaming: bool,
@@ -774,6 +782,8 @@ pub(super) async fn handle(
             if kind == "openai" && let Some(next) = reduced_output {
                 attempt.learned_output = Some((model.upstream_id.clone(), next));
             }
+            // Playground decodes this label. Keep the actual ID in the attempt log.
+            let route_header = route_label_header(&settings, &route);
             let observer = Observer::new(asked, guard).metered(estimate, allowance);
             if streaming {
                 let permit = permit.take();
@@ -797,7 +807,7 @@ pub(super) async fn handle(
                     body,
                     true,
                     &model.id,
-                    &route,
+                    &route_header,
                     chain_header.as_deref(),
                     &skipped_models,
                     trimmed_once,
@@ -820,7 +830,7 @@ pub(super) async fn handle(
                         Body::from(data.to_string()),
                         false,
                         &model.id,
-                        &route,
+                        &route_header,
                         chain_header.as_deref(),
                         &skipped_models,
                         trimmed_once,
@@ -865,6 +875,17 @@ fn should_trim_tools_on_refusal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_labels_survive_uri_decoding_without_leaking_proxy_urls() {
+        let settings = json!({"routes":[
+            {"id":"p","name":"A+B Zürich"},
+            {"id":"q","name":"https://user:pass@example.invalid"}
+        ]});
+        assert_eq!(route_label_header(&settings, "p"), "A%2BB%20Z%C3%BCrich");
+        assert_eq!(route_label_header(&settings, "q"), "%5Bredacted%5D");
+        assert_eq!(route_label_header(&settings, "direct"), "Direct%20connection");
+    }
 
     #[test]
     fn preserves_provider_wait_in_client_response() {
