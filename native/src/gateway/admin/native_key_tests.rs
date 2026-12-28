@@ -455,3 +455,6 @@ async fn concurrent_budget_and_rate_requests_only_bill_actual_usage() {
 
 #[path = "queued_key_tests.rs"]
 mod queued_key_tests;
+
+#[path = "attempt_accounting_tests.rs"]
+mod attempt_accounting_tests;

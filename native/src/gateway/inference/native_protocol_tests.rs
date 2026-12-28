@@ -41,6 +41,7 @@ fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
     let usage =
         json!({"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":6,"total_tokens":17}});
     match body["model"].as_str().unwrap() {
+        "temporary" => (StatusCode::SERVICE_UNAVAILABLE, r#"{"error":{"message":"temporary"}}"#).into_response(),
         "busy" => (
             StatusCode::TOO_MANY_REQUESTS,
             r#"{"error":{"message":"slow down"}}"#,
@@ -201,6 +202,7 @@ async fn fixture_with_response(pause: Option<Pause>, responses: Option<String>) 
         "oa/bounded",
         "oa/tool",
         "oa/busy",
+        "oa/temporary",
         "qwenwork/tool",
         "opencode/tool",
     ];
@@ -210,7 +212,7 @@ async fn fixture_with_response(pause: Option<Pause>, responses: Option<String>) 
             id: id.into(),
             provider_id: provider.into(),
             upstream_id: if id == "oa/bounded" { "text" } else { upstream }.into(),
-            output: if id == "oa/bounded" { 256 } else { 0 },
+            output: match id { "oa/bounded" => 256, "oa/temporary" => 512, _ => 0 },
             state: ModelState::Available,
             tools: true,
             ..Default::default()
