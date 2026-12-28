@@ -75,7 +75,7 @@ async fn probe_single_model(
     };
     let start = std::time::Instant::now();
     let (status, chat, note) =
-        super::native_route_test::probe_chat(state, exit, model, provider, now).await;
+        super::native_route_test::probe_model(state, exit, model, provider, now).await;
     let ms = start.elapsed().as_millis() as u64;
     let ok = chat == "ok";
     state.models.record_probe(
@@ -86,7 +86,7 @@ async fn probe_single_model(
         (!ok).then(|| note.to_owned()),
         now,
     );
-    json!({"id":model.id,"ok":ok,"status":status,"state":if ok{"available"}else if matches!(status,404|410){"unavailable"}else{"unchecked"},"latencyMs":ms,"summary":format!("{} {note} (HTTP {status})",model.id)})
+    json!({"id":model.id,"ok":ok,"modelLimited":chat=="model-limit","status":status,"state":if ok{"available"}else if matches!(status,404|410){"unavailable"}else{"unchecked"},"latencyMs":ms,"summary":format!("{} {note} (HTTP {status})",model.id)})
 }
 
 static PROGRESS: std::sync::LazyLock<Mutex<HashMap<String, Value>>> =
@@ -101,6 +101,10 @@ pub fn progress() -> Value {
     json!(*runs)
 }
 
+fn pause_provider(result: &Value) -> bool {
+    result["routeError"] == true || (result["status"] == 429 && result["modelLimited"] != true)
+}
+
 fn due(
     p: &Value,
     settings: &Value,
@@ -108,6 +112,9 @@ fn due(
     now: u64,
     attempted: &HashMap<String, u64>,
 ) -> Option<ModelRecord> {
+    if settings["enabled"] == false || p["enabled"] == false {
+        return None;
+    }
     let minutes = p["autoCheckMinutes"].as_u64().unwrap_or_else(|| {
         if settings["autoProbe"] == true && p["kind"] != "kilo" {
             settings["refreshMinutes"].as_u64().unwrap_or(60)
@@ -144,8 +151,10 @@ pub async fn schedule(state: StandaloneState) {
         let timestamp = super::native_keys::now_ms();
         if timestamp.saturating_sub(scored_at) >= 60_000
             && let Ok(penalties) = super::native_metrics_db::penalties(
-                &state.backend.state_dir.join("activity.sqlite"), timestamp
-            ).await
+                &state.backend.state_dir.join("activity.sqlite"),
+                timestamp,
+            )
+            .await
         {
             state.models.apply_penalties(&penalties);
             scored_at = timestamp;
@@ -169,7 +178,7 @@ pub async fn schedule(state: StandaloneState) {
                     break;
                 }
                 let result = probe_single_model(&state, &model, &fresh).await;
-                if result["status"] == 429 || result["routeError"] == true {
+                if pause_provider(&result) {
                     backoff.insert(id.into(), now + 900_000);
                 }
             }
@@ -260,6 +269,23 @@ pub async fn handle(state: &StandaloneState, path: &str, val: &Value) -> Respons
     if let Some(model) = state.models.get(provider_id) {
         return ok_json(probe_single_model(state, &model, &settings).await);
     }
+    let provider = settings["providers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["id"] == provider_id);
+    let Some(provider) = provider else {
+        return super::direct::json_response(
+            axum::http::StatusCode::NOT_FOUND,
+            json!({"error":"Unknown provider"}),
+        );
+    };
+    if provider["enabled"] != true || settings["enabled"] == false {
+        return super::direct::json_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            json!({"error":"Provider or gateway switched off"}),
+        );
+    }
     let models: Vec<ModelRecord> = state
         .models
         .all()
@@ -294,28 +320,51 @@ pub async fn handle(state: &StandaloneState, path: &str, val: &Value) -> Respons
         for (i, m) in models.iter().enumerate() {
             let settings =
                 crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
-            if flag.load(Ordering::SeqCst) || settings["enabled"] == false {
-                run["note"] = json!("Stopped");
+            if flag.load(Ordering::SeqCst)
+                || settings["enabled"] == false
+                || !settings["providers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|p| p["id"] == id && p["enabled"] == true)
+            {
+                run["note"] = json!(format!("Stopped after {i} of {}", models.len()));
                 break;
             }
             let result = probe_single_model(&state, m, &settings).await;
-            let field = if result["ok"] == true {
-                "ok"
-            } else if result["status"] == 429 {
-                "limited"
-            } else {
-                "failed"
-            };
+            let field = if result["ok"] == true { "ok" } else { "failed" };
             run[field] = json!(run[field].as_u64().unwrap_or(0) + 1);
+            if result["modelLimited"] == true {
+                run["limited"] = json!(run["limited"].as_u64().unwrap_or(0) + 1);
+            }
             run["done"] = json!(i + 1);
             PROGRESS
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(id.clone(), run.clone());
-            if result["routeError"] == true || result["status"] == 429 {
-                run["note"] = result["summary"].clone();
+            if pause_provider(&result) {
+                run["note"] = if result["routeError"] == true {
+                    result["summary"].clone()
+                } else {
+                    json!("The provider asked to slow down.")
+                };
                 break;
             }
+        }
+        let limited = run["limited"].as_u64().unwrap_or_default();
+        if limited > 0 {
+            let prefix = run["note"].as_str().unwrap_or("");
+            let count = if limited == 1 {
+                "1 model has no allowance of its own left for now".to_owned()
+            } else {
+                format!("{limited} models have no allowance of their own left for now")
+            };
+            let tail = if prefix.is_empty() && limited < models.len() as u64 {
+                "; the other models were still checked."
+            } else {
+                "."
+            };
+            run["note"] = json!(format!("{prefix} {count}{tail}").trim());
         }
         run["running"] = json!(false);
         run["finishedAt"] = json!(super::native_keys::now_ms());
@@ -359,3 +408,7 @@ fn scheduled_check_skips_recent_and_disabled() {
         .is_none()
     );
 }
+
+#[cfg(test)]
+#[path = "probe_batch_tests.rs"]
+mod batch_tests;

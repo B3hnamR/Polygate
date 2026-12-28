@@ -41,6 +41,9 @@ fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
     let usage =
         json!({"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":6,"total_tokens":17}});
     match body["model"].as_str().unwrap() {
+        "model-only" => (StatusCode::TOO_MANY_REQUESTS,axum::Json(json!({"error":{"scope":"model"}}))).into_response(),
+        "unknown-limit" => (StatusCode::TOO_MANY_REQUESTS,"busy").into_response(),
+        "gone" => (StatusCode::NOT_FOUND,"gone").into_response(),
         "unsafe" => sse(&[
             json!({"choices":[{"index":0,"delta":{"content":"ok"}}]}),
             json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1e100,"completion_tokens":1e100}}),
@@ -110,6 +113,7 @@ fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
 pub(super) const SECRET: &str = "pg_synthetic";
 
 pub(super) struct Fixture {
+    pub state: StandaloneState,
     pub base: String,
     pub state_dir: std::path::PathBuf,
     pub keys: super::native_keys::KeyGate,
@@ -307,6 +311,7 @@ async fn fixture_with_response(pause: Option<Pause>, responses: Option<String>) 
         format!("Bearer {SECRET}").parse().unwrap(),
     )]);
     Fixture {
+        state: state.clone(),
         metrics: state.metrics.clone(),
         models: state.models.clone(),
         base: serve(native_server::router(state)).await,

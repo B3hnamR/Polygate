@@ -154,7 +154,7 @@ pub(super) async fn verify_opencode_exit(
         )
     });
     for model in models.into_iter().take(2) {
-        let (status, chat, _) = probe_once(state, clone_exit(&exit), &model, config, now, original).await;
+        let (status, chat, _) = probe_once(state, clone_exit(&exit), &model, config, now, original, false).await;
         if chat == "ok" {
             return Some(true);
         }
@@ -597,7 +597,23 @@ pub(super) async fn probe_chat(
     config: &Value,
     now: u64,
 ) -> (u16, &'static str, &'static str) {
-    probe_once(state, exit, model, config, now, None).await
+    probe_once(state, exit, model, config, now, None, false).await
+}
+
+pub(super) async fn probe_model(
+    state: &StandaloneState,
+    exit: Exit,
+    model: &super::model_registry::ModelRecord,
+    config: &Value,
+    now: u64,
+) -> (u16, &'static str, &'static str) {
+    probe_once(state, exit, model, config, now, None, true).await
+}
+
+fn model_only(raw: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(raw) else { return false };
+    let mut scopes = [value.get("scope"), value.pointer("/error/scope")].into_iter().flatten();
+    scopes.next().is_some_and(|s| s == "model") && scopes.all(|s| s == "model")
 }
 
 async fn probe_once(
@@ -607,6 +623,7 @@ async fn probe_once(
     config: &Value,
     now: u64,
     original: Option<&super::native_relay_feedback::Feedback>,
+    checking_model: bool,
 ) -> (u16, &'static str, &'static str) {
     use super::{
         native_reply,
@@ -656,6 +673,9 @@ async fn probe_once(
                 if prov_kind == "kilo" && super::kilo_service::is_address_limit(st, &text) =>
             {
                 (st, "limited", "reached the free limit on this address")
+            }
+            Ok(Sent::Refused(429, text)) if checking_model && model_only(&text) => {
+                (429, "model-limit", "reported a limit for this model only")
             }
             Ok(Sent::Refused(429, text)) if is_relay && prov_kind == "free" && feedback.instance.is_none() => {
                 if feedback.runtime && (super::native_routing::unscoped_free_limit(429, &text)
