@@ -667,7 +667,12 @@ pub async fn fetch_list(
     let mut resp_opt = None;
     for _hop in 0..4 {
         if !matches!(current.scheme(), "http" | "https")
-            || !current.host_str().is_some_and(is_public_host)
+            || !current.host_str().is_some_and(|host| {
+                // Permit only an initial loopback fixture in test builds. Imported
+                // candidates and redirect targets still use production checks.
+                (cfg!(test) && _hop == 0 && host == "127.0.0.1")
+                    || (is_public_host(host) && !super::local_host::is_local(host))
+            })
         {
             return (
                 Vec::new(),

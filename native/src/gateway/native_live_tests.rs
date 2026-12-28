@@ -73,7 +73,7 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         )
         .route(
             "/proxies.txt",
-            get(|| async { "http://127.0.0.1:8080\nsocks5://127.0.0.1:1080\n\n" }),
+            get(|| async { "http://203.0.113.8:8080\nsocks5://203.0.113.9:1080\nhttp://127.0.0.1:8080\n" }),
         )
         .route(
             "/openai/chat/completions",
@@ -507,9 +507,9 @@ async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec(
         .unwrap();
     assert_eq!(imp["ok"], true);
     assert_eq!(imp["running"], true);
-    let (parsed, _) = super::native_proxy_parser::parse_proxy_text("127.0.0.1:1081\n127.0.0.1:1082:u:p", "socks5", false);
+    let (parsed, _) = super::native_proxy_parser::parse_proxy_text("203.0.113.8:1081\n203.0.113.9:1082:u:p", "socks5", false);
     assert_eq!(parsed.len(), 2);
-    assert!(parsed.iter().any(|c| c.proxy == "socks5://u:p@127.0.0.1:1082"));
+    assert!(parsed.iter().any(|c| c.proxy == "socks5://u:p@203.0.113.9:1082"));
     let srcs: Value = client
         .post(format!("{base}/admin/proxies/sources"))
         .header("authorization", auth)
