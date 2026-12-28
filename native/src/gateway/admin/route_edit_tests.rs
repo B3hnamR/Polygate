@@ -74,3 +74,107 @@ fn remove_spare_exit_from_pins_but_keep_mcp_route() {
     );
     assert_eq!(s["providers"][0]["routeId"], "b");
 }
+
+#[test]
+fn persisted_deletion_preserves_last_paused_pin_and_cleans_spares() {
+    for paused in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("vault.key"), [52u8; 32]).unwrap();
+        let mut s = settings();
+        let pause = if paused { json!(["a"]) } else { json!([]) };
+        s["providers"] = json!([
+            {"id":"own","name":"Own server","kind":"openai","routes":{"ids":["a"],"paused":pause}},
+            {"id":"two","name":"Two","kind":"openai","routes":{"ids":["a","b"],"paused":pause}}
+        ]);
+        crate::storage::save_settings(root, s.clone()).unwrap();
+        for path in [OFF, DELETE] {
+            let response = save(root, path, &json!({"id":"a","enabled":false}));
+            assert_eq!(response.status(), 409);
+            assert_eq!(
+                crate::storage::load_settings(root).unwrap()["providers"],
+                s["providers"]
+            );
+        }
+        if paused {
+            s["providers"].as_array_mut().unwrap().remove(0);
+            crate::storage::save_settings(root, s).unwrap();
+        }
+        let remove = if paused { "a" } else { "b" };
+        assert_eq!(save(root, DELETE, &json!({"id":remove})).status(), 200);
+        let saved = crate::storage::load_settings(root).unwrap();
+        let other = saved["providers"].as_array().unwrap().last().unwrap();
+        let expected = if paused { "b" } else { "a" };
+        assert_eq!(other["routes"]["ids"], json!([expected]));
+        assert_eq!(other["routes"]["paused"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn dashboard_persists_custom_prefix_pins_and_clear_without_silent_fallback() {
+    use crate::gateway::{native_mcp_http, native_server};
+    use axum::body::Body;
+    use tower::ServiceExt;
+    let (dir, state, _, _) = native_mcp_http::tests::fixture().await;
+    let mut s = settings();
+    s["providers"] = json!([]);
+    s["routes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"r","kind":"relay","enabled":true}));
+    crate::storage::save_settings(dir.path(), s).unwrap();
+    let router = native_server::router(state);
+    let post = |patch: Value| {
+        let mut body = json!({"name":"Listed","kind":"openai","baseUrl":"http://127.0.0.1:9/v1"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        router.clone().oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/admin/providers")
+                .header("host", "127.0.0.1:14317")
+                .header("authorization", "Bearer adm")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+    let get = || crate::storage::load_settings(dir.path()).unwrap()["providers"].clone();
+    let listed = json!({"idPrefix":"listed","routes":{"ids":["a","direct"],"spread":true}});
+    assert_eq!(post(listed.clone()).await.unwrap().status(), 200);
+    let first = get();
+    assert_eq!(first[0]["id"], "listed");
+    assert_eq!(
+        first[0]["routes"],
+        json!({"ids":["a","direct"],"spread":true,"backups":false})
+    );
+    assert_eq!(first[0]["routeId"], "a");
+    for bad in [
+        listed,
+        json!({"idPrefix":"auto"}),
+        json!({"idPrefix":"invalid!"}),
+        json!({"idPrefix":"bad2","routes":{"ids":["nope"]}}),
+    ] {
+        assert_eq!(post(bad).await.unwrap().status(), 400);
+        assert_eq!(get(), first);
+    }
+    assert_eq!(
+        post(json!({"idPrefix":"other","routes":{"ids":["r"]}}))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        post(json!({"id":"listed","routes":null}))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let saved = get();
+    assert!(saved[0].get("routes").is_none());
+    assert_eq!(saved[0]["routeId"], "");
+    assert_eq!(saved[1]["routeId"], "r");
+}

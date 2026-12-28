@@ -3,6 +3,9 @@
 #![allow(dead_code)]
 use serde_json::{Map, Value, json};
 
+#[path = "../../dashboard/provider_prefix.rs"]
+mod provider_prefix;
+
 const MASK: &str = "••••••••";
 
 fn is_masked_or_empty(v: Option<&Value>) -> bool {
@@ -48,10 +51,15 @@ fn is_local_url(raw: &str) -> bool {
 }
 
 fn normalize_provider_routes(obj: &mut Map<String, Value>) {
+    let custom = matches!(obj.get("kind").and_then(Value::as_str), Some("openai" | "opencode"));
+    if custom && let Some(Value::Object(routes)) = obj.get_mut("routes") {
+        routes.entry("spread").or_insert(json!(false));
+        routes.insert("backups".into(), json!(false));
+    }
     match obj.get("routes").cloned() {
         Some(Value::Null) => {
             obj.remove("routes");
-            obj.remove("routeId");
+            if custom { obj.insert("routeId".into(), json!("")); } else { obj.remove("routeId"); }
         }
         Some(Value::Object(rmap)) => {
             let first = rmap.get("ids").and_then(Value::as_array).and_then(|arr| {
@@ -62,7 +70,7 @@ fn normalize_provider_routes(obj: &mut Map<String, Value>) {
                 obj.insert("routeId".into(), Value::String(first_id.to_owned()));
             } else if rmap.contains_key("ids") {
                 obj.remove("routes");
-                obj.remove("routeId");
+                if custom { obj.insert("routeId".into(), json!("")); } else { obj.remove("routeId"); }
             }
         }
         _ => {}
@@ -94,6 +102,22 @@ pub fn upsert_provider(
         .filter(|s| !s.is_empty())
     {
         Some(s) => s,
+        None if matches!(input.get("kind").and_then(Value::as_str), Some("openai" | "opencode")) => {
+            let ids: Vec<_> = settings["providers"].as_array().into_iter().flatten()
+                .filter_map(|p| p["id"].as_str().map(str::to_owned)).collect();
+            let text = |field: &str| input.get(field).and_then(Value::as_str).unwrap_or_default();
+            let result = provider_prefix::check_prefix(text("idPrefix"), text("name"), &ids);
+            let base = result["prefix"].as_str().ok_or("Invalid or already used model prefix. Choose another.")?;
+            generated_id = if result["needs_suffix"] == true {
+                loop {
+                    let candidate = format!("{base}-{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
+                    if !ids.contains(&candidate) { break candidate; }
+                }
+            } else {
+                base.to_owned()
+            };
+            &generated_id
+        }
         None => {
             let prefix_src = input
                 .get("idPrefix")
@@ -562,7 +586,7 @@ mod tests {
             .clone();
         let cleared = upsert_provider(&mut settings, &p_clear).unwrap();
         assert!(cleared.get("routes").is_none());
-        assert!(cleared.get("routeId").is_none());
+        assert_eq!(cleared["routeId"], "");
 
         let r_in = json!({ "kind": "proxy", "url": "http://127.0.0.1:8080" })
             .as_object()
