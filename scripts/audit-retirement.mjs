@@ -315,6 +315,10 @@ tested('ported','paused_routes_keep_their_saved_order_even_when_backups_are_enab
 tested('ported','paused_routes_keep_their_saved_order_even_when_backups_are_enabled','model-checks:130')
 tested('ported','dashboard_checks_save_pins_interval_and_visible_stop_state','model-checks:137')
 tested('ported','compatible_omissions_keep_recent_success_and_revive_absent_models','core:212 core:220 core:225')
+tested('ported',['circuit_requires_a_standby_and_caps_repeated_cooldowns','cancelled_delivery_and_background_catalog_never_open_the_circuit','repeated_transport_failures_rest_the_proxy_and_recover_on_direct','one_model_failure_after_retries_creates_one_fault_and_one_cooldown'],'core:230')
+tested('ported',['overlapping_discoveries_and_dashboard_edits_discard_stale_responses','provider_edit_during_earlier_fetch_skips_the_queued_request'],'catalog-races:18 catalog-races:65')
+tested('ported','overlapping_discoveries_and_dashboard_edits_discard_stale_responses','catalog-races:30 catalog-races:43 catalog-races:84')
+tested('ported','refresh_keeps_learned_limits_and_ranking_without_freezing_advertised_limits','catalog-races:52')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
