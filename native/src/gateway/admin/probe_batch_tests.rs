@@ -154,3 +154,109 @@ async fn joining_stopping_and_disabling_a_batch() {
     );
     assert_eq!(f.call_count(), 1);
 }
+
+#[tokio::test]
+async fn paused_routes_stop_checks_before_dispatch() {
+    let f = fixture().await;
+    let id = "batch-paused";
+    prepare(&f, id, &["text", "text", "text"]);
+    let mut settings = crate::storage::load_settings(&f.state_dir).unwrap();
+    let provider = settings["providers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|p| p["id"] == id)
+        .unwrap();
+    provider["routes"] = json!({"ids":["direct"],"paused":["direct"],"backups":true});
+    crate::storage::save_settings(&f.state_dir, settings).unwrap();
+    start(&f, id).await;
+    let r = finished(id).await;
+    assert_eq!(r["done"], 1);
+    assert!(r["note"].as_str().unwrap().contains("paused"), "{r}");
+    assert_eq!(f.call_count(), 0);
+}
+
+#[tokio::test]
+async fn automatic_checks_wait_for_provider_limits_but_not_model_limits() {
+    for name in ["model-only", "unknown-limit"] {
+        let f = fixture().await;
+        let id = format!("scheduled-{name}");
+        prepare(&f, &id, &[name, "text"]);
+        let mut settings = crate::storage::load_settings(&f.state_dir).unwrap();
+        let provider = settings["providers"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|p| p["id"] == id)
+            .unwrap();
+        provider["autoCheckMinutes"] = json!(60);
+        let mut schedule = Schedule::default();
+        let now = super::super::native_keys::now_ms();
+        settings["enabled"] = json!(false);
+        crate::storage::save_settings(&f.state_dir, settings.clone()).unwrap();
+        schedule.tick(&f.state, &settings, || now).await;
+        assert_eq!(f.call_count(), 0);
+        settings["enabled"] = json!(true);
+        crate::storage::save_settings(&f.state_dir, settings.clone()).unwrap();
+        schedule.tick(&f.state, &settings, || now).await;
+        assert_eq!(f.call_count(), 1);
+        assert_eq!(f.last()["model"], name);
+        schedule.tick(&f.state, &settings, || now + 60000).await;
+        assert_eq!(f.call_count(), if name == "model-only" { 2 } else { 1 });
+        schedule.tick(&f.state, &settings, || now + 900000).await;
+        assert_eq!(f.call_count(), 2);
+        assert_eq!(f.last()["model"], "text");
+    }
+}
+#[test]
+fn oldest_check_first_and_legacy_opt_in_never_enables_kilo() {
+    let now = 30_000_000;
+    let models: Vec<_> = [("old", 7200000), ("recent", 60000), ("gone", 9000000)]
+        .into_iter()
+        .map(|(id, age)| ModelRecord {
+            id: id.into(),
+            provider_id: "p".into(),
+            checked_at: now - age,
+            state: if id == "gone" {
+                ModelState::Unavailable
+            } else {
+                ModelState::Available
+            },
+            ..Default::default()
+        })
+        .collect();
+    let mut p = json!({"id":"p","kind":"openai"});
+    let legacy = json!({"autoProbe":true,"refreshMinutes":60});
+    let mut attempts = HashMap::new();
+    let next = |p: &Value, s: &Value, a: &HashMap<String, u64>| {
+        due(p, s, models.clone(), now, a).map(|m| m.id)
+    };
+    assert!(next(&p, &json!({}), &attempts).is_none());
+    assert_eq!(next(&p, &legacy, &attempts).unwrap(), "gone");
+    p["kind"] = json!("kilo");
+    assert!(next(&p, &legacy, &attempts).is_none());
+    p["autoCheckMinutes"] = json!(360);
+    assert!(next(&p, &legacy, &attempts).is_none());
+    assert!(
+        due(
+            &p,
+            &legacy,
+            vec![ModelRecord {
+                provider_id: "p".into(),
+                ..Default::default()
+            }],
+            now,
+            &attempts
+        )
+        .is_some()
+    );
+    p["autoCheckMinutes"] = json!(60);
+    for id in ["gone", "old"] {
+        assert_eq!(next(&p, &json!({}), &attempts).unwrap(), id);
+        attempts.insert(id.to_owned(), now);
+    }
+    assert!(next(&p, &legacy, &attempts).is_none());
+    p["autoCheckMinutes"] = json!(0);
+    p["kind"] = json!("openai");
+    assert!(next(&p, &legacy, &HashMap::new()).is_none());
+}

@@ -136,10 +136,59 @@ fn due(
         .min_by_key(|m| m.checked_at)
 }
 
+#[derive(Default)]
+struct Schedule {
+    attempted: HashMap<String, u64>,
+    backoff: HashMap<String, u64>,
+}
+impl Schedule {
+    async fn tick(&mut self, state: &StandaloneState, settings: &Value, clock: impl Fn() -> u64) {
+        if settings["enabled"] != true {
+            return;
+        }
+        for p in settings["providers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["enabled"] == true)
+        {
+            let Some(id) = p["id"].as_str() else { continue };
+
+            let now = clock();
+            if progress()[id]["running"] == true || self.backoff.get(id).is_some_and(|t| *t > now) {
+                continue;
+            }
+            if let Some(model) = due(p, settings, state.models.all(), now, &self.attempted) {
+                let fresh =
+                    crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+                if fresh["enabled"] != true {
+                    break;
+                }
+                let Some(current) = fresh["providers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|cfg| cfg["id"] == id && cfg["enabled"] == true)
+                else {
+                    continue;
+                };
+                if current != p || progress()[id]["running"] == true {
+                    continue;
+                }
+                self.attempted.insert(model.id.clone(), now);
+                let result = probe_single_model(state, &model, &fresh).await;
+                if pause_provider(&result) {
+                    self.backoff
+                        .insert(id.into(), clock().saturating_add(900_000));
+                }
+            }
+        }
+    }
+}
+
 pub async fn schedule(state: StandaloneState) {
     let mut scored_at = 0;
-    let mut attempted = HashMap::new();
-    let mut backoff = HashMap::<String, u64>::new();
+    let mut schedule = Schedule::default();
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         let Some(settings) = crate::storage::load_settings(&state.backend.state_dir) else {
@@ -159,30 +208,9 @@ pub async fn schedule(state: StandaloneState) {
             state.models.apply_penalties(&penalties);
             scored_at = timestamp;
         }
-        for p in settings["providers"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| p["enabled"] == true)
-        {
-            let Some(id) = p["id"].as_str() else { continue };
-            let now = super::native_keys::now_ms();
-            if progress()[id]["running"] == true || backoff.get(id).is_some_and(|t| *t > now) {
-                continue;
-            }
-            if let Some(model) = due(p, &settings, state.models.all(), now, &attempted) {
-                attempted.insert(model.id.clone(), now);
-                let fresh =
-                    crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
-                if fresh["enabled"] != true {
-                    break;
-                }
-                let result = probe_single_model(&state, &model, &fresh).await;
-                if pause_provider(&result) {
-                    backoff.insert(id.into(), now + 900_000);
-                }
-            }
-        }
+        schedule
+            .tick(&state, &settings, super::native_keys::now_ms)
+            .await;
     }
 }
 
