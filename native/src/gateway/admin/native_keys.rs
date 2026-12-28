@@ -98,6 +98,8 @@ impl Refusal {
 /// An accepted key as it was saved when the request was checked.
 #[derive(Clone)]
 pub(super) struct ClientKey {
+    // Only admission can attach the current in-memory identity.
+    identity: Option<Arc<()>>,
     pub id: String,
     pub name: String,
     secret: String,
@@ -114,6 +116,7 @@ impl ClientKey {
         let text = |field: &str| saved[field].as_str().unwrap_or_default().to_owned();
         let kinds = saved["modelGrantKinds"].as_object();
         Self {
+            identity: None,
             id: text("id"),
             name: text("name"),
             secret: text("value"),
@@ -147,6 +150,7 @@ impl ClientKey {
 
 #[derive(Clone, Default)]
 struct Counter {
+    identity: Arc<()>,
     used: u64,
     requests: u64,
     last_used: u64,
@@ -156,6 +160,7 @@ struct Counter {
 impl Counter {
     fn read(saved: &Value) -> Self {
         Self {
+            identity: Arc::new(()),
             used: whole(&saved["used"]),
             requests: whole(&saved["requests"]),
             last_used: whole(&saved["lastUsed"]),
@@ -277,7 +282,12 @@ impl KeyGate {
     }
 
     pub(super) fn renew_saved(&self, root: &Path, settings: &Value, key: &ClientKey) -> Result<ClientKey, Refusal> {
-        self.check_saved(root, settings, &key.secret, false)
+        let original = key.identity.as_ref().ok_or_else(forbidden)?;
+        let renewed = self.check_saved(root, settings, &key.secret, false)?;
+        if !renewed.identity.as_ref().is_some_and(|id| Arc::ptr_eq(id, original)) {
+            return Err(forbidden());
+        }
+        Ok(renewed)
     }
 
     fn check_saved(&self, root: &Path, settings: &Value, secret: &str, count: bool) -> Result<ClientKey, Refusal> {
@@ -340,7 +350,8 @@ impl KeyGate {
             ));
         };
         books.failures.clear(CALLER);
-        let key = ClientKey::read(entry);
+        let mut key = ClientKey::read(entry);
+        key.identity = books.counters.get(&key.id).map(|c| c.identity.clone());
         let denied = |kind, message: String| Refusal::new(StatusCode::FORBIDDEN, kind, message);
         match status.split_once(':').unwrap_or((status, "")) {
             ("ok", _) => {}
@@ -613,6 +624,12 @@ impl KeyGate {
         };
         lock(&self.0.books).counters.insert(id.to_owned(), zero);
         self.save_soon(root);
+    }
+
+    pub(super) fn invalidate_identity(&self, id: &str) {
+        if let Some(counter) = lock(&self.0.books).counters.get_mut(id) {
+            counter.identity = Arc::new(());
+        }
     }
 
     pub fn forget(&self, id: &str) {

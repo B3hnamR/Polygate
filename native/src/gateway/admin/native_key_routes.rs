@@ -203,6 +203,7 @@ fn respond(refusal: &Refusal) -> Response {
 }
 
 fn finish(gate: &KeyGate, root: &std::path::Path, body: &Value, key: Value) -> Response {
+    gate.invalidate_identity(key["id"].as_str().unwrap_or_default());
     if body["resetUsage"] == true {
         gate.reset(root, key["id"].as_str().unwrap_or_default());
     }

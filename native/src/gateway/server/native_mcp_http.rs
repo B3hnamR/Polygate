@@ -455,7 +455,9 @@ mod tests {
         let saved_key = json!({"id":"k1","value":"pg-fixture","enabled":true});
         let baseline = json!({"providers":[],"keys":[saved_key],"mcp":{"enabled":true,"builtin":false,"servers":[state.mcp.server_entry("fs").unwrap()]}});
         crate::storage::save_settings(dir.path(), baseline.clone()).unwrap();
-        let key = ClientKey::read(&saved_key);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-api-key", "pg-fixture".parse().unwrap());
+        let key = state.keys.authorize(dir.path(), &headers, false).unwrap();
 
         (dir, state, key, baseline)
     }

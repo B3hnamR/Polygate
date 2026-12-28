@@ -4,7 +4,22 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-fn mutations(saved: &Value) -> Vec<Value> {
+#[derive(Clone)]
+enum Change {
+    Save(Value),
+    ReplaceKey,
+}
+
+impl Change {
+    fn apply(self, root: &std::path::Path, keys: &super::super::native_keys::KeyGate) {
+        match self {
+            Self::Save(value) => crate::storage::save_settings(root, value).unwrap(),
+            Self::ReplaceKey => keys.invalidate_identity("k1"),
+        }
+    }
+}
+
+fn mutations(saved: &Value) -> Vec<Change> {
     let mut cases = Vec::new();
     for (pointer, value) in [
         ("/keys", json!([])),
@@ -31,6 +46,10 @@ fn mutations(saved: &Value) -> Vec<Value> {
     exhausted["keys"][0]["budget"] = json!(1);
     cases.push(exhausted);
     cases
+        .into_iter()
+        .map(Change::Save)
+        .chain([Change::ReplaceKey])
+        .collect()
 }
 
 #[tokio::test]
@@ -45,12 +64,13 @@ async fn stale_servers_are_hidden_and_calls_stop_during_initialization_or_betwee
             .mcp
             .upsert_server(serde_json::from_value(server.clone()).unwrap());
         saved["keys"][0]["used"] = json!(1);
-        let key = ClientKey::read(&saved["keys"][0]);
+        state.keys.forget("k1");
         let cases = mutations(&saved);
-        let next = Arc::new(std::sync::Mutex::new(saved.clone()));
+        let next = Arc::new(std::sync::Mutex::new(Change::Save(saved.clone())));
         let calls = Arc::new(AtomicUsize::new(0));
         let root = dir.path().to_owned();
         let changing = next.clone();
+        let keys = state.keys.clone();
         let reached = calls.clone();
         let inits = Arc::new(AtomicUsize::new(0));
         let opened = inits.clone();
@@ -69,7 +89,7 @@ async fn stale_servers_are_hidden_and_calls_stop_during_initialization_or_betwee
                 || (phase == "expiry" && expired)
                 || (phase == "reconnect" && init && opened.load(Ordering::SeqCst) == 2)
             {
-                crate::storage::save_settings(&root, changing.lock().unwrap().clone()).unwrap();
+                changing.lock().unwrap().clone().apply(&root, &keys);
             }
             async move {
                 if expired {
@@ -87,11 +107,15 @@ async fn stale_servers_are_hidden_and_calls_stop_during_initialization_or_betwee
             calls.store(0, Ordering::SeqCst);
             inits.store(0, Ordering::SeqCst);
             crate::storage::save_settings(dir.path(), saved.clone()).unwrap();
+            let mut headers = HeaderMap::new();
+            headers.insert("x-api-key", "pg-fixture".parse().unwrap());
+            let key = state.keys.authorize(dir.path(), &headers, false).unwrap();
             *next.lock().unwrap() = patch.clone();
             let root = dir.path().to_owned();
+            let keys = state.keys.clone();
             let input = Body::from_stream(futures_util::stream::once(async move {
                 if phase == "body" {
-                    crate::storage::save_settings(&root, patch).unwrap();
+                    patch.apply(&root, &keys);
                 }
                 let call = |id| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"fs__read","arguments":{}}});
                 Ok::<_, std::io::Error>(
@@ -273,5 +297,33 @@ async fn invalid_rpc_does_not_dispatch_or_increment_counters() {
         for field in ["used", "requests", "lastUsed"] {
             assert_eq!(saved["keys"][0][field].as_u64().unwrap_or_default(), 0);
         }
+    }
+}
+
+#[tokio::test]
+async fn copied_key_fields_are_not_admission_and_edits_revoke_identical_keys() {
+    let (dir, state, admitted, saved) = tests::fixture().await;
+    let copy = ClientKey::read(&saved["keys"][0]);
+    assert!(live_settings(&state, &admitted).is_some());
+    assert!(live_settings(&state, &copy).is_none());
+    let body = Body::from(json!({"id":"k1"}).to_string());
+    let response = super::super::native_key_routes::try_handle(
+        &state,
+        &axum::http::Method::POST,
+        "/admin/keys/update",
+        body,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(live_settings(&state, &admitted).is_none());
+    let mut headers = HeaderMap::new();
+    headers.insert("x-api-key", "pg-fixture".parse().unwrap());
+    let fresh = state.keys.authorize(dir.path(), &headers, false).unwrap();
+    assert!(live_settings(&state, &fresh).is_some());
+    let mut view = saved;
+    state.keys.overlay(&mut view);
+    for field in ["used", "requests", "lastUsed"] {
+        assert_eq!(view["keys"][0][field].as_u64().unwrap_or_default(), 0);
     }
 }
