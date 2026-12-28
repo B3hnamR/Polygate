@@ -9,7 +9,7 @@ use axum::{
 use serde_json::json;
 use std::{path::Path, sync::Mutex};
 
-// The standalone login handler currently has one local bucket.
+#[cfg(test)]
 pub(super) const LOGIN_BUCKET: &str = "127.0.0.1";
 
 pub(super) fn change(
@@ -29,7 +29,8 @@ pub(super) fn change(
         )
     };
     let mut gate = gate.lock().map_err(|_| unavailable())?;
-    let wait = gate.retry_after_secs(LOGIN_BUCKET, now);
+    let ip = super::client_address::current();
+    let wait = gate.retry_after_secs(&ip, now);
     if wait > 0 {
         let mut reply = error(StatusCode::TOO_MANY_REQUESTS, "Too many sign-in attempts");
         reply.headers_mut().insert(header::RETRY_AFTER, wait.into());
@@ -37,7 +38,7 @@ pub(super) fn change(
     }
     let before = crate::storage::load_settings(root).ok_or_else(unavailable)?;
     if !dashboard_auth::verify_admin_credentials(&before, current, token) {
-        gate.fail(LOGIN_BUCKET, now);
+        gate.fail(&ip, now);
         return Err(error(
             StatusCode::FORBIDDEN,
             "Current password is incorrect",
@@ -65,7 +66,7 @@ pub(super) fn change(
         Ok(epoch)
     })
     .map_err(|_| unavailable())??;
-    gate.clear(LOGIN_BUCKET);
+    gate.clear(&ip);
     Ok(epoch)
 }
 

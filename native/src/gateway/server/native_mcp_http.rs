@@ -383,7 +383,7 @@ async fn dispatch_single_rpc(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::gateway::dashboard_auth::LoginGate;
     use crate::gateway::http::Backend;
@@ -394,7 +394,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
-    pub(super) async fn fixture() -> (tempfile::TempDir, StandaloneState, ClientKey, Value) {
+    pub(in crate::gateway) async fn fixture() -> (tempfile::TempDir, StandaloneState, ClientKey, Value) {
         let dir = tempfile::tempdir().unwrap();
         let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
         let mcp = Arc::new(McpHub::default());

@@ -100,7 +100,8 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
     let writing = req.uri().path().starts_with("/admin/") && req.method() != Method::GET;
     // Keep the large route future out of both the Axum handler and task-local
     // guard frames. Debug builds otherwise exhaust a worker stack during probes.
-    let task = Box::pin(dispatch_inner(state, req));
+    let ip = super::client_address::address(&req);
+    let task = super::client_address::scope(ip, Box::pin(dispatch_inner(state, req)));
     let mut resp = if writing { crate::storage::guard_admin(task).await } else { task.await };
     resp.headers_mut()
         .entry(header::X_CONTENT_TYPE_OPTIONS)
@@ -225,7 +226,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             });
     }
     if method == Method::POST && path == "/admin/login" {
-        let ip = super::password_edit::LOGIN_BUCKET.to_owned();
+        let ip = super::client_address::current();
         let now = now_ms();
         let wait = state
             .login_gate

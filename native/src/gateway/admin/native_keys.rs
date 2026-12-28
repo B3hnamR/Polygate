@@ -22,9 +22,6 @@ use std::{
 use tokio::sync::oneshot;
 
 const SAVE_DELAY: Duration = Duration::from_secs(3);
-/// The gateway listens on loopback, so every caller shares one failure bucket.
-/// Headers naming another address are the caller's own claim and are ignored.
-const CALLER: &str = "127.0.0.1";
 
 pub(super) fn now_ms() -> u64 {
     SystemTime::now()
@@ -334,7 +331,7 @@ impl KeyGate {
             .split_once(':')
             .and_then(|(index, status)| Some((saved.get(index.parse::<usize>().ok()?)?, status)));
         let Some((entry, status)) = found else {
-            let wait = books.failures.retry_after_secs(CALLER, now);
+            let wait = books.failures.retry_after_secs(&super::client_address::current(), now);
             if wait > 0 {
                 return Err(Refusal::limited(
                     "rate_limited",
@@ -342,14 +339,14 @@ impl KeyGate {
                     wait,
                 ));
             }
-            books.failures.fail(CALLER, now);
+            books.failures.fail(&super::client_address::current(), now);
             return Err(Refusal::new(
                 StatusCode::UNAUTHORIZED,
                 "authentication_error",
                 "Invalid gateway API key",
             ));
         };
-        books.failures.clear(CALLER);
+        books.failures.clear(&super::client_address::current());
         let mut key = ClientKey::read(entry);
         key.identity = books.counters.get(&key.id).map(|c| c.identity.clone());
         let denied = |kind, message: String| Refusal::new(StatusCode::FORBIDDEN, kind, message);

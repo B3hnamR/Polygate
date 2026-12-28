@@ -244,7 +244,7 @@ pub async fn start_or_reload(
     let acceptor = TlsAcceptor::from(tls_cfg);
     let tls_task = tokio::spawn(async move {
         loop {
-            let Ok((stream, _)) = listener.accept().await else {
+            let Ok((stream, peer)) = listener.accept().await else {
                 continue;
             };
             let acceptor = acceptor.clone();
@@ -258,7 +258,8 @@ pub async fn start_or_reload(
                     let app = app.clone();
                     async move {
                         let (parts, body) = req.into_parts();
-                        let axum_req = Request::from_parts(parts, Body::new(body));
+                        let mut axum_req = Request::from_parts(parts, Body::new(body));
+                        axum_req.extensions_mut().insert(axum::extract::ConnectInfo(peer));
                         let mut resp = match app.oneshot(axum_req).await {
                             Ok(r) => r,
                             Err(e) => match e {},

@@ -301,6 +301,8 @@ mod native_route_dispatch_tests;
 mod native_route_test;
 #[path = "../routing/gateway/native_routing.rs"]
 mod native_routing;
+#[path = "server/client_address.rs"]
+mod client_address;
 #[path = "server/native_server.rs"]
 mod native_server;
 #[cfg(test)]
@@ -531,7 +533,7 @@ impl Gateway {
             });
         }
         let server = tokio::spawn(async move {
-            if let Err(e) = axum::serve(listener, router).await {
+            if let Err(e) = axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await {
                 eprintln!("Native gateway stopped: {e}");
             }
         });
