@@ -334,6 +334,17 @@ tested('ported','cancelled_answers_debit_both_limits_once_per_attempt','key-acco
 tested('ported','only_complete_final_usage_replaces_observed_estimates','key-accounting-regressions:118 key-accounting-regressions:179')
 tested('ported',['transport_error_after_finish_invalidates_low_usage_before_done','clean_eof_after_finish_without_done_retains_final_usage'],'key-accounting-regressions:187')
 tested('ported','next_waiter_sees_previous_charge_before_dispatch','key-accounting-regressions:198')
+tested('ported','split_crlf_and_unterminated_done_are_observed_exactly_once','core:203')
+tested('ported','signed_dashboard_sessions_revoke_and_lock_out_failed_logins','core:749')
+tested('ported','diagnostics_merge_bounded_request_details_and_list_short_grants','core:817')
+tested('ported','scoped_keys_from_admin_crud_enforce_limits_and_rotation','core:837')
+tested('ported',['global_proxy_failure_only_reaches_direct_when_permitted','route_labels_survive_uri_decoding_without_leaking_proxy_urls'],'core:855')
+tested('ported','metrics_and_prometheus_require_dashboard_credentials','core:914')
+tested('ported','dashboard_cookie_matches_legacy_vectors_at_expiry_and_revocation','dashboard-session:5')
+tested('ported',['dashboard_login_and_key_windows_expire_independently','actual_gateway_uses_separate_login_and_key_buckets_per_peer'],'dashboard-throttle:5')
+// Axum constructs static response headers. There is no JS setHeader callback to throw.
+// Check estimate settlement on broken dispatch and drop the queued handler before admission.
+tested('ported',['broken_connection_charges_one_estimate_and_releases_capacity','cancelling_queued_inference_does_not_consume_the_active_hold'],'token-reservation:204')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
