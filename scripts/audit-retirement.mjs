@@ -250,6 +250,10 @@ tested('ported','explicit_pins_do_not_escape_to_global_backups_or_public_pool','
 tested('ported','spread_preview_and_failure_lookups_never_consume_a_turn','provider-routes:69 provider-routes:78 provider-routes:140')
 tested('ported','dashboard_persists_custom_prefix_pins_and_clear_without_silent_fallback','provider-routes:103')
 tested('ported','persisted_deletion_preserves_last_paused_pin_and_cleans_spares','provider-routes:118 provider-routes:128')
+// These original wrappers also inspect inputs, counters and cleanup. The replay
+// assertions live in contract_replay/assertions.rs. Run check-retired-contracts too.
+tested('ported','adapter_contracts','freebuff-catalog-cache:7 freebuff-native-probe:71 freebuff-native-session:5 freebuff-native:6 mcp-dispatch:5 mcp-native-batch:5 mcp-native-names:5 mcp-native-route:19 mcp-pending:7 mcp-stream:31 provider-catalog-bridge:7 zai-native-messages:5 zai-native-messages:23 zai-native-request:5 deepai-native-compact:5 deepai-request-bridge:5')
+tested('covered','adapter_contracts','freebuff-native-economy:5 mcp-access-policy:28 mcp-builtin-policy:17 mcp-client-control:8 mcp-native-events:5 mcp-native-protocol:5 opencode-native-identity-server:116 provider-messages:6 provider-payload:5 qwenwork-quota:25 workbuddy-balance:17 model-order:5')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
