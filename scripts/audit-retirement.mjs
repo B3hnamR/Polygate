@@ -247,6 +247,10 @@ tested('ported','responses_upstream_requires_a_terminal_for_stream_and_collectio
 tested('ported','queued_edits_are_revalidated_before_dispatch_without_double_counting','key-accounting-regressions:133 key-accounting-regressions:155')
 tested('ported','waiting_requests_start_in_turn_or_give_up','core:919')
 tested('covered','truncated_stream_never_claims_success','protocol-regressions:198')
+tested('ported','response_history_keeps_images_roles_and_parallel_call_groups','protocol-regressions:69 protocol-regressions:100')
+tested('ported','image_detail_and_one_output_limit_survive_conversion','protocol-regressions:84')
+tested('ported','anthropic_content_blocks_stay_contiguous_across_parallel_tools','protocol-regressions:111')
+tested('ported','streamed_and_collected_finish_reasons_agree_with_tool_items','protocol-regressions:176')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
