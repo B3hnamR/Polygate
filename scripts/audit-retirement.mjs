@@ -284,6 +284,13 @@ for (const [id,reason] of Object.entries(retiredCallbacks)) {
   if (!cases.some(c=>c.id===id) || decisions.has(id)) throw Error('Invalid callback case '+id)
   decisions.set(id,['obsolete','Retired TS/DLL boundary only / '+reason])
 }
+tested('ported','cancelling_one_waiter_leaves_the_other_key_active','core:75')
+tested('ported','redact_bearer_tokens_in_activity_errors','core:77')
+tested('ported','retries_and_crlf_complete_once_while_short_nonstream_replies_fail','core:208 core:420')
+tested('partial','retries_and_crlf_complete_once_while_short_nonstream_replies_fail','core:263')
+tested('ported','failed_proxy_then_direct_bills_two_routes_but_only_one_request','token-reservation:306 core:415')
+tested('ported','one_model_failure_after_retries_creates_one_fault_and_one_cooldown','core:247')
+tested('ported','explicit_quota_stops_retries_until_the_dashboard_disables_cooldowns','core:60 core:62')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
