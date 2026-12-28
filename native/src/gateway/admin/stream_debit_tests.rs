@@ -133,3 +133,28 @@ async fn next_waiter_sees_previous_charge_before_dispatch() {
     assert_eq!(saved(&f)["used"], 17);
     assert_eq!(f.call_count(), 1);
 }
+
+#[tokio::test]
+async fn limited_keys_refuse_unbounded_sessions_and_reserve_default_output() {
+    for (kind, status, message) in [
+        ("opencode", 400, "bridge retries"),
+        ("free", 400, "bridge retries"),
+        ("zai", 429, "remaining token budget"),
+    ] {
+        let f = fixture().await;
+        let ask = chat("oa/text", json!({}));
+        crate::storage::update_settings(&f.state_dir, |s| {
+            s["providers"][0]["kind"] = json!(kind);
+            s["keys"][0]["budget"] = json!(normalized_input_tokens(&ask) + 127_999);
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .unwrap();
+        let (got, text) = f.send(CHAT, ask).await;
+        assert_eq!(got, status, "{kind}: {text}");
+        assert!(text.contains(message), "{kind}: {text}");
+        assert_eq!(saved(&f)["used"].as_u64().unwrap_or_default(), 0);
+        assert_eq!(f.keys.counts(), (0, 0));
+        assert_eq!(f.call_count(), 0);
+    }
+}
