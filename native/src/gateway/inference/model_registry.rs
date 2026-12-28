@@ -44,6 +44,8 @@ pub struct ModelRecord {
     /// Known output limit in tokens, or 0.
     #[serde(default)]
     pub output: u64,
+    #[serde(skip)]
+    pub learned_output: u64,
     #[serde(default)]
     pub latency: u64,
     #[serde(default = "default_priority")]
@@ -219,6 +221,11 @@ impl ModelRegistry {
             if record.output == 0 {
                 record.output = old.output;
             }
+            if old.upstream_id == record.upstream_id && old.learned_output > 0 {
+                record.learned_output = old.learned_output;
+                record.output = if record.output == 0 { old.learned_output }
+                    else { record.output.min(old.learned_output) };
+            }
         }
         guard.insert(record.id.clone(), record);
     }
@@ -385,9 +392,14 @@ impl ModelRegistry {
         if let Ok(mut guard) = self.models.write()
             && let Some(m) = guard.get_mut(id)
             && m.upstream_id == upstream
-            && (m.output == 0 || m.output > limit)
+            && limit > 0
         {
-            m.output = limit;
+            if m.learned_output == 0 || limit < m.learned_output {
+                m.learned_output = limit;
+            }
+            if m.output == 0 || m.output > limit {
+                m.output = limit;
+            }
         }
     }
 

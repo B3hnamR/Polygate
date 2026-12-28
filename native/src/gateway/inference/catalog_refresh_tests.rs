@@ -188,3 +188,35 @@ async fn compatible_omissions_keep_recent_success_and_revive_absent_models() {
     assert_eq!(models.all().len(), 3);
     server.abort();
 }
+
+#[test]
+fn refresh_keeps_learned_limits_and_ranking_without_freezing_advertised_limits() {
+    let models = ModelRegistry::default();
+    let row = |output| ModelRecord {
+        id: "sample/old".into(),
+        provider_id: "sample".into(),
+        upstream_id: "old".into(),
+        priority: 50,
+        score: 70,
+        output,
+        ..Default::default()
+    };
+    models.upsert(row(0));
+    models.learn_output("sample/old", "old", 4096);
+    for (advertised, expected) in [(8192, 4096), (1024, 1024), (8192, 4096)] {
+        let mut next = row(advertised);
+        next.priority = 100;
+        next.score = 20;
+        models
+            .publish_compatible("sample", vec![next], false, true, 0)
+            .unwrap();
+        let m = models.get("sample/old").unwrap();
+        assert_eq!(
+            (m.priority, m.score, m.output, m.learned_output),
+            (50, 70, expected, 4096)
+        );
+    }
+    models.upsert(row(4096));
+    models.refresh(row(8192));
+    assert_eq!(models.get("sample/old").unwrap().output, 8192);
+}
