@@ -589,8 +589,12 @@ impl MetricsStore {
         now_ms: u64,
         settings: Option<&Value>,
     ) -> Value {
+        self.relay_report_from_history(days,now_ms,settings,&[])
+    }
+
+    pub(super) fn relay_report_from_history(&self,days:u64,now_ms:u64,settings:Option<&Value>,history:&[super::relay_history::Daily])->Value {
         let days = days.clamp(1, 90);
-        let cutoff = now_ms.saturating_sub(days * 86_400_000);
+        let cutoff = (now_ms/86_400_000).saturating_sub(days-1)*86_400_000;
         let rows = self.inner.lock().map_or_else(
             |_| Vec::new(),
             |g| g.iter().filter(|r| r.time >= cutoff).cloned().collect(),
@@ -605,6 +609,7 @@ impl MetricsStore {
             redirected: u64,
             failed: u64,
             ms_sum: u64,
+            ms_samples: u64,
             daily: BTreeMap<u64, (u64, u64)>,
         }
         let mut by_route: BTreeMap<String, RelayAgg> = BTreeMap::new();
@@ -627,7 +632,8 @@ impl MetricsStore {
                         .pointer("/deployed/region")
                         .or_else(|| r.get("region"))
                         .and_then(Value::as_str)
-                        .unwrap_or("")
+                        .filter(|s|!s.is_empty())
+                        .unwrap_or_else(||super::relay_history::region(&name))
                         .to_owned();
                     let url = r.get("url").and_then(Value::as_str).unwrap_or("");
                     let platform = r
@@ -650,6 +656,7 @@ impl MetricsStore {
             let entry = by_route.entry(r.route.clone()).or_default();
             entry.requests += 1;
             entry.ms_sum += r.ms;
+            entry.ms_samples += 1;
             match r.status {
                 200..=299 => entry.ok += 1,
                 300..=399 => entry.redirected += 1,
@@ -666,6 +673,28 @@ impl MetricsStore {
                 d.1 += 1;
             }
         }
+        // The persisted totals include attempts that later succeeded on a
+        // different route. Never add the in-memory window to those same days.
+        let mut replaced = std::collections::HashSet::new();
+        for (day,id,outcome,n) in history {
+            let Some(entry)=by_route.get_mut(id) else { continue };
+            let (Ok(day),Ok(n))=(u64::try_from(*day),u64::try_from(*n)) else {continue};
+            if replaced.insert(id){
+                *entry=RelayAgg{ms_sum:entry.ms_sum,ms_samples:entry.ms_samples,..Default::default()};
+            }
+            match outcome.as_str(){
+                "ok"=>entry.ok+=n,
+                "refused"=>entry.refused+=n,
+                "used_up"=>entry.used_up+=n,
+                "redirected"=>entry.redirected+=n,
+                "failed"=>entry.failed+=n,
+                _=>continue
+            }
+            entry.requests+=n;
+            let d=entry.daily.entry(day*86_400_000).or_default();
+            d.0+=n;
+            if outcome!="ok"{entry.errors+=n;d.1+=n;}
+        }
         let relays: Vec<Value> = by_route
             .into_iter()
             .map(|(id, agg)| {
@@ -674,20 +703,7 @@ impl MetricsStore {
                         (id.clone(), String::new(), String::new(), true)
                     });
                 let active_days = agg.daily.len() as u64;
-                let (tone, advice) = if agg.requests == 0 {
-                    ("neutral", "No traffic in this window")
-                } else if agg.ok == 0 && (agg.failed > 0 || agg.refused > 0 || agg.redirected > 0) {
-                    (
-                        "bad",
-                        "Has not worked in this window — consider removing and deploying another region",
-                    )
-                } else if agg.ok > 0
-                    && (agg.failed + agg.refused + agg.redirected) * 2 >= agg.requests
-                {
-                    ("warn", "Mixed results lately")
-                } else {
-                    ("good", "Working normally")
-                };
+                let (tone,advice)=super::relay_history::verdict(agg.ok,agg.refused+agg.redirected+agg.failed,agg.used_up,active_days);
                 let daily: Vec<Value> = agg
                     .daily
                     .into_iter()
@@ -709,7 +725,7 @@ impl MetricsStore {
                     "advice": advice,
                     "requests": agg.requests,
                     "errors": agg.errors,
-                    "avgMs": agg.ms_sum / agg.requests.max(1),
+                    "avgMs": agg.ms_sum / agg.ms_samples.max(1),
                     "daily": daily,
                 })
             })

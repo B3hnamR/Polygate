@@ -134,6 +134,8 @@ async fn store(pool: &SqlitePool, rec: RequestRecord) -> sqlx::Result<()> {
     if totals != Some((rec.input_tokens, rec.output_tokens)) {
         spent.clear();
     }
+    let outcomes=super::relay_history::attempts(rec.detail.as_ref());
+    let day=(rec.time/86_400_000) as i64;
     let row = Row {
         id: rec.id, time: rec.time as i64, model: rec.model, provider: rec.provider,
         protocol: rec.protocol, route: rec.route, status: rec.status.into(), ms: rec.ms as i64,
@@ -145,6 +147,7 @@ async fn store(pool: &SqlitePool, rec: RequestRecord) -> sqlx::Result<()> {
     };
     let mut tx = pool.begin().await?;
     row.insert(&mut tx).await?;
+    super::relay_history::store(&mut tx,day,outcomes).await?;
     tx.commit().await
 }
 
@@ -475,3 +478,7 @@ mod tests {
 #[cfg(test)]
 #[path = "activity_write_tests.rs"]
 mod activity_write_tests;
+
+#[cfg(test)]
+#[path = "relay_history_tests.rs"]
+mod relay_history_tests;

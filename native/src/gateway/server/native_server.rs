@@ -580,11 +580,11 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             .unwrap_or(7)
             .clamp(1, 90);
         let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+        let now=now_ms();
+        let history=super::relay_history::daily(&state.backend.db,now,days).await.unwrap_or_default();
         return super::direct::json_response(
             StatusCode::OK,
-            state
-                .metrics
-                .relay_report_with_settings(days, now_ms(), Some(&settings)),
+            state.metrics.relay_report_from_history(days,now,Some(&settings),&history),
         );
     }
     if method == Method::GET && path == "/admin/request" {
