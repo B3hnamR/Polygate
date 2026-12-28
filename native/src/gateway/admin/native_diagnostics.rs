@@ -264,3 +264,7 @@ mod tests {
         assert!(book.query(None, None, 10).is_empty());
     }
 }
+
+#[path = "request_diagnostics.rs"]
+mod request_diagnostics;
+pub(super) use request_diagnostics::requests;

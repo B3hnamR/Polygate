@@ -136,12 +136,12 @@ async fn store(pool: &SqlitePool, rec: RequestRecord) -> sqlx::Result<()> {
     }
     let outcomes=super::relay_history::attempts(rec.detail.as_ref());
     let day=(rec.time/86_400_000) as i64;
+    let fault = rec.is_fault();
     let row = Row {
         id: rec.id, time: rec.time as i64, model: rec.model, provider: rec.provider,
         protocol: rec.protocol, route: rec.route, status: rec.status.into(), ms: rec.ms as i64,
         input: rec.input_tokens as i64, output: rec.output_tokens as i64, error: rec.error,
-        key_id: rec.key, fault: (rec.status >= 500 || rec.status == 0)
-            && rec.detail.as_ref().and_then(|d|d.pointer("/route/platformStatus")).is_none(),
+        key_id: rec.key, fault,
         detail: rec.detail.map(|d| d.to_string()), session: None,
         account_id: Some(rec.account_id), spent,
     };

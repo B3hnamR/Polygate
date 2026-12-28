@@ -77,7 +77,7 @@ pub async fn diagnostics(pool: &SqlitePool, failures: i64, baseline: i64) -> sql
     .await?;
     let passed = sqlx::query(
         "SELECT id,time,model,protocol,route,status,ms,detail FROM requests
-        WHERE status<400 AND detail IS NOT NULL ORDER BY time DESC LIMIT ?",
+        WHERE status>0 AND status<400 AND detail IS NOT NULL ORDER BY time DESC LIMIT ?",
     )
     .bind(baseline.clamp(1, 20))
     .fetch_all(&mut *tx)

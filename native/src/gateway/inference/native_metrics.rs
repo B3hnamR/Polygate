@@ -52,6 +52,13 @@ fn percentile(sorted: &[u64], pct: usize) -> u64 {
     sorted[idx]
 }
 
+impl RequestRecord {
+    pub(super) fn is_fault(&self) -> bool {
+        (self.status >= 500 || self.status == 0)
+            && self.detail.as_ref().and_then(|d| d.pointer("/route/platformStatus")).is_none()
+    }
+}
+
 impl MetricsStore {
     pub fn with_persistence(state_dir: &Path) -> Self {
         Self {
@@ -193,6 +200,15 @@ impl MetricsStore {
             active=active,waiting=waiting,
             uptime_secs = uptime_secs,
             ready_num = u8::from(ready),
+        )
+    }
+
+    pub(super) fn diagnostic_rows(&self, failed: bool, cap: usize) -> Vec<RequestRecord> {
+        self.inner.lock().map_or_else(
+            |_| Vec::new(),
+            |rows| rows.iter().rev()
+                .filter(|r| r.detail.is_some() && if failed { r.is_fault() } else { (1..400).contains(&r.status) })
+                .take(cap).cloned().collect(),
         )
     }
 

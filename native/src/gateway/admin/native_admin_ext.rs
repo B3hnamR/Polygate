@@ -390,7 +390,6 @@ pub async fn try_handle(
             state.events.clear();
             Some(ok_json(json!({ "ok": true })))
         }
-        (&Method::GET, "/admin/diagnostics") => Some(ok_json(state.events.diagnostics_summary(20))),
         (&Method::POST, "/admin/accounts/import") => {
             let val = match read_json(body).await {
                 Ok(v) => v,

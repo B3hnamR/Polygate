@@ -513,6 +513,10 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         };
         return super::direct::json_response(StatusCode::OK, json!({ "id": id, "logs": logs }));
     }
+    if method == Method::GET && path == "/admin/diagnostics" {
+        let data = super::native_diagnostics::requests(&state, parts.uri.query().unwrap_or("")).await;
+        return super::direct::json_response(StatusCode::OK, data);
+    }
     if method == Method::GET && path == "/admin/metrics" {
         let q = parts.uri.query().unwrap_or("");
         let hours = q
