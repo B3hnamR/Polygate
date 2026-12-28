@@ -262,3 +262,128 @@ fn tls_separators_preserve_peers_without_exposing_login_fragments() {
         ["http://9.9.9.9:80", "socks4a://1.1.1.1:1080"]
     );
 }
+
+#[test]
+fn pasted_lists_preserve_input_order_and_protocol_preference() {
+    let source = [
+        "# comment",
+        "8.8.4.4:3128",
+        "socks5://1.1.1.1:1080",
+        "http://user:p%40ss@9.9.9.9:8080",
+        "1.0.0.1:80 US 120ms",
+        "127.0.0.1:8080",
+        "192.168.1.5:3128",
+        "10.0.0.1:80",
+        "localhost:80",
+        "junk",
+        "8.8.4.4:3128",
+        "1.2.3.4:99999",
+    ]
+    .join("\r\n");
+    let (items, _) = parse_proxy_text(&source, "all", false);
+    assert_eq!(
+        items
+            .iter()
+            .filter(|r| r.host == "8.8.4.4")
+            .map(|r| r.proto.as_str())
+            .collect::<Vec<_>>(),
+        ["http", "socks5", "socks4"]
+    );
+    assert_eq!(items.iter().filter(|r| r.host == "1.1.1.1").count(), 1);
+    assert_eq!(items[3].url, "socks5://1.1.1.1:1080");
+    assert_eq!(items[4].url, "http://9.9.9.9:8080");
+    assert_eq!(items[4].proxy, "http://user:p%40ss@9.9.9.9:8080");
+    assert!(items.iter().all(|r| matches!(
+        r.host.as_str(),
+        "8.8.4.4" | "1.1.1.1" | "9.9.9.9" | "1.0.0.1"
+    )));
+    assert_eq!(urls("5.5.5.5:80", "socks4"), ["socks4://5.5.5.5:80"]);
+    assert_eq!(urls("5.5.5.5:80", "https"), ["http://5.5.5.5:80"]);
+}
+
+#[test]
+fn imported_proxy_formats_preserve_range_and_json_order() {
+    let found = |text: &str, hint: &str| {
+        parse_proxy_text(text, hint, true)
+            .0
+            .into_iter()
+            .map(|r| r.proxy)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        found(
+            "socks5://u1:p1@8.8.8.8:1080 and http://9.9.9.9:80, junk 1.2.3.4.5:6",
+            "all"
+        ),
+        ["socks5://u1:p1@8.8.8.8:1080", "http://9.9.9.9:80"]
+    );
+    assert_eq!(
+        found("8.8.4.4:3128:alice:secret", "socks5"),
+        ["socks5://alice:secret@8.8.4.4:3128"]
+    );
+    assert_eq!(
+        found("8.8.4.4:3128:US:elite", "http"),
+        ["http://8.8.4.4:3128"]
+    );
+    assert_eq!(
+        found("203.0.113.0/30:8080", "http"),
+        ["http://203.0.113.1:8080", "http://203.0.113.2:8080"]
+    );
+    assert!(found("8.8.0.0/16:8080", "http").is_empty());
+    assert_eq!(
+        found(
+            "<table><tr><td>8.8.4.4</td><td>3128</td><td>US</td></tr></table>",
+            "http"
+        ),
+        ["http://8.8.4.4:3128"]
+    );
+    let doc = json!({"data":[{"ip":"8.8.4.4","port":"1080","protocols":["socks5","socks4"]},{"host":"9.9.9.9","port":80,"username":"u","password":"p"}]});
+    assert_eq!(
+        found(&doc.to_string(), "http"),
+        [
+            "socks5://8.8.4.4:1080",
+            "socks4://8.8.4.4:1080",
+            "http://u:p@9.9.9.9:80"
+        ]
+    );
+    assert!(found("10.0.0.1:8080\n127.0.0.1:80\n192.168.1.2:3128", "http").is_empty());
+    assert_eq!(
+        found("8.8.4.4:3128", "all"),
+        [
+            "http://8.8.4.4:3128",
+            "socks5://8.8.4.4:3128",
+            "socks4://8.8.4.4:3128"
+        ]
+    );
+}
+
+#[test]
+fn credential_delimiters_keep_the_validated_proxy_authority() {
+    for input in [
+        "http://127.0.0.1:80#@8.8.8.8:8080",
+        "http://127.0.0.1:80?@8.8.8.8:8080",
+        "http://user:p#fragment@8.8.8.8:8080",
+        "http://user:p?query@8.8.8.8:8080",
+        "http://user:p%2Fpath%40name@8.8.8.8:8080",
+        "http://user:p/path@8.8.8.8:8080",
+        "http://user:p@name@8.8.8.8:8080",
+        "<table><tr><td>8.8.8.8</td><td>8080:alice:pass#?word</td></tr></table>",
+    ] {
+        let (items, _) = parse_proxy_text(input, "http", true);
+        assert!(!items.is_empty(), "{input}");
+        for candidate in items {
+            let parsed = Url::parse(&candidate.proxy).unwrap();
+            assert_eq!(candidate.host, "8.8.8.8");
+            assert_eq!(parsed.host_str(), Some(candidate.host.as_str()));
+            assert_eq!(parsed.port(), Some(8080));
+            assert!(parsed.query().is_none() && parsed.fragment().is_none());
+            assert_eq!(parsed.path(), "/");
+            if input.contains("80#@") {
+                assert_eq!(decode_once(parsed.password().unwrap()), "80#");
+            }
+        }
+    }
+    for host in ["0x7f000001", "2130706433"] {
+        assert!(urls(&format!("http://user:secret@{host}:8080"), "http").is_empty());
+    }
+}

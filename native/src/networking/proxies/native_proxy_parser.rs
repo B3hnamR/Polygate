@@ -2,6 +2,7 @@
 //! Ports `isPublicHost`, `parseProxyText`, `splitLinks`, `fetchList`, and `downloadSources`
 //! from `backend/proxy-engine.ts`.
 #![allow(dead_code)]
+use indexmap::IndexMap;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -94,10 +95,6 @@ pub fn is_public_host(raw: &str) -> bool {
     if host.is_empty() {
         return false;
     }
-    #[cfg(test)]
-    if host == "127.0.0.1" || host == "::1" || host == "localhost" {
-        return true;
-    }
     if host == "localhost"
         || host.ends_with(".local")
         || host.ends_with(".internal")
@@ -187,7 +184,7 @@ fn range_hosts(host: &str, prefix: u8) -> Vec<String> {
 }
 
 fn add_candidate(
-    seen: &mut BTreeMap<String, ProxyCandidate>,
+    seen: &mut IndexMap<String, ProxyCandidate>,
     protos: &[&'static str],
     host: &str,
     port: u16,
@@ -222,7 +219,10 @@ fn add_candidate(
         let Some(canon_host) = approved.host_str() else {
             continue;
         };
-        if !is_public_host(canon_host) {
+        // Reject alternate numeric spellings normalized by the URL parser.
+        if !is_public_host(canon_host)
+            || (canon_host.parse::<Ipv4Addr>().is_ok() && canon_host != host_fmt)
+        {
             continue;
         }
         if serialized.host_str() != Some(canon_host)
@@ -330,7 +330,7 @@ fn strip_tls_tokens(input: &str, rejected_tls: &mut bool) -> String {
         .into_owned()
 }
 
-fn scan_text(body: &str, hint: &str, seen: &mut BTreeMap<String, ProxyCandidate>) {
+fn scan_text(body: &str, hint: &str, seen: &mut IndexMap<String, ProxyCandidate>) {
     let re = re_any_ip();
     for caps in re.captures_iter(body) {
         if seen.len() >= MAX_CANDIDATES {
@@ -433,7 +433,7 @@ fn walk_json(
     hint: &str,
     ip_only: bool,
     depth: usize,
-    seen: &mut BTreeMap<String, ProxyCandidate>,
+    seen: &mut IndexMap<String, ProxyCandidate>,
     rejected_tls: &mut bool,
 ) {
     if depth > 12 || seen.len() >= MAX_CANDIDATES {
@@ -548,7 +548,8 @@ pub fn parse_proxy_text(text: &str, hint: &str, ip_only: bool) -> (Vec<ProxyCand
     } else {
         text
     };
-    let mut seen = BTreeMap::<String, ProxyCandidate>::new();
+    // Keep pasted order and the protocol preference for bare addresses.
+    let mut seen = IndexMap::<String, ProxyCandidate>::new();
     let mut rejected_tls = false;
 
     if let Ok(structured) = serde_json::from_str::<Value>(original) {

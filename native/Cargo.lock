@@ -3055,6 +3055,7 @@ dependencies = [
  "httpdate",
  "hyper",
  "hyper-util",
+ "indexmap",
  "libc",
  "open",
  "regex",

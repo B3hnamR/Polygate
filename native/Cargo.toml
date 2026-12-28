@@ -20,6 +20,7 @@ brotli-decompressor="6.4"
 flate2="1"
 regex = "1"
 httpdate = "1"
+indexmap = "2"
 futures-util = {version="0.3",default-features=false,features=["std"]}
 ring="0.17.14"
 subtle="2.6.1"
