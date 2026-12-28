@@ -3,16 +3,16 @@ use std::{cell::Cell, time::SystemTime};
 tokio::task_local! {static WAIT:Cell<(u16,u64)>;}
 // A failed local route lookup must not bill an upstream generation. Track
 // actual compatible sends in the request task, separately from response hints.
-tokio::task_local! {static DISPATCHED:Cell<bool>;}
-pub(super) async fn track_send<F: std::future::Future>(future: F) -> (F::Output, bool) {
-    DISPATCHED.scope(Cell::new(false), async {
+tokio::task_local! {static DISPATCHED:Cell<Option<serde_json::Value>>;}
+pub(super) async fn track_send<F: std::future::Future>(future: F) -> (F::Output, Option<serde_json::Value>) {
+    DISPATCHED.scope(Cell::new(None), async {
         let out = future.await;
-        (out, DISPATCHED.with(Cell::get))
+        (out, DISPATCHED.with(Cell::take))
     }).await
 }
 
-pub(super) fn sent() {
-    let _ = DISPATCHED.try_with(|v| v.set(true));
+pub(super) fn sent(request: &reqwest::Request, body: &serde_json::Value) {
+    let _ = DISPATCHED.try_with(|v| v.set(Some(super::request_shape::outbound(request, body))));
 }
 
 pub async fn observe<F: std::future::Future>(future: F) -> (F::Output, (u16, u64)) {

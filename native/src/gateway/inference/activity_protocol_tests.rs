@@ -218,3 +218,78 @@ async fn explicit_quota_stops_retries_until_the_dashboard_disables_cooldowns() {
         assert_eq!(f.call_count(), calls);
     }
 }
+
+#[tokio::test]
+async fn dashboard_reports_client_and_compatible_shapes_without_messages_or_keys() {
+    let f = fixture().await;
+    crate::storage::update_settings(&f.state_dir, |s| {
+        s["cooldowns"] = json!(true);
+        s["retries"] = json!(0);
+        s["providers"][0]["apiKey"] = json!("remote-secret-key");
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    for (model, expected) in [("oa/text", 200), ("oa/temporary", 503)] {
+        let mut chat = json!({"model":model,"stream":false,"messages":[
+            {"role":"system","content":"<env>\n Platform: linux\n</env>"},
+            {"role":"user","content":"PRIVATE-PROMPT-TEXT-4417"}
+        ]});
+        if expected == 200 {
+            chat["tools"] = json!([{"type":"function","function":{"name":"private-tool","description":"private-description","parameters":{"type":"object"}}}]);
+        }
+        assert_eq!(f.send("/v1/chat/completions", chat).await.0, expected);
+        let row = f
+            .metrics
+            .recent_logs(5)
+            .into_iter()
+            .find(|r| r.model == model)
+            .unwrap();
+        assert!(row.has_detail);
+        let reply = f
+            .client
+            .get(format!("{}/admin/request?id={}", f.base, row.id))
+            .bearer_auth("synthetic")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 200);
+        let response: Value = serde_json::from_str(&reply.text().await.unwrap()).unwrap();
+        let d = &response["detail"];
+        assert_eq!(d["v"], 1);
+        assert_eq!(d["model"], model);
+        assert_eq!(d["status"], expected);
+        assert_eq!(d["route"]["kind"], "direct");
+        assert_eq!(d["cooldownsEnabled"], true);
+        let client = &d["client"];
+        assert_eq!(client["body"]["messages"], 2);
+        assert_eq!(client["body"]["roles"], json!({"system":1,"user":1}));
+        assert_eq!(client["body"]["stream"], false);
+        assert_eq!(client["body"]["env"]["blocks"], 1);
+        assert_eq!(client["body"]["env"]["blocksWithWorkingDirectory"], 0);
+        assert!(client["headers"]["auth"]
+            .as_str()
+            .unwrap()
+            .starts_with("Bearer key"));
+        let attempt = &d["attempts"][0];
+        assert_eq!(attempt["response"]["status"], expected);
+        assert_eq!(attempt["method"], "POST");
+        assert_eq!(attempt["url"], "/v1/chat/completions");
+        assert_eq!(attempt["headers"]["auth"], "Bearer key (17 chars)");
+        assert_eq!(attempt["body"]["stream"], true);
+        for b in [&client["body"], &attempt["body"]] {
+            assert_eq!(b["tools"], usize::from(expected == 200));
+        }
+        let text = d.to_string();
+        for secret in [
+            "PRIVATE-PROMPT-TEXT-4417",
+            "remote-secret-key",
+            SECRET,
+            "private-tool",
+            "private-description",
+            "Platform: linux",
+        ] {
+            assert!(!text.contains(secret));
+        }
+    }
+}

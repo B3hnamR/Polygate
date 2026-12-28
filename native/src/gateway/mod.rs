@@ -129,6 +129,8 @@ mod native_host;
 mod native_merge;
 #[path = "inference/native_request_log.rs"]
 mod native_request_log;
+#[path = "inference/request_shape.rs"]
+mod request_shape;
 #[cfg(test)]
 mod native_batch2_tests;
 mod native_captcha_cards;

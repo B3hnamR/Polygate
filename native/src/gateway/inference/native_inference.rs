@@ -280,6 +280,7 @@ pub(super) async fn handle(
     let Ok(request) = serde_json::from_slice::<Value>(&bytes) else {
         return invalid("Invalid JSON body");
     };
+    let client_detail = json!({"body":super::request_shape::body(&request,bytes.len()),"headers":super::request_shape::headers(headers)});
     drop(bytes);
     let workspace_shape=protocol.input=="chat" && request.as_object().is_some_and(|o|
         o.keys().all(|k|matches!(k.as_str(),"model"|"messages"|"stream"|"workspace_id"))
@@ -509,6 +510,7 @@ pub(super) async fn handle(
             };
             let allowance = hold.allowance;
             let detail = json!({
+                "v":1, "client":client_detail,
                 "cooldownsEnabled": cooldowns,
                 "clientShape": {
                     "protocol": protocol.label,
@@ -560,8 +562,12 @@ pub(super) async fn handle(
             ));
             let tracked = super::pool_coordinator::track_account(dispatch);
             let observed = super::native_retry::observe(tracked);
-            let (((outcome, account_id), (wait_status, wait)), dispatched) =
+            let (((outcome, account_id), (wait_status, wait)), outbound) =
                 super::native_retry::track_send(observed).await;
+            let dispatched = outbound.is_some();
+            if let Some(info) = outbound {
+                attempt.detail["outbound"] = info;
+            }
             attempt.account_id = account_id;
             let (upstream,guard,route)=match outcome {
                 RouteSendOutcome::Stream {
