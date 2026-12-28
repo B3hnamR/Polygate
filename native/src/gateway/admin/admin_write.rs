@@ -484,3 +484,7 @@ mod tests {
         assert_eq!(after["admin"]["password"]["hash"], "keep-me");
     }
 }
+
+#[cfg(test)]
+#[path = "backup_restore_tests.rs"]
+mod backup_restore_tests;

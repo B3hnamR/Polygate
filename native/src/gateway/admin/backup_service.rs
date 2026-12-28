@@ -160,15 +160,18 @@ pub fn open_backup(raw_envelope: &str, passphrase: &str) -> Result<Value, &'stat
     let n = kdf
         .get("N")
         .and_then(Value::as_u64)
-        .ok_or("unsupported_kdf")? as u32;
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or("unsupported_kdf")?;
     let r = kdf
         .get("r")
         .and_then(Value::as_u64)
-        .ok_or("unsupported_kdf")? as u32;
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or("unsupported_kdf")?;
     let p = kdf
         .get("p")
         .and_then(Value::as_u64)
-        .ok_or("unsupported_kdf")? as u32;
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or("unsupported_kdf")?;
     let salt_b64 = kdf
         .get("salt")
         .and_then(Value::as_str)
@@ -231,23 +234,42 @@ mod tests {
     fn seals_opens_strips_admin_and_ephemeral_routes() {
         let settings = json!({
             "enabled": true,
-            "admin": { "password": { "hash": "nope" } },
+            "admin": { "password": { "hash": "HASH-VALUE" } },
             "providers": [{ "id": "p1", "name": "One" }],
             "routes": [
                 { "id": "direct", "kind": "direct" },
-                { "id": "tmp", "kind": "proxy", "ephemeral": true }
+                { "id": "tmp", "kind": "proxy", "ephemeral": true },
+                {"id":"relay-test","name":"Backed-up relay","token":"relay-secret-token-1234"}
             ],
             "keys": [{ "id": "k1", "value": "pg-test" }]
         });
         let created = create_backup(&settings, "synthetic-passphrase", "2.0.0").unwrap();
         assert_eq!(created["providers"], 1);
-        assert_eq!(created["routes"], 1);
+        assert_eq!(created["routes"], 2);
         assert_eq!(created["keys"], 1);
         let content = created["content"].as_str().unwrap();
 
         let opened = open_backup(content, "synthetic-passphrase").unwrap();
         assert!(opened.get("admin").is_none());
-        assert_eq!(opened["routes"].as_array().unwrap().len(), 1);
+        assert_eq!(opened["routes"].as_array().unwrap().len(), 2);
+        assert_eq!(opened["routes"][1]["token"], "relay-secret-token-1234");
+        assert!(regex::Regex::new(r"^polygate-backup-\d{4}-\d{2}-\d{2}\.pgbackup$")
+            .unwrap().is_match(created["filename"].as_str().unwrap()));
+        for value in ["Backed-up relay","HASH-VALUE","relay-secret-token-1234","pg-test"] {
+            assert!(!content.contains(value));
+        }
+        let pass = "synthetic-passphrase";
+        assert_eq!(open_backup("not json",pass).unwrap_err(),"not_backup");
+        let mut envelope:Value = serde_json::from_str(content).unwrap();
+        let mut data = decode_base64(envelope["data"].as_str().unwrap()).unwrap();
+        data[0] ^= 1;
+        envelope["data"] = json!(b64_encode(&data));
+        assert_eq!(open_backup(&envelope.to_string(),pass).unwrap_err(),"bad_passphrase");
+        for (field, invalid) in [("N",1u64<<24),("N",(1u64<<32)+16384),("p",(1u64<<32)+1),("r",(1u64<<32)+8)] {
+            let mut envelope:Value = serde_json::from_str(content).unwrap();
+            envelope["kdf"][field] = json!(invalid);
+            assert_eq!(open_backup(&envelope.to_string(),pass).unwrap_err(),"unsupported_kdf");
+        }
         assert_eq!(
             open_backup(content, "wrong-passphrase").unwrap_err(),
             "bad_passphrase"
