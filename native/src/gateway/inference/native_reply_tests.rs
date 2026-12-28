@@ -237,3 +237,40 @@ async fn upstream_error_stops_before_success_in_same_or_next_chunk() {
         ));
     }
 }
+
+#[tokio::test]
+async fn transport_error_after_finish_invalidates_low_usage_before_done() {
+    let truncated = || {
+        let chunk = json!({"choices":[{"index":0,"delta":{"content":"x".repeat(400)},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":1,"completion_tokens":1}});
+        Body::from_stream(futures_util::stream::iter([
+            Ok(format!("data: {chunk}\n\n")),
+            Err(std::io::Error::other("broken body")),
+        ]))
+    };
+    let observer = || Observer::new(1, None).metered(42, None);
+    let expected = Usage { input: 42, output: 100 };
+    let (seen, end) = recorder();
+    let reply = relay(truncated(), observer(), None, "m", IDLE, end);
+    let bytes = axum::body::to_bytes(reply, 4096).await.unwrap();
+    assert_eq!(*seen.lock().unwrap(), Some((Ending::Failed(CUT_SHORT.into()), expected)));
+    let output = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(output.contains(CUT_SHORT) && output.ends_with("data: [DONE]\n\n"));
+    let (answer, usage) = collect(truncated(), observer(), IDLE).await;
+    assert_eq!(answer.unwrap_err(), CUT_SHORT);
+    assert_eq!(usage, expected);
+}
+
+#[tokio::test]
+async fn clean_eof_after_finish_without_done_retains_final_usage() {
+    let frame = json!({"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":1,"completion_tokens":1}});
+    let line = format!("data: {frame}\n\n");
+    let observer = || Observer::new(1, None).metered(42, None);
+    let expected = Usage { input: 1, output: 1 };
+    let (_, seen) = relayed(&[&line], observer(), None).await;
+    assert_eq!(*seen.lock().unwrap(), Some((Ending::Complete, expected)));
+    let (answer, usage) = collect(body(&[&line]), observer(), IDLE).await;
+    assert!(answer.is_ok());
+    assert_eq!(usage, expected);
+}

@@ -342,10 +342,10 @@ impl Relay {
                         CUT_SHORT
                     };
                     let mut out = Vec::new();
-                    if !self.observer.complete() {
-                        self.observer.timed_out = failure.is_err();
-                        self.observer.fail(message, &mut out);
-                    }
+                    // A finish_reason permits clean EOF, but a broken body may
+                    // have lost the final usage frame. Settle conservatively.
+                    self.observer.timed_out = failure.is_err();
+                    self.observer.fail(message, &mut out);
                     out
                 }
             };
@@ -418,7 +418,7 @@ pub(super) async fn collect(
         match tokio::time::timeout(idle, source.next()).await {
             Ok(Some(Ok(bytes))) => sse.extend(observer.push(&bytes)),
             Ok(None) => break,
-            Ok(Some(Err(_))) => break,
+            Ok(Some(Err(_))) => observer.fail(CUT_SHORT, &mut Vec::new()),
             Err(_) => {
                 observer.timed_out = true;
                 observer.fail("Upstream stopped responding", &mut Vec::new());
