@@ -120,3 +120,26 @@ impl Outage {
         });
     }
 }
+
+#[test]
+fn old_outage_cannot_pause_a_replacement_or_shorten_an_existing_wait() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("vault.key"), [48u8; 32]).unwrap();
+    let snapshot = json!({"providers":[],"routes":[{"id":"one","kind":"relay","url":"https://old.invalid/","token":"old","enabled":true},{"id":"two","kind":"relay","enabled":true}]});
+    for (index, key, value) in [
+        (0, "url", json!("https://replacement.invalid/")),
+        (0, "token", json!("new")),
+        (0, "cooldownUntil", json!(100_000_000)),
+        (1, "enabled", json!(false)),
+        (1, "cooldownUntil", json!(10000)),
+    ] {
+        let mut current = snapshot.clone();
+        current["routes"][index][key] = value;
+        crate::storage::save_settings(root, current.clone()).unwrap();
+        Outage::Disabled.rest(root, &snapshot, "one", "two", 1000);
+        let saved = crate::storage::load_settings(root).unwrap();
+        assert_eq!(saved["routes"], current["routes"]);
+    }
+}
