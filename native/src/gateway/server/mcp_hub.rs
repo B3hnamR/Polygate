@@ -67,8 +67,11 @@ pub struct McpCallLog {
     pub duration_ms: u64,
 }
 
+// Weak handles pin identity without retaining credentials from removed servers.
+pub(super) struct ServerIdentities(BTreeMap<String, std::sync::Weak<McpServerEntry>>);
+
 struct HubInner {
-    servers: BTreeMap<String, McpServerEntry>,
+    servers: BTreeMap<String, Arc<McpServerEntry>>,
     tools: BTreeMap<String, Vec<McpToolSpec>>,
     errors: BTreeMap<String, String>,
     sessions: HashMap<String, u64>,
@@ -115,7 +118,7 @@ impl McpHub {
 
     pub fn upsert_server(&self, entry: McpServerEntry) {
         if let Ok(mut g) = self.inner.lock() {
-            g.servers.insert(entry.id.clone(), entry);
+            g.servers.insert(entry.id.clone(), Arc::new(entry));
         }
     }
 
@@ -124,7 +127,7 @@ impl McpHub {
             g.servers.clear();
             g.tools.clear();
             for entry in entries {
-                g.servers.insert(entry.id.clone(), entry);
+                g.servers.insert(entry.id.clone(), Arc::new(entry));
             }
         }
     }
@@ -168,7 +171,21 @@ impl McpHub {
     }
 
     pub fn server_entry(&self, server_id: &str) -> Option<McpServerEntry> {
-        self.inner.lock().ok()?.servers.get(server_id).cloned()
+        Some(self.inner.lock().ok()?.servers.get(server_id)?.as_ref().clone())
+    }
+
+    pub(super) fn identities(&self) -> ServerIdentities {
+        let Ok(inner) = self.inner.lock() else {
+            return ServerIdentities(BTreeMap::new());
+        };
+        ServerIdentities(inner.servers.iter()
+            .map(|(id, server)| (id.clone(), Arc::downgrade(server))).collect())
+    }
+
+    pub(super) fn admitted_server(&self, identities: &ServerIdentities, id: &str) -> Option<Arc<McpServerEntry>> {
+        let original = identities.0.get(id)?.upgrade()?;
+        let inner = self.inner.lock().ok()?;
+        Arc::ptr_eq(&original, inner.servers.get(id)?).then_some(original)
     }
 
     pub fn resolve_tool(&self, exposed_name: &str) -> Option<McpToolSpec> {

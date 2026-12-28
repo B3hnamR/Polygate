@@ -102,6 +102,7 @@ pub(super) async fn handle_mcp_scoped_post(
     scope: &str,
     body: Body,
 ) -> Response {
+    let identities = state.mcp.identities();
     let Ok(bytes) = axum::body::to_bytes(body, 4 * 1024 * 1024).await else {
         return rpc_error(Value::Null, -32700, "Payload too large");
     };
@@ -115,7 +116,7 @@ pub(super) async fn handle_mcp_scoped_post(
         let mut results = Vec::with_capacity(batch.len());
         let mut out_sid: Option<String> = None;
         for item in batch {
-            let (resp_val, sid) = dispatch_single_rpc(state, key, headers, scope, item).await;
+            let (resp_val, sid) = dispatch_single_rpc(state, key, &identities, headers, scope, item).await;
             if sid.is_some() {
                 out_sid = sid;
             }
@@ -136,7 +137,7 @@ pub(super) async fn handle_mcp_scoped_post(
         }
         return resp;
     }
-    let (resp_val, out_sid) = dispatch_single_rpc(state, key, headers, scope, raw).await;
+    let (resp_val, out_sid) = dispatch_single_rpc(state, key, &identities, headers, scope, raw).await;
     match resp_val {
         Some(v) => {
             let mut resp = super::direct::json_response(StatusCode::OK, v);
@@ -169,6 +170,7 @@ fn live_settings(state: &StandaloneState, key: &ClientKey) -> Option<Value> {
 async fn dispatch_single_rpc(
     state: &StandaloneState,
     key: &ClientKey,
+    identities: &super::mcp_hub::ServerIdentities,
     headers: &HeaderMap,
     scope: &str,
     req: Value,
@@ -251,7 +253,7 @@ async fn dispatch_single_rpc(
                 }
                 if state
                     .mcp
-                    .server_entry(&t.server_id)
+                    .admitted_server(identities, &t.server_id)
                     .is_some_and(|entry| permitted(settings, key, &entry, &t.name))
                 {
                     tools.push(json!({
@@ -302,7 +304,7 @@ async fn dispatch_single_rpc(
             let Some(spec) = state.mcp.resolve_tool(&target_exposed) else {
                 return err(-32602, "Tool not found or disabled");
             };
-            let result = if let Some(entry) = state.mcp.server_entry(&spec.server_id) {
+            let result = if let Some(entry) = state.mcp.admitted_server(identities, &spec.server_id) {
                 if !permitted(settings, key, &entry, &spec.name) {
                     return err(-32602, "Tool not found or disabled");
                 }
@@ -330,7 +332,7 @@ async fn dispatch_single_rpc(
                             revoked = true;
                             let current = live_settings(state, key).ok_or_else(denied)?;
                             let latest =
-                                state.mcp.server_entry(&spec.server_id).ok_or_else(denied)?;
+                                state.mcp.admitted_server(identities, &spec.server_id).ok_or_else(denied)?;
                             if !permitted(&current, key, &latest, &spec.name)
                                 || !latest.enabled
                                 || latest.url != entry.url
@@ -361,7 +363,7 @@ async fn dispatch_single_rpc(
                     .await
                 }
             } else {
-                Err("MCP server not found".to_owned())
+                return err(-32602, "Tool not found or disabled");
             };
             let ok_flag = result.is_ok();
             state.mcp.record_call(super::mcp_hub::McpCallLog {

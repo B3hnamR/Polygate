@@ -8,12 +8,19 @@ use std::sync::{
 enum Change {
     Save(Value),
     ReplaceKey,
+    ReplaceServer,
 }
 
 impl Change {
-    fn apply(self, root: &std::path::Path, keys: &super::super::native_keys::KeyGate) {
+    fn apply(
+        self,
+        root: &std::path::Path,
+        keys: &super::super::native_keys::KeyGate,
+        hub: &super::super::mcp_hub::McpHub,
+    ) {
         match self {
             Self::Save(value) => crate::storage::save_settings(root, value).unwrap(),
+            Self::ReplaceServer => hub.upsert_server(hub.server_entry("fs").unwrap()),
             Self::ReplaceKey => keys.invalidate_identity("k1"),
         }
     }
@@ -48,7 +55,7 @@ fn mutations(saved: &Value) -> Vec<Change> {
     cases
         .into_iter()
         .map(Change::Save)
-        .chain([Change::ReplaceKey])
+        .chain([Change::ReplaceKey, Change::ReplaceServer])
         .collect()
 }
 
@@ -71,6 +78,7 @@ async fn stale_servers_are_hidden_and_calls_stop_during_initialization_or_betwee
         let root = dir.path().to_owned();
         let changing = next.clone();
         let keys = state.keys.clone();
+        let hub = state.mcp.clone();
         let reached = calls.clone();
         let inits = Arc::new(AtomicUsize::new(0));
         let opened = inits.clone();
@@ -89,7 +97,7 @@ async fn stale_servers_are_hidden_and_calls_stop_during_initialization_or_betwee
                 || (phase == "expiry" && expired)
                 || (phase == "reconnect" && init && opened.load(Ordering::SeqCst) == 2)
             {
-                changing.lock().unwrap().clone().apply(&root, &keys);
+                changing.lock().unwrap().clone().apply(&root, &keys, &hub);
             }
             async move {
                 if expired {
@@ -113,9 +121,10 @@ async fn stale_servers_are_hidden_and_calls_stop_during_initialization_or_betwee
             *next.lock().unwrap() = patch.clone();
             let root = dir.path().to_owned();
             let keys = state.keys.clone();
+            let hub = state.mcp.clone();
             let input = Body::from_stream(futures_util::stream::once(async move {
                 if phase == "body" {
-                    patch.apply(&root, &keys);
+                    patch.apply(&root, &keys, &hub);
                 }
                 let call = |id| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"fs__read","arguments":{}}});
                 Ok::<_, std::io::Error>(
