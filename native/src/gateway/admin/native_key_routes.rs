@@ -365,3 +365,7 @@ mod tests {
         assert!(permitted(&cleared, "anything", None));
     }
 }
+
+#[cfg(test)]
+#[path = "grant_persistence_tests.rs"]
+mod grant_persistence_tests;
