@@ -144,3 +144,37 @@ async fn socks5_ipv4_mapped_ipv6_retains_all_sixteen_octets() {
     let pair = async { tokio::join!(serve, socks_connect(&up, "::ffff:192.0.2.1", 443, wait)) };
     tokio::time::timeout(wait, pair).await.unwrap().1.unwrap();
 }
+
+#[test]
+fn socks_scheme_and_credentials_define_version_and_dns_mode() {
+    let plain = parse_socks_url("socks4://1.2.3.4:1081").unwrap();
+    assert_eq!(
+        (
+            plain.version,
+            plain.host.as_str(),
+            plain.port,
+            plain.remote_dns
+        ),
+        (4, "1.2.3.4", 1081, false)
+    );
+    let remote = parse_socks_url("socks4a://u@1.2.3.4").unwrap();
+    assert_eq!(
+        (
+            remote.version,
+            remote.port,
+            remote.username.as_deref(),
+            remote.remote_dns
+        ),
+        (4, 1080, Some("u"), true)
+    );
+    let auth = parse_socks_url("socks5h://u:p@1.2.3.4:1").unwrap();
+    assert_eq!(
+        (
+            auth.version,
+            auth.username.as_deref(),
+            auth.password.as_deref()
+        ),
+        (5, Some("u"), Some("p"))
+    );
+    assert!(parse_socks_url("http://1.2.3.4:80").is_none());
+}
