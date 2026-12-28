@@ -85,6 +85,28 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn network_policy_keeps_standby_order_and_large_cursor_precision() {
+        let mut rows = json!([
+            {"available":true,"excluded":false,"direct":true,"latency":0},
+            {"available":true,"excluded":false,"preferred":true,"latency":22},
+            {"available":true,"excluded":false,"warp":true}
+        ]);
+        let pick = |rows: &serde_json::Value, mode: &str, cursor: u64| {
+            let input = json!({"rows":rows,"mode":mode,"cursor":cursor});
+            decide(input.to_string().as_bytes())
+        };
+        assert_eq!(pick(&rows, "ordered", 0), 0);
+        assert_eq!(pick(&rows, "preferred", 0), 1);
+        assert_eq!(pick(&rows, "standby", 0), 2);
+        assert_eq!(pick(&rows, "fastest", 0), 2);
+        assert_eq!(pick(&rows, "rotate", 4_294_967_297), 2);
+        rows[2]["latency"] = json!(0);
+        assert_eq!(pick(&rows, "fastest", 0), 0);
+        rows[2]["excluded"] = json!(true);
+        assert_eq!(pick(&rows, "standby", 0), 1);
+    }
+
+    #[test]
     fn unavailable_and_tried_rows_do_not_take_turns() {
         let mut request = json!({"mode":"rotate","cursor":3,"rows":[
             {"available":false,"excluded":false},
