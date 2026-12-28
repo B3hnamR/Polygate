@@ -109,6 +109,18 @@ pub(super) async fn sync_kilo_models_via_exit(
     selected: &[String],
 ) -> Result<usize, String> {
     let pending = models.refreshes.begin("kilo");
+    refresh_kilo(&pending, client, exit, models, base_url, api_key, selected).await
+}
+
+async fn refresh_kilo(
+    pending: &super::catalog_generation::Pending<'_>,
+    client: &reqwest::Client,
+    exit: &Exit,
+    models: &ModelRegistry,
+    base_url: &str,
+    api_key: Option<&str>,
+    selected: &[String],
+) -> Result<usize, String> {
     let found = kilo_service::fetch_catalog_via_exit(client, exit, base_url, api_key).await?;
     let records = found.iter()
         .filter(|m| is_selected("kilo", &m.id, selected))
@@ -141,6 +153,21 @@ pub(super) async fn sync_openai_compat_models_via_exit(
     manual_models: Option<&[String]>,
 ) -> Result<usize, String> {
     let pending = models.refreshes.begin(provider_id);
+    refresh_openai_compat(&pending, client, exit, models, provider_id, base_url, api_key, selected, manual_models).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn refresh_openai_compat(
+    pending: &super::catalog_generation::Pending<'_>,
+    client: &reqwest::Client,
+    exit: &Exit,
+    models: &ModelRegistry,
+    provider_id: &str,
+    base_url: &str,
+    api_key: Option<&str>,
+    selected: Option<&[String]>,
+    manual_models: Option<&[String]>,
+) -> Result<usize, String> {
     let manual = manual_models.unwrap_or(&[]);
     let sel = selected.unwrap_or(&[]);
     let mut entries: Vec<(String, String,Value)> = Vec::new();
@@ -253,7 +280,18 @@ pub async fn sync_from_settings(
         .collect();
     let mut total = 0usize;
     let mut errors = Vec::new();
-    for p in &targets {
+    // Reserve all compatible catalog updates before the first network wait.
+    // An edit to a queued provider then invalidates its old configuration too.
+    let tickets: Vec<_> = targets.iter().map(|p|{
+        let id=p["id"].as_str()?;
+        match p["kind"].as_str(){
+            Some("kilo" | "openai")=>Some(models.refreshes.begin(id)),
+            _ if id=="kilo"=>Some(models.refreshes.begin(id)),
+            _=>None,
+        }
+    }).collect();
+    for (p,ticket) in targets.iter().zip(&tickets) {
+        if ticket.as_ref().is_some_and(|t|!t.current()) {continue;}
         let id = p.get("id").and_then(Value::as_str).unwrap_or("");
         let kind = p.get("kind").and_then(Value::as_str).unwrap_or("");
         let base_url = p.get("baseUrl").and_then(Value::as_str).unwrap_or("");
@@ -301,7 +339,8 @@ pub async fn sync_from_settings(
                 } else {
                     base_url
                 };
-                match sync_kilo_models_via_exit(client, &exit, models, url, api_key, &selected).await {
+                let Some(ticket)=ticket else{continue};
+                match refresh_kilo(ticket,client, &exit, models, url, api_key, &selected).await {
                     Ok(n) => total += n,
                     Err(e) => errors.push(format!("{id}: {e}")),
                 }
@@ -327,8 +366,9 @@ pub async fn sync_from_settings(
                         continue;
                     }
                 };
-                match sync_openai_compat_models_via_exit(
-                    client,
+                let Some(ticket)=ticket else{continue};
+                match refresh_openai_compat(
+                    ticket, client,
                     &exit,
                     models,
                     id,
@@ -721,7 +761,10 @@ pub async fn sync_from_settings(
             _ => {}
         }
     }
-    models.record_catalog(&targets,&errors);
+    for (p,ticket) in targets.iter().zip(&tickets) {
+        let record = ||{models.record_catalog(std::slice::from_ref(p),&errors);Ok(0)};
+        if let Some(ticket)=ticket {let _=ticket.publish(record);} else {let _=record();}
+    }
     models.apply_preferences(settings);
     (total, errors)
 }

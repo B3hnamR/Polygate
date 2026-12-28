@@ -337,3 +337,75 @@ async fn overlapping_discoveries_and_dashboard_edits_discard_stale_responses() {
     assert!(models.get("oa/stale").is_some());
     server.abort();
 }
+
+#[tokio::test]
+async fn provider_edit_during_earlier_fetch_skips_the_queued_request() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::sync::Notify;
+    let f = crate::gateway::native_protocol_tests::fixture().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let (a, b, count) = (entered.clone(), release.clone(), hits.clone());
+    let app = Router::new()
+        .route(
+            "/one/models",
+            get(move || async move {
+                a.notify_one();
+                b.notified().await;
+                Json(json!({"data":["current"]}))
+            }),
+        )
+        .route(
+            "/two/models",
+            get(move || async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                Json(json!({"data":["stale"]}))
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let settings = json!({"enabled":true,"routeId":"direct","routes":[{"id":"direct","kind":"direct","enabled":true}],"providers":[
+        {"id":"one","enabled":true,"kind":"openai","baseUrl":format!("{base}/one")},
+        {"id":"oa","enabled":true,"kind":"openai","baseUrl":format!("{base}/two")}
+    ]});
+    crate::storage::save_settings(&f.state_dir, settings.clone()).unwrap();
+    let change = async {
+        entered.notified().await;
+        let response = f
+            .client
+            .post(format!("{}/admin/providers", f.base))
+            .bearer_auth("synthetic")
+            .json(&json!({"id":"oa","kind":"openai","name":"Edited","enabled":false}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        release.notify_one();
+    };
+    let st = &f.state;
+    let run = sync_from_settings(
+        &st.backend.client,
+        &st.providers,
+        &st.models,
+        &st.proxies,
+        &settings,
+        None,
+        100,
+    );
+    let ((total, errors), _) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(run, change)
+    })
+    .await
+    .unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(total, 1);
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    assert!(st.models.get("one/current").is_some());
+    assert!(st.models.get("oa/stale").is_none());
+    server.abort();
+}
