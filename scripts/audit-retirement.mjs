@@ -170,8 +170,9 @@ tested('partial','generates_and_stores_ids_and_normalizes_provider_routes','prov
 tested('partial','pinned_spread_preview_excludes_paused_and_unlisted_routes','provider-routes:69 provider-routes:140')
 tested('partial','shared_relays_respect_provider_lists_and_independent_limits','provider-routes:93')
 tested('covered','legacy_aliases_match_exactly_and_invalid_kinds_stay_qualified','model-grant-metadata:86 model-grant-metadata:155')
-tested('partial','catalog_collisions_do_not_change_retained_grants_after_reload','model-grant-metadata:28 model-grant-metadata:36 model-grant-metadata:48 model-grant-metadata:59 model-grant-metadata:71 model-grant-metadata:127 model-grant-metadata:136 model-grant-metadata:146')
-tested('partial','edits_reject_untrusted_grant_metadata_and_remove_stale_kinds','model-grant-metadata:96 model-grant-metadata:108 model-grant-metadata:118')
+tested('ported','vault_preserves_grant_scope_when_catalog_ids_disappear_or_collide','model-grant-metadata:28 model-grant-metadata:36 model-grant-metadata:48 model-grant-metadata:136')
+tested('ported','whole_list_edits_keep_prior_decisions_and_fail_closed_for_legacy_slashes','model-grant-metadata:59 model-grant-metadata:71 model-grant-metadata:146')
+tested('ported','grant_edits_are_atomic_and_client_metadata_is_ignored','model-grant-metadata:96 model-grant-metadata:108 model-grant-metadata:118 model-grant-metadata:127')
 tested('ported','matches_legacy_node_password_vector','native-kdf-crypto:17')
 tested('partial','legacy_node_envelope_opens_and_rejects_wrong_password','native-kdf-crypto:29')
 tested('partial','seals_opens_strips_admin_and_ephemeral_routes','backup:18')
@@ -239,7 +240,7 @@ tested('partial','bounds_follow_the_request_and_refuse_what_cannot_be_counted','
 tested('partial','holds_survive_minute_and_settle_once','token-reservation:64')
 tested('ported','concurrent_budget_and_rate_requests_only_bill_actual_usage','token-reservation:51')
 tested('covered','current_password_checks_share_login_failures_and_clear_only_on_commit','core:762')
-tested('partial','normalizes_socket_addresses','core:780')
+tested('ported','concurrent_logins_respect_failure_capacity_and_address_boundaries','core:780')
 tested('ported','trusted_chain_counts_from_the_right_and_defaults_to_peer','core:795')
 tested('ported','copied_key_fields_are_not_admission_and_edits_revoke_identical_keys','mcp-revocation:199')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
@@ -264,6 +265,7 @@ function verifierOnly(c) {
 }
 const casesTable = cases.map(c=>{
   let verdict=decisions.get(c.id)
+  if(c.id==='model-grant-metadata:162') verdict=['obsolete','Removed __captureKeyTestState JS test harness. Rust fixtures allocate isolated KeyGate instances.']
   if (c.params==='kilo' && /^catalog-reconciliation:(22|32|37)$/.test(c.id))
     verdict=[c.id.endsWith(':37')?'ported':'partial',kiloTest]
   if(!verdict && verifierOnly(c)) verdict=['covered','adapter_contracts + check-retired-contracts / '+c.checks.join(', ')]
