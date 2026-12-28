@@ -464,3 +464,6 @@ mod output_retry_tests;
 
 #[path = "stream_debit_tests.rs"]
 mod stream_debit_tests;
+
+#[path = "dashboard_contract_tests.rs"]
+mod dashboard_contract_tests;
