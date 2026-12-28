@@ -137,8 +137,8 @@ async fn quota_error_after_paused_output_releases_source_before_drain() {
                 && !last.contains("message_stop")
         );
         assert_eq!(probe.drops.load(Ordering::SeqCst), 1);
-        assert!(body.next().await.is_none());
         assert_eq!(*probe.endings.lock().unwrap(), [Ending::Exceeded]);
+        assert!(body.next().await.is_none());
     }
 }
 
@@ -165,5 +165,33 @@ async fn immediate_error_without_payload_stops_reads_and_never_completes() {
                 [Ending::Failed("specific failure".into())]
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn silent_reader_is_released_before_timeout_frame_drains() {
+    for format in FORMATS {
+        let probe = Arc::new(Probe::default());
+        let source = Source(probe.clone());
+        let upstream = futures_util::stream::poll_fn(move |_| {
+            source.0.reads.fetch_add(1, Ordering::SeqCst);
+            Poll::<Option<Result<String, std::io::Error>>>::Pending
+        });
+        let settled = probe.clone();
+        let mut reply = relay(
+            Body::from_stream(upstream),
+            Observer::new(1, None),
+            format,
+            "m",
+            Duration::from_millis(20),
+            Box::new(move |ending, _| settled.endings.lock().unwrap().push(ending)),
+        ).into_data_stream();
+        let text = through(&mut reply, "Upstream stopped responding").await;
+        assert!(!text.contains("response.completed") && !text.contains("message_stop"));
+        assert!(probe.reads.load(Ordering::SeqCst) > 0);
+        assert_eq!(probe.drops.load(Ordering::SeqCst), 1);
+        assert_eq!(*probe.endings.lock().unwrap(), [Ending::Timeout]);
+        drop(reply);
+        assert_eq!(probe.endings.lock().unwrap().len(), 1);
     }
 }

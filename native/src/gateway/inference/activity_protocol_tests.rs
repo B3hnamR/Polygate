@@ -402,3 +402,32 @@ async fn repeated_transport_failures_rest_the_proxy_and_recover_on_direct() {
     .unwrap();
     assert_eq!(f.call_count(), 4);
 }
+
+#[tokio::test]
+async fn stalled_upstream_ends_each_client_protocol_and_records_timeout() {
+    for path in ["/v1/chat/completions", "/v1/messages", "/v1/responses"] {
+        let f = fixture().await;
+        crate::storage::update_settings(&f.state_dir, |s| {
+            s["timeoutMs"] = json!(1000);
+            Ok::<_, ()>(())
+        }).unwrap().unwrap();
+        let body = if path == "/v1/responses" {
+            json!({"model":"oa/pending","stream":true,"input":"hi"})
+        } else {
+            json!({"model":"oa/pending","stream":true,"max_tokens":50,"messages":[{"role":"user","content":"hi"}]})
+        };
+        let (status, text) = tokio::time::timeout(std::time::Duration::from_secs(8), f.send(path, body)).await.unwrap();
+        assert_eq!(status, 200);
+        assert!(text.contains("partial") && text.contains("Upstream stopped responding"), "{text}");
+        if path == "/v1/chat/completions" {
+            assert!(text.contains("\"error\"") && text.trim_end().ends_with("data: [DONE]"));
+        } else {
+            assert!(text.contains("event: error"), "{text}");
+            assert!(!text.contains("response.completed") && !text.contains("message_stop"));
+        }
+        let rows = f.metrics.recent_logs(5);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, 504);
+        assert_eq!(f.keys.counts(), (0, 0));
+    }
+}
