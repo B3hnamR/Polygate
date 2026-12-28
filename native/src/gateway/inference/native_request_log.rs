@@ -31,6 +31,13 @@ impl RequestLog {
         self.row.status = status;
         self.row.error = redact(message);
     }
+    pub fn relay_limit(&mut self, first: bool) {
+        if let Some(attempt) = self.attempts.last_mut()
+            && attempt["relay"] == true {
+            attempt["newLimit"] = json!(first);
+        }
+    }
+
     pub fn record(&mut self, mut row: RequestRecord) {
         row.error = redact(&row.error);
         let mut attempt = row.detail.as_mut().and_then(|d| d.get_mut("outbound"))

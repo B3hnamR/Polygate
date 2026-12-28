@@ -21,19 +21,20 @@ pub(super) fn mark_free_limit(
     id: &str,
     now: u64,
     wait: u64,
-) {
-    let Some(old) = snapshot["routes"].as_array().and_then(|a| a.iter().find(|r| r["id"] == id)) else { return };
+) -> bool {
+    let Some(old) = snapshot["routes"].as_array().and_then(|a| a.iter().find(|r| r["id"] == id)) else { return false };
     let duration = if wait == 0 { 900_000 } else { wait.saturating_mul(1000) };
     let until = now.saturating_add(duration);
-    let _ = crate::storage::update_settings(root, |s| {
+    let result = crate::storage::update_settings(root, |s| {
         let row = s["routes"].as_array_mut().and_then(|a| a.iter_mut().find(|r| r["id"] == id)).ok_or(())?;
         if row["url"] != old["url"] || row["kind"] != old["kind"] || row["token"] != old["token"] {
             return Err(());
         }
         let prior = row["exhaustedUntil"].as_u64().unwrap_or_default();
         row["exhaustedUntil"] = Value::from(prior.max(until));
-        Ok(())
+        Ok(prior <= now)
     });
+    matches!(result, Ok(Ok(true)))
 }
 
 fn provider_cursor(id: &str, n: usize, peek: bool) -> usize {

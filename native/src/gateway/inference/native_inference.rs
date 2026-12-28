@@ -685,9 +685,10 @@ pub(super) async fn handle(
                             "psiphon" | "surfshark" | "warp" | "proxy-pool" | "tor"
                         )
                     {
-                        super::native_route_plan::mark_free_limit(
+                        let new_spell = super::native_route_plan::mark_free_limit(
                             root, &settings, candidate_route, now_ms(), raw_wait,
                         );
+                        log.lock().unwrap_or_else(|e|e.into_inner()).relay_limit(new_spell);
                     }
                     if matches!(status, 400 | 422) {
                         return refusal_response(Some(protocol), &last);
