@@ -119,4 +119,65 @@ mod tests {
             assert_eq!(send("192.0.2.2:1000", login).await.unwrap().status(), 401);
         }
     }
+
+    #[tokio::test]
+    async fn concurrent_logins_respect_failure_capacity_and_address_boundaries() {
+        use crate::gateway::{dashboard_auth::LoginGate, native_mcp_http, native_server};
+        use tower::ServiceExt;
+        let (_dir, state, _, _) = native_mcp_http::tests::fixture().await;
+        let router = native_server::router(state);
+        let login = |body| {
+            router.clone().oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/admin/login")
+                    .header("host", "127.0.0.1:14317")
+                    .header("content-type", "application/json")
+                    .body(body)
+                    .unwrap(),
+            )
+        };
+        assert_eq!(
+            login(Body::from("x".repeat(5000))).await.unwrap().status(),
+            413
+        );
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(8));
+        let pending = (0..8).map(|i| {
+            let wait = barrier.clone();
+            login(Body::from_stream(futures_util::stream::once(async move {
+                wait.wait().await;
+                Ok::<_, std::io::Error>(
+                    serde_json::json!({"password":format!("guess-{i}")}).to_string(),
+                )
+            })))
+        });
+        let replies = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            futures_util::future::join_all(pending),
+        )
+        .await
+        .unwrap();
+        let codes: Vec<_> = replies
+            .into_iter()
+            .map(|r| r.unwrap().status().as_u16())
+            .collect();
+        assert_eq!(codes.iter().filter(|&&c| c == 401).count(), 5);
+        assert_eq!(codes.iter().filter(|&&c| c == 429).count(), 3);
+        let mut gate = LoginGate::new(2, 60000, 3);
+        for ip in ["10.0.0.1", "10.0.0.1", "10.0.0.2", "10.0.0.3"] {
+            gate.fail(ip, 0);
+        }
+        assert!(gate.retry_after_secs("10.0.0.1", 1) > 0);
+        gate.fail("10.0.0.4", 2);
+        assert_eq!(gate.retry_after_secs("10.0.0.1", 3), 0);
+        gate.fail("10.0.0.2", 4);
+        assert!(gate.retry_after_secs("10.0.0.2", 5) > 0);
+        for ip in ["2001:db8:1:2:aaaa::1", "::ffff:192.0.2.7"] {
+            gate.fail(ip, 6);
+            gate.fail(ip, 7);
+        }
+        assert!(gate.retry_after_secs("2001:db8:1:2:ffff:1:2:3", 8) > 0);
+        assert_eq!(gate.retry_after_secs("2001:db8:1:3::1", 8), 0);
+        assert!(gate.retry_after_secs("192.0.2.7", 8) > 0);
+    }
 }

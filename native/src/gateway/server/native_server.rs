@@ -227,12 +227,21 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
     }
     if method == Method::POST && path == "/admin/login" {
         let ip = super::client_address::current();
+        let Ok(bytes) = axum::body::to_bytes(body, 4096).await else {
+            return super::direct::json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({ "error": "bad_body" }),
+            );
+        };
+        let password = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|v| v.get("password").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_default();
+        // Finish reading the body before serializing password verification.
+        // Parallel readers must not all pass the same pre-verification check.
+        let mut gate = state.login_gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = now_ms();
-        let wait = state
-            .login_gate
-            .lock()
-            .map(|mut g| g.retry_after_secs(&ip, now))
-            .unwrap_or(0);
+        let wait = gate.retry_after_secs(&ip, now);
         if wait > 0 {
             let mut resp = super::direct::json_response(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -243,33 +252,20 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
             }
             return resp;
         }
-        let Ok(bytes) = axum::body::to_bytes(body, 4096).await else {
-            return super::direct::json_response(
-                StatusCode::BAD_REQUEST,
-                json!({ "error": "bad_body" }),
-            );
-        };
-        let password = serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .and_then(|v| v.get("password").and_then(Value::as_str).map(str::to_owned))
-            .unwrap_or_default();
         let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
         if !dashboard_auth::verify_admin_credentials(
             &settings,
             &password,
             &state.backend.admin_token,
         ) {
-            if let Ok(mut g) = state.login_gate.lock() {
-                g.fail(&ip, now);
-            }
+            gate.fail(&ip, now);
             return super::direct::json_response(
                 StatusCode::UNAUTHORIZED,
                 json!({ "error": { "message": "Incorrect password", "type": "authentication_error" } }),
             );
         }
-        if let Ok(mut g) = state.login_gate.lock() {
-            g.clear(&ip);
-        }
+        gate.clear(&ip);
+        drop(gate);
         let epoch = dashboard_auth::admin_epoch(&settings);
         let tok = dashboard_auth::issue_session(
             &state.session_key,
