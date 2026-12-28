@@ -522,6 +522,14 @@ pub fn status(settings: &Value) -> Value {
         .and_then(Value::as_str)
         .unwrap_or("direct");
 
+    // A restored route can be configured before this machine has any tunnel.
+    let connected = live > 0 || super::surfshark_opencode_pool::live_count() > 0;
+    let selected_idle = active_route == ROUTE_ID && !connected && !running && cfg_enabled(settings);
+    let last_error = if selected_idle && last_error.is_empty() && !has_keys {
+        "Save your Surfshark key pair first.".to_owned()
+    } else {
+        last_error
+    };
     json!({
         "installed": installed,
         "problem": if installed {
@@ -551,7 +559,7 @@ pub fn status(settings: &Value) -> Value {
         "autoPool": super::surfshark_opencode_pool::header_summary(),
         "route": {
             "exists": route.is_some(),
-            "enabled": route.is_some_and(|r| r.get("enabled").and_then(Value::as_bool).unwrap_or(false)),
+            "enabled": connected && route.is_some_and(|r| r.get("enabled").and_then(Value::as_bool).unwrap_or(false)),
             "inUse": active_route == ROUTE_ID,
         },
     })

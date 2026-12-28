@@ -208,3 +208,67 @@ async fn server_cookie_requires_fresh_password_for_both_backup_actions() {
     .unwrap();
     assert_eq!(restore.status(), 200);
 }
+
+#[tokio::test]
+async fn restored_idle_surfshark_stays_selected_without_dispatching_direct() {
+    let _guard = super::super::native_route_dispatch_tests::VPN_TEST_LOCK
+        .lock()
+        .await;
+    let f = fixture().await;
+    let root = &f.state_dir;
+    let mut source = crate::storage::load_settings(root).unwrap();
+    source["routes"].as_array_mut().unwrap().push(json!({
+        "id":"surfshark","kind":"proxy","url":"surfshark://local","enabled":true,"managed":true
+    }));
+    source["routeId"] = json!("surfshark");
+    source["previousRouteId"] = json!("direct");
+    source["allowDirect"] = json!(false);
+    source["rotate"] = json!(false);
+    source["surfshark"] = json!({"enabled":true,"autoStart":false,"regions":["de-fra"]});
+    let sealed = backup_service::create_backup(&source, PASS, "test").unwrap();
+    assert_eq!(
+        post(
+            &f,
+            "restore",
+            json!({"content":sealed["content"],"passphrase":PASS})
+        )
+        .await
+        .0,
+        200
+    );
+    for repeat in 0..2 {
+        let saved = crate::storage::load_settings(root).unwrap();
+        assert_eq!(saved["routeId"], "surfshark");
+        let status = super::super::native_surfshark::status(&saved);
+        assert_eq!(status["route"]["enabled"], false);
+        assert_eq!(status["route"]["inUse"], true);
+        assert_eq!(status["running"], false);
+        let (code, _) = f
+            .send(
+                "/v1/chat/completions",
+                json!({"model":"oa/text","messages":[{"role":"user","content":"hi"}]}),
+            )
+            .await;
+        assert_eq!(code, 503);
+        assert_eq!(f.call_count(), 0);
+        if repeat == 0 {
+            // No private key and no server records. Preflight cannot start a helper.
+            assert!(saved.pointer("/surfshark/privateKey").is_none());
+            let (code, response) = f
+                .client
+                .post(format!("{}/admin/surfshark/connect", f.base))
+                .bearer_auth("synthetic")
+                .json(&json!({}))
+                .send()
+                .await
+                .map(|r| (r.status(), r))
+                .unwrap();
+            assert!(matches!(code.as_u16(), 400 | 503));
+            let message = response.text().await.unwrap();
+            assert!(
+                message.contains("key pair") || message.contains("WireGuard client"),
+                "{message}"
+            );
+        }
+    }
+}
