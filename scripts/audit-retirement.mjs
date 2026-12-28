@@ -243,6 +243,10 @@ tested('covered','current_password_checks_share_login_failures_and_clear_only_on
 tested('ported','concurrent_logins_respect_failure_capacity_and_address_boundaries','core:780')
 tested('ported','trusted_chain_counts_from_the_right_and_defaults_to_peer','core:795')
 tested('ported','copied_key_fields_are_not_admission_and_edits_revoke_identical_keys','mcp-revocation:199')
+tested('ported','responses_upstream_requires_a_terminal_for_stream_and_collection','protocol-regressions:230')
+tested('ported','queued_edits_are_revalidated_before_dispatch_without_double_counting','key-accounting-regressions:133 key-accounting-regressions:155')
+tested('ported','waiting_requests_start_in_turn_or_give_up','core:919')
+tested('covered','truncated_stream_never_claims_success','protocol-regressions:198')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
