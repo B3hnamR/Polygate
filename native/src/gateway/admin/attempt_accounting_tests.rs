@@ -240,6 +240,9 @@ async fn broken_connection_charges_one_estimate_and_releases_capacity() {
     let f = fixture().await;
     let ask = chat("oa/text", json!({"max_tokens":40}));
     let cost = normalized_input_tokens(&ask);
+    let list = || f.client.get(format!("{}/v1/models", f.base)).send();
+    assert_eq!(list().await.unwrap().status(), 200);
+    assert_eq!(saved(&f)["requests"].as_u64().unwrap_or_default(), 0);
     // The local socket closes without returning HTTP headers.
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", socket.local_addr().unwrap());
@@ -262,6 +265,10 @@ async fn broken_connection_charges_one_estimate_and_releases_capacity() {
     .await
     .unwrap();
     assert_eq!(status, 502, "{reply}");
+    assert_eq!(list().await.unwrap().status(), 200);
+    let key = saved(&f);
+    assert_eq!(key["requests"], 1);
+    assert!(key["lastUsed"].as_u64().unwrap() > 0);
     assert_eq!(saved(&f)["used"], cost);
     assert_eq!(
         f.keys

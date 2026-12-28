@@ -76,6 +76,12 @@ fn vault_preserves_grant_scope_when_catalog_ids_disappear_or_collide() {
         "b/vendor/model",
         "vendor/model"
     ));
+    assert!(!allowed(key, "b/a/vendor/model", "a/vendor/model"));
+    let bare = new_key(&initial, json!(["model"]));
+    let key = &bare["keys"][0];
+    assert!(!allowed(key, "a/vendor/model", "vendor/model"));
+    assert!(!allowed(key, "missing/anything/model", ""));
+    assert!(allowed(key, "accounting/model", "model"));
     let collision = registry(&[
         ("vendor/model", "different"),
         ("a/vendor/model", "vendor/model"),
