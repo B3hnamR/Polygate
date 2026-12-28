@@ -74,3 +74,147 @@ fn redact_bearer_tokens_in_activity_errors() {
     let text = super::super::native_diagnostics::redact("Bad request: Bearer upstream-secret");
     assert_eq!(text, "Bad request: [redacted]");
 }
+
+async fn persisted(f: &Fixture) -> sqlx::SqlitePool {
+    let path = f.state_dir.join("activity.sqlite");
+    let row = f.metrics.recent_logs(1).pop().unwrap();
+    super::super::native_metrics_db::persist_record(path.clone(), row).await;
+    sqlx::SqlitePool::connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(path))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn one_model_failure_after_retries_creates_one_fault_and_one_cooldown() {
+    let f = fixture().await;
+    crate::storage::update_settings(&f.state_dir, |s| {
+        s["cooldowns"] = json!(true);
+        s["retries"] = json!(2);
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    let chat = json!({"model":"oa/temporary","messages":[{"role":"user","content":"hi"}]});
+    let response = f
+        .client
+        .post(format!("{}/v1/chat/completions", f.base))
+        .json(&chat)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 503);
+    assert!(!response.headers().contains_key("retry-after"));
+    assert_eq!(f.call_count(), 3);
+    let pool = persisted(&f).await;
+    let faults = sqlx::query_scalar::<_, i64>("SELECT fault FROM requests")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(faults, [1]);
+    pool.close().await;
+    let model = f.models.get("oa/temporary").unwrap();
+    assert_eq!(model.state, ModelState::Cooldown);
+    assert_eq!(model.fail_count, 1);
+    let s = crate::storage::load_settings(&f.state_dir).unwrap();
+    assert_eq!(
+        s["routes"][0]["cooldownUntil"].as_u64().unwrap_or_default(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn failed_proxy_then_direct_bills_two_routes_but_only_one_request() {
+    let f = fixture().await;
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", proxy.local_addr().unwrap());
+    let ask =
+        json!({"model":"oa/text","messages":[{"role":"user","content":"hi"}],"max_tokens":40});
+    let mut normalized = ask.clone();
+    normalized["stream"] = json!(true);
+    normalized["stream_options"] = json!({"include_usage":true});
+    let input = normalized.to_string().encode_utf16().count().div_ceil(4) as i64;
+    crate::storage::update_settings(&f.state_dir, |s| {
+        s["keys"][0]["budget"] = json!(2 * input + 40);
+        s["retries"] = json!(1);
+        s["failover"] = json!(true);
+        s["providers"][0]["routes"] = json!({"ids":["first","direct"]});
+        s["routes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"first","kind":"proxy","enabled":true,"url":url}));
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    let drop_first = async {
+        let (peer, _) = proxy.accept().await.unwrap();
+        peer.readable().await.unwrap();
+        drop(peer);
+    };
+    let ((status, reply), _) = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        tokio::join!(f.send("/v1/chat/completions", ask), drop_first)
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(f.call_count(), 1);
+    f.keys.save(&f.state_dir);
+    let saved = crate::storage::load_settings(&f.state_dir).unwrap();
+    assert_eq!(saved["keys"][0]["used"], input + 17);
+    let pool = persisted(&f).await;
+    let rows = sqlx::query_as::<_, (String, i64, i64, i64)>(
+        "SELECT route,requests,input,output FROM usage_daily ORDER BY route",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![("direct".into(), 1, 11, 6), ("first".into(), 0, input, 0)]
+    );
+    let result = sqlx::query_as::<_, (i64, String)>("SELECT fault,error FROM requests")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(result, [(0, String::new())]);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn explicit_quota_stops_retries_until_the_dashboard_disables_cooldowns() {
+    let f = fixture().await;
+    crate::storage::update_settings(&f.state_dir, |s| {
+        s["cooldowns"] = json!(true);
+        s["retries"] = json!(2);
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    let chat = json!({"model":"oa/busy","messages":[{"role":"user","content":"hi"}]});
+    let path = "/v1/chat/completions";
+    assert_eq!(f.send(path, chat.clone()).await.0, 429);
+    assert_eq!(f.call_count(), 1);
+    assert_eq!(f.models.get("oa/busy").unwrap().state, ModelState::Cooldown);
+    let response = f
+        .client
+        .post(format!("{}/admin/settings", f.base))
+        .bearer_auth("synthetic")
+        .json(&json!({"cooldowns":false}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+    assert_eq!(
+        crate::storage::load_settings(&f.state_dir).unwrap()["cooldowns"],
+        false
+    );
+    for calls in 1..=3 {
+        if calls > 1 {
+            assert_eq!(f.send(path, chat.clone()).await.0, 429);
+        }
+        let model = f.models.get("oa/busy").unwrap();
+        assert_ne!(model.state, ModelState::Cooldown);
+        assert_eq!(model.cooldown_until, 0.0);
+        assert_eq!(f.call_count(), calls);
+    }
+}

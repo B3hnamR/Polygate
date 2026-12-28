@@ -623,11 +623,12 @@ pub(super) async fn handle(
                         route_idx -= 1;
                         continue;
                     }
+                    let retry_transient = matches!(status, 502..=504) && retries_left > 0 && raw_wait == 0;
                     attempt.refused(
                         status,
                         &last.message,
                         &text,
-                        address_limit || (last.retry_after == 0 && (exhausted || kilo_addr_limit || is_oc_limit)),
+                        retry_transient || address_limit || (last.retry_after == 0 && (exhausted || kilo_addr_limit || is_oc_limit)),
                     );
                     if kilo_addr_limit {
                         super::native_route_plan::limit_kilo(candidate_route, now_ms(), raw_wait);
@@ -683,7 +684,7 @@ pub(super) async fn handle(
                     if matches!(status, 400 | 422) {
                         return refusal_response(Some(protocol), &last);
                     }
-                    if matches!(status, 502..=504) && retries_left > 0 {
+                    if retry_transient {
                         retries_left -= 1;
                         route_idx -= 1;
                         continue;
