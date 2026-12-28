@@ -185,7 +185,15 @@ tested('partial','model_loopback','model-writer:19 model-writer:39')
 tested('partial','catalog_preferences_and_cooldowns_survive_concurrent_provider_refresh','catalog-reconciliation:22')
 tested('ported','multi_attempt_rollup_is_atomic_and_rejects_duplicate_debits','activity-transaction:6')
 tested('ported','upstream_error_stops_before_success_in_same_or_next_chunk','stream-backpressure:35')
-tested('partial','idle_timeout_closes_each_protocol_with_one_failure','stream-timeout-error:25 stream-timeout-error:29 stream-timeout-error:33 stream-timeout-error:37 stream-backpressure:104')
+tested('ported',['stalled_upstream_ends_each_client_protocol_and_records_timeout','idle_timeout_closes_each_protocol_with_one_failure'],'stream-timeout-error:25 stream-timeout-error:29 stream-timeout-error:33 stream-timeout-error:37')
+tested('ported','silent_reader_is_released_before_timeout_frame_drains','stream-backpressure:104')
+// Axum releases the source and settles before handing the error to the consumer.
+// No pending write callback remains to destroy on the old one-second timer.
+tested('ported',['quota_error_after_paused_output_releases_source_before_drain','silent_reader_is_released_before_timeout_frame_drains'],'stream-backpressure:135')
+for(const line of [61,67,160,173,180]) {
+  const reason = line < 100 ? 'Synchronous EventEmitter notification inside Sink.write' : 'Bun.serve adapter callbacks and response flags'
+  decisions.set('stream-backpressure:'+line,['obsolete',reason+' removed. Axum polls Body on demand and cancels on drop. See pressure_tests.rs.'])
+}
 tested('partial','disabled_direct_and_server_pins_never_fall_through','mcp-native-route:5')
 tested('ported',['relay_redirect_messages_strip_sensitive_components','relay_redirect_is_not_followed_and_only_reports_public_destination'],'relay-redirect:13')
 tested('ported','relay_redirect_messages_strip_sensitive_components','relay-redirect:24 relay-redirect:30')
@@ -239,8 +247,8 @@ tested('ported','fragmented_args_flush_before_finish_and_at_eof','toolargs:60 to
 tested('ported','parallel_and_inline_calls_keep_indices_order_and_usage','toolargs:77 toolargs:86')
 tested('ported','multi_choice_and_unbounded_requests_check_before_dispatch','token-reservation:115')
 tested('ported','model_defaults_bound_usage_without_rewriting_completion_limits','token-reservation:127')
-tested('partial','multi_choice_and_unbounded_requests_check_before_dispatch','token-reservation:160')
-tested('partial','bounds_follow_the_request_and_refuse_what_cannot_be_counted','token-reservation:170')
+tested('ported',['multi_choice_and_unbounded_requests_check_before_dispatch','limited_keys_refuse_unbounded_sessions_and_reserve_default_output'],'token-reservation:160')
+tested('ported',['bounds_follow_the_request_and_refuse_what_cannot_be_counted','limited_keys_refuse_unbounded_sessions_and_reserve_default_output'],'token-reservation:170')
 tested('ported','rotation_keeps_the_dispatched_hold_and_settles_against_the_same_key_id','token-reservation:64')
 tested('ported','concurrent_budget_and_rate_requests_only_bill_actual_usage','token-reservation:51')
 tested('covered','current_password_checks_share_login_failures_and_clear_only_on_commit','core:762')
@@ -319,6 +327,13 @@ tested('ported',['circuit_requires_a_standby_and_caps_repeated_cooldowns','cance
 tested('ported',['overlapping_discoveries_and_dashboard_edits_discard_stale_responses','provider_edit_during_earlier_fetch_skips_the_queued_request'],'catalog-races:18 catalog-races:65')
 tested('ported','overlapping_discoveries_and_dashboard_edits_discard_stale_responses','catalog-races:30 catalog-races:43 catalog-races:84')
 tested('ported','refresh_keeps_learned_limits_and_ranking_without_freezing_advertised_limits','catalog-races:52')
+tested('ported','vault_preserves_grant_scope_when_catalog_ids_disappear_or_collide','key-accounting-regressions:59')
+tested('ported','broken_connection_charges_one_estimate_and_releases_capacity','key-accounting-regressions:70')
+tested('ported','usage_debits_only_answer_fields_and_accepts_explicit_terminal_zero','key-accounting-regressions:80 key-accounting-regressions:90')
+tested('ported','cancelled_answers_debit_both_limits_once_per_attempt','key-accounting-regressions:102 key-accounting-regressions:167')
+tested('ported','only_complete_final_usage_replaces_observed_estimates','key-accounting-regressions:118 key-accounting-regressions:179')
+tested('ported',['transport_error_after_finish_invalidates_low_usage_before_done','clean_eof_after_finish_without_done_retains_final_usage'],'key-accounting-regressions:187')
+tested('ported','next_waiter_sees_previous_charge_before_dispatch','key-accounting-regressions:198')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
