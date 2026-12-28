@@ -109,3 +109,25 @@ fn spread_preview_and_failure_lookups_never_consume_a_turn() {
     assert_eq!(follow(&global), "a");
     assert_eq!(follow(&global), "b");
 }
+
+#[test]
+fn paused_routes_keep_their_saved_order_even_when_backups_are_enabled() {
+    let settings = config();
+    let mut provider = json!({"name":"Check provider","routes":{"ids":["a","b"],"paused":["a"]}});
+    let list = |p: &Value| {
+        plan(
+            &settings,
+            p,
+            "free",
+            0,
+            &AtomicUsize::new(0),
+            "test/x",
+            false,
+        )
+    };
+    assert_eq!(list(&provider).unwrap(), ["b"]);
+    assert_eq!(provider["routes"]["ids"], json!(["a", "b"]));
+    provider["routes"]["paused"] = json!(["a", "b"]);
+    provider["routes"]["backups"] = json!(true);
+    assert!(list(&provider).unwrap_err().contains("paused"));
+}
