@@ -504,7 +504,25 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
                 .and_then(|r| r["status"].as_u64())
                 .unwrap_or(if any_ok { 200 } else { 502 }) as u16;
             let summary = if ok_cnt > 0 {
-                format!("{route_name}: {ok_cnt}/{total} locations answered.")
+                let unit = match (vk, total) {
+                    ("psiphon", 1) => "region",
+                    ("psiphon", _) => "regions",
+                    (_, 1) => "location",
+                    _ => "locations",
+                };
+                let names = |outcome: &str| regions.iter()
+                    .filter(|row| row["chat"] == outcome)
+                    .filter_map(|row| row["region"].as_str())
+                    .collect::<Vec<_>>().join(", ");
+                let mut summary = format!("{route_name}: {ok_cnt} of {total} {unit} answered");
+                if total <= 8 {
+                    summary.push_str(&format!(" ({})", names("ok")));
+                    if used_cnt > 0 {
+                        let verb = if used_cnt == 1 { "is" } else { "are" };
+                        summary.push_str(&format!("; {} {verb} used up", names("used-up")));
+                    }
+                }
+                format!("{summary}.")
             } else if busy_cnt > 0 {
                 format!("{route_name}: {busy_cnt}/{total} requests were rate limited (HTTP 429). The provider did not confirm exhaustion for those locations.")
             } else if uniform_limit {

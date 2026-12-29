@@ -107,3 +107,56 @@ async fn group_tests_are_isolated_and_distinguish_provider_wide_refusals() {
         assert!(settings()[group]["kiloSpent"]["192.0.2.2"].is_number());
     }
 }
+
+#[tokio::test]
+async fn mixed_group_probes_clear_stale_marks_and_leave_the_route_usable() {
+    let _lock = VPN_TEST_LOCK.lock().await;
+    let _cleanup = ProbeCleanup;
+    for (group, name, ids, unit) in [
+        ("surfshark", "Surfshark", ["de-fra", "fr-par", "nl-ams"], "locations"),
+        ("psiphon", "Psiphon", ["DE", "FR", "NL"], "regions"),
+    ] {
+        let mut rows = vec![];
+        let mut counts = vec![];
+        for (index, id) in ids.iter().enumerate() {
+            let hits = Arc::new(AtomicUsize::new(0));
+            let port = spawn_mock_opencode(index == 0, hits.clone()).await;
+            rows.push((id.to_string(), spawn_socks5_forwarder(port).await, format!("192.0.2.{}",index+1)));
+            counts.push(hits);
+        }
+        if group == "psiphon" {
+            super::native_psiphon::set_test_instances(rows);
+        } else {
+            native_surfshark::set_test_instances(rows);
+        }
+        let until = now_ms()+60_000;
+        let (state,_dir) = make_test_state(json!({
+            "enabled":true,"providers":[{"id":"opencode","kind":"free","enabled":true}],
+            "routes":[{"id":group,"name":name,"kind":"proxy","url":format!("{group}://local"),"enabled":true}],
+            (group):{"enabled":true,"regions":ids,"renew":false,"spent":{"192.0.2.2":until},"kiloSpent":{"192.0.2.2":until}}
+        })).await;
+        state.providers.opencode.set_loopback_chat_port(9);
+        state.models.upsert(ModelRecord {
+            id: "opencode/fixture".into(),
+            provider_id: "opencode".into(),
+            upstream_id: "fixture".into(),
+            api: "openai/chat".into(),
+            state: super::model_registry::ModelState::Available,
+            ..Default::default()
+        });
+        let (code, result) = super::native_route_test::handle(&state,&json!({"id":group,"providerId":"opencode"})).await;
+        assert_eq!(code,StatusCode::OK);
+        assert_eq!(result["chat"],"ok","{result}");
+        assert_eq!(result["summary"],format!("{name}: 2 of 3 {unit} answered ({}, {}); {} is used up.",ids[1],ids[2],ids[0]));
+        for (index, hits) in counts.iter().enumerate() {
+            assert!(hits.load(Ordering::SeqCst)>0);
+            assert_eq!(result["regions"][index]["region"],ids[index]);
+            assert_eq!(result["regions"][index]["chat"],if index==0 {"used-up"} else {"ok"});
+        }
+        let after = crate::storage::load_settings(&state.backend.state_dir).unwrap();
+        assert!(spent_until_for(&after,group,"192.0.2.1",now_ms())>now_ms()+3_600_000);
+        assert_eq!(spent_until_for(&after,group,"192.0.2.2",now_ms()),0);
+        assert_eq!(after[group]["kiloSpent"]["192.0.2.2"],until);
+        assert_eq!(after["routes"][0]["exhaustedUntil"].as_u64().unwrap_or(0),0);
+    }
+}
