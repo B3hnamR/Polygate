@@ -157,6 +157,12 @@ impl Default for Notifier {
     }
 }
 
+#[derive(Debug)]
+pub enum WebhookError {
+    Invalid(&'static str),
+    Delivery(String),
+}
+
 impl Notifier {
     pub fn new(cooldown_ms: u64) -> Self {
         Self {
@@ -186,10 +192,10 @@ impl Notifier {
         title: &str,
         message: &str,
         now_ms: u64,
-    ) -> Result<bool, String> {
-        let parsed = Url::parse(webhook_url).map_err(|_| "Invalid webhook URL".to_owned())?;
+    ) -> Result<bool, WebhookError> {
+        let parsed = Url::parse(webhook_url).map_err(|_| WebhookError::Invalid("Invalid webhook URL"))?;
         if !matches!(parsed.scheme(), "http" | "https") {
-            return Err("Unsupported webhook scheme".to_owned());
+            return Err(WebhookError::Invalid("Unsupported webhook scheme"));
         }
         if event_key != "test" && !self.should_send(event_key, now_ms) {
             return Ok(false);
@@ -220,9 +226,13 @@ impl Notifier {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                // Transport errors may contain the entire secret-bearing webhook URL.
+                let message = if e.is_timeout() { "Webhook timed out" } else { "Webhook delivery failed" };
+                WebhookError::Delivery(message.to_owned())
+            })?;
         if !resp.status().is_success() {
-            return Err(format!("Webhook HTTP {}", resp.status().as_u16()));
+            return Err(WebhookError::Delivery(format!("Webhook HTTP {}", resp.status().as_u16())));
         }
         Ok(true)
     }
@@ -330,3 +340,7 @@ mod tests {
         assert_eq!(listed["items"][0]["key"], "budget|k2");
     }
 }
+
+#[cfg(test)]
+#[path = "webhook_tests.rs"]
+mod webhook_tests;

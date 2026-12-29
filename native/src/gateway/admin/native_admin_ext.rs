@@ -706,7 +706,13 @@ pub async fn try_handle(
                     );
                     Some(ok_json(json!({ "ok": true, "sent": sent })))
                 }
-                Err(e) => Some(bad_req(&e)),
+                Err(super::native_notifications::WebhookError::Invalid(reason)) => Some(bad_req(reason)),
+                Err(super::native_notifications::WebhookError::Delivery(message)) => Some(
+                    super::direct::json_response(
+                        StatusCode::BAD_GATEWAY,
+                        json!({"error":{"type":"upstream_error","message":message}}),
+                    ),
+                ),
             }
         }
         (&Method::POST, "/admin/discover") => {
