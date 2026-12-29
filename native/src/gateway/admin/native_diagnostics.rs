@@ -13,7 +13,7 @@ const DAY: u64 = 86_400_000;
 
 pub fn redact(text: &str) -> String {
     static SECRET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"(?i)(?:bearer\s+|(?:api[_-]?key|token|password|secret|cookie)["']?\s*[:=]\s*["']?)[^\s,;"']+|(?:https?|socks5)://\S+|\b(?:sk-|pg[-_]|eyJ)[\w.-]{10,}"#).unwrap()
+        regex::Regex::new(r#"(?i)(?:bearer\s+|(?:api[_-]?key|token|password|secret|cookie)["']?\s*[:=]\s*["']?)[^\s,;"']+|(?:https?|socks5)://\S+|[A-Za-z0-9+/]{43}=|\b(?:sk-|pg[-_]|eyJ)[\w.-]{10,}"#).unwrap()
     });
     SECRET
         .replace_all(text, "[redacted]")

@@ -515,3 +515,14 @@ fn extra_vpn_bugfix_regressions() {
         "str err"
     );
 }
+
+#[test]
+fn diagnostics_hide_both_wireguard_keys_without_profile_access() {
+    let private = b64_std_32(&[0xFF; 32]);
+    let public = b64_std_32(&[0x42; 32]);
+    let error = format!("private={private} public={public}");
+    assert_eq!(
+        super::native_diagnostics::redact(&error),
+        "private=[redacted] public=[redacted]"
+    );
+}
