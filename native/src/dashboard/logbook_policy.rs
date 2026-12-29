@@ -4,10 +4,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
-static ATTEMPT_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r" (saved|removed|started|changed|created|deleted|requested|tested|checked|imported|attached|refreshed|cleared|sent|deployed|disconnected|stopped|turned off|switched on or off)$")
-        .expect("valid regex")
-});
+#[path = "log_actions.rs"]
+mod actions;
+use actions::{action_for, ATTEMPT_SUFFIX};
+
 static CONSOLE_TAG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\[([a-z][\w -]{0,30})\]\s*").expect("valid regex"));
 
@@ -30,76 +30,6 @@ enum Request {
         after: Option<String>,
         limit: Option<String>,
     },
-}
-
-fn action_for(path: &str) -> Option<(&'static str, &'static str)> {
-    Some(match path {
-        "/admin/settings" => ("settings", "Gateway settings saved"),
-        "/admin/chains/save" => ("chains", "Model chain saved"),
-        "/admin/chains/delete" => ("chains", "Model chain deleted"),
-        "/admin/password" => ("auth", "Dashboard password changed"),
-        "/admin/signout-all" => ("auth", "Sign-out on every device"),
-        "/admin/shutdown" => ("gateway", "Shutdown requested"),
-        "/admin/identity/refresh" => ("providers", "OpenCode identity refreshed"),
-        "/admin/discover" => ("models", "Model catalog refreshed"),
-        "/admin/probe" => ("models", "Model availability checked"),
-        "/admin/probe/provider" => ("models", "Provider model check started or stopped"),
-        "/admin/model" => ("models", "Model settings changed"),
-        "/admin/providers" => ("providers", "Provider saved"),
-        "/admin/providers/delete" => ("providers", "Provider removed"),
-        "/admin/routes" => ("routes", "Route saved"),
-        "/admin/routes/delete" => ("routes", "Route removed"),
-        "/admin/routes/toggle" => ("routes", "Route switched on or off"),
-        "/admin/relays/deploy" => ("relays", "Relay deployed"),
-        "/admin/relays/inspect" => ("relays", "Relay checked"),
-        "/admin/keys" => ("keys", "Client API key created"),
-        "/admin/keys/update" => ("keys", "Client API key changed"),
-        "/admin/keys/delete" => ("keys", "Client API key deleted"),
-        "/admin/pool/settings" => ("proxies", "Proxy pool settings saved"),
-        "/admin/pool/test" => ("proxies", "Proxy pool test started"),
-        "/admin/pool/stop" => ("proxies", "Proxy pool test stopped"),
-        "/admin/pool/find" => ("proxies", "Proxy search started"),
-        "/admin/pool/role" => ("proxies", "Proxy role changed"),
-        "/admin/proxies/scan" => ("proxies", "Proxy scan started"),
-        "/admin/proxies/import" => ("proxies", "Proxies imported"),
-        "/admin/proxies/remove" => ("proxies", "Proxies removed"),
-        "/admin/proxies/stop" => ("proxies", "Proxy scan stopped"),
-        "/admin/proxies/sources" => ("proxies", "Proxy list links saved"),
-        "/admin/proxy/attach" => ("proxies", "Proxy attached to a route"),
-        "/admin/warp/connect" => ("warp", "WARP connection requested"),
-        "/admin/warp/disconnect" => ("warp", "WARP disconnected"),
-        "/admin/warp/install" => ("warp", "WARP install started"),
-        "/admin/warp/rotate" => ("warp", "New WARP identity requested"),
-        "/admin/warp/settings" => ("warp", "WARP settings saved"),
-        "/admin/https/apply" => ("https", "HTTPS setup started"),
-        "/admin/https/disable" => ("https", "HTTPS turned off"),
-        "/admin/https/renew" => ("https", "HTTPS certificate renewal requested"),
-        "/admin/notify/settings" => ("notify", "Notification settings saved"),
-        "/admin/notify/test" => ("notify", "Test notification sent"),
-        "/admin/notifications/clear" => ("notify", "Notifications cleared"),
-        "/admin/mcp/settings" => ("mcp", "MCP hub settings saved"),
-        "/admin/mcp/servers" => ("mcp", "MCP server saved"),
-        "/admin/mcp/servers/delete" => ("mcp", "MCP server removed"),
-        "/admin/mcp/servers/toggle" => ("mcp", "MCP server switched on or off"),
-        "/admin/mcp/servers/tools" => ("mcp", "MCP tool choice saved"),
-        "/admin/mcp/servers/reconnect" => ("mcp", "MCP server reconnected"),
-        "/admin/mcp/import" => ("mcp", "MCP servers imported"),
-        "/admin/deepai/settings" => ("providers", "DeepAI settings saved"),
-        "/admin/deepai/login/start" => ("providers", "DeepAI sign-in started"),
-        "/admin/deepai/login/cancel" => ("providers", "DeepAI sign-in cancelled"),
-        "/admin/deepai/login/callback" => ("providers", "DeepAI sign-in completed"),
-        "/admin/deepai/import-app" => ("providers", "DeepAI desktop credentials imported"),
-        "/admin/deepai/add" => ("providers", "DeepAI account added"),
-        "/admin/deepai/remove" => ("providers", "DeepAI account removed"),
-        "/admin/deepai/account" => ("providers", "DeepAI account updated"),
-        "/admin/deepai/probe" => ("providers", "DeepAI account quota checked"),
-        "/admin/deepai/probe-all" => ("providers", "DeepAI accounts checked"),
-        "/admin/deepai/detect-lane" => ("providers", "DeepAI lane checked"),
-        "/admin/logs/clear" => ("requests", "Request activity cleared"),
-        "/admin/events/clear" => ("logs", "Logs cleared"),
-        "/admin/updates/check" => ("updates", "Update check"),
-        _ => return None,
-    })
 }
 
 fn parse_pos_int(raw: Option<String>) -> Value {

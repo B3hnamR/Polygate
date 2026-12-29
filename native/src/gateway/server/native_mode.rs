@@ -121,6 +121,7 @@ pub fn build_native_router(
         super::native_metrics::MetricsStore::default()
     };
     let events=if spawn_bg {EventLogbook::open(&backend.state_dir)} else {EventLogbook::default()};
+    events.record_start(&backend.address);
     let state = StandaloneState {
         backend,
         session_key,

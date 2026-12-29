@@ -106,8 +106,20 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
     // guard frames. Debug builds otherwise exhaust a worker stack during probes.
     let ip = super::client_address::address(&req);
     let manager = is_bearer_manager(&state, req.headers());
+    // Never log arbitrary paths, request bodies, credentials or query values.
+    let audit = (writing && req.method() == Method::POST && is_authed(&state, req.headers()))
+        .then(|| (state.events.clone(), target.path.clone()));
+    let models = (req.method() == Method::GET && target.path == "/v1/models")
+        .then(|| state.events.clone());
     let task = super::client_address::scope(ip, manager, Box::pin(dispatch_inner(state, req, target)));
     let mut resp = if writing { crate::storage::guard_admin(task).await } else { task.await };
+    let status = resp.status().as_u16();
+    if let Some((events, path)) = audit {
+        events.record_admin(&path, status);
+    }
+    if status >= 400 && let Some(events) = models {
+        events.record("requests", format!("{status} GET /v1/models"), status);
+    }
     resp.headers_mut()
         .entry(header::X_CONTENT_TYPE_OPTIONS)
         .or_insert_with(|| HeaderValue::from_static("nosniff"));

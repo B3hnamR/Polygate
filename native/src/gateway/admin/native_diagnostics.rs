@@ -13,7 +13,7 @@ const DAY: u64 = 86_400_000;
 
 pub fn redact(text: &str) -> String {
     static SECRET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"(?i)(?:bearer\s+|(?:api[_-]?key|token|password|secret|cookie)["']?\s*[:=]\s*["']?)[^\s,;"']+|(?:https?|socks5)://\S+|\b(?:sk-|pg-|eyJ)[\w.-]{10,}"#).unwrap()
+        regex::Regex::new(r#"(?i)(?:bearer\s+|(?:api[_-]?key|token|password|secret|cookie)["']?\s*[:=]\s*["']?)[^\s,;"']+|(?:https?|socks5)://\S+|\b(?:sk-|pg[-_]|eyJ)[\w.-]{10,}"#).unwrap()
     });
     SECRET
         .replace_all(text, "[redacted]")
@@ -82,7 +82,37 @@ pub struct EventLogbook {
     inner: Arc<Mutex<EventBookInner>>,
 }
 
+#[path = "../../dashboard/log_actions.rs"]
+mod actions;
+
 impl EventLogbook {
+    pub fn record_start(&self, address: &str) {
+        if let Ok(addr) = address.parse::<std::net::SocketAddr>() {
+            self.record("gateway", format!("Polygate {} listening at {addr}", env!("CARGO_PKG_VERSION")), 200);
+        }
+    }
+
+    pub fn record_admin(&self, path: &str, status: u16) {
+        let Some((source, label)) = actions::action_for(path) else { return };
+        let message = if status >= 400 {
+            format!("{} failed: HTTP {status}", actions::ATTEMPT_SUFFIX.replace(label, ""))
+        } else {
+            label.to_owned()
+        };
+        self.record(source, message, status);
+    }
+
+    pub fn record(&self, source: &str, message: String, status: u16) {
+        self.push(LogEvent {
+            ts_ms: super::native_keys::now_ms(),
+            tag: source.into(),
+            level: if status >= 400 { "warn" } else { "info" }.into(),
+            status: Some(status),
+            message,
+            ..Default::default()
+        });
+    }
+
     pub fn open(root: &Path) -> Self {
         let dir = root.join("events");
         let _ = std::fs::create_dir_all(&dir);
@@ -112,6 +142,7 @@ impl EventLogbook {
     }
     pub fn push(&self, mut event: LogEvent) {
         event.message = redact(&event.message);
+        event.provider = event.provider.map(|p| redact(&p));
         if let Ok(mut g) = self.inner.lock() {
             event.id = g.next_id;
             g.next_id = g.next_id.saturating_add(1);
