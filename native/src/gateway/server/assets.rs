@@ -28,12 +28,11 @@ pub fn serve(path: &str) -> Option<Response> {
 #[test]
 fn serves_only_compiled_files() {
     let page = serve("/").unwrap();
-    assert!(
-        page.headers()[header::CONTENT_SECURITY_POLICY]
-            .to_str()
-            .unwrap()
-            .contains("frame-ancestors 'none'")
-    );
+    assert_eq!(page.status(), StatusCode::OK);
+    let policy = page.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    for directive in ["default-src 'self'", "font-src 'self' data:", "frame-ancestors 'none'"] {
+        assert!(policy.split(';').any(|entry| entry.trim() == directive));
+    }
     assert!(serve("/theme-boot.js").is_some());
     assert!(serve("/../package.json").is_none());
     assert!(serve("/admin/state").is_none());
