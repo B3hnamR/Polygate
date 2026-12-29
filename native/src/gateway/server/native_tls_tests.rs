@@ -136,7 +136,7 @@ async fn serves_live_https_with_hsts_over_loopback() {
     let _tls = super::native_tls_server::TEST_RUNTIME.lock().await;
     let (cert_pem, key_pem) = generate_self_signed_p256_pem();
     let dir = tempfile::tempdir().unwrap();
-    let router = Router::new().route("/health", get(|| async { Json(json!({ "ok": true })) }));
+    let router = Router::new().route("/health", get(|_: axum::Extension<super::native_tls_server::TlsConnection>| async { Json(json!({ "ok": true })) }));
     let settings = json!({
         "https": {
             "mode": "manual",

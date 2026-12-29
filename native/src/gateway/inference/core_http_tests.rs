@@ -161,3 +161,18 @@ async fn protocol_tool_results_retain_original_call_ids() {
         );
     }
 }
+
+#[tokio::test]
+async fn dashboard_checks_actual_listener_scheme_and_case_insensitive_host() {
+    let f = fixture().await;
+    let port = f.base.rsplit(':').next().unwrap();
+    for (scheme, expected) in [("http", 200), ("https", 403)] {
+        let reply = f.client.get(format!("{}/admin/whoami", f.base))
+            .bearer_auth("synthetic")
+            .header("host", format!("LOCALHOST:{port}"))
+            .header("x-forwarded-proto", scheme)
+            .header("origin", format!("{scheme}://localhost:{port}"))
+            .send().await.unwrap();
+        assert_eq!(reply.status(), expected);
+    }
+}

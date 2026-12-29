@@ -408,6 +408,7 @@ async fn activate(
                         axum_req
                             .extensions_mut()
                             .insert(axum::extract::ConnectInfo(peer));
+                        axum_req.extensions_mut().insert(TlsConnection);
                         let mut resp = match app.oneshot(axum_req).await {
                             Ok(r) => r,
                             Err(e) => match e {},
@@ -467,3 +468,7 @@ pub async fn reload_registered(state_dir: &Path) -> Result<Option<SocketAddr>, S
         }
     }
 }
+
+/// Supplied only by the TLS accept loop, never inferred from forwarded headers.
+#[derive(Clone, Copy)]
+pub(super) struct TlsConnection;

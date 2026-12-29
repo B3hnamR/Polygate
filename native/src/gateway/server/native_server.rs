@@ -132,26 +132,22 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
     resp
 }
 
-fn is_same_origin(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
-        return true;
-    };
+fn is_same_origin(headers: &HeaderMap, tls: bool) -> bool {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let Some(origin) = origins.next() else { return true };
+    let Ok(origin) = origin.to_str() else { return false };
+    if origins.next().is_some() { return false; }
     let origin = origin.trim();
-    if origin.is_empty() {
-        return true;
-    }
     if std::env::var("POLYGATE_DEV").as_deref() == Ok("1") && origin == "http://127.0.0.1:5173" {
         return true;
     }
     let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
         return false;
     };
-    let host = host.trim();
-    let origin_host = origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"))
-        .map(|s| s.split('/').next().unwrap_or(""));
-    origin_host.is_some_and(|oh| oh.eq_ignore_ascii_case(host))
+    let scheme = if tls { "https://" } else { "http://" };
+    origin.strip_prefix(scheme).is_some_and(|authority| {
+        !authority.is_empty() && authority.eq_ignore_ascii_case(host.trim())
+    })
 }
 
 async fn dispatch_inner(state: StandaloneState, req: Request, target: super::dashboard_path::Target) -> Response {
@@ -180,7 +176,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request, target: super::das
     if !path.starts_with("/v1/")
         && path != "/mcp"
         && !path.starts_with("/mcp/")
-        && !is_same_origin(&headers)
+        && !is_same_origin(&headers, parts.extensions.get::<super::native_tls_server::TlsConnection>().is_some())
     {
         return super::direct::json_response(
             StatusCode::FORBIDDEN,
@@ -896,4 +892,17 @@ async fn dispatch_inner(state: StandaloneState, req: Request, target: super::das
 
 pub fn router(state: StandaloneState) -> Router {
     Router::new().fallback(any(dispatch)).with_state(state)
+}
+
+#[test]
+fn tls_dashboard_rejects_plaintext_or_ambiguous_origins() {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::HOST, "Example.test".parse().unwrap());
+    for (origin, expected) in [("http://example.test", false), ("https://example.test/path", false),
+        ("null", false), ("https://example.test", true)] {
+        headers.insert(header::ORIGIN, origin.parse().unwrap());
+        assert_eq!(is_same_origin(&headers, true), expected);
+    }
+    headers.append(header::ORIGIN, "https://example.test".parse().unwrap());
+    assert!(!is_same_origin(&headers, true));
 }
