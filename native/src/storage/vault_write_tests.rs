@@ -63,6 +63,8 @@ fn invalid_inputs_or_lost_key_cannot_replace_settings() {
     let file = files(root, "zai").remove(0);
     let bytes = fs::read(&file).unwrap();
     fs::write(&file, b"broken").unwrap();
+    assert!(load(root).is_err());
+    assert_eq!(fs::read(&index).unwrap(), old);
     assert!(save(root, settings(2)).is_err());
     assert!(snapshot(root, 1).is_err());
     fs::write(&file, bytes).unwrap();
@@ -162,4 +164,37 @@ fn vault_writer_preserves_index_across_key_and_revision_failures_then_recovers()
     fs::write(revision, intact).unwrap();
     save(&root, original.clone()).unwrap();
     assert_eq!(load(&root).unwrap().unwrap(), original);
+}
+
+#[test]
+fn provider_secrets_are_isolated_from_manifest_and_custom_names_are_hashed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ensure_key(root).unwrap();
+    let mut source = settings(1);
+    source["providers"][1]["apiKey"] = json!("fixture-secret");
+    save(root, source.clone()).unwrap();
+    let key = fs::read(root.join("vault.key")).unwrap();
+    let bytes = fs::read(root.join("settings.vault")).unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&super::crypto::open(&key, bytes).unwrap()).unwrap();
+    assert_eq!(manifest["providers"], json!([]));
+    assert!(manifest.get("zai").is_none());
+    assert!(!manifest.to_string().contains("fixture-secret"));
+    let names: Vec<_> = fs::read_dir(root.join("providers"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(names.len(), 5);
+    let custom = names
+        .iter()
+        .find_map(|s| s.strip_prefix("custom-"))
+        .unwrap();
+    assert_eq!(custom.len(), 64);
+    assert!(
+        custom
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
+    assert_eq!(load(root).unwrap().unwrap(), source);
 }
