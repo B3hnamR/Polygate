@@ -54,6 +54,9 @@ pub(super) fn allowed(req: &Request, root: &Path) -> bool {
 }
 #[test]
 fn validate_authorities() {
+    assert!(matches("2001:db8::1","2001:db8::1"));
+    assert!(matches("2001:db8::1","[2001:db8::1]:4317"));
+    assert!(!matches("attacker.example","2001:db8::1"));
     assert_eq!(hostname("[::1]:8000").as_deref(), Some("::1"));
     assert_eq!(hostname("LOCALHOST:9000").as_deref(), Some("localhost"));
     for v in ["localhost:bad", "localhost@evil.test", "localhost:999999"] {

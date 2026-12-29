@@ -462,3 +462,49 @@ async fn dashboard_and_planner_agree_on_direct_backup_permission() {
         }
     }
 }
+
+#[tokio::test]
+async fn rejected_settings_are_atomic_and_accepted_limits_resize_admission() {
+    let f = fixture().await;
+    let saved = || crate::storage::load_settings(&f.state.backend.state_dir).unwrap();
+    let post = |v: Value| {
+        f.client
+            .post(format!("{}/admin/settings", f.base))
+            .bearer_auth("synthetic")
+            .json(&v)
+            .send()
+    };
+    let initial = saved();
+    for patch in [
+        json!({"maxConcurrent":5,"retries":9}),
+        json!({"timeoutMs":null}),
+    ] {
+        assert_eq!(post(patch).await.unwrap().status(), 400);
+        assert_eq!(initial, saved());
+    }
+    assert_eq!(
+        post(json!({"maxConcurrent":6,"maxQueue":0}))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let config = saved();
+    let mut tickets = vec![];
+    for i in 0..7 {
+        let key = crate::gateway::native_keys::ClientKey::read(
+            &json!({"id":i.to_string(),"enabled":true}),
+        );
+        let slot = f
+            .state
+            .keys
+            .admit(&key, &config, std::time::Duration::from_secs(1))
+            .await;
+        if i == 6 {
+            assert!(slot.is_err())
+        } else {
+            tickets.push(slot.unwrap());
+        }
+    }
+    assert_eq!(f.state.keys.counts(), (6, 0));
+}
