@@ -302,12 +302,13 @@ async fn dispatch_single_rpc(
                     Err(e) => ok(json!({"isError":true,"content":[{"type":"text","text":e}]}), incoming_sid),
                 };
             }
-            let target_exposed = if scope.is_empty() {
-                tool_name.to_owned()
+            let resolved = if scope.is_empty() {
+                state.mcp.resolve_tool(tool_name)
             } else {
-                format!("{scope}__{tool_name}")
+                state.mcp.visible_tools().into_iter()
+                    .find(|t| t.server_id == scope && t.name == tool_name)
             };
-            let Some(spec) = state.mcp.resolve_tool(&target_exposed) else {
+            let Some(spec) = resolved else {
                 return err(-32602, "Tool not found or disabled");
             };
             let result = if let Some(entry) = state.mcp.admitted_server(identities, &spec.server_id) {

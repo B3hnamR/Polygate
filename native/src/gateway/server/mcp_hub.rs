@@ -7,6 +7,18 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
+#[path = "../../mcp/names.rs"]
+mod names;
+
+// Assign public names across the whole catalog before caller-specific filtering.
+fn index_tools(g: &mut HubInner) {
+    let rows: Vec<_> = g.tools.values().flatten()
+        .map(|t| [t.server_id.clone(), t.server_id.clone(), t.name.clone()]).collect();
+    for (spec, name) in g.tools.values_mut().flatten().zip(names::assign(&rows)) {
+        spec.exposed_name = name;
+    }
+}
+
 const MAX_CALL_LOGS: usize = 200;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -126,6 +138,7 @@ impl McpHub {
                 let count = specs.len();
                 g.errors.remove(id);
                 g.tools.insert(id.to_owned(), specs);
+                index_tools(&mut g);
                 Ok(count)
             }
             Err(message) => {
@@ -174,6 +187,7 @@ impl McpHub {
     pub fn set_server_tools(&self, server_id: &str, specs: Vec<McpToolSpec>) {
         if let Ok(mut g) = self.inner.lock() {
             g.tools.insert(server_id.to_owned(), specs);
+            index_tools(&mut g);
         }
     }
 

@@ -107,3 +107,32 @@ async fn local_reply_keeps_split_unicode() {
         .unwrap();
     assert_eq!(result["result"], "你好 🌍");
 }
+
+#[test]
+fn assigned_suffix_cannot_shadow_another_mcp_tool() {
+    let hub = McpHub::default();
+    hub.upsert_server(McpServerEntry {
+        id: "s".into(),
+        enabled: true,
+        ..Default::default()
+    });
+    let tool = |name: &str| McpToolSpec {
+        server_id: "s".into(),
+        name: name.into(),
+        exposed_name: String::new(),
+        input_schema: json!({}),
+        description: String::new(),
+    };
+    hub.set_server_tools("s", vec![tool("a.b"), tool("a b")]);
+    let taken = hub.visible_tools()[1].exposed_name[3..].to_string();
+    hub.set_server_tools("s", vec![tool(&taken), tool("a.b"), tool("a b")]);
+    let specs = hub.visible_tools();
+    assert_eq!(specs.len(), 3);
+    assert_eq!(
+        hub.resolve_tool(&format!("s__{taken}")).unwrap().name,
+        taken
+    );
+    for t in specs {
+        assert_eq!(hub.resolve_tool(&t.exposed_name).unwrap().name, t.name);
+    }
+}
