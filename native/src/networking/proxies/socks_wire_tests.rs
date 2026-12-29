@@ -178,3 +178,61 @@ fn socks_scheme_and_credentials_define_version_and_dns_mode() {
     );
     assert!(parse_socks_url("http://1.2.3.4:80").is_none());
 }
+
+#[tokio::test]
+async fn authenticated_socks_preserves_remote_domain_and_returns_bad_gateway_on_refusal() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for password in ["p", "wrong", "wrong", "p"] {
+                let (mut peer, _) = listener.accept().await.unwrap();
+                let mut hello = [0; 4];
+                peer.read_exact(&mut hello).await.unwrap();
+                assert_eq!(hello, [5, 2, 0, 2]);
+                peer.write_all(&[5, 2]).await.unwrap();
+                let mut auth = vec![0; 4 + password.len()];
+                peer.read_exact(&mut auth).await.unwrap();
+                assert_eq!(&auth[..4], &[1, 1, b'u', password.len() as u8]);
+                assert_eq!(&auth[4..], password.as_bytes());
+                peer.write_all(&[1, u8::from(password != "p")])
+                    .await
+                    .unwrap();
+                if password != "p" {
+                    continue;
+                }
+                let mut request = [0; 20];
+                peer.read_exact(&mut request).await.unwrap();
+                assert_eq!(&request, b"\x05\x01\x00\x03\x0dupstream.test\x00\x50");
+                peer.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80])
+                    .await
+                    .unwrap();
+            }
+        });
+        let url = |pass: &str| format!("socks5://u:{pass}@{addr}");
+        for password in ["p", "wrong"] {
+            let up = parse_socks_url(&url(password)).unwrap();
+            let reply = socks_connect(&up, "upstream.test", 80, Duration::from_secs(2)).await;
+            if password == "p" {
+                drop(reply.unwrap())
+            } else {
+                assert!(reply.unwrap_err().contains("rejected"));
+            }
+        }
+        for (password, code) in [("wrong", "502"), ("p", "200")] {
+            let bridge = bridge_socks_url(&url(password));
+            let port = url::Url::parse(&bridge).unwrap().port().unwrap();
+            let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            socket
+                .write_all(b"CONNECT upstream.test:80 HTTP/1.1\r\nHost: upstream.test:80\r\n\r\n")
+                .await
+                .unwrap();
+            let mut status = [0; 12];
+            socket.read_exact(&mut status).await.unwrap();
+            assert_eq!(status.as_slice(), format!("HTTP/1.1 {code}").as_bytes());
+        }
+        server.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
