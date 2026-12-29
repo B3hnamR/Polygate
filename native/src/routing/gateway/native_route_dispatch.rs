@@ -751,7 +751,7 @@ async fn send_on_proxy_pool(
             };
         }
         let Ok((url, exit)) =
-            native_exit_resolver::resolve_proxy_pool_exit(settings, &state.proxies, now, &tried)
+            native_exit_resolver::resolve_proxy_pool_exit(settings, &state.proxies, now, &tried, &model.provider_id, scope)
         else {
             break;
         };
@@ -789,6 +789,7 @@ async fn send_on_proxy_pool(
                     continue;
                 }
                 if status == 403 && scope == ExitScope::OpenCode {
+                    state.proxies.record_model_refusal(&url, now);
                     last_refused = Some((status, message, raw, false, false));
                     continue;
                 }

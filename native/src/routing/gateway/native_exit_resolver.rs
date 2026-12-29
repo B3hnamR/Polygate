@@ -38,12 +38,14 @@ pub fn exit_group_of(settings: &Value, route_id: &str) -> Option<&'static str> {
     }
 }
 
-/// Picks the fastest healthy proxy from `proxy-pool`, skipping any URL in `tried`.
+/// Choose a provider-specific turn once per request. Retries skip tried URLs.
 pub fn resolve_proxy_pool_exit(
     settings: &Value,
     proxies: &ProxyPool,
     now_ms: u64,
     tried: &HashSet<String>,
+    provider: &str,
+    scope: ExitScope,
 ) -> Result<(String, Exit), String> {
     let mode = settings
         .pointer("/pool/mode")
@@ -68,13 +70,18 @@ pub fn resolve_proxy_pool_exit(
                 .collect()
         })
         .unwrap_or_default();
-    let entry = proxies
+    let deep = settings.pointer("/pool/deepTest").and_then(Value::as_bool);
+    let mut entries: Vec<_> = proxies
         .list()
         .into_iter()
         .filter(|p| {
             p.enabled
                 && p.cooldown_until_ms <= now_ms
                 && p.exhausted_until_ms <= now_ms
+                && (scope != ExitScope::OpenCode || match deep {
+                    Some(required) => super::proxy_pool::is_entry_usable(p, required, now_ms),
+                    None => !matches!(p.status.as_str(), "blocked" | "bad" | "unreachable"),
+                })
                 && !tried.contains(&p.url)
                 && (mode != "selected"
                     || selected_urls.is_empty()
@@ -84,9 +91,16 @@ pub fn resolve_proxy_pool_exit(
                             || u == &super::proxy_pool::bare_proxy_key(&p.url)
                     }))
         })
-        .min_by_key(|p| p.latency_ms.unwrap_or(u64::MAX));
-    let entry = entry.ok_or_else(|| "No healthy proxy available in proxy-pool".to_owned())?;
-    let url = entry.url;
+        .collect();
+    if entries.is_empty() {
+        return Err("No healthy proxy available in proxy-pool".into());
+    }
+    entries.sort_by_key(|p| p.latency_ms.unwrap_or(u64::MAX));
+    let index = if settings["strategy"] == "round_robin" && tried.is_empty()
+        && scope != ExitScope::Zai {
+        proxies.next_turn(provider,entries.len())
+    } else { 0 };
+    let url = entries.swap_remove(index).url;
     Ok((url.clone(), Exit::Proxy { url }))
 }
 

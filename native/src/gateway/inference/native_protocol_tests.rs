@@ -568,3 +568,6 @@ mod metering_fixture;
 
 #[path = "capability_selection_tests.rs"]
 mod capability_selection_tests;
+
+#[path = "pool_protocol_tests.rs"]
+mod pool_protocol_tests;

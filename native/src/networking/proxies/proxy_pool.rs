@@ -133,9 +133,31 @@ pub fn bare_proxy_key(raw: &str) -> String {
 #[derive(Clone, Default)]
 pub struct ProxyPool {
     inner: Arc<Mutex<Vec<ProxyEntry>>>,
+    turns: Arc<Mutex<HashMap<String, usize>>>,
 }
 
 impl ProxyPool {
+    pub fn next_turn(&self, provider: &str, count: usize) -> usize {
+        let mut turns = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+        let index = turns.entry(provider.to_owned()).or_default();
+        let current = *index % count;
+        *index = current + 1;
+        current
+    }
+
+    /// The public pool's model health is measured against OpenCode only.
+    pub fn record_model_refusal(&self, url: &str, now: u64) {
+        if let Ok(mut entries) = self.inner.lock()
+            && let Some(p) = entries.iter_mut().find(|p| p.url == url)
+        {
+            p.status = "blocked".into();
+            p.error = "OpenCode refused the request (HTTP 403)".into();
+            p.checked_at = now;
+            p.deep = false;
+            p.fail_count = p.fail_count.saturating_add(1);
+        }
+    }
+
     pub fn add(&self, id: impl Into<String>, url: impl Into<String>) -> Result<(), &'static str> {
         let u = url.into();
         validate_proxy_url(&u)?;
