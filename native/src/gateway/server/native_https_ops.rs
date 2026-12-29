@@ -104,12 +104,20 @@ pub async fn detect_public_ip(client: &reqwest::Client) -> Option<String> {
     {
         return Some(env_ip.trim().to_owned());
     }
-    for url in [
-        "https://1.1.1.1/cdn-cgi/trace",
-        "https://api.ipify.org",
-        "https://ifconfig.me/ip",
-    ] {
-        if let Ok(resp) = client.get(url).timeout(Duration::from_secs(5)).send().await
+    detect_from(
+        client,
+        &[
+            "https://1.1.1.1/cdn-cgi/trace",
+            "https://api.ipify.org",
+            "https://ifconfig.me/ip",
+        ],
+    )
+    .await
+}
+
+async fn detect_from(client: &reqwest::Client, urls: &[&str]) -> Option<String> {
+    for &url in urls {
+        if let Ok(resp) = client.get(url).timeout(Duration::from_secs(6)).send().await
             && resp.status().is_success()
             && let Ok(text) = resp.text().await
         {
@@ -435,18 +443,26 @@ pub(super) fn status_at(state: &StandaloneState, prefix: &str) -> Response {
 }
 
 pub async fn handle_apply(state: &StandaloneState, val: Value) -> Response {
-    super::native_tls_server::until_stopped(apply(state, val))
-        .await
-        .unwrap_or_else(|| {
-            job_finish("HTTPS change cancelled.", "");
-            super::direct::json_response(
-                StatusCode::CONFLICT,
-                json!({"ok":false,"error":"HTTPS change cancelled."}),
-            )
-        })
+    super::native_tls_server::until_stopped(apply(
+        state,
+        val,
+        detect_public_ip(&state.backend.client),
+    ))
+    .await
+    .unwrap_or_else(|| {
+        job_finish("HTTPS change cancelled.", "");
+        super::direct::json_response(
+            StatusCode::CONFLICT,
+            json!({"ok":false,"error":"HTTPS change cancelled."}),
+        )
+    })
 }
 
-async fn apply(state: &StandaloneState, val: Value) -> Response {
+async fn apply(
+    state: &StandaloneState,
+    val: Value,
+    preflight: impl Future<Output = Option<String>>,
+) -> Response {
     let state_dir = state.backend.state_dir.clone();
     let prev_https =
         crate::storage::load_settings(&state_dir).and_then(|s| s.get("https").cloned());
@@ -460,7 +476,7 @@ async fn apply(state: &StandaloneState, val: Value) -> Response {
             .map(str::trim)
             .is_none_or(str::is_empty)
     {
-        detected_ip = detect_public_ip(&state.backend.client).await;
+        detected_ip = preflight.await;
     }
 
     let mut candidate = prev_https.clone().unwrap_or(json!({}));
@@ -589,38 +605,64 @@ pub fn handle_disable(state: &StandaloneState) -> Response {
     }
 }
 
-/// Owned by the gateway. Dropping the gateway aborts initial reload and all future checks.
+const FIRST_CHECK: Duration = Duration::from_secs(30);
+const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
+
+/// Stop the whole maintenance task on gateway replacement, including a pending
+/// startup reload. Disabling HTTPS alone keeps the scheduler dormant for future applies.
 pub fn spawn_auto_renew_task(
     client: reqwest::Client,
     state_dir: PathBuf,
 ) -> tokio::task::JoinHandle<()> {
+    let mut lifetime = super::native_tls_server::lifetime();
     tokio::spawn(async move {
-        let _ = super::native_tls_server::until_stopped(
-            super::native_tls_server::reload_registered(&state_dir),
-        )
-        .await;
-        tokio::time::sleep(Duration::from_secs(30)).await;
-        let mut timer = tokio::time::interval(Duration::from_secs(6 * 3600));
-        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            timer.tick().await;
-            let s = crate::storage::load_settings(&state_dir).unwrap_or(json!({}));
-            let mode = s
-                .pointer("/https/mode")
-                .and_then(Value::as_str)
-                .unwrap_or("off");
-            if !matches!(mode, "acme" | "domain" | "ip") {
-                continue;
-            }
-            let expires_at = s
-                .pointer("/https/expiresAt")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let now = now_ms();
-            let days_left = expires_at.saturating_sub(now) / DAY_MS;
-            if expires_at == 0 || days_left <= 30 {
-                let _ = native_acme::renew_from_settings(&client, &state_dir).await;
-            }
+        tokio::select! {
+            biased;
+            _=lifetime.changed()=>{},
+            _=maintenance(client,state_dir)=>{}
         }
     })
 }
+
+fn renewal_due(settings: &Value, now: u64) -> bool {
+    let tls = &settings["https"];
+    matches!(tls["mode"].as_str(), Some("domain" | "acme" | "ip"))
+        && tls["expiresAt"]
+            .as_u64()
+            .unwrap_or_default()
+            .saturating_sub(now)
+            <= 30 * DAY_MS
+}
+
+async fn maintenance(client: reqwest::Client, state_dir: PathBuf) {
+    let _ = super::native_tls_server::until_stopped(super::native_tls_server::reload_registered(
+        &state_dir,
+    ))
+    .await;
+    tokio::time::sleep(FIRST_CHECK).await;
+    let mut timer = tokio::time::interval(CHECK_INTERVAL);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        timer.tick().await;
+        let _ = super::native_tls_server::until_stopped(async {
+            if let Some(s) = crate::storage::load_settings(&state_dir)
+                && renewal_due(&s, now_ms())
+            {
+                let current = &s["https"];
+                let _ = native_acme::renew_candidate(
+                    &client,
+                    &state_dir,
+                    Some(current),
+                    current.clone(),
+                    super::native_tls_server::revision(),
+                )
+                .await;
+            }
+        })
+        .await;
+    }
+}
+
+#[cfg(test)]
+#[path = "https_lifecycle_tests.rs"]
+mod lifecycle_tests;

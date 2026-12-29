@@ -30,7 +30,10 @@ pub(super) static TEST_RUNTIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::con
 
 pub(super) fn shutdown() {
     stop();
-    runtime().lock().unwrap().router = None;
+    LIFETIME.send_replace(());
+    if let Ok(mut rt) = runtime().lock() {
+        rt.router = None;
+    }
 }
 
 #[derive(Default)]
@@ -75,6 +78,13 @@ pub fn build_server_config(cert_pem: &str, key_pem: &str) -> Result<Arc<ServerCo
     Ok(Arc::new(cfg))
 }
 
+static LIFETIME: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
+
+pub(super) fn lifetime() -> tokio::sync::watch::Receiver<()> {
+    LIFETIME.subscribe()
+}
+
 static CHANGES: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
     std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
 static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -89,7 +99,7 @@ pub(super) async fn until_stopped<T>(work: impl Future<Output = T>) -> Option<T>
 }
 
 pub fn register_router(router: Router) {
-    stop();
+    shutdown();
     if let Ok(mut rt) = runtime().lock() {
         rt.revision = rt.revision.wrapping_add(1);
         rt.router = Some(router);
