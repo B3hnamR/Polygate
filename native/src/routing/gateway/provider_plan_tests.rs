@@ -249,3 +249,6 @@ fn shared_relay_selection_rotation_and_latency_are_provider_specific() {
     s["routes"][3]["cooldownUntil"] = json!(200);
     assert_eq!(first(&s, "openai"), "a");
 }
+
+#[path="rotation_cases.rs"]
+mod rotation_cases;

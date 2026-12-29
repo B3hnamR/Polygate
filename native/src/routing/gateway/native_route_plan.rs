@@ -375,6 +375,18 @@ pub(super) fn plan(
                     seconds / 3600, seconds / 60 % 60, seconds % 60, (until - now).div_ceil(1000)
                 ));
             }
+            if !allow_backups && matches!(kind, "free" | "kilo")
+                && !exp.is_empty()
+                && exp.iter().all(|id| routes_arr.is_some_and(|routes| routes.iter()
+                    .any(|r| r["id"] == *id && spent(r))))
+            {
+                let advice = if !exhausted_failover {
+                    "Exhaustion failover is disabled in Routing."
+                } else {
+                    "Check the provider setting 'Let it move on to the backup exits'."
+                };
+                return Err(format!("The selected routes are limited for this provider. {advice}"));
+            }
             return Err(
                 "None of the routes chosen for this provider can take this request right now."
                     .to_owned(),
