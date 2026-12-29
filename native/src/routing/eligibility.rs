@@ -115,3 +115,35 @@ mod tests {
         assert_eq!(evaluate(b"{}"), -1);
     }
 }
+
+#[test]
+fn direct_consent_cooldown_and_provider_restrictions_are_independent() {
+    use serde_json::json;
+    let base = json!({"kind":"openai","only":"","scope":"listed","enabled":true,
+        "ephemeral":false,"publicPool":false,"direct":true,"allowDirect":false,"spreadDirect":false,
+        "now":10,"cooldownUntil":10,"exhaustedUntil":11,"kiloUntil":0});
+    for (delta, expected) in [
+        (json!({}), 1),
+        (json!({"scope":"standby","spreadDirect":true}), 0),
+        (json!({"scope":"spread","allowDirect":true}), 0),
+        (json!({"scope":"last","allowDirect":true}), 1),
+        (json!({"enabled":false}), 0),
+        (json!({"kind":"free"}), 0),
+        (json!({"kind":"kilo","kiloUntil":11}), 0),
+        (json!({"kind":"kilo","now":11,"kiloUntil":11}), 1),
+        (json!({"kind":"free","now":11}), 1),
+        (json!({"now":9}), 0),
+        (
+            json!({"publicPool":true,"direct":false,"scope":"standby"}),
+            0,
+        ),
+        (json!({"publicPool":true,"direct":false}), 1),
+        (json!({"publicPool":true,"direct":false,"only":"free"}), 0),
+    ] {
+        let mut v = base.clone();
+        v.as_object_mut()
+            .unwrap()
+            .extend(delta.as_object().unwrap().clone());
+        assert_eq!(evaluate(v.to_string().as_bytes()), expected, "{v}");
+    }
+}
