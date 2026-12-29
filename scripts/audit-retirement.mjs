@@ -429,6 +429,11 @@ tested('partial',['manual_groups_keep_pins_skip_tried_and_separate_provider_read
 tested('ported','workspace_input_requires_one_plain_user_message_without_tools','freebuff:300')
 tested('ported','workspace_pending_journal_accepts_only_local_json_filenames','freebuff:564')
 tested('partial','workspace_confirms_completion_and_deduplicates_history','freebuff:351 freebuff:601')
+tested('ported','socks_registry_caps_busy_listeners_and_keeps_accepted_connections','bugfix-batch:61')
+tested('ported','atomic_install_replaces_complete_file_without_temporary_siblings','bugfix-batch:97')
+tested('ported','provider_kind_is_immutable_and_only_local_relays_allow_http','bugfix-batch:103')
+tested('ported','live_log_cursor_drains_bursts_without_skipping_unread_rows','bugfix-batch:123')
+tested('ported','proxy_list_refuses_a_private_redirect_before_a_second_fetch','bugfix-batch:133')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
