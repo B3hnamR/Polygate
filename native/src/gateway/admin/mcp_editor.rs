@@ -276,6 +276,21 @@ mod tests {
         assert!(merge(json!({"url":"incomplete"}), None, false).is_err());
     }
     #[test]
+    fn credential_inheritance_requires_same_origin_for_both_remote_transports() {
+        for transport in ["http", "sse"] {
+            let saved = merge(json!({"id":"demo","url":"https://original.example/mcp","transport":transport,
+                "headers":{"Authorization":"fixture-secret"}}), None, false).unwrap();
+            let update = |patch| merge(patch, Some(&saved), false);
+            let url = "https://replacement.example/mcp";
+            assert!(update(json!({"url":url})).unwrap_err().contains("Enter its header values again"));
+            assert_eq!(update(json!({"url":"https://original.example/other"})).unwrap().headers, saved.headers);
+            assert!(update(json!({"url":url,"headers":{}})).unwrap().headers.is_empty());
+            let next = update(json!({"url":url,"headers":{"Authorization":"replacement-secret"}})).unwrap();
+            assert_eq!(next.headers["Authorization"], "replacement-secret");
+        }
+    }
+
+    #[test]
     fn edits_keep_remote_credentials_on_same_origin_only() {
         let old=merge(json!({"id":"demo","url":"https://example.test/mcp","routeId":"p","headers":{"Authorization":"saved"},"enabled":false}),None,false).unwrap();
         let sse=merge(json!({"transport":"sse","url":"https://example.test/legacy","headers":{"Authorization":MASK}}),Some(&old),false).unwrap();
